@@ -2,7 +2,8 @@
  * W462 LAUNCHER-SPLIT: aus launcher_gui.c verschoben (unveraendert), gemeinsamer Zustand
  * in launcher_gui_int.h. */
 #include "launcher_gui_int.h"
-/* Einstellungen <-> Oberflaeche                                       */
+#include "sb_screen.h" /* W546 (#138) SCREEN-SELECT */
+/* Einstellungen <-> Oberflaeche                                     */
 /* ------------------------------------------------------------------ */
 void set_num(int id, unsigned v)
 {
@@ -96,7 +97,8 @@ static BOOL CALLBACK mon_alt_cb(HMONITOR hm, HDC dc, LPRECT rc, LPARAM lp)
     (void)lp;
     memset(&mi, 0, sizeof mi);
     mi.cbSize = sizeof mi;
-    if (!GetMonitorInfoW(hm, &mi) || (mi.dwFlags & MONITORINFOF_PRIMARY)) { return TRUE; }
+    if (!GetMonitorInfoW(hm, &mi)) { return TRUE; }
+    if (lp ? (HMONITOR)lp == hm : (mi.dwFlags & MONITORINFOF_PRIMARY) != 0) { return TRUE; } /* W546: Startbildschirm */
     hz = sb_fps_monitor_hz(hm);
     if (hz > 0 && g_mon_alt_hz == 0 && sb_fps_nominal_hz(hz) != sb_fps_nominal_hz(g_disp_hz)) {
         g_mon_alt_hz = hz;
@@ -104,19 +106,172 @@ static BOOL CALLBACK mon_alt_cb(HMONITOR hm, HDC dc, LPRECT rc, LPARAM lp)
     return TRUE;
 }
 
+/* W546 (#138) SCREEN-SELECT: Monitorliste (sb_screen.h) und Wahl. g_scr_saved = cfg-Wert screen (leer =
+ * Hauptbildschirm; bleibt erhalten, wenn der Monitor gerade fehlt). g_scr_test = Liste aus dem Selbsttest
+ * (keine echten HMONITOR, Raten aus der Liste). */
+static sb_screen_t g_scr[SB_SCREEN_MAX];
+static int g_scr_n, g_scr_test, g_scr_moved;
+static char g_scr_saved[SB_SCREEN_DEV];
+
 /* W309: Hoechstrate des Hauptmonitors und abweichende Rate eines weiteren
- * Monitors (Hinweis; die Liste richtet sich nach dem Startmonitor). */
+ * Monitors (Hinweis; die Liste richtet sich nach dem Startmonitor).
+ * W546 (#138): Startmonitor = gewaehlter Bildschirm (angeschlossen), sonst Hauptbildschirm; Rate und Aufloesung
+ * (R7/R10, "Monitor (auto)") folgen ihm. Ohne Wahl unveraendert (Werte aus gui_init). */
 void mon_detect_rates(void)
 {
     POINT o;
+    HMONITOR tgt = NULL;
+    int k = sb_screen_find(g_scr, g_scr_n, g_scr_saved);
     o.x = 0;
     o.y = 0;
-    g_disp_hz_max = sb_fps_monitor_max_hz(MonitorFromPoint(o, MONITOR_DEFAULTTOPRIMARY));
+    if (k < 0 && g_scr_test) { /* Selbsttest: Hauptbildschirm der Testliste */
+        int i;
+        for (i = 0; i < g_scr_n && k < 0; i++) {
+            if (g_scr[i].primary) { k = i; }
+        }
+    }
+    if (k >= 0) {
+        g_disp_hz = g_scr[k].hz;
+        g_mon_w = (unsigned)g_scr[k].w;
+        g_mon_h = (unsigned)g_scr[k].h;
+        tgt = g_scr_test ? NULL : g_scr[k].hm;
+        g_scr_moved = 1;
+    } else if (g_scr_moved) { /* zurueck auf den Hauptbildschirm: Werte wie gui_init */
+        DEVMODEW dm;
+        memset(&dm, 0, sizeof dm);
+        dm.dmSize = sizeof dm;
+        if (EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &dm)) {
+            g_mon_w = dm.dmPelsWidth;
+            g_mon_h = dm.dmPelsHeight;
+            g_disp_hz = dm.dmDisplayFrequency > 1 ? (int)dm.dmDisplayFrequency : 0;
+        }
+        g_scr_moved = 0;
+    }
+    if (g_scr_test) { /* Selbsttest: Hoechstrate = aktuelle Rate, weitere Monitore aus der Liste */
+        int i;
+        g_disp_hz_max = g_disp_hz;
+        g_mon_alt_hz = 0;
+        for (i = 0; i < g_scr_n; i++) {
+            if (i != (k >= 0 ? k : 0) && g_scr[i].hz > 0 && g_mon_alt_hz == 0 &&
+                sb_fps_nominal_hz(g_scr[i].hz) != sb_fps_nominal_hz(g_disp_hz)) {
+                g_mon_alt_hz = g_scr[i].hz;
+            }
+        }
+        return;
+    }
+    g_disp_hz_max = sb_fps_monitor_max_hz(tgt ? tgt : MonitorFromPoint(o, MONITOR_DEFAULTTOPRIMARY));
     g_mon_alt_hz = 0;
-    EnumDisplayMonitors(NULL, NULL, mon_alt_cb, 0);
+    EnumDisplayMonitors(NULL, NULL, mon_alt_cb, (LPARAM)tgt);
     if (g_o.sim_mon[0] && mon_sim_apply(g_o.sim_mon) != 0) {
         g_disp_hz_max = g_disp_hz;
     }
+}
+
+/* W546: Selbsttest-Liste vorgeben (n < 0 = wieder echte Monitore). */
+int scr_test_set(const void *list, int n)
+{
+    if (n < 0 || !list) {
+        g_scr_test = 0;
+        g_scr_n = sb_screen_list(g_scr, SB_SCREEN_MAX);
+        return g_scr_n;
+    }
+    if (n > SB_SCREEN_MAX) { n = SB_SCREEN_MAX; }
+    memcpy(g_scr, list, (size_t)n * sizeof g_scr[0]);
+    g_scr_n = n;
+    g_scr_test = 1;
+    return n;
+}
+
+/* Eintrag "Bildschirm 2 - Name - 2560 x 1440, 165 Hz" (Name/Hz nur, wenn bekannt). */
+static void scr_item_text(const sb_screen_t *s, char *b, size_t cap)
+{
+    char nm[200];
+    size_t n;
+    _snprintf_s(b, cap, _TRUNCATE, LT("gui.scr_disp"), s->num > 0 ? s->num : 1);
+    if (s->name[0] && w_to_u8(s->name, nm, (int)sizeof nm) > 0 && nm[0]) {
+        n = strlen(b);
+        _snprintf_s(b + n, cap - n, _TRUNCATE, " " U8_DASH " %s", nm);
+    }
+    n = strlen(b);
+    _snprintf_s(b + n, cap - n, _TRUNCATE, " " U8_DASH " %d " U8_TIMES " %d", s->w, s->h);
+    if (s->hz > 0) {
+        n = strlen(b);
+        _snprintf_s(b + n, cap - n, _TRUNCATE, ", %d Hz", s->hz);
+    }
+    if (s->primary) {
+        n = strlen(b);
+        _snprintf_s(b + n, cap - n, _TRUNCATE, " %s", LT("gui.scr_primary"));
+    }
+}
+
+/* Auswahl fuellen: Hauptbildschirm (Standard), alle Monitore, ggf. gespeicherter nicht angeschlossener.
+ * Aendert sich der Startmonitor, folgen Raten und Bildratenliste (mon_detect_rates, ip_fill). */
+void scr_fill(const char *saved)
+{
+    HWND c = ctl(ID_SCREEN);
+    char b[320], old[SB_SCREEN_DEV];
+    int i, sel = 0, k0, k1;
+    k0 = sb_screen_find(g_scr, g_scr_n, g_scr_saved);
+    strcpy_s(old, sizeof old, g_scr_saved);
+    if (!g_scr_test && g_o.shot && strcmp(g_o.state, "screens") == 0) { /* --ui-shot display --state screens */
+        static sb_screen_t ex[3];
+        memset(ex, 0, sizeof ex);
+        strcpy_s(ex[0].dev, sizeof ex[0].dev, "\\\\.\\DISPLAY1");
+        wcscpy_s(ex[0].name, 64, L"Example 27\" Monitor");
+        ex[0].primary = 1; ex[0].num = 1; ex[0].w = 2560; ex[0].h = 1440; ex[0].hz = 144;
+        strcpy_s(ex[1].dev, sizeof ex[1].dev, "\\\\.\\DISPLAY2");
+        wcscpy_s(ex[1].name, 64, L"Example Ultrawide");
+        ex[1].num = 2; ex[1].w = 3440; ex[1].h = 1440; ex[1].hz = 165;
+        strcpy_s(ex[2].dev, sizeof ex[2].dev, "\\\\.\\DISPLAY3");
+        ex[2].num = 3; ex[2].w = 1920; ex[2].h = 1080; ex[2].hz = 60;
+        scr_test_set(ex, 3);
+    }
+    if (!g_scr_test) { g_scr_n = sb_screen_list(g_scr, SB_SCREEN_MAX); }
+    strncpy_s(g_scr_saved, sizeof g_scr_saved, saved ? saved : "", _TRUNCATE);
+    k1 = sb_screen_find(g_scr, g_scr_n, g_scr_saved);
+    if (!c) { return; }
+    g_updating++;
+    ComboBox_ResetContent(c);
+    combo_add(c, LT("gui.scr_main"));
+    for (i = 0; i < g_scr_n; i++) {
+        scr_item_text(&g_scr[i], b, sizeof b);
+        combo_add(c, b);
+    }
+    if (k1 >= 0) {
+        sel = k1 + 1;
+    } else if (g_scr_saved[0]) { /* gespeichert, aber nicht angeschlossen: Wert bleibt, Spiel nimmt den Hauptbildschirm */
+        _snprintf_s(b, sizeof b, _TRUNCATE, LT("gui.scr_missing"), g_scr_saved);
+        combo_add(c, b);
+        sel = g_scr_n + 1;
+    }
+    ComboBox_SetCurSel(c, sel);
+    g_updating--;
+    if (k0 != k1 || _stricmp(old, g_scr_saved) != 0) {
+        if (k0 >= 0 || k1 >= 0) { /* Startmonitor gewechselt: Raten neu (sonst unveraendert, z. B. Sim-Tests) */
+            mon_detect_rates();
+            if (ctl(ID_IPFPS)) { ip_fill(ctl(ID_IPFPS)); }
+        }
+    }
+}
+
+/* Wahl aus der Auswahl uebernehmen (Benutzer): neuer cfg-Wert, Raten folgen. */
+void scr_from_ui(void)
+{
+    int sel = ctl(ID_SCREEN) ? ComboBox_GetCurSel(ctl(ID_SCREEN)) : 0;
+    char v[SB_SCREEN_DEV];
+    if (sel >= 1 && sel <= g_scr_n) {
+        strcpy_s(v, sizeof v, g_scr[sel - 1].dev);
+    } else if (sel == g_scr_n + 1) {
+        strcpy_s(v, sizeof v, g_scr_saved); /* nicht angeschlossen: bleibt */
+    } else {
+        v[0] = '\0';
+    }
+    scr_fill(v);
+}
+
+const char *scr_value(void)
+{
+    return g_scr_saved;
 }
 
 /* W309 FPS-MONITOR: angebotene Bildraten (sb_fps_list nach der Rate des
@@ -655,6 +810,10 @@ static void rules_env(lr_env_t *e, launcher_settings_t *s)
 #endif
     e->photo_dir_ok = extras_dir_ok(s->photo_dir); /* W195 R33 */
     packs_env(e);
+    if (g_game == LGAME_LOC) { /* W539 LOC-TEXPACK: LoC hat eigene Texturquellen (SB-Pakete passen nie) */
+        e->tex_packs = loc_tex_sources();
+        e->legacy_tex = 0;
+    }
     g_tex_src = e->tex_packs + e->legacy_tex; /* W173: Texturen-Zeile */
     g_data_ok = e->data_ok;
     strcpy_s(g_data_err, sizeof g_data_err, e->data_err);
@@ -707,7 +866,7 @@ int ui_refresh_visibility(void)
  * frei (Hinweis "nur Arcade-Lobbys", gui.loc_arcade_tip/gui.loc_arcade_only). */
 static const int kLocLock[] = { ID_PAL50, ID_CPERSP, ID_CPANINI, ID_CWIDTH, ID_CHIDE, ID_MONFX,
                                 ID_CTRL_ALLY, ID_RP_LABEL, ID_RP_LOGO, ID_WM_MEDIA,
-                                ID_GFX_TEX, ID_REM_SCALE, ID_GFX_PACKS, ID_VR, ID_VRPRESET, ID_VRRES,
+                                ID_GFX_TEX, ID_REM_SCALE, ID_VR, ID_VRPRESET, ID_VRRES, /* W556: Packs -> frei (LoC-Packs) */
                                 ID_EDGE, ID_EDGE_S, ID_EDGE_W, ID_SAVE_LOCK, ID_REM_LABEL /* W427 */ };
 #define KLOCLOCK_N (sizeof kLocLock / sizeof kLocLock[0])
 const char *loc_lock_key(int id) /* NULL = nicht gesperrt */
@@ -722,7 +881,6 @@ const char *loc_lock_key(int id) /* NULL = nicht gesperrt */
     case ID_MONFX: return "gui.loc_lock_monfx";
     case ID_CTRL_ALLY: return "gui.loc_lock_ally"; /* W424 */
     case ID_RP_LABEL: case ID_RP_LOGO: case ID_WM_MEDIA: return "gui.loc_lock_replay";
-    case ID_GFX_TEX: case ID_REM_SCALE: case ID_GFX_PACKS: return "gui.loc_lock_packs";
     case ID_VR: case ID_VRPRESET: case ID_VRRES: return "gui.loc_lock_vr";
     case ID_SAVE_LOCK: return "gui.loc_lock_savelock";
     case ID_EDGE: case ID_EDGE_S: case ID_EDGE_W:
@@ -750,6 +908,10 @@ void tip_text(int id, char *out, size_t cap)
     }
     if (loc_lock_key(id)) { /* W402 */
         strncpy_s(out, cap, LT(loc_lock_key(id)), _TRUNCATE);
+        return;
+    }
+    if (packs_effect_ctl(id) && packs_inactive()) { /* W573: Grund der grauen Packs-Bedienung */
+        strncpy_s(out, cap, LT("gui.pk_inactive_tip"), _TRUNCATE);
         return;
     }
     for (i = 0; i < KRULECTL_N; i++) {
@@ -862,6 +1024,9 @@ void tips_build(void)
             if (u->parent != g_hwnd ||
                 !(u->kind == K_ICON || (u->id >= ID_GP0 && u->id < ID_GP0 + LGP_CUSTOM) ||
                   u->id == ID_CHIDE || u->id == ID_REM_LABEL || /* W291: Erklaerung als Tooltip statt Textzeile */
+                  u->id == ID_MONQ || /* W539 MONITOR-Q: Experimental + Wirkung je Spiel */
+                  u->id == ID_GPUPREF || /* W551: Grafikchip erklaert */
+                  u->id == ID_START_MENU || u->id == ID_LOC_START_MENU || /* W555b/c: LoC-Pfeil mit Solo practice (Testmodus) erklaert */
                   loc_tip_id(u->id) || /* W387: Gegner glaetten erklaert */
                   u->id == ID_NAV0 + P_DISPLAY || u->id == ID_NAV0 + P_GFX || u->id == ID_NAV0 + P_PACKS)) {
                 continue;
@@ -956,6 +1121,21 @@ void ui_apply_rules(void)
         update_summary();
     }
     gfx_sync_ui(); /* W173: Bildrate im Namen, Benutzerdefiniert, Pack-Sperren */
+    { /* W573: Packs-Seite folgt Grafik > Texturen (Band, Lage, graue Liste) */
+        static int last_off = -1;
+        int off = packs_inactive();
+        packs_layout();
+        if (off != last_off) {
+            last_off = off;
+            if (ctl(ID_PK_LIST)) {
+                InvalidateRect(ctl(ID_PK_LIST), NULL, FALSE);
+            }
+            if (g_page == P_PACKS) {
+                ui_refresh_visibility();
+                redraw_all();
+            }
+        }
+    }
     /* W172/P6: Einrichtungskarte bleibt offen, solange Spielen gezeigt wird
      * (kein Umspringen waehrend der Eingabe des Abbild-Pfads). */
     if (g_rr[3].active && g_page == P_PLAY) {
@@ -975,10 +1155,13 @@ void ui_apply_rules(void)
             if (g_game == LGAME_LOC && (id == ID_START || id == ID_START_MENU)) {
                 /* W276: keine SB-Sperre im Bereich LoC ("Coming soon" ohne startbaren Client);
                  * sonst grau wie Play Line of Contact (ohne Disc bzw. ohne steelnet) */
-                en = loc_launch_ok();
+                en = id == ID_START_MENU ? loc_menu_ok() : loc_launch_ok(); /* W555b: Pfeil frei, sobald Solo geht */
             }
             if (loc_lock_key(id)) {
                 en = 0; /* W402: gibt es in LoC nicht */
+            }
+            if (packs_effect_ctl(id) && packs_inactive()) {
+                en = 0; /* W573: Texturdetail/Grenzen wirken nur mit Grafik > Texturen = Packs */
             }
             if (ctl(id) && (IsWindowEnabled(ctl(id)) != FALSE) != en) {
                 EnableWindow(ctl(id), en ? TRUE : FALSE);
@@ -1597,6 +1780,15 @@ void xtip_text(int id, char *out, size_t cap)
         static const char *const kWhy[] = { "gui.exp_tip_wide", "gui.exp_tip_image", "gui.exp_tip_world",
                                             "gui.exp_tip_hud", "gui.exp_tip_packs" };
         _snprintf_s(out, cap, _TRUNCATE, "%s\n%s", LT("gui.exp_tip"), LT(kWhy[id - ID_XEXP_FIRST]));
+    } else if (id == ID_MONQ) { /* W539 MONITOR-Q */
+        _snprintf_s(out, cap, _TRUNCATE, "%s\n%s", LT("gui.exp_tip"),
+                    LT(g_game == LGAME_LOC ? "gui.monq_tip_loc" : "gui.monq_tip"));
+    } else if (id == ID_GPUPREF) { /* W551 */
+        _snprintf_s(out, cap, _TRUNCATE, "%s\n%s", LT("gui.gpu_txt"), LT("gui.gpu_tip"));
+    } else if (id == ID_START_MENU || id == ID_LOC_START_MENU) { /* W555b/c: nur LoC (SB: kein Tooltip am Pfeil) */
+        if (g_game == LGAME_LOC) {
+            strncpy_s(out, cap, LT("gui.loc_solo_tip"), _TRUNCATE);
+        }
     } else if (id == ID_CHIDE || id == ID_REM_LABEL) { /* W291: frueher Textzeilen in der Karte */
         if (id == ID_CHIDE) { /* W319: Vollbild-Ansicht und Monitoransicht erklaert */
             _snprintf_s(out, cap, _TRUNCATE, "%s\n%s", LT("gui.chide_txt"), LT("gui.mview_txt"));
@@ -1607,6 +1799,8 @@ void xtip_text(int id, char *out, size_t cap)
         _snprintf_s(out, cap, _TRUNCATE, "%s\n%s", LT("gui.exp_tip"), LT("gui.exp_tip_photo"));
     } else if (id == ID_LOC_SMOOTH) { /* W387 LOC-SMOOTH-OPP */
         strncpy_s(out, cap, LT("gui.loc_smooth_tip"), _TRUNCATE);
+    } else if (id == ID_LOC_VR) { /* W571: grauer VR-Knopf bei LoC erklaert */
+        strncpy_s(out, cap, LT("gui.loc_vr_tip"), _TRUNCATE);
     } else if (id == ID_CTRL_AIMASSIST || id == ID_CTRL_AUTOGEAR) { /* W440: in LoC nur in Arcade-Lobbys (SB: kein Tooltip) */
         if (g_game == LGAME_LOC) {
             strncpy_s(out, cap, LT("gui.loc_arcade_tip"), _TRUNCATE);
@@ -1852,39 +2046,51 @@ void build_controls(void)
     combo_add(c, LT("gui.wm_borderless"));  /* randloses Vollbild */
     combo_add(c, LT("gui.wm_excl")); /* exklusives Vollbild */
     ComboBox_SetCurSel(c, 0);
-    c = mk(w, K_COMBO, ID_FSHZ, P_DISPLAY, CX0 + 120, CY0 + 80, 110, 30, "", 0);
+    /* W546 (#138) SCREEN-SELECT: Bildschirm unter dem Anzeigemodus; Zeilen der Karte seither 34 px (vorher 36) */
+    c = mk(w, K_COMBO, ID_SCREEN, P_DISPLAY, CX0 + 120, CY0 + 76, COLW - 138, 30, "", 0);
+    SendMessageW(c, CB_SETDROPPEDWIDTH, (WPARAM)SX(420), 0);
+    scr_fill(""); /* Hauptbildschirm bis ui_from_settings */
+    c = mk(w, K_COMBO, ID_FSHZ, P_DISPLAY, CX0 + 120, CY0 + 108, 110, 30, "", 0);
     for (i = 0; i < KFSHZ_N; i++) {
         combo_add(c, kFsHz[i].lkey ? LT(kFsHz[i].lkey) : kFsHz[i].label);
     }
     ComboBox_SetCurSel(c, 0);
-    c = mk(w, K_COMBO, ID_PRESET, P_DISPLAY, CX0 + 120, CY0 + 116, COLW - 138,
+    c = mk(w, K_COMBO, ID_PRESET, P_DISPLAY, CX0 + 120, CY0 + 140, COLW - 138,
            30, "", 0);
     for (i = 0; i < KPRESETS_N; i++) {
         combo_add(c, kPresets[i].lkey ? LT(kPresets[i].lkey) : kPresets[i].label);
     }
-    mk(w, K_EDIT, ID_W, P_DISPLAY, CX0 + 120, CY0 + 152, 90, 30, "",
+    mk(w, K_EDIT, ID_W, P_DISPLAY, CX0 + 120, CY0 + 172, 90, 30, "",
        ES_NUMBER);
-    mk(w, K_EDIT, ID_H, P_DISPLAY, CX0 + 232, CY0 + 152, 90, 30, "",
+    mk(w, K_EDIT, ID_H, P_DISPLAY, CX0 + 232, CY0 + 172, 90, 30, "",
        ES_NUMBER);
     /* Bildrate (Mission) */
-    c = mk(w, K_COMBO, ID_IPFPS, P_DISPLAY, CX0 + 120, CY0 + 188, COLW - 138, /* W291: Karte Anzeige */
+    c = mk(w, K_COMBO, ID_IPFPS, P_DISPLAY, CX0 + 120, CY0 + 204, COLW - 138, /* W291: Karte Anzeige */
            30, "", 0);
     ip_fill(c); /* W223 */
     /* W134 VR-PROTO, W159: Vorschau-Art (Reihenfolge = vr_from/to_settings) */
-    c = mk(w, K_COMBO, ID_VR, P_DISPLAY, CX0 + 120, CY0 + 356, COLW - 138, 30, "", 0); /* W291 */
+    /* W539 MONITOR-Q: Monitor-Bild unter der Render-Skalierung (Reihenfolge = monitor_quality 0..3) */
+    c = mk(w, K_COMBO, ID_MONQ, P_DISPLAY, CX0 + 120, CY0 + 268, COLW - 138, 30, "", 0);
+    combo_add(c, LT("gui.monq_0"));
+    combo_add(c, LT("gui.monq_1"));
+    combo_add(c, LT("gui.monq_2"));
+    combo_add(c, LT("gui.monq_3"));
+    ComboBox_SetCurSel(c, 0);
+    SendMessageW(c, CB_SETDROPPEDWIDTH, (WPARAM)SX(300), 0);
+    c = mk(w, K_COMBO, ID_VR, P_DISPLAY, CX0 + 120, CY0 + 394, COLW - 138, 30, "", 0); /* W291; W539/W546: Karte tiefer */
     combo_add(c, LT("gui.vr_prev_sbs"));
     combo_add(c, LT("gui.vr_prev_left"));
     combo_add(c, LT("gui.vr_prev_right"));
     combo_add(c, LT("gui.vr_prev_off"));
     ComboBox_SetCurSel(c, 1);
     /* W183 VR-FIX3: VR-Leistung (Preset) + Render-Aufloesung nebeneinander */
-    c = mk(w, K_COMBO, ID_VRPRESET, P_DISPLAY, CX0 + 120, CY0 + 390, COLW - 138 - 8 - EDGE_W1, 30, "", 0); /* W291 */
+    c = mk(w, K_COMBO, ID_VRPRESET, P_DISPLAY, CX0 + 120, CY0 + 428, COLW - 138 - 8 - EDGE_W1, 30, "", 0); /* W291 */
     combo_add(c, LT("gui.vrp_perf"));
     combo_add(c, LT("gui.vrp_bal"));
     combo_add(c, LT("gui.vrp_qual"));
     combo_add(c, LT("gui.vrp_custom"));
     ComboBox_SetCurSel(c, 1);
-    c = mk(w, K_COMBO, ID_VRRES, P_DISPLAY, CX0 + 120 + COLW - 138 - EDGE_W1, CY0 + 390,
+    c = mk(w, K_COMBO, ID_VRRES, P_DISPLAY, CX0 + 120 + COLW - 138 - EDGE_W1, CY0 + 428,
            EDGE_W1, 30, "", 0);
     vrres_fill(c); /* W227: "Res. 80 %" */
     ComboBox_SetCurSel(c, vrres_index(80));
@@ -1926,7 +2132,7 @@ void build_controls(void)
     cwidth_fill(c);
     ComboBox_SetCurSel(c, 0);
     /* W148: Render-Skalierung (Index: 0 = Auto dyn, 1 = Auto fest, 2..5 = 1..4) */
-    c = mk(w, K_COMBO, ID_RTSCALE, P_DISPLAY, CX0 + 120, CY0 + 224, COLW - 138, 30, "", 0); /* W291 */
+    c = mk(w, K_COMBO, ID_RTSCALE, P_DISPLAY, CX0 + 120, CY0 + 236, COLW - 138, 30, "", 0); /* W291; W546: 224 -> 248 */
     combo_add(c, LT("gui.rs_dyn"));
     combo_add(c, LT("gui.rs_autof"));
     combo_add(c, "1");
@@ -1946,8 +2152,14 @@ void build_controls(void)
     }
     mk(w, K_BTN, ID_GP_RESET, P_GFX, CX0 + COLW - 18 - 84, CY0 + 42 + LGP_CUSTOM * 40 + 4, 84, 26,
        LT("gui.gfx_reset"), 0);
-    mk(w, K_BTN, ID_GFX_PACKS, P_GFX, CX0 + COLW - 18 - 96, LAY_TEX_Y + 82, 96, 26,
-       LT("gui.gfx_to_packs"), 0); /* W291: Karte Texturen */
+    /* W551 SMALL-FIXES: Grafikchip (gpu_pref 0/1, je Spiel) unter den Presets - die Seite Anzeige ist voll (W539/W546);
+     * gehoert nicht zum Preset (kein Custom, kein Experimental). Hinweis als Tooltip und Textzeile darunter. */
+    c = mk(w, K_COMBO, ID_GPUPREF, P_GFX, CX0 + 120, GPU_ROW_Y, COLW - 138, 30, "", 0);
+    combo_add(c, LT("gui.gpu_0"));
+    combo_add(c, LT("gui.gpu_1"));
+    ComboBox_SetCurSel(c, 0);
+    mk(w, K_BTN, ID_GFX_PACKS, P_GFX, CX0 + COLW - 18 - 96, LAY_TEX_Y + 9, 96, 26,
+       LT("gui.gfx_to_packs"), 0); /* W291: Karte Texturen; W573: im Kartenkopf (beide Spiele) */
     c = mk(w, K_COMBO, ID_AAMODE, P_GFX, CX0 + 120, CY0 + 396, COLW - 138,
            30, "", 0); /* W131: aa_mode 0..3 */
     combo_add(c, LT("gui.aa_off"));
@@ -1987,10 +2199,11 @@ void build_controls(void)
     SendMessageW(c, CB_SETDROPPEDWIDTH, (WPARAM)SX(260), 0);
     /* W172/P5: Texturdetail nur auf Packs; die Kombi bleibt unsichtbar als
      * Traeger fuer hd_scale. */
-    c = mk(w, K_COMBO, ID_REM_SCALE, P_GFX, CX0 + 120, LAY_TEX_Y + 44,
-           COLW - 138, 30, "", 0);
-    combo_add(c, LT("gui.scale2"));
-    combo_add(c, LT("gui.scale4"));
+    /* W539 LOC-TEXPACK: in LoC sichtbar statt "Packs ->" (Stufe 2x/4x der LoC-Pakete); in SB weiter unsichtbar */
+    c = mk(w, K_COMBO, ID_REM_SCALE, P_GFX, CX0 + COLW - 18 - 96, LAY_TEX_Y + 80,
+           96, 30, "", 0);
+    combo_add(c, LT("gui.pk_x2")); /* W539: kurz (sichtbar nur in LoC, 96 px) */
+    combo_add(c, LT("gui.pk_x4"));
     ComboBox_SetCurSel(c, 1);
     mk(w, K_TOGGLE, ID_REM_LABEL, P_GFX, COL2 + 18, CY0 + 348, COLW - 36, 28, LT("gui.rem_label"), 0); /* W153 */
     c = mk(w, K_COMBO, ID_CHIDE, P_GFX, COL2 + 120, CY0 + 80, COLW - 138, 30, "", 0); /* W268; W319: Auswahl */
@@ -2007,6 +2220,8 @@ void build_controls(void)
      * gewaehltes Pack rechts (Tab: Hinzufuegen, Liste, Fuss, Detail) --- */
     mk(w, K_ACCENT, ID_PK_ADD, P_PACKS, CX0 + PKL_W - 18 - 150, CY0 + 9, 150, 28,
        LT("gui.pk_add"), 0);
+    /* W573: Knopf im Hinweisband (nur bei Texturen = Original): schaltet Grafik > Texturen auf Packs */
+    mk(w, K_BTN, ID_PK_USEHD, P_PACKS, CX0 + CW - 6 - 184, CY0 + 4, 184, PK_BAND_H - 8, LT("gui.pk_use"), 0);
     c = mk(w, K_PKLIST, ID_PK_LIST, P_PACKS, CX0 + 18, CY0 + 58, PKL_W - 36, 180,
            "", 0);
     if (c) {
@@ -2084,17 +2299,17 @@ void build_controls(void)
     combo_add(c, LT("gui.ctl_assist1"));
     combo_add(c, LT("gui.ctl_assist2"));
     mk(w, K_TOGGLE, ID_CTRL_AUTOGEAR, P_CTRL, COL2 + 18, CY0 + 192, COLW - 36, 28, LT("gui.ctl_autogear"), 0);
-    /* W424 SB-ALLIED-SQUADS: Spiel-Option (Standard an), darunter Stick und Tastenliste je 34 px tiefer */
-    mk(w, K_TOGGLE, ID_CTRL_ALLY, P_CTRL, COL2 + 18, CY0 + 226, COLW - 36, 28, LT("gui.ctl_ally"), 0);
+    /* W424 SB-ALLIED-SQUADS: Spiel-Option (Standard an). W546 (#136): liegt auf Erweitert (Karte Spielablauf),
+     * Stick und Tastenliste ruecken wieder 34 px hoch. */
     /* W271 STICK-RELATIVE: Gamepad-/Joystick-Stick auf dem Zielhebel
      * (Position = Original, "wie eine Maus" = haelt beim Loslassen) */
-    c = mk(w, K_COMBO, ID_STICK_AIM, P_CTRL, COL2 + 78, CY0 + 262,
+    c = mk(w, K_COMBO, ID_STICK_AIM, P_CTRL, COL2 + 78, CY0 + 228,
            COLW - 18 - 54 - 48 - 8 - 78, 30, "", 0);
     SendMessageW(c, CB_SETDROPPEDWIDTH, (WPARAM)SX(300), 0);
     combo_add(c, LT("gui.stick_pos"));
     combo_add(c, LT("gui.stick_rel"));
     c = mk(w, K_COMBO, ID_STICK_SENS, P_CTRL, COL2 + COLW - 18 - 54,
-           CY0 + 262, 54, 30, "", 0);
+           CY0 + 228, 54, 30, "", 0);
     {
         char t[8];
         for (i = 1; i <= 16; i++) {
@@ -2103,8 +2318,8 @@ void build_controls(void)
         }
     }
     /* W439 LOC-RETICLE-JUMP: Ausreisser-Filter (Standard an) ueber der Tastenuebersicht (Memo 34 px kuerzer) */
-    mk(w, K_TOGGLE, ID_CTRL_DESPIKE, P_CTRL, COL2 + 18, CY0 + 296, COLW - 36, 28, LT("gui.ctl_despike"), 0);
-    mk(w, K_MEMO, ID_KEYS, P_CTRL, COL2 + 18, CY0 + 334, COLW - 36, 104,
+    mk(w, K_TOGGLE, ID_CTRL_DESPIKE, P_CTRL, COL2 + 18, CY0 + 262, COLW - 36, 28, LT("gui.ctl_despike"), 0);
+    mk(w, K_MEMO, ID_KEYS, P_CTRL, COL2 + 18, CY0 + 300, COLW - 36, 138,
        "", 0);
 
     /* W179 KEYS-HTML: Tastenuebersicht als HTML (immer aktiv, ohne Regel) */
@@ -2131,6 +2346,23 @@ void build_controls(void)
     }
     /* W234 PAL50: Spieltempo (wirkt beim naechsten Start, kein ESC-Schalter); W290: rechte Spalte */
     mk(w, K_TOGGLE, ID_PAL50, P_AUDIO, COL2 + 18, CY0 + 50, COLW - 36, 28, LT("gui.pal50"), 0);
+    /* W573 LAUNCHER-TIDY: Seite Interface - Overlay-Stil und Farbschema (W564/W564b; vorher Karte Extras), je Spiel
+     * gespeichert wie bisher; eine Liste fuer beide Spiele (Werte laden/speichern je Spiel ueber user(_loc).cfg) */
+    {
+        static const char *const sch[6] = { "ovl.v_sch_default", "ovl.v_sch_prf", "ovl.v_sch_hsd", "ovl.v_sch_rb", "ovl.v_sch_jar", "ovl.v_sch_auto" };
+        int j;
+        c = mk(w, K_COMBO, ID_OVLSKIN, P_IFACE, CX0 + 140, CY0 + 44, COLW - 158, 30, "", 0);
+        combo_add(c, "Steelbound"); /* Namen = Eigennamen, ohne Uebersetzung */
+        combo_add(c, "Steel Battalion");
+        combo_add(c, LT("ovl.v_skin_chroma"));
+        ComboBox_SetCurSel(c, 0);
+        SendMessageW(c, CB_SETDROPPEDWIDTH, (WPARAM)SX(200), 0);
+        c = mk(w, K_COMBO, ID_OVLSCHEME, P_IFACE, COL2 + 140, CY0 + 44, COLW - 158, 30, "", 0);
+        for (j = 0; j < 6; j++) combo_add(c, LT(sch[j]));
+        ComboBox_SetCurSel(c, 0);
+    }
+    /* W573: Seite Tools (nur LoC) - Werkzeug-Karten untereinander; erste Karte Abzeichen-Editor (W554), Knopf "Open..." */
+    mk(w, K_ACCENT, ID_LOC_INSIG, P_TOOLS, CX0 + CW - 18 - 140, CY0 + 40, 140, 32, LT("gui.tool_open"), 0);
     /* --- W195 PHOTO-MODE: Extras (Fotoordner, Aufnahme-Aufloesung, Format); W303: EXY tiefer --- */
     mk(w, K_EDIT, ID_PH_DIR, P_AUDIO, CX0 + 18, CY0 + 208 + EXY, CW - 36 - 250, 30, "", 0);
     mk(w, K_BTN, ID_PH_BROWSE, P_AUDIO, CX0 + CW - 18 - 242, CY0 + 208 + EXY, 112, 30, LT("gui.btn_browse"), 0);
@@ -2216,6 +2448,9 @@ void build_controls(void)
     lset_build(w);
     /* W190 SAVE-LOCK: immer sichtbar (auch bei eingeklappter Diagnose) */
     mk(w, K_TOGGLE, ID_SAVE_LOCK, P_ADV, COL2 + 18, ADV_DIAG_Y + 40, COLW - 36, 28, LT("gui.save_lock"), 0);
+    /* W546 (#136): "Verbuendete kaempfen ohne dich" ist eine Spiel-Option, keine Steuerung -> Karte
+     * "Spielablauf" auf Erweitert (nur SB; LoC zeigt auf Erweitert nur die gemeinsamen Teile) */
+    mk(w, K_TOGGLE, ID_CTRL_ALLY, P_ADV, COL2 + 18, ADV_PLAY_Y + 40, COLW - 36, 28, LT("gui.ctl_ally"), 0);
     alpha_build_controls(w); /* W272 ALPHA-TEST */
     dg_build_controls(w); /* W279 DIAG-CRASH */
 

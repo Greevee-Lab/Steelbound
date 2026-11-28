@@ -33,12 +33,12 @@ planned. Only use the archive from the official Releases page.
 
 | File / folder | Purpose |
 |---|---|
-| `sb_launcher.exe` | Launcher – start here |
-| `sb_account.exe` | Online account helper (steelnet account, Discord sign-in, online status); started by the launcher only when needed |
+| `sb_launcher.exe` | Launcher – start here (also handles the online account, Discord sign-in and online status) |
 | `sb_ldr.exe`, `sb_emu.dll` | Game runtime (started by the launcher) |
 | `sb_native.cfg` | Default settings (read-only; your changes go to `user.cfg`) |
 | `profiles/` | Default control layouts (keyboard, Xbox pad) |
-| `lang/` | Languages (English is built in, German as a file) |
+| `lang/` | Languages (English and German) |
+| `res/` | Launcher background picture and the style sheet of the help pages |
 | `docs/` | This guide and the player documentation |
 | `README.md`, `LICENSE`, `THIRD_PARTY.md` | Project notes and licence texts |
 | `VERSION.txt` | Build date, commit and file checksums |

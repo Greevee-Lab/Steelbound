@@ -81,6 +81,17 @@ int lach_run(const char *op, const char *dir, const char *a, const char *b, cons
 /* Pfad des Hilfsprogramms (UTF-8, neben dem Launcher). */
 void lach_exe_path(char *out, size_t cap);
 
+/* W543 AV-MOTW: einen Auftrag ausfuehren (launcher_accjob.c). Im Hilfsprogramm (SB_ACCOUNT_HELPER=ON) aus WinMain,
+ * sonst (Standard seit W543) direkt aus lach_run im Hintergrund-Thread des Launchers - gleicher Code, gleiche
+ * Ergebnisfelder (Schluessel immer genullt). cancel darf NULL sein; open_url oeffnet die Discord-Autorisierung. */
+int lach_job(const lach_shm_t *q, lach_res_t *res, char *err, size_t ecap, volatile long *cancel,
+             lacc_url_fn open_url);
+
+/* 1 = Auftraege laufen im Hilfsprogramm sb_account.exe (W537), 0 = im Launcher selbst (W543, Standard). */
+#ifndef LACH_SPAWN
+#define LACH_SPAWN 0
+#endif
+
 #if SB_LAUNCHER_SELFTEST
 /* Selbsttest: URL-Pruefung (rein) + echte Aufrufe (ping, unbekannter Auftrag, Abbruch, Frist). */
 void lach_selftest(int *pass, int *fail_n);

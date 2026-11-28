@@ -26,9 +26,11 @@
 #include "render_cpersp_math.h"
 #include "sb_edition.h"
 #include "sb_texhash.h" /* W288 PACK-ZERO-TEX */
+#include "sb_atlas.h" /* W556 LOC-TEXPACK-2 */
 #include "render_interp_bb.h" /* W347 GHOST */
 #include "render_interp_camfit.h" /* W349 LOC-FRAMES-2 */
 #include "render_interp_tree.h" /* W506 ISSUE-105 */
+#include "render_interp_zft.h" /* W569 LOC-ZFIGHT */
 #include "loc_aim_law.h" /* W376 LOC-LOCAL-AIM */
 #include "loc_smooth_math.h" /* W385 LOC-SMOOTH */
 #include "render_pace.h" /* W393 LOC-PACING */
@@ -42,11 +44,13 @@
 #include "render_sblook.h" /* W459 LOC-FX-LIGHT */
 #include "render_bloomlag.h" /* W507 LOC-BLOOM-LAG */
 #include "loc_postscene.h" /* W509 DEBRIEF-BLOOM */
+#include "render_vsh_zadd.h" /* W563 LOC-LIGHTS */
 #include "render_visqz.h" /* W477 SB-SUN-WHITEOUT */
 #include "render_locmenu.h" /* W377 LOC-MENU-FPS */
 #include "render_rq_exp.h" /* W383 LOC-GH-DATA (#62) */
 #include "sb_tex_budget.h" /* W383 LOC-GH-DATA (#60) */
 #include "sb_ovl_loclock.h" /* W416 LOC-ESC-MENU */
+#include "ovs_ttf.h" /* W564 OVERLAY-SKIN */
 #if SB_EDITION_COMMUNITY
 #include "render_selftest_xbe.h"
 /* Gleiche Formen wie in render_selftest_data.h, aber mit Lade-Puffern
@@ -906,6 +910,97 @@ static void test_texzero(void)
     g_fail += fail;
 }
 
+/* W556 LOC-TEXPACK-2: Atlas-Kacheln (sb_atlas.h, Client-Code). Kachel-Hash gleich dem Hash einer eigenstaendigen
+ * Textur mit denselben Bloecken; Zusammensetzen der Kachel-DDS (Kennbytes je Kachel/Stufe/Block) an die richtige
+ * Stelle je Mip-Stufe; uneinheitliche bzw. abgeschnittene Kacheln -> kein Atlas. Klein: Kachelkante 8, Ersatz 2x. */
+static unsigned char *atl_mk_dds(unsigned e, unsigned mips, unsigned fourcc, unsigned bc, unsigned tile, size_t *n)
+{
+    size_t total = 128, off = 128;
+    unsigned lv, r, c, v;
+    unsigned char *d;
+    for (lv = 0; lv < mips; lv++) { unsigned b = ((e >> lv) + 3u) / 4u; total += (size_t)b * b * bc; }
+    d = (unsigned char *)calloc(1, total);
+    if (!d) { *n = 0; return NULL; }
+    v = 0x20534444u; memcpy(d, &v, 4);
+    v = 124u; memcpy(d + 4, &v, 4);
+    v = 0x1007u | 0x20000u; memcpy(d + 8, &v, 4);
+    memcpy(d + 12, &e, 4);
+    memcpy(d + 16, &e, 4);
+    memcpy(d + 28, &mips, 4);
+    v = 32u; memcpy(d + 76, &v, 4);
+    v = 4u; memcpy(d + 80, &v, 4);
+    memcpy(d + 84, &fourcc, 4);
+    for (lv = 0; lv < mips; lv++) {
+        unsigned b = ((e >> lv) + 3u) / 4u;
+        for (r = 0; r < b; r++) {
+            for (c = 0; c < b; c++) {
+                unsigned char *p = d + off + ((size_t)r * b + c) * bc;
+                p[0] = (unsigned char)tile; p[1] = (unsigned char)lv; p[2] = (unsigned char)r; p[3] = (unsigned char)c;
+                p[4] = 0x5A;
+            }
+        }
+        off += (size_t)b * b * bc;
+    }
+    *n = total;
+    return d;
+}
+static void test_atlas(void)
+{
+    static unsigned char at[16 * 8 / 4 * 8 * 2], tile[8 * 8 / 2];
+    atl_dds_t t[4];
+    unsigned char *out = NULL;
+    size_t on = 0;
+    unsigned k, mips = 0, lv, r, c, bad = 0;
+    int ok = 0, ok2 = 0, fail = 0, n = 0;
+    const unsigned DXT1 = 0x31545844u, DXT5 = 0x35545844u;
+    /* Form */
+    n++; if (!atl_shape(1, 2048, 2048, ATL_T) || !atl_shape(1, 4096, 2048, ATL_T)) { fail++; }
+    n++; if (atl_shape(1, 1024, 1024, ATL_T) || atl_shape(2, 2048, 2048, ATL_T) || atl_shape(1, 2048, 1536, ATL_T) ||
+             atl_shape(1, 8192, 8192, ATL_T)) { fail++; }
+    /* Kachel-Hash: Atlas 16x16 DXT1 (4x4 Bloecke, Pitch 32), Kachel (1,1) 8x8 gegen eigenstaendige Kopie (Pitch 16) */
+    for (k = 0; k < sizeof at; k++) { at[k] = (unsigned char)(k * 7u + 3u); }
+    for (r = 0; r < 2; r++) { memcpy(tile + r * 16, at + (2 + r) * 32 + 2 * 8, 16); }
+    n++; if (tex_content_hash(1, 0x0Cu, 8, 8, atl_tile_ptr(0x0Cu, at, 32, 8, 1, 1), 32, &ok) !=
+             tex_content_hash(1, 0x0Cu, 8, 8, tile, 16, &ok2) || !ok || !ok2) { fail++; }
+    n++; if (atl_tile_ptr(0x0Eu, at, 64, 8, 1, 0) != at + 2 * 16) { fail++; } /* DXT3: 16 B je Block */
+    /* Zusammensetzen 2x2 Kacheln, Ersatz 16x16 BC1 mit 5 Stufen (16, 8, 4 blockgenau; 2, 1 entfallen) */
+    memset(t, 0, sizeof t);
+    for (k = 0; k < 4; k++) { t[k].d = atl_mk_dds(16, 5, DXT1, 8, k, &t[k].n); n++; if (!atl_parse(&t[k], 8)) { fail++; } }
+    n++;
+    if (!atl_compose(t, 2, 2, &out, &on, &mips) || mips != 3u || atl_u32(out + 12) != 32u || atl_u32(out + 16) != 32u ||
+        atl_u32(out + 28) != 3u || on != 128u + 8u * (64u + 16u + 4u)) {
+        fail++;
+    } else {
+        size_t off = 128;
+        for (lv = 0; lv < 3; lv++) {
+            unsigned cb = (32u >> lv) / 4u, tb = cb / 2u;
+            for (r = 0; r < cb; r++) {
+                for (c = 0; c < cb; c++) {
+                    const unsigned char *p = out + off + ((size_t)r * cb + c) * 8u;
+                    unsigned want = (r / tb) * 2u + c / tb;
+                    if (p[0] != want || p[1] != lv || p[2] != r % tb || p[3] != c % tb || p[4] != 0x5A) { bad++; }
+                }
+            }
+            off += (size_t)cb * cb * 8u;
+        }
+        n++; if (bad) { fail++; }
+    }
+    free(out);
+    out = NULL;
+    /* uneinheitlich: anderes Format, andere Kante, abgeschnitten -> kein Atlas */
+    free(t[3].d); t[3].d = atl_mk_dds(16, 5, DXT5, 16, 3, &t[3].n); atl_parse(&t[3], 8);
+    n++; if (atl_compose(t, 2, 2, &out, &on, &mips)) { fail++; free(out); out = NULL; }
+    free(t[3].d); t[3].d = atl_mk_dds(32, 6, DXT1, 8, 3, &t[3].n); atl_parse(&t[3], 8);
+    n++; if (atl_compose(t, 2, 2, &out, &on, &mips)) { fail++; free(out); out = NULL; }
+    free(t[3].d); t[3].d = atl_mk_dds(16, 5, DXT1, 8, 3, &t[3].n); atl_parse(&t[3], 8); t[3].n -= 40;
+    n++; if (atl_compose(t, 2, 2, &out, &on, &mips)) { fail++; free(out); out = NULL; }
+    n++; { atl_dds_t q; memset(&q, 0, sizeof q); q.d = t[0].d; q.n = 100; if (atl_parse(&q, 8)) { fail++; } }
+    for (k = 0; k < 4; k++) { free(t[k].d); }
+    printf("ATLAS (W556): %d Faelle (Form, Kachel-Hash, Zusammensetzen 3 Stufen, uneinheitlich/abgeschnitten): %d Fehler\n",
+           n, fail);
+    g_fail += fail;
+}
+
 /* ---- W347 GHOST: Billboard-Paarung per Kamera (render_interp_bb.h) ----
  * Baeume als je Tick zur Kamera ausgerichtete Quads (Sichtraum-Vertices, Matrix = Projektion, wie im Spiel:
  * Matrix gleich, Eingangsdaten neu). Kamera dreht 3 Grad je Tick (schneller Schwenk) und faehrt 0,3 m vor;
@@ -1072,6 +1167,64 @@ static void test_tree506(void)
         }
     }
     printf("TREE506 (W506): %d Faelle (richtig, falsch, bewegt, still, hinten): %d Fehler\n", n, fail);
+    g_fail += fail;
+}
+
+/* W569 LOC-ZFIGHT (#150): Gruppen gleicher Tick-N-Matrix im Zwischenbild (render_interp_zft.h). */
+static void test_zft569(void)
+{
+    static float M[4][16], N0[3][16];
+    static int tgt[2], dsv[2];
+    izf_op_t op[12];
+    int lead[12];
+    izf_slot_t tab[64];
+    unsigned np = 0, na = 0, nf;
+    int k, fail = 0, n = 0;
+    for (k = 0; k < 4; k++) { M[k][0] = 1.0f + (float)k; M[k][5] = 1.0f; M[k][10] = 1.0f; M[k][11] = 1.0f; M[k][14] = -1.0f; }
+    for (k = 0; k < 3; k++) { memcpy(N0[k], M[0], sizeof N0[k]); N0[k][12] = 0.01f * (float)(k + 1); }
+    memset(op, 0, sizeof op);
+    for (k = 0; k < 12; k++) { op[k].rtv = &tgt[0]; op[k].dsv = &dsv[0]; op[k].mvp = M[0]; op[k].kind = IZF_NONE; }
+    /* Gruppe M0: zwei gelerpte (gleiche Matrix N-1), ein exakter, ein interp_pass-exakter -> beide folgen Leiter 0 */
+    op[0].kind = IZF_LERP; op[0].m0 = N0[0];
+    op[1].kind = IZF_LERP; op[1].m0 = N0[0];
+    op[2].kind = IZF_EXACT;
+    op[3].kind = IZF_PASS;
+    /* Gruppe M1: gelerpte mit verschiedener Matrix N-1 -> mehrdeutig, exakter bleibt */
+    op[4].mvp = M[1]; op[4].kind = IZF_LERP; op[4].m0 = N0[1];
+    op[5].mvp = M[1]; op[5].kind = IZF_LERP; op[5].m0 = N0[2];
+    op[6].mvp = M[1]; op[6].kind = IZF_EXACT;
+    /* Gruppe M2: kein gelerpter Teil -> exakter bleibt; interp_pass-exakter ohne neuen Folger bleibt */
+    op[7].mvp = M[2]; op[7].kind = IZF_EXACT;
+    op[8].mvp = M[3]; op[8].kind = IZF_LERP; op[8].m0 = N0[0];
+    op[9].mvp = M[3]; op[9].kind = IZF_PASS;
+    /* gleiche Matrix, anderes Ziel bzw. andere Kamera-Korrektur -> keine Gruppe */
+    op[10].rtv = &tgt[1]; op[10].kind = IZF_EXACT;
+    op[11].law = 1u; op[11].kind = IZF_EXACT;
+    nf = izf_follow(op, 12u, lead, tab, 64u, &np, &na);
+    n++; if (nf != 1u || lead[2] != 0) { fail++; printf("ZFT569 Folger: nf=%u lead[2]=%d\n", nf, lead[2]); }
+    n++; if (np != 1u || lead[3] != 0) { fail++; printf("ZFT569 interp_pass: np=%u lead[3]=%d\n", np, lead[3]); }
+    n++; if (na != 1u || lead[6] != -1) { fail++; printf("ZFT569 mehrdeutig: na=%u lead[6]=%d\n", na, lead[6]); }
+    n++; if (lead[7] != -1 || lead[9] != -1) { fail++; printf("ZFT569 ohne Leiter: lead[7]=%d lead[9]=%d\n", lead[7], lead[9]); }
+    n++; if (lead[10] != -1 || lead[11] != -1) { fail++; printf("ZFT569 Ziel/Korrektur: lead[10]=%d lead[11]=%d\n", lead[10], lead[11]); }
+    n++; if (lead[0] != -1 || lead[1] != -1 || lead[4] != -1 || lead[8] != -1) { fail++; printf("ZFT569 Leiter selbst als Folger\n"); }
+    /* volle Tabelle: Gruppen ueber hb/2 werden nicht erfasst (kein Haengen) */
+    {
+        static float Mx[40][16];
+        izf_op_t ox[40];
+        int lx[40];
+        izf_slot_t tx[8];
+        unsigned a = 0, b = 0;
+        memset(ox, 0, sizeof ox);
+        for (k = 0; k < 40; k++) {
+            memcpy(Mx[k], M[0], sizeof Mx[k]); Mx[k][13] = (float)k;
+            ox[k].rtv = &tgt[0]; ox[k].dsv = &dsv[0]; ox[k].mvp = Mx[k / 2]; ox[k].kind = (k & 1) ? IZF_EXACT : IZF_LERP;
+            ox[k].m0 = (k & 1) ? NULL : N0[0];
+        }
+        nf = izf_follow(ox, 40u, lx, tx, 8u, &a, &b);
+        n++; if (nf != 4u) { fail++; printf("ZFT569 volle Tabelle: nf=%u (erwartet 4)\n", nf); }
+    }
+    printf("ZFT569 (W569): %d Faelle (Folger, interp_pass, mehrdeutig, ohne Leiter, Ziel/Korrektur, Leiter, volle Tabelle): %d Fehler\n",
+           n, fail);
     g_fail += fail;
 }
 
@@ -2362,8 +2515,8 @@ static void test_ovlloclock(void)
         { "monitor_view", "ovl.ll_cockpit" }, { "cockpit_persp", "ovl.ll_cockpit" }, { "hud_label_avoid", "ovl.ll_cockpit" },
         { "aim_turn", "ovl.ll_assist" }, { "replay_label", "ovl.ll_replay" },
         { "sb_allied_squads", "ovl.ll_assist" }, /* W424; W440: aim_assist/auto_gear frei mit Hinweis (unten) */
-        { "watermark_media", "ovl.ll_replay" }, { "replay_fx_live", "ovl.ll_replay" }, { "remaster", "ovl.ll_packs" },
-        { "hd_textures", "ovl.ll_packs" }, { "vr_enable", "ovl.ll_vr" }, { "vr_preset", "ovl.ll_vr" },
+        { "watermark_media", "ovl.ll_replay" }, { "replay_fx_live", "ovl.ll_replay" },
+        { "vr_enable", "ovl.ll_vr" }, { "vr_preset", "ovl.ll_vr" },
         { "save_lock", "ovl.ll_savelock" }, { "ssao", "ovl.ll_post" }, /* W465: Leuchten/Licht/Farbe frei */
     };
     static const char *const freek[] = { "cockpit_glow", "cockpit_spill", "cockpit_light", "color_sat", "color_gain", /* W465 */
@@ -2371,7 +2524,8 @@ static void test_ovlloclock(void)
                                          "light_cockpit", "bloom_strength", "shade_shadow", "aa_mode", "world_sharpen",
                                          "fx_soft", "fx_light_cockpit", "mouse_mode", "mouse_sens", "stick_aim",
                                          "sbc_mouse_off", "menu_pause", "volume_master", "volume_voice",
-                                         "auto_gear" /* W441 */, "", NULL };
+                                         "auto_gear" /* W441 */, "remaster", "hd_textures", "hd_scale" /* W539 */,
+                                         "monitor_quality" /* W539 */, "", NULL };
     static const char *const edge[] = { "edge_mode", "edge_fade_width", "edge_fade_strength" };
     int fail = 0, n = 0, k, w;
     const char *r;
@@ -2466,6 +2620,15 @@ static void eye448_refs(float p[4][4], float z0, float z1, float z2, float z3)
     z[0] = z0; z[1] = z1; z[2] = z2; z[3] = z3;
     for (q = 0; q < 4; q++) { p[q][0] = 10.0f * (float)q; p[q][1] = 5.0f; p[q][2] = z[q]; p[q][3] = 1.0f; }
 }
+/* W564 OVERLAY-SKIN: XFONT-Bitmap -> TrueType (synthetische Schrift), GDI muss die Familie annehmen und Text zeichnen */
+static void test_ovsttf(void)
+{
+    char msg[160];
+    int rc = ovs_ttf_selftest(msg, sizeof msg);
+    printf("  ovs_ttf: %s\n", msg);
+    if (rc) { printf("FAIL ovs_ttf (%d)\n", rc); g_fail++; }
+}
+
 static void test_eye448(void)
 {
     /* Kamera blickt entlang +z: Clip-w = z (Spalte 3 = (0,0,1,0)), dazu ein Versatz je Tick (Huelse fliegt). */
@@ -2652,6 +2815,27 @@ static void test_bloomlag(void)
         n++; if (e1 < 0.999f || e4 < 0.999f) { fail++; }
     }
     printf("BLOOMLAG (W507): %d Faelle (Klassen, Schalter nur Enhanced-Bloom, Gleichgewicht, 90 %%-Zeit Original/k=4, 8 Bit, Saettigung): %d Fehler\n", n, fail);
+    g_fail += fail;
+}
+
+/* ---------- W563 LOC-LIGHTS (#147): z-Versatz der P2-Erkennung (render_vsh_zadd.h) ----------
+ * LoC-Effekt-Sprites (Cockpit-Lampen) addieren cK.xxxx auf oPos.z. Ohne Erweiterung (SB) nur zzzz wie bisher;
+ * mit Erweiterung x/y/w als Komponente; Mischswizzles bleiben alter Pfad. Rechnung: Clip-z = DP4(z-Zeile) + c[comp]. */
+static void test_vsh_zadd(void)
+{
+    int n = 0, fail = 0;
+    const float c[4] = { 3.5f, -2.0f, 7.25f, 9.0f };
+    const float row[4] = { 0.0f, -0.1822f, -0.9833f, 8.3594f }, v[4] = { 4.0f, -2.0f, 0.0f, 1.0f };
+    float dz = row[0] * v[0] + row[1] * v[1] + row[2] * v[2] + row[3] * v[3];
+    n++; if (vsh_zadd_comp(0xAAu, 0) != 2 || vsh_zadd_comp(0xAAu, 1) != 2) { fail++; }   /* zzzz immer */
+    n++; if (vsh_zadd_comp(0x00u, 0) != -1 || vsh_zadd_comp(0x55u, 0) != -1 || vsh_zadd_comp(0xFFu, 0) != -1) { fail++; } /* SB: wie bisher */
+    n++; if (vsh_zadd_comp(0x00u, 1) != 0 || vsh_zadd_comp(0x55u, 1) != 1 || vsh_zadd_comp(0xFFu, 1) != 3) { fail++; } /* LoC */
+    n++; if (vsh_zadd_comp(0x1Bu, 1) != -1 || vsh_zadd_comp(0x0Au, 1) != -1) { fail++; } /* Identitaet/gemischt: alter Pfad */
+    n++; if (vsh_zadd_value(c, 2) != 7.25f || vsh_zadd_value(c, 0) != 3.5f || vsh_zadd_value(c, 3) != 9.0f) { fail++; }
+    n++; if (vsh_zadd_value(c, -1) != 7.25f) { fail++; } /* unbekannt: z wie bisher */
+    n++; if (fabsf((dz + vsh_zadd_value(c, vsh_zadd_comp(0x00u, 1))) - (dz + 3.5f)) > 1e-6f) { fail++; }
+    printf("VSHZADD (W563): %d Faelle (zzzz immer, xxxx/yyyy/wwww nur LoC, Mischswizzle alter Pfad, Wert je Komponente): %d Fehler\n",
+           n, fail);
     g_fail += fail;
 }
 
@@ -3281,8 +3465,10 @@ int main(int argc, char **argv)
     test_ps();
     test_cpersp();
     test_texzero();
+    test_atlas();
     test_bbcam();
     test_tree506(); /* W506 ISSUE-105 */
+    test_zft569(); /* W569 LOC-ZFIGHT */
     test_camfit();
     test_locaim();
     test_locaa(); /* W442 */
@@ -3299,6 +3485,7 @@ int main(int argc, char **argv)
     test_eye448(); /* W448 */
     test_sblook(); /* W459 */
     test_bloomlag(); /* W507 */
+    test_vsh_zadd(); /* W563 */
     test_postscene(); /* W509 */
     test_visqz(); /* W477 */
     test_linescale();
@@ -3307,6 +3494,7 @@ int main(int argc, char **argv)
     test_texbudget();
     test_locmenu();
     test_ovlloclock(); /* W416 */
+    test_ovsttf(); /* W564 */
     printf("== ERGEBNIS: %d Fehler\n", g_fail);
     return g_fail ? 1 : 0;
 }

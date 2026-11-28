@@ -145,7 +145,14 @@ static int wm_upload(void)
     return 1;
 }
 
+static void sb_wm_draw_w564(ID3D11RenderTargetView *rtv, int save);
 void sb_wm_draw(ID3D11RenderTargetView *rtv, int save)
+{
+    const ovs_theme_t *sc = ovs_theme_scope(OVS_SKIN_STEELBOUND); /* W564: Wasserzeichen bleibt in allen Skins gleich */
+    sb_wm_draw_w564(rtv, save);
+    ovs_theme_unscope(sc);
+}
+static void sb_wm_draw_w564(ID3D11RenderTargetView *rtv, int save)
 {
     unsigned x0, y0;
     if (!sb_wm_on() || !rtv || !g_ctx || !g_dev) { return; }
@@ -161,7 +168,15 @@ void sb_wm_restore(void)
     sb_ovl_save_put(&wm_save);
 }
 
+static int sb_wm_blend_bgr_w564(unsigned char *bgr, unsigned w, unsigned h);
 int sb_wm_blend_bgr(unsigned char *bgr, unsigned w, unsigned h)
+{
+    const ovs_theme_t *sc = ovs_theme_scope(OVS_SKIN_STEELBOUND); /* W564: Wasserzeichen bleibt in allen Skins gleich */
+    int r = sb_wm_blend_bgr_w564(bgr, w, h);
+    ovs_theme_unscope(sc);
+    return r;
+}
+static int sb_wm_blend_bgr_w564(unsigned char *bgr, unsigned w, unsigned h)
 {
     unsigned x0, y0, x, y;
     if (!sb_wm_on() || !bgr) { return 0; }

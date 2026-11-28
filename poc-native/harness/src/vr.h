@@ -64,6 +64,7 @@ int sb_vr_preview_show(void *A, void *B, float t);
  * Simulation (Ziffernblock 4/6/8/2, 5). 1 = verbraucht. */
 int sb_vr_wndproc(unsigned msg, unsigned wp, long lp);
 void sb_vr_recenter(const char *why); /* ESC-Menue / Taste */
+int sb_vr_active(void); /* W560: 1 = VR an (vr_mode != 0) */
 /* ESC-Menue: Werte lesen/aendern (Sitzhoehe mm, Massstab %, IPD 1/10 mm). */
 const char *sb_vr_state_text(void);
 /* W145 DIAG(LOADLOCK): Tid des OpenXR-Threads (0 = keiner) fuer den Halter-Stack. */

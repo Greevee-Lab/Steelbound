@@ -33,7 +33,6 @@ static __inline const char *sb_ovl_loc_lock(const char *key, int loc, int wide16
     static const char *const kMonFx[] = { "monitor_fx", "monitor_grain", "monitor_glitch", NULL };
     static const char *const kAssist[] = { "aim_turn", "sb_allied_squads", NULL }; /* + W424; W440: aim_assist/auto_gear frei */
     static const char *const kReplay[] = { "replay_label", "replay_logo", "watermark_media", "replay_fx_live", NULL };
-    static const char *const kPacks[] = { "remaster", "hd_textures", "hd_scale", NULL };
     static const char *const kSave[] = { "save_lock", NULL };
     static const char *const kEdge[] = { "edge_mode", "edge_fade_width", "edge_fade_strength", NULL };
     /* W465 LOC-ENHANCED: Cockpit-Leuchten/-Licht und Farbe laufen in LoC (eigene Szenenerkennung,
@@ -44,7 +43,7 @@ static __inline const char *sb_ovl_loc_lock(const char *key, int loc, int wide16
     if (sb_ovl_ll_is(key, kMonFx)) { return "ovl.ll_monfx"; }
     if (sb_ovl_ll_is(key, kAssist)) { return "ovl.ll_assist"; }
     if (sb_ovl_ll_is(key, kReplay)) { return "ovl.ll_replay"; }
-    if (sb_ovl_ll_is(key, kPacks)) { return "ovl.ll_packs"; }
+    /* W539 LOC-TEXPACK: HD-Texturen (remaster/hd_textures/hd_scale) sind in LoC frei (eigene LoC-Pakete) */
     if (strncmp(key, "vr_", 3) == 0) { return "ovl.ll_vr"; }
     if (sb_ovl_ll_is(key, kSave)) { return "ovl.ll_savelock"; }
     if (sb_ovl_ll_is(key, kPost)) { return "ovl.ll_post"; }

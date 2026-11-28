@@ -13,6 +13,7 @@
 #include "loc_hostmig.h" /* W520 */
 #include "loc_replayctl.h" /* W457 */
 #include "loc_lobbywidget.h" /* W460 */
+#include "loc_solo.h" /* W555 */
 #include "render_qa.h" /* W358: g_rq_active */
 #include "render_sblook.h" /* W459 */
 #include "loc_postscene.h" /* W509 */
@@ -101,6 +102,7 @@ void loc_render_frame(unsigned f)
         loc_sync_frame(f); /* W297: Testfolge loc_steps (nur mit loc_sync=1 geparst) */
         loc_net_lobby_frame(f); /* W350: DIAG Lobby-Belegung (nur loc_net_diag=1) */
         loc_hostmig_frame(f); /* W520 HOSTMIG: Host-Wechsel (Hinweis, Neuaufbau der Spiel-Session) */
+        loc_solo_frame(f); /* W555 SOLO-MODE: Solo-Session endet mit neuer Session/Beitritt */
         loc_lobbylist_frame(f); /* W443 LOC-LOBBY-LIST: Modus/Ping je Zeile der Suchliste */
         loc_netpanel_frame(f); /* W447 LOC-NET-AUTO: Netz-Panel in der Lobby */
         loc_rpc_frame(f); /* W457 LOC-REPLAY-CTRL: Replay-Viewer (Zustand, Bedienhilfe) */

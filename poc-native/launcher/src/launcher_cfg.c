@@ -39,6 +39,8 @@ void lcfg_defaults(launcher_settings_t *s)
     s->audio_live = 1;
     s->volume_master = s->volume_music = s->volume_sfx = s->volume_voice = 100; /* W303 AUDIO-VOLUME */
     s->audio_hrtf = 0; /* W356: Lautsprecher (Kopfhoerer-HRTF nur auf Wunsch) */
+    s->overlay_skin = 0; /* W564: Steelbound */
+    s->overlay_scheme = 0; /* W564b: Default */
     s->aspect_mode = 1; /* W47: Pillarbox + Hor+, nie strecken (S3.10) */
     s->input_profile[0] = '\0'; /* W78: leer = Legacy-Tastatur */
     s->sbc_usb = 0;             /* W78: USB-Controller aus */
@@ -68,7 +70,9 @@ void lcfg_defaults(launcher_settings_t *s)
     s->gfx_preset_rev = SB_GP_REV; /* W296: neuer Stand; Laden der Nutzer-cfg setzt vorher 0 (app_load_effective, Profile) */
     s->window_mode = 0;         /* W81: Fenster (Client-Standard) */
     s->fs_hz = 0;               /* W81: Desktop-Rate */
-    s->mouse_mode = 1;          /* W87: Spieler-Standard absolut */
+    s->screen[0] = '\0';        /* W546 (#138): Hauptbildschirm */
+    s->gpu_pref = 0;            /* W551: Grafikchip waehlt Windows (wie bisher) */
+    s->mouse_mode = 1;         /* W87: Spieler-Standard absolut */
     s->mouse_sens = 4;          /* W87: wie Client-Standard (hcfg) */
     s->edge_mode = 1;           /* W278 ORIG-FLAG (Nutzer 15.11.): 4:3 mit schwarzen Balken = Original (vorher 2 = Abdunklung, 5.11.); Test-cfg bleibt 0 */
     s->edge_fade_width = 8;    /* Nutzer 14.11.: 8 % (vorher 10 %, 5.11.); gilt, sobald jemand Breitbild (Abdunklung) waehlt */
@@ -84,6 +88,7 @@ void lcfg_defaults(launcher_settings_t *s)
     s->postfx = 0;
     memset(s->fx, 0, sizeof s->fx); /* W173: Effekte = Original (wie hcfg) */
     s->monitor_grain = 100;     /* W105: Original */
+    s->monitor_quality = 0;     /* W539: Original */
     s->monitor_glitch = 100;    /* W105: Original */
     s->monitor_fx = 1;          /* W252: Original (wie hcfg) */
     s->vr_enable = 0;           /* W134 VR-PROTO: Standard aus */
@@ -584,6 +589,10 @@ static void set_key(launcher_settings_t *s, const char *k, const char *v)
         s->audio_live = atoi(v);
     } else if (strcmp(k, "audio_hrtf") == 0) { /* W356 */
         s->audio_hrtf = atoi(v) ? 1 : 0;
+    } else if (strcmp(k, "overlay_scheme") == 0) { /* W564b, 0..5 (sonst Default) */
+        s->overlay_scheme = (atoi(v) >= 0 && atoi(v) <= 5) ? atoi(v) : 0;
+    } else if (strcmp(k, "overlay_skin") == 0) { /* W564 OVERLAY-SKIN, 0..2 (sonst Steelbound) */
+        s->overlay_skin = (atoi(v) >= 0 && atoi(v) <= 2) ? atoi(v) : 0;
     } else if (strcmp(k, "volume_master") == 0 || strcmp(k, "volume_music") == 0 || /* W303 AUDIO-VOLUME */
                strcmp(k, "volume_sfx") == 0 || strcmp(k, "volume_voice") == 0) {
         int vol = atoi(v); /* 0..100 klemmen (wie hcfg) */
@@ -695,6 +704,15 @@ static void set_key(launcher_settings_t *s, const char *k, const char *v)
         s->window_mode = atoi(v);
     } else if (strcmp(k, "fs_hz") == 0) {
         s->fs_hz = atoi(v);
+    } else if (strcmp(k, "screen") == 0) { /* W546 (#138): nur druckbares ASCII (GDI-Name), sonst Hauptbildschirm */
+        size_t i, n = strlen(v);
+        s->screen[0] = '\0';
+        if (n < sizeof s->screen) {
+            for (i = 0; i < n && v[i] > ' ' && v[i] < 127; i++) {}
+            if (i == n) { strcpy_s(s->screen, sizeof s->screen, v); }
+        }
+    } else if (strcmp(k, "gpu_pref") == 0) { /* W551: nur 0/1 (Client: hcfg W370), sonst Standard */
+        s->gpu_pref = atoi(v) == 1 ? 1 : 0;
     } else if (strcmp(k, "mouse_mode") == 0) {
         /* W87: absolute|relative (wie hcfg, auch 1/0) */
         s->mouse_mode = (_stricmp(v, "absolute") == 0 ||
@@ -727,6 +745,9 @@ static void set_key(launcher_settings_t *s, const char *k, const char *v)
         s->ultrawide = atoi(v) ? 1 : 0;
     } else if (strcmp(k, "postfx") == 0) {
         s->postfx = atoi(v) ? 1 : 0;
+    } else if (strcmp(k, "monitor_quality") == 0) { /* W539 MONITOR-Q */
+        s->monitor_quality = atoi(v);
+        if (s->monitor_quality < 0 || s->monitor_quality > 3) { s->monitor_quality = 0; }
     } else if (strcmp(k, "monitor_grain") == 0) {
         s->monitor_grain = atoi(v);
     } else if (strcmp(k, "monitor_glitch") == 0) {
@@ -847,6 +868,8 @@ static const char *kManaged[][2] = {
     { "volume_master", "audio" },   { "volume_music", "audio" }, /* W303 AUDIO-VOLUME */
     { "volume_sfx", "audio" },      { "volume_voice", "audio" },
     { "audio_hrtf", "audio" }, /* W356 */
+    { "overlay_skin", "overlay" }, /* W564 */
+    { "overlay_scheme", "overlay" }, /* W564b */
     { "input_profile", "input" },  { "sbc_usb", "input" },
     { "sbc_mouse_off", "input" }, /* W128 */
     { "aim_assist", "input" },     { "auto_gear", "input" }, /* W218, W236 */
@@ -867,7 +890,9 @@ static const char *kManaged[][2] = {
     { SB_GP_REV_KEY, "render" }, /* W296 PRESET-ORIG: Stand der Preset-Tabelle (immer SB_GP_REV) */
     { LCFG_KEY_GFX_CUSTOM, "render" }, /* W476: Custom ausdruecklich gewaehlt (nur Launcher) */
     { "window_mode", "display" },   { "fs_hz", "display" },
-    { "mouse_mode", "input" },      { "mouse_sens", "input" },
+    { "screen", "display" }, /* W546 (#138) */
+    { "gpu_pref", "display" }, /* W551: Grafikchip */
+    { "mouse_mode", "input" },     { "mouse_sens", "input" },
     { "edge_mode", "render" },      { "edge_fade_width", "render" }, /* W107 */
     { "edge_fade_strength", "render" },
     { "cockpit_persp", "render" }, /* W191 */
@@ -880,6 +905,7 @@ static const char *kManaged[][2] = {
     { "hd_scale", "remaster" },     { "fx_enhanced", "remaster" },
     { "ultrawide", "remaster" },    { "postfx", "remaster" },
     { "monitor_grain", "render" },  { "monitor_glitch", "render" },
+    { "monitor_quality", "render" }, /* W539 */
     { "monitor_fx", "render" }, /* W252: gehoert zum Grafik-Preset */
     /* W131 SHADER-OPT2 (Reihenfolge = kShxKey) */
     { "shading", "render" },        { "world_fog", "render" },
@@ -958,6 +984,8 @@ static void key_value(const launcher_settings_t *s, const char *k,
         else { _snprintf_s(out, cap, _TRUNCATE, "%d", n); }
     } else if (strcmp(k, "input_profile") == 0) {
         strcpy_s(out, cap, s->input_profile);
+    } else if (strcmp(k, "screen") == 0) { /* W546 (#138): leer = Hauptbildschirm */
+        strcpy_s(out, cap, s->screen);
     } else if (strcmp(k, "mouse_mode") == 0) {
         strcpy_s(out, cap, s->mouse_mode ? "absolute" : "relative");
     } else if (strcmp(k, "stick_aim") == 0) { /* W271 */
@@ -988,6 +1016,10 @@ static void key_value(const launcher_settings_t *s, const char *k,
             v = s->audio_live;
         } else if (strcmp(k, "audio_hrtf") == 0) { /* W356 */
             v = s->audio_hrtf ? 1 : 0;
+        } else if (strcmp(k, "overlay_scheme") == 0) { /* W564b */
+            v = (s->overlay_scheme >= 0 && s->overlay_scheme <= 5) ? s->overlay_scheme : 0;
+        } else if (strcmp(k, "overlay_skin") == 0) { /* W564 */
+            v = (s->overlay_skin >= 0 && s->overlay_skin <= 2) ? s->overlay_skin : 0;
         } else if (strcmp(k, "volume_master") == 0) { /* W303 AUDIO-VOLUME */
             v = s->volume_master < 0 ? 0 : (s->volume_master > 100 ? 100 : s->volume_master);
         } else if (strcmp(k, "volume_music") == 0) {
@@ -1052,6 +1084,8 @@ static void key_value(const launcher_settings_t *s, const char *k,
             v = s->window_mode;
         } else if (strcmp(k, "fs_hz") == 0) {
             v = s->fs_hz;
+        } else if (strcmp(k, "gpu_pref") == 0) { /* W551 */
+            v = s->gpu_pref ? 1 : 0;
         } else if (strcmp(k, "mouse_sens") == 0) {
             v = s->mouse_sens;
         } else if (strcmp(k, "edge_mode") == 0) { /* W107 */
@@ -1078,6 +1112,8 @@ static void key_value(const launcher_settings_t *s, const char *k,
             v = s->ultrawide;
         } else if (strcmp(k, "postfx") == 0) {
             v = s->postfx;
+        } else if (strcmp(k, "monitor_quality") == 0) { /* W539 */
+            v = s->monitor_quality;
         } else if (strcmp(k, "monitor_grain") == 0) {
             v = s->monitor_grain;
         } else if (strcmp(k, "monitor_glitch") == 0) {

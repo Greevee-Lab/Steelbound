@@ -103,9 +103,11 @@ add_library(sb_emu SHARED
   src/render_rtt.c
   src/render_diag.c
   src/render_fx.c
+  src/render_zft.c
   src/render_line.c
   src/render_mfx.c
   src/render_shfx.c
+  src/render_monq.c
   src/render_fx_rem.c
   src/render_bloom.c
   src/render_d3ddbg.c
@@ -175,9 +177,12 @@ add_library(sb_emu SHARED
   src/loc_chatnet.c
   src/loc_lobbylist.c
   src/loc_hostmig.c
+  src/loc_solo.c # W555 SOLO-MODE (#144)
   src/loc_netpanel.c
   src/loc_replayctl.c
   src/loc_lobbywidget.c
+  src/loc_menuinfo.c # W541 MENU-WIDGET: Kampagnenkarte (Feldbesitz, Frontlinie)
+  src/loc_menuwidget.c # W541: Zeichnung der Hauptmenue-Uebersicht
   src/loc_lsarb.c
   src/loc_lsarb_game.c
   src/krnl_loc.c
@@ -185,6 +190,9 @@ add_library(sb_emu SHARED
   src/sb_savecheck.c
   src/sb_overlay.c
   src/overlay_style.c
+  src/overlay_theme.c # W564 OVERLAY-SKIN: Skin-Tabellen
+  src/ovs_gamefont.c # W564: Spielschriften zur Laufzeit
+  src/ovs_ttf.c # W564: XFONT-Bitmap -> TrueType
   src/sb_pause.c
   src/render_photo.c
   src/render_reproj.c
@@ -235,7 +243,8 @@ target_sources(sb_emu PRIVATE src/loc_net.c src/loc_net_core.c src/loc_netsim.c 
 set(SB_LOC_TUN_FULL src/loc_tun.c src/loc_tun_link.c src/loc_tun_wire.c src/loc_tun_lobby.c src/loc_tun_pub.c
     src/loc_tun_lan.c # W454 LOC-LAN-MODE: Entdeckung im LAN (ohne steelnet)
     src/loc_tun_live.c # W482 LIVE-MATCH: Xbox-Live-Sessions ueber steelnet
-    src/loc_tun_netrep.c) # W496 NET-TELEMETRY: Netzbericht an steelnet (nur mit Zustimmung)
+    src/loc_tun_netrep.c # W496 NET-TELEMETRY: Netzbericht an steelnet (nur mit Zustimmung)
+    src/loc_tun_menu.c) # W541 MENU-WIDGET: menu_info (Lobby-Uebersicht + Kampagne fuer das Hauptmenue-Widget)
 if(SB_EDITION_COMMUNITY AND SB_LOC_PLAY)
   if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/loc_tun.c)
     message(FATAL_ERROR "SB_LOC_PLAY=ON braucht src/loc_tun.c (Community-Export ab W389 bzw. 0.3.0)")
@@ -336,6 +345,7 @@ add_executable(input_selftest
   src/input_despike.c
   src/input_tap.c
   src/input_sbc_usb.c
+  src/sbc_fixture.c # W558: Aussetzer-Fixture (Block W558)
   src/loc_rbi.c
 )
 target_include_directories(input_selftest PRIVATE src)
@@ -404,6 +414,7 @@ add_executable(loc_net_selftest
   ${SB_LOC_SEC_SRC}
   src/sb_sha256.c
   src/sb_crashtel.c # W522
+  src/loc_menuinfo.c # W541
 )
 target_include_directories(loc_net_selftest PRIVATE src)
 target_link_libraries(loc_net_selftest PRIVATE sb_bearssl ws2_32 winmm bcrypt secur32 crypt32)
@@ -486,12 +497,13 @@ target_compile_options(loc_rbi_selftest PRIVATE /W3)
 # community ohne (Vektoren zur Laufzeit aus der eigenen default.xbe) -> beide.
 add_executable(render_selftest
   src/render_selftest.c
+  src/ovs_ttf.c # W564: TrueType-Bau (synthetisch)
   src/render_vsh.c
   src/render_vshgen.c
   src/render_psgen.c
 )
 target_include_directories(render_selftest PRIVATE src)
-target_link_libraries(render_selftest PRIVATE d3d11)
+target_link_libraries(render_selftest PRIVATE d3d11 gdi32)
 target_compile_options(render_selftest PRIVATE /W3)
 
 # W219 WATERMARK: Release-Version fuer das Alpha-Wasserzeichen (make_alpha.py

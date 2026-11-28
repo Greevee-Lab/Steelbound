@@ -100,7 +100,10 @@ typedef struct {
     int joy_cal;               /* W312: --joy-shot --joy-cal (Kalibrierung im Bild) */
     int bind_wheeldemo;        /* W260: --bind-shot=wheel (Mausrad-Beispiel) */
     int bind_combodemo;        /* W365: --bind-shot=combo (Kombination + Tastenname) */
+    int bind_gearzdemo;        /* W546 (#124): --bind-shot=gearz (Ganghebel aus Achsen-Zonen, Beispielgeraet) */
+    int bind_togdemo;          /* W552 (#127): --bind-shot=togstate (Kippschalter als Schalter mit Zustand) */
     int bind_stickdemo;        /* W271: --bind-shot=stick (Stick wie eine Maus) */
+    int bind_vrdemo;           /* W560: --bind-shot=vrdev (VR-Zentrieren auf Pad/Joystick/Original-Controller) */
     int bind_sel;              /* W159: shot=3 Element-Index vorwaehlen + in
                                 * Sicht scrollen (-1 = Standard: erstes) */
     char state[32];            /* W171: --ui-shot --state NAME (Regelzustand,
@@ -152,6 +155,7 @@ void w365_gui_selftest(const char *client_override, int *pass, int *fail); /* W3
 int w432_fixture_plug(int acc, int thr_unk);
 void w432_fixture_tick(int t, int dev, int obj, long peak, int btn, long noise);
 void w432_gui_selftest(const char *client_override, int *pass, int *fail);
+void w560_gui_selftest(const char *client_override, int *pass, int *fail); /* W560: vr_recenter auf Geraeten */
 void w419_gui_selftest(const char *client_override, int *pass, int *fail); /* W419 CTRL-EXPORT */
 void w438_gui_selftest(const char *client_override, int *pass, int *fail); /* W438 CTRL-RESET-040 */
 void w430_selftest(int *pass, int *fail); /* W430 CTRL-IMPORT-FUZZ */

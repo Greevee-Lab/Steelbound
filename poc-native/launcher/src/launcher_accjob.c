@@ -1,0 +1,117 @@
+/* launcher_accjob.c - W543 AV-MOTW: Ausfuehrung eines Konto-Auftrags (s. launcher_acchelp.h, lach_job).
+ *
+ * Bis W543 lag dieser Code nur im Hilfsprogramm sb_account.exe (W537). Seit W543 fuehrt der Launcher die Auftraege
+ * standardmaessig selbst aus (SB_ACCOUNT_HELPER=OFF, im Hintergrund-Thread des Aufrufers): ein kleines, fensterloses
+ * Programm mit Netz + DPAPI + Loopback-Empfaenger, das der Launcher alle paar Sekunden unsichtbar startet, wurde von
+ * Microsoft Defender als Trojaner eingestuft (0.6.4). Mit SB_ACCOUNT_HELPER=ON bleibt der W537-Weg (gleicher Code).
+ * Quelltext ASCII. */
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include "launcher_acchelp.h"
+#include "launcher_account.h"
+#include "launcher_camp.h"
+
+static void fail(char *err, size_t ecap, const char *code)
+{
+    strcpy_s(err, ecap, code);
+}
+
+/* Auftrag ausfuehren. Rueckgabe rc (0 ok), err gesetzt bei Fehler. */
+static int job_run(const lach_shm_t *q, lach_res_t *res, char *err, size_t ecap, volatile long *cancel,
+                   lacc_url_fn open_url)
+{
+    lacc_srv_t srv;
+    lacc_store_t st;
+    int rc = 1;
+    const char *dir = q->dir;
+    memset(&st, 0, sizeof st);
+    err[0] = '\0';
+    if (strcmp(q->op, "ping") == 0) return 0;
+#if (defined(SB_TEST_HOOKS) && SB_TEST_HOOKS) || (defined(SB_LAUNCHER_SELFTEST) && SB_LAUNCHER_SELFTEST)
+    if (strcmp(q->op, "wait") == 0) { /* Selbsttest (lach_selftest): bis Abbruch bzw. Frist warten, hoechstens 30 s */
+        ULONGLONG t0 = GetTickCount64();
+        int i;
+        for (i = 0; i < 3000 && !*cancel && GetTickCount64() - t0 < (ULONGLONG)q->timeout_ms; i++) Sleep(10);
+        fail(err, ecap, *cancel ? "cancel" : "timeout");
+        return 1;
+    }
+#endif
+    if (strcmp(q->op, "camp") == 0) { /* Kampagnen-Erreichbarkeit (reines TCP, W534) */
+        int to = q->timeout_ms > 2500 ? q->timeout_ms - 2000 : 500; /* Frist des Aufrufers minus Reserve */
+        if (to > 15000) to = 15000;
+        return lcamp_probe(q->k, to, err, ecap);
+    }
+    if (strcmp(q->op, "info") == 0) { /* Kopf-Chip: GET /v1/info */
+        rc = lacc_probe(&res->probe);
+        if (rc != 0) strcpy_s(err, ecap, res->probe.error[0] ? res->probe.error : "net");
+        return rc;
+    }
+    if (!dir[0]) {
+        fail(err, ecap, "bad");
+        return 1;
+    }
+    if (lacc_store_load(dir, &st) != 1) memset(&st, 0, sizeof st);
+    if (strcmp(q->op, "load") == 0) { /* oeffentliche Felder (Ergebnis st, s. lach_job) */
+        SecureZeroMemory(&st, sizeof st);
+        return 0;
+    }
+    if (strcmp(q->op, "recovery-show") == 0 || strcmp(q->op, "game-auth") == 0) {
+        if (!st.have) {
+            fail(err, ecap, "no_account");
+        } else if (q->op[0] == 'r') {
+            lacc_recovery_code(st.account, st.key, res->code, sizeof res->code);
+            rc = 0;
+        } else {
+            lacc_game_auth(&st, (long long)time(NULL), res->auth, sizeof res->auth);
+            rc = 0;
+        }
+        SecureZeroMemory(&st, sizeof st);
+        return rc;
+    }
+    if (strcmp(q->op, "lobbies") == 0) {
+        rc = lacc_lobbies(st.have ? &st : NULL, &res->lob);
+        if (rc != 0) strcpy_s(err, ecap, res->lob.error[0] ? res->lob.error : "bad");
+        SecureZeroMemory(&st, sizeof st);
+        return rc;
+    }
+    lacc_server(&srv);
+    if (strcmp(q->op, "status") == 0) rc = lacc_op_status(&srv, &st, &res->status, err, ecap);
+    else if (strcmp(q->op, "check") == 0) rc = lacc_op_check(&srv, q->a, &res->avail, err, ecap);
+    else if (strcmp(q->op, "create") == 0) rc = lacc_op_create_gt(&srv, dir, q->a, q->c, &st, &res->gts, err, ecap);
+    else if (strcmp(q->op, "gtcheck") == 0)
+        rc = lacc_op_gamertag_check(&srv, q->a[0] ? q->a : NULL, q->c[0] ? q->c : NULL, &res->gtc, err, ecap);
+    else if (strcmp(q->op, "gtset") == 0) rc = lacc_op_gamertag_set(&srv, &st, q->a, &res->gts, err, ecap);
+    else if (strcmp(q->op, "discord-link") == 0 || strcmp(q->op, "discord-login") == 0) {
+        int to = q->timeout_ms > 7000 ? q->timeout_ms - 5000 : 180000; /* Frist des Aufrufers minus Reserve */
+        lacc_url_fn prev = g_lacc_open_url;
+        g_lacc_open_url = open_url; /* Browser: geprueft im Launcher (launcher_acchelp.c) */
+        rc = lacc_op_discord(&srv, dir, strcmp(q->op, "discord-login") == 0, &st, to, cancel, err, ecap);
+        g_lacc_open_url = prev;
+    } else if (strcmp(q->op, "login-set") == 0) rc = lacc_op_login_set(&srv, &st, q->a, q->b, err, ecap);
+    else if (strcmp(q->op, "login") == 0) rc = lacc_op_login(&srv, dir, q->a, q->b, &st, err, ecap);
+    else if (strcmp(q->op, "transfer") == 0) rc = lacc_op_transfer(&srv, dir, q->a, &st, err, ecap);
+    else if (strcmp(q->op, "recovery") == 0) rc = lacc_op_recovery(&srv, dir, q->a, &st, err, ecap);
+    else if (strcmp(q->op, "delete") == 0) rc = lacc_op_delete(&srv, dir, &st, err, ecap);
+    else fail(err, ecap, "bad");
+    SecureZeroMemory(&st, sizeof st);
+    if (rc != 0 && !err[0]) fail(err, ecap, "bad");
+    return rc;
+}
+
+int lach_job(const lach_shm_t *q, lach_res_t *res, char *err, size_t ecap, volatile long *cancel,
+             lacc_url_fn open_url)
+{
+    volatile long never = 0;
+    int rc;
+    memset(res, 0, sizeof *res);
+    rc = job_run(q, res, err, ecap, cancel ? cancel : &never, open_url);
+    if (q->dir[0]) { /* Schluesseldatei nach dem Auftrag: nur oeffentliche Felder an die Oberflaeche */
+        res->st_load = lacc_store_load(q->dir, &res->st);
+        SecureZeroMemory(res->st.key, sizeof res->st.key);
+    }
+    res->filled = 1;
+    return rc;
+}

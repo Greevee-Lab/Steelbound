@@ -2367,6 +2367,24 @@ static void joy_cal_status(HWND hd, const char *u8)
     ui_settext(bctl(hd, IDJ_CSTAT), u8);
 }
 
+/* W546 (#125): Schalter im Joystick-Dialog. ui_checked/ui_set_checked suchen nur Elemente des Hauptfensters
+ * (ui_find: parent == g_hwnd) - "Invertieren"/"Ohne Mitte" liessen sich deshalb nie umschalten und wurden nie
+ * gespeichert. Hier ueber das Dialog-Fenster (wie IDB_JINV im Belegungs-Dialog). */
+static int jc_checked(int id)
+{
+    uictl_t *u = g_joy_dlg_hd ? ui_by_hwnd(bctl(g_joy_dlg_hd, id)) : NULL;
+    return u ? u->checked : 0;
+}
+
+static void jc_set_checked(int id, int on)
+{
+    uictl_t *u = g_joy_dlg_hd ? ui_by_hwnd(bctl(g_joy_dlg_hd, id)) : NULL;
+    if (u) {
+        u->checked = on ? 1 : 0;
+        InvalidateRect(u->h, NULL, FALSE);
+    }
+}
+
 /* Achsen-Auswahl fuer die Kalibrierung (nur gelesene Achsen). */
 static void joy_cal_fill(HWND hd)
 {
@@ -2412,8 +2430,8 @@ static void joy_cal_select(HWND hd)
     }
     _snprintf_s(t, sizeof t, _TRUNCATE, "%d", g_jc.dz);
     ui_settext(bctl(hd, IDJ_CDZ), t);
-    ui_set_checked(IDJ_CINV, g_jc.inv);
-    ui_set_checked(IDJ_CLIN, g_jc.mid == IJOY_CAL_NOMID);
+    jc_set_checked(IDJ_CINV, g_jc.inv);
+    jc_set_checked(IDJ_CLIN, g_jc.mid == IJOY_CAL_NOMID);
 }
 
 static void joy_cal_cmd(HWND hd, int id)
@@ -2445,12 +2463,12 @@ static void joy_cal_cmd(HWND hd, int id)
             joy_cal_status(hd, LT("gui.joy_cal_midbad"));
         } else {
             g_jc.mid = raw;
-            ui_set_checked(IDJ_CLIN, 0);
+            jc_set_checked(IDJ_CLIN, 0);
             joy_cal_status(hd, LT("gui.joy_cal_midok"));
         }
     } else if (id == IDJ_CINV || id == IDJ_CLIN) {
-        ui_set_checked(id, !ui_checked(id));
-        if (id == IDJ_CLIN && !ui_checked(IDJ_CLIN) && g_jc.mid == IJOY_CAL_NOMID) {
+        jc_set_checked(id, !jc_checked(id));
+        if (id == IDJ_CLIN && !jc_checked(IDJ_CLIN) && g_jc.mid == IJOY_CAL_NOMID) {
             g_jc.mid = (g_jc.lo + g_jc.hi) / 2;
         }
     } else if (id == IDJ_CSAVE || id == IDJ_CRESET) {
@@ -2461,8 +2479,8 @@ static void joy_cal_cmd(HWND hd, int id)
             c.dz = atoi(t);
             if (c.dz < 0) { c.dz = 0; }
             if (c.dz > 50) { c.dz = 50; }
-            c.inv = ui_checked(IDJ_CINV);
-            if (ui_checked(IDJ_CLIN)) {
+            c.inv = jc_checked(IDJ_CINV);
+            if (jc_checked(IDJ_CLIN)) {
                 c.mid = IJOY_CAL_NOMID;
             } else if (c.mid <= c.lo || c.mid >= c.hi) {
                 c.mid = (c.lo + c.hi) / 2;
@@ -2652,7 +2670,7 @@ static void joy_paint_live(HDC dc)
                 int lp = (g_jc.lo + 32768) * 100 / 65535, hp = (g_jc.hi + 32768) * 100 / 65535;
                 joy_fill(dc, X + 38 + (bw - 2) * lp / 100, y - 1, 2, 20, C_WARN);
                 joy_fill(dc, X + 38 + (bw - 2) * hp / 100, y - 1, 2, 20, C_WARN);
-                if (g_jc.mid != IJOY_CAL_NOMID && !ui_checked(IDJ_CLIN)) {
+                if (g_jc.mid != IJOY_CAL_NOMID && !jc_checked(IDJ_CLIN)) {
                     int mp = (g_jc.mid + 32768) * 100 / 65535;
                     joy_fill(dc, X + 38 + (bw - 2) * mp / 100, y - 1, 1, 20, C_ACCENT_HI);
                 }
@@ -2894,6 +2912,21 @@ void joy_dialog_modal(void)
         ui_settext(bctl(hd, IDJ_CREC), LT("gui.joy_cal_stop"));
         ui_settext(bctl(hd, IDJ_CDZ), "5");
         joy_cal_status(hd, LT("gui.joy_cal_moving"));
+        { /* W546 (#125): Schalter per Klick-Pfad umschalten und speichern (Beispielgeraet, nur im Speicher) */
+            int i0 = jc_checked(IDJ_CINV), l0 = jc_checked(IDJ_CLIN), ok;
+            ijoy_cal_t chk;
+            joy_cal_cmd(hd, IDJ_CINV);
+            joy_cal_cmd(hd, IDJ_CLIN);
+            ok = jc_checked(IDJ_CINV) == !i0 && jc_checked(IDJ_CLIN) == !l0;
+            if (ok && g_jc_dev >= 0 && g_jc_ax >= 0) {
+                joy_cal_cmd(hd, IDJ_CSAVE);
+                memset(&chk, 0, sizeof chk);
+                ok = ijoy_cal_get(g_joy_list[g_jc_dev].vid, g_joy_list[g_jc_dev].pid, g_jc_ax, &chk) &&
+                     chk.inv == !i0 && (chk.mid == IJOY_CAL_NOMID) == !l0;
+            }
+            printf("joy-shot: W546 Schalter Invertieren/Ohne Mitte %s (%d%d -> %d%d)\n", ok ? "OK" : "FEHLER", i0, l0,
+                   jc_checked(IDJ_CINV), jc_checked(IDJ_CLIN));
+        }
     }
     if (g_hwnd) {
         EnableWindow(g_hwnd, FALSE);

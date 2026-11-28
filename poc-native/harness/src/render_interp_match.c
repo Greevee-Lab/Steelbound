@@ -3,6 +3,7 @@
  * render_interp_int.h, Modulkarte docs/RENDER_ARCH.md. */
 #include "render_interp_int.h"
 #include "render_interp_tree.h" /* W506 ISSUE-105 */
+#include "render_interp_zft.h" /* W569 LOC-ZFIGHT (#150) */
 
 /* ---------- Zuordnung Tick N-1 -> N ---------- */
 
@@ -910,6 +911,22 @@ static double w415_dev(const double X[16], const double Y[16])
     }
     return mx;
 }
+/* DIAG(W561 TREES-SKY) loc_trs_diag Bit 1: je neu bewertetem Tick-Paar eine Zeile LOCTRS cam (hoechstens 600): Kamera der
+ * Welt bestaetigt ja/nein, Tickweg der Kamera (max. NDC an 9 Probepunkten gegen D = I, in Pixel der Bildhoehe), Bezugs-Draw
+ * (Vertexzahl, Textur, Klasse wlc/law) und Zahl gleicher Matrizen in beiden Listen. */
+static void w561_cam_note(const ip_list_t *A, const ip_list_t *B, int xa, int xb, unsigned ca, unsigned cb, unsigned nok)
+{
+    static unsigned nl;
+    static const double I4[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+    const ip_op_t *r = &B->ops[xb];
+    double dv;
+    if (nl >= 600u || ((g_cfg.loc_trs_diag & 2) && !sb_pf_active())) { return; } /* Bit 2: nur waehrend einer Bildfolge (pf_ring) */
+    nl++;
+    dv = w415_dev(w415_wc.Di, I4);
+    HLOG_I("LOCTRS cam f=%u ser=%u/%u ok=%d bestaetigt=%u weg=%.2fpx gleich=%u/%u ref n=%u tex=%u wlc=%u law=%u fxk=%u ia=%d",
+           B->frame, A->serial, B->serial, w415_wc.ok, nok, dv * 0.5 * (double)g_cfg.height, ca, cb, r->nv, r->has_tex,
+           (unsigned)r->wlc, (unsigned)r->law, r->fxk, xa);
+}
 int w415_world_cam(const ip_list_t *A, const ip_list_t *B, const ip_op_t *o, double Di[16], int *ia)
 {
     if (!g_sba_loc || g_cfg.vr_enable || !(g_cfg.loc_stat_fix || (g_cfg.loc_stat_diag & 1))) { return 0; } /* Diagnose misst auch ohne Fix */
@@ -933,6 +950,7 @@ int w415_world_cam(const ip_list_t *A, const ip_list_t *B, const ip_op_t *o, dou
                 memcpy(w415_wc.camB, B->ops[xb].mvp, sizeof w415_wc.camB);
                 st_w415_cam++;
             } else { st_w415_rej++; }
+            if (g_cfg.loc_trs_diag & 1) { w561_cam_note(A, B, xa, xb, ca, cb, nok); } /* DIAG(W561) */
         } else { st_w415_nocam++; }
     }
     if (!w415_wc.ok || o->rtv != w415_wc.rtv) { return 0; }
@@ -955,6 +973,76 @@ int w415_world_cam(const ip_list_t *A, const ip_list_t *B, const ip_op_t *o, dou
  *    -> falscher Partner, ebenfalls rzm. Sonst (bewegte Objekte mit richtigem Partner) unveraendert.
  * Nur LoC, nur Zwischenbilder (Tick-Bilder und 20 FPS unberuehrt), Simulation unberuehrt. */
 unsigned st_w506_ex, st_w506_part, st_w506_keep, st_w506_mov, st_w506_n; /* Zaehler (LOCINTERP baum506) */
+/* DIAG(W561) loc_trs_diag Bit 4: je Tick-Paar eine Zeile LOCTRS baum (hoechstens 600; mit Bit 2 nur waehrend pf_ring):
+ * Baum-Kandidaten wie W506 (klein, texturiert, perspektivisch, mit Tiefe) nach Zuordnung; fuer gelerpte bzw. mit der Kamera
+ * der Welt bewegte der Weg der Bezugs-Vertices zwischen Vortick-Lage und Tick N (Pixel der Bildhoehe). */
+/* W561 Zeile LOCINTERP baum561 (immer mit loc_tree_fix, nur Zaehler): Ticks, davon mit stehender Kamera (Kamera der Welt
+ * nicht bestaetigt oder Tickweg < 0,5 px), Baum-Kandidaten je Kategorie, bei stehender Kamera sichtbare gelerpte bzw. mit der
+ * Kamera der Welt bewegte Kandidaten mit > 2 px Weg zwischen Vortick und Tick N (= Bewegung in den Spieldaten bzw. falscher
+ * Partner) und groesster Weg. Unterscheidet "Baeume bewegen sich in den Tick-Bildern" von "Zwischenbild verformt". */
+unsigned st_w561_sl, st_w561_bl, st_w561_tmany, st_w561_ticks, st_w561_still, st_w561_n, st_w561_st, st_w561_lp, st_w561_ex, st_w561_rz, st_w561_mv, st_w561_mvrz;
+double st_w561_max;
+static void w561_tree_note(const ip_list_t *A, const ip_list_t *B)
+{
+    static unsigned nl;
+    static const double I4[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+    unsigned i, n = 0, nst = 0, nlp = 0, nrz = 0, nex = 0, nfar = 0, nfar_rz = 0, nmv = 0, nmvrz = 0;
+    int top = -1, still, cam = w415_wc.ok && w415_wc.serB == B->serial;
+    double mx = 0.0, mx_rz = 0.0, mxs = 0.0, px = 0.5 * (double)g_cfg.height;
+    still = !cam || w415_dev(w415_wc.Di, I4) * px < 0.5;
+    for (i = 0; i < B->nops; i++) {
+        const ip_op_t *o = &B->ops[i];
+        const ip_op_t *a;
+        double d = 0.0;
+        int q, vis = 0;
+        if (o->kind != IP_DRAW || !o->cls || !o->dsv || !o->has_tex || o->nv > 64u || o->nolerp || o->fxk == 1u ||
+            o->wlc == 2u || o->wlc == 4u || o->law > 1u || ip_mvp_affine(o->mvp)) { continue; }
+        n++;
+        if (o->why == IP_W_STATIC) { nst++; continue; }
+        if (!o->flag || o->match < 0 || (unsigned)o->match >= A->nops) { nex++; continue; }
+        a = &A->ops[o->match];
+        for (q = 0; q < 4; q++) {
+            double ca[4], cb[4];
+            ipt_clip(o->rzb ? o->pref[q] : a->pref[q], IP_AMVP(o, a), ca);
+            ipt_clip(o->pref[q], o->mvp, cb);
+            if (ca[3] > 1e-6 && cb[3] > 1e-6) {
+                d = fmax(d, fmax(fabs(ca[0] / ca[3] - cb[0] / cb[3]), fabs(ca[1] / ca[3] - cb[1] / cb[3])));
+                if (fabs(cb[0] / cb[3]) <= 1.1 && fabs(cb[1] / cb[3]) <= 1.1) { vis = 1; }
+            }
+        }
+        d *= px;
+        if (o->rzm) { nrz++; if (d > 2.0) { nfar_rz++; } mx_rz = fmax(mx_rz, d); }
+        else { nlp++; if (d > 2.0) { nfar++; } if (d > mx) { mx = d; top = (int)i; } }
+        if (still && vis && d > 2.0) {
+            if (o->rzm) { nmvrz++; } else { nmv++; }
+            mxs = fmax(mxs, d);
+            if ((g_cfg.loc_trs_diag & 8) && st_w561_bl < 40u && (!(g_cfg.loc_trs_diag & 2) || sb_pf_active())) { /* DIAG(W561) Bit 8: hoechstens 40 je 10-s-Fenster */
+                st_w561_bl++;
+                HLOG_I("LOCTRS bew f=%u i=%u/%d why=%u rzm=%d n=%u tex=%X vs=%X weg=%.1fpx B: %.3f,%.3f w=%.3g",
+                       B->frame, i, o->match, o->why, o->rzm, o->nv, o->pxp, o->pvs, d, (double)o->rn[0][0], (double)o->rn[0][1],
+                       (double)o->rn[0][2]);
+            }
+        }
+    }
+    st_w561_ticks++;
+    if (still) { st_w561_still++; }
+    st_w561_n += n; st_w561_st += nst; st_w561_lp += nlp; st_w561_ex += nex; st_w561_rz += nrz;
+    st_w561_mv += nmv; st_w561_mvrz += nmvrz;
+    if (nmv + nmvrz >= 8u) { st_w561_tmany++; } /* viele Baum-Dreiecke zugleich bewegt (ganzer Baum), nicht ein Einzelteil */
+    if (mxs > st_w561_max) { st_w561_max = mxs; }
+    if (!(g_cfg.loc_trs_diag & 4) || !n || nl >= 600u || ((g_cfg.loc_trs_diag & 2) && !sb_pf_active())) { return; }
+    nl++;
+    HLOG_I("LOCTRS baum f=%u ser=%u kamera=%d n=%u ruhend=%u exakt=%u gelerpt=%u (>2px %u, max %.1fpx) welt-kamera=%u (>2px %u, max %.1fpx)",
+           B->frame, B->serial, w415_wc.ok && w415_wc.serB == B->serial, n, nst, nex, nlp, nfar, mx, nrz, nfar_rz, mx_rz);
+    if (top >= 0 && mx > 2.0) {
+        const ip_op_t *o = &B->ops[top], *a = &A->ops[B->ops[top].match];
+        HLOG_I("LOCTRS baum-top f=%u i=%u/%d why=%u n=%u vs=%X tex=%X ps=%X wlc=%u law=%u rzb=%d A: %.3f,%.3f w=%.3g B: %.3f,%.3f w=%.3g mvpA0=%.4g,%.4g,%.4g,%.4g mvpB0=%.4g,%.4g,%.4g,%.4g",
+               B->frame, (unsigned)top, o->match, o->why, o->nv, o->pvs, o->pxp, o->pps, (unsigned)o->wlc, (unsigned)o->law, o->rzb,
+               (double)a->rn[0][0], (double)a->rn[0][1], (double)a->rn[0][2], (double)o->rn[0][0], (double)o->rn[0][1],
+               (double)o->rn[0][2], (double)a->mvp[12], (double)a->mvp[13], (double)a->mvp[14], (double)a->mvp[15],
+               (double)o->mvp[12], (double)o->mvp[13], (double)o->mvp[14], (double)o->mvp[15]);
+    }
+}
 static void w506_tree_fix(ip_list_t *A, ip_list_t *B, unsigned *nlerp, unsigned *nnomatch, unsigned *nrawchg)
 {
     unsigned i;
@@ -1001,6 +1089,77 @@ static void w506_tree_fix(ip_list_t *A, ip_list_t *B, unsigned *nlerp, unsigned 
         st_w506_ex++;
     }
 }
+/* FIX(W569 LOC-ZFIGHT, #150) loc_zft_fix: Draws mit derselben Tick-N-Matrix (bitgleich, gleiches Ziel und Tiefe) gehoeren zu
+ * demselben Gegenstand bzw. - in Weltkoordinaten - zu derselben Kamera und liegen im Tick-Bild exakt zueinander. Befund W569
+ * (Mission 02, Drehen, 120 FPS, loc_zft_diag Bit 4): in ~5 % solcher Paare war im Zwischenbild ein Teil exakt (nomatch/rawchg/
+ * reject, Tick-N-Lage), der andere gelerpt (Zwischenkamera), z. B. das grosse Bodennetz (W410 Matrix-Lerp) und die Fern-
+ * Streifen (438-582 Vertices, nomatch) mit derselben Matrix, die nicht die Kamera der Welt (W415) ist. Die Teile verschieben
+ * sich dann bis zu einem Tickweg gegeneinander, wo sie sich ueberlagern, wechselt der Tiefentest je Zwischenbild = flackernde
+ * Flaechen beim Schwenken. Fix: ein solcher exakter Teil folgt dem gelerpten Teil derselben Matrix (Tick-N-Vertices mit dessen
+ * Matrix N-1, rzm wie W317/W415); nur wenn alle gelerpten Teile dieser Matrix dieselbe Matrix N-1 haben (eindeutig). Teile, die
+ * interp_pass (W91) wegen eines solchen exakten Durchgangs exakt gemacht hat, folgen mit. Nur LoC, nur Zwischenbilder. */
+unsigned st_w569_fol, st_w569_pass, st_w569_amb, st_w569_grp; /* Zaehler (LOCINTERP zft569) */
+#define W569_HB 8192u
+static void w569_follow_fix(ip_list_t *A, ip_list_t *B, unsigned *nlerp, unsigned *nnomatch, unsigned *nrawchg)
+{
+    static izf_op_t *op;   /* Arbeitsspeicher, erst bei Bedarf (nur LoC mit Zwischenbildern) */
+    static int *lead;
+    static izf_slot_t *tab;
+    static unsigned cap;
+    unsigned i, nf, npass = 0, namb = 0;
+    if ((g_cfg.loc_zft_diag & 32) && (B->frame & 1u)) { return; } /* DIAG(W569) Bit 32: nur gerade Ticks (Vorher/Nachher in einem Lauf) */
+    if (!tab) { tab = (izf_slot_t *)malloc(W569_HB * sizeof *tab); if (!tab) { return; } }
+    if (B->nops > cap) {
+        unsigned nc = B->nops + 1024u;
+        izf_op_t *no = (izf_op_t *)realloc(op, nc * sizeof *op);
+        int *nl;
+        if (!no) { return; }
+        op = no;
+        nl = (int *)realloc(lead, nc * sizeof *lead);
+        if (!nl) { return; }
+        lead = nl; cap = nc;
+    }
+    for (i = 0; i < B->nops; i++) {
+        const ip_op_t *o = &B->ops[i];
+        izf_op_t *z = &op[i];
+        z->rtv = o->rtv; z->dsv = o->dsv; z->mvp = o->mvp; z->m0 = NULL; z->law = o->law; z->kind = IZF_NONE;
+        if (o->kind != IP_DRAW || !o->cls || !o->dsv || ip_mvp_affine(o->mvp) || o->nolerp || o->law > 1u) { continue; }
+        if (o->flag) {
+            if (o->match >= 0 && (unsigned)o->match < A->nops) { z->m0 = IP_AMVP(o, &A->ops[o->match]); z->kind = IZF_LERP; }
+            continue;
+        }
+        if (o->rzm || o->fxk == 1u || o->wlc == 2u || o->wlc == 4u) { continue; }
+        if (o->why == IP_W_NOMATCH || o->why == IP_W_RAWCHG || o->why == IP_W_REJECT) { z->kind = IZF_EXACT; }
+        else if (o->exr == 1u) { z->kind = IZF_PASS; }
+    }
+    nf = izf_follow(op, i, lead, tab, W569_HB, &npass, &namb);
+    st_w569_amb += namb;
+    if (!nf) { return; }
+    for (i = 0; i < B->nops; i++) {
+        ip_op_t *o = &B->ops[i];
+        const ip_op_t *u;
+        if (lead[i] < 0) { continue; }
+        u = &B->ops[lead[i]];
+        if ((g_cfg.loc_zft_diag & 4) && ((st_w569_fol + st_w569_pass) % 97u) == 0u) { /* DIAG(W569): Stichprobe der Folger */
+            static unsigned nfl;
+            if (nfl < 400u) {
+                nfl++;
+                HLOG_I("LOCZFT folger f=%u i=%u n=%u why=%s exr=%u tex=0x%X vs=0x%X ndc=%.2f,%.2f w=%.0f | Leiter i=%d n=%u why=%s rzb=%d rzm=%d tex=0x%X",
+                       B->frame, i, o->nv, pr_why(o->why), (unsigned)o->exr, o->pxp, o->pvs, (double)o->rn[0][0],
+                       (double)o->rn[0][1], (double)o->rn[0][2], lead[i], u->nv, pr_why(u->why), u->rzb, u->rzm, u->pxp);
+            }
+        }
+        memcpy(o->mva, op[lead[i]].m0, sizeof o->mva);
+        if (!(o->match >= 0 && (unsigned)o->match < A->nops)) { o->match = u->match; } /* Platzhalter (rzb liest nur B) */
+        if (o->why == IP_W_NOMATCH) { if (*nnomatch) { (*nnomatch)--; } (*nlerp)++; }
+        else if (o->why == IP_W_RAWCHG) { if (*nrawchg) { (*nrawchg)--; } (*nlerp)++; }
+        /* reject: Zaehler bleiben (Schnitt-Erkennung unveraendert, wie W415) */
+        if (op[i].kind == IZF_EXACT) { o->why = IP_W_LERP; st_w569_fol++; } else { o->exr = 0; st_w569_pass++; }
+        o->rzm = 1; o->rzb = 1; o->flag = 1; o->z569 = 1;
+    }
+    st_w569_grp++;
+}
+
 /* W415: Bezugs-Draw (Tick N) der W410-Kamera im Ziel von o (nach rz_cam_pre), NULL = keiner */
 const ip_op_t *w415_cam_ref(const ip_list_t *B, const ip_op_t *o)
 {
@@ -1396,6 +1555,7 @@ int ip_match(ip_list_t *A, ip_list_t *B, int log)
         o->flag = 0;
         o->rzb = 0; /* W284 */
         o->rzm = 0; /* W317 */
+        o->z569 = 0; /* W569 */
         o->why = IP_W_NONE;
         if (o->kind != IP_DRAW) { nclr++; continue; }
         ndraw++;
@@ -2049,6 +2209,8 @@ int ip_match(ip_list_t *A, ip_list_t *B, int log)
     }
     if (g_cfg.interp_pair || g_cfg.interp_pair_diag) { ip_pair_robust(A, B); } /* W317 INTERP-PAIR: nach W284/W294/W91/W251 (deren Ergebnis = alte Zuordnung) */
     if (g_sba_loc && g_cfg.loc_tree_fix && !g_cfg.vr_enable) { w506_tree_fix(A, B, &nlerp, &nnomatch, &nrawchg); } /* FIX(W506 ISSUE-105): nach W317, vor W264 */
+    if (g_sba_loc && g_cfg.loc_zft_fix && !g_cfg.vr_enable) { w569_follow_fix(A, B, &nlerp, &nnomatch, &nrawchg); } /* FIX(W569 #150): nach W506 */
+    if (g_sba_loc && !g_cfg.vr_enable && (g_cfg.loc_tree_fix || (g_cfg.loc_trs_diag & 4))) { w561_tree_note(A, B); } /* W561: Zaehler LOCINTERP baum561, DIAG Bit 4 */
     for (i = 0; i < B->nops; i++) { /* W264 DRAW-OPT2: Lerp nur zwischen gleich abgelegten Draws (beide Liste oder beide indiziert) */
         ip_op_t *o = &B->ops[i];
         if (o->kind == IP_DRAW && o->flag && o->match >= 0 && (unsigned)o->match < A->nops &&

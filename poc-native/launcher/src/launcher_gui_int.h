@@ -48,7 +48,7 @@
 #include "sb_userdata.h" /* W150 USER-DATA */
 #include "sb_savecheck.h" /* W187 KIA-LOAD: Spielstaende zuruecksetzen */
 #include "sb_fpsrate.h" /* W223 FPS-RATES: Bildraten-Liste (wie ESC-Menue) */
-#include <tlhelp32.h>
+#include "sb_client_mutex.h" /* W575 AV-070: "Spiel laeuft" ueber den Mutex des Clients (statt tlhelp32) */
 #include "launcher_rules.h" /* W171 LAUNCHER-P2P3: Regelwerk R1-R30 */
 #include <shellapi.h> /* W148: ShellExecuteW (Ordner oeffnen) */
 #include "input_sbc_usb.h"
@@ -101,8 +101,10 @@
 #define PKR_X (CX0 + PKL_W + 16)   /* rechte Karte (gewaehltes Pack) */
 #define PKR_W (CW - PKL_W - 16)    /* 280 */
 #define PK_ROW_H 38                /* Listenzeile (zwei Textzeilen) */
-enum { P_PLAY, P_DISPLAY, P_GFX, P_PACKS, P_CTRL, P_AUDIO, P_ADV, P_ALPHA, P_N }; /* W272: + Alpha Test */
-#define P_LNET P_PACKS /* W392 LAUNCHER-NETTAB: bei LoC steht auf dem Packs-Platz die Seite Netzwerk (W397: Multiplayer) */
+enum { P_PLAY, P_DISPLAY, P_GFX, P_PACKS, P_CTRL, P_AUDIO, P_ADV, P_ALPHA, P_LMP, P_IFACE, P_TOOLS, P_N }; /* W272: + Alpha Test; W572: + LoC Multiplayer; W573: + Interface, Tools */
+/* W392 LAUNCHER-NETTAB: LoC-Seite Netzwerk (W397: Multiplayer). W572 LOC-PACKS-PAGE: eigene Seitennummer (vorher der
+ * Packs-Platz), Packs ist jetzt in beiden Spielen die Seite P_PACKS. */
+#define P_LNET P_LMP
 #define P_LSET P_N
 /* W470 LAUNCHER-HUB: Bereiche Spiel / Optionen (P_LSET) / steelnet (P_NETI). Optionen und steelnet stehen ausserhalb
  * der Spiel-Navigation und haben eigene Reiter (Tabelle je Bereich in launcher_gui_hub.c). */
@@ -112,6 +114,9 @@ enum { HUB_GAME, HUB_OPTS, HUB_NET, HUB_N };
 #define ID_HUBNAV0 2960   /* Reiter der Bereiche Optionen/steelnet (2960..2979, Lage = Tabelle) */
 #define ID_HUBNAV_END 2980
 #define ID_HUB_GOOPT 2980 /* steelnet > Info ohne Stufe steelnet: "Open options" */
+#define ID_MONQ 2982 /* W539 MONITOR-Q: Auswahl Monitor-Bild (Anzeige, je Spiel, Experimental) */
+#define ID_GPUPREF 2983 /* W551 SMALL-FIXES: Grafikchip (Seite Grafik, Karte Voreinstellung unten, je Spiel), [display] gpu_pref */
+#define GPU_ROW_Y (CY0 + 252) /* W551: Zeile unter hoechstens vier Presets (42 + 4 * GP_ROW_H 50 = 242), Hinweis darunter */
 #define ID_HUB_GOACC 2981 /* W472: steelnet > Info ohne (gueltige) Anmeldung: Weg zur Konto-Seite */
 #define PG_ALL (-1)
 #define PG_NOTPLAY (-2)
@@ -120,8 +125,8 @@ enum { HUB_GAME, HUB_OPTS, HUB_NET, HUB_N };
 #define ID_NAV0 1000
 #define ID_NAVSUB_MATCH 2870 /* W399: Multiplayer > Match & network (Unterpunkt der Leiste, nur LoC auf Multiplayer) */
 #define ID_NAVSUB_ACC 2871   /* W399: Multiplayer > Account */
-#define ID_MIN 1010
-#define ID_CLOSE 1011
+#define ID_MIN 1018   /* W573: 1010 -> 1018 (Navigation ID_NAV0 + P_N reicht jetzt bis 1010) */
+#define ID_CLOSE 1019 /* W573: 1011 -> 1019 */
 #define ID_START_BIG 1020
 #define ID_START 1021
 #define ID_START_VR 1038   /* W159: Spielen in VR (nur mit OpenXR-Runtime) */
@@ -240,6 +245,7 @@ enum { HUB_GAME, HUB_OPTS, HUB_NET, HUB_N };
 #define ID_CTRL_ALLY 1123  /* W424 SB-ALLIED-SQUADS: verbuendete Trupps kaempfen auch fern vom Spieler (nur SB) */
 #define ID_HRTF 1122       /* W356 AUDIO-2: Kopfhoerer (3D-Klang/HRTF wie die Konsole) */
 #define ID_PH_CSELF 1125   /* W445 PHOTO-CINE-SELF: Reichweite eigene VT-Teile (Cinematic) */
+#define ID_SCREEN 1126     /* W546 (#138) SCREEN-SELECT: Bildschirm (Anzeige), [display] screen */
 #define PHY_FMT 288        /* Format | Bildformat (vorher 290) */
 #define PHY_CS 326         /* W445: Cinematic-Reichweite */
 #define PHY_RP 362         /* Ueberschrift Replays & Video-Export (vorher 330) */
@@ -260,6 +266,7 @@ enum { HUB_GAME, HUB_OPTS, HUB_NET, HUB_N };
 #define ID_NETQ0 2904      /* ... 2906: Erstabfrage, gleiche drei Antworten (Karte auf Spielen, SB und LoC) */
 #define ID_MP_GOSET 2908   /* LoC > Multiplayer: Hinweis "nicht verbunden" -> Launcher-Einstellungen */
 #define ID_LOC_MP_GO 2909  /* LoC > Spielen: Karte Multiplayer -> Seite Multiplayer */
+#define ID_LOC_START_MENU 2912 /* W555c: LoC > Spielen, Pfeil rechts am grossen Start (Menue Spielen / Solo practice) */
 #define ID_LSET_RELPAGE 2910 /* Seite P_LSET: Release-Seite oeffnen (nur bei neuerer Version) */
 #define LSET_LANG_Y CY0    /* Seite P_LSET: Karte Sprache & Fenster (rechts oben) */
 #define LSET_R_X COL2
@@ -303,7 +310,7 @@ typedef struct {
     int checked;
     int hover;
 } uictl_t;
-#define UI_MAX 320 /* W287: + Symbole; W373: 240 war voll (letzter Knopf des Belegungsdialogs fehlte); W487: 288 voll (+4 Gamertag) */
+#define UI_MAX 384 /* W287: + Symbole; W373: 240 war voll (letzter Knopf des Belegungsdialogs fehlte); W487: 288 voll (+4 Gamertag); W546: 320 voll (Ganghebel-Dialog ueber dem Belegungsdialog) */
 #define EDGE_W1 88
 /* W278 ORIG-FLAG: Hinweis "nicht die Original-Optik" (Block "W278 ORIGFLAG" vor build_controls) */
 #define ID_ORIG_RESET 2780     /* Spielen: "Back to original" (nur Grafik) */
@@ -388,6 +395,7 @@ static const int kVrRes[] = { 50, 60, 65, 70, 80, 85, 90, 100, 120 };
 /* W178 COMM-BG: beide Editionen haben die Launcher-Karte (Hintergrundbild). */
 #define ADV_DIAG_Y (CY0 + 160) /* W468: +24 (Zeile Bildtakt); W250: +32 (Launcher-Karte mit Update-Schalter); W397: Karte weg, -120 */
 #define ADV_DIAG_DY 34 /* W190: Diagnose-Zeilen unter dem Schalter "Spielstaende schuetzen" */
+#define ADV_PLAY_Y (CY0 + 420) /* W546 (#136): Karte "Spielablauf" unter Diagnose (SB, Erweitert) */
 /* Standardbelegung (Legacy) = keyboard_default (input_map.c eingebaut). */
 static const char ks_legacy_text[] =
     "[buttons]\n"
@@ -635,7 +643,7 @@ static const char kCxFixture[] =
     "orig_view = KEY:SHIFT+KEY:F8\n"
     "\n[end]\n";
 #define PK_MAXN 32
-#define NAV_ORDER_N 7
+#define NAV_ORDER_N 10 /* W573: hoechstens (LoC 10: + Interface, Tools; SB 8: + Interface), Laenge je Spiel = nav_order_n() */
 #define ID_GAME_SB 2760
 #define ID_GAME_LOC 2761
 #define ID_LOC_START 2762
@@ -678,6 +686,7 @@ static const char kCxFixture[] =
 #define ID_LNET_HOSTMIG 2817 /* W520 HOSTMIG: Schalter "Experimental: host migration & auto host" (loc_host_migration, Standard an) */
 #define ID_LNET_AUTOHOST 2818 /* W520: Schalter "Auto host" (loc_auto_host, Standard aus; braucht HOSTMIG) */
 #define ID_LNET_MENUBG 2819 /* W518b MENUBG: Schalter "Menu background layer" (loc_menu_bg, Standard an) */
+#define ID_LNET_MENUOV 2820 /* W541 MENU-WIDGET: Schalter "Main menu overview" (loc_menu_overview, Standard an) */
 #define ID_LNET_CHATBAR 2816 /* W508 CHATBAR: Schalter "Chat in den Seitenbalken" (loc_chat_pos, Standard an = auto) */
 /* W496 (launcher_gui_netrep.c) */
 extern int g_nrq_cfg, g_nrq_dismiss, g_nrq_open, g_nrq_asked_now;
@@ -712,7 +721,7 @@ __declspec(noinline) void w522_gui_selftest(int *pass, int *fail);
 #define LOC_ONL_Y CY0 /* W397: Karte Account auf LoC > Multiplayer rechts oben (frueher Erweitert unten links) */
 #define LOC_ONL_H 184 /* W473: +34 (Match: Zeile Verbindung; Konto: Zustand + Erklaerung) */
 #define ACC_X COL2    /* W397: x der Karte Account */
-#define LOC_WIDE_Y (CY0 + 136) /* W397: Launcher-Karte weg */
+#define LOC_WIDE_Y (CY0 + 160) /* W397: Launcher-Karte weg; 28.11.: 136 -> 160, unter der seit W468 hoeheren Karte Feinabstimmung (endet 148) */
 #define LOC_WIDE_H 204
 #define LOC_SBL_Y (LOC_WIDE_Y + LOC_WIDE_H + 8) /* W459: Karte "SB look" unter Bildformat (endet 8 px ueber dem Band) */
 #define LOC_SBL_H 88
@@ -738,6 +747,7 @@ static const char *const kOnlErr[][2] = {
     { "rate", "gui.loc_onl_err_rate" },       /* zu viele Versuche */
     { "path", "gui.loc_onl_err_path" },       /* Mitspieler weder direkt noch ueber Relay erreichbar */
     { "closed", "gui.loc_onl_err_closed" },   /* W366: Host hat die Lobby geschlossen (Spiel beendet) */
+    { "replaced", "gui.loc_onl_err_replaced" }, /* W545: Konto an anderer Stelle angemeldet (zweite Instanz) */
 };
 #define ONL_ERR_N ((int)(sizeof kOnlErr / sizeof kOnlErr[0]))
 #define ID_LOC_GATE_GO 2920 /* LoC > Spielen: "steelnet waehlen" -> Launcher-Einstellungen */
@@ -745,7 +755,8 @@ static const char *const kOnlErr[][2] = {
 #ifndef SB_NET_VERSION
 #define SB_NET_VERSION ""
 #endif
-#define ID_LOC_VER_GO 2922 /* LoC > Spielen: "Release-Seite oeffnen" bei Versionssperre */
+#define ID_LOC_VR 2923 /* W571: LoC > Spielen: ausgegrauter VR-Knopf unter "Play Line of Contact" (wie SB, bei LoC nie frei) */
+#define ID_LOC_VER_GO 2922/* LoC > Spielen: "Release-Seite oeffnen" bei Versionssperre */
 #define WM_APP_ACC (WM_APP + 22) /* Ergebnis eines Konto-Auftrags (l = acc_job_t*) */
 #define ID_ACC_NAME 2850       /* Karte/Seite: Kontoname */
 #define ID_ACC_CREATE 2851     /* Karte/Seite: Konto erstellen */
@@ -973,6 +984,26 @@ void L_fill(int x, int y, int w, int h, COLORREF c, int a, int r);
 void L_ring(int x, int y, int w, int h, COLORREF c, int a, int r);
 void L_text(int font, const char *u8, int x, int y, int w, int h,
                    COLORREF c, UINT fmt);
+/* W565 LAUNCH-MENU: eigenes Pfeilmenue im Steelbound-Look statt TrackPopupMenu (launcher_gui_draw.c) */
+typedef struct {
+    int id;           /* Rueckgabe von lmenu_track; 0 = Trennlinie */
+    const char *text; /* UTF-8 */
+    const char *sub;  /* optionale Zweitzeile (klein, gedaempft), NULL/"" = keine */
+    int gray;         /* ausgegraut: fokussierbar, Auswahl liefert -id */
+} lmenu_item_t;
+#define LMENU_MAX 8
+void lmenu_layout(const lmenu_item_t *it, int n, int *w, int *h, int *ys);
+void lmenu_paint(canvas_t *c, const lmenu_item_t *it, int n, int x, int y, int hot, int shadow);
+int lmenu_step(const lmenu_item_t *it, int n, int hot, int dir);
+int lmenu_hit(const lmenu_item_t *it, int n, int px, int py);
+void lmenu_place(const RECT *anchor, int below, int w, int h, RECT *out);
+int lmenu_track(const lmenu_item_t *it, int n, HWND anchor, int below);
+extern int g_lmenu_shown;   /* echte Menues gezeigt (Selbsttest) */
+extern int g_lmenu_refused; /* Selbsttest: Menue waere auf dem Bildschirm gelandet -> nicht gezeigt */
+extern RECT g_lmenu_last;   /* Bildschirmlage des zuletzt gezeigten Menues */
+extern int g_lmenu_pick;    /* nur Selbsttest/Shot: Testauswahl im SB-Pfeilmenue (launch_menu) */
+int sb_menu_items(lmenu_item_t *it);
+int loc_menu_items(lmenu_item_t *it);
 void fonts_free(void);
 void fonts_make(void);
 extern uint32_t *g_img;
@@ -1040,7 +1071,9 @@ void adv_data_loc(char *path, size_t cap, const char **mode);
 void adv_hdd_path(char *out, size_t cap);
 void saves_edition_hint(const char *src_u8, int edition, char *out, size_t cap);
 extern int g_save_test_busy;
+extern int g_app_active; /* W575: WM_ACTIVATEAPP des Hauptfensters (statt GetForegroundWindow) */
 int client_running(void);
+int client_running_exe(const wchar_t *own); /* W573: nur sb_ldr.exe mit genau diesem Pfad (NULL/"" = jedes) */
 int adv_saves_reset_at(const char *hdd_u8, int check_running);
 void adv_saves_transfer(int exporting);
 void paint_adv_shared(void);
@@ -1064,6 +1097,13 @@ void combo_add(HWND cb, const char *u8);
 void cself_fill(HWND cb);
 int mon_sim_apply(const char *spec);
 void mon_detect_rates(void);
+/* W546 (#138) SCREEN-SELECT: Auswahl "Bildschirm" (0 = Hauptbildschirm, 1..n = Monitore, n+1 = gespeicherter,
+ * nicht angeschlossener Monitor). scr_fill liest die Monitore neu (bzw. nimmt die Testliste), scr_from_ui
+ * uebernimmt die Wahl (Hz-Hinweise folgen), scr_value liefert den cfg-Wert. */
+void scr_fill(const char *saved);
+void scr_from_ui(void);
+const char *scr_value(void);
+int scr_test_set(const void *list, int n); /* Selbsttest: Liste vorgeben (n < 0 = echte Monitore) */
 extern int g_ip_keep;
 int ip_sel_of(int v);
 int ip_val(int sel, int dflt);
@@ -1176,6 +1216,31 @@ int bind_save(HWND hd);
 void offscreen_pos(int *x, int *y);
 int is_offscreen(HWND h);
 void bind_dialog_modal(const char *base_name, const char *base_path);
+/* W546 (#124) GEAR-ZONES: Ganghebel aus Achsen-Zonen (launcher_gui_gearz.c); 0 = abgebrochen, 1 = uebernommen,
+ * 2 = entfernt. */
+int gearz_dialog_modal(HWND owner, lctrl_bind_t *b);
+/* W554 INSIGNIA-EDITOR: Dialog Abzeichen (launcher_gui_insig.c); W573: Knopf "Open..." der Werkzeug-Karte auf LoC > Tools */
+#define ID_LOC_INSIG 3554
+/* W564 OVERLAY-SKIN / W573: Liste "Overlay style" auf der Seite Interface (beide Spiele, eine Liste), Wert overlay_skin je
+ * Spiel (user.cfg bzw. user_loc.cfg, wie das ESC-Menue) */
+#define ID_OVLSKIN 3555
+/* W564b / W573: Farbschema (Default, PRF, HSD, RB, JAR, Auto) unter dem Overlay-Stil, Wert overlay_scheme je Spiel */
+#define ID_OVLSCHEME 3557
+/* W573 LAUNCHER-TIDY: Packs-Seite bei Texturen = Original: Hinweisband mit Knopf "Use texture packs" */
+#define ID_PK_USEHD 3559
+#define PK_BAND_H 36  /* Hoehe des Hinweisbands */
+#define PK_BAND_S 44  /* Versatz der Karten darunter (Band + Abstand) */
+int packs_inactive(void);       /* 1 = Grafik > Texturen = Original (Packs verwaltbar, aber ohne Wirkung) */
+int packs_effect_ctl(int id);   /* Bedienung, die nur mit aktiven Packs wirkt (Texturdetail, Grenzen) */
+void packs_layout(void);        /* Lage der Packs-Elemente zum Band (in show_page/ui_apply_rules) */
+/* W573: Seiten Interface (Vorschau) und Tools (Werkzeug-Karten), launcher_gui_iface.c */
+void paint_iface(void);
+void paint_tools(void);
+#define IF_CARD_H 156 /* Karte "Overlays" (oben, volle Breite) */
+#define TL_CARD_H 112 /* Hoehe einer Werkzeug-Karte */
+void insig_dialog_modal(HWND owner);
+void insig_hdd_dir(wchar_t *out, size_t cap);
+void insig_gui_selftest(int *pass, int *fail);
 extern const char *const kBtnShort[39];
 void assist_dialog_modal(const char *fixture);
 void open_assist_dialog(void);
@@ -1219,6 +1284,9 @@ extern int g_pk_fx_hit[SB_FXN];
 extern int g_pk_fx_val[SB_FXN];
 extern int g_pk_sel;
 void packs_json_path(char *out, size_t cap);
+void loc_packs_json_path(char *out, size_t cap); /* W571: LoC-Liste wie der Client (Legacy: remaster/loc/packs/packs.json) */
+int loc_tex_sources(void); /* W539 LOC-TEXPACK: LoC-Texturquellen (<packs>/loc/packs.json + remaster/loc/textures) */
+int lpk_visible(const uictl_t *u, int page); /* W556/W572: LoC-Seite Packs (kein Pack Creator); -1 = keine Vorgabe */
 int packs_count(void);
 int packs_status_of(int i);
 int packs_enabled_of(int i);
@@ -1255,6 +1323,7 @@ LRESULT CALLBACK pklist_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp,
 void paint_packs(void);
 void show_page(int p);
 const int *nav_order(void);
+int nav_order_n(void); /* W572: Zahl der Navigationspunkte des aktiven Spiels */
 int nav_next(int page, int dir);
 void ui_apply_language(void);
 int gametab_id(int id) /* W398: Wortmarken-Tabs im Kopf */;
@@ -1286,6 +1355,7 @@ extern int g_loc_chat;
 extern int g_loc_snchat;
 extern int g_loc_chatbar; /* W508 */
 extern int g_loc_menubg; /* W518b MENUBG */
+extern int g_loc_menuov; /* W541 MENU-WIDGET */
 extern int g_loc_hostmig, g_loc_autohost; /* W520 */
 extern int g_loc_arcade;
 extern int g_loc_lan;        /* W454 LOC-LAN-MODE: 1 = Multiplayer nur im LAN (ohne steelnet) */
@@ -1421,6 +1491,9 @@ const char *locver_own(void);
 int loc_ver_gate(void);
 void locver_fixture(const char *min_ver);
 int loc_launch_ok(void);
+int loc_solo_ok(void);      /* W555b: Solo practice moeglich (ohne steelnet-Sperre) */
+int loc_menu_ok(void);      /* W555b: Pfeil der Fussleiste frei (Spielen oder Solo) */
+unsigned loc_menu_gray(void);
 void loc_gate_msg(char *m, size_t cap);
 void loc_gate_sync(void);
 int loctab_visible(const uictl_t *u, int page);
@@ -1431,6 +1504,11 @@ void loctab_check(void);
 void loctab_browse(void);
 void loctab_open_folder(void);
 void loctab_start(void);
+void loctab_start_solo(void); /* W555 SOLO-MODE: einmaliger LAN-Start allein (loc_solo_start=1) */
+void loctab_start_menu(int anchor); /* W555b/c: Pfeilmenue (anchor ID_START_MENU Fussleiste bzw. ID_LOC_START_MENU Spielen) */
+extern int g_loc_menu_pick;  /* nur Selbsttest/Shot: Testauswahl statt TrackPopupMenu */
+extern unsigned g_loc_menu_gray;
+extern int g_loc_menu_n;
 extern lacc_store_t g_acc;
 extern int g_acc_loaded;
 extern lacc_status_t g_acc_st;
@@ -1452,6 +1530,7 @@ extern char g_acc_st_err[24];
 extern char g_acc_fmsg[200];
 extern int g_acc_fmsg_id;
 extern COLORREF g_acc_fmsg_col;
+void mp_card_dot(char *t, size_t cap, COLORREF *col); /* W571: "● Signed in as ..." */
 void mp_card_acc_line(char *t, size_t cap);
 int acc_state(void);
 void acc_geo(acc_geo_t *g);
@@ -1591,12 +1670,14 @@ void loctab_gui_selftest(int *pass, int *fail);
 void gameswitch_gui_selftest(int *pass, int *fail);
 void header_polish_selftest(int *pass, int *fail);
 void loc_gate_gui_selftest(int *pass, int *fail);
+void lmenu_gui_selftest(int *pass, int *fail); /* W565 LAUNCH-MENU (Fall 65j) */
 void loc_lan_gui_selftest(int *pass, int *fail); /* W454 */
 void loc_live_gui_selftest(int *pass, int *fail); /* W487 */
 void camp_gui_selftest(int *pass, int *fail);     /* W491 */
 void r1_polish_gui_selftest(int *pass, int *fail);
 __declspec(noinline) void locver_gui_selftest(int *pass, int *fail);
 void pergame_gui_selftest(int *pass, int *fail);
+void gpu_pref_gui_selftest(int *pass, int *fail); /* W551 */
 void loc_save_gui_selftest(int *pass, int *fail);
 void orig_gui_selftest(int *pass, int *fail);
 void xicon_gui_selftest(int *pass, int *fail);
@@ -1618,6 +1699,7 @@ __declspec(noinline) void w465_gui_selftest(int *pass, int *fail); /* W465 */
 __declspec(noinline) void w476_gui_selftest(int *pass, int *fail); /* W476 */
 __declspec(noinline) void w478_gui_selftest(int *pass, int *fail); /* W478 */
 __declspec(noinline) void w486_gui_selftest(int *pass, int *fail); /* W486 */
+__declspec(noinline) void w556_lpk_gui_selftest(int *pass, int *fail); /* W556 LTX: LoC-Packs (launcher_gui_test_lpk.c) */
 __declspec(noinline) void loc169_gui_selftest(int *pass, int *fail);
 __declspec(noinline) void fpsmon_gui_selftest(int *pass, int *fail);
 void porig_gui_selftest(int *pass, int *fail);

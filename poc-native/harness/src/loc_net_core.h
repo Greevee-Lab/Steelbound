@@ -57,13 +57,22 @@ typedef struct locnet {
     volatile LONG tcp_listen;
     /* W373 LOC-PUBLIC-LOBBY: Host-Zustand des Spiels fuer oeffentliche Lobbys (Spiel-Thread schreibt, Transport liest;
      * nur Werte): [0] S[0..3], [1] S[4..7] (G+0x5624: Lager A/B, Sitze A/B, Modus, Mission, Bestaetigung, Option),
-     * [2] Bit 0-7 Lobby-Zustand G+0x15, 8-15 / 16-23 Spieler je Seite (G+0xA4/A5), Bit 24 gueltig. */
-    volatile LONG pub_w[3];
+     * [2] Bit 0-7 Lobby-Zustand G+0x15, 8-15 / 16-23 Spieler je Seite (G+0xA4/A5), Bit 24 gueltig;
+     * [3..7] W540: Werte des Regel-Menues (Spielzeit 0x307280, 0x3067D4, 0x3071C8, 0x73AD00, 0x73ACDC). */
+    volatile LONG pub_w[8];
     uint16_t tun_base; /* W373: Portbasis fuer Absender ohne Eintrag im Transportbetrieb (= Stellvertreter-Basis) */
     /* W420 LOC-CLIPDUMP: Ziel der letzten eigenen Beitrittsanfrage des Spiels (UDP 1202 Typ 3, Adresse wie im Spiel,
      * Netzwerk-Byte-Reihenfolge) und GetTickCount|1 dazu, 0 = keine. Der Host einer Mitspielergruppe ist fuer den
      * Beitretenden genau diese Adresse (Match-Regel des Hosts, loc_rule.c). Nur Adresse und Zeit, kein Inhalt. */
     volatile LONG join_ip, join_ms;
+    /* W548 NET-LOBBY-BUGS (#120/#141): XNetXnAddrToInAddr wartet hoechstens xna_wait_ms auf einen Mitspieler, dessen
+     * Verbindung gerade aufgebaut wird (0 = alte Antwort sofort). Je vip hoechstens ein Warten in LOCNET_XNA_MEMO_MS
+     * (Ringpuffer, nur Adressen und Zeiten; nur der Spiel-Thread ruft XNet). */
+    int xna_wait_ms;
+    uint32_t xna_vip[8];
+    DWORD xna_at[8];
+    int xna_pos;
+    volatile LONG xna_waits, xna_ok, xna_fail, xna_ms_max;
 } locnet;
 
 /* W339: 1 = Daten eines Mitspielers haben das Spiel erreicht (Netzsitzung, bis Prozessende). */
@@ -117,6 +126,13 @@ int locnet_recvfrom(locnet *n, SOCKET s, char *buf, int len, int flags, struct s
 int locnet_recv(locnet *n, SOCKET s, char *buf, int len, int flags);
 /* W334: 1 = eigene Adresse oder verbundener Mitspieler (XNet-HLE gibt nur solche heraus). */
 int locnet_addr_known(locnet *n, uint32_t ip_net);
+/* W548 (#120/#141): wie locnet_addr_known; ist die Adresse unbekannt, waehrend der Transport eine Mitspieler-
+ * Verbindung aufbaut (loctun_pending), wartet es bis zu n->xna_wait_ms, bis sie steht (Spiel-Thread; auf der Xbox
+ * gelingt XNetXnAddrToInAddr sofort, den Schluesselaustausch macht XNet im Hintergrund). waited_ms (optional) =
+ * gewartete Zeit, -1 = nicht gewartet. Je vip hoechstens ein Warten in LOCNET_XNA_MEMO_MS. */
+#define LOCNET_XNA_MEMO_MS 30000
+#define LOCNET_XNA_PENDING_AGE_MS 30000
+int locnet_addr_resolve(locnet *n, uint32_t ip_net, int *waited_ms);
 
 /* XNADDR (36 B): ina, inaOnline, wPortOnline, abEnet[6], abOnline[20]. */
 void locnet_xnaddr(const locnet *n, uint32_t ip_net, uint8_t out[LOCNET_XNADDR_SIZE]);

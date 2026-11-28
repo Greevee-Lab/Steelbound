@@ -85,6 +85,9 @@ int imouse_assist_allowed(void);
 
 /* W196: UI thread, idempotent aggregate state for all own menus/panels. */
 void imouse_menu_capture(int open);
+/* W558 SBC-TOGGLES (UI-Thread): nur Tastatur-Tasten loesen (Chatzeile), Maustasten/Rad/Fang bleiben. */
+void imouse_release_kbd(void);
+void imsg_clear_kbd(void);
 
 /* W394 LOC-VIEW-PERFRAME (Render-Thread, nur lesen): noch nicht abgeholte Raw-Deltas seit dem letzten Poll, ohne sie zu
  * leeren (gemeinsamer Akkumulator: die Simulation holt ab, die Anzeige liest nur). 0 = Maus nicht wirksam (dann 0/0). */

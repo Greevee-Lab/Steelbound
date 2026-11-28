@@ -1235,6 +1235,12 @@ int ui_visible_on(const uictl_t *u, int page)
             return nv;
         }
     }
+    { /* W556 LTX: LoC-Packs auf dem Platz der Seite Grafik (statt der Grafik-Elemente) */
+        int pv = lpk_visible(u, page);
+        if (pv >= 0) {
+            return pv;
+        }
+    }
     { /* W470 LAUNCHER-HUB: Spiel-Navigation nur im Spielbereich, Reiter je Bereich */
         int hv = hub_visible(u->id, page);
         if (hv >= 0) {
@@ -1270,7 +1276,10 @@ int ui_visible_on(const uictl_t *u, int page)
     /* W172/P5: Texturstufe nur noch auf der Seite Packs (Texturdetail);
      * die alte Kombi bleibt unsichtbar als Traeger fuer hd_scale. */
     if (u->id == ID_REM_SCALE) {
-        return 0;
+        return 0; /* W573: auch LoC nur noch auf Packs (Texturdetail); W539 zeigte die LoC-Stufe hier */
+    }
+    if (u->id == ID_PK_USEHD) { /* W573: Knopf im Hinweisband der Packs-Seite */
+        return page == P_PACKS && packs_inactive();
     }
     /* W291 ESC-REWORK: Schalter nur auf Anzeige und Grafik; Feinregler nur mit "Erweitert" */
     if (u->id == ID_SHOWADV) {
@@ -1887,21 +1896,24 @@ static void paint_display(void)
      * VR, rechts "Breitbild"; Verlauf und Cockpit-Ansicht nur mit "Erweitert"
      * (wie das ESC-Menue). */
     int adv = g_show_adv, py = disp_preview_y(); /* W296: Verlauf bei "Fade out" auch ohne Erweitert */
-    card(CX0, CY0, COLW, 300, LT("gui.grp_display"));
+    /* W546 (#138): Zeile "Bildschirm" unter dem Anzeigemodus; W539: Zeile "Monitor-Bild"; Zeilen 32 px, VR-Karte endet vor LAY_ADV_Y */
+    card(CX0, CY0, COLW, 340, LT("gui.grp_display"));
     label1(F_SMALL, LT("gui.gfx_winmode"), CX0 + 18, CY0 + 44, 100, 30, C_DIM);
-    label1(F_SMALL, LT("gui.disp_hz"), CX0 + 18, CY0 + 80, 100, 30, C_DIM);
-    label1(F_SMALL, LT("gui.gfx_res"), CX0 + 18, CY0 + 116, 100, 30, C_DIM);
-    label1(F_SMALL, LT("gui.gfx_wh"), CX0 + 18, CY0 + 152, 100, 30, C_DIM);
-    label1(F_BODY, U8_TIMES, CX0 + 215, CY0 + 152, 14, 30, C_DIM);
-    label1(F_SMALL, LT("gui.gfx_ipfps"), CX0 + 18, CY0 + 188, 100, 30, C_DIM);
-    label1(F_SMALL, LT("gui.rs_label"), CX0 + 18, CY0 + 224, 100, 30, C_DIM);
-    if (!paint_reason_alert(10, CX0 + 18, CY0 + 258, COLW - 36, 30)) {
-        paint_reason_alert(9, CX0 + 18, CY0 + 258, COLW - 36, 30);
+    label1(F_SMALL, LT("gui.disp_screen"), CX0 + 18, CY0 + 76, 100, 30, C_DIM);
+    label1(F_SMALL, LT("gui.disp_hz"), CX0 + 18, CY0 + 108, 100, 30, C_DIM);
+    label1(F_SMALL, LT("gui.gfx_res"), CX0 + 18, CY0 + 140, 100, 30, C_DIM);
+    label1(F_SMALL, LT("gui.gfx_wh"), CX0 + 18, CY0 + 172, 100, 30, C_DIM);
+    label1(F_BODY, U8_TIMES, CX0 + 215, CY0 + 172, 14, 30, C_DIM);
+    label1(F_SMALL, LT("gui.gfx_ipfps"), CX0 + 18, CY0 + 204, 100, 30, C_DIM);
+    label1(F_SMALL, LT("gui.rs_label"), CX0 + 18, CY0 + 236, 100, 30, C_DIM);
+    label1(F_SMALL, LT("gui.monq_label"), CX0 + 18, CY0 + 268, 100, 30, C_DIM); /* W539 MONITOR-Q */
+    if (!paint_reason_alert(10, CX0 + 18, CY0 + 300, COLW - 36, 30)) {
+        paint_reason_alert(9, CX0 + 18, CY0 + 300, COLW - 36, 30);
     }
 
-    card(CX0, CY0 + 312, COLW, 118, LT("gui.disp_vr"));
-    label1(F_SMALL, LT("gui.gfx_vr"), CX0 + 18, CY0 + 356, 100, 30, C_DIM);
-    label1(F_SMALL, LT("gui.vr_perf"), CX0 + 18, CY0 + 390, 100, 30, C_DIM); /* W183 */
+    card(CX0, CY0 + 350, COLW, 118, LT("gui.disp_vr"));
+    label1(F_SMALL, LT("gui.gfx_vr"), CX0 + 18, CY0 + 394, 100, 30, C_DIM);
+    label1(F_SMALL, LT("gui.vr_perf"), CX0 + 18, CY0 + 428, 100, 30, C_DIM); /* W183 */
 
     card(COL2, CY0, COLW, 488, LT("gui.disp_wide"));
     /* W278/W287: Breitbild/Cockpit-Ansicht experimentell = Symbol ID_XEXP_DISP */
@@ -1955,24 +1967,30 @@ static void paint_gfx(void)
      * Reihenfolge: links Voreinstellung + Texturen, rechts Cockpit & Monitor,
      * Welt & Licht, Effekte. Feinregler nur mit "Erweiterte Einstellungen". */
     card(CX0, CY0, COLW, 304, LT("gui.gfx_preset_card"));
+    label1(F_SMALL, LT("gui.gpu_label"), CX0 + 18, GPU_ROW_Y, 100, 30, C_DIM); /* W551: Grafikchip */
     if (g_rr[20].active) { /* Muster D an der Voreinstellung */
         L_text(F_TINY, g_rr[20].text2, CX0 + 18, CY0 + 284, COLW - 36, 18, C_ACCENT_HI,
+               DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+    } else { /* W551: Hinweis Grafikchip (sonst nur Tooltip) */
+        L_text(F_TINY, LT("gui.gpu_txt"), CX0 + 18, CY0 + 284, COLW - 36, 18, C_DIM,
                DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
 
     card(CX0, LAY_TEX_Y, COLW, 124, LT("gui.gfx_tex"));
     gfx_label("gui.gfx_tex", CX0, LAY_TEX_Y + 44, (dm & ((lgp_mask_t)1 << LGK_HD)) != 0);
-    { /* Texturen-Zeile (Konzept 4.3): Quelle und Detail, Sprung zu Packs */
+    { /* Texturen-Zeile (Konzept 4.3). W573: nur "Original | Packs" (beide Spiele gleich); Stufe und Reihenfolge stehen
+       * auf der Seite Packs ("Packs ->" im Kartenkopf), hier ein kurzer Hinweis je Zustand */
         char t[240];
         if (!lcfg_gfx_value(&g_gfx, LGK_HD)) {
             strncpy_s(t, sizeof t, LT("gui.gfx_tex_orig"), _TRUNCATE);
         } else if (g_rr[30].active) {
             strcpy_s(t, sizeof t, g_rr[30].text);
-        } else {
-            _snprintf_s(t, sizeof t, _TRUNCATE, LT("gui.gfx_tex_on"), packs_level_word(),
+        } else { /* W539: LoC-Stufe = hd_scale (Packs-Seite), SB = Texturdetail der Packs-Liste */
+            _snprintf_s(t, sizeof t, _TRUNCATE, LT("gui.gfx_tex_on"),
+                        g_game == LGAME_LOC ? LT(g_cur.hd_scale == 2 ? "gui.pk_x2" : "gui.pk_x4") : packs_level_word(),
                         g_tex_src);
         }
-        label(F_TINY, t, CX0 + 18, LAY_TEX_Y + 80, COLW - 36 - 104, 30, C_DIM);
+        label(F_TINY, t, CX0 + 18, LAY_TEX_Y + 80, COLW - 36, 34, C_DIM);
     }
     label(F_SMALL, LT("gui.gfx_esc_hint"), CX0 + 4, LAY_TEX_Y + 130, COLW - 8, 20, C_FAINT);
 
@@ -2061,10 +2079,11 @@ static void paint_audio(void)
                    C_DIM);
         }
     }
-    /* W234 PAL50: Karte "Spieltempo" (Schalter + kurze Erklaerung) */
+    /* W234 PAL50: Karte "Extras - Spieltempo" (Schalter + kurze Erklaerung). W573: nur noch das Spieltempo - Overlay-Stil
+     * steht auf Interface, der Abzeichen-Editor auf Tools; LoC zeigt unter dem gesperrten Schalter den Grund. */
     card(COL2, CY0, COLW, 140 + EXY, LT("gui.pal50_card"));
-    label(F_TINY, LT(g_game == LGAME_LOC ? "gui.loc_lock_tick" : "gui.pal50_txt"), COL2 + 18, CY0 + 86, COLW - 36, 48, /* W402 */
-          g_game == LGAME_LOC ? C_WARN : C_DIM);
+    label(F_TINY, LT(g_game == LGAME_LOC ? "gui.loc_lock_tick" : "gui.pal50_txt"), COL2 + 18, CY0 + 84, COLW - 36,
+          60, C_DIM); /* W402 */
     /* W195 PHOTO-MODE / W290 QUICK-SHOT: Karte "Fotos & Screenshots" (eine Konfiguration fuer Fotomodus und
      * Schnell-Screenshot: Ordner, Ansicht, Groesse, Format, Bildformat der Aussenwelt; Replays & Video-Export) */
     card(CX0, CY0 + 152 + EXY, CW, 344 - EXY, LT("gui.extras_card"));
@@ -2115,8 +2134,8 @@ static void paint_ctrl(void)
         label1(F_TINY, LT("gui.loc_arcade_only"), COL2 + 18, CY0 + 142, COLW - 36, 16, C_DIM);
     }
     /* W271 STICK-RELATIVE: Stick-Zielen wie die Maus-Zeile */
-    label1(F_SMALL, LT("gui.ctl_stick"), COL2 + 18, CY0 + 262, 56, 30, C_DIM); /* W424: 228 -> 262 */
-    label1(F_SMALL, LT("gui.ctl_sens"), COL2 + COLW - 18 - 54 - 48, CY0 + 262,
+    label1(F_SMALL, LT("gui.ctl_stick"), COL2 + 18, CY0 + 228, 56, 30, C_DIM); /* W424: 228 -> 262; W546: wieder 228 */
+    label1(F_SMALL, LT("gui.ctl_sens"), COL2 + COLW - 18 - 54 - 48, CY0 + 228,
            48, 30, C_DIM);
 }
 
@@ -2181,25 +2200,35 @@ void saves_edition_hint(const char *src_u8, int edition, char *out, size_t cap)
 
 /* W187 KIA-LOAD: laeuft ein Spiel-Client (sb_ldr.exe)? */
 int g_save_test_busy = -1; /* only set by the offscreen selftest */
+int g_app_active; /* W575: Launcher ist die aktive Anwendung (WM_ACTIVATEAPP im Hauptfenster; Menue-Abbruch bei Wechsel) */
+/* W575 AV-070: "Spiel laeuft" ueber den benannten Mutex des Clients (sb_client_mutex.h) statt Prozessliste und
+ * Pfadabfrage fremder Prozesse (W573: CreateToolhelp32Snapshot + OpenProcess + QueryFullProcessImageNameW).
+ * own = Pfad der eigenen sb_ldr.exe: nur ein Client aus genau diesem Ordner zaehlt (wie W573; fremde Kopien, z. B.
+ * Test-Clients aus anderen Arbeitskopien, nicht). "" bzw. NULL = Ordner unbekannt: jeder Client dieser Sitzung zaehlt
+ * (Rueckfall-Mutex, wie bisher "jedes sb_ldr.exe"). Existiert der Mutex, ist aber nicht zu oeffnen (Zugriff
+ * verweigert, z. B. Client als Administrator gestartet), zaehlt das konservativ als "laeuft". */
+int client_running_exe(const wchar_t *own)
+{
+    wchar_t name[SBCM_NAME_CAP];
+    if (own && own[0] && sbcm_name_exe(own, name, SBCM_NAME_CAP)) {
+        return sbcm_exists_or_denied(name);
+    }
+    return sbcm_exists_or_denied(SBCM_ANY);
+}
+
 int client_running(void)
 {
-    PROCESSENTRY32W pe;
-    int found = 0;
+    wchar_t own[MAX_PATH * 2];
+    char p[1200];
     if (g_save_test_busy >= 0) return g_save_test_busy;
-    HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (s == INVALID_HANDLE_VALUE) {
-        return 0;
+    own[0] = 0;
+    if (g_client_dir[0]) { /* dieselbe Programmdatei, die der Launcher startet (SB und LoC) */
+        _snprintf_s(p, sizeof p, _TRUNCATE, "%s\\sb_ldr.exe", g_client_dir);
+        if (u8_to_w(p, own, (int)(sizeof own / sizeof own[0])) <= 0) {
+            own[0] = 0;
+        }
     }
-    pe.dwSize = sizeof pe;
-    if (Process32FirstW(s, &pe)) {
-        do {
-            if (_wcsicmp(pe.szExeFile, L"sb_ldr.exe") == 0) {
-                found = 1;
-            }
-        } while (!found && Process32NextW(s, &pe));
-    }
-    CloseHandle(s);
-    return found;
+    return client_running_exe(own);
 }
 
 /* W187 KIA-LOAD: Spielstaende (TDATA/UDATA unter hdd) mit Rueckfrage in
@@ -2439,7 +2468,9 @@ static void paint_adv(void)
 
     paint_adv_shared();
 
-    card(COL2, ADV_DIAG_Y, COLW, CY0 + 496 - ADV_DIAG_Y, LT("gui.adv_diag"));
+    /* W546 (#136): Spiel-Optionen unter der Diagnose (Diagnose-Karte 88 px kuerzer, aufgeklappt passt sie) */
+    card(COL2, ADV_PLAY_Y, COLW, CY0 + 496 - ADV_PLAY_Y, LT("gui.adv_gameplay"));
+    card(COL2, ADV_DIAG_Y, COLW, ADV_PLAY_Y - 12 - ADV_DIAG_Y, LT("gui.adv_diag"));
     /* W190 SAVE-LOCK: Schalter "Spielstaende schuetzen (Testhilfe)" oben in der
      * Karte (immer sichtbar), Erklaerung darunter (eingeklappt). */
     if (!g_diag_open) {
@@ -2480,11 +2511,14 @@ static void compose(void)
     case P_PLAY: if (g_game == LGAME_LOC) { paint_loc_play(); } else { paint_play(); } break; /* W276 */
     case P_DISPLAY: paint_display(); break;
     case P_GFX: paint_gfx(); break;
-    case P_PACKS: if (g_game == LGAME_LOC) { paint_lnet(); } else { paint_packs(); } break; /* W392: LoC Netzwerk */
+    case P_PACKS: paint_packs(); break; /* W572: beide Spiele (LoC: loc/packs.json) */
+    case P_LMP: paint_lnet(); break; /* W392: LoC Netzwerk (W397 Multiplayer, W572 eigene Seite) */
     case P_CTRL: paint_ctrl(); break;
     case P_AUDIO: paint_audio(); break;
     case P_ADV: paint_adv(); break;
     case P_ALPHA: paint_alpha(); break; /* W272 */
+    case P_IFACE: paint_iface(); break; /* W573: Overlay-Stil, Farbschema, Vorschau */
+    case P_TOOLS: paint_tools(); break; /* W573: Werkzeug-Karten (nur LoC) */
     case P_LSET: paint_lset(); break; /* W397 */
     case P_NETI: paint_neti(); break; /* W470: steelnet > Info */
     }
@@ -2773,7 +2807,7 @@ void draw_item(const DRAWITEMSTRUCT *d)
         }
         if (g_has_icons) {
             wchar_t ic = hp >= 0 ? hub_tab_icon(u->id) /* W470 */
-                         : g_game == LGAME_LOC && u->id - ID_NAV0 == P_PACKS ? 0xE774 : kPageIcon[u->id - ID_NAV0]; /* W392 */
+                         : kPageIcon[u->id - ID_NAV0]; /* W392; W572: Multiplayer eigene Seite (Globus in kPageIcon) */
             cv_textw(&c, g_f[F_ICON], &ic, 1, SX(14), 0, SX(24), h,
                      sel ? C_ACCENT_HI : C_DIM,
                      DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -2925,12 +2959,24 @@ void draw_item(const DRAWITEMSTRUCT *d)
                      DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             break;
         }
-        if (u->id == ID_START_MENU) { /* W171: Pfeil "v" (Launch-Menue) */
+        if (u->id == ID_START_MENU || u->id == ID_LOC_START_MENU) { /* W171: Pfeil "v" (Launch-Menue); W555c: LoC-Start */
             wchar_t ic = g_has_icons ? 0xE70D : L'v';
-            cv_textw(&c, g_has_icons ? g_f[F_ICONSM] : g_f[F_SEMI], &ic, 1, 0,
+            cv_textw(&c, g_has_icons ? g_f[u->kind == K_BIG ? F_ICON : F_ICONSM] : g_f[F_SEMI], &ic, 1, 0,
                      0, w, h, fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             SetTextCharacterExtra(c.dc, 0);
             break;
+        }
+        if (u->id == ID_LOC_START) { /* W555c: DT_CENTER misst ohne Zeichenabstand (SetTextCharacterExtra) und
+                                      * rueckt den Text nach rechts - im schmaleren Split-Knopf selbst mittig setzen */
+            SIZE ts;
+            SelectObject(c.dc, g_f[F_BIG]);
+            if (GetTextExtentPoint32W(c.dc, txt, n, &ts) && ts.cx > 0) {
+                int tx = (w - ts.cx + SX(2)) / 2; /* Abstand nach dem letzten Zeichen nicht mitzaehlen */
+                cv_textw(&c, g_f[F_BIG], txt, n, tx < 0 ? 0 : tx, 0, w - (tx < 0 ? 0 : tx), h, fg,
+                         DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                SetTextCharacterExtra(c.dc, 0);
+                break;
+            }
         }
         cv_textw(&c, u->kind == K_BIG ? g_f[F_BIG] : g_f[F_SEMI], txt, n, 0,
                  0, w, h, fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -2964,6 +3010,432 @@ LRESULT ctlcolor(HDC dc, HWND child, int is_static_bg)
     SetTextColor(dc, (u && !IsWindowEnabled(child)) ? C_FAINT : C_TEXT);
     SetBkColor(dc, C_INPUT);
     return (LRESULT)g_br_input;
+}
+
+/* ------------------------------------------------------------------ */
+/* W565 LAUNCH-MENU: Pfeilmenue im Steelbound-Look                     */
+/* ------------------------------------------------------------------ */
+/* Nutzer 28.11.: statt des weissen Systemmenues (TrackPopupMenu) ein eigenes Menue wie die Karten: dunkle Flaeche,
+ * Rand und abgerundete Ecken, Launcher-Schrift, Akzentfarbe beim Hover/Fokus, Trennlinie, optionale Zweitzeile,
+ * ausgegraute Eintraege gedaempft (fokussierbar; Auswahl liefert -id, damit der Aufrufer den Sperrgrund zeigt).
+ * Groessen in 96-dpi-Einheiten ueber SX (DPI-fest). Das echte Menue ist ein Popup ohne Aktivierung (WS_EX_NOACTIVATE,
+ * oeffnet nur auf Nutzerklick), Tastatur ueber die eigene Nachrichtenschleife (Pfeile, Pos1/Ende, Enter/Leertaste,
+ * Esc/Alt/F10/Tab), Maus per Capture; es schliesst bei Klick daneben, Capture-Verlust und Fokusverlust der Anwendung.
+ * Shots zeichnen dasselbe Bild ueber das Seitenbild (lmenu_paint mit Schatten). */
+#define LM_PAD 6
+#define LM_ROW 34
+#define LM_ROW2 50
+#define LM_SEP 11
+#define LM_TX 14
+#define LM_MINW 230
+#define LM_RAD 8
+
+int g_lmenu_shown, g_lmenu_refused;
+RECT g_lmenu_last;
+
+static int lm_text_w(HDC dc, int font, const char *u8)
+{
+    wchar_t *w;
+    SIZE sz = { 0, 0 };
+    if (!u8 || !*u8 || (w = u8_wdup(u8)) == NULL) {
+        return 0;
+    }
+    SelectObject(dc, g_f[font]);
+    GetTextExtentPoint32W(dc, w, (int)wcslen(w), &sz);
+    free(w);
+    return sz.cx;
+}
+
+static int lm_row_h(const lmenu_item_t *e)
+{
+    return e->id == 0 ? SX(LM_SEP) : SX((e->sub && *e->sub) ? LM_ROW2 : LM_ROW);
+}
+
+/* Groesse des Menues (Pixel) und Oberkanten der Zeilen ys[0..n] (ys[n] = Ende der letzten Zeile). */
+void lmenu_layout(const lmenu_item_t *it, int n, int *w, int *h, int *ys)
+{
+    HDC dc = CreateCompatibleDC(NULL);
+    HGDIOBJ of = dc ? SelectObject(dc, g_f[F_BODY]) : NULL;
+    int i, y = SX(LM_PAD), tw = 0;
+    if (n > LMENU_MAX) {
+        n = LMENU_MAX;
+    }
+    for (i = 0; i < n; i++) {
+        if (ys) {
+            ys[i] = y;
+        }
+        y += lm_row_h(&it[i]);
+        if (dc && it[i].id) {
+            int a = lm_text_w(dc, F_BODY, it[i].text), b = lm_text_w(dc, F_SMALL, it[i].sub);
+            if (a > tw) {
+                tw = a;
+            }
+            if (b > tw) {
+                tw = b;
+            }
+        }
+    }
+    if (ys) {
+        ys[n] = y;
+    }
+    if (dc) {
+        SelectObject(dc, of);
+        DeleteDC(dc);
+    }
+    tw += 2 * SX(LM_PAD) + 2 * SX(LM_TX) + SX(8);
+    if (tw < SX(LM_MINW)) {
+        tw = SX(LM_MINW);
+    }
+    if (w) {
+        *w = tw;
+    }
+    if (h) {
+        *h = y + SX(LM_PAD);
+    }
+}
+
+void lmenu_paint(canvas_t *c, const lmenu_item_t *it, int n, int x, int y, int hot, int shadow)
+{
+    int ys[LMENU_MAX + 1], w, h, i, t = SX(1) < 1 ? 1 : SX(1);
+    const UINT fmt = DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
+    if (n > LMENU_MAX) {
+        n = LMENU_MAX;
+    }
+    lmenu_layout(it, n, &w, &h, ys);
+    if (shadow) { /* nur Shots: das echte Popup bekommt den Schatten vom System (CS_DROPSHADOW) */
+        cv_fill(c, x - SX(3), y + SX(1), w + SX(6), h + SX(8), RGB(0, 0, 0), 40, SX(LM_RAD + 4));
+        cv_fill(c, x - SX(1), y + SX(1), w + SX(2), h + SX(4), RGB(0, 0, 0), 70, SX(LM_RAD + 1));
+    }
+    cv_fill(c, x, y, w, h, C_DIALOG, 255, SX(LM_RAD));
+    cv_ring(c, x, y, w, h, C_INPUT_BRD, 255, SX(LM_RAD), t);
+    for (i = 0; i < n; i++) {
+        const lmenu_item_t *e = &it[i];
+        int ry = y + ys[i], rh = ys[i + 1] - ys[i], rx = x + SX(LM_PAD), rw = w - 2 * SX(LM_PAD);
+        int tx = rx + SX(LM_TX), tw = rw - 2 * SX(LM_TX);
+        COLORREF ct, cs;
+        if (e->id == 0) { /* Trennlinie */
+            cv_fill(c, rx + SX(6), ry + rh / 2, rw - SX(12), t, RGB(255, 255, 255), 30, 0);
+            continue;
+        }
+        if (i == hot) {
+            cv_fill(c, rx, ry, rw, rh, e->gray ? C_BTN : C_ACCENT, 255, SX(6));
+        }
+        if (e->gray) {
+            ct = C_FAINT;
+            cs = i == hot ? C_FAINT : RGB(92, 99, 110);
+        } else if (i == hot) {
+            ct = C_ON_ACCENT;
+            cs = RGB(76, 50, 18);
+        } else {
+            ct = C_TEXT;
+            cs = C_DIM;
+        }
+        if (e->sub && *e->sub) {
+            cv_text(c, g_f[F_BODY], e->text, tx, ry + SX(7), tw, SX(20), ct, fmt);
+            cv_text(c, g_f[F_SMALL], e->sub, tx, ry + SX(27), tw, SX(17), cs, fmt);
+        } else {
+            cv_text(c, g_f[F_BODY], e->text, tx, ry, tw, rh, ct, fmt);
+        }
+    }
+}
+
+/* Naechster fokussierbarer Eintrag (Trennlinien uebersprungen, grau zaehlt), im Kreis; hot < 0: erster/letzter. */
+int lmenu_step(const lmenu_item_t *it, int n, int hot, int dir)
+{
+    int i, k = hot;
+    if (n > LMENU_MAX) {
+        n = LMENU_MAX;
+    }
+    for (i = 0; i < n; i++) {
+        if (k < 0 || k >= n) {
+            k = dir > 0 ? 0 : n - 1;
+        } else {
+            k = (k + (dir > 0 ? 1 : n - 1)) % n;
+        }
+        if (it[k].id) {
+            return k;
+        }
+    }
+    return -1;
+}
+
+/* Eintrag unter dem Punkt (Menue-Koordinaten in Pixeln), -1 = keiner/Trennlinie/Rand. */
+int lmenu_hit(const lmenu_item_t *it, int n, int px, int py)
+{
+    int ys[LMENU_MAX + 1], w, h, i;
+    if (n > LMENU_MAX) {
+        n = LMENU_MAX;
+    }
+    lmenu_layout(it, n, &w, &h, ys);
+    if (px < SX(LM_PAD) || px >= w - SX(LM_PAD)) {
+        return -1;
+    }
+    for (i = 0; i < n; i++) {
+        if (py >= ys[i] && py < ys[i + 1]) {
+            return it[i].id ? i : -1;
+        }
+    }
+    return -1;
+}
+
+/* Lage am Pfeil: rechtsbuendig, unter (below) bzw. ueber dem Pfeil mit kleinem Abstand. */
+void lmenu_place(const RECT *a, int below, int w, int h, RECT *o)
+{
+    int x = a->right - w, y = below ? a->bottom + SX(4) : a->top - SX(4) - h;
+    SetRect(o, x, y, x + w, y + h);
+}
+
+static void lm_clamp(const RECT *a, int below, RECT *r)
+{
+    HMONITOR mo = MonitorFromRect(a, MONITOR_DEFAULTTONULL);
+    MONITORINFO mi;
+    int w = r->right - r->left, h = r->bottom - r->top;
+    if (!mo) {
+        return; /* Pfeil auf keinem Bildschirm (Selbsttest ausserhalb): nicht hereinziehen */
+    }
+    memset(&mi, 0, sizeof mi);
+    mi.cbSize = sizeof mi;
+    if (!GetMonitorInfoW(mo, &mi)) {
+        return;
+    }
+    if (!below && r->top < mi.rcWork.top) {
+        r->top = a->bottom + SX(4); /* oben kein Platz: nach unten klappen */
+    } else if (below && r->top + h > mi.rcWork.bottom) {
+        r->top = a->top - SX(4) - h;
+    }
+    if (r->left < mi.rcWork.left) {
+        r->left = mi.rcWork.left;
+    }
+    if (r->left + w > mi.rcWork.right) {
+        r->left = mi.rcWork.right - w;
+    }
+    r->right = r->left + w;
+    r->bottom = r->top + h;
+}
+
+typedef struct {
+    const lmenu_item_t *it;
+    int n, w, h, hot, done, res, fg;
+    LPARAM last_mv;
+    HWND hw;
+    canvas_t cv;
+} lm_run_t;
+static lm_run_t *g_lm;
+
+static void lm_set_hot(lm_run_t *s, int i)
+{
+    if (i != s->hot) {
+        s->hot = i;
+        InvalidateRect(s->hw, NULL, FALSE);
+    }
+}
+
+static void lm_pick(lm_run_t *s, int i)
+{
+    if (i < 0 || i >= s->n || !s->it[i].id) {
+        return;
+    }
+    s->res = s->it[i].gray ? -s->it[i].id : s->it[i].id;
+    s->done = 1;
+}
+
+static void lm_cancel(lm_run_t *s)
+{
+    s->res = 0;
+    s->done = 1;
+}
+
+static LRESULT CALLBACK lm_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
+{
+    lm_run_t *s = g_lm;
+    if (s && s->hw == h) {
+        int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp), in = x >= 0 && y >= 0 && x < s->w && y < s->h;
+        switch (m) {
+        case WM_MOUSEACTIVATE:
+            return MA_NOACTIVATE;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC dc = BeginPaint(h, &ps);
+            if (cv_make(&s->cv, s->w, s->h)) {
+                cv_fill(&s->cv, 0, 0, s->w, s->h, C_BASE, 255, 0);
+                lmenu_paint(&s->cv, s->it, s->n, 0, 0, s->hot, 0);
+                BitBlt(dc, 0, 0, s->w, s->h, s->cv.dc, 0, 0, SRCCOPY);
+            }
+            EndPaint(h, &ps);
+            return 0;
+        }
+        case WM_MOUSEMOVE:
+            if (lp != s->last_mv) { /* nur echte Bewegung (Tastaturfokus bleibt sonst stehen) */
+                s->last_mv = lp;
+                lm_set_hot(s, in ? lmenu_hit(s->it, s->n, x, y) : -1);
+            }
+            return 0;
+        case WM_LBUTTONDOWN:
+        case WM_RBUTTONDOWN:
+        case WM_MBUTTONDOWN:
+            if (!in) {
+                lm_cancel(s); /* Klick daneben */
+            }
+            return 0;
+        case WM_LBUTTONUP:
+        case WM_RBUTTONUP:
+            if (in) {
+                lm_pick(s, lmenu_hit(s->it, s->n, x, y));
+            }
+            return 0;
+        case WM_CAPTURECHANGED:
+            if (!s->done && (HWND)lp != h) {
+                lm_cancel(s); /* z. B. Alt+Tab / anderes Fenster */
+            }
+            return 0;
+        case WM_TIMER:
+            if ((s->fg && !g_app_active) || IsIconic(g_hwnd)) { /* W575: WM_ACTIVATEAPP statt GetForegroundWindow */
+                lm_cancel(s); /* Fokusverlust der Anwendung */
+            }
+            return 0;
+        default:
+            break;
+        }
+    }
+    return DefWindowProcW(h, m, wp, lp);
+}
+
+/* Zeigt das Menue am Pfeil und wartet auf die Wahl: id, -id (grauer Eintrag gewaehlt) bzw. 0 (abgebrochen). Im
+ * Selbsttest/Shot nur, wenn das Menue komplett ausserhalb des Bildschirms laege (sonst 0, g_lmenu_refused). */
+int lmenu_track(const lmenu_item_t *it, int n, HWND anchor, int below)
+{
+    static int reg;
+    lm_run_t s;
+    RECT a, r;
+    POINT pt;
+    MSG msg;
+    if (g_lm || n <= 0 || !anchor || !g_hwnd) {
+        return 0;
+    }
+    if (n > LMENU_MAX) {
+        n = LMENU_MAX;
+    }
+    if (!reg) {
+        WNDCLASSW wc;
+        memset(&wc, 0, sizeof wc);
+        wc.style = CS_DROPSHADOW;
+        wc.lpfnWndProc = lm_proc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+        wc.lpszClassName = L"SbLaunchMenu";
+        reg = RegisterClassW(&wc) != 0;
+        if (!reg) {
+            return 0;
+        }
+    }
+    memset(&s, 0, sizeof s);
+    s.it = it;
+    s.n = n;
+    s.hot = -1;
+    s.last_mv = -1;
+    lmenu_layout(it, n, &s.w, &s.h, NULL);
+    GetWindowRect(anchor, &a);
+    lmenu_place(&a, below, s.w, s.h, &r);
+    lm_clamp(&a, below, &r);
+    if (g_in_gui_selftest || g_o.shot) {
+        RECT v, x;
+        v.left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        v.top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        v.right = v.left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        v.bottom = v.top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if (IntersectRect(&x, &r, &v)) {
+            g_lmenu_refused++; /* Tests zeigen nie etwas auf dem Bildschirm */
+            return 0;
+        }
+    }
+    { /* W575 AV-070: Position der ausloesenden Nachricht (Klick bzw. Taste) statt GetCursorPos, wie W535 */
+        DWORD mp = GetMessagePos();
+        pt.x = GET_X_LPARAM(mp);
+        pt.y = GET_Y_LPARAM(mp);
+    }
+    if (!PtInRect(&a, pt)) {
+        s.hot = lmenu_step(it, n, -1, 1); /* per Tastatur geoeffnet: erster Eintrag fokussiert */
+    }
+    s.fg = g_app_active; /* W575: Anwendung aktiv (WM_ACTIVATEAPP) statt GetForegroundWindow */
+    g_lm = &s;
+    s.hw = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"SbLaunchMenu", L"", WS_POPUP, r.left, r.top, s.w,
+                           s.h, g_hwnd, NULL, GetModuleHandleW(NULL), NULL);
+    if (!s.hw) {
+        g_lm = NULL;
+        return 0;
+    }
+    {
+        DWORD pref = 2;            /* DWMWCP_ROUND (Windows 11; sonst ohne Wirkung) */
+        COLORREF none = 0xFFFFFFFEu; /* DWMWA_COLOR_NONE: eigener Rand statt Systemrand */
+        DwmSetWindowAttribute(s.hw, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &pref, sizeof pref);
+        DwmSetWindowAttribute(s.hw, 34 /* DWMWA_BORDER_COLOR */, &none, sizeof none);
+    }
+    g_lmenu_last = r;
+    g_lmenu_shown++;
+    ShowWindow(s.hw, SW_SHOWNOACTIVATE);
+    UpdateWindow(s.hw);
+    SetCapture(s.hw);
+    SetTimer(s.hw, 1, 100, NULL);
+    while (!s.done) {
+        BOOL gm = GetMessageW(&msg, NULL, 0, 0);
+        if (gm == 0) {
+            PostQuitMessage((int)msg.wParam);
+            break;
+        }
+        if (gm < 0) {
+            break;
+        }
+        if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) {
+            switch (msg.wParam) {
+            case VK_DOWN:
+                lm_set_hot(&s, lmenu_step(it, n, s.hot, 1));
+                break;
+            case VK_UP:
+                lm_set_hot(&s, lmenu_step(it, n, s.hot, -1));
+                break;
+            case VK_HOME:
+                lm_set_hot(&s, lmenu_step(it, n, -1, 1));
+                break;
+            case VK_END:
+                lm_set_hot(&s, lmenu_step(it, n, -1, -1));
+                break;
+            case VK_RETURN:
+            case VK_SPACE:
+                lm_pick(&s, s.hot);
+                break;
+            case VK_ESCAPE:
+            case VK_MENU:
+            case VK_F10:
+            case VK_TAB:
+                lm_cancel(&s);
+                break;
+            default:
+                break;
+            }
+            continue;
+        }
+        if (msg.message >= WM_KEYFIRST && msg.message <= WM_KEYLAST) {
+            continue; /* Zeichen/Loslassen gehoeren dem Menue */
+        }
+        if (msg.hwnd != s.hw && (msg.message == WM_LBUTTONDOWN || msg.message == WM_RBUTTONDOWN ||
+                                 msg.message == WM_MBUTTONDOWN || msg.message == WM_NCLBUTTONDOWN ||
+                                 msg.message == WM_NCRBUTTONDOWN)) {
+            lm_cancel(&s); /* Klick auf ein anderes Fenster (ohne Capture) */
+            continue;
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    KillTimer(s.hw, 1);
+    if (GetCapture() == s.hw) {
+        ReleaseCapture();
+    }
+    g_lm = NULL;
+    DestroyWindow(s.hw);
+    cv_free(&s.cv);
+    return s.res;
 }
 
 /* ------------------------------------------------------------------ */

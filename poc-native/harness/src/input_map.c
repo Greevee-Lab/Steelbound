@@ -229,10 +229,42 @@ unsigned imap_toggles_apply(imap_block_t *blk, imap_state_t *st,
 {
     unsigned changed = 0;
     int i;
+    st->tog_lvlchg = 0;
     for (i = 0; i < 5; i++) {
         int bi = 34 + i;
         uint16_t bit = (uint16_t)(1u << (bi % 16));
         int sig = (blk->buttons[bi / 16] & bit) != 0;
+        if (snap->tog_ext && (snap->tog_hasdev & (1u << i))) {
+            /* W552 (GitHub #127): Geraete-Anteil aus tog_dev (gehalten, solange blind), Rest aus tog_oth. */
+            uint8_t m = (uint8_t)(1u << i);
+            int dev = (snap->tog_dev & m) != 0;
+            int key = snap->key('1' + i, snap->ctx) != 0 || (snap->tog_oth & m) != 0;
+            blk->buttons[bi / 16] &= (uint16_t)~bit;
+            if (snap->tog_state & m) { /* Schalter (Zustand): Tasten klappen um, Geraete-Zustand setzt */
+                if (key && !(st->tog_prev & m)) {
+                    st->tog_latch ^= m;
+                    changed |= m;
+                }
+                if (dev != ((st->tog_dprev & m) != 0) && dev != ((st->tog_latch & m) != 0)) {
+                    st->tog_latch ^= m;
+                    changed ^= m; /* Taste und Geraet im selben Poll: Ergebnis zaehlt */
+                    st->tog_lvlchg |= m;
+                }
+                sig = key;
+            } else {
+                sig = key || dev;
+            }
+            if (dev) st->tog_dprev |= m;
+            else st->tog_dprev &= (uint8_t)~m;
+            if (sig && !(st->tog_prev & m) && !(snap->tog_state & m)) {
+                st->tog_latch ^= m;
+                changed |= m;
+            }
+            if (sig) st->tog_prev |= m;
+            else st->tog_prev &= (uint8_t)~m;
+            if (st->tog_latch & m) blk->buttons[bi / 16] |= bit;
+            continue;
+        }
         if (snap->key('1' + i, snap->ctx)) sig = 1;
         blk->buttons[bi / 16] &= (uint16_t)~bit;
         if (sig && !(st->tog_prev & (1u << i))) {
@@ -667,6 +699,28 @@ static int imap_bind_active_raw(const imap_bind_t *b, const imap_snap_t *snap)
     int i;
     for (i = 0; i < b->n; i++) {
         if (imap_chord_active(&b->alt[i], snap, 1, 0)) return 1;
+    }
+    return 0;
+}
+
+/* W546 (GitHub #124) GEAR-ZONES: Hysterese fuer den Gang aus Achsen-Zonen (Profilzeile gear.hyst = h, Prozent des
+ * Wegs). Der zuletzt per Zone gewaehlte Gang bleibt, solange die Achse in seiner um h erweiterten Zone steht; so
+ * flackert der Gang an einer Grenze nicht. Erweitert werden nur einfache Zonen-Alternativen (JOY-Achsenzone ohne
+ * Akkord/Shift-Bedingung), alle anderen zaehlen wie in imap_bind_active. */
+static int imap_bind_active_hyst(const imap_bind_t *b, const imap_snap_t *snap, int h)
+{
+    int i;
+    if (imap_bind_active(b, snap)) return 1;
+    for (i = 0; i < b->n; i++) {
+        const imap_chord_t *c = &b->alt[i];
+        int code = c->a.code, lo, hi;
+        if (c->chord || c->cond || c->a.kind != IMAP_A_JOY || IMAP_JOY_TYP(code) != 2) continue;
+        lo = IMAP_JOY_LO(code) - h;
+        hi = IMAP_JOY_HI(code) + h;
+        if (lo < 0) lo = 0;
+        if (hi > 100) hi = 100;
+        code = (code & ~((0x7F << 7) | 0x7F)) | (lo << 7) | hi;
+        if (imap_joy_atom_active(code, snap)) return 1;
     }
     return 0;
 }
@@ -1162,6 +1216,87 @@ static void imap_collect_suppression(const imap_profile_t *prof,
     for (k = 0; k < IMAP_LRP_N; k++) imap_supp_bind(&prof->lrp[k], snap); /* W457 */
 }
 
+/* W552 (GitHub #127): Geraete-Atom? 1 = Pad/SBC/Joystick (*rd = Geraet gerade lesbar), 0 = Taste/Maus. */
+static int imap_atom_dev(const imap_atom_t *a, const imap_snap_t *snap, int *rd)
+{
+    switch (a->kind) {
+    case IMAP_A_PADBTN:
+    case IMAP_A_PADDPAD:
+    case IMAP_A_PADTRIG:
+        if (!snap->pad_present) *rd = 0;
+        return 1;
+    case IMAP_A_SBC:
+        if (!snap->sbc_present) *rd = 0;
+        return 1;
+    case IMAP_A_JOY:
+        if (!(snap->joy_mask & (1u << IMAP_JOY_SLOT(a->code)))) *rd = 0;
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* W552 (GitHub #127) TOGGLE-FOCUS (s. Header). */
+void imap_toggle_dev_eval(const imap_profile_t *prof, imap_state_t *st, imap_snap_t *snap)
+{
+    imap_snap_t loc;
+    unsigned dev = 0, has = 0, oth = 0;
+    int i, k;
+    loc = *snap;
+    imap_collect_suppression(prof, &loc); /* wie imap_profile_apply: Basis-Bindung schweigt im aktiven Akkord */
+    for (i = 0; i < 5; i++) {
+        const imap_bind_t *b = &prof->btn[34 + i];
+        uint8_t last = st->tog_dlast[i];
+        for (k = 0; k < b->n && k < 8; k++) {
+            const imap_chord_t *c = &b->alt[k];
+            int rd = 1, isdev = imap_atom_dev(&c->a, &loc, &rd);
+            if (c->chord && imap_atom_dev(&c->b, &loc, &rd)) isdev = 1;
+            if (!isdev) {
+                if (imap_chord_active(c, &loc, 0, 0)) oth |= 1u << i;
+                continue;
+            }
+            has |= 1u << i;
+            if (rd && !snap->tog_blind) { /* lesbar: Pegel uebernehmen, sonst letzter Stand */
+                if (imap_chord_active(c, &loc, 0, 0)) last |= (uint8_t)(1u << k);
+                else last &= (uint8_t)~(1u << k);
+            }
+            if (last & (1u << k)) dev |= 1u << i;
+        }
+        if (loc.key(256 + 34 + i, loc.ctx)) oth |= 1u << i; /* Testfolge-Virtual wie imap_profile_apply */
+        st->tog_dlast[i] = last;
+    }
+    snap->tog_ext = 1;
+    snap->tog_dev = dev;
+    snap->tog_hasdev = has;
+    snap->tog_oth = oth;
+    snap->tog_state = imap_tog_state_eff(prof); /* W558: + Original-Controller-Kippschalter automatisch */
+}
+
+/* W558 SBC-TOGGLES (s. Header). */
+static int imap_atom_sbc_switch(const imap_atom_t *a)
+{
+    return a->kind == IMAP_A_SBC && a->code >= 34 && a->code <= 38;
+}
+unsigned imap_tog_auto_mask(const imap_profile_t *prof)
+{
+    unsigned m = 0;
+    int i, k;
+    if (!prof) return 0;
+    for (i = 0; i < 5; i++) {
+        const imap_bind_t *b = &prof->btn[34 + i];
+        for (k = 0; k < b->n && k < 8; k++) {
+            const imap_chord_t *c = &b->alt[k];
+            if (imap_atom_sbc_switch(&c->a) || (c->chord && imap_atom_sbc_switch(&c->b))) m |= 1u << i;
+        }
+    }
+    return m;
+}
+unsigned imap_tog_state_eff(const imap_profile_t *prof)
+{
+    if (!prof) return 0;
+    return (prof->tog_state | (imap_tog_auto_mask(prof) & ~prof->tog_pulse)) & 0x1Fu;
+}
+
 /* W437 LOC-CHAT: offene Chatzeile -> das Spiel bekommt keine Eingabe (wie bei offenem ESC-Menue): Tasten,
  * Maustasten/-deltas/-rad, Pad, Original-Controller und Joystick tragen nichts bei. Rastschalter, Gang und
  * Zielhebel-Akku behalten ihren Stand (keine neue Flanke). Rein, deterministisch. */
@@ -1189,6 +1324,13 @@ void imap_snap_block_ui(imap_snap_t *s)
     s->sbc_present = 0;
     s->sbc[0] = s->sbc[1] = s->sbc[2] = 0;
     s->joy_mask = 0;
+}
+
+/* W558 SBC-TOGGLES (s. Header): nur die Tastatur pausieren. */
+void imap_snap_block_keys(imap_snap_t *s)
+{
+    s->key = imap_key_none;
+    s->ctx = NULL;
 }
 
 void imap_profile_apply(imap_block_t *blk, imap_state_t *st,
@@ -1305,6 +1447,8 @@ void imap_profile_apply(imap_block_t *blk, imap_state_t *st,
     /* Gang/Tuner (Flanken auf ODER-Signal, Direktwahl gewinnt). */
     {
         int up, dn, tu, td, wup = 0, wdn = 0, wtu = 0, wtd = 0;
+        /* W546 (#124): per Direktwahl gehaltener Gang des Vor-Polls (Hysterese), vor den Flanken gelesen */
+        int dprev = (st->gear_direct_hit && st->gear >= 7 && st->gear <= 13) ? st->gear - 7 : -1;
         if (loc.wheel_mask || loc.wheel_step) {
             /* W384 (GH #63): Rad-Quellen zaehlen direkt je Raste (wheel_step), nicht ueber
              * die 2+2-Frame-Impulse (schnelles Drehen lief sonst bis ~1 s hinterher).
@@ -1340,11 +1484,17 @@ void imap_profile_apply(imap_block_t *blk, imap_state_t *st,
         if (((td && !st->prev_tdn) || wtd) && st->tuner > 0) st->tuner--;
         st->prev_tdn = td;
         st->gear_direct_hit = 0;
-        for (i = 0; i < 7; i++) {
-            if (imap_bind_active(&prof->gear_direct[i], snap)) {
-                st->gear = (uint8_t)(7 + i);
-                st->gear_direct_hit = 1; /* W221: auto_gear setzt aus */
-                break;
+        if (prof->gear_hyst > 0 && dprev >= 0 &&
+            imap_bind_active_hyst(&prof->gear_direct[dprev], snap, prof->gear_hyst)) {
+            st->gear = (uint8_t)(7 + dprev); /* W546: Gang bleibt innerhalb der Hysterese */
+            st->gear_direct_hit = 1;
+        } else {
+            for (i = 0; i < 7; i++) {
+                if (imap_bind_active(&prof->gear_direct[i], snap)) {
+                    st->gear = (uint8_t)(7 + i);
+                    st->gear_direct_hit = 1; /* W221: auto_gear setzt aus */
+                    break;
+                }
             }
         }
     }
@@ -1370,6 +1520,22 @@ int imap_action_vr_recenter(const imap_profile_t *prof, imap_state_t *st,
     hit = (lvl && !st->prev_vr_recenter) ? 1 : 0;
     st->prev_vr_recenter = lvl;
     return hit;
+}
+
+/* W560 SMALL-2: Original-Controller-Tasten, die allein (kein Akkord, keine
+ * Bedingung) auf vr_recenter liegen. Der Hook nimmt sie bei aktivem VR aus
+ * dem direkten Weg (sbc_merge), damit der Knopf nur zentriert. */
+void imap_sbc_vr_mask(const imap_profile_t *prof, uint16_t mask[3])
+{
+    int i;
+    mask[0] = mask[1] = mask[2] = 0;
+    if (!prof) return;
+    for (i = 0; i < prof->vr_recenter.n && i < IMAP_MAX_ALT; i++) {
+        const imap_chord_t *c = &prof->vr_recenter.alt[i];
+        if (c->chord || c->cond || c->a.kind != IMAP_A_SBC) continue;
+        if (c->a.code < 0 || c->a.code > 38) continue;
+        mask[c->a.code / 16] |= (uint16_t)(1u << (c->a.code % 16));
+    }
 }
 
 /* W188 GAME-MENU: Client-Aktion "pause" (nur Pad-/Controller-Quellen; Tasten
@@ -2440,6 +2606,27 @@ int imap_profile_parse(const char *text, const char *name, imap_profile_t *out)
             strncpy_s(out->joy_dev[js], sizeof out->joy_dev[js], val, _TRUNCATE);
             continue;
         }
+        if (imap_strieq(line, "gear.hyst")) { /* W546 (#124): Hysterese der Gang-Zonen, 0..10 % */
+            int h = atoi(val);
+            out->gear_hyst = h < 0 ? 0 : h > 10 ? 10 : h;
+            continue;
+        }
+        if (imap_strieq(line, "tog.state")) { /* W552 (#127): Kippschalter 1..5 als Schalter (Zustand) */
+            const char *q;
+            out->tog_state = 0; /* letzte Zeile gewinnt, leer = alle Taster */
+            for (q = val; *q; q++) {
+                if (*q >= '1' && *q <= '5') out->tog_state |= 1u << (*q - '1');
+            }
+            continue;
+        }
+        if (imap_strieq(line, "tog.pulse")) { /* W558: Kippschalter 1..5 ausdruecklich als Taster */
+            const char *q;
+            out->tog_pulse = 0; /* letzte Zeile gewinnt */
+            for (q = val; *q; q++) {
+                if (*q >= '1' && *q <= '5') out->tog_pulse |= 1u << (*q - '1');
+            }
+            continue;
+        }
         if (imap_elem_parse(line, &e) != 0) continue; /* unbekannt: weiter */
         if (e.action == IMAP_ACT_ORIG_VIEW) { /* W283: letzte Zeile gewinnt, leer = aus */
             out->orig_view.n = 0;
@@ -2913,6 +3100,9 @@ int imap_profile_equal(const imap_profile_t *a, const imap_profile_t *b)
     if (a->quick_shot_set != b->quick_shot_set) return 1;
     if (imap_bind_equal(&a->replay_exit, &b->replay_exit)) return 1; /* W299 */
     if (a->replay_exit_set != b->replay_exit_set) return 1;
+    if (a->gear_hyst != b->gear_hyst) return 1; /* W546 (#124) */
+    if (a->tog_state != b->tog_state) return 1; /* W552 (#127) */
+    if (a->tog_pulse != b->tog_pulse) return 1; /* W558 */
     if (imap_bind_equal(&a->net_hud, &b->net_hud)) return 1; /* W374 */
     if (a->net_hud_set != b->net_hud_set) return 1;
     if (imap_bind_equal(&a->menu_back, &b->menu_back)) return 1; /* W438 */

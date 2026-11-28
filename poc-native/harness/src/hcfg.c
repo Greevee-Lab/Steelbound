@@ -8,6 +8,7 @@
 #include "sb_feedback.h" /* W188: SB_FEEDBACK_REPO_DEFAULT */
 #include "sb_fpsrate.h" /* W223 FPS-RATES */
 #include "sb_gfxpreset.h" /* W296 PRESET-ORIG: SB_GP_REV, altes Original */
+#include "loc_rbn.h" /* W570: RBN_AUTO_LS_RTT_DEFAULT */
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -219,6 +220,8 @@ void hcfg_defaults(void)
     g_cfg.loc_bbtex = 1; /* W285 LOC-RENDER: Backbuffer als Textur (nur LoC) */
     g_cfg.loc_bumpenv = 1; /* W285 LOC-RENDER: BUMPENVMAP-Naeherung (nur LoC) */
     g_cfg.loc_hatch_lights = 1; /* W495 HATCH-LIGHTS (#102): Monitorlichter fahren mit der Luke (nur LoC) */
+    g_cfg.loc_fx_zadd = 1; /* W563 LOC-LIGHTS (#147): Effekt-Sprites mit z-Versatz c.x als P2 (Cockpit-Lampen, nur LoC) */
+    g_cfg.loc_hatch_parentmove = 1; /* W567 LOC-MONFX (#146): W495-Korrektur nur bei bewegtem Elternteil (Lampen am Multimonitor, nur LoC) */
     g_cfg.loc_visq = 0; /* W297 LOC-MISSION: Sichtbarkeitstests wie bisher (1 Pixel); 1 = echt, 2 = alles sichtbar (DIAG, nur LoC) */
     g_cfg.loc_text_clear = 1; /* W297 LOC-MISSION: Textebene beim Clear leeren (nur LoC) */
     g_cfg.loc_vpreset = 1; /* W297 LOC-MISSION: Viewport-Reset bei SetRenderTarget (nur LoC) */
@@ -259,6 +262,10 @@ void hcfg_defaults(void)
     g_cfg.loc_hud_predict = 1; /* W394 LOC-HUD-VIEW */
     g_cfg.loc_view_perframe = 1; /* W394 LOC-VIEW-PERFRAME (Nachweis W394 C3/C4, Standard an) */
     g_cfg.loc_vpf_repeat = 1;    /* W505 ISSUE-106: mit Eingabeprofil Zusatz-Schritt mit dem letzten Satz (sonst Sicht in Tick-Stufen) */
+    g_cfg.loc_nv_bloom = 1;      /* W542 ISSUE-100: Nachtsicht in Enhanced mit Original-Bloom */
+    g_cfg.toggle_dev_hold = 1;   /* W552 ISSUE-127: Geraete-Kippschalter ueber Fokusverlust halten */
+    g_cfg.chat_kbd_only = 1;     /* W558 SBC-TOGGLES: Chatzeile pausiert nur die Tastatur */
+    g_cfg.sbc_gap_hold = 2000;   /* W558 SBC-TOGGLES: Report-Aussetzer des Original-Controllers ueberbruecken (ms) */
     g_cfg.loc_hud_diag = 0; /* DIAG(W394) */
     g_cfg.loc_vpf_test = 0; /* TEST(W394) */
     g_cfg.loc_vpf_test_alt = 0; /* TEST(W394) */
@@ -275,7 +282,14 @@ void hcfg_defaults(void)
     g_cfg.loc_mem_quar = 300; /* W493: Quarantaene freigegebener LOCMEM-Bloecke (Bilder) */
     g_cfg.loc_bloom_fast = 4; /* W507 LOC-BLOOM-LAG (#107): Bloom-Nachlauf mit Enhanced-Bloom 4x schneller (Nachweis W507) */
     g_cfg.loc_shadow_border = 1; /* W512 ISSUE-109: Schattenvergleich ausserhalb der Karte mit der Randfarbe (NV2A BORDER) */
+    g_cfg.loc_shadow_dedupe = 1; /* W553 GROUND-FLICKER: kein eingefrorener Schattenpuffer einer frueheren Szene */    g_cfg.loc_shadow_dup_test = 0; /* W553 TEST */
+    g_cfg.loc_shadow_eyeclip = 1; /* W553 GROUND-FLICKER: Schattenpass-Draws an der Augenebene homogen (kein Falten ueber den Puffer) */
+    g_cfg.loc_zft_fix = 1; /* W569 LOC-ZFIGHT (#150): Teile gleicher Tick-N-Matrix im Zwischenbild gleich zeichnen */
     g_cfg.loc_menu_bg = 1; /* W518b MENUBG: bildfuellende Menue-Hintergrundebene sichtbar (0 = wie vor W518 unsichtbar) */
+    g_cfg.loc_ui2d_xform = 1; /* W546 (#137) FIX: LoC-Menue im 720er-Raum wie die Xbox (0 = Rohposition, bis 0.6.4) */
+    g_cfg.loc_zenable = 1; /* FIX(ISSUE131,W549): ZENABLE = FALSE ohne Tiefentest (Kampagnenkarte) */
+    g_cfg.loc_ui2d_bbtex = 1; /* FIX(ISSUE99,W549): ui2d-Draws nie im 1440er-Kompositionsraum */
+    g_cfg.loc_audio_fpos = 1; /* FIX(ISSUE145,W568): Mischer-Abspielkopf in double (nur LoC) */
     g_cfg.loc_ui2d = 1; /* W518 ISSUE-111: LoC-UI-Programme (oPos = v0*cS+cO) immer 2D (gezoomte Einsatzkarte) */
     g_cfg.loc_stall_hold = 60; /* W519 STALLHOLD (#122): Stillstand im Spielstrom bis 60 s halten (Nachweis W519) */
     g_cfg.loc_ret_mark = 1; /* W444 LOC-RETICLE-MARK (#78): Fadenkreuz-Teile ueber Form-Identitaet erkennen (Nachweis W444) */
@@ -349,12 +363,16 @@ void hcfg_defaults(void)
     g_cfg.loc_chat_mission_team = 1;  /* W474 (Team-Reiter noch nicht umgesetzt) */
     g_cfg.loc_lobby_join_delay = 0;  /* W446 TEST */
     g_cfg.loc_lobby_resume = 1;      /* W500 */
+    g_cfg.loc_xnaddr_wait_ms = 6000; /* W548 */
+    g_cfg.loc_dash_relaunch = 1;     /* W548 */
     g_cfg.loc_ipv6 = 1;              /* W521 */
     g_cfg.loc_host_migration = 1;    /* W520 (Experimental, Standard an) */
     g_cfg.loc_hostmig_rebuild = 0;   /* W523: Menue-Neuaufbau/Auto-Host aus (0.6.3; TEST/0.7.0) */
+    g_cfg.loc_hostmig_mem = 1;       /* W540 HOSTMIG-MEM: Wechsel im Spielspeicher (unter loc_host_migration) */
     g_cfg.loc_lobby_cut = 0;         /* W500 TEST */
     g_cfg.loc_lobby_cut_mode = 0;
     g_cfg.loc_net_auto = 1;       /* W447 LOC-NET-AUTO: Netzmodus Auto (Nutzerentscheid 23.11.: Standard) */
+    g_cfg.loc_auto_ls_rtt = RBN_AUTO_LS_RTT_DEFAULT;  /* W562 NET-DEFAULT: Auto = Lockstep, darueber Rollback; W570: Schwelle 500 ms (Steuerer-Entscheid 28.11., vorher 400) */
     g_cfg.loc_net_panel = 1;      /* W447/W453: Lobby-Infopanel unten rechts (Netzmodus, Verzoegerung, Ping, Modus, Regel) */
     g_cfg.loc_net_panel_test = 0; /* W447 TEST */
     g_cfg.loc_replay_help = 1;      /* W457: Bedienhilfe im LoC-Replay */
@@ -362,6 +380,9 @@ void hcfg_defaults(void)
     g_cfg.loc_lobby_widget = 1;      /* W460: Widget offene Lobbys (Hauptmenue/MatchMaking) */
     g_cfg.loc_lobby_widget_test = 0; /* W460 TEST */
     g_cfg.loc_lobby_widget_diag = 0; /* W460 DIAG */
+    g_cfg.loc_menu_overview = 1;      /* W541 MENU-WIDGET */
+    strcpy_s(g_cfg.loc_menu_overview_key, sizeof g_cfg.loc_menu_overview_key, "F1"); /* W541 */
+    g_cfg.loc_menu_overview_test = 0; /* W541 TEST */
     g_cfg.loc_insignia_rt = 1; /* W422 LOC-INSIGNIA-PEN (Fix, nur LoC) */
     g_cfg.loc_ins_diag = 0; /* W422 DIAG */
     g_cfg.loc_zcache_alt = 1; /* W423 LOC-XSB-LOOP (Fix, nur LoC) */
@@ -538,7 +559,8 @@ void hcfg_defaults(void)
     g_cfg.save_delete_selftest = 0;     /* W433 DIAG */
     g_cfg.photo_size = 0;               /* W290: nicht gesetzt -> photo_scale > 1 bzw. 4K */
     g_cfg.photo_hud = 1;                /* W290: HUD im Foto */
-    g_cfg.replay_label = 1;             /* W290: Original */
+    g_cfg.photo_fx = 1;                 /* W559 SHOT-POSTFX: Aufnahmen wie auf dem Bildschirm */
+    g_cfg.replay_label = 1;            /* W290: Original */
     g_cfg.replay_logo = 1;
     g_cfg.watermark_media = 1;
     strcpy_s(g_cfg.feedback_repo, sizeof g_cfg.feedback_repo, SB_FEEDBACK_REPO_DEFAULT); /* W188 */
@@ -623,6 +645,7 @@ void hcfg_defaults(void)
     g_cfg.fxr_diag = 0;
     g_cfg.monitor_fx = 1; /* W105 MONITOR-FX: Original-Monitoreffekte */
     g_cfg.monitor_grain = 100;
+    g_cfg.monitor_quality = 0; /* W539 MONITOR-Q: Original */
     g_cfg.monitor_glitch = 100;
     g_cfg.shade_mfx = 1; /* W121 SHADE-FX: Korn-Wash im Shading-Pfad (Fix, nur shading=1) */
     g_cfg.world_fog = 100; /* W121 SHADE-FX: Optionen = Original */
@@ -753,6 +776,7 @@ void hcfg_defaults(void)
     g_cfg.game_tick = 30; /* W234 PAL50: Standard 30 Ticks/s */
     g_cfg.film_diag = 0; /* TEST(PAL50,W234) */
     g_cfg.vblank_hz = 60; /* W48 REALTIME: Spieler-Standard = Xbox-Echtzeit; Tests via run_once.ps1 (vblank_hz=0) */
+    g_cfg.speed_guard = 1; /* W550 (#97): Spieltempo/Zeitbasis pruefen */
 }
 
 /* W103 REM-FRAME: [remaster]-Keys (eigene Funktion, set_key-Kette ist lang). */
@@ -1236,6 +1260,8 @@ static int set_key_w446(const char *k, const char *v)
         g_cfg.loc_lobby_join_delay = d < 0 ? 0 : d > 600000 ? 600000 : d;
     }
     else if (strcmp(k, "loc_lobby_resume") == 0) { g_cfg.loc_lobby_resume = atoi(v) ? 1 : 0; } /* W500 */
+    else if (strcmp(k, "loc_dash_relaunch") == 0) { g_cfg.loc_dash_relaunch = atoi(v) ? 1 : 0; } /* W548 */
+    else if (strcmp(k, "loc_xnaddr_wait_ms") == 0) { int w = atoi(v); g_cfg.loc_xnaddr_wait_ms = w < 0 ? 0 : (w > 15000 ? 15000 : w); } /* W548 */
     else if (strcmp(k, "loc_ipv6") == 0) { g_cfg.loc_ipv6 = atoi(v) ? 1 : 0; } /* W521 */
     else if (strcmp(k, "loc_punch_legacy") == 0) { g_cfg.loc_punch_legacy = atoi(v) ? 1 : 0; } /* W521 TEST */
     else if (strcmp(k, "loc_lobby_cut") == 0) { /* W500 TEST */
@@ -1251,6 +1277,7 @@ static int set_key_w446(const char *k, const char *v)
 /* W454 LOC-LAN-MODE: eigene Schluessel (C1026) */
 static int set_key_w454(const char *k, const char *v)
 {
+    if (strcmp(k, "loc_solo_start") == 0) { g_cfg.loc_solo_start = atoi(v) ? 1 : 0; } /* W555 */
     if (strcmp(k, "loc_lan") == 0) { g_cfg.loc_lan = atoi(v) ? 1 : 0; }
     else if (strcmp(k, "loc_lan_room") == 0) { strncpy_s(g_cfg.loc_lan_room, sizeof g_cfg.loc_lan_room, v, _TRUNCATE); }
     else if (strcmp(k, "loc_lan_pass") == 0) { strncpy_s(g_cfg.loc_lan_pass, sizeof g_cfg.loc_lan_pass, v, _TRUNCATE); }
@@ -1302,6 +1329,38 @@ static int set_key_w518b(const char *k, const char *v)
 {
     if (strcmp(k, "loc_menu_bg") == 0) { g_cfg.loc_menu_bg = atoi(v) ? 1 : 0; } /* FIX */
     else { return 0; }
+    return 1;
+}
+
+/* W549 LOC-UI-BUGS: eigene Schluessel (C1026) */
+static int set_key_w549(const char *k, const char *v)
+{
+    if (strcmp(k, "loc_ui2d_bbtex") == 0) { g_cfg.loc_ui2d_bbtex = atoi(v) ? 1 : 0; } /* FIX */
+    else if (strcmp(k, "loc_zenable") == 0) { g_cfg.loc_zenable = atoi(v) ? 1 : 0; } /* FIX(ISSUE131) */
+    else { return 0; }
+    return 1;
+}
+
+/* W568 LOC-SHEEPDOG-BUZZ (#145): eigene Schluessel (C1026) */
+static int set_key_w568(const char *k, const char *v)
+{
+    if (strcmp(k, "loc_audio_fpos") == 0) { g_cfg.loc_audio_fpos = atoi(v) ? 1 : 0; } /* FIX(ISSUE145) */
+    else { return 0; }
+    return 1;
+}
+
+/* W564 OVERLAY-SKIN: eigene Schluessel (C1026) */
+static int set_key_w564(const char *k, const char *v)
+{
+    if (strcmp(k, "overlay_skin") == 0) {
+        int n = atoi(v);
+        g_cfg.overlay_skin = (n >= 0 && n <= 2) ? n : 0;
+    } else if (strcmp(k, "overlay_scheme") == 0) { /* W564b */
+        int n = atoi(v);
+        g_cfg.overlay_scheme = (n >= 0 && n <= 5) ? n : 0;
+    } else {
+        return 0;
+    }
     return 1;
 }
 
@@ -1394,6 +1453,35 @@ static int set_key_w523(const char *k, const char *v)
     return 1;
 }
 
+/* W550 SB-BUGS: eigene Schluessel (C1026). */
+static int set_key_w550(const char *k, const char *v)
+{
+    if (strcmp(k, "speed_guard") == 0) { g_cfg.speed_guard = atoi(v) ? 1 : 0; } /* DIAG/FIX (#97) */
+    else if (strcmp(k, "speed_test_qpc") == 0) { g_cfg.speed_test_qpc = atoi(v); } /* TEST */
+    else { return 0; }
+    return 1;
+}
+
+/* W562 NET-DEFAULT: eigene Schluessel (C1026). */
+static int set_key_w562(const char *k, const char *v)
+{
+    if (strcmp(k, "loc_auto_ls_rtt") == 0) {
+        int x = atoi(v);
+        g_cfg.loc_auto_ls_rtt = x < 0 ? 0 : (x > 5000 ? 5000 : x);
+    } else {
+        return 0;
+    }
+    return 1;
+}
+
+/* W540 HOSTMIG-MEM: eigene Schluessel (C1026). */
+static int set_key_w540(const char *k, const char *v)
+{
+    if (strcmp(k, "loc_hostmig_mem") == 0) { g_cfg.loc_hostmig_mem = atoi(v) ? 1 : 0; }
+    else { return 0; }
+    return 1;
+}
+
 static int set_key_w443(const char *k, const char *v)
 {
     if (strcmp(k, "loc_lobby_list") == 0) { g_cfg.loc_lobby_list = atoi(v) ? 1 : 0; }
@@ -1445,6 +1533,18 @@ static int set_key_w468(const char *k, const char *v) /* W468 PERF-PACING */
     return 1;
 }
 
+/* W541 MENU-WIDGET: eigene Schluessel (C1026). */
+static int set_key_w541(const char *k, const char *v)
+{
+    if (strcmp(k, "loc_menu_overview") == 0) { g_cfg.loc_menu_overview = atoi(v) ? 1 : 0; }
+    else if (strcmp(k, "loc_menu_overview_key") == 0) {
+        strncpy_s(g_cfg.loc_menu_overview_key, sizeof g_cfg.loc_menu_overview_key, v, _TRUNCATE);
+    }
+    else if (strcmp(k, "loc_menu_overview_test") == 0) { g_cfg.loc_menu_overview_test = atoi(v); } /* TEST */
+    else { return 0; }
+    return 1;
+}
+
 /* W505 ISSUE-106: eigene Schluessel (C1026). */
 static int set_key_w505(const char *k, const char *v)
 {
@@ -1454,10 +1554,106 @@ static int set_key_w505(const char *k, const char *v)
     return 1;
 }
 
+/* W542 BUGS-070: eigene Schluessel (C1026). */
+/* W553 GROUND-FLICKER: eigene Schluessel (C1026) */
+static int set_key_w553(const char *k, const char *v)
+{
+    if (strcmp(k, "loc_shadow_dedupe") == 0) { g_cfg.loc_shadow_dedupe = atoi(v) ? 1 : 0; } /* FIX */
+    else if (strcmp(k, "loc_shadow_dup_test") == 0) { g_cfg.loc_shadow_dup_test = atoi(v); } /* TEST */
+    else if (strcmp(k, "loc_shadow_trace") == 0) { g_cfg.loc_shadow_trace = atoi(v); } /* DIAG */
+    else if (strcmp(k, "loc_shadow_eyeclip") == 0) { g_cfg.loc_shadow_eyeclip = atoi(v) ? 1 : 0; } /* FIX */
+    else if (strcmp(k, "loc_shadow_bias_test") == 0) { g_cfg.loc_shadow_bias_test = atoi(v); } /* TEST */
+    else if (strcmp(k, "loc_shadow_dump") == 0) { g_cfg.loc_shadow_dump = atoi(v); } /* DIAG */
+    else if (strcmp(k, "loc_shadow_dump_n") == 0) { g_cfg.loc_shadow_dump_n = atoi(v); } /* DIAG */    else { return 0; }
+    return 1;
+}
+
+static int set_key_w542(const char *k, const char *v)
+{
+    if (strcmp(k, "loc_nv_bloom") == 0) { g_cfg.loc_nv_bloom = atoi(v) ? 1 : 0; } /* FIX */
+    else { return 0; }
+    return 1;
+}
+
+/* W561 TREES-SKY: eigene Schluessel (C1026). */
+static int set_key_w561(const char *k, const char *v)
+{
+    if (strcmp(k, "loc_trs_diag") == 0) { g_cfg.loc_trs_diag = atoi(v); } /* DIAG */
+    else if (strcmp(k, "loc_trs_delay") == 0) { g_cfg.loc_trs_delay = atoi(v); } /* TEST */
+    else if (strcmp(k, "loc_trs_tex") == 0) { g_cfg.loc_trs_tex = (unsigned)strtoul(v, NULL, 0); } /* DIAG */
+    else { return 0; }
+    return 1;
+}
+
+/* W569 LOC-ZFIGHT (#150): eigene Schluessel (C1026). */
+static int set_key_w569(const char *k, const char *v)
+{
+    if (strcmp(k, "loc_zft_diag") == 0) { g_cfg.loc_zft_diag = atoi(v); } /* DIAG */
+    else if (strcmp(k, "loc_zft_fix") == 0) { g_cfg.loc_zft_fix = atoi(v) ? 1 : 0; } /* FIX */
+    else { return 0; }
+    return 1;
+}
+
+/* W546 ISSUES-070: eigene Schluessel (C1026). screen = Startbildschirm (#138), leer = Hauptbildschirm. */
+static int set_key_w546(const char *k, const char *v)
+{
+    if (strcmp(k, "screen") == 0) { strncpy_s(g_cfg.screen, sizeof g_cfg.screen, v, _TRUNCATE); }
+    else if (strcmp(k, "loc_ui2d_xform") == 0) { g_cfg.loc_ui2d_xform = atoi(v) ? 1 : 0; } /* #137 FIX */
+    else { return 0; }
+    return 1;
+}
+
+/* W552 TOGGLE-FOCUS: eigene Schluessel (C1026). */
+static int set_key_w552(const char *k, const char *v)
+{
+    if (strcmp(k, "toggle_dev_hold") == 0) { g_cfg.toggle_dev_hold = atoi(v) ? 1 : 0; } /* FIX */
+    else { return 0; }
+    return 1;
+}
+
+/* W558 SBC-TOGGLES: eigene Schluessel (C1026). */
+static int set_key_w558(const char *k, const char *v)
+{
+    if (strcmp(k, "chat_kbd_only") == 0) { g_cfg.chat_kbd_only = atoi(v) ? 1 : 0; } /* FIX */
+    else if (strcmp(k, "sbc_gap_hold") == 0) { int ms = atoi(v); g_cfg.sbc_gap_hold = ms < 0 ? 0 : ms > 10000 ? 10000 : ms; } /* FIX */
+    else { return 0; }
+    return 1;
+}
+
+/* W559 SHOT-POSTFX: eigene Schluessel (C1026). */
+static int set_key_w559(const char *k, const char *v)
+{
+    if (strcmp(k, "photo_fx") == 0) { g_cfg.photo_fx = atoi(v) ? 1 : 0; }
+    else if (strcmp(k, "photo_test_ref") == 0) { g_cfg.photo_test_ref = atoi(v) ? 1 : 0; } /* TEST */
+    else { return 0; }
+    return 1;
+}
+
+/* W563 LOC-LIGHTS: eigene Schluessel (C1026). */
+static int set_key_w563(const char *k, const char *v)
+{
+    if (strcmp(k, "loc_fx_zadd") == 0) { g_cfg.loc_fx_zadd = atoi(v) ? 1 : 0; } /* FIX */
+    else { return 0; }
+    return 1;
+}
+static int set_key_w567(const char *k, const char *v)
+{
+    if (strcmp(k, "loc_hatch_parentmove") == 0) { g_cfg.loc_hatch_parentmove = atoi(v) ? 1 : 0; } /* FIX */
+    else { return 0; }
+    return 1;
+}
+
 static void set_key_b(const char *k, const char *v);
 static void set_key(const char *k, const char *v)
 {
-    if (set_key_w505(k, v)) {
+    if (set_key_w505(k, v) || set_key_w541(k, v) || set_key_w542(k, v) || set_key_w546(k, v) || set_key_w552(k, v) ||
+        set_key_w553(k, v) || set_key_w558(k, v) || set_key_w559(k, v) || set_key_w563(k, v) || set_key_w567(k, v)) {
+        return;
+    }
+    if (set_key_w561(k, v)) { /* W561 TREES-SKY */
+        return;
+    }
+    if (set_key_w569(k, v)) { /* W569 LOC-ZFIGHT */
         return;
     }
     if (set_key_w468(k, v)) {
@@ -1469,7 +1665,10 @@ static void set_key(const char *k, const char *v)
     if (set_key_w443(k, v)) {
         return;
     }
-    if (set_key_w520(k, v) || set_key_w523(k, v)) {
+    if (set_key_w520(k, v) || set_key_w523(k, v) || set_key_w540(k, v) || set_key_w550(k, v) || set_key_w562(k, v)) {
+        return;
+    }
+    if (set_key_w564(k, v) || set_key_w568(k, v)) { /* W564, W568 */
         return;
     }
     if (set_key_w433(k, v) || set_key_w434(k, v)) {
@@ -1478,7 +1677,7 @@ static void set_key(const char *k, const char *v)
     if (set_key_w435(k, v) || set_key_w437(k, v) || set_key_w439(k, v) || set_key_w440(k, v) || set_key_w444(k, v) || set_key_w442(k, v) ||
         set_key_w446(k, v) || set_key_w474(k, v) || set_key_w448(k, v) || set_key_w451(k, v) || set_key_w454(k, v) ||
         set_key_w479(k, v) || set_key_w493(k, v) || set_key_w496(k, v) || set_key_w507(k, v) || set_key_w512(k, v) ||
-        set_key_w515(k, v) || set_key_w518(k, v) || set_key_w518b(k, v) || set_key_w519(k, v)) {
+        set_key_w515(k, v) || set_key_w518(k, v) || set_key_w518b(k, v) || set_key_w549(k, v) || set_key_w519(k, v)) {
         return;
     }
     if (set_key_remaster(k, v) || set_key_overlay(k, v) || set_key_vr(k, v) || set_key_w371(k, v) || set_key_w376(k, v) ||
@@ -2454,6 +2653,10 @@ static void set_key_b(const char *k, const char *v)
         g_cfg.fxr_diag = atoi(v);
     } else if (strcmp(k, "monitor_fx") == 0) {
         g_cfg.monitor_fx = atoi(v);
+    } else if (strcmp(k, "monitor_quality") == 0) { /* W539 MONITOR-Q: 0..3 oder Name */
+        g_cfg.monitor_quality = _stricmp(v, "original") == 0 ? 0 : _stricmp(v, "hires") == 0 ? 1 :
+                                _stricmp(v, "sharp") == 0 ? 2 : _stricmp(v, "crt") == 0 ? 3 : atoi(v);
+        if (g_cfg.monitor_quality < 0 || g_cfg.monitor_quality > 3) { g_cfg.monitor_quality = 0; }
     } else if (strcmp(k, "monitor_grain") == 0) {
         g_cfg.monitor_grain = atoi(v);
     } else if (strcmp(k, "monitor_glitch") == 0) {

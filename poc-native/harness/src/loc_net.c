@@ -17,6 +17,7 @@
 #include "guest_wx.h" /* W339 SEC-A3 */
 #include "loc_guard.h"
 #include "loc_rollback.h" /* W353: loc_rb_diag */
+#include "loc_rbn.h"      /* W562: RBN_WHY_* fuer den Netzmodus im Netzbericht */
 #include "sb_pausenet.h" /* W357 */
 #include "loc_assist.h" /* W440 LOC-LOBBY-MODES */
 #include "sb_profile.h" /* W440: g_sba_loc */
@@ -63,6 +64,12 @@ static int ln_game_info(loctun_game_info *o)
     if (loc_rb_hud_read(&h)) {
         o->rb_total = h.rb_total;
         o->npeers = h.npeers;
+        /* W562: Netzmodus (h.why: Grund des Hosts bzw. eigener, RBN_WHY_*). W570: PEER_LS (Mitspieler meldet in der
+         * Mission Lockstep, obwohl der Host Rollback anbot) entsteht durch einen Rueckfall des Mitspielers (kein Hallo
+         * des Hosts, Frist) - zaehlt als ls_fb, nicht als gewollt aus (ls_off: eigener Schalter aus, Mitspieler ohne
+         * Rollback-Wunsch). */
+        o->nm = h.mode == 2 ? 4 : h.mode == 3 ? 5 : h.mode != 1 ? 0 : h.why == RBN_WHY_AUTO_LS ? 1
+              : (h.why == RBN_WHY_SELF_OFF || h.why == RBN_WHY_PEER_NO) ? 2 : 3;
     }
     o->in_mission = loc_rb_in_mission();
     o->desyncs = s_rbi_end_desync;
@@ -186,14 +193,24 @@ static u32 __stdcall ln_XNetXnAddrToInAddr(u32 pxna, u32 pkid, u32 pina)
         HLOG_W("LOCNET: XNetXnAddrToInAddr: Adresse %s nicht lokal -> WSAEINVAL", locnet_ip_str(ip, b));
         return WSAEINVAL;
     }
-    if (!locnet_addr_known(&g_ln, ip)) {
+    {
         /* W334 (SECURITY.md §6.5): Adressen aus Spielrahmen (XNADDR-Liste 0x13, Spielertabellen) nur, wenn sie die
-         * eigene oder die eines verbundenen Mitspielers sind - sonst Fehler, nie eine fremde Adresse herausgeben. */
-        static volatile LONG warned;
+         * eigene oder die eines verbundenen Mitspielers sind - sonst Fehler, nie eine fremde Adresse herausgeben.
+         * W548 (#120/#141, SECURITY.md §61): baut der Transport gerade eine Mitspieler-Verbindung auf (Beitritt, Relay
+         * nach gescheitertem Durchstich), wartet locnet_addr_resolve begrenzt darauf - sonst setzt der Wrapper 0x4E1D0
+         * Lobby-Zustand 0x52 ("cannot connect to Xbox Live", B = Lobby verlassen, A = Troubleshooter). */
+        static volatile LONG warned, waitlog;
         char b[16];
-        if (InterlockedIncrement(&warned) <= 8)
-            HLOG_W("LOCNET: XNetXnAddrToInAddr: %s ist kein verbundener Mitspieler -> WSAEINVAL", locnet_ip_str(ip, b));
-        return WSAEINVAL;
+        int waited = -1;
+        int ok = locnet_addr_resolve(&g_ln, ip, &waited);
+        if (waited >= 0 && InterlockedIncrement(&waitlog) <= 16)
+            HLOG_I("LOCNET: XNetXnAddrToInAddr: Verbindung zu %s im Aufbau - %d ms gewartet -> %s", locnet_ip_str(ip, b),
+                   waited, ok ? "steht" : "nicht rechtzeitig (WSAEINVAL)");
+        if (!ok) {
+            if (InterlockedIncrement(&warned) <= 8)
+                HLOG_W("LOCNET: XNetXnAddrToInAddr: %s ist kein verbundener Mitspieler -> WSAEINVAL", locnet_ip_str(ip, b));
+            return WSAEINVAL;
+        }
     }
     ln_copy(pina, &ip, 4);
     return 0;
@@ -884,6 +901,7 @@ int loc_net_install(void)
         tc.gpu_vendor = g_sb_gpu_vendor;
         g_ln.tun = loctun_start(&tc, &g_ln, g_ln.sim, ln_log);
         if (g_ln.tun) loctun_set_game_fn(g_ln.tun, ln_game_info); /* W496 */
+        g_ln.xna_wait_ms = g_cfg.loc_xnaddr_wait_ms; /* W548 */
         if (g_ln.tun && g_cfg.loc_lobby[0] && g_cfg.loc_stall_hold > 0) { /* W519: nur online (Treffpunkt) */
             locnet_hold_config(2500, g_cfg.loc_stall_hold * 1000, 10000);
             HLOG_I("LOCSTALL: Stillstaende im Spielstrom werden bis %d s gehalten (ab 2,5 s Stille, danach Original-Grenze "
@@ -998,9 +1016,12 @@ void loc_net_lobby_frame(unsigned f)
      * G+0x15 (0x22/0x23 = Match angeboten, wartet auf Beitritte), S = G+0x5624 (Lager A/B, Sitze A/B, Modus, Mission,
      * Bestaetigung, Option), Spieler je Seite G+0xA4/A5. Nur Werte; der Transport prueft sie vor dem Veroeffentlichen. */
     if (g_ln.tun && (f & 7u) == 0) {
-        LONG w0 = 0, w1 = 0, w2 = 0;
+        LONG w0 = 0, w1 = 0, w2 = 0, hx[5] = {0, 0, 0, 0, 0};
         __try {
             const uint8_t *g = *(const uint8_t *const *)(uintptr_t)0x361708u;
+            static const uint32_t va[5] = {0x307280u, 0x3067D4u, 0x3071C8u, 0x73AD00u, 0x73ACDCu}; /* W540 Regel-Menue */
+            int k;
+            for (k = 0; k < 5; k++) hx[k] = *(volatile const LONG *)(uintptr_t)va[k];
             if (g) {
                 const uint8_t *s = g + 0x5624;
                 w0 = (LONG)((u32)s[0] | ((u32)s[1] << 8) | ((u32)s[2] << 16) | ((u32)s[3] << 24));
@@ -1013,6 +1034,10 @@ void loc_net_lobby_frame(unsigned f)
         InterlockedExchange(&g_ln.pub_w[2], 0); /* ungueltig, waehrend die Felder wechseln */
         InterlockedExchange(&g_ln.pub_w[0], w0);
         InterlockedExchange(&g_ln.pub_w[1], w1);
+        {
+            int k;
+            for (k = 0; k < 5; k++) InterlockedExchange(&g_ln.pub_w[3 + k], hx[k]);
+        }
         InterlockedExchange(&g_ln.pub_w[2], w2);
     }
     if (!g_cfg.loc_net_diag || n >= 400) return;
@@ -1141,9 +1166,10 @@ void loc_net_tick(int waited_s)
     }
     if (g_ln.ready && waited_s % 30 == 0) {
         HLOG_I("LOCNET: t=%ds Sockets=%ld gesendet=%ld empfangen=%ld Broadcasts=%ld verworfen=%ld connect=%ld "
-               "accept=%ld Filter=%ld zurueck=%ld",
+               "accept=%ld Filter=%ld zurueck=%ld | Adresse-im-Aufbau gewartet=%ld steht=%ld zu-spaet=%ld max=%ld ms",
                waited_s, g_ln.st.sockets, g_ln.st.tx, g_ln.st.rx, g_ln.st.bc, g_ln.st.drop, g_ln.st.connects,
-               g_ln.st.accepts, g_ln.st.guard, g_ln.st.hold);
+               g_ln.st.accepts, g_ln.st.guard, g_ln.st.hold, g_ln.xna_waits, g_ln.xna_ok, g_ln.xna_fail,
+               g_ln.xna_ms_max); /* W548 */
     }
 }
 
@@ -1281,6 +1307,7 @@ int loc_net_hostmig_poll(loc_hostmig_ev *ev)
     ev->old_cid = e.old_cid;
     strcpy_s(ev->host, sizeof ev->host, e.host);
     strcpy_s(ev->old, sizeof ev->old, e.old);
+    ev->rules_seq = e.rules_seq; /* W540 */
     return 1;
 }
 int loc_net_hostmig_info(int *mig, int *autoh, int *sugg_me, int *am_host)
@@ -1295,6 +1322,13 @@ void loc_net_hostmig_sugg_name(char *out, int cap)
     if (g_ln.tun) loctun_hostmig_sugg_name(g_ln.tun, out, cap);
 }
 void loc_net_handover(void) { if (g_ln.tun) loctun_handover(g_ln.tun); }
+int loc_net_hostmig_rules(unsigned char s[8], long hx[5], unsigned *seq) /* W540 */
+{
+    if (hx) memset(hx, 0, 5 * sizeof(long));
+    if (seq) *seq = 0;
+    return g_ln.tun ? loctun_hostmig_rules(g_ln.tun, s, hx, seq) : 0;
+}
+unsigned loc_net_hostmig_host_vip(void) { return g_ln.tun ? (unsigned)loctun_hostmig_host_vip(g_ln.tun) : 0u; } /* W540 */
 
 int loc_net_lobby_state_ex(int *out)
 {

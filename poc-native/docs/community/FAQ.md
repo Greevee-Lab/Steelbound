@@ -79,7 +79,13 @@ the mouse, **Alt + Enter** window/fullscreen. All are listed in
 **Take photo** saves the picture. Both use the same settings (view, size up
 to 8K, format), also on the launcher page **Audio & extras**. "Without
 cockpit" keeps the monitor effect and the HUD, like the game's full-screen
-view. Not available in VR yet.
+view. Pictures look like the screen: glow, cockpit lighting, colour, FXAA and
+edges are included (photo panel **Effects: As on screen**; **Clean** saves the
+game image without post effects). High-resolution pictures (4K, 8K, ×2…×8)
+get glow, lighting, colour and FXAA; edges, Panini and Vaporwave only at
+window size. In Line of Contact network play there is no photo mode (the game
+cannot pause), **F12** still saves a window-size screenshot as on screen.
+Not available in VR yet.
 
 ## Where are my saves?
 

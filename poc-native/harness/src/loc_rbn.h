@@ -36,7 +36,11 @@ enum { RBN_MODE_NONE = 0, RBN_MODE_LS = 1, RBN_MODE_R2 = 2 };
 enum { RBN_ST_IDLE = 0, RBN_ST_LS, RBN_ST_TENT, RBN_ST_PEND, RBN_ST_R2 };
 /* Gruende fuer Lockstep (Zaehler/Log) */
 enum { RBN_WHY_NONE = 0, RBN_WHY_SELF_OFF, RBN_WHY_PEER_NO, RBN_WHY_HOST_NO, RBN_WHY_PEER_LS, RBN_WHY_TIMEOUT,
-       RBN_WHY_HOST_LS, RBN_WHY_N };
+       RBN_WHY_HOST_LS, RBN_WHY_AUTO_LS, RBN_WHY_N };
+/* W562: im Hallo (Byte 27) gehen nur die Gruende bis RBN_WHY_HOST_LS (aeltere Clients pruefen streng < 7). Die
+ * Auto-Entscheidung "Lockstep" (RBN_WHY_AUTO_LS, kein Rueckfall) sendet der Host als Grund 0; ein Client mit Auto erkennt
+ * sie an Grund 0 + Auto-Flag des Hosts. */
+#define RBN_WHY_WIRE_N 7
 
 typedef struct {
     uint32_t tx, rx_ok, rx_bad, rx_self, rx_full, decisions_r2, decisions_ls, fallback[RBN_WHY_N];
@@ -104,6 +108,7 @@ const rbn_stats_t *rbn_stats(const rbn_t *n);
  * sonst Profil FEST (= Rollback wie bisher). Lockstep (loc_rb_input=0 bzw. Wunsch aus) gewinnt wie bisher.
  * Host traegt das Profil bei einer R2-Entscheidung in Byte 27 ein (0 fest, 1 Auto-Direkt, 2 Auto-Rollback). */
 enum { RBN_PROF_FIXED = 0, RBN_PROF_DIRECT = 1, RBN_PROF_ROLLBACK = 2 };
+#define RBN_PROF_AUTO_LS 3 /* W562: nur Anzeige (F3/Lobby-Panel): Auto -> Lockstep; nie im Hallo */
 /* Wunsch zur Laufzeit aendern (ESC-Menue; wirkt ab der naechsten Mission): want = Eingabeschicht (0 = Lockstep),
  * want_auto = Auto. */
 void rbn_set_want(rbn_t *n, int want, int want_auto);
@@ -121,6 +126,19 @@ void rbn_set_direct(rbn_t *n, int direct_rtt, int direct_jit);
 void rbn_set_direct_start(rbn_t *n, int start_rtt);
 /* Profil der laufenden R2-Mission (RBN_PROF_*; Host: eigene Entscheidung, Client: vom Host). */
 int rbn_profile(const rbn_t *n);
+/* ---- W562 NET-DEFAULT (#149): Auto = Lockstep, Rollback nur bei sehr hohem Ping ----
+ * Wollen Host und alle Mitspieler Auto, entscheidet der Host beim Missionsbeginn Lockstep (RBN_WHY_AUTO_LS), wenn die
+ * groesste Umlaufzeit (wie rbn_rtt_max: Mittel + 2 Schwankung, inkl. Strecken zwischen anderen Mitspielern) <= ls_rtt
+ * ms ist oder noch unbekannt; sonst R2 mit dem W447-Profil. Kein Wechsel im Match. Eine Vorab-Einigung (W475) gibt es
+ * dann nicht (Vorschlag zurueckgenommen, beim Start nicht genutzt). ls_rtt = 0: aus (Verhalten W447). */
+void rbn_set_auto_ls(rbn_t *n, int ls_rtt);
+/* W570: Standard der Schwelle (loc_auto_ls_rtt, ms); Steuerer-Entscheid 28.11. (vorher 400, W562). */
+#define RBN_AUTO_LS_RTT_DEFAULT 500
+int rbn_auto_ls_rtt(const rbn_t *n);
+/* 1 = Auto-Regel waehlt jetzt Lockstep (alle wollen Auto, RTT <= Schwelle oder unbekannt). */
+int rbn_auto_ls_now(const rbn_t *n, uint32_t now);
+/* Reine Regel (fuer Lobby-Anzeige/Selbsttest): rtt_eff < 0 (unbekannt) oder <= ls_rtt -> 1; ls_rtt <= 0 -> 0. */
+int rbn_auto_ls_pick(int rtt_eff, int ls_rtt);
 /* Lobby: Auto mit allen frischen Mitspielern vereinbart (alle wollen Auto)? 1 = ja. */
 int rbn_auto_agreed(const rbn_t *n, uint32_t now);
 /* Lobby-Anzeige: frische Mitspieler (Platz, geglaettete RTT ms, Auto-Wunsch); Rueckgabe Anzahl (<= cap). */

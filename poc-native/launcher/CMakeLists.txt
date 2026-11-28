@@ -71,6 +71,8 @@ function(sb_release_debuginfo t)
 endfunction()
 
 # W142 L10N-EN: eingebautes Englisch (sb_lang_en.inc aus en.lang).
+# W543 AV-MOTW: der Launcher selbst baut es nicht mehr ein (SB_LANG_EN_FILE=1 unten: lang/en.lang neben der Exe, liegt
+# im Paket). Die .inc wird weiter erzeugt (lang_gen prueft en.lang: doppelte/leere Schluessel).
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 set(SB_LANG_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../lang)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${SB_LANG_DIR}/en.lang)
@@ -114,6 +116,10 @@ add_executable(sb_launcher WIN32
   src/launcher_gui_settings.c
   src/launcher_gui_help.c
   src/launcher_gui_bind.c
+  src/launcher_gui_gearz.c # W546 (#124) GEAR-ZONES: Ganghebel aus Achsen-Zonen
+  src/launcher_gui_insig.c # W554 INSIGNIA-EDITOR: Dialog Abzeichen (W573: LoC > Tools)
+  src/launcher_gui_iface.c # W573 LAUNCHER-TIDY: Seiten Interface (Vorschau, overlay_theme_tab.h) und Tools
+  src/launcher_insig.c # W554: Abzeichen-Dateien lesen/schreiben/importieren (ohne Fenster)
   src/launcher_gui_assist.c
   src/launcher_gui_content.c
   src/launcher_gui_loc.c
@@ -167,7 +173,10 @@ add_custom_command(TARGET sb_launcher POST_BUILD
 add_custom_command(TARGET sb_launcher POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:sb_launcher>/res
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${SB_BG_PNG}
-    $<TARGET_FILE_DIR:sb_launcher>/res/launcher_bg.png)
+    $<TARGET_FILE_DIR:sb_launcher>/res/launcher_bg.png
+  # W543 AV-MOTW: CSS der Hilfeseiten als Datei neben der Exe (statt Textblock in der Exe)
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/res/help.css
+    $<TARGET_FILE_DIR:sb_launcher>/res/help.css)
 # W142: Sprach-Konsistenz bei jedem Build pruefen (Fehler = Build rot)
 add_custom_target(lang_check ALL
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../harness/scripts/lang_check.py
@@ -234,19 +243,40 @@ target_compile_definitions(sb_launcher PRIVATE SB_LAUNCHER_SELFTEST=${SB_LAUNCHE
 # W535 AVVT: GUI-Selbsttest-Quellen nur im Test-/Entwickler-Launcher. /OPT:REF entfernt zwar deren Code, aber nicht
 # die statischen Puffer (.bss ist kein COMDAT): ~2,5 MB der 5,7 MB grossen .data (VirtualSize) im Release-Launcher 0.6.3.
 if(SB_LAUNCHER_SELFTEST_ON)
-  target_sources(sb_launcher PRIVATE src/launcher_gui_test.c src/launcher_gui_test_loc.c)
+  target_sources(sb_launcher PRIVATE src/launcher_gui_test.c src/launcher_gui_test_loc.c
+                 src/launcher_gui_test_insig.c # W554
+                 src/launcher_gui_test_lpk.c) # W556 LTX: LoC-Packs (Fall 74i)
 endif()
 # W537 LAUNCHER-SLIM: Netzteil des Kontos (HTTPS, Challenge-Response, Discord-Loopback, Lobbyliste, Erreichbarkeit,
 # Kampagnen-Probe, DPAPI-Schreiben) nur noch im Hilfsprogramm sb_account.exe (unten) und - fuer --steelnet (Konto-CLI)
 # und den Selbsttest - im Entwickler-/Test-Launcher (gleiche Bedingung wie LCLI_DEV_TOOLS in launcher.c). Der
 # ausgelieferte Launcher hat damit kein ws2_32, kein bcrypt, keine Zertifikats-APIs und keinen Empfaenger mehr.
+#
+# W543 AV-MOTW: Microsoft Defender stufte sb_account.exe 0.6.4 beim Herunterladen als Trojaner ein (kleine fensterlose
+# Exe mit Netz, DPAPI, Loopback-Empfaenger, vom Launcher alle paar Sekunden unsichtbar gestartet = typisches Stealer-
+# Profil). Standard jetzt: SB_ACCOUNT_HELPER=OFF -> die Auftraege laufen im Launcher selbst (gleicher Code
+# launcher_accjob.c, gleiche Haertung, kein Kindprozess, eine Exe weniger im Paket). ON = W537-Weg (sb_account.exe).
+option(SB_ACCOUNT_HELPER "W537: Konto-Auftraege im Hilfsprogramm sb_account.exe statt im Launcher (W543: Standard OFF)" OFF)
+if(SB_ACCOUNT_HELPER)
+  target_compile_definitions(sb_launcher PRIVATE LACH_SPAWN=1)
+endif()
 if(NOT SB_VERSION OR SB_LAUNCHER_SELFTEST_ON)
   set(SB_LAUNCHER_NET_DEV 1)
-  target_sources(sb_launcher PRIVATE src/launcher_account_net.c src/launcher_camp_net.c ../harness/src/sb_tls.c)
+  target_sources(sb_launcher PRIVATE src/launcher_account_net.c src/launcher_camp_net.c ../harness/src/sb_tls.c
+    src/launcher_accjob.c)
+elseif(NOT SB_ACCOUNT_HELPER)
+  # W543: Release-Launcher ohne Hilfsprogramm - Netzteil wie im Hilfsprogramm (LACC_HELPER: ohne Konto-CLI, ohne
+  # Selbsttest, ohne TLS-Probe/BearSSL; Browser nur ueber die geprueften URL des Launchers)
+  set(SB_LAUNCHER_NET_DEV 0)
+  target_sources(sb_launcher PRIVATE src/launcher_account_net.c src/launcher_camp_net.c src/launcher_accjob.c)
+  set_source_files_properties(src/launcher_account_net.c src/launcher_camp_net.c PROPERTIES
+    COMPILE_DEFINITIONS LACC_HELPER=1)
 else()
   set(SB_LAUNCHER_NET_DEV 0)
 endif()
-message(STATUS "W537: Konto-Netzteil im Launcher (nur Entwickler/Test) = ${SB_LAUNCHER_NET_DEV}")
+message(STATUS "W537: Konto-Netzteil im Launcher (nur Entwickler/Test) = ${SB_LAUNCHER_NET_DEV}, W543 SB_ACCOUNT_HELPER=${SB_ACCOUNT_HELPER}")
+# W543 AV-MOTW: Englisch aus lang/en.lang neben der Exe statt ~130 KB eingebautem Text (sb_lang.c)
+target_compile_definitions(sb_launcher PRIVATE SB_LANG_EN_FILE=1)
 # /Gw: auch statische Daten (z. B. Testtabellen in Funktionen) als COMDAT, damit /OPT:REF sie ohne Aufrufer entfernt.
 target_compile_options(sb_launcher PRIVATE /Gw)
 message(STATUS "SB_LAUNCHER_SELFTEST=${SB_LAUNCHER_SELFTEST} (${SB_LAUNCHER_SELFTEST_ON})")
@@ -287,8 +317,10 @@ target_link_options(sb_launcher PRIVATE "/guard:cf" "/DYNAMICBASE" "/NXCOMPAT" "
 # unbenannter Speicherblock + Ereignisse, keine Pipes; launcher_acchelp.h): steelnet-Konto (HTTPS + SPKI-Pin, Challenge-Response), Discord-Anmeldung (lokaler Empfaenger
 # 127.0.0.1 nur waehrend des Ablaufs), Lobbyliste, Erreichbarkeit (Kopf-Chip, Kampagne). Gleiche Quellen, Schalter,
 # VERSIONINFO, Manifest und Haertung wie der Launcher; liegt im selben Ausgabeordner (neben sb_launcher.exe).
+if(SB_ACCOUNT_HELPER) # W543: nur noch auf Wunsch (Standard: Auftraege im Launcher)
 add_executable(sb_account WIN32
   src/sb_account_main.c
+  src/launcher_accjob.c
   src/launcher_account.c
   src/launcher_account_net.c
   src/launcher_camp.c
@@ -316,3 +348,4 @@ set_property(TARGET sb_account PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<C
 target_link_options(sb_account PRIVATE "/NODEFAULTLIB:libucrt.lib" "ucrt.lib"
   "/guard:cf" "/DYNAMICBASE" "/NXCOMPAT" "/DEPENDENTLOADFLAG:0x800" "/CETCOMPAT")
 add_dependencies(sb_launcher sb_account)
+endif() # SB_ACCOUNT_HELPER

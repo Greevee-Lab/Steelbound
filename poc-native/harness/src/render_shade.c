@@ -315,6 +315,7 @@ static unsigned rq_u32(unsigned a)
 #define RQ_LSMP_N 96
 static struct { unsigned key; int bias16; ID3D11SamplerState *s; } g_rq_lsmp[RQ_LSMP_N];
 static unsigned g_rq_lsmp_n;
+static int s_monq_3d; /* W539 MONITOR-Q: aktueller Draw ist deckende 3D-Geometrie (Blend aus; nicht 2D, nicht HUD-Ueberlagerung) */
 static ID3D11SamplerState *rq_sampler_loc(unsigned k)
 {
     static const D3D11_TEXTURE_ADDRESS_MODE am[6] = {
@@ -339,13 +340,18 @@ static ID3D11SamplerState *rq_sampler_loc(unsigned k)
             if (bh) { s = (float)bh / 480.0f; }
         }
     }
-    b16 = rq_loc_bias16(lb.f, s, g_cfg.loc_texfilt);
+    /* W539 MONITOR-Q (LoC, monitor_quality >= 1): Mip-Wahl in Ausgabeaufloesung mit dem Bias des Spiels (keine
+     * Kompensation auf das 480-Zeilen-Raster) - Texturen so fein, wie die Ausgabe sie zeigen kann. */
+    b16 = rq_loc_bias16(lb.f, (sb_monq_loc_aniso() && s_monq_3d) ? 1.0f : s, g_cfg.loc_texfilt); /* HUD/2D: wie bisher */
     if (mag > 3u) { mag = 2u; }
     if (mnf > 3u) { mnf = 2u; }
     if (mip > 2u) { mip = 2u; }
     if (maxmip > 15u) { maxmip = 15u; }
     if (an > 15u) { an = 15u; }
     key = au | (av << 3) | (mag << 6) | (mnf << 8) | (mip << 10) | (maxmip << 12) | (an << 16);
+    if (sb_monq_loc_aniso() && s_monq_3d && mnf >= 2u && mip >= 1u) {
+        key |= 1u << 21; /* W539 MONITOR-Q: LoC-Welt (Backbuffer-Ziel, lineares MIN mit Mips) anisotrop 16x */
+    }
     for (i = 0; i < g_rq_lsmp_n; i++) {
         if (g_rq_lsmp[i].key == key && g_rq_lsmp[i].bias16 == b16) { return g_rq_lsmp[i].s; }
     }
@@ -358,6 +364,9 @@ static ID3D11SamplerState *rq_sampler_loc(unsigned k)
         if ((mnf == 3u || mag == 3u) && an > 1u) {
             sd.Filter = D3D11_FILTER_ANISOTROPIC;
             sd.MaxAnisotropy = an;
+        } else if (key & (1u << 21)) { /* W539 MONITOR-Q (nur LoC, monitor_quality >= 1) */
+            sd.Filter = D3D11_FILTER_ANISOTROPIC;
+            sd.MaxAnisotropy = sb_monq_loc_aniso();
         } else {
             sd.Filter = (D3D11_FILTER)((fmin << 4) | (fmag << 2) | fmip); /* D3D11_ENCODE_BASIC_FILTER */
             sd.MaxAnisotropy = 1;
@@ -1816,6 +1825,11 @@ int rq_bind(ID3D11ShaderResourceView *srv0, int rhw)
                 tsc[k * 4u + 1] = 1.0f / (float)h;
             }
         }
+        if (sb_monq_loc_aniso()) { /* W539: nur deckende 3D-Geometrie (Welt/Cockpit, Blend aus); HUD/Overlays wie bisher */
+            unsigned bon = 0, bs = 0, bd = 0;
+            sb_render_blend_state(&bon, &bs, &bd);
+            s_monq_3d = g_rq_kind == 0u && !rhw && !bon;
+        }
         g_rq_rec.smp[k] = (g_sba_loc && g_cfg.loc_texfilt && rq_loc_tf_gate(k)) ? rq_sampler_loc(k) /* W358 LOC-LOOK */
                         : rq_sampler(rq_u32(SBA(0x21A8B0u) + (k * 32u + 0u) * 4u),
                                      rq_u32(SBA(0x21A8B0u) + (k * 32u + 1u) * 4u));
@@ -1852,6 +1866,11 @@ int rq_bind(ID3D11ShaderResourceView *srv0, int rhw)
             if (g_cfg.shade_shadow != 2) { sf = sw[sf]; }
             pf[2] |= sf << 8;
             g_rq_shadow_func = g_rq_shadowfunc;
+            if (g_sba_loc && g_cfg.loc_shadow_trace && tsc[1u * 4u + 3] != 0.0f) { /* DIAG(W553): Schattenfunktion je Draw mit Schattenstufe */
+                extern unsigned g_trc_sfn[2], g_trc_sfv;
+                g_trc_sfn[(g_rq_shadowfunc == 0x204u || g_rq_shadowfunc == 0xFFFFFFFFu) ? 0 : 1]++;
+                g_trc_sfv = g_rq_shadowfunc;
+            }
         }
         if (g_cfg.shade_dbg && g_rq_kind != 1u && rtt_active()) { /* DIAG(W100): nur 3D-Draws in Render-Targets (Welt-RTs) */
             pf[3] = g_cfg.shade_dbg == 99 ? (g_present_no / 1500u) % 10u : (unsigned)g_cfg.shade_dbg;

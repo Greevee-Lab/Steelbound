@@ -51,6 +51,17 @@ static const sb_post_pass_t kPOST[] = {
 };
 #define POST_N (sizeof kPOST / sizeof kPOST[0])
 
+int g_post_capture; /* W559 SHOT-POSTFX (render_post.h) */
+
+int sb_post_any_on(void)
+{
+    unsigned i;
+    for (i = 0; i < POST_N; i++) {
+        if (kPOST[i].on()) { return 1; }
+    }
+    return 0;
+}
+
 void sb_post_chain(int site, int gate, int marks, sb_post_tgt_get_fn get, sb_post_tgt_put_fn put)
 {
     unsigned i;

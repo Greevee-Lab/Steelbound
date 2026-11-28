@@ -14,6 +14,7 @@
 #include "hlock.h" /* W308 SUSP-CTLOCK */
 #include "sb_texhealth.h" /* W315 TEX-WHITE-AMD: Zaehler */
 #include "sb_state.h" /* W345: sb_in_mission (Testhook tex_lw_drop_test) */
+void sb_monq_apply(void); /* W539 MONITOR-Q (render_monq.c) */
 int sb_ctx_release_all(void); /* W138 d3d11_render.c */
 void sb_ctx_reacquire(int r);
 #include <windows.h>
@@ -249,6 +250,7 @@ void sb_tex_init(ID3D11Device *dev)
 {
     g_tdev = dev;
     sb_rem_init(dev); /* W103: [remaster]/tex_dump (Standard aus: nichts) */
+    sb_monq_apply(); /* W539 MONITOR-Q (Standard 0: nichts) */
 }
 
 /* Xbox-Format-DWORD dekodieren (Cxbx X_D3DFORMAT_*). */

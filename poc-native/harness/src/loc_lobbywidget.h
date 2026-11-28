@@ -12,6 +12,7 @@
 #pragma once
 
 #include <wchar.h>
+#include <stdint.h>
 
 struct ID3D11RenderTargetView;
 
@@ -52,6 +53,84 @@ static __inline int lw_screen_from(int scene, int text_id, int nitems)
     if (text_id == LW_TID_MATCH && nitems == 2) return 2;
     return 0;
 }
+
+/* W541 MENU-WIDGET: Seiten der Hauptmenue-Uebersicht - wie lw_screen_from, dazu 3 = Verbindungsmenue (CONNECTION TYPE,
+ * Szene 5, LOC_BOOT 30.1). Nie in Lobby, Mission oder Nachbesprechung (Szene 8 mit anderen Werten bzw. andere Szenen). */
+#define LW_SCR_CONNECT 3
+
+/* W557 MENU-WIDGET-2: Modus aus dem Spielzustand (Dekompilat): Zeiger G = u32 [0x361708].
+ *  - u8 [G+0x5179] Verbindungsart, gesetzt beim Verlassen von CONNECTION TYPE (FUN_000EDF..: Text-Id der Zeile 0x160
+ *    "Xbox Live" -> 2, 0x161 "System Link Play" -> 1, sonst 0 = LOAD REPLAY).
+ *  - u8 [G+4] im Xbox-Live-Hauptmenue (FUN_00123450): CAMPAIGN -> FUN_00122DF0 -> 0, FREE MISSION -> FUN_00122DD0 -> 1.
+ * Die Kampagnenzweige des Spiels pruefen genau dieses Paar ([G+0x5179]==2 && [G+4]==0). */
+#define LW_MODE_NONE 0
+#define LW_MODE_SL 1   /* System Link */
+#define LW_MODE_MP 2   /* Xbox Live, Free Mission (Mission Play: Quick/OptiMatch/Create Match) */
+#define LW_MODE_CAMP 3 /* Xbox Live, Kampagne */
+static __inline int lw_mode_from(int conn, int free_byte)
+{
+    if (conn == 1) return LW_MODE_SL;
+    if (conn == 2) return free_byte == 1 ? LW_MODE_MP : free_byte == 0 ? LW_MODE_CAMP : LW_MODE_NONE;
+    return LW_MODE_NONE;
+}
+
+/* Seiten der Uebersicht (W557). 1/2 bleiben die System-Link-Seiten der Lobbyliste W460. */
+#define LW_SCR_LIVE 4  /* Xbox-Live-Hauptmenue (CAMPAIGN / FREE MISSION), Szene 5 im Live-Fluss */
+#define LW_SCR_MP 5    /* Mission Play: MAIN MENU / MatchMaking im Free-Mission-Weg von Xbox Live */
+#define LW_SCR_CAMP 6  /* Kampagnenmenues: MAIN MENU, NEUTRAL ZONE, CHAT ROOM */
+
+/* Text-Id der ersten Zeile (u32 [0x6DC68C]) und Zeilenzahl (u8 [0x6DD2B0]), Laufzeit-Zensus W557 (Laeufe c1/k1):
+ *  - Szene 5: CONNECTION TYPE 0x15F/3 (Xbox Live, System Link Play, LOAD REPLAY); Xbox-Live-Hauptmenue 0x160/2
+ *    (CAMPAIGN, FREE MISSION). Kontenauswahl und Logon-Hinweis liegen noch auf 0x15F/3, aber schon im Live-Fluss
+ *    (ganzes Bild als Dialog) -> dort keine Uebersicht.
+ *  - Szene 8 im Live-Weg: MAIN MENU 0x1B4/7, MatchMaking Quick Match / OptiMatch / Create Match 0x3A0/3 (Free Mission
+ *    und CHAT ROOM der Kampagne). NEUTRAL ZONE (CHAT ROOM, MESSAGE BOARD, RANKINGS, ACCEPT AWARD) ist Szene 10 mit
+ *    0x1B7/4. Pilotwahl (Szene 3/8 0x163 bzw. 0x164/4), Missionswahl 0x1B5, Lobby 0x3A3: keine Seite. */
+#define LW_TID_CONNECT 0x15F
+#define LW_TID_LIVE_MENU 0x160
+#define LW_TID_LIVE_MATCH 0x3A0
+#define LW_SCENE_NEUTRAL 10
+#define LW_TID_NEUTRAL 0x1B7
+
+/* Seite aus Szene, Menuewerten, Modus (lw_mode_from) und Live-Fluss (Live-HLE). Rein, auch Selbsttest. Nie in Lobby,
+ * Missionswahl, Suche, Mission oder Nachbesprechung (andere Werte bzw. andere Szenen). */
+static __inline int lw_menu_screen_from(int scene, int text_id, int nitems, int mode, int live)
+{
+    int s;
+    if (scene == 5) {
+        if (text_id == LW_TID_CONNECT && nitems == 3) return live ? 0 : LW_SCR_CONNECT;
+        return text_id == LW_TID_LIVE_MENU && nitems == 2 && live ? LW_SCR_LIVE : 0;
+    }
+    if (scene == LW_SCENE_NEUTRAL) /* NEUTRAL ZONE gibt es nur in der Kampagne */
+        return mode == LW_MODE_CAMP && text_id == LW_TID_NEUTRAL && nitems == 4 ? LW_SCR_CAMP : 0;
+    if (scene != 8) return 0;
+    if (mode == LW_MODE_SL) return lw_screen_from(scene, text_id, nitems);
+    if (mode != LW_MODE_MP && mode != LW_MODE_CAMP) return 0;
+    s = text_id == LW_TID_MAIN && nitems == 7;                      /* MAIN MENU (beide Live-Wege) */
+    s = s || (text_id == LW_TID_LIVE_MATCH && nitems == 3);          /* MatchMaking bzw. CHAT ROOM */
+    return s ? (mode == LW_MODE_MP ? LW_SCR_MP : LW_SCR_CAMP) : 0;
+}
+
+/* Inhalte je Seite (W557, Nutzerwunsch 28.11.): Bloecke sl/qm/cr, Kampagnenkarte, grosse Ansicht. */
+#define LW_C_SL 1u
+#define LW_C_QM 2u
+#define LW_C_CR 4u
+#define LW_C_MAP 8u
+#define LW_C_BIG 16u
+static __inline unsigned lw_screen_content(int scr)
+{
+    switch (scr) {
+    case LW_SCR_CONNECT: return LW_C_SL | LW_C_QM | LW_C_CR | LW_C_MAP | LW_C_BIG;
+    case 1: case 2: return LW_C_SL;                   /* System Link: nur offene System-Link-Lobbys */
+    case LW_SCR_LIVE: return LW_C_QM | LW_C_CR | LW_C_MAP; /* Wahl Kampagne / Free Mission */
+    case LW_SCR_MP: return LW_C_QM;                   /* Mission Play: nur Live-Matches */
+    case LW_SCR_CAMP: return LW_C_CR | LW_C_MAP;      /* Kampagne: offene Kampagnenraeume + Karte */
+    default: return 0u;
+    }
+}
+/* W541: Taste zum Ein-/Ausblenden der Uebersicht (loc_menu_overview_key, Standard F1), nur in den Menueseiten des
+ * Widgets ausgewertet (sonst geht die Taste unveraendert ans Spiel). UI-Thread; 1 = verbraucht. */
+int loc_lobbywidget_wndproc(void *hwnd, unsigned msg, uintptr_t wp, intptr_t lp);
 
 /* Spiel-Thread (loc_render.c, je Bild, nur LoC-Profil). */
 void loc_lobbywidget_frame(unsigned f);

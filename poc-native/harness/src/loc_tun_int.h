@@ -20,6 +20,7 @@
 #include "loc_assist.h" /* W440: las_parse */
 #include "loc_lan.h"    /* W454: LAN-Modus (Raumschluessel im Transkript) */
 #include "loc_chat.h"   /* W446: lch_json_str_u8 (steelnet-Chat), LCH_SN_LINE_MAX */
+#include "loc_menuinfo.h" /* W541 MENU-WIDGET */
 #include <ws2tcpip.h>
 #include <mmsystem.h>
 #include <math.h>
@@ -91,6 +92,9 @@
 #define TUN_RP_RATE 100.0   /* W395: Wegproben-Antworten je Verbindung und Sekunde (9 Wege x 10/s Proben) */
 #define TUN_DG_RATE 60.0    /* Datagramme zum Spiel je Mitspieler und Port (§6.4), Burst 120 */
 #define TUN_WATCH_MS 12000.0 /* W460: Abfrage der Liste fuer das Lobby-Widget hoechstens alle 12 s */
+#define TUN_PUB_ALONE_MS 5000.0 /* W548 (#139): gestartete oeffentliche Lobby, Host allein ohne Match -> verlassen */
+#define TUN_MENU_MS 5000.0       /* W541: menu_info hoechstens alle 5 s (Dienst: 1 je 2 s, Stoss 4) */
+#define TUN_MENU_CAMP_MS 60000.0 /* W541: Kampagnen-Zusammenfassung hoechstens einmal je Minute */
 #define TUN_QOS_ONLINE_MAX 598 /* W494: online gemeldete QoS-RTT hoechstens (RttMed/2 < 300 -> Klasse 2, Beitritt klappt) */
 #define LAN_MAX_PEERS 24     /* W454: bekannte LAN-Clients (Paare hoechstens TUN_MAX_LINKS) */
 #define LAN_MAX_TG 4         /* W454: TEST-Ziele loc_lan_targets */
@@ -322,6 +326,14 @@ struct loctun {
     uint32_t hm_host, hm_sugg;
     int hm_mig, hm_auto, hm_have, hm_gone_sent, hm_hand_sent, hm_nmem;
     loctun_hostmig_ev hm_ev;
+    /* W540 HOSTMIG-MEM: Regeln des Hosts aus lobby_state (rules: fa fb ma mb tm ms cf op, pt = Spielzeit), Zaehler je
+     * gueltigem Eingang; Code-Lobby als Host: zuletzt gemeldete Regeln (lobby_update) */
+    uint8_t hm_rs[8];
+    long hm_hx[5];
+    int hm_rules_ok, hm_hx_ok;
+    unsigned hm_rules_seq;
+    uint8_t hm_ru_sig[30];
+    double hm_ru_at, hm_ru_chg;
     volatile LONG netcut; /* W366 TEST (netcut_file): Netz unterbrochen - UDP ein/aus verwerfen */
     /* W521 NETPATHS: IPv6 fuer den direkten Weg (eigener Socket, an die gemeldete globale Adresse gebunden) */
     SOCKET us6;
@@ -354,8 +366,9 @@ struct loctun {
     int pub;                    /* oeffentlicher Modus (loc_lobby_vis=public, kein Raumcode) */
     int pub_host, pub_started, pub_creating, pub_nmem;
     uint32_t pub_host_cid, pub_host_vip, pub_join_vip;
-    uint8_t pub_sig[10];        /* zuletzt veroeffentlichte Spielfelder */
+    uint8_t pub_sig[30];        /* zuletzt veroeffentlichte Spielfelder (W540: + Werte des Regel-Menues) */
     double pub_upd_at, pub_chg_at, pub_off_at, pub_create_at, pub_list_at, pub_t1_at, pub_join_at, pub_idle_at;
+    double pub_alone_at; /* W548: gestartete Lobby, Host allein ohne Match seit (0 = nicht) */
     volatile LONG pub_t1_new;   /* Suche des Spiels noch unbeantwortet */
     unsigned pub_seq;
     uint8_t pub_nonce[8];
@@ -363,6 +376,12 @@ struct loctun {
     int pub_join, pub_joining, pub_join_bad, pub_ngames, pub_bad_logged;
     volatile LONG pub_watch; /* W460 LOC-LOBBY-WIDGET: Widget sichtbar -> Liste alle TUN_WATCH_MS frisch halten */
     double pub_list_rx;      /* W460: letzte Liste empfangen (tl_now, 0 = noch keine) */
+    /* W541 MENU-WIDGET (loc_tun_menu.c): Uebersicht fuer das Hauptmenue-Widget per "menu_info" */
+    volatile LONG mi_watch;  /* Widget sichtbar -> alle TUN_MENU_MS anfragen, Kampagne alle TUN_MENU_CAMP_MS */
+    int mi_ref, mi_pending, mi_old, mi_have, mi_logged;
+    double mi_req_at, mi_camp_at, mi_rx_at, mi_retry_at;
+    DWORD mi_camp_tick;      /* GetTickCount beim Empfang der Kampagne (Countdown) */
+    lmi_info mi;
     LONG pub_answered;
     /* W482 LIVE-MATCH (loc_tun_live.c): Xbox-Live-Modus - keine Lobby beim Start, Sessions ueber live_* */
     int live;                   /* W501: Laufzeitzustand - 1 nur, solange das Spiel im Xbox-Live-Fluss ist */
@@ -384,7 +403,7 @@ struct loctun {
     int pub_t3_len;
     uint16_t pub_t3_src;
     /* W395 TEST loc_route_sim: je Weg eigene Verzoegerungsstufe bzw. Ausfallfenster */
-    struct { char name[24]; locnetsim *sim; double cut_a, cut_b; int cut_logged; } rsim[TUN_ROUTE_SIMS];
+    struct { char name[24]; locnetsim *sim; double cut_a, cut_b; int cut_logged; int nodirect; } rsim[TUN_ROUTE_SIMS]; /* W548: nodirect */
     int nrsim;
     int qos_capped; /* W494: QoS-Begrenzung online schon gemeldet */
     unsigned relay_usable;      /* W395: Bit i = Relay i darf gewaehlt werden (route "relays"; ohne Feld alle) */
@@ -513,6 +532,9 @@ int js_str(const char *v, const char *ve, char *out, int cap);
 const char *js_arr_first(const char *v, const char *ve);
 const char *js_arr_next(const char *el, const char *ve, const char **elend);
 const char *lb_my_play_mode(const loctun *t);
+void mi_tick(loctun *t, double now);                  /* W541 MENU-WIDGET (loc_tun_menu.c) */
+void mi_on_line(loctun *t, const char *m, const char *e, double now);
+int mi_on_error(loctun *t, const char *m, const char *e, double now);
 const char *lb_hostmig_fields(const loctun *t); /* W520: ,"host_migration":true[,"auto_host":true] bzw. "" */
 void lb_play_mode_set(loctun *t, int mode, const char *why);
 void lb_send(loctun *t, const char *json);
@@ -543,6 +565,7 @@ void pub_on_state(loctun *t, const char *m, const char *e);
 void pub_reject(loctun *t, int gi, const char *why, double now);
 void pub_on_link_up(loctun *t, tlink *L);
 void pub_tick(loctun *t, double now);
+void pub_code_rules_tick(loctun *t, double now); /* W540: Regeln der Code-Lobby als Host melden */
 void pub_ghosts_close_one(tghost *g); /* W482 */
 /* W482 LIVE-MATCH (loc_tun_live.c) */
 void lv_reset(loctun *t, const char *why);

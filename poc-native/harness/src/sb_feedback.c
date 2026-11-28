@@ -285,6 +285,10 @@ int sb_feedback_finish(sb_fb_pkg_t *p, const wchar_t *text)
     } else {
         _snprintf_s(state, sizeof state, _TRUNCATE, "loadcount=%u scene=0x%X in_mission=%d countdown=%u", loads, scene,
                     inm, tmr);
+        if (sb_timing_speed_pct() >= 0) { /* W550 (#97): gemessenes Spieltempo (Countdown gegen QPC, 100 = Original) */
+            size_t sl = strlen(state);
+            _snprintf_s(state + sl, sizeof state - sl, _TRUNCATE, " speed=%d%%", sb_timing_speed_pct());
+        }
     }
     /* W301 BETA-VERSION: Release-Version vorn (Issue-Feld "Client version"), dann Edition + Build */
     _snprintf_s(ver, sizeof ver, _TRUNCATE, "%s, %s edition, build %s",
@@ -357,6 +361,13 @@ int sb_feedback_finish(sb_fb_pkg_t *p, const wchar_t *text)
                     "axis spike filter: %s, outliers dropped controller=%u joystick=%u\r\n",
                     loc_ret_jumps(), g_cfg.ctrl_despike ? "on" : "off (original)", sbc_wire_despike_spikes(),
                     ijoy_despike_spikes());
+    }
+    if (!g_cfg.loc_boot) { /* W550 (#96): Zielzustand (Hebel, Arm, Sicht, Lock, Umkehr, Ziel-Optionen; keine Eingabefolge) */
+        extern int sb_input_aim_diag_line(char *o, int cap);
+        size_t used = strlen(info);
+        char ad[400];
+        if (sb_input_aim_diag_line(ad, (int)sizeof ad))
+            _snprintf_s(info + used, sizeof info - used, _TRUNCATE, "aim: %s\r\n", ad);
     }
     if (g_cfg.loc_boot) { /* W434 LOC-PILOT-LOST (#73): Spielstand-Ordner (Platzhalter statt Nutzerpfad) */
         extern int krnl_loc_save_diag_line(char *o, int cap);

@@ -154,35 +154,25 @@ int ovs_layout_place_col(ovs_slot id, unsigned x, unsigned w, unsigned h, unsign
 }
 
 /* ------------------------------------------------------------------ Font-Cache */
-typedef struct {
-    const wchar_t *name;
-    BYTE pitch;
-} ovs_face_def;
-static const ovs_face_def kFace[OVS_FACE_N] = {
-    { L"Consolas", FIXED_PITCH | FF_MODERN },
-    { L"Bahnschrift SemiCondensed", VARIABLE_PITCH | FF_SWISS },
-    { L"Bahnschrift", VARIABLE_PITCH | FF_SWISS },
-    { L"Segoe UI", VARIABLE_PITCH | FF_SWISS },
-    { L"Segoe Fluent Icons", DEFAULT_PITCH },
-};
-
+/* W564: Familien je Skin in overlay_theme.c (ovs_face_resolve); der Cache unterscheidet nach aufgeloester Familie. */
 #define OVS_FONTS 48
 typedef struct {
     HFONT f;
-    int face, weight, px, refs;
+    const wchar_t *nm;
+    int weight, px, refs;
 } ovs_font_ent;
 static ovs_font_ent s_fonts[OVS_FONTS];
 static SRWLOCK s_font_lk = SRWLOCK_INIT;
 
 const wchar_t *ovs_face_name(ovs_face face)
 {
-    return (unsigned)face < OVS_FACE_N ? kFace[face].name : L"";
+    return (unsigned)face < OVS_FACE_N ? ovs_face_resolve(face, FW_NORMAL, NULL, NULL) : L"";
 }
 
-static HFONT font_create(int face, int weight, int px)
+static HFONT font_create(const wchar_t *nm, int weight, BYTE pitch, int px)
 {
     return CreateFontW(-px, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
-                       ANTIALIASED_QUALITY, kFace[face].pitch, kFace[face].name);
+                       ANTIALIASED_QUALITY, pitch, nm);
 }
 
 /* Zaehler der Schrift f senken (unter Sperre); 0 -> loeschen */
@@ -203,12 +193,15 @@ static void font_release_locked(HFONT f)
 HFONT ovs_font_get(ovs_font_t *s, ovs_face face, int weight, int px)
 {
     HFONT nf = NULL, old;
-    int i, free_i = -1, own = 0;
+    int i, free_i = -1, own = 0, rw = weight;
+    BYTE pitch = DEFAULT_PITCH;
+    const wchar_t *nm;
     if (!s || (unsigned)face >= OVS_FACE_N || px < 1) return NULL;
-    if (s->f && s->face == (int)face && s->weight == weight && s->px == px) return s->f;
+    nm = ovs_face_resolve(face, weight, &rw, &pitch);
+    if (s->f && s->face == (int)face && s->weight == weight && s->px == px && s->nm == nm) return s->f;
     AcquireSRWLockExclusive(&s_font_lk);
     for (i = 0; i < OVS_FONTS; i++) {
-        if (s_fonts[i].f && s_fonts[i].face == (int)face && s_fonts[i].weight == weight && s_fonts[i].px == px) {
+        if (s_fonts[i].f && s_fonts[i].nm == nm && s_fonts[i].weight == rw && s_fonts[i].px == px) {
             s_fonts[i].refs++;
             nf = s_fonts[i].f;
             break;
@@ -216,11 +209,11 @@ HFONT ovs_font_get(ovs_font_t *s, ovs_face face, int weight, int px)
         if (!s_fonts[i].f && free_i < 0) free_i = i;
     }
     if (!nf) {
-        nf = font_create((int)face, weight, px);
+        nf = font_create(nm, rw, pitch, px);
         if (nf && free_i >= 0) {
             s_fonts[free_i].f = nf;
-            s_fonts[free_i].face = (int)face;
-            s_fonts[free_i].weight = weight;
+            s_fonts[free_i].nm = nm;
+            s_fonts[free_i].weight = rw;
             s_fonts[free_i].px = px;
             s_fonts[free_i].refs = 1;
         } else if (nf) {
@@ -238,6 +231,7 @@ HFONT ovs_font_get(ovs_font_t *s, ovs_face face, int weight, int px)
     s->weight = weight;
     s->px = nf ? px : 0;
     s->own = own;
+    s->nm = nf ? nm : NULL;
     return nf;
 }
 
@@ -308,7 +302,12 @@ int ovs_canvas_font(ovs_canvas_t *c, ovs_face face, int weight, int px)
 {
     HFONT f;
     if (!c->dc) return 0;
-    if (c->font_old && c->font.f && c->font.face == (int)face && c->font.weight == weight && c->font.px == px) return 1;
+    if (c->font_old && c->font.f && c->font.face == (int)face && c->font.weight == weight && c->font.px == px &&
+        c->font.nm == ovs_face_resolve(face, weight, NULL, NULL))
+    { /* W564: auch gleiche Familie (Skin); W564b: font_px wieder setzen (Aufrufer nullt ihn beim Skin-/Schema-Wechsel) */
+        c->font_px = px;
+        return 1;
+    }
     canvas_font_off(c); /* alte Schrift abwaehlen, bevor der Cache sie freigeben darf */
     f = ovs_font_get(&c->font, face, weight, px);
     c->font_px = px;
@@ -418,10 +417,15 @@ void ovs_panel(HDC dc, float f, int W, int H, const ovs_frame_t *fr)
     ovs_fill(dc, 0, H - b, W, H, OVS_C_LINE);
     ovs_fill(dc, 0, 0, b, H, OVS_C_LINE);
     ovs_fill(dc, W - b, 0, W, H, OVS_C_LINE);
-    ovs_fill(dc, 0, 0, cl, 2 * b + 1, OVS_C_TXT);
-    ovs_fill(dc, 0, 0, 2 * b + 1, cl, OVS_C_TXT);
-    ovs_fill(dc, W - cl, H - 2 * b - 1, W, H, OVS_C_TXT);
-    ovs_fill(dc, W - 2 * b - 1, H - cl, W, H, OVS_C_TXT);
+    if (OVS_TH->brackets == 1) { /* HUD-Eckwinkel oben links/unten rechts */
+        COLORREF k = OVS_TH->c_bracket;
+        ovs_fill(dc, 0, 0, cl, 2 * b + 1, k);
+        ovs_fill(dc, 0, 0, 2 * b + 1, cl, k);
+        ovs_fill(dc, W - cl, H - 2 * b - 1, W, H, k);
+        ovs_fill(dc, W - 2 * b - 1, H - cl, W, H, k);
+    } else if (OVS_TH->brackets == 2) { /* W564 Steelbound: Akzentlinie links wie die LoC-Panels */
+        ovs_fill(dc, 0, 0, ovs_px(f, OVS_LP_BAR), H, OVS_TH->c_bracket);
+    }
 }
 
 int ovs_head(HDC dc, float f, int W, int font_px, const ovs_frame_t *fr, const wchar_t *title, const wchar_t *tag)
@@ -430,8 +434,8 @@ int ovs_head(HDC dc, float f, int W, int font_px, const ovs_frame_t *fr, const w
     int i2 = ovs_px(f, 2.0f), ty;
     ovs_fill(dc, b + i2, b + i2, W - b - i2, head, OVS_C_HEAD);
     ty = b + i2 + (head - b - i2 - font_px) / 2 - ovs_px(f, 0.5f);
-    if (title && title[0]) ovs_text(dc, pad + in, ty, title, OVS_C_BG, 0);
-    if (tag && tag[0]) ovs_text(dc, W - pad - in, ty, tag, OVS_C_BG, 1);
+    if (title && title[0]) ovs_text(dc, pad + in, ty, title, OVS_C_HEAD_TXT, 0);
+    if (tag && tag[0]) ovs_text(dc, W - pad - in, ty, tag, OVS_C_HEAD_TXT, 1);
     return head;
 }
 
@@ -459,10 +463,11 @@ void ovs_dot(HDC dc, int cx, int cy, int d, COLORREF c)
 void ovs_finish(unsigned *bits, unsigned w, unsigned h, float f)
 {
     unsigned n = w * h, px;
+    const float a0 = OVS_ALPHA, sl = OVS_SCANLINE; /* W564: aus dem Skin (Chromatic 0,88 / 0,86) */
     (void)h;
     for (px = 0; px < n; px++) {
         unsigned c = bits[px], r = (c >> 16) & 255u, g = (c >> 8) & 255u, bl = c & 255u;
-        float a = OVS_ALPHA, k = (((px / w) & 1u) && f >= 2.0f) ? OVS_SCANLINE : 1.0f;
+        float a = a0, k = (((px / w) & 1u) && f >= 2.0f) ? sl : 1.0f;
         r = (unsigned)((float)r * a * k + 0.5f);
         g = (unsigned)((float)g * a * k + 0.5f);
         bl = (unsigned)((float)bl * a * k + 0.5f);
@@ -534,12 +539,14 @@ unsigned ovs_lp_height(float f, int head, int nrow)
 void ovs_lp_finish(unsigned *pm, const unsigned *bits, unsigned w, unsigned h, float f, int head, const unsigned *col,
                    int nrow)
 {
-    unsigned x, y, lw, bar, rule, ry, rx0, rx1;
+    unsigned x, y, lw, bar, rule, ry, rx0, rx1, hb = 0;
     int ri = 0, bot = 0;
     if (!pm || !bits || !w || !h || nrow < 1) return;
     lw = (unsigned)ovs_px(f, OVS_LP_BAR);
     if (lw > w) lw = w;
     bar = ovs_pm_px(OVS_RGB_ACCENT, OVS_LP_BAR_ALPHA);
+    ry = (unsigned)ovs_px(f, OVS_LP_PAD + OVS_LP_HEAD - 1.0f);
+    if (head && OVS_TH->lp_headbar) hb = ry + 1u; /* W564: Kopfzeile als gefuellter Balken (LoC-/SB-Menues, Chromatic) */
     ovs_lp_row_top(f, head, 0, &bot);
     for (y = 0; y < h; y++) {
         while (ri + 1 < nrow && (int)y >= bot) { /* naechste Zeile, sobald die Unterkante der aktuellen erreicht ist */
@@ -547,11 +554,14 @@ void ovs_lp_finish(unsigned *pm, const unsigned *bits, unsigned w, unsigned h, f
             ovs_lp_row_top(f, head, ri, &bot);
         }
         for (x = 0; x < lw; x++) pm[y * w + x] = bar;
-        ovs_pm_span(pm + y * w + lw, bits + y * w + lw, (int)(w - lw), col[ri], OVS_RGB_PANEL, OVS_LP_ALPHA);
+        if (y < hb)
+            ovs_pm_span(pm + y * w + lw, bits + y * w + lw, (int)(w - lw), OVS_TH->rgb_headtxt, OVS_TH->rgb_headbar,
+                        OVS_TAG_ALPHA);
+        else
+            ovs_pm_span(pm + y * w + lw, bits + y * w + lw, (int)(w - lw), col[ri], OVS_RGB_PANEL, OVS_LP_ALPHA);
     }
-    if (!head) return;
+    if (!head || hb) return;
     /* duenne Trennlinie unter der Kopfzeile (Akzent, gedimmt) */
-    ry = (unsigned)ovs_px(f, OVS_LP_PAD + OVS_LP_HEAD - 1.0f);
     rx0 = lw + (unsigned)ovs_px(f, OVS_LP_INSET);
     rx1 = w > (unsigned)ovs_px(f, OVS_LP_PAD) ? w - (unsigned)ovs_px(f, OVS_LP_PAD) : 0;
     rule = ovs_pm_px(OVS_RGB_ACCENT, 0.5f);

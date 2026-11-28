@@ -12,9 +12,11 @@
 #include "sb_lang.h"
 #include "loc_net.h"
 #include "loc_rollback.h"
+#include "loc_rbn.h" /* W562: RBN_WHY_AUTO_LS, RBN_PROF_AUTO_LS */
 #include "loc_smooth.h" /* W387 */
 #include "loc_lsarb_game.h" /* LOC-LOCKSTEP-ARBITER */
 #include "loc_assist.h" /* W440 LOC-LOBBY-MODES */
+#include "loc_solo.h" /* W555 SOLO-MODE */
 #include <stdlib.h>
 #include <wchar.h>
 
@@ -203,7 +205,10 @@ static void nh_sample(void)
     } else {
         nh_hn = 0;
     }
-    if (!have_net) {
+    if (loc_solo_active() || loc_solo_lobby_hint()) { /* W555 SOLO-MODE: allein (Lobby bzw. Solo-Match) - keine Netzzeilen */
+        nh_lw("ovl.nh_solo", f, 96);
+        nh_add(&x, 0, L"%s", f);
+    } else if (!have_net) {
         nh_lw("ovl.nh_offline", f, 96);
         nh_add(&x, 0, L"%s", f);
     } else {
@@ -256,14 +261,15 @@ static void nh_sample(void)
               "ovl.nh_m_lobby", a, 48);
         nh_lw("ovl.nh_mode", f, 96);
         nh_add(&x, have_rb && rb.mode == 1, f, a);
-        if (have_rb && rb.mode == 1 && rb.why > 1 && rb.why_key) {
+        if (have_rb && rb.mode == 1 && rb.why > 1 && rb.why != RBN_WHY_AUTO_LS && rb.why_key) { /* W562: Auto-Lockstep ist kein Rueckfall */
             wchar_t r[64];
             nh_lw(rb.why_key, r, 64);
             nh_lw("ovl.nh_why", f, 96);
             nh_add(&x, 0, f, r);
         }
         if (have_rb) { /* W447 LOC-NET-AUTO: Netzmodus und Profil der Mission (mit Grund) */
-            const char *k = rb.net_mode == 2 ? "ovl.nh_nm_ls" : rb.prof == 1 ? "ovl.nh_auto_direct" :
+            const char *k = rb.net_mode == 2 ? "ovl.nh_nm_ls" : rb.prof == RBN_PROF_AUTO_LS ? "ovl.nh_auto_ls" /* W562 */ :
+                            rb.prof == 1 ? "ovl.nh_auto_direct" :
                             rb.prof == 2 ? "ovl.nh_auto_rb" : rb.prof == 0 ? (rb.net_mode == 0 ? "ovl.nh_auto_fixed" : "ovl.nh_nm_rb") :
                             rb.net_mode == 0 ? "ovl.nh_auto_wait" : "ovl.nh_nm_rb";
             nh_lw(k, f, 96);
@@ -524,12 +530,26 @@ static int nh_tex_upload(void)
 static unsigned nh_rect[4]; /* W467: Flaeche des zuletzt gezeichneten F3-Panels (x, y, w, h) */
 
 /* W467: Flaeche des letzten Bildes vorab anmelden (sb_phud_layout_pre) */
+static void sb_nhud_layout_pre_w564(void);
 void sb_nhud_layout_pre(void)
+{
+    const ovs_theme_t *sc = ovs_theme_scope(OVS_SKIN_CHROMA); /* W564: F3 bleibt immer im gruenen Look (Nutzer 28.11.) */
+    sb_nhud_layout_pre_w564();
+    ovs_theme_unscope(sc);
+}
+static void sb_nhud_layout_pre_w564(void)
 {
     if (nh_vis && nh_rect[2] && nh_rect[3]) { ovs_layout_claim(OVS_SLOT_NETHUD, nh_rect[0], nh_rect[1], nh_rect[2], nh_rect[3]); }
 }
 
+static void sb_nhud_draw_w564(ID3D11RenderTargetView *rtv, int save, const unsigned *avoid);
 void sb_nhud_draw(ID3D11RenderTargetView *rtv, int save, const unsigned *avoid)
+{
+    const ovs_theme_t *sc = ovs_theme_scope(OVS_SKIN_CHROMA); /* W564: F3 bleibt immer im gruenen Look (Nutzer 28.11.) */
+    sb_nhud_draw_w564(rtv, save, avoid);
+    ovs_theme_unscope(sc);
+}
+static void sb_nhud_draw_w564(ID3D11RenderTargetView *rtv, int save, const unsigned *avoid)
 {
     unsigned bx, by, bw, bh, pw, ph, x0, y0, m;
     int rows;

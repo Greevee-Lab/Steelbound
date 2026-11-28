@@ -1081,6 +1081,11 @@ static int pk_game_fit(const jnode_t *g, const char *xbe, char *made,
     if (act >= 0 && fam && strcmp(fam, SB_GAMEVER_FAMILY) == 0) {
         return SB_PACK_FIT_FAMILY;
     }
+    /* W539 LOC-TEXPACK: Familie "line-of-contact" passt zu jeder bekannten LoC-Fassung (Media-Patch und Stock);
+     * SB-Pakete passen nie zu LoC und umgekehrt (act < 0 bei LoC, Familie anders). */
+    if (fam && strcmp(fam, SB_GAMEVER_LOC_FAMILY) == 0) {
+        return sb_gamever_loc_variant(xbe) ? SB_PACK_FIT_FAMILY : SB_PACK_FIT_NO;
+    }
     if (xl && xl->kind == 6) {
         for (k = 0; k < xl->n; k++) {
             const jnode_t *x = xl->items[k];
@@ -1743,7 +1748,8 @@ int sb_pack_init(const char *packs_json, const char *rdir)
                shadow, g_pk[i].ndrop, g_pk[i].is_zip ? "(Datei)" : "(Ordner)");
         switch (g_pk[i].fit) { /* W256 PACK-ANYVER (eigene Zeile, PACK paket bleibt) */
         case SB_PACK_FIT_FAMILY:
-            HLOG_I("PACK fassung: %s passt (Familie %s, alle Fassungen)", g_pk[i].id, SB_GAMEVER_FAMILY);
+            HLOG_I("PACK fassung: %s passt (Familie %s, alle Fassungen)", g_pk[i].id,
+                   sb_gamever_loc_variant(g_game_sha) ? SB_GAMEVER_LOC_FAMILY : SB_GAMEVER_FAMILY); /* W539 */
             break;
         case SB_PACK_FIT_EXACT:
             HLOG_I("PACK fassung: %s passt (fuer diese Fassung erstellt)", g_pk[i].id);

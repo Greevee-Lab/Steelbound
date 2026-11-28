@@ -25,46 +25,111 @@
 extern "C" {
 #endif
 
-/* ------------------------------------------------------------------ Tokens */
-/* Farben (GDI COLORREF), gruenes SB-UI (ESC-Menue) */
-#define OVS_C_BG     RGB(4, 22, 11)     /* Flaeche */
-#define OVS_C_TXT    RGB(140, 255, 150) /* Text hell, Eckwinkel */
-#define OVS_C_DIM    RGB(58, 120, 68)   /* Text gedimmt */
-#define OVS_C_LINE   RGB(80, 200, 100)  /* Rahmen */
-#define OVS_C_HEAD   RGB(70, 190, 88)   /* Kopfzeile (Text darin in OVS_C_BG) */
-#define OVS_C_SEL    RGB(24, 84, 40)    /* Auswahlbalken */
-#define OVS_C_GRAPH  RGB(2, 14, 7)      /* Diagrammgrund (F2) */
-#define OVS_C_ACCENT RGB(255, 196, 92)  /* Akzent Orange (Experimental-Marke, Toast-Titel) */
-#define OVS_C_WARN   RGB(255, 176, 64)  /* Warnzeile im SB-UI (F2/F3) */
-#define OVS_C_REC    RGB(255, 100, 100) /* W467: Clip-Aufnahme (REC) */
-#define OVS_C_REC_BG RGB(24, 8, 8)       /* W467: Flaeche der REC-Marke */
-#define OVS_ALPHA    0.88f              /* Deckung des SB-UI */
-#define OVS_SCANLINE 0.86f              /* jede zweite Zeile ab Faktor 2 */
-/* Status (0xRRGGBB, fuer ovs_pm_span und Status-Punkte; LoC-Elemente) */
-#define OVS_RGB_OK    0x78DC8Cu /* gruen: gut/direkt */
-#define OVS_RGB_MID   0xFFD21Eu /* gelb: Hinweis/Wert */
-#define OVS_RGB_BAD   0xFFA028u /* orange-rot: schlecht (Ping > 150 ms, Arcade) */
-#define OVS_RGB_TEXT  0xE6E6E6u /* Text hell auf dunkler Flaeche */
-#define OVS_RGB_DIM   0xC8C8C8u /* Text gedimmt auf dunkler Flaeche */
-#define OVS_RGB_PANEL 0x080C10u /* dunkle Flaeche der LoC-Elemente */
-/* W452 Reiter (Chat, weitere Overlays mit Tabs): Akzent = OVS_C_ACCENT als 0xRRGGBB */
-#define OVS_RGB_ACCENT  0xFFC45Cu /* Unterstrich aktiver Reiter, Zaehler, Eingabeaufforderung */
-#define OVS_RGB_TAB     0x10161Cu /* Reiter inaktiv */
-#define OVS_RGB_TAB_ACT 0x3A2A12u /* Reiter aktiv (gefuellt) */
-#define OVS_RGB_TAB_HOT 0x6A4818u /* Reiter pulst (Neues im nicht aktiven Tab) */
-#define OVS_RGB_TAB_TXT 0xA8AEB4u /* W467: Reiter-Beschriftung (verfuegbar) */
-#define OVS_RGB_TAB_OFF 0x60666Cu /* W467: Reiter-Beschriftung (nicht verfuegbar) */
-#define OVS_RGB_TAB_SEL 0xFFF2DCu /* W467: Beschriftung aktiver Reiter */
-/* W467 OVERLAY-UNIFY: weitere Status-/Markenfarben der LoC-Elemente (vorher je Overlay eigene Werte) */
-#define OVS_RGB_INFO      0x8CC8FFu /* blau: Sim / neutrale Info (Lobby-Infopanel) */
-#define OVS_RGB_SIM_BG    0x3C6E9Bu /* Marke SIM (Suchliste, Widget) */
-#define OVS_RGB_ARCADE_BG 0xD2780Fu /* Marke ARCADE */
-#define OVS_RGB_TAG_TXT   0xFFFFFFu /* Text auf Marken */
-#define OVS_RGB_SYS       0xC4CED4u /* Systemzeile (Chat) */
-#define OVS_RGB_COMP      0xFFDEA0u /* IME-Komposition (Chat) */
-#define OVS_RGB_RULE      0x6A7480u /* Trennlinie zwischen Verlauf und Eingabe (Chat) */
-#define OVS_TAG_ALPHA     0.92f     /* Deckung der Marken */
-/* Versions-Wasserzeichen (dezent, ohne Flaeche) */
+/* ------------------------------------------------------------------ Skins (W564 OVERLAY-SKIN)
+ * Farben, Deckungen und Schriften kommen aus dem aktiven Skin (Tabellen zentral in overlay_theme.c).
+ * Masse (Abstaende, Zeilenhoehen, Schriftgroessen) sind fuer alle Skins gleich und bleiben Konstanten.
+ *   OVS_SKIN_STEELBOUND (0, Standard): Stil der neueren Widgets (dunkle Flaeche, gelb-orange Akzente, Bahnschrift).
+ *   OVS_SKIN_SB         (1): Stil des Spiels; in Steel Battalion SB-Menues, in Line of Contact LoC-Menues,
+ *                            Schriften zur Laufzeit von der Disc des Nutzers (ovs_gamefont.c).
+ *   OVS_SKIN_CHROMA     (2): "Chromatic", gruener Terminal-Look (ESC-Menue bis 0.6.x).
+ * Feste Elemente (Nutzer 28.11.): F2-Leistungs-Panel und F3-Netz-HUD zeichnen immer im gruenen Look, das LoC-Netzpanel
+ * und das Versions-Wasserzeichen immer wie bisher - sie setzen dafuer ovs_theme_scope (Thread-lokal).
+ * Zwei Familien je Skin: "SB-UI" (OVS_C_*: ESC-Menue, Foto-Panel, Feedback, Hinweise, Toast) und "LoC-Panel"
+ * (OVS_RGB_*: Lobby-Infopanel, Hauptmenue-Uebersicht, Chat, Replay-Hilfe, Suchliste). */
+enum { OVS_SKIN_STEELBOUND = 0, OVS_SKIN_SB = 1, OVS_SKIN_CHROMA = 2, OVS_SKIN_N };
+/* Schriftrolle eines Skins: Familie fuer Gewichte < bold_from, sonst bold (NULL = name); weight > 0 = festes Gewicht
+ * (Spielschriften haben genau ein Gewicht; GDI soll nicht kuenstlich fetten). */
+typedef struct {
+    const wchar_t *name, *bold;
+    int bold_from;
+    BYTE pitch;
+    short weight, weight_bold;
+} ovs_face_def;
+typedef struct ovs_theme {
+    const char *id; /* Log-Name */
+    /* SB-UI-Familie (GDI COLORREF) */
+    COLORREF c_bg, c_txt, c_dim, c_line, c_head, c_head_txt, c_title, c_sel, c_mark, c_seltxt, c_bracket, c_graph,
+        c_accent, c_warn, c_rec, c_rec_bg;
+    float alpha, scanline;
+    int brackets; /* 1 = HUD-Eckwinkel in c_bracket */
+    /* LoC-Panel-Familie (0xRRGGBB) */
+    unsigned rgb_ok, rgb_mid, rgb_bad, rgb_text, rgb_dim, rgb_panel, rgb_accent, rgb_tab, rgb_tab_act, rgb_tab_hot,
+        rgb_tab_txt, rgb_tab_off, rgb_tab_sel, rgb_info, rgb_sim_bg, rgb_arcade_bg, rgb_tag_txt, rgb_sys, rgb_comp,
+        rgb_rule, rgb_headbar, rgb_headtxt;
+    float tag_alpha, lp_alpha, lp_alpha_soft, lp_bar_alpha;
+    int lp_headbar; /* 1 = Kopfzeile der Panels als gefuellter Balken rgb_headbar mit Text rgb_headtxt (LoC-Menues) */
+    ovs_face_def face[8]; /* je ovs_face (OVS_FACE_N) */
+    const wchar_t *ar_l, *ar_r, *ar_d; /* Pfeile links/rechts/unten (ESC-Werte, Klappzeile); Schrift muss sie haben */
+} ovs_theme_t;
+extern const ovs_theme_t *g_ovs_cur;                 /* aktiver Skin (ovs_theme_sync) */
+extern __declspec(thread) const ovs_theme_t *t_ovs_scope; /* feste Elemente: Skin fuer diesen Thread */
+#define OVS_TH (t_ovs_scope ? t_ovs_scope : g_ovs_cur)
+/* Skin aus g_cfg.overlay_skin und Spiel (g_sba_loc) waehlen; billig, je Present aufrufen. */
+void ovs_theme_sync(void);
+/* Zaehler, der sich bei jedem Skin-Wechsel erhoeht (Overlays nehmen ihn in ihren Neuaufbau-Schluessel). */
+unsigned ovs_theme_serial(void);
+/* Feste Elemente: fuer den aufrufenden Thread den Skin sk (OVS_SKIN_*, im Spiel aufgeloest) setzen; Rueckgabe = vorher
+ * (an ovs_theme_unscope zurueckgeben). */
+const ovs_theme_t *ovs_theme_scope(int sk);
+void ovs_theme_unscope(const ovs_theme_t *prev);
+/* Tabelle eines Skins (loc = Line of Contact), fuer Pruefungen */
+const ovs_theme_t *ovs_theme_get(int sk, int loc);
+/* Skin-Wert 0..2 normalisieren */
+int ovs_skin_clamp(int v);
+/* W564b Farbschema (overlay_scheme): tauscht die Akzentfarben des Skins gegen Fraktionsfarben des Spiels
+ * (Werte und Herleitung in overlay_theme.c). F2/F3/Netzpanel (ovs_theme_scope) bleiben unberuehrt. */
+enum { OVS_SCHEME_DEFAULT = 0, OVS_SCHEME_PRF = 1, OVS_SCHEME_HSD = 2, OVS_SCHEME_RB = 3, OVS_SCHEME_JAR = 4, OVS_SCHEME_AUTO = 5 };
+int ovs_scheme_clamp(int v);
+/* LoC: Menueschema, das das Spiel gerade nutzt (0 neutral, 1 HSD, 2 PRF, 3 RB, 4 JAR), -1 = unbekannt/SB */
+int ovs_scheme_game(void);
+/* Skin sk mit Spielschema game_s (1..4) in buf ableiten; game_s 0 = unveraenderter Skin. Rueckgabe = Tabelle. */
+const ovs_theme_t *ovs_theme_get_scheme(int sk, int loc, int game_s, ovs_theme_t *buf);
+
+/* ------------------------------------------------------------------ Tokens (aus dem Skin) */
+/* SB-UI (GDI COLORREF); Chromatic-Werte = gruenes ESC-Menue bis 0.6.x */
+#define OVS_C_BG       (OVS_TH->c_bg)       /* Flaeche */
+#define OVS_C_TXT      (OVS_TH->c_txt)      /* Text hell */
+#define OVS_C_DIM      (OVS_TH->c_dim)      /* Text gedimmt */
+#define OVS_C_LINE     (OVS_TH->c_line)     /* Rahmen */
+#define OVS_C_HEAD     (OVS_TH->c_head)     /* Kopfzeile (Balken, auch fokussierter Reiter) */
+#define OVS_C_HEAD_TXT (OVS_TH->c_head_txt) /* W564: Text im Kopfzeilen-Balken (Chromatic: = OVS_C_BG) */
+#define OVS_C_TITLE    (OVS_TH->c_title)    /* W564: Ueberschrift im Text (Chromatic: = OVS_C_HEAD) */
+#define OVS_C_SEL      (OVS_TH->c_sel)      /* Auswahlbalken */
+#define OVS_C_MARK     (OVS_TH->c_mark)     /* W564: Markierung der Auswahl (Chromatic: = OVS_C_TXT) */
+#define OVS_C_SELTXT   (OVS_TH->c_seltxt)   /* W564: Text der ausgewaehlten Zeile (Chromatic: = OVS_C_TXT) */
+#define OVS_C_GRAPH    (OVS_TH->c_graph)    /* Diagrammgrund (F2) */
+#define OVS_C_ACCENT   (OVS_TH->c_accent)   /* Akzent (Experimental-Marke, Toast-Titel) */
+#define OVS_C_WARN     (OVS_TH->c_warn)     /* Warnzeile im SB-UI (F2/F3) */
+#define OVS_C_REC      (OVS_TH->c_rec)      /* W467: Clip-Aufnahme (REC) */
+#define OVS_C_REC_BG   (OVS_TH->c_rec_bg)   /* W467: Flaeche der REC-Marke */
+#define OVS_ALPHA      (OVS_TH->alpha)      /* Deckung des SB-UI */
+#define OVS_SCANLINE   (OVS_TH->scanline)   /* jede zweite Zeile ab Faktor 2 (1 = keine) */
+/* LoC-Panel (0xRRGGBB, fuer ovs_pm_span und Status-Punkte) */
+#define OVS_RGB_OK        (OVS_TH->rgb_ok)        /* gruen: gut/direkt */
+#define OVS_RGB_MID       (OVS_TH->rgb_mid)       /* gelb: Hinweis/Wert */
+#define OVS_RGB_BAD       (OVS_TH->rgb_bad)       /* orange-rot: schlecht (Ping > 150 ms, Arcade) */
+#define OVS_RGB_TEXT      (OVS_TH->rgb_text)      /* Text hell auf dunkler Flaeche */
+#define OVS_RGB_DIM       (OVS_TH->rgb_dim)       /* Text gedimmt auf dunkler Flaeche */
+#define OVS_RGB_PANEL     (OVS_TH->rgb_panel)     /* dunkle Flaeche der LoC-Elemente */
+#define OVS_RGB_ACCENT    (OVS_TH->rgb_accent)    /* W452: Akzentlinie, aktiver Reiter, Zaehler, Eingabeaufforderung */
+#define OVS_RGB_TAB       (OVS_TH->rgb_tab)       /* Reiter inaktiv */
+#define OVS_RGB_TAB_ACT   (OVS_TH->rgb_tab_act)   /* Reiter aktiv (gefuellt) */
+#define OVS_RGB_TAB_HOT   (OVS_TH->rgb_tab_hot)   /* Reiter pulst (Neues im nicht aktiven Tab) */
+#define OVS_RGB_TAB_TXT   (OVS_TH->rgb_tab_txt)   /* W467: Reiter-Beschriftung (verfuegbar) */
+#define OVS_RGB_TAB_OFF   (OVS_TH->rgb_tab_off)   /* W467: Reiter-Beschriftung (nicht verfuegbar) */
+#define OVS_RGB_TAB_SEL   (OVS_TH->rgb_tab_sel)   /* W467: Beschriftung aktiver Reiter */
+#define OVS_RGB_INFO      (OVS_TH->rgb_info)      /* blau: Sim / neutrale Info (Lobby-Infopanel) */
+#define OVS_RGB_SIM_BG    (OVS_TH->rgb_sim_bg)    /* Marke SIM (Suchliste, Widget) */
+#define OVS_RGB_ARCADE_BG (OVS_TH->rgb_arcade_bg) /* Marke ARCADE */
+#define OVS_RGB_TAG_TXT   (OVS_TH->rgb_tag_txt)   /* Text auf Marken */
+#define OVS_RGB_SYS       (OVS_TH->rgb_sys)       /* Systemzeile (Chat) */
+#define OVS_RGB_COMP      (OVS_TH->rgb_comp)      /* IME-Komposition (Chat) */
+#define OVS_RGB_RULE      (OVS_TH->rgb_rule)      /* Trennlinie zwischen Verlauf und Eingabe (Chat) */
+#define OVS_TAG_ALPHA     (OVS_TH->tag_alpha)     /* Deckung der Marken */
+#define OVS_AR_L (OVS_TH->ar_l) /* W564: Pfeil links (Chromatic/Steelbound/SB U+25C4, LoC-Spielschrift U+2190) */
+#define OVS_AR_R (OVS_TH->ar_r)
+#define OVS_AR_D (OVS_TH->ar_d)
+/* Versions-Wasserzeichen (dezent, ohne Flaeche; in allen Skins gleich) */
 #define OVS_RGB_WM        0xE1F0E1u
 #define OVS_WM_ALPHA      0.60f     /* Schrift */
 #define OVS_WM_SHADOW     0.45f     /* dunkler Schatten, 0,5 Einheiten versetzt */
@@ -75,8 +140,8 @@ extern "C" {
  * Akzentlinie links in OVS_C_ACCENT, Kopfzeile mit gedimmter Akzent-Trennlinie, Zeilen in Status-/Textfarbe.
  * Masse in Einheiten des Menueraums 640x480 (f = Boxhoehe / 480). Eine Deckung fuer alle Panels: OVS_ALPHA wie das
  * ESC-Menue (W467: Netzpanel/Replay-Hilfe vorher 0,62 - auf hellem Himmel in Enhanced zu wenig Kontrast). */
-#define OVS_LP_ALPHA      OVS_ALPHA /* Flaeche aller LoC-Panels (auch Chat beim Schreiben) */
-#define OVS_LP_ALPHA_SOFT 0.66f     /* Chat-Verlauf ohne Eingabe (dezent, Spielbild scheint durch) */
+#define OVS_LP_ALPHA      (OVS_TH->lp_alpha) /* Flaeche aller LoC-Panels (auch Chat beim Schreiben); Steelbound = OVS_ALPHA */
+#define OVS_LP_ALPHA_SOFT (OVS_TH->lp_alpha_soft) /* Chat-Verlauf ohne Eingabe (dezent, Spielbild scheint durch) */
 #define OVS_LP_FS_HEAD    10.0f     /* Kopfzeile, FW_SEMIBOLD */
 #define OVS_LP_FS_ROW     9.5f      /* Zeilen, FW_NORMAL (Chat: Segoe UI FW_SEMIBOLD) */
 #define OVS_LP_FS_TAG     8.0f      /* Marken/Reiter, FW_BOLD */
@@ -84,7 +149,7 @@ extern "C" {
 #define OVS_LP_HEAD       14.0f     /* Hoehe der Kopfzeile */
 #define OVS_LP_LH         12.0f     /* Zeilenhoehe */
 #define OVS_LP_BAR        2.0f      /* Akzentlinie links ... */
-#define OVS_LP_BAR_ALPHA  0.9f      /* ... in OVS_C_ACCENT mit dieser Deckung */
+#define OVS_LP_BAR_ALPHA  (OVS_TH->lp_bar_alpha) /* ... in OVS_C_ACCENT mit dieser Deckung */
 #define OVS_LP_INSET      2.0f      /* Text-Einzug hinter der Akzentlinie (zusaetzlich zu OVS_LP_PAD) */
 #define OVS_LP_GAP        4.0f      /* Abstand gestapelter Elemente (SB-UI-Faktor, wie OVS_MARGIN) */
 #define OVS_LP_W_MIN      120.0f    /* Breite nach Text: mindestens ... */
@@ -150,6 +215,7 @@ typedef enum {
     OVS_SLOT_REPLAYHELP, /* LoC-Replay-Bedienhilfe oben rechts (W457) */
     OVS_SLOT_WATERMARK,  /* Versions-Wasserzeichen */
     OVS_SLOT_TOAST,      /* Original-Vergleich-Hinweis */
+    OVS_SLOT_CAMPMAP,    /* W541: Kampagnenkarte des Hauptmenue-Widgets (links unten bzw. linker Seitenbalken) */
     OVS_SLOT_N
 } ovs_slot;
 /* Flaeche anmelden (Pixel im Backbuffer); ersetzt eine fruehere Anmeldung desselben Slots in diesem Bild */
@@ -166,13 +232,15 @@ int ovs_layout_get(ovs_slot id, unsigned r[4]);
 /* 1 = Rechteck ueberlappt eine Anmeldung dieses Bildes (ausser self) */
 int ovs_layout_hits(ovs_slot self, unsigned x, unsigned y, unsigned w, unsigned h);
 
-/* ------------------------------------------------------------------ Font-Cache */
+/* ------------------------------------------------------------------ Font-Cache
+ * Die Rolle (ovs_face) loest der aktive Skin in eine Familie auf (ovs_theme_t.face). Werte unten = Steelbound/Chromatic. */
 typedef enum {
-    OVS_FACE_MONO = 0, /* Consolas (SB-UI, Wasserzeichen, Toast) */
+    OVS_FACE_MONO = 0, /* Consolas (F2/F3, Wasserzeichen, Kartenmarken) */
     OVS_FACE_COND,     /* Bahnschrift SemiCondensed (LoC-Netzpanel, Suchliste) */
     OVS_FACE_UI,       /* Bahnschrift */
     OVS_FACE_SEGOE,    /* Segoe UI (Chat, CJK-Ersatz ueber GDI-Font-Linking) */
     OVS_FACE_ICON,     /* Segoe Fluent Icons (Symbol-Marken im ESC-Menue) */
+    OVS_FACE_MENU,     /* W564: SB-UI-Familie (ESC-Menue, Toast): Chromatic Consolas, Steelbound Bahnschrift, SB Spielschrift */
     OVS_FACE_N
 } ovs_face;
 /* Halter einer Schrift. Gleiche Schriften (Familie, Gewicht, Pixel) werden gemeinsam genutzt (Zaehler).
@@ -180,7 +248,10 @@ typedef enum {
 typedef struct {
     HFONT f;
     int face, weight, px, own;
+    const wchar_t *nm; /* W564: aufgeloeste Familie (Skin) */
 } ovs_font_t;
+/* W564: Familie und Gewicht der Rolle im aktiven Skin (Spielschriften werden bei Bedarf geladen, sonst Ersatz) */
+const wchar_t *ovs_face_resolve(ovs_face face, int weight, int *weight_out, BYTE *pitch_out);
 /* Schrift (face, weight FW_*, Hoehe px) fuer den Halter; legt sie nur bei Aenderung neu an. NULL = gescheitert. */
 HFONT ovs_font_get(ovs_font_t *s, ovs_face face, int weight, int px);
 /* Halter freigeben (Schrift darf nicht mehr ausgewaehlt sein) */
@@ -263,6 +334,18 @@ unsigned ovs_lp_height(float f, int head, int nrow);
  * in col[i], bei head gedimmte Akzent-Trennlinie unter der Kopfzeile. pm/bits: w x h. */
 void ovs_lp_finish(unsigned *pm, const unsigned *bits, unsigned w, unsigned h, float f, int head, const unsigned *col,
                    int nrow);
+
+/* ------------------------------------------------------------------ Spielschriften (W564, ovs_gamefont.c)
+ * Nur zur Laufzeit aus den Spieldaten des Nutzers (krnl_read_d), nie im Repo/Paket. Prozess-privat registriert
+ * (AddFontMemResourceEx). Rueckgabe 1 = Familie verfuegbar. */
+enum { OVS_GF_SB = 0, OVS_GF_LOC_HEAD = 1, OVS_GF_LOC_BODY = 2, OVS_GF_N };
+int ovs_gamefont_ensure(int which);
+/* Familienname der Spielschrift (fuer die Skin-Tabellen) */
+#define OVS_GF_NAME_SB       L"SBG Ari26"
+#define OVS_GF_NAME_LOC_HEAD L"Reporter"
+#define OVS_GF_NAME_LOC_BODY L"DFPHSGothic-W5"
+/* Selbsttest des TTF-Bauers mit synthetischer Bitmap-Schrift (keine Spieldaten). 0 = ok. */
+int ovs_gamefont_selftest(char *msg, size_t cap);
 
 #ifdef __cplusplus
 }

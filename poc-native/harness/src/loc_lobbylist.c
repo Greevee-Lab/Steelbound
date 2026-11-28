@@ -273,7 +273,7 @@ void loc_lobbylist_draw(ID3D11RenderTargetView *rtv, int save)
     if (bw < 64u || bh < 48u) return;
     fx = (float)bw / 640.0f;
     fy = (float)bh / 480.0f;
-    box = (u32)bw * 7919u + (u32)bh * 31u + (u32)bx * 3u + (u32)by;
+    box = (u32)bw * 7919u + (u32)bh * 31u + (u32)bx * 3u + (u32)by + ovs_theme_serial() * 0x9E3779B1u; /* W564: Skin-Wechsel -> neu zeichnen */
     AcquireSRWLockShared(&s_lock);
     sn = s_snap;
     ReleaseSRWLockShared(&s_lock);

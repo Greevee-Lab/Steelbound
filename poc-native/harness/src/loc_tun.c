@@ -1299,6 +1299,23 @@ int loctun_is_peer(loctun *t, uint32_t vip)
     return r;
 }
 
+int loctun_pending(loctun *t, int max_age_ms) /* W548 */
+{
+    int i, n = 0;
+    double now;
+    if (!t) return 0;
+    EnterCriticalSection(&t->cs);
+    now = tl_now(t);
+    for (i = 0; i < TUN_MAX_LINKS; i++) {
+        const tlink *L = &t->links[i];
+        if (L->used && L->cid && !L->up && L->e2e.valid && !L->blocked && !L->ver_bad && !L->drop_pending &&
+            now - L->info_at >= 0.0 && now - L->info_at < (double)max_age_ms)
+            n++;
+    }
+    LeaveCriticalSection(&t->cs);
+    return n;
+}
+
 int loctun_peer_stall(loctun *t, uint32_t vip, int *rx_age_ms) /* W519 */
 {
     tlink *L;
@@ -1524,6 +1541,8 @@ int loctun_test_line(loctun *t, uint32_t my_cid, const char *line, char *out, in
     if (line) lb_on_line(t, line, line + strlen(line), now);
     if (t->live_cap) pub_live_mode_tick(t, now); /* W501: wie lb_poll */
     if (t->pub && t->my_cid) pub_tick(t, now);
+    if (t->my_cid) mi_tick(t, now);   /* W541 MENU-WIDGET */
+    if (!t->pub && t->my_cid) pub_code_rules_tick(t, now); /* W540 */
     if (t->my_cid) lb_snchat_tick(t); /* W446: Abonnement/Senden des steelnet-Chats */
     t->test_cap = NULL;
     LeaveCriticalSection(&t->cs);

@@ -311,6 +311,9 @@ static int sbc_fixture_poll(sbc_state_t *st)
                    (unsigned long long)g_fx.e[idx].when);
         }
     }
+    if (g_fx.e[idx].gap) {
+        return 0; /* W558: Aussetzer-Eintrag (kein Report) */
+    }
     return sbc_usb_parse_report(g_fx.e[idx].raw, st) == SBC_OK;
 }
 
@@ -428,7 +431,12 @@ int sbc_wire_status(void)
  * bleibt faellig; SetState kommt jeden Poll, also spaetestens nach 50 ms +
  * 1 Poll nachgesendet). Log-Zeilen unveraendert (jede Spiel-Aenderung). */
 
-#define SBC_FB_BASE SBA(0x4AF0C0u)
+/* W563 LOC-LIGHTS (#147): Line of Contact hat denselben LED-Manager (FUN_0001B5A0, Setter FUN_0001B4E0,
+ * Modus FUN_0001B820) und dieselbe Feedback-Struktur (Stride 0x56, LEDs ab +66), aber an eigener Adresse:
+ * FUN_0001AB10 ruft XInputSetState mit 0x28EC68 + Port*0x56 ([0x306B20] = Port davor). SBA() bildet
+ * SB-Daten im LoC-Profil auf die Null-Seite ab - der Adressfilter verwarf darum jeden LoC-Aufruf
+ * (led_calls=0), am Original-Controller blieben alle Tasten-LEDs dunkel. */
+#define SBC_FB_BASE (g_sba_loc ? SBC_FB_BASE_LOC : SBA(SBC_FB_BASE_SB))
 #define SBC_FB_STRIDE 0x56u
 #define SBC_FB_PORTS 4u
 #define SBC_FB_LEDS_OFF 66u /* LED-Bytes im Feedback (20 B -> OUT 2..21) */
@@ -505,13 +513,13 @@ void sbc_wire_setstate(uint32_t fb)
 {
     uint8_t rep[SBC_USB_OUT_LEN];
     uint32_t port;
+    int fp;
     /* Nur Feedback-Structs der Poll-Loop (falsche Adressen ignorieren). */
-    if (fb < SBC_FB_BASE ||
-        fb >= SBC_FB_BASE + SBC_FB_PORTS * SBC_FB_STRIDE ||
-        (fb - SBC_FB_BASE) % SBC_FB_STRIDE != 0) {
+    fp = sbc_fb_port(fb, SBC_FB_BASE);
+    if (fp < 0) {
         return;
     }
-    port = (fb - SBC_FB_BASE) / SBC_FB_STRIDE;
+    port = (uint32_t)fp;
     rep[0] = 0x00;
     rep[1] = SBC_USB_OUT_LEN;
     __try {

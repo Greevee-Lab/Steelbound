@@ -29,6 +29,12 @@ typedef void (*sb_post_tgt_put_fn)(sb_post_tgt_t *t);  /* Gegenstueck (Release),
  * GPU-COST-Marken nach den Passes laut Tabelle. Jeder aktive Pass: ctx_lock, Ziel holen, anwenden, freigeben. */
 void sb_post_chain(int site, int gate, int marks, sb_post_tgt_get_fn get, sb_post_tgt_put_fn put);
 
+/* W559 SHOT-POSTFX: 1, solange die Kette fuer eine Aufnahme auf einer Kopie laeuft (sb_render_post_copy):
+ * Passes mit Zeitzustand lesen ihn nur und schreiben ihn nicht fort (render_shfx.c Blitzlicht), keine Zaehler/Logs. */
+extern int g_post_capture;
+/* W559: 1 = mindestens ein Pass der Kette waere jetzt aktiv (gleiche Bedingungen wie sb_post_chain). */
+int sb_post_any_on(void);
+
 /* ---------- gemeinsamer Vollbild-Kopierpass ---------- */
 typedef struct {
     const char *vs_src, *ps_src; /* HLSL (vs_4_0/ps_4_0) */

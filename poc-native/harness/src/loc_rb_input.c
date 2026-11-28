@@ -69,6 +69,7 @@ static CRITICAL_SECTION s_rbi_tq_cs;
 static struct { uint64_t src; int len; u32 t; uint8_t b[RBI_PKT_MAX]; } s_rbi_tq[RBI_TQ]; /* W372: t = Ankunft (us) */
 static int s_rbi_tq_r, s_rbi_tq_w;
 static volatile LONG s_rbi_tq_drop;
+static volatile LONG s_rbi_tq_drain_ms; /* W548 (#139): GetTickCount des letzten Abholens durch den Spiel-Thread */
 u32 s_rbi_toff[RBI_GH];
 long long s_rbi_t_rep0;
 rb_ser_t *s_rbi_s_ticks, *s_rbi_s_slots, *s_rbi_s_load, *s_rbi_s_rep;
@@ -169,13 +170,14 @@ long long s_rbi_lt_last;         /* DIAG langer Tick: Zeit des letzten Ruhepunkt
 u32 s_rbi_lt_n, s_rbi_lt_max, s_rbi_lt_logged;
 static const char *const k_rbn_why[RBN_WHY_N] = {"-", "eigener Schalter aus", "Mitspieler ohne Rollback",
                                                  "kein Rollback-Host", "Mitspieler meldet Lockstep", "Frist abgelaufen",
-                                                 "Host entschied Lockstep"};
+                                                 "Host entschied Lockstep", "Auto: Ping unter der Schwelle"};
 /* W370: Kurzform fuer F11-Paket/Status (englisch, stabil) und Sprachschluessel der Einblendung */
 const char *const k_rbn_why_slug[RBN_WHY_N] = {"none", "self_off", "peer_no_rollback", "no_rollback_host",
-                                                      "peer_lockstep", "timeout", "host_lockstep"};
+                                                      "peer_lockstep", "timeout", "host_lockstep", "auto_lockstep"};
 const char *const k_rbn_why_key[RBN_WHY_N] = {"ovl.rb_why_none", "ovl.rb_why_self_off", "ovl.rb_why_peer_no_rollback",
                                                      "ovl.rb_why_no_rollback_host", "ovl.rb_why_peer_lockstep",
-                                                     "ovl.rb_why_timeout", "ovl.rb_why_host_lockstep"};
+                                                     "ovl.rb_why_timeout", "ovl.rb_why_host_lockstep",
+                                                     "ovl.rb_why_auto_lockstep"};
 u32 s_rbi_last_host_why; /* W370: Client: Grund des Hosts (0 = unbekannt) */
 /* W374 LOC-NET-OVERLAY: letzte Rollback-Tiefen mit Zeitstempel (Ring, je Rollback ein Speicher) und Vorsprung des
  * letzten Live-Ticks - nur fuer das F3-Overlay (loc_rb_hud_read, eigener Thread, liest nur). */
@@ -283,6 +285,7 @@ void rbi_poll(void)
         }
     }
     /* Warteschlange: Kanal 2 (Transport-Thread) bzw. Reste, die der Kanal-Thread vor dem Missionsbeginn empfing */
+    InterlockedExchange(&s_rbi_tq_drain_ms, (LONG)(GetTickCount() | 1u)); /* W548 */
     for (k = 0; k < RBI_TQ; k++) {
         uint64_t src;
         int len, r;
@@ -338,7 +341,12 @@ static void rbi_dispatch(uint64_t src, const uint8_t *d, int len)
     }
     EnterCriticalSection(&s_rbi_tq_cs);
     if ((s_rbi_tq_w + 1) % RBI_TQ == s_rbi_tq_r) {
-        InterlockedIncrement(&s_rbi_tq_drop);
+        LONG nd = InterlockedIncrement(&s_rbi_tq_drop);
+        if (nd == 1 || (nd & 1023) == 0) { /* W548 (#139): Ueberlauf mit Zeitpunkt (nur Zahlen) */
+            LONG dm = s_rbi_tq_drain_ms;
+            HLOG_W("LOCRBI: Empfangswarteschlange voll (%ld verworfen) - Spiel-Thread holte zuletzt vor %ld ms ab, "
+                   "Kanal %d", nd, dm ? (LONG)(GetTickCount() - (DWORD)dm) : -1L, s_rbi_chan);
+        }
     } else {
         s_rbi_tq[s_rbi_tq_w].src = src;
         s_rbi_tq[s_rbi_tq_w].len = len;
@@ -753,6 +761,7 @@ volatile LONG s_auto_prof;                  /* Profil der laufenden Mission (RBN
 volatile LONG s_auto_rtt, s_auto_var;       /* Messwerte beim Missionsbeginn (ms) */
 volatile LONG s_auto_mode = -1;             /* Wunsch zur Laufzeit: 0 Auto, 1 Rollback, 2 Lockstep (-1 = cfg) */
 static const char *const k_auto_prof[3] = {"fest (Rollback)", "auto -> direkt", "auto -> rollback"};
+int s_auto_ls_rtt = RBN_AUTO_LS_RTT_DEFAULT;                 /* W562: Auto -> Lockstep bis zu dieser groessten RTT (loc_auto_ls_rtt, 0 = aus); W570: 500 */
 
 /* Regler-Einstellungen fuer das Profil der laufenden Mission */
 static void auto_rbl_cfg(int prof, rbl_cfg_t *c)
@@ -875,7 +884,20 @@ static void rbi_fallback_ls(int why)
     EnterCriticalSection(&s_rbn_cs);
     hw = rbn_host_why(s_rbn);
     rbn_peers_desc(s_rbn, GetTickCount(), pd, (int)sizeof pd);
+    if (why == RBN_WHY_AUTO_LS) { /* W562: Auto-Regel, kein Rueckfall (Messwerte fuer F3/Lobby-Panel) */
+        u32 now = GetTickCount();
+        InterlockedExchange(&s_auto_rtt, rbn_rtt_max(s_rbn, now));
+        InterlockedExchange(&s_auto_var, rbn_rttvar_max(s_rbn, now));
+        InterlockedExchange(&s_auto_prof, RBN_PROF_AUTO_LS);
+    }
     LeaveCriticalSection(&s_rbn_cs);
+    if (why == RBN_WHY_AUTO_LS) {
+        s_rbi_last_host_why = 0;
+        HLOG_I("LOCRBI: Mission %u im Original-Lockstep (%s)", s_rbi_missions, k_rbn_why[why]);
+        HLOG_I("LOCRBI-AUTO: Mission %u: Auto -> Lockstep (groesste RTT %ld ms <= %d ms, Schwankung %ld ms), Mitspieler "
+               "erwartet %d: %s", s_rbi_missions, (long)s_auto_rtt, s_auto_ls_rtt, (long)s_auto_var, s_rbi_npeers, pd);
+        return;
+    }
     s_rbi_last_host_why = why == RBN_WHY_HOST_LS ? (u32)hw : 0u;
     HLOG_I("LOCRBI: Mission %u im Original-Lockstep (%s)", s_rbi_missions,
            why > 0 && why < RBN_WHY_N ? k_rbn_why[why] : "?");
@@ -896,10 +918,11 @@ static void rbi_fallback_ls(int why)
 }
 
 /* W346: Missionsbeginn (Vorlauf FUN_0001D3D0): Aushandlung starten. Vor der Entscheidung entnimmt keine Seite. */
-static const char *const k_pre_miss[8] = {"-", "nicht genutzt: kein Vorschlag (bisheriger Weg)",
+static const char *const k_pre_miss[9] = {"-", "nicht genutzt: kein Vorschlag (bisheriger Weg)",
                                            "nicht genutzt: Folge ueberholt", "nicht genutzt: Wunsch geaendert",
                                            "nicht genutzt: Rolle", "nicht genutzt: Zahl der Mitspieler anders",
-                                           "nicht genutzt: Bestaetigung fehlt/alt", "nicht genutzt: Adressen anders"};
+                                           "nicht genutzt: Bestaetigung fehlt/alt", "nicht genutzt: Adressen anders",
+                                           "nicht genutzt: Auto waehlt Lockstep"}; /* W562 */
 void rbi_mission_open(void)
 {
     int st, self, npl, d, why, pre_miss = 0;
@@ -937,11 +960,15 @@ void rbi_mission_open(void)
     s_pre_cfg_d = -1;
     if (self == 0 && s_pre_on)
         HLOG_I("LOCRBI-PRE: Mission %u: Vorab-Einigung %s", s_rbi_missions + 1,
-               st == RBN_ST_R2 ? "genutzt - Rollback sofort (keine Netzrunde)" : k_pre_miss[pre_miss >= 0 && pre_miss < 8 ? pre_miss : 0]);
+               st == RBN_ST_R2 ? "genutzt - Rollback sofort (keine Netzrunde)" : k_pre_miss[pre_miss >= 0 && pre_miss < 9 ? pre_miss : 0]);
     s_rbi_missions++;
     if (s_rbi_missions > 1) rb_rthread_refresh("Missionsbeginn"); /* W375: Render-Thread je Mission neu */
     if (st == RBN_ST_LS) {
         rbi_fallback_ls(why);
+        /* W570: Host - Lockstep-Entscheidung (v. a. Auto -> Lockstep) sofort im Hallo melden. Sonst wartet jeder Client
+         * bis zum naechsten Hallo im 200-ms-Takt in der Aushandlung (entnimmt nichts), und der Host staut im ersten
+         * Lockstep-Tick genauso lange (Labor W570: Start-Haenger 202 ms bei 50 ms RTT). */
+        if (self == 0) rbi_hello_kick();
         return;
     }
     rbi_begin(s_rbc, ep, self, d > 0 ? d : 2, s_rbi_maxpred); /* eigene Rahmen ab dem Vorlauf mitschreiben */
@@ -1448,10 +1475,15 @@ void rbi_install(void)
             rbn_set_want(s_rbn, 1, g_cfg.loc_net_auto);
             rbn_set_direct(s_rbn, s_auto_drtt, s_auto_djit);
             rbn_set_direct_start(s_rbn, s_auto_start1);
+            s_auto_ls_rtt = g_cfg.loc_auto_ls_rtt; /* W562 */
+            rbn_set_auto_ls(s_rbn, s_auto_ls_rtt);
             InterlockedExchange(&s_auto_mode, g_cfg.loc_net_auto ? 0 : 1);
             InterlockedExchange(&s_auto_prof, -1);
             HLOG_I("LOCRBI-AUTO: Netzmodus %s (Grenzen direkt: RTT <= %d ms, Schwankung <= %d ms)",
                    g_cfg.loc_net_auto ? "Auto" : "Rollback (fest)", s_auto_drtt, s_auto_djit);
+            if (g_cfg.loc_net_auto)
+                HLOG_I("LOCRBI-AUTO: W562 Auto waehlt Lockstep bis zur groessten RTT %d ms (loc_auto_ls_rtt%s), darueber Rollback",
+                       rbn_auto_ls_rtt(s_rbn), rbn_auto_ls_rtt(s_rbn) ? "" : "=0: aus, Verhalten W447");
         }
     }
     if (!s_rbc || !s_rbn || !s_rbi_tramp || !rbi_sock_open()) {
@@ -1500,7 +1532,7 @@ void rbi_log(int waited_s)
         rtt = rbn_rtt_max(s_rbn, GetTickCount());
         LeaveCriticalSection(&s_rbn_cs);
         for (k = 1; k < RBN_WHY_N; k++)
-            if (k != RBN_WHY_SELF_OFF) fb += (int)ns.fallback[k];
+            if (k != RBN_WHY_SELF_OFF && k != RBN_WHY_AUTO_LS) fb += (int)ns.fallback[k]; /* W562: Auto-Lockstep = gewollt */
         rbi_pct(s_rbi_s_ticks, &t50, &t95, &tmx);
         rbi_pct(s_rbi_s_rep, &a50, &a95, &amx);
         HLOG_I("LOCRBI-TEL: t=%ds Modus=%s Verz=%d RTT=%d ms | Rollbacks/s=%.2f gesamt=%u Tiefe p50/p95/max=%u/%u/%u Ticks "

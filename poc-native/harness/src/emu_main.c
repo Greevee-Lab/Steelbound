@@ -41,6 +41,7 @@
 #include "sb_crash.h" /* W279 DIAG-CRASH */
 #include "guest_wx.h" /* W339 SEC-A3 */
 #include "loc_net.h" /* W366: loc_net_bye */
+#include "sb_client_mutex.h" /* W575 AV-070: "Spiel laeuft" fuer den Launcher */
 
 static int g_run_seconds;
 static volatile LONG g_wd_waited; /* W186: Sekunden seit Watchdog-Start (Rest-Laufzeit) */
@@ -1790,8 +1791,25 @@ static void emu_hdd_root_us(void)
     HLOG_I("PROFILE: US-Spielstaende getrennt von EU: hdd_root=%s", g_cfg.hdd_root);
 }
 
+/* W575 AV-070: Der Launcher erkennt "Spiel laeuft" an benannten Mutexen statt an der Prozessliste
+ * (sb_client_mutex.h). Beide Handles bleiben bis zum Prozessende offen; Rueckgabe 0/1/2 = Anzahl angelegt. */
+static int emu_client_mutex(void)
+{
+    static HANDLE h_dir, h_any;
+    wchar_t exe[2048], name[SBCM_NAME_CAP];
+    DWORD n = GetModuleFileNameW(NULL, exe, (DWORD)(sizeof exe / sizeof exe[0]));
+    if (!h_any) {
+        h_any = CreateMutexW(NULL, FALSE, SBCM_ANY);
+    }
+    if (!h_dir && n > 0 && n < sizeof exe / sizeof exe[0] && sbcm_name_exe(exe, name, SBCM_NAME_CAP)) {
+        h_dir = CreateMutexW(NULL, FALSE, name);
+    }
+    return (h_dir ? 1 : 0) + (h_any ? 1 : 0);
+}
+
 __declspec(dllexport) void __stdcall sb_emulate(void)
 {
+    int client_mutex;
     const char *cfg_path = "sb_native.cfg";
     const char *xbe_path = NULL;
     static char log_path[600];
@@ -1806,6 +1824,7 @@ __declspec(dllexport) void __stdcall sb_emulate(void)
         ExitProcess(8);
     }
 
+    client_mutex = emu_client_mutex(); /* W575: vor dem Neustart-Warten (Kind haelt den Namen schon) */
     sb_relaunch_boot(); /* W186: Neustart-Kind wartet hier auf das Ende des alten Prozesses */
     hcfg_defaults();
     parse_cmdline(&cfg_path, &xbe_path);
@@ -1832,6 +1851,7 @@ __declspec(dllexport) void __stdcall sb_emulate(void)
     if (sb_relaunch_child()) { hlog_init_append(log_path, HLOG_INFO); }
     else { hlog_init(log_path, HLOG_INFO); }
     HLOG_I("sb_emu: Harness startet (DLL=0x%p)", GetModuleHandleA("sb_emu.dll"));
+    HLOG_I("CLIENTMUTEX: %d/2 angelegt (Launcher-Erkennung \"Spiel laeuft\", W575)", client_mutex);
     { /* W301 BETA-VERSION: Release-Version (poc-native/VERSION via -DSB_VERSION) + Phase */
         const char *rv = sb_version_str(), *st = sb_release_stage(rv);
         HLOG_I("VERSION: Steelbound %s%s%s (%s edition)", rv[0] ? rv : "dev", st[0] ? " " : "", st, SB_EDITION_NAME);

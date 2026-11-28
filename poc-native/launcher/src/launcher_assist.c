@@ -549,12 +549,17 @@ static int a_fx_load(assist_t *as, const char *path)
     if (!as->ev) {
         return 1;
     }
+    as->nev = 0;
     for (i = 0; i < as->fx.n; i++) {
-        as->ev[i].t = as->fx.e[i].is_ms ? as->fx.e[i].when
-                                        : as->fx.e[i].when * 1000 / 60;
-        memcpy(as->ev[i].raw, as->fx.e[i].raw, SBC_USB_IN_LEN);
+        fix_ev_t *ev;
+        if (as->fx.e[i].gap) {
+            continue; /* W558: Aussetzer-Eintrag (kein Report) */
+        }
+        ev = &as->ev[as->nev++];
+        ev->t = as->fx.e[i].is_ms ? as->fx.e[i].when
+                                  : as->fx.e[i].when * 1000 / 60;
+        memcpy(ev->raw, as->fx.e[i].raw, SBC_USB_IN_LEN);
     }
-    as->nev = as->fx.n;
     for (i = 1; i < as->nev; i++) {
         fix_ev_t tmp = as->ev[i];
         j = i;

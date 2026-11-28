@@ -21,7 +21,7 @@
 static struct {
     volatile LONG active, done, stop, failed, head, tail;
     HANDLE thread, wake;
-    ULONGLONG begin, next;
+    LONGLONG begin, next; /* W551 SMALL-FIXES: QPC-Ticks (vorher ms, Fachgrenze abgerundet) */
     unsigned w, h, sw, sh, bytes, submitted;
     unsigned xmap[1280];
     int result, force_jpg;
@@ -150,6 +150,7 @@ static unsigned __stdcall clip_worker(void *unused)
     DWORD stream = 0; HRESULT hr = E_FAIL; int started = 0, jpg_ok = 1;
     BYTE *last = (BYTE *)malloc(c.w*c.h*4);
     unsigned frame = 0, jpg_bytes = 0; int have = 0;
+    unsigned n_new = 0, n_rep = 0, n_dup = 0, n_back = 0, prev_at = 0; int fresh = 0, any = 0; /* W551: Taktzaehler */
     wchar_t path[720]; HRESULT co = CoInitializeEx(NULL, COINIT_MULTITHREADED);
     (void)unused;
     clip_path(path, "clip.mp4");
@@ -180,9 +181,12 @@ static unsigned __stdcall clip_worker(void *unused)
             until = 150;
         } else {
             until = c.q[tail % CQ].at;
-            if (!have) { memcpy(last, c.q[tail % CQ].rgb, c.w*c.h*4); have = 1; }
+            if (any && until == prev_at) { ++n_dup; } else if (any && until < prev_at) { ++n_back; }
+            prev_at = until; any = 1;
+            if (!have) { memcpy(last, c.q[tail % CQ].rgb, c.w*c.h*4); have = 1; fresh = 1; }
         }
         while (frame < until) {
+            if (fresh) { ++n_new; fresh = 0; } else { ++n_rep; }
             if (SUCCEEDED(hr)) hr = clip_sample(wr, stream, last, frame);
             /* Small 10fps safety sequence also covers mid-stream encoder failures. */
             if (frame % 3 == 0 && jpg_ok) {
@@ -193,6 +197,7 @@ static unsigned __stdcall clip_worker(void *unused)
         }
         if (tail == c.head && c.stop) break;
         memcpy(last, c.q[tail % CQ].rgb, c.w*c.h*4);
+        fresh = 1;
         InterlockedIncrement(&c.tail);
     }
     free(last);
@@ -225,24 +230,53 @@ static unsigned __stdcall clip_worker(void *unused)
         }
     }
     HLOG_I("CLIP: complete result=%d bytes=%u size=%ux%u duration=5.000 frames=%u submitted=%u",c.result,c.bytes,c.w,c.h,frame,c.submitted);
+    /* W551: Clip-Takt - neu = Clipbilder mit frischer Aufnahme, wiederholt = Luecke (Spiel lieferte kein Bild im Fach),
+     * doppelt/rueck = Aufnahmen im selben bzw. einem frueheren Fach (muessen 0 sein) */
+    HLOG_I("CLIP: Takt neu=%u wiederholt=%u doppelt=%u rueck=%u", n_new, n_rep, n_dup, n_back);
     InterlockedExchange(&c.done,1);
     return 0;
 }
 /* W505 ISSUE-106: Zeitbasis QPC statt GetTickCount64 (~15,6 ms Raster). Vorher fiel mit "naechster Abgriff = jetzt +
  * 33 ms" nur alle ~47 ms ein Bild an (~21 je Sekunde), die Luecken fuellte der Kodierer mit dem Vorbild - jeder Clip
  * wirkte wie 20 FPS, auch wenn das Spiel mit 120 FPS lief. Jetzt ein Abgriff je 1/30-s-Fach. */
-static ULONGLONG clip_ms(void)
+/* W551 SMALL-FIXES: Fachgrenzen exakt in QPC-Ticks. Vorher wurde das naechste Fach als ganze Millisekunde abgerundet
+ * (begin + (fach+1)*1000/30): zur abgerundeten Grenze lag "jetzt" oft noch im alten Fach -> zweite Aufnahme mit gleichem
+ * Fach (submitted ~250 statt 150), die Entnahme nach kleinstem Fach nahm teils die aeltere -> ~20 verschiedene Bilder/s
+ * und gelegentlich ein Bild zurueck. Jetzt: Fach = (jetzt-begin)*30/f, naechste Grenze aufgerundet -> je Fach hoechstens
+ * eine Aufnahme, Faecher streng steigend. */
+static LONGLONG clip_freq(void)
 {
     static LONGLONG f;
+    if (!f) { LARGE_INTEGER fr; QueryPerformanceFrequency(&fr); f = fr.QuadPart > 0 ? fr.QuadPart : 1; }
+    return f;
+}
+static LONGLONG clip_qpc(void)
+{
     LARGE_INTEGER q;
-    if (!f) { LARGE_INTEGER fr; QueryPerformanceFrequency(&fr); f = fr.QuadPart; }
     QueryPerformanceCounter(&q);
-    return (ULONGLONG)(q.QuadPart / f * 1000 + (q.QuadPart % f) * 1000 / f);
+    return q.QuadPart;
+}
+static ULONGLONG clip_ms(LONGLONG now) /* Millisekunden seit Aufnahmebeginn */
+{
+    LONGLONG d = now - c.begin, f = clip_freq();
+    if (d < 0) { d = 0; }
+    return (ULONGLONG)(d / f * 1000 + (d % f) * 1000 / f);
+}
+static unsigned clip_slot(LONGLONG now) /* 1/30-s-Fach seit Aufnahmebeginn */
+{
+    LONGLONG d = now - c.begin, f = clip_freq();
+    if (d < 0) { d = 0; }
+    return (unsigned)(d / f * 30 + (d % f) * 30 / f);
+}
+static LONGLONG clip_slot_start(unsigned slot) /* erster Tick des Fachs (aufgerundet: clip_slot liefert dort slot) */
+{
+    LONGLONG f = clip_freq();
+    return c.begin + (LONGLONG)(slot / 30) * f + ((LONGLONG)(slot % 30) * f + 29) / 30;
 }
 int sb_clip_active(void) { return c.active != 0; }
 int sb_clip_seconds(void)
 {
-    ULONGLONG elapsed = clip_ms()-c.begin;
+    ULONGLONG elapsed = clip_ms(clip_qpc());
     return elapsed >= 5000 ? 0 : 5-(int)(elapsed/1000);
 }
 int sb_clip_start(const char *dir)
@@ -257,7 +291,7 @@ int sb_clip_start(const char *dir)
     c.wake=CreateEventW(NULL,FALSE,FALSE,NULL); if (!c.wake) goto fail;
     /* Test-only failure injection, not a recording trigger. */
     c.force_jpg = g_cfg.overlay_test[0] && GetEnvironmentVariableA("SB_CLIP_TEST_JPG",NULL,0)>0;
-    c.begin=clip_ms(); c.next=c.begin;
+    c.begin=clip_qpc(); c.next=c.begin;
     c.thread=(HANDLE)_beginthreadex(NULL,0,clip_worker,NULL,CREATE_SUSPENDED,NULL);
     if (!c.thread) goto fail;
     sb_clip_remove(dir);
@@ -272,10 +306,10 @@ fail:
 }
 void sb_clip_frame(ID3D11RenderTargetView *rtv)
 {
-    ID3D11Resource *src=NULL; D3D11_TEXTURE2D_DESC td; unsigned i; ULONGLONG now;
+    ID3D11Resource *src=NULL; D3D11_TEXTURE2D_DESC td; unsigned i; LONGLONG now;
     if (!c.active || c.stop || g_sb_paused || sb_ovl_open() || !rtv) return;
-    now=clip_ms();
-    if(now-c.begin>=5000) { InterlockedExchange(&c.stop,1); SetEvent(c.wake); return; }
+    now=clip_qpc();
+    if(clip_ms(now)>=5000) { InterlockedExchange(&c.stop,1); SetEvent(c.wake); return; }
     ID3D11RenderTargetView_GetResource(rtv,&src); if(!src) return;
     ID3D11Texture2D_GetDesc((ID3D11Texture2D *)src,&td);
     if(td.SampleDesc.Count!=1 || (td.Format!=DXGI_FORMAT_R8G8B8A8_UNORM && td.Format!=DXGI_FORMAT_B8G8R8A8_UNORM && td.Format!=DXGI_FORMAT_B8G8R8X8_UNORM)) goto failed;
@@ -316,9 +350,10 @@ void sb_clip_frame(ID3D11RenderTargetView *rtv)
         } else { break; }
     }
     if(now>=c.next) for(i=0;i<CS;++i) if(!c.st[i].pending && c.st[i].tex) {
-        c.st[i].at=(unsigned)((now-c.begin)*30/1000);
+        unsigned slot=clip_slot(now);
+        c.st[i].at=slot;
         ID3D11DeviceContext_CopyResource(g_ctx,(ID3D11Resource *)c.st[i].tex,src);
-        c.st[i].pending=1; c.next=c.begin+((now-c.begin)*30/1000+1)*1000/30; break; /* W505: naechstes 1/30-s-Fach */
+        c.st[i].pending=1; c.next=clip_slot_start(slot+1); break; /* W505/W551: naechstes 1/30-s-Fach (exakt) */
     }
     ID3D11Resource_Release(src);
     return;
@@ -333,7 +368,7 @@ int sb_clip_poll(unsigned *bytes,unsigned *w,unsigned *h)
 {
     unsigned i; int result;
     if(!c.active) return 0;
-    if(clip_ms()-c.begin>=5000 && !c.stop) { InterlockedExchange(&c.stop,1); SetEvent(c.wake); }
+    if(clip_ms(clip_qpc())>=5000 && !c.stop) { InterlockedExchange(&c.stop,1); SetEvent(c.wake); }
     if(!c.done || WaitForSingleObject(c.thread,0)!=WAIT_OBJECT_0) return 0;
     result=c.result; *bytes=c.bytes; *w=c.w; *h=c.h;
     CloseHandle(c.thread); c.thread=NULL; CloseHandle(c.wake); c.wake=NULL;

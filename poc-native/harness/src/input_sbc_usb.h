@@ -142,6 +142,13 @@ void sbc_led_port_init(sbc_led_port_t *t);
  * (senden), 0 = veralteter Puffer eines weiteren Ports (nicht senden). */
 int sbc_led_port_feed(sbc_led_port_t *t, unsigned port);
 
+/* W563 LOC-LIGHTS: Feedback-Adresse des XInputSetState-Aufrufs -> Port.
+ * Basis je Spiel: SB 0x4AF0C0, Line of Contact 0x28EC68 (beide Stride 0x56,
+ * 4 Ports, LED-Bytes ab +66). -1 = keine Feedback-Struktur der Poll-Schleife. */
+#define SBC_FB_BASE_SB 0x4AF0C0u
+#define SBC_FB_BASE_LOC 0x28EC68u
+int sbc_fb_port(uint32_t fb, uint32_t base);
+
 /* ---- W128 (SBC-LIVE): Roh-Zugriff fuer sbc_probe --dump/--watch/--test ---- */
 
 #define SBC_USB_RAW_MAX 32 /* max. Paketgroesse EP IN/OUT (Deskriptor) */
@@ -320,6 +327,26 @@ void sbc_link_shutdown(sbc_link_t *l, const sbc_link_ops_t *ops);
  * waere nicht neutral: OXYGEN aus erstickt den Piloten, BUFFER aus laesst
  * das Bild wackeln - SPIELWISSEN) und Tuner (Drehwahl, Stellung bleibt). */
 void sbc_usb_neutral_hold(const sbc_state_t *last, int have_last, sbc_state_t *out);
+
+/* ---- W558 SBC-TOGGLES: Report-Aussetzer im direkten Pfad (sbc_usb=1, sbc_merge) ueberbruecken ----
+ * Rein (Zeit von aussen), input_selftest Block W558. Je Spiel-Abfrage: have = 1 und *st = gueltiger Stand ->
+ * merken (Kippschalter bi34-38, Tuner, Zeit), Rueckgabe 1. have = 0 (kein bzw. fehlerhafter Report): dauert der
+ * Aussetzer (ab der ersten Abfrage ohne Report gemessen - das Spiel fragt in Ladephasen evtl. sekundenlang nicht
+ * ab) hoechstens hold_ms, fuellt *st den neutralen Stand mit gehaltenen Kippschaltern
+ * und Tuner (sbc_usb_neutral_hold: Achsen Mitte, Pedale 0, Taster los, Gang 0 = Hook haelt den Gang), Rueckgabe 1;
+ * danach (bzw. hold_ms = 0 oder nie ein Stand) Rueckgabe 0 = wie bisher (kein Geraet). Nur Zaehler, keine Eingaben. */
+typedef struct {
+    int have;          /* letzter gueltiger Stand vorhanden */
+    sbc_state_t last;  /* letzter gueltiger Stand */
+    uint64_t t_ms;     /* Zeit des letzten gueltigen Stands */
+    uint64_t gap_t0;   /* Beginn des laufenden Aussetzers (erste Abfrage ohne Report) */
+    unsigned miss;     /* Abfragen ohne Report im laufenden Aussetzer */
+    unsigned gaps;     /* ueberbrueckte Aussetzer (beendet durch gueltigen Report) */
+    unsigned held;     /* insgesamt ueberbrueckte Abfragen */
+    unsigned expired;  /* Aussetzer laenger als hold_ms (dann wie bisher) */
+    unsigned last_gap; /* Laenge des zuletzt beendeten Aussetzers (Abfragen) */
+} sbc_hold_t;
+int sbc_usb_hold_step(sbc_hold_t *h, int have, sbc_state_t *st, uint64_t now_ms, unsigned hold_ms);
 
 /* Fehlercode -> Text (statisch, nie NULL). */
 const char *sbc_usb_strerror(int err);

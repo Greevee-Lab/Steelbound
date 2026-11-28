@@ -29,6 +29,7 @@ int loctun_dgram(loctun *t, uint32_t dst_vip, uint16_t src_gp, uint16_t dst_gp, 
     return -1;
 }
 int loctun_is_peer(loctun *t, uint32_t vip) { (void)t; (void)vip; return 0; }
+int loctun_pending(loctun *t, int max_age_ms) { (void)t; (void)max_age_ms; return 0; } /* W548 */
 int loctun_peer_stall(loctun *t, uint32_t vip, int *rx_age_ms) /* W519 */
 {
     (void)t;
@@ -98,6 +99,15 @@ void loctun_log_stats(loctun *t, int waited_s) { (void)t; (void)waited_s; }
 int loctun_lobby_state(loctun *t) { (void)t; return 0; }
 int loctun_relink_state(loctun *t) { (void)t; return 0; }
 int loctun_hostmig_poll(loctun *t, loctun_hostmig_ev *ev) { (void)t; (void)ev; return 0; } /* W520 */
+int loctun_hostmig_rules(loctun *t, uint8_t s[8], long hx[5], unsigned *seq) /* W540 */
+{
+    (void)t;
+    (void)s;
+    (void)hx;
+    if (seq) *seq = 0;
+    return 0;
+}
+uint32_t loctun_hostmig_host_vip(loctun *t) { (void)t; return 0; } /* W540 */
 int loctun_hostmig_info(loctun *t, int *mig, int *autoh, int *sugg_me, int *am_host) /* W520 */
 {
     (void)t;
@@ -179,6 +189,12 @@ int loctun_pub_list(loctun *t, loctun_pub_entry *out, int cap, int *total) /* W4
     (void)t; (void)out; (void)cap;
     if (total) *total = 0;
     return LOCTUN_PL_OFF;
+}
+void loctun_menu_watch(loctun *t, int on) { (void)t; (void)on; } /* W541 */
+int loctun_menu_get(loctun *t, struct lmi_info *out, unsigned *camp_age_ms) /* W541: ohne Transport kein steelnet */
+{
+    (void)t; (void)out; (void)camp_age_ms;
+    return -1; /* LMI_OFF */
 }
 int loctun_peer_hud_get(loctun *t, int i, loctun_peer_hud *o) /* W374 */
 {

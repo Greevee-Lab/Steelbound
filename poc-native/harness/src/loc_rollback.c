@@ -656,11 +656,8 @@ static void rb_test_end(const char *where)
 
 static void rb_after_body(void)
 {
-    { /* W390: Aufrufer des Feld-Wartens und Stapeltiefe (Thunk: pushad + pushfd + Ruecksprung = 40 Bytes) */
-        const u32 *ra = (const u32 *)_AddressOfReturnAddress();
-        s_rb_esp0 = (u32)(uintptr_t)(ra + 10);
-        s_rb_caller = ra[10];
-    }
+    /* W390-Aufrufer/Stapeltiefe setzt rb_after (W562: hier las _AddressOfReturnAddress seit W469 den Ruecksprung nach
+     * rb_after statt in den Thunk -> zufaelliges Wort, der Vorlauf schaltete sich in jeder Mission beim ersten Tick ab) */
     InterlockedIncrement(&s_after_seq); /* W411: Waechter (Spiel-Thread erreicht den Ruhepunkt) */
     if (s_spec && rd32(RB_TICK) < s_spec_gt0) /* W411: Vorlauf aus einer verlassenen Missionsschleife, neue Mission */
         rb_spec_abandon("neue Mission");
@@ -857,6 +854,12 @@ static void __cdecl rb_before(void)
 static void __cdecl rb_after(void)
 {
     int boost = s_rbi_ep; /* W469: nur in einer Eingabeschicht-Mission */
+    { /* W390: Aufrufer des Feld-Wartens und Stapeltiefe (Thunk: pushad + pushfd + Ruecksprung = 40 Bytes). W562: muss
+       * in der Funktion stehen, die der Thunk direkt ruft (W469 hatte den Block in rb_after_body verschoben). */
+        const u32 *ra = (const u32 *)_AddressOfReturnAddress();
+        s_rb_esp0 = (u32)(uintptr_t)(ra + 10);
+        s_rb_caller = ra[10];
+    }
     rbh_after_in();
     if (boost) rb_commit_prio(1);
     rb_after_body();
@@ -1588,8 +1591,16 @@ int loc_rb_lobby_read(loc_rb_lobby *o)
         o->d_target = (int)s_rbi_reg_d;
         return 1;
     }
+    if (s_rbi_mst == RBN_ST_LS && s_auto_prof == RBN_PROF_AUTO_LS) { /* W562: laufende Mission Auto -> Lockstep */
+        o->prof = RBN_PROF_AUTO_LS;
+        return 1;
+    }
     /* Lobby: Vorschau wie die Entscheidung des Hosts beim Missionsbeginn */
     o->prof = o->agreed ? rbn_pick_profile(o->rtt, o->var, s_auto_drtt, s_auto_djit) : RBN_PROF_FIXED;
+    if (o->agreed && s_rbi_delay <= 0 && rbn_auto_ls_pick(o->rtt, s_auto_ls_rtt)) { /* W562: Auto -> Lockstep */
+        o->prof = RBN_PROF_AUTO_LS;
+        return 1;
+    }
     o->d_start = s_rbi_delay > 0 ? s_rbi_delay : rbn_pick_delay(o->rtt, s_rbi_dmin, s_rbi_dmax);
     o->d_target = (s_rbi_delay > 0 || !s_rbl_cfg.on) ? o->d_start
                   : (o->prof == RBN_PROF_DIRECT ? 1 : rbn_pick_low(o->rtt, o->d_start, s_rbl_cfg.lowmax));

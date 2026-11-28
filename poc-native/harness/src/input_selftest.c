@@ -1830,6 +1830,75 @@ static void run_vraction_cases(const imap_profile_t *kb,
     CHECK(imap_profile_equal(&p, &q) == 1, "vr: ungleich -> 1");
 }
 
+/* ---- Teil 12b: W560 vr_recenter auf Geraeten (simuliert) ----
+ * Profil wie aus dem Launcher-Dialog (Pad, Joystick/HOTAS, Original-Controller). Je Geraet: Druck -> genau ein
+ * Zentrieren (Zaehler), Halten/Loslassen nichts, das Spiel bekommt keine Eingabe (Profil-Block leer). Original-
+ * Controller direkt (sbc_usb=1): imap_sbc_vr_mask nimmt die Taste aus dem durchgereichten Stand (Hook: nur bei
+ * aktivem VR); Akkorde/Bedingungen und andere Zeilen bleiben unberuehrt. */
+static void run_w560_vrdev_cases(void)
+{
+    static const char prof[] =
+        "[joystick]\n"
+        "joy0 = Test Stick\n"
+        "[vr]\n"
+        "vr_recenter = PAD:RB, JOY0:B5, SBC:CHAFF\n";
+    imap_profile_t p;
+    imap_snap_t s;
+    imap_state_t st;
+    imap_block_t b;
+    cfgvar_t c = { 1, 0, 0, 0, 4, 0, 0 };
+    unsigned fr = 560000;
+    uint16_t m[3];
+    int dev, step, recenter = 0, game = 0;
+    printf("Teil 12b: W560 vr_recenter auf Pad/Joystick/Original-Controller\n");
+    CHECK(imap_profile_parse(prof, "w560", &p) == 0, "w560: parse");
+    CHECK(p.vr_recenter.n == 3 && p.has_pad && p.has_sbc && p.joy_used == 1u,
+          "w560: 3 Quellen, Pad/SBC/JOY0 (n=%d pad=%d sbc=%d joy=%u)", p.vr_recenter.n, p.has_pad, p.has_sbc,
+          p.joy_used);
+    imap_state_init(&st);
+    set_keys(NULL, 0);
+    for (dev = 0; dev < 3; dev++) {
+        int before = recenter;
+        /* Ruhe, Druck, Halten x3, Loslassen, Ruhe */
+        for (step = 0; step < 7; step++) {
+            int on = step >= 1 && step <= 4;
+            make_snap(&s, fr++, &c);
+            s.pad_present = 1;
+            s.sbc_present = 1;
+            s.joy_mask = 1u;
+            if (on && dev == 0) s.pad.buttons = IMAP_PAD_RB;
+            if (on && dev == 1) s.joy[0].btn[0] |= 1u << 4; /* B5 */
+            if (on && dev == 2) s.sbc[1] = (uint16_t)(1u << 2); /* bi18 = CHAFF */
+            imap_profile_apply(&b, &st, &p, &s);
+            if (b.buttons[0] | b.buttons[1] | b.buttons[2]) game++;
+            recenter += imap_action_vr_recenter(&p, &st, &s);
+        }
+        CHECK(recenter - before == 1, "w560: Geraet %d -> genau 1x zentriert (%d)", dev, recenter - before);
+    }
+    CHECK(recenter == 3 && game == 0, "w560: 3 Zentrierungen, 0 Spieleingaben (Spiel %d)", game);
+    /* Original-Controller direkt: Maske nur fuer die einzeln belegte Taste */
+    imap_sbc_vr_mask(&p, m);
+    CHECK(m[0] == 0 && m[1] == (uint16_t)(1u << 2) && m[2] == 0, "w560: Maske bi18 (%04X %04X %04X)", m[0], m[1],
+          m[2]);
+    {
+        uint16_t raw[3] = { 0x0001u, (uint16_t)((1u << 2) | (1u << 3)), 0x0004u }; /* Hauptwaffe, Chaff, bi19, bi34 */
+        raw[0] &= (uint16_t)~m[0];
+        raw[1] &= (uint16_t)~m[1];
+        raw[2] &= (uint16_t)~m[2];
+        CHECK(raw[0] == 0x0001u && raw[1] == (uint16_t)(1u << 3) && raw[2] == 0x0004u,
+              "w560: nur Chaff aus dem Spiel, Rest bleibt");
+    }
+    CHECK(imap_profile_parse("vr_recenter = SBC:CHAFF+KEY:SPACE, SBC:bi5:cond=SHIFT, KEY:F8\n", "t", &p) == 0,
+          "w560: Akkord/Bedingung ok");
+    imap_sbc_vr_mask(&p, m);
+    CHECK(m[0] == 0 && m[1] == 0 && m[2] == 0, "w560: Akkord/Bedingung -> keine Maske");
+    CHECK(imap_profile_parse("vr_recenter = KEY:F8\nbi18 = SBC:CHAFF\n", "t", &p) == 0, "w560: ohne SBC ok");
+    imap_sbc_vr_mask(&p, m);
+    CHECK(m[0] == 0 && m[1] == 0 && m[2] == 0, "w560: nur Taste -> keine Maske");
+    imap_sbc_vr_mask(NULL, m);
+    CHECK(m[0] == 0 && m[1] == 0 && m[2] == 0, "w560: NULL -> keine Maske");
+}
+
 /* ---- Teil 13: W188 Aktion pause ----
  * Standardprofile: pause = KEY:PAUSE. Tasten zaehlen im Hook nicht (das
  * Fenster wertet sie aus, auch waehrend das Spiel steht), Pad-Quellen
@@ -3090,6 +3159,52 @@ static void run_joy_cases(const imap_profile_t *kb, const imap_profile_t *xbox)
         s.joy[0].axis[2] = joy_pos(-0.2f); /* roh 40 % = logisch 60 % */
         imap_profile_apply(&b, &st, &q, &s);
         CHECK((b.buttons[1] & (3u << 2)) == 0, "w226: Mitte-vorn weder Z+ noch Z+:inv");
+    }
+
+    /* W546 (GitHub #124) GEAR-ZONES: Ganghebel aus Schubachsen-Zonen (so schreibt sie der Launcher) mit Hysterese
+     * gear.hyst. Ohne Zeile bitgleich wie bisher (erste aktive Zone), mit h = 3 bleibt der Gang bis 3 % hinter der
+     * Grenze; Gang-Automatik setzt aus (gear_direct_hit). */
+    {
+        static const char kZ[] = "joy0 = Throttle\n"
+                                 "gear.r = JOY0:Z:zone=0-10\n"
+                                 "gear.n = JOY0:Z:zone=10-20\n"
+                                 "gear.1 = JOY0:Z:zone=20-36\n"
+                                 "gear.2 = JOY0:Z:zone=36-52\n"
+                                 "gear.3 = JOY0:Z:zone=52-68\n"
+                                 "gear.4 = JOY0:Z:zone=68-84\n"
+                                 "gear.5 = JOY0:Z:zone=84-100\n";
+        static const char kH[] = "gear.hyst = 3\n";
+        static const char kH50[] = "gear.hyst = 50\n";
+        static const struct { float pct; int g0, g3; } seq[] = {
+            {15, 8, 8}, {21, 9, 8}, {24, 9, 9}, {19, 8, 9}, {16, 8, 8}, {22, 9, 8}, {5, 7, 7},
+            {12, 8, 7}, {14, 8, 8}, {100, 13, 13}, {82, 12, 13}, {80, 12, 12}, {60, 11, 11}};
+        char txt[600];
+        imap_profile_t z0, z3, z50;
+        imap_state_t s0, s3;
+        imap_block_t b0, b3;
+        int k, ok = 1;
+        _snprintf_s(txt, sizeof txt, _TRUNCATE, "%s%s", kZ, kH);
+        CHECK(imap_profile_parse(kZ, "gz0", &z0) == 0 && z0.gear_hyst == 0, "w546: Zonen ohne Hysterese");
+        CHECK(imap_profile_parse(txt, "gz3", &z3) == 0 && z3.gear_hyst == 3 && z3.joy_used == 1u,
+              "w546: gear.hyst = 3 geparst");
+        _snprintf_s(txt, sizeof txt, _TRUNCATE, "%s%s", kZ, kH50);
+        CHECK(imap_profile_parse(txt, "gz50", &z50) == 0 && z50.gear_hyst == 10, "w546: gear.hyst auf 10 begrenzt");
+        CHECK(imap_profile_equal(&z0, &z3) != 0, "w546: Vergleich sieht gear.hyst");
+        imap_state_init(&s0);
+        imap_state_init(&s3);
+        for (k = 0; k < (int)(sizeof seq / sizeof seq[0]); k++) {
+            joy_snap(&s, f++);
+            s.joy_mask = 1u;
+            s.joy[0].axis[2] = joy_pos(seq[k].pct / 100.0f * 2.0f - 1.0f);
+            imap_profile_apply(&b0, &s0, &z0, &s);
+            imap_profile_apply(&b3, &s3, &z3, &s);
+            if (b0.gear != seq[k].g0 || b3.gear != seq[k].g3 || !s0.gear_direct_hit || !s3.gear_direct_hit) {
+                CHECK(0, "w546: %.0f %% -> Gang %u/%u (soll %d/%d)", seq[k].pct, b0.gear, b3.gear, seq[k].g0,
+                      seq[k].g3);
+                ok = 0;
+            }
+        }
+        CHECK(ok, "w546: Hysterese 3 %% an allen Grenzen (R/N, N/1, 4/5), ohne Zeile wie bisher");
     }
 
     /* Geraete-Zuordnung (rein, ohne DirectInput). */
@@ -5226,6 +5341,7 @@ int main(int argc, char **argv)
     /* Teil 12: W159 Aktion vr_recenter + SBC-Quellen. */
     run_vraction_cases(rc_kb == 0 ? &kb_file : &kb_in,
                        rc_xbox == 0 ? &xbox_file : &xbox_in);
+    run_w560_vrdev_cases(); /* Teil 12b: W560 */
 
     /* Teil 13: W188 Aktion pause. */
     run_pause_cases(rc_kb == 0 ? &kb_file : &kb_in, rc_xbox == 0 ? &xbox_file : &xbox_in);

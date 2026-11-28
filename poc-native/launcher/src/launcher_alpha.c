@@ -6,7 +6,7 @@
 #define _UNICODE
 #include <windows.h>
 #include <winioctl.h>
-#include <tlhelp32.h>
+#include "sb_client_mutex.h" /* W575 AV-070 */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -753,22 +753,11 @@ int la_client_knows_key(const char *client_dir, const char *key)
 /* ------------------------------------------------------------------ */
 /* CLI                                                                 */
 /* ------------------------------------------------------------------ */
+/* W575 AV-070: irgendein Client dieser Sitzung (Rueckfall-Mutex des Clients, sb_client_mutex.h) - gleiche Bedeutung
+ * wie bisher "irgendein sb_ldr.exe", aber ohne Prozessliste. */
 static int la_client_running(void)
 {
-    PROCESSENTRY32W pe;
-    int found = 0;
-    HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (s == INVALID_HANDLE_VALUE) {
-        return 0;
-    }
-    pe.dwSize = sizeof pe;
-    if (Process32FirstW(s, &pe)) {
-        do {
-            found = _wcsicmp(pe.szExeFile, L"sb_ldr.exe") == 0;
-        } while (!found && Process32NextW(s, &pe));
-    }
-    CloseHandle(s);
-    return found;
+    return sbcm_exists_or_denied(SBCM_ANY);
 }
 
 static int cli_check_list(const la_vtlist_t *l, const la_sel_t *sel)

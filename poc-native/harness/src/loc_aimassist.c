@@ -63,7 +63,7 @@ static int laa_gate_ok(void)
         int sst = sbc_wire_status();
         if (sst == SBC_WIRE_USB_OK || sst == SBC_WIRE_FIXTURE) return 0;
     }
-    if ((g_cfg.overlay && sb_ovl_open()) || loc_chat_typing()) return 0;
+    if ((g_cfg.overlay && sb_ovl_open()) || (loc_chat_typing() && !g_cfg.chat_kbd_only)) return 0; /* W558: Chat pausiert nur die Tastatur */
     return 1;
 }
 

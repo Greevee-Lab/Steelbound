@@ -7,6 +7,8 @@
 #include "audio_out.h"
 #include "sb_perfhud.h" /* W122 PERF-HUD */
 #include "render_vexp.h" /* W255 VIDEO-EXPORT */
+#include "sb_state.h" /* W550: sb_in_mission, Tempo-Messung */
+#include "sb_pause.h" /* W550: sb_pause_count */
 
 /* TURBO bis Ladezaehler (A1): 1 solange u32 an 0x2EEA34 noch unter
  * turbo_until_mode liegt. 0 = Schalter aus. W232: [0x2EEA34] ist ein
@@ -388,4 +390,117 @@ u32 __stdcall hook_BinkWait(u32 movie)
         }
     }
     return result;
+}
+
+/* W550 SB-BUGS (#97 "doppelte Spielgeschwindigkeit nach Wechsel auf die dedizierte GPU"): Spieltempo messen und die
+ * Zeitbasis pruefen. Der Spieltakt (BlockUntilVerticalBlank/GetDisplayFieldStatus) haengt nur an QPC (vblank_qpc=1)
+ * bzw. GetTickCount, nie an Grafikadapter, Ausgabe, Present oder Bildwiederholrate. Je Fenster (>= 10 s Spielzeit ohne
+ * Luecke) eine Zeile SPEED: QPC gegen Systemuhr (GetTickCount64) und gegen die TSC-Frequenz, die das Spiel sieht
+ * (W22), Spielbilder/s und in der Mission der Countdown (Spiel-Ticks) -> Tempo in % des Originals.
+ * Rueckfall: weicht QPC in zwei Fenstern in Folge um mehr als 5 % von der Systemuhr ab, laeuft der VBlank-Takt ab dann
+ * aus GetTickCount (vblank_qpc=0, Versatz ueber g_vb_off wie RTFROM, kein Sprung im Feldzaehler). Nur Echtzeit
+ * (vblank_hz>0, Testlaeufe fahren 0) und nur SB; Schalter speed_guard (Standard 1, 0 = aus). */
+static struct {
+    uint64_t q0, qlast, tsc0;
+    ULONGLONG t0, tlast;
+    u32 f0, cd0;
+    unsigned pauses;
+    int inm, bad, slow, warned_slow, warned_tsc;
+} s_sp;
+static volatile LONG s_sp_pct = -1; /* letztes Tempo in Prozent (Mission), -1 = noch keins */
+
+int sb_timing_speed_pct(void)
+{
+    return (int)s_sp_pct;
+}
+
+static void sp_restart(uint64_t q, ULONGLONG t, int inm, u32 cd)
+{
+    s_sp.q0 = s_sp.qlast = q;
+    s_sp.t0 = s_sp.tlast = t;
+    s_sp.tsc0 = __rdtsc();
+    s_sp.f0 = g_frames;
+    s_sp.inm = inm;
+    s_sp.cd0 = cd;
+}
+
+void sb_timing_speed_tick(void)
+{
+    LARGE_INTEGER q, f;
+    ULONGLONG t;
+    double dq, dt, rq, rtsc = 0.0, fps, cdps = 0.0;
+    u32 cd = 0, fr;
+    int inm, pct = -1;
+    if (g_cfg.vblank_hz <= 0 || !g_cfg.speed_guard || g_sba_loc) { return; }
+    QueryPerformanceCounter(&q);
+    QueryPerformanceFrequency(&f);
+    t = GetTickCount64();
+    if (f.QuadPart <= 0) { return; }
+    inm = sb_in_mission();
+    if (inm) {
+        __try {
+            cd = *(volatile u32 *)(uintptr_t)SBA(0x3563F0u); /* Missions-Countdown (Spiel-Ticks, wie sb_feedback) */
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            cd = 0;
+        }
+    }
+    /* Luecke > 2 s zwischen zwei Spielbildern (Laden, Haltepunkt, Ruhezustand), ESC-/Feedback-Pause oder Wechsel
+     * Mission/Menue: Fenster neu (sehr langsame Grafik mit 0,2-1 s je Bild wird weiter gemessen) */
+    if (!s_sp.q0 || (double)(q.QuadPart - (LONGLONG)s_sp.qlast) > 2.0 * (double)f.QuadPart || t - s_sp.tlast > 2000u ||
+        inm != s_sp.inm || sb_pause_count() != s_sp.pauses) {
+        s_sp.pauses = sb_pause_count();
+        sp_restart((uint64_t)q.QuadPart, t, inm, cd);
+        return;
+    }
+    s_sp.qlast = (uint64_t)q.QuadPart;
+    s_sp.tlast = t;
+    dq = (double)(q.QuadPart - (LONGLONG)s_sp.q0) / (double)f.QuadPart;
+    if (dq < 10.0) { return; }
+    dt = (double)(t - s_sp.t0) / 1000.0;
+    rq = dt > 0.5 ? dq / dt : 1.0;
+    if (g_cfg.speed_test_qpc > 0) { rq *= (double)g_cfg.speed_test_qpc / 100.0; } /* TEST: falsche QPC-Rate vorspielen */
+    if (g_tsc_hz && g_cfg.tsc_freq) { rtsc = ((double)(__rdtsc() - s_sp.tsc0) / (double)g_tsc_hz) / dq; }
+    fr = g_frames - s_sp.f0;
+    fps = (double)fr / dq;
+    if (inm && s_sp.cd0 > cd) {
+        cdps = (double)(s_sp.cd0 - cd) / dq;
+        pct = (int)(cdps * 100.0 / (double)(g_cfg.game_tick > 0 ? g_cfg.game_tick : 30) + 0.5); /* -1 je Tick (W230/W234) */
+        InterlockedExchange(&s_sp_pct, pct);
+    }
+    HLOG_I("SPEED: %.1f s QPC / %.1f s Systemuhr (Faktor %.3f), TSC-Faktor %.3f, Bilder %u (%.1f/s), Mission %d, "
+           "Countdown %.1f/s, Tempo %d %%, vblank_hz=%d qpc=%d", dq, dt, rq, rtsc, fr, fps, inm, cdps, pct,
+           g_cfg.vblank_hz, g_cfg.vblank_qpc);
+    /* Zeitbasis: QPC gegen Systemuhr */
+    if (rq > 1.05 || rq < 0.95) {
+        s_sp.bad++;
+        if (g_cfg.vblank_qpc) { /* nach dem Rueckfall steht der Faktor weiter in jeder SPEED-Zeile */
+            HLOG_W("SPEED: QPC weicht von der Systemuhr ab (Faktor %.3f, Fenster %d)", rq, s_sp.bad);
+        }
+        if (s_sp.bad >= 2 && g_cfg.vblank_qpc) {
+            u32 a = vblank_tick_raw(), b;
+            g_cfg.vblank_qpc = 0;
+            b = vblank_tick_raw();
+            g_vb_off += a - b; /* Feldzaehler laeuft ohne Sprung weiter */
+            HLOG_W("SPEED: Rueckfall VBlank-Takt auf die Systemuhr (vblank_qpc=0, Feldzaehler %u)", vblank_tick_now());
+        }
+    } else {
+        s_sp.bad = 0;
+    }
+    if (rtsc > 0.0 && (rtsc > 1.05 || rtsc < 0.95) && !s_sp.warned_tsc) {
+        s_sp.warned_tsc = 1;
+        HLOG_W("SPEED: TSC-Frequenz fuer das Spiel passt nicht (Faktor %.3f, %llu Hz) - Filme/Bink laufen falsch schnell",
+               rtsc, g_tsc_hz);
+    }
+    /* Spiel zu langsam (Grafikchip/CPU schafft die 30 Spiel-Ticks nicht; das Spiel holt nichts nach) */
+    if (pct >= 0 && pct < 85) {
+        if (++s_sp.slow >= 3 && !s_sp.warned_slow) {
+            s_sp.warned_slow = 1;
+            HLOG_W("SPEED: Spiel laeuft dauerhaft langsamer als das Original (%d %%) - Grafikchip oder CPU zu langsam; "
+                   "Laptop mit zwei Grafikchips: Launcher > Grafik > Grafikchip 'Hohe Leistung' (gpu_pref=1) bzw. "
+                   "Windows-Grafikeinstellungen sb_ldr.exe auf 'Hohe Leistung'", pct); /* W551: Launcher-Option */
+        }
+    } else if (pct >= 0) {
+        s_sp.slow = 0;
+    }
+    sp_restart((uint64_t)q.QuadPart, t, inm, cd);
 }

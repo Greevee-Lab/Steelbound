@@ -37,6 +37,8 @@ void itap_init(void);
 
 /* Fokusverlust: alle angestauten Tipper verwerfen (nichts klemmt). */
 void itap_clear(void);
+/* W558: nur eine Taste zuruecksetzen (Chatzeile: Tastatur loesen, Maus behalten). vk 1..255. */
+void itap_clear_vk(int vk);
 
 /* UI-Thread: Flanke auf/ab (Aufrufer erkennt die Flanke am Pegel:
  * down nur bei up->down, up nur bei down->up; Autowiederholung

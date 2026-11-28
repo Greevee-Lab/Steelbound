@@ -22,11 +22,14 @@
 #include "loc_assist.h"   /* W440 LOC-LOBBY-MODES */
 #include "loc_lobbylist.h" /* W443 LOC-LOBBY-LIST */
 #include "loc_lobbywidget.h" /* W460 LOC-LOBBY-WIDGET */
+#include "loc_menuinfo.h"    /* W541 MENU-WIDGET */
+#include "loc_theatre_geo.h" /* W541 */
 #include "loc_lan.h"       /* W454 LOC-LAN-MODE */
 #include "loc_rbn.h"       /* W475 LOC-RB-PREAGREE (Vektoren SBRP) */
 #include "sb_sha256.h"
 #include "loc_camp.h" /* W491 CAMP-CLIENT */
 #include "loc_hostmig_prog.h" /* W520 HOSTMIG: Neuaufbau-Ablaeufe */
+#include "loc_solo_rule.h" /* W555 SOLO-MODE: Entscheidungskern */
 #include "sb_crashtel.h" /* W522 CRASH-TELEMETRY */
 
 static int s_ok, s_n;
@@ -2589,6 +2592,42 @@ static void pub_tests(void)
     loctun_test_line(G.tun, 0, NULL, out, sizeof out);
     CHECK(!strstr(out, "lobby_list"), "W460: Widget sichtbar - keine zweite Abfrage binnen 12 s (Rate-Limit)");
     loctun_pub_watch(G.tun, 0);
+    { /* W541 MENU-WIDGET: menu_info ueber den Transport (Anfrage nur bei sichtbarem Widget, 5-s-Takt, Kampagne, Fehler) */
+        static const char ok_line[] =
+            "{\"t\":\"menu_info\",\"v\":1,\"lobbies\":{\"sl\":{\"n\":2,\"open\":2,\"w\":3,\"e\":[[\"Guest-Alpha\",1,2,4,0,1],"
+            "[\"Bravo\",2,1,6,0,3]]},\"qm\":{\"n\":1,\"open\":0,\"w\":0,\"e\":[[\"Charlie\",1,2,2,2,0]]},"
+            "\"cr\":{\"n\":0,\"open\":0,\"w\":0,\"e\":[]}},\"camp\":{\"id\":\"demo-s1\",\"name\":\"Demo Season\","
+            "\"round\":1,\"turn\":4,\"turns\":8,\"end\":3661,\"inf\":[34,41,25],\"join\":[1,1,3],"
+            "\"sec\":[[1,2,1,24,58,18,31],[2,1,2,41,36,23,27],[3,0,0,0,0,0,0]]},\"ref\":\"mi1\"}";
+        lmi_info mi;
+        unsigned age = 0;
+        memset(&mi, 0, sizeof mi);
+        CHECK(loctun_menu_get(G.tun, &mi, &age) == LMI_WAIT, "W541: verbunden, noch keine Uebersicht -> WAIT");
+        loctun_test_line(G.tun, 0, NULL, out, sizeof out);
+        CHECK(!strstr(out, "menu_info"), "W541: Widget nicht sichtbar -> keine Anfrage");
+        loctun_menu_watch(G.tun, 2); /* W557: 2 = Kampagnenkarte sichtbar */
+        loctun_test_line(G.tun, 0, NULL, out, sizeof out);
+        CHECK(strstr(out, "\"t\":\"menu_info\"") && strstr(out, "\"camp\":true") && strstr(out, "\"ref\":\"mi1\""),
+              "W541: Widget sichtbar -> menu_info mit Kampagne (ref mi1)");
+        loctun_test_line(G.tun, 0, ok_line, out, sizeof out);
+        CHECK(!strstr(out, "menu_info"), "W541: binnen 5 s keine zweite Anfrage");
+        CHECK(loctun_menu_get(G.tun, &mi, &age) == LMI_OK && mi.b[0].n == 2 && mi.b[0].ne == 2 && mi.b[0].wait == 3 &&
+                  strcmp(mi.b[0].e[0].host, "Guest-Alpha") == 0 && mi.b[0].e[1].mode == LMI_MODE_ARCADE && mi.b[0].e[1].pc == 3 &&
+                  mi.b[1].e[0].state == LMI_ST_STARTED && mi.b[2].n == 0,
+              "W541: Antwort -> drei Bloecke (Host, Modus, Spieler, Zustand, Ping-Klasse)");
+        CHECK(mi.camp_state == 1 && strcmp(mi.camp.id, "demo-s1") == 0 && mi.camp.turn == 4 && mi.camp.end == 3661 &&
+                  mi.camp.inf[1] == 41 && mi.camp.join[2] == 3 && mi.camp.nsec == 3 && mi.camp.sec[1].kind == LMI_K_CONTESTED &&
+                  mi.camp.sec[0].lead == 2 && mi.camp.sec[0].battles == 31 && age < 5000u,
+              "W541: Kampagne (Zug, Countdown, Einfluss, Eintritt, Sektoren)");
+        loctun_test_line(G.tun, 0, "{\"t\":\"menu_info\",\"v\":1,\"lobbies\":{\"sl\":{\"n\":1}}}", out, sizeof out);
+        CHECK(loctun_menu_get(G.tun, &mi, &age) == LMI_OK && mi.b[0].n == 2, "W541: kaputte Antwort verworfen, letzte gute bleibt");
+        loctun_test_line(G.tun, 0, "{\"t\":\"error\",\"code\":\"rate_limited\",\"ref\":\"mi1\"}", out, sizeof out);
+        CHECK(loctun_menu_get(G.tun, &mi, &age) == LMI_OK, "W541: rate_limited -> spaeter erneut, Daten bleiben");
+        loctun_test_line(G.tun, 0, "{\"t\":\"error\",\"code\":\"bad_request\",\"msg\":\"unknown type\",\"ref\":\"mi2\"}", out,
+                         sizeof out);
+        CHECK(loctun_menu_get(G.tun, &mi, &age) == LMI_OLD, "W541: alter Dienst (unknown type) -> LMI_OLD (Widget zeigt Lobbyliste)");
+        loctun_menu_watch(G.tun, 0);
+    }
     k = pub_recv_all(&G, g1201, nonce, vips, 64, &bad);
     CHECK(k == 3 && bad == 0, "W373: Suche -> 3 Host-Infos (Typ 2, 100 B, Nonce-Echo, XNADDR = Absender, Gastfilter ok)");
     {
@@ -2668,6 +2707,29 @@ static void pub_tests(void)
     CHECK(strstr(out, "\"t\":\"lobby_start\"") != NULL, "W373: Missionsbeginn (0x34) -> lobby_start (nicht mehr gelistet)");
     InterlockedExchange(&G.st.last34_ms, 0);
     InterlockedExchange(&G.pub_w[2], 0);
+    /* W548 (#139): gestartete Lobby, Spiel bietet nichts an (Mission steht/MatchMaking). Mit Mitspieler bleiben; allein
+     * nach 5 s verlassen (sonst nie wieder eine Lobbyliste bis zum Neustart) */
+    loctun_test_line(G.tun, 0, "{\"t\":\"lobby_state\",\"lobby\":{\"id\":99,\"members\":[{\"client_id\":7,\"host\":true},"
+                               "{\"client_id\":8}],\"visibility\":\"public\"}}", out, sizeof out);
+    Sleep(5300);
+    loctun_test_line(G.tun, 0, NULL, out, sizeof out);
+    CHECK(!strstr(out, "lobby_leave"), "W548: gestartete Lobby mit Mitspieler, kein Match im Spiel -> Host bleibt");
+    loctun_test_line(G.tun, 0, "{\"t\":\"lobby_state\",\"lobby\":{\"id\":99,\"members\":[{\"client_id\":7,\"host\":true}],"
+                               "\"visibility\":\"public\"}}", out, sizeof out);
+    loctun_test_line(G.tun, 0, NULL, out, sizeof out);
+    CHECK(!strstr(out, "lobby_leave"), "W548: Mitspieler weg - nicht sofort verlassen (5 s Ruhe)");
+    InterlockedExchange(&G.st.last34_ms, (LONG)GetTickCount()); /* Lockstep laeuft noch (allein) -> Zaehler neu */
+    loctun_test_line(G.tun, 0, NULL, out, sizeof out);
+    InterlockedExchange(&G.st.last34_ms, 0);
+    Sleep(2500);
+    loctun_test_line(G.tun, 0, NULL, out, sizeof out);
+    CHECK(!strstr(out, "lobby_leave"), "W548: Lockstep zwischendurch setzt die 5 s zurueck");
+    for (i = 0; i < 60 && !strstr(out, "lobby_leave"); i++) {
+        Sleep(100);
+        loctun_test_line(G.tun, 0, NULL, out, sizeof out);
+    }
+    CHECK(strstr(out, "{\"t\":\"lobby_leave\"}") != NULL && i >= 20,
+          "W548: allein ohne Match 5 s -> lobby_leave (Lobbyliste wieder da, #139)");
     /* Fuzz: veraenderte Listen-, Zustands- und Fehlerzeilen - danach nur gueltige Host-Infos, hoechstens 24 Spiele */
     loctun_test_line(G.tun, 0, "{\"t\":\"lobby_closed\",\"lobby_id\":99}", out, sizeof out);
     {
@@ -3663,6 +3725,134 @@ static void w443_entry(uint8_t e[LLV_ENTRY], int lid)
     memcpy(e, d + 0x0C, LLV_ENTRY);
 }
 
+/* W541 MENU-WIDGET: reine Teile (Antwort pruefen, Feldbesitz gegen unabhaengige Python-Uebertragung der Seite, Front, Seiten) */
+static void w541_unit_tests(void)
+{
+    static const struct { int inf[3], join[3], turn; const char *own; } kOwn[] = {
+        { { 34, 41, 25 }, { 1, 1, 3 }, 4,
+          "2222222222000022222221000000222221110000022221111100000011111111100000011111111110000011111111100011111" },
+        { { 50, 50, 0 }, { 1, 1, 3 }, 2,
+          "0111000011000000001111000000001111110000000111111100000001111111100000001111111110000001111111100011111" },
+        { { 1, 46, 53 }, { 1, 1, 1 }, 5, /* mit kosmetischem Tausch (1 %, 46 %) */
+          "2222222222222222222221222222222221112222222222111100222222211111122112211111111112111111111111111111111" },
+        { { 20, 30, 0 }, { 1, 1, 3 }, 1,
+          "..........0000.......10000.......111000......11111000......111111000......111111100......11111100...111" },
+    };
+#define W541_EMPTY "\"qm\":{\"n\":0,\"open\":0,\"w\":0,\"e\":[]},\"cr\":{\"n\":0,\"open\":0,\"w\":0,\"e\":[]}"
+#define W541_SL0 "\"sl\":{\"n\":0,\"open\":0,\"w\":0,\"e\":[]}"
+    static const char *const bad[] = {
+        "{\"t\":\"menu_info\",\"v\":1}",                                        /* ohne Bloecke */
+        "{\"t\":\"lobby_list\",\"v\":1,\"lobbies\":{}}",                        /* anderer Typ */
+        "{\"t\":\"menu_info\",\"v\":1,\"lobbies\":{\"sl\":{\"n\":1,\"open\":1,\"w\":1,\"e\":[[\"A\",1,1,4,0]]}," W541_EMPTY "}}",   /* 5 Felder */
+        "{\"t\":\"menu_info\",\"v\":1,\"lobbies\":{\"sl\":{\"n\":1,\"open\":1,\"w\":1,\"e\":[[\"A\",7,1,4,0,0]]}," W541_EMPTY "}}", /* Modus 7 */
+        "{\"t\":\"menu_info\",\"v\":1,\"lobbies\":{\"sl\":{\"n\":1,\"open\":1,\"w\":true,\"e\":[]}," W541_EMPTY "}}",              /* true */
+        "{\"t\":\"menu_info\",\"v\":1,\"lobbies\":{\"sl\":{\"n\":1,\"open\":2,\"w\":1,\"e\":[]}," W541_EMPTY "}}",                 /* open > n */
+        "{\"t\":\"menu_info\",\"v\":1,\"lobbies\":{" W541_SL0 "," W541_EMPTY "},\"camp\":{\"id\":\"BAD\",\"name\":\"x\",\"round\":1,"
+        "\"turn\":1,\"turns\":8,\"end\":0,\"inf\":[1,2,3],\"join\":[1,1,1],\"sec\":[]}}", /* Kampagnen-Id gross */
+        "{\"t\":\"menu_info\",\"v\":1,\"lobbies\":{" W541_SL0 "," W541_EMPTY "},\"camp\":{\"id\":\"a\",\"name\":\"x\",\"round\":1,"
+        "\"turn\":1,\"turns\":8,\"end\":0,\"inf\":[1,2,3],\"join\":[1,1,1],\"sec\":[[1,0,0,0,0,0,0],[1,0,0,0,0,0,0]]}}", /* doppelt */
+        "{\"t\":\"menu_info\",\"v\":1,\"lobbies\":{" W541_SL0 "," W541_EMPTY "},\"camp\":{\"id\":\"a\",\"name\":\"x\",\"round\":1,"
+        "\"turn\":1,\"turns\":8,\"end\":0,\"inf\":[1,2,300],\"join\":[1,1,1],\"sec\":[]}}", /* Einfluss > 100 */
+        "{\"t\":\"menu_info\",\"v\":1,\"lobbies\":{" W541_SL0 "," W541_EMPTY "},\"camp\":{\"id\":\"a\",\"name\":\"x\",\"round\":1,"
+        "\"turn\":1,\"turns\":8,\"end\":0,\"inf\":[1,2],\"join\":[1,1,1],\"sec\":[]}}", /* 2 Seiten */
+    };
+    static const char six[] =
+        "{\"t\":\"menu_info\",\"v\":1,\"lobbies\":{\"sl\":{\"n\":9,\"open\":9,\"w\":9,\"e\":[[\"A\",1,1,4,0,0],[\"B\",1,1,4,0,0],"
+        "[\"C\",1,1,4,0,0],[\"D\",1,1,4,0,0],[\"E\",1,1,4,0,0],[\"F\",1,1,4,0,0]]}," W541_EMPTY "}}";
+    static const char ctl[] =
+        "{\"t\":\"menu_info\",\"v\":2,\"lobbies\":{\"sl\":{\"n\":1,\"open\":1,\"w\":1,\"e\":[[\"Ev\\nil\\tName1234567890\",1,1,4,0,0]]},"
+        W541_EMPTY "},\"camp\":null,\"extra\":[1,2]}";
+    lmi_info mi;
+    lmi_camp c;
+    int8_t own[LTG_NCELL];
+    uint16_t fr[LTG_NEDGE];
+    char txt[LTG_NCELL + 1], cd[32];
+    int i, k, ok, nf;
+    for (i = 0; i < (int)(sizeof bad / sizeof bad[0]); i++)
+        CHECKF(!lmi_parse(bad[i], bad[i] + strlen(bad[i]), &mi), "W541: ungueltige menu_info-Antwort %d verworfen", i);
+    CHECK(!lmi_parse(six, six + strlen(six), &mi), "W541: mehr als 5 Eintraege je Block -> verworfen");
+    ok = lmi_parse(ctl, ctl + strlen(ctl), &mi);
+    for (k = 0, i = 0; ok && mi.b[0].e[0].host[i]; i++) k |= (unsigned char)mi.b[0].e[0].host[i] < 0x20;
+    CHECK(ok && !k && strlen(mi.b[0].e[0].host) <= 16 && mi.camp_state == -1,
+          "W541: Steuerzeichen im Namen ersetzt, Laenge <= 16, camp null = Dienst ohne Kampagne, Zusatzfelder/v2 ok");
+    for (i = 0; i < (int)(sizeof kOwn / sizeof kOwn[0]); i++) {
+        memset(&c, 0, sizeof c);
+        for (k = 0; k < 3; k++) {
+            c.inf[k] = kOwn[i].inf[k];
+            c.join[k] = kOwn[i].join[k];
+        }
+        c.turn = kOwn[i].turn;
+        lmi_owners(&c, own);
+        for (k = 0; k < LTG_NCELL; k++) txt[k] = own[k] < 0 ? '.' : (char)('0' + own[k]);
+        txt[LTG_NCELL] = 0;
+        CHECKF(strcmp(txt, kOwn[i].own) == 0, "W541: Feldbesitz %d/%d/%d Zug %d wie die Seite (forceOwners)", c.inf[0], c.inf[1],
+              c.inf[2], c.turn);
+    }
+    memset(&c, 0, sizeof c);
+    c.turn = 1;
+    c.join[0] = c.join[1] = c.join[2] = 1;
+    c.inf[0] = 100;
+    lmi_owners(&c, own);
+    CHECK(lmi_front(own, fr, LTG_NEDGE) > 0, "W541: 100 Prozent HSD -> Basisfelder PRF/RB bilden Fronten");
+    c.inf[0] = 34;
+    c.inf[1] = 41;
+    c.inf[2] = 25;
+    lmi_owners(&c, own);
+    nf = lmi_front(own, fr, LTG_NEDGE);
+    for (ok = 1, i = 0; i < nf; i++) {
+        int a = ltg_edges[fr[i] * 6], b = ltg_edges[fr[i] * 6 + 1];
+        ok &= own[a] >= 0 && own[b] >= 0 && own[a] != own[b];
+    }
+    CHECKF(nf > 10 && nf < LTG_NEDGE && ok, "W541: Frontkanten nur zwischen zwei verschiedenen Seiten (%d)", nf);
+    CHECK(lmi_mission(4, 1) == 10 && lmi_mission(8, 3) == 24 && lmi_mission(9, 1) == 0 && lmi_mission(1, 4) == 0,
+          "W541: Sektor -> Missionsort (Zug, Platz)");
+    lmi_countdown(2 * 86400 + 5 * 3600 + 14 * 60 + 9, cd, (int)sizeof cd);
+    ok = strcmp(cd, "2d 05:14:09") == 0;
+    lmi_countdown(59, cd, (int)sizeof cd);
+    ok &= strcmp(cd, "00:00:59") == 0;
+    lmi_countdown(0, cd, (int)sizeof cd);
+    ok &= strcmp(cd, "due") == 0;
+    lmi_countdown(-1, cd, (int)sizeof cd);
+    CHECK(ok && cd[0] == 0, "W541: Countdown-Text");
+    CHECK(lw_menu_screen_from(5, LW_TID_CONNECT, 3, LW_MODE_NONE, 0) == LW_SCR_CONNECT &&
+              lw_menu_screen_from(8, LW_TID_MAIN, 7, LW_MODE_SL, 0) == 1 &&
+              lw_menu_screen_from(8, LW_TID_MATCH, 2, LW_MODE_SL, 0) == 2 && lw_menu_screen_from(8, 0x3A3, 13, LW_MODE_SL, 0) == 0 &&
+              lw_menu_screen_from(1, 0, 0, LW_MODE_NONE, 0) == 0 && lw_menu_screen_from(0x2C, 0, 0, LW_MODE_SL, 0) == 0,
+          "W541: Seiten der Uebersicht: Verbindungsmenue, MAIN MENU, MatchMaking; nie Lobby/Titel/Mission");
+    /* W557 MENU-WIDGET-2: Modus aus [G+0x5179]/[G+4], Seiten je Modus (Werte aus dem Laufzeit-Zensus c1/k1) */
+    CHECK(lw_mode_from(1, 1) == LW_MODE_SL && lw_mode_from(1, 0) == LW_MODE_SL && lw_mode_from(2, 1) == LW_MODE_MP &&
+              lw_mode_from(2, 0) == LW_MODE_CAMP && lw_mode_from(0, 0) == LW_MODE_NONE && lw_mode_from(2, 7) == LW_MODE_NONE &&
+              lw_mode_from(-1, -1) == LW_MODE_NONE,
+          "W557: Modus System Link / Mission Play / Kampagne aus Verbindungsart und Free-Mission-Byte");
+    CHECK(lw_menu_screen_from(5, 0, 0, LW_MODE_NONE, 0) == 0 && lw_menu_screen_from(5, LW_TID_CONNECT, 3, LW_MODE_MP, 1) == 0 &&
+              lw_menu_screen_from(5, LW_TID_LIVE_MENU, 2, LW_MODE_CAMP, 1) == LW_SCR_LIVE &&
+              lw_menu_screen_from(5, LW_TID_LIVE_MENU, 2, LW_MODE_CAMP, 0) == 0,
+          "W557: Szene 5 - CONNECTION TYPE nur ausserhalb des Live-Flusses (Kontenauswahl = Dialog), Live-Hauptmenue 0x160/2");
+    CHECK(lw_menu_screen_from(8, LW_TID_MAIN, 7, LW_MODE_MP, 1) == LW_SCR_MP &&
+              lw_menu_screen_from(8, LW_TID_LIVE_MATCH, 3, LW_MODE_MP, 1) == LW_SCR_MP &&
+              lw_menu_screen_from(8, LW_TID_MATCH, 2, LW_MODE_MP, 1) == 0 && lw_menu_screen_from(8, 0x1B5, 25, LW_MODE_MP, 1) == 0 &&
+              lw_menu_screen_from(8, 0x3A3, 18, LW_MODE_MP, 1) == 0 && lw_menu_screen_from(8, 0x164, 4, LW_MODE_MP, 1) == 0,
+          "W557: Mission Play - MAIN MENU und Live-MatchMaking (3 Zeilen); Missionswahl, Lobby, Pilotwahl nicht");
+    CHECK(lw_menu_screen_from(8, LW_TID_MAIN, 7, LW_MODE_CAMP, 1) == LW_SCR_CAMP &&
+              lw_menu_screen_from(8, LW_TID_LIVE_MATCH, 3, LW_MODE_CAMP, 1) == LW_SCR_CAMP &&
+              lw_menu_screen_from(LW_SCENE_NEUTRAL, LW_TID_NEUTRAL, 4, LW_MODE_CAMP, 1) == LW_SCR_CAMP &&
+              lw_menu_screen_from(LW_SCENE_NEUTRAL, LW_TID_NEUTRAL, 4, LW_MODE_MP, 1) == 0 &&
+              lw_menu_screen_from(LW_SCENE_NEUTRAL, 0x1B8, 4, LW_MODE_CAMP, 1) == 0 && lw_menu_screen_from(8, 0x163, 4, LW_MODE_CAMP, 1) == 0 &&
+              lw_menu_screen_from(8, LW_TID_MAIN, 7, LW_MODE_NONE, 1) == 0,
+          "W557: Kampagne - MAIN MENU, NEUTRAL ZONE (Szene 10), CHAT ROOM; andere Seiten bzw. unbekannter Modus nicht");
+    CHECK(lw_screen_content(LW_SCR_CONNECT) == (LW_C_SL | LW_C_QM | LW_C_CR | LW_C_MAP | LW_C_BIG) &&
+              lw_screen_content(1) == LW_C_SL && lw_screen_content(2) == LW_C_SL && lw_screen_content(LW_SCR_MP) == LW_C_QM &&
+              lw_screen_content(LW_SCR_CAMP) == (LW_C_CR | LW_C_MAP) &&
+              lw_screen_content(LW_SCR_LIVE) == (LW_C_QM | LW_C_CR | LW_C_MAP) && lw_screen_content(0) == 0u,
+          "W557: Inhalte je Seite - CONNECTION TYPE alles gross, System Link nur sl, Mission Play nur qm, Kampagne cr + Karte");
+    CHECK(lmi_want_camp(2, 0.0, 1000.0, 60000.0) && !lmi_want_camp(1, 0.0, 1000.0, 60000.0) &&
+              !lmi_want_camp(0, 0.0, 1000.0, 60000.0) && !lmi_want_camp(2, 1000.0, 30000.0, 60000.0) &&
+              lmi_want_camp(2, 1000.0, 61000.0, 60000.0),
+          "W557: Kampagne nur anfragen, wenn die Karte sichtbar ist (hoechstens 1x/min)");
+#undef W541_EMPTY
+#undef W541_SL0
+}
+
 static void w443_llv_tests(void)
 {
     static uint8_t list[LLV_MAX_ENTRIES * LLV_ENTRY];
@@ -4193,6 +4383,22 @@ static long long w500_num(const char *info, const char *key)
     return w500_val(info, key, v, sizeof v) ? _atoi64(v) : -1;
 }
 
+/* W548: Verbindung steht nach ms Millisekunden (Transport-Testpfad op 12 = erste Verbindung mit vip, aus einem Thread) */
+typedef struct w548_up {
+    loctun *t;
+    uint32_t vip;
+    int ms;
+} w548_up;
+
+static DWORD WINAPI w548_up_thread(LPVOID p)
+{
+    w548_up *u = (w548_up *)p;
+    char o[4096];
+    Sleep((DWORD)u->ms);
+    loctun_test_resume(u->t, 12, u->vip, o, sizeof o);
+    return 0;
+}
+
 static void w500_resume_tests(void)
 {
     static const char tok1[] = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -4484,6 +4690,78 @@ static void w500_resume_tests(void)
         CHECK(loctun_peer_stall(G.tun, pv, NULL) == 0, "W519: Verbindung beendet -> keine Verbindung");
         loctun_test_resume(G.tun, 5, 0, out, sizeof out);
     }
+    /* ---- W545: session_replaced (zweite Instanz desselben Kontos) -> keine Fortsetzung, keine sofortige Neuanmeldung ---- */
+    {
+        char wl[1024];
+        _snprintf_s(wl, sizeof wl, _TRUNCATE, "{\"t\":\"welcome\",\"v\":2,\"client_id\":9,\"udp_key\":\"%s\",\"udp_port\":47000,"
+                    "\"pilot\":\"Res\",\"guest\":false,\"relays\":[],\"rtok\":\"%s\",\"rttl\":120}", key_a, tok1);
+        loctun_test_resume(G.tun, 1, 4242, out, sizeof out);
+        loctun_test_line(G.tun, 9, wl, out, sizeof out);
+        loctun_test_line(G.tun, 0, state, out, sizeof out);
+        loctun_test_line(G.tun, 0, peer, out, sizeof out);
+        loctun_test_resume(G.tun, 4, 0, a, sizeof a);
+        loctun_test_line(G.tun, 0, "{\"t\":\"error\",\"code\":\"session_replaced\",\"msg\":\"signed in elsewhere\"}", out,
+                         sizeof out);
+        loctun_test_resume(G.tun, 4, 0, b, sizeof b);
+        CHECK(w500_num(a, "count") == 1 && w500_num(a, "links") == 1 && w500_num(b, "susp") == 0 &&
+                  w500_num(b, "links") == 0 && w500_num(b, "st") == 0 && w500_num(b, "count") == 0 && w500_tok(b, ""),
+              "W545: session_replaced -> Sitzung beendet, keine Fortsetzung (Token geloescht, Mitspieler getrennt)");
+        w500_val(b, "err", v1, sizeof v1);
+        CHECK(strcmp(v1, "replaced") == 0 && w500_num(b, "ntry") >= 590,
+              "W545: session_replaced -> Launcher-Grund \"replaced\", naechster Versuch erst in 10 min (kein Ping-Pong)");
+        loctun_test_resume(G.tun, 6, 0, out, sizeof out);
+        loctun_test_resume(G.tun, 4, 0, b, sizeof b);
+        CHECK(w500_num(b, "st") == 0, "W545: lb_poll baut danach keine Verbindung auf");
+    }
+    /* ---- W548 NET-LOBBY-BUGS (#120/#141): XNetXnAddrToInAddr waehrend eine Mitspieler-Verbindung aufgebaut wird ---- */
+    {
+        char wl[1024];
+        uint32_t pv = ip4("127.77.4.5"), px = ip4("127.77.4.6"), py = ip4("127.77.4.7");
+        int w = 0, r;
+        w548_up up;
+        HANDLE th;
+        _snprintf_s(wl, sizeof wl, _TRUNCATE, "{\"t\":\"welcome\",\"v\":2,\"client_id\":9,\"udp_key\":\"%s\",\"udp_port\":47000,"
+                    "\"pilot\":\"Res\",\"guest\":false,\"relays\":[],\"rtok\":\"%s\",\"rttl\":120}", key_a, tok1);
+        loctun_test_resume(G.tun, 1, 4242, out, sizeof out);
+        loctun_test_line(G.tun, 9, wl, out, sizeof out);
+        loctun_test_line(G.tun, 0, state, out, sizeof out);
+        loctun_test_line(G.tun, 0, peer, out, sizeof out);
+        CHECK(G.xna_wait_ms == 6000, "W548: Standard 6 s Warten auf eine Mitspieler-Verbindung im Aufbau");
+        CHECK(loctun_pending(G.tun, LOCNET_XNA_PENDING_AGE_MS) == 1 && !locnet_addr_known(&G, pv),
+              "W548: gepaarter Mitspieler ohne Weg = Verbindung im Aufbau, vip noch unbekannt");
+        G.xna_wait_ms = 600;
+        r = locnet_addr_resolve(&G, px, &w);
+        CHECK(r == 0 && w >= 580 && w < 2000, "W548: Verbindung kommt nicht -> nach der Frist Fehler wie vorher (WSAEINVAL)");
+        r = locnet_addr_resolve(&G, px, &w);
+        CHECK(r == 0 && w == -1, "W548: dieselbe Adresse noch einmal -> kein zweites Warten (Merker 30 s)");
+        up.t = G.tun;
+        up.vip = pv;
+        up.ms = 200;
+        G.xna_wait_ms = 6000;
+        th = CreateThread(NULL, 0, w548_up_thread, &up, 0, NULL);
+        r = locnet_addr_resolve(&G, pv, &w);
+        if (th) {
+            WaitForSingleObject(th, 5000);
+            CloseHandle(th);
+        }
+        CHECK(r == 1 && w >= 150 && w < 1500,
+              "W548: Verbindung steht nach 0,2 s -> XNetXnAddrToInAddr gelingt (kein Lobby-Zustand 0x52 'cannot connect to Xbox Live')");
+        CHECK(loctun_pending(G.tun, LOCNET_XNA_PENDING_AGE_MS) == 0, "W548: nach dem Aufbau keine Verbindung mehr im Aufbau");
+        r = locnet_addr_resolve(&G, py, &w);
+        CHECK(r == 0 && w == -1, "W548: fremde Adresse ohne Verbindung im Aufbau -> sofort Fehler (W334 bleibt)");
+        CHECK(locnet_addr_resolve(&G, pv, &w) == 1 && w == -1, "W548: verbundener Mitspieler -> sofort");
+        CHECK(G.xna_waits == 2 && G.xna_ok == 1 && G.xna_fail == 1, "W548: Zaehler gewartet/steht/zu spaet");
+        loctun_test_resume(G.tun, 12, 0, out, sizeof out);
+        G.xna_wait_ms = 0;
+        loctun_test_resume(G.tun, 5, 0, out, sizeof out);
+        loctun_test_resume(G.tun, 1, 4242, out, sizeof out);
+        loctun_test_line(G.tun, 9, wl, out, sizeof out);
+        loctun_test_line(G.tun, 0, state, out, sizeof out);
+        loctun_test_line(G.tun, 0, peer, out, sizeof out);
+        r = locnet_addr_resolve(&G, ip4("127.77.4.8"), &w);
+        CHECK(r == 0 && w == -1, "W548: loc_xnaddr_wait_ms=0 -> altes Verhalten (sofort Fehler)");
+        loctun_test_resume(G.tun, 5, 0, out, sizeof out);
+    }
     locnet_shutdown(&G);
     printf("W500 Fortsetzung: %d/%d OK\n", s_ok - ok0, s_n - n0);
 }
@@ -4685,6 +4963,49 @@ static int w519_peer(uint32_t vip, void *ctx)
     (void)ctx;
     s_w519_calls++;
     return s_w519_ps;
+}
+
+/* W555 SOLO-MODE (#144): BEGIN allein nur offline im System Link mit Schalter; Missionsende im Solo-Fall nur durch
+ * Zeitende bzw. eigene Niederlage; Mehrspieler und andere Aufrufer unveraendert. */
+static void w555_solo_unit_tests(void)
+{
+    const uint32_t rt = 0x2C0A2u, ra = 0x2C17Fu, rs = 0x2C1F8u, r4 = 0x2C246u, r3 = 0x2C295u, rp = 0x2C2C6u, r0 = 0x2C37Du;
+    unsigned c;
+    CHECK(lsolo_begin_ok(1, 2, 0, 0, 1), "W555: BEGIN allein - Schalter an, System Link, offline, 1 Teilnehmer");
+    CHECK(!lsolo_begin_ok(0, 2, 0, 0, 1), "W555: Schalter aus -> Original (zu wenige Teilnehmer)");
+    CHECK(!lsolo_begin_ok(1, 2, 0, 0, 2), "W555: 2 Teilnehmer -> Original-Regel (kein Solo)");
+    CHECK(!lsolo_begin_ok(1, 2, 1, 0, 1), "W555: mit Treffpunkt (steelnet) kein Solo");
+    CHECK(!lsolo_begin_ok(1, 2, 0, 1, 1), "W555: Xbox-Live-HLE kein Solo");
+    CHECK(!lsolo_begin_ok(1, 0, 0, 0, 1) && !lsolo_begin_ok(1, 1, 0, 0, 1), "W555: Kampagne/Live Free Mission unberuehrt");
+    CHECK(lsolo_alone(0x1u, 0) && lsolo_alone(0x8u, 3) && !lsolo_alone(0x3u, 0) && !lsolo_alone(0x1u, 1) &&
+              !lsolo_alone(0x0u, 0) && !lsolo_alone(0x1u, 10),
+          "W555: allein = Maske genau der eigene Platz");
+    /* Solo, Seite 0: Siege gegen die leere Seite 1 (1, 3) und "Gegner weg" (9) unterdrueckt */
+    CHECK(lsolo_end_suppress(1, 2, ra, 1, 0, 0x1, 0, 0), "W555: allein-Pruefung Code 1 (Seite 0 gewinnt) unterdrueckt");
+    CHECK(lsolo_end_suppress(1, 2, ra, 9, 0, 0x1, 0, 0), "W555: Code 9 (Gegner weg) unterdrueckt");
+    CHECK(lsolo_end_suppress(1, 2, rs, 1, 0, 0x1, 0, 0), "W555: Seite 1 leer -> Code 1 unterdrueckt");
+    CHECK(lsolo_end_suppress(1, 2, r3, 3, 0, 0x1, 0, 0), "W555: Seite 1 aus (3) unterdrueckt");
+    CHECK(lsolo_end_suppress(1, 2, r0, 1, 0, 0x1, 0, 0), "W555: Modus-0-Pruefung Code 1 unterdrueckt");
+    CHECK(!lsolo_end_suppress(1, 2, rt, 6, 0, 0x1, 0, 0), "W555: Zeitende (6) bleibt");
+    CHECK(!lsolo_end_suppress(1, 2, r4, 4, 0, 0x1, 0, 0), "W555: eigene Seite aus (4) bleibt");
+    CHECK(!lsolo_end_suppress(1, 2, rp, 2, 0, 0x1, 0, 0), "W555: eigene Punkte 0 (2) bleibt");
+    CHECK(!lsolo_end_suppress(1, 2, rp, 5, 0, 0x1, 0, 0), "W555: unentschieden (5) bleibt");
+    /* Solo, Seite 1 (Platz 2) */
+    CHECK(lsolo_end_suppress(1, 2, rs, 2, 0, 0x4, 2, 1) && lsolo_end_suppress(1, 2, r4, 4, 0, 0x4, 2, 1),
+          "W555: Seite 1 - Sieg 2/4 gegen die leere Seite 0 unterdrueckt");
+    CHECK(!lsolo_end_suppress(1, 2, rp, 1, 0, 0x4, 2, 1) && !lsolo_end_suppress(1, 2, r3, 3, 0, 0x4, 2, 1),
+          "W555: Seite 1 - eigene Niederlage 1/3 bleibt");
+    /* Modus 1: nur das Zeitende */
+    CHECK(lsolo_end_suppress(1, 2, rp, 1, 1, 0x1, 0, 0) && !lsolo_end_suppress(1, 2, rt, 6, 1, 0x1, 0, 0),
+          "W555: Modus 1 - nur noch einer (1) unterdrueckt, Zeitende bleibt");
+    /* Mehrspieler und Abgrenzung */
+    for (c = 1; c <= 10; c++) {
+        if (lsolo_end_suppress(0, 2, ra, c, 0, 0x1, 0, 0) || lsolo_end_suppress(1, 2, ra, c, 0, 0x3, 0, 0) ||
+            lsolo_end_suppress(1, 0, ra, c, 0, 0x1, 0, 0) || lsolo_end_suppress(1, 2, 0x1C491u, c, 0, 0x1, 0, 0) ||
+            lsolo_end_suppress(1, 2, 0x2C460u, c, 0, 0x1, 0, 0))
+            break;
+    }
+    CHECK(c == 11, "W555: nicht scharf / Mitspieler in der Maske / nicht System Link / andere Aufrufer -> nie unterdrueckt");
 }
 
 static void w519_hold_unit_tests(void)
@@ -5335,6 +5656,229 @@ static void t_hostmig_prog(void)
     }
 }
 
+/* W540 HOSTMIG-MEM: Treiber im Lobby-Verteiler (rein): Menue-Ergebnisse und Aktionen je Zustand und Rolle, Warten im
+ * Match, Zeitgrenzen, Wahl des Eintrags, Entscheidung, Regel-Pruefung; dazu ein kleines Zustandsmodell des Spiels. */
+static hmm_out hmm_t(int role, int ls, int in_state, int pick, int joined, int slot0, int dropped)
+{
+    hmm_in in;
+    hmm_out o;
+    memset(&in, 0, sizeof in);
+    in.role = role;
+    in.ls = ls;
+    in.in_state = in_state;
+    in.pick = pick;
+    in.joined = joined;
+    in.slot0 = slot0;
+    in.dropped = dropped;
+    in.rules_ok = 1;
+    hmm_step(&in, &o);
+    return o;
+}
+/* Zustandsmodell nach dem Dekompilat (FUN_00057710 und Handler): Menue-Ergebnis -> naechster Zustand. host_up = der
+ * neue Host bietet an (antwortet auf die Suche). Rueckgabe: Bilder bis fertig, -1 gescheitert/haengt. */
+static int hmm_sim(int role, int start_ls, int host_up_at, int *n_drop)
+{
+    hmm_in in;
+    hmm_out o;
+    int ls = start_ls, prev = -1, f, in_state = 0, slot0 = 1, dropped = 0, joined = 0, retries = 0, active = 0, srch = 0;
+    *n_drop = 0;
+    for (f = 0; f < 4000; f++) {
+        int nx = ls;
+        if (ls != prev) {
+            in_state = 0;
+            if (ls == 0x26) retries++;
+            if (ls == 0x24) joined = 1;
+            prev = ls;
+        } else {
+            in_state++;
+        }
+        memset(&in, 0, sizeof in);
+        in.role = role;
+        in.ls = ls;
+        in.slot0 = slot0;
+        in.dropped = dropped;
+        in.in_state = in_state;
+        in.active = active;
+        in.rules_ok = in_state >= 2 || ls != 0x02;
+        in.pick = (ls == 0x05 || ls == 0x06) && srch && f >= host_up_at ? 0 : -1;
+        in.joined = joined;
+        in.retries = retries;
+        hmm_step(&in, &o);
+        if (!(o.act & HMM_A_WAIT)) active++;
+        if (o.act & HMM_A_DROP) { slot0 = 0; dropped = 1; (*n_drop)++; }
+        if (o.act & HMM_A_DONE) return f;
+        if (o.act & HMM_A_FAIL) return -1;
+        if (o.act & HMM_A_SEARCH_AGAIN) srch = 1;
+        if (o.act & HMM_A_RESTART) { nx = 0x01; retries++; }
+        switch (ls) {
+        case 0x2E: if (!slot0 && !joined) nx = 0x31; break;
+        case 0x31: if (o.param == 0x1D) nx = 0x01; break;
+        case 0x01: nx = 0x02; slot0 = 0; break;
+        case 0x02: if (o.param == 2) nx = 0x03; else if (o.param == 3) { nx = 0x05; srch = 1; } break;
+        case 0x03: if (o.param == 7) nx = 0x04; break;
+        case 0x04: if (o.param == 4) nx = 0x22; break;
+        case 0x05: if (o.act & HMM_A_SEARCH_END) nx = 0x06; else if (in_state > 0x5A && !(o.act & HMM_A_SEARCH_AGAIN) &&
+                                                                   in_state >= HMM_SEARCH_MAX) nx = 0x26; break;
+        case 0x06: if (o.param == 5) nx = 0x24; break;
+        case 0x26: if (o.param == 0x12) nx = 0x01; break;
+        case 0x24: if (in_state >= 3) nx = 0x2D; break;
+        case 0x2D: if (in_state >= 3) { nx = 0x2E; slot0 = 1; } break;
+        }
+        ls = nx;
+    }
+    return -1;
+}
+static void t_hostmig_mem(void)
+{
+    hmm_out o;
+    const char *d = "";
+    int ok, n_drop = 0, f;
+    unsigned ina[3] = {0x0A000001u, 0x0A000005u, 0x0A000007u};
+    /* neuer Host: alten Host entfernen, Meldung, Create, Mission, Regeln + anlegen, angeboten */
+    o = hmm_t(HMM_NEW, 0x2E, 0, -1, 0, 1, 0);
+    CHECK(o.act == HMM_A_DROP && o.param == -1, "W540: in der Lobby zuerst den alten Host (Platz 0) entfernen");
+    o = hmm_t(HMM_NEW, 0x2E, 1, -1, 0, 1, 1);
+    CHECK(o.act == 0 && o.param == -1, "W540: alter Host nur einmal entfernen");
+    CHECK(hmm_t(HMM_NEW, 0x31, 0, -1, 0, 0, 1).param == 0x1D && hmm_t(HMM_JOIN, 0x31, 0, -1, 0, 0, 1).param == 0x1D,
+          "W540: Meldung 0x31 -> Menue-Ergebnis 0x1D (Netz neu)");
+    CHECK(hmm_t(HMM_NEW, 0x01, 0, -1, 0, 0, 1).param == -1, "W540: Zustand 1 laeuft selbst");
+    o = hmm_t(HMM_NEW, 0x02, 0, -1, 0, 0, 1);
+    CHECK(o.param == 2, "W540: neuer Host -> Create Match (2)");
+    {
+        hmm_in in;
+        memset(&in, 0, sizeof in);
+        in.role = HMM_NEW;
+        in.ls = 0x02;
+        hmm_step(&in, &o);
+        CHECK(o.param == -1 && o.act == 0, "W540: neuer Host wartet auf die Regeln");
+    }
+    CHECK(hmm_t(HMM_NEW, 0x03, 0, -1, 0, 0, 1).param == 7, "W540: Mission bestaetigen (7)");
+    o = hmm_t(HMM_NEW, 0x04, 0, -1, 0, 0, 1);
+    CHECK(o.param == 4 && o.act == HMM_A_RULES, "W540: Regeln des ersten Hosts schreiben, anlegen (4)");
+    CHECK(hmm_t(HMM_NEW, 0x22, 0, -1, 0, 0, 1).act == HMM_A_DONE && hmm_t(HMM_NEW, 0x23, 0, -1, 0, 0, 1).act == HMM_A_DONE,
+          "W540: Match angeboten -> fertig");
+    /* Mitspieler */
+    CHECK(hmm_t(HMM_JOIN, 0x02, HMM_JOIN_WAIT - 1, -1, 0, 0, 1).param == -1 && hmm_t(HMM_JOIN, 0x02, HMM_JOIN_WAIT, -1, 0, 0, 1).param == 3,
+          "W540: Mitspieler sucht kurz nach dem neuen Host (3)");
+    CHECK(hmm_t(HMM_JOIN, 0x05, HMM_RESEND, -1, 0, 0, 1).act == HMM_A_SEARCH_AGAIN &&
+              hmm_t(HMM_JOIN, 0x05, HMM_RESEND + 1, -1, 0, 0, 1).act == 0 &&
+              hmm_t(HMM_JOIN, 0x05, HMM_SEARCH_MAX + HMM_RESEND - HMM_SEARCH_MAX % HMM_RESEND, -1, 0, 0, 1).act == 0,
+          "W540: ohne Antwort Suche alle ~0,5 s erneut, hoechstens ~10 s");
+    CHECK(hmm_t(HMM_JOIN, 0x05, 3, 1, 0, 0, 1).act == HMM_A_SEARCH_END, "W540: neuer Host in der Liste -> Fenster beenden");
+    o = hmm_t(HMM_JOIN, 0x06, 0, 1, 0, 0, 1);
+    CHECK(o.act == HMM_A_PICK && o.param == 5, "W540: Eintrag des neuen Hosts waehlen, beitreten (5)");
+    CHECK(hmm_t(HMM_JOIN, 0x06, 0, -1, 0, 0, 1).act == HMM_A_RESTART, "W540: neuer Host nicht in der Liste -> neu suchen");
+    CHECK(hmm_t(HMM_JOIN, 0x26, 0, -1, 0, 0, 1).param == 0x12, "W540: keine Treffer -> neu suchen (0x12)");
+    {
+        hmm_in in;
+        memset(&in, 0, sizeof in);
+        in.role = HMM_JOIN;
+        in.ls = 0x26;
+        in.pick = -1;
+        in.retries = HMM_RETRY_MAX;
+        hmm_step(&in, &o);
+        ok = o.act == HMM_A_FAIL;
+        in.ls = 0x06;
+        hmm_step(&in, &o);
+        ok = ok && o.act == HMM_A_FAIL;
+        in.ls = 0x29;
+        hmm_step(&in, &o);
+        ok = ok && o.act == HMM_A_FLIP && o.param == 0x17;
+        in.flips = 1;
+        hmm_step(&in, &o);
+        ok = ok && o.act == HMM_A_FAIL;
+        CHECK(ok, "W540: Wiederholungen begrenzt; Seite voll -> andere Seite, beide voll -> gescheitert");
+    }
+    CHECK(hmm_t(HMM_JOIN, 0x24, 0, -1, 1, 0, 1).act == 0, "W540: Antwort des neuen Hosts abwarten");
+    CHECK(hmm_t(HMM_JOIN, 0x2E, 0, -1, 1, 1, 1).act == HMM_A_DONE && hmm_t(HMM_JOIN, 0x2D, 0, -1, 1, 1, 1).act == 0,
+          "W540: beim neuen Host in der Lobby (0x2E) -> fertig");
+    CHECK(hmm_t(HMM_JOIN, 0x22, 0, -1, 0, 0, 1).act == HMM_A_FAIL && hmm_t(HMM_JOIN, 0x04, 0, -1, 0, 0, 1).act == HMM_A_FAIL &&
+              hmm_t(HMM_NEW, 0x27, 0, -1, 0, 0, 1).act == HMM_A_FAIL && hmm_t(HMM_JOIN, 0x44, 0, -1, 0, 0, 1).act == HMM_A_FAIL &&
+              hmm_t(HMM_JOIN, 0x00, 0, -1, 0, 0, 1).act == HMM_A_FAIL,
+          "W540: unerwartete Zustaende (eigenes Match, Regel-Menue, abgelehnt, Abbruch) -> gescheitert, keine Taste");
+    { /* Match, Start, Ergebnis: warten ohne Taste, Zeitgrenze ruht; aktive Zeitgrenze je Lage */
+        static const int wl[] = {0x4E, 0x4F, 0x50, 0x49, 0x4C, 0x32, 0x33, 0x34, 0x35, 0x2F, 0x30, 0x36, 0x0B, -1};
+        hmm_in in;
+        int i, r;
+        ok = 1;
+        for (r = HMM_NEW; r <= HMM_JOIN; r++)
+            for (i = 0; i < (int)(sizeof wl / sizeof wl[0]); i++) {
+                memset(&in, 0, sizeof in);
+                in.role = r;
+                in.ls = wl[i];
+                in.active = 999999;
+                hmm_step(&in, &o);
+                ok = ok && o.act == HMM_A_WAIT && o.param == -1;
+            }
+        CHECK(ok, "W540: Match/Start/Ergebnis/Live -> warten ohne Menue-Ergebnis (auch nach langer Zeit)");
+        memset(&in, 0, sizeof in);
+        in.role = HMM_JOIN;
+        in.ls = 0x24;
+        in.active = HMM_T_LOBBY + 1;
+        hmm_step(&in, &o);
+        ok = o.act == HMM_A_FAIL;
+        in.post = 1;
+        hmm_step(&in, &o);
+        ok = ok && o.act == 0;
+        in.active = HMM_T_POST + 1;
+        hmm_step(&in, &o);
+        CHECK(ok && o.act == HMM_A_FAIL, "W540: Zeitgrenze ~30 s in der Lobby, ~90 s nach dem Match");
+        memset(&in, 0, sizeof in);
+        in.role = HMM_ACCEPT;
+        in.ls = 0x23;
+        in.confirm = 1;
+        hmm_step(&in, &o);
+        ok = o.param == 0x0F;
+        in.confirm = 0;
+        hmm_step(&in, &o);
+        ok = ok && o.param == -1;
+        in.ls = 0x22;
+        in.confirm = 1;
+        hmm_step(&in, &o);
+        CHECK(ok && o.param == -1 && o.act == 0, "W540: neuer Host nimmt Beitritte an, nur wenn die Regel fragen wuerde");
+        memset(&in, 0, sizeof in);
+        in.ls = 0x31;
+        hmm_step(&in, &o);
+        CHECK(o.param == -1 && o.act == 0, "W540: ohne Auftrag nie ein Menue-Ergebnis");
+    }
+    /* Zustandsmodell: schnelle Abschluesse, auch wenn der neue Host spaet antwortet */
+    f = hmm_sim(HMM_NEW, 0x2E, 0, &n_drop);
+    CHECKF(f >= 0 && f <= 12 && n_drop == 1, "W540: Modell neuer Host fertig nach %d Bildern (Entfernen %d)", f, n_drop);
+    f = hmm_sim(HMM_JOIN, 0x2E, 0, &n_drop);
+    CHECKF(f >= 0 && f <= HMM_JOIN_WAIT + 30 && n_drop == 1, "W540: Modell Mitspieler fertig nach %d Bildern", f);
+    f = hmm_sim(HMM_JOIN, 0x2E, 200, &n_drop);
+    CHECKF(f >= 200 && f <= 260, "W540: Modell Mitspieler, Host antwortet erst nach 200 Bildern -> fertig nach %d", f);
+    f = hmm_sim(HMM_JOIN, 0x31, 0, &n_drop);
+    CHECKF(f >= 0 && n_drop == 0, "W540: Modell ab Meldung 0x31 (Host verloren) fertig nach %d, nichts zu entfernen", f);
+    f = hmm_sim(HMM_JOIN, 0x2E, 100000, &n_drop);
+    CHECK(f == -1, "W540: Modell ohne neuen Host -> gescheitert (Zeitgrenze/Wiederholungen), kein Haengen");
+    CHECK(hmm_side(1, 0, 1) == 0 && hmm_side(0, 0, 1) == 0 && hmm_side(1, 1, 1) == 1 && hmm_side(0, 1, 0) == 1 &&
+              hmm_side(1, 0, 2) == 0 && hmm_side(-1, 1, 0) == 1 && hmm_side(-1, 0, 0) == 0 && hmm_side(-1, 2, 3) == 0 &&
+              hmm_side(0, 0, 0) == 0,
+          "W540: Seite wie bisher, ausser die andere Seite ist beim neuen Host leer (dann dorthin); unbekannt -> weniger Spieler");
+    /* Wahl, Entscheidung, Regeln */
+    CHECK(hmm_pick(ina, 3, 0x0A000005u) == 1 && hmm_pick(ina, 3, 0x0A000009u) == -1 && hmm_pick(ina, 1, 0) == 0 &&
+              hmm_pick(ina, 2, 0) == -1 && hmm_pick(ina, 0, 0x0A000001u) == -1,
+          "W540: Eintrag nach vip des neuen Hosts; ohne vip nur ein eindeutiger Eintrag");
+    CHECK(hm_decide_mem(0, 1, 0x2E, 1, 0, 1, 0, &d) == HM_ACT_MEM && strcmp(d, "loc.hostmig_mem_new_d") == 0 &&
+              hm_decide_mem(0, 1, 0x2E, 0, 0, 2, 0, &d) == HM_ACT_MEM && strcmp(d, "loc.hostmig_mem_d") == 0 &&
+              hm_decide_mem(0, 1, 0x31, 0, 0, 2, 0, &d) == HM_ACT_MEM &&
+              hm_decide_mem(0, 1, 0x4E, 0, 0, 1, 0, &d) == HM_ACT_MEM && strcmp(d, "loc.hostmig_mem_inmatch_d") == 0 &&
+              hm_decide_mem(0, 1, 0x50, 1, 0, 1, 0, &d) == HM_ACT_MEM && strcmp(d, "loc.hostmig_mem_inmatch_d") == 0,
+          "W540: Lobby, Meldung, Match, Ergebnis -> Wechsel im Spielspeicher (Hinweis je Lage)");
+    CHECK(hm_decide_mem(0, 0, 0x2E, 1, 0, 1, 0, &d) == HM_ACT_HINT_31 && hm_decide_mem(1, 1, 0x2E, 1, 0, 1, 0, &d) == HM_ACT_PEND &&
+              hm_decide_mem(0, 1, 0x2E, 0, 1, 1, 0, &d) == HM_ACT_NONE && hm_decide_mem(0, 1, 0x22, 0, 1, 3, 0, &d) == HM_ACT_NONE,
+          "W540: ohne Schalter wie W523, mit Menue-Neuaufbau (TEST) wie W520, abgebender Host/Auto-Host unveraendert");
+    {
+        unsigned char s1[8] = {0, 1, 5, 5, 0, 7, 0, 0}, s2[8] = {0, 1, 0, 5, 0, 7, 0, 0}, s3[8] = {0, 1, 5, 5, 0, 0x18, 0, 0},
+                      s4[8] = {4, 1, 5, 5, 0, 7, 0, 0}, s5[8] = {0, 1, 6, 5, 0, 7, 0, 0}, s6[8] = {0, 1, 5, 5, 0, 7, 0, 2};
+        CHECK(hmm_rules_ok(s1) && !hmm_rules_ok(s2) && !hmm_rules_ok(s3) && !hmm_rules_ok(s4) && !hmm_rules_ok(s5) &&
+                  !hmm_rules_ok(s6), "W540: Regeln im Wertebereich der Host-Info");
+        CHECK(hmm_pt_ok(12000) && hmm_pt_ok(72000) && hmm_pt_ok(1200) && !hmm_pt_ok(0) && !hmm_pt_ok(1199) &&
+                  !hmm_pt_ok(0x6CC3C1) && !hmm_pt_ok(-5), "W540: Spielzeit im Bereich des Originals");
+    }
+}
+
 /* W520 HOSTMIG: lobby_state (host_migration, auto_host, suggest, Host) und host_changed -> Ereignis fuer das Spiel genau
  * einmal, Namen bereinigt, ungueltige Zeilen ohne Wirkung; lobby_closed loescht den Zustand. */
 static void t_hostmig(void)
@@ -5369,6 +5913,51 @@ static void t_hostmig(void)
     CHECK(loctun_hostmig_info(N.tun, &mig, &autoh, &sme, &amh) && mig == 1 && autoh == 0 && sme == 0 && amh == 0,
           "W520: lobby_state -> Host-Wechsel an, kein Auto-Host, Vorschlag/Host = anderer");
     CHECK(!loctun_hostmig_poll(N.tun, &ev), "W520: lobby_state allein ist kein Wechsel");
+    { /* W540 HOSTMIG-MEM: Regeln des Hosts aus lobby_state (rules), Spielzeit optional, ungueltige ohne Wirkung */
+        uint8_t rs[8];
+        long hx[5] = {-1, -1, -1, -1, -1};
+        unsigned seq0 = 0, seq = 0;
+        CHECK(!loctun_hostmig_rules(N.tun, rs, hx, &seq0) && hx[0] == 0, "W540: ohne rules keine Regeln");
+        loctun_test_line(N.tun, 0, "{\"t\":\"lobby_state\",\"lobby\":{\"id\":4,\"host_migration\":true,\"rules\":{\"vip\":1,"
+                         "\"fa\":0,\"fb\":1,\"ma\":4,\"mb\":3,\"tm\":1,\"ms\":7,\"cf\":0,\"op\":1,\"ca\":1,\"cb\":0,\"hx\":\"12000/3/0/10/150\"},"
+                         "\"members\":[{\"client_id\":5,\"pilot\":\"Alpha\",\"host\":true},{\"client_id\":7,\"pilot\":\"Me\","
+                         "\"host\":false}]}}", out, sizeof out);
+        CHECK(loctun_hostmig_rules(N.tun, rs, hx, &seq) == 3 && seq == seq0 + 1 && rs[0] == 0 && rs[1] == 1 && rs[2] == 4 &&
+                  rs[3] == 3 && rs[4] == 1 && rs[5] == 7 && rs[6] == 0 && rs[7] == 1 && hx[0] == 12000 && hx[1] == 3 &&
+                  hx[2] == 0 && hx[3] == 10 && hx[4] == 150,
+              "W540: rules -> S[0..7] und Werte des Regel-Menues (hx)");
+        loctun_test_line(N.tun, 0, "{\"t\":\"lobby_state\",\"lobby\":{\"id\":4,\"host_migration\":true,\"rules\":{"
+                         "\"fa\":0,\"fb\":1,\"ma\":0,\"mb\":3,\"tm\":1,\"ms\":7,\"cf\":0,\"op\":1},\"members\":[]}}", out, sizeof out);
+        loctun_test_line(N.tun, 0, "{\"t\":\"lobby_state\",\"lobby\":{\"id\":4,\"rules\":{\"fa\":0,\"fb\":1,\"ma\":4,\"mb\":3,"
+                         "\"tm\":1,\"ms\":24,\"cf\":0,\"op\":1},\"members\":[]}}", out, sizeof out);
+        loctun_test_line(N.tun, 0, "{\"t\":\"lobby_state\",\"lobby\":{\"id\":4,\"rules\":{\"fa\":0,\"fb\":1,\"ma\":4,\"mb\":3,"
+                         "\"tm\":1,\"ms\":7,\"cf\":0},\"members\":[]}}", out, sizeof out);
+        loctun_test_line(N.tun, 0, "{\"t\":\"lobby_state\",\"lobby\":{\"id\":4,\"rules\":{\"fa\":0,\"fb\":1,\"ma\":4,\"mb\":3,"
+                         "\"tm\":1,\"ms\":7,\"cf\":0,\"op\":1.5},\"members\":[]}}", out, sizeof out);
+        CHECK(loctun_hostmig_rules(N.tun, rs, hx, &seq) == 3 && seq == seq0 + 1 && rs[2] == 4 && rs[5] == 7 && hx[0] == 12000,
+              "W540: ungueltige rules (Sitze 0, Mission 0x18, Feld fehlt, keine ganze Zahl) aendern nichts");
+        loctun_test_line(N.tun, 0, "{\"t\":\"lobby_state\",\"lobby\":{\"id\":4,\"host_migration\":true,\"rules\":{"
+                         "\"fa\":2,\"fb\":3,\"ma\":5,\"mb\":5,\"tm\":0,\"ms\":3,\"cf\":0,\"op\":0,\"hx\":\"77/3/0/10/150\"},"
+                         "\"members\":[{\"client_id\":5,\"pilot\":\"Alpha\",\"host\":true},{\"client_id\":7,\"pilot\":\"Me\","
+                         "\"host\":false}]}}", out, sizeof out);
+        CHECK(loctun_hostmig_rules(N.tun, rs, hx, &seq) == 1 && seq == seq0 + 2 && rs[0] == 2 && rs[5] == 3 && hx[0] == 0,
+              "W540: Spielzeit ausserhalb des Bereichs -> hx ungueltig, Regeln gelten");
+        {
+            static const char *const bad[] = {"12000/3/0/10", "12000/3/0/10/150/1", "12000/3/0/10/150x", "12000/-1/0/10/150",
+                                              "12000/3/0/10/99999999", "a/3/0/10/150", ""};
+            int k, okb = 1;
+            for (k = 0; k < (int)(sizeof bad / sizeof bad[0]); k++) {
+                char ln[400];
+                _snprintf_s(ln, sizeof ln, _TRUNCATE,
+                            "{\"t\":\"lobby_state\",\"lobby\":{\"id\":4,\"rules\":{\"fa\":0,\"fb\":1,\"ma\":4,\"mb\":3,"
+                            "\"tm\":1,\"ms\":7,\"cf\":0,\"op\":1,\"hx\":\"%s\"},\"members\":[{\"client_id\":5,"
+                            "\"pilot\":\"Alpha\",\"host\":true}]}}", bad[k]);
+                loctun_test_line(N.tun, 0, ln, out, sizeof out);
+                okb = okb && loctun_hostmig_rules(N.tun, rs, hx, &seq) == 1 && hx[0] == 0;
+            }
+            CHECK(okb, "W540: kaputtes hx (zu kurz, zu lang, Rest, negativ, zu gross, kein Wert) -> nur S");
+        }
+    }
     loctun_test_line(N.tun, 0, "{\"t\":\"host_changed\",\"lobby_id\":4,\"host\":0,\"pilot\":\"X\",\"old\":5,\"reason\":\"left\"}",
                      out, sizeof out);
     loctun_test_line(N.tun, 0, "{\"t\":\"host_changed\",\"lobby_id\":4,\"host\":\"7\",\"old\":5}", out, sizeof out);
@@ -5383,10 +5972,40 @@ static void t_hostmig(void)
           "W520: Namen ohne Steuerzeichen");
     CHECK(!loctun_hostmig_poll(N.tun, &ev), "W520: Ereignis genau einmal");
     CHECK(loctun_hostmig_info(N.tun, &mig, &autoh, &sme, &amh) && amh == 1, "W520: danach ist dieser Client Host");
+    CHECK(ev.rules_seq > 0, "W540: Ereignis nennt den Regel-Zaehler beim Wechsel");
+    { /* W540: Code-Lobby, dieser Client Host, Spiel bietet an (0x22) -> Regeln + Spielzeit per lobby_update (nach 1 s Ruhe) */
+        int i, got = 0;
+        InterlockedExchange(&N.pub_w[0], (LONG)(0u | (1u << 8) | (4u << 16) | (4u << 24)));
+        InterlockedExchange(&N.pub_w[1], (LONG)(1u | (9u << 8)));
+        InterlockedExchange(&N.pub_w[3], 12000);
+        InterlockedExchange(&N.pub_w[4], 3);
+        InterlockedExchange(&N.pub_w[5], 0);
+        InterlockedExchange(&N.pub_w[6], 10);
+        InterlockedExchange(&N.pub_w[7], 150);
+        InterlockedExchange(&N.pub_w[2], (LONG)(0x05u | 0x1000000u));
+        loctun_test_line(N.tun, 0, NULL, out, sizeof out);
+        CHECK(!strstr(out, "lobby_update"), "W540: ohne angebotenes Match keine Regeln");
+        InterlockedExchange(&N.pub_w[2], (LONG)(0x22u | (1u << 8) | 0x1000000u));
+        for (i = 0; i < 30 && !got; i++) {
+            loctun_test_line(N.tun, 0, NULL, out, sizeof out);
+            got = strstr(out, "\"t\":\"lobby_update\"") != NULL;
+            if (!got) Sleep(100);
+        }
+        CHECK(got && strstr(out, "\"ms\":9") && strstr(out, "\"ma\":4") && strstr(out, "\"tm\":1") && strstr(out, "\"hx\":\"12000/3/0/10/150\"") &&
+                  !strstr(out, "127."), "W540: Code-Lobby als Host -> lobby_update mit Regeln und Spielzeit (ohne Adresse)");
+        loctun_test_line(N.tun, 0, NULL, out, sizeof out);
+        CHECK(!strstr(out, "lobby_update"), "W540: unveraenderte Regeln nicht erneut");
+    }
     loctun_test_line(N.tun, 0, "{\"t\":\"host_changed\",\"lobby_id\":4,\"host\":9,\"pilot\":\"Z\",\"old\":7,\"reason\":\"auto\"}",
                      out, sizeof out);
     CHECK(loctun_hostmig_poll(N.tun, &ev) && ev.me_new == 0 && ev.me_old == 1 && ev.reason == 3,
           "W520: Auto-Host -> dieser Client gibt den Host ab");
+    InterlockedExchange(&N.pub_w[0], (LONG)(0u | (1u << 8) | (5u << 16) | (4u << 24))); /* Regeln geaendert */
+    loctun_test_line(N.tun, 0, NULL, out, sizeof out);
+    Sleep(1600);
+    loctun_test_line(N.tun, 0, NULL, out, sizeof out);
+    CHECK(!strstr(out, "lobby_update"), "W540: nicht mehr Host -> keine Regeln");
+    InterlockedExchange(&N.pub_w[2], 0);
     loctun_test_line(N.tun, 0, "{\"t\":\"host_changed\",\"lobby_id\":4,\"host\":5,\"old\":9,\"reason\":\"lost\"}", out, sizeof out);
     CHECK(loctun_hostmig_poll(N.tun, &ev) && ev.reason == 2 && !ev.me_new && !ev.me_old && ev.host[0] == 0,
           "W520: Host verloren, Mitspieler, fehlender Name = leer");
@@ -5683,6 +6302,7 @@ int main(int argc, char **argv)
             sec_unit_tests();
             w454_lan_unit_tests(); /* W454: LAN-Kern (Vektoren, Fuzz) */
             w519_hold_unit_tests(); /* W519 STALLHOLD */
+            w555_solo_unit_tests(); /* W555 SOLO-MODE */
             vector_tests(argv[i + 1], 1);
             printf("loc_net_selftest --vectors: %d/%d OK\n", s_ok, s_n);
             return s_ok == s_n ? 0 : 1;
@@ -5766,6 +6386,7 @@ int main(int argc, char **argv)
     t_netrep(); /* W496 NET-TELEMETRY */
     t_hostmig(); /* W520 HOSTMIG */
     t_hostmig_prog(); /* W520: Neuaufbau-Ablaeufe */
+    t_hostmig_mem(); /* W540 HOSTMIG-MEM: Treiber im Lobby-Verteiler */
 
     /* --- Portabbildung --- */
     CHECK(locnet_port_out(&A, ip4("127.0.0.23"), 1202) == 35202, "Port 1202 -> Basis des Mitspielers");
@@ -6009,8 +6630,10 @@ int main(int argc, char **argv)
     w420_rule_tests(); /* W420 LOC-CLIPDUMP: Match-Regel */
     w440_las_tests();  /* W440 LOC-LOBBY-MODES: Durchsetzungsregel */
     w443_llv_tests();  /* W443 LOC-LOBBY-LIST: Zuordnung Zeile <-> Lobby */
+    w541_unit_tests(); /* W541 MENU-WIDGET */
     w454_lan_unit_tests(); /* W454 LOC-LAN-MODE: LAN-Kern */
     w519_hold_unit_tests(); /* W519 STALLHOLD: Stillstand im Spielstrom halten */
+    w555_solo_unit_tests(); /* W555 SOLO-MODE */
     pause_net_tests(); /* W357 */
     printf("loc_net_selftest: %d/%d OK\n", s_ok, s_n);
     return s_ok == s_n ? 0 : 1;

@@ -34,6 +34,8 @@ int sb_lang_w(const char *key, wchar_t *out, int cap);
 /* Warn-Callback bei fehlendem Schluessel (einmal je Schluessel, NULL =
  * still). Client: HLOG_W; Launcher: Debug-Ausgabe. */
 void sb_lang_set_warn(void (*cb)(const char *key));
+/* W543: Anzahl englischer Eintraege (eingebaut bzw. mit SB_LANG_EN_FILE aus lang/en.lang; 0 = Datei fehlt). */
+unsigned sb_lang_en_count(void);
 
 #ifdef __cplusplus
 }

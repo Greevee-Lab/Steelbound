@@ -113,3 +113,232 @@ static int hm_decide(int rb, int ls, int me_new, int me_old, int reason, int run
     return me_old ? HM_ACT_NONE : HM_ACT_PEND;
 }
 
+/* ====================================================================== W540 HOSTMIG-MEM
+ * Host-Wechsel direkt im Spielspeicher, ohne Menue-Pad (BERICHT_M2 „W540“, LOC_BOOT §101). Die Lobby-Schleife des
+ * Spiels (FUN_00057DA0) ruft je Bild den Zustandsverteiler FUN_00057710(Menue-Ergebnis) auf; ein Hook an diesem Aufruf
+ * setzt waehrend eines Wechsels das Menue-Ergebnis, das der Spieler sonst per Taste erzeugen wuerde. Die Zustaende
+ * laufen damit ueber die eigenen Handler des Spiels (Netz neu, Session anlegen, Beitritt) - dieselben Zweige, die auch
+ * die Entwickler-Automatik des Originals (G+0x17, FUN_0004FA10) ohne Eingabe nimmt.
+ *   neuer Host: alten Host fallen lassen (FUN_000511E0(7,0) = Stillegrenze), 0x31 -> Param 0x1D (Zustand 1: Netz neu)
+ *               -> 2: Param 2 (Create) -> 3: Param 7 -> 4: Regeln des ersten Hosts nach S (G+0x5624) + Spielzeit,
+ *               Param 4 -> FUN_00052CA0 + 0x22 (Match angeboten).
+ *   Mitspieler: alten Host fallen lassen, 0x31 -> 1 -> 2: Param 3 (Suche, Typ 1) -> 5: Antwort des neuen Hosts in der
+ *               Suchliste -> Fenster sofort beenden (sonst Typ 1 erneut) -> 6: Eintrag des neuen Hosts (XNADDR.ina =
+ *               dessen vip), Seite wie zuvor, Param 5 -> FUN_00058120 (Typ 3) -> 0x24 -> 0x2D -> 0x2E.
+ * Reine Entscheidung (kein Spielzugriff, im loc_net_selftest geprueft); loc_hostmig.c fuehrt die Aktionen aus. */
+enum { HMM_NONE = 0, HMM_NEW = 1, HMM_JOIN = 2, HMM_ACCEPT = 3 };
+enum {
+    HMM_A_DROP = 0x001,         /* alten Host (Platz 0) entfernen: FUN_000511E0(7, 0) */
+    HMM_A_RULES = 0x002,        /* Regeln des ersten Hosts nach S und Spielzeit schreiben */
+    HMM_A_SEARCH_END = 0x004,   /* Antwortfenster der Suche beenden (G+0x51B4 = 0x5B) */
+    HMM_A_SEARCH_AGAIN = 0x008, /* Suche erneut senden (FUN_00053DD0) und Fenster neu beginnen */
+    HMM_A_PICK = 0x010,         /* Eintrag des neuen Hosts waehlen (G+0x55E5) und Seite setzen */
+    HMM_A_RESTART = 0x020,      /* kein passender Eintrag: Lobby-Netz neu, neue Suche (FUN_0005CCD0) */
+    HMM_A_DONE = 0x040,         /* fertig (neuer Host bietet an / beim neuen Host in der Lobby) */
+    HMM_A_FAIL = 0x080,         /* gescheitert -> Hinweis „von Hand weiter“ */
+    HMM_A_WAIT = 0x100,         /* Match/Start/Ergebnis: warten, Zeitgrenze ruht */
+    HMM_A_FLIP = 0x200          /* Seite voll: andere Seite versuchen */
+};
+/* Zeiten in Lobby-Bildern: die Lobby-Schleife des Spiels laeuft mit ~30 Bildern/s (Labor W540 M1). */
+#define HMM_T_LOBBY 900    /* ~30 s aktiver Ablauf bis „gescheitert“ */
+#define HMM_T_POST 2700    /* nach dem Match (Spieler kommen nacheinander ins MatchMaking): ~90 s */
+#define HMM_JOIN_WAIT 10   /* Mitspieler sucht ~0,3 s nach dem Wechsel (der neue Host braucht ~7 Bilder bis 0x22) */
+#define HMM_RULES_WAIT 30  /* neuer Host wartet hoechstens ~1 s auf die Regeln aus dem Lobby-Zustand */
+#define HMM_RESEND 15      /* Suche alle ~0,5 s erneut, solange der neue Host nicht antwortet */
+#define HMM_SEARCH_MAX 300 /* hoechstens ~10 s im Suchfenster, danach Fenster normal auslaufen lassen */
+#define HMM_RETRY_MAX 12   /* Neustarts der Suche (0x26 / kein passender Eintrag) */
+#define HMM_ACCEPT_T 1800  /* neuer Host: Beitritte ~60 s lang annehmen, auch wenn die Regel „Bestaetigung“ an ist */
+
+typedef struct {
+    int role;      /* HMM_* */
+    int ls;        /* Lobby-Zustand G+0x15 */
+    int host_flag; /* G+0x18 */
+    int slot0;     /* Platz 0 (Host der Session) verbunden */
+    int dropped;   /* alter Host schon entfernt */
+    int in_state;  /* Bilder im aktuellen Zustand (0 = erstes Bild) */
+    int active;    /* Bilder aktiver Ablauf (ohne Wartezeit im Match) */
+    int post;      /* Wechsel kam im bzw. nach dem Match */
+    int rules_ok;  /* Regeln bereit (frisch nach dem Wechsel oder Wartezeit vorbei) */
+    int pick;      /* Index des neuen Hosts in der Suchliste, -1 = keiner */
+    int joined;    /* Beitrittsanfrage gesendet (0x24 gesehen) */
+    int retries;   /* Neustarts der Suche */
+    int flips;     /* Seitenwechsel nach „voll“ */
+    int confirm;   /* Regel Bestaetigung (S[6]) an */
+} hmm_in;
+typedef struct {
+    int param;    /* Menue-Ergebnis fuer FUN_00057710, -1 = unveraendert */
+    unsigned act; /* HMM_A_* */
+    const char *why;
+} hmm_out;
+
+static void hmm_step(const hmm_in *in, hmm_out *o)
+{
+    int ls = in->ls;
+    o->param = -1;
+    o->act = 0;
+    o->why = "";
+    if (in->role == HMM_ACCEPT) { /* neuer Host nach dem Anlegen: Beitritte der uebrigen annehmen */
+        if (ls == 0x23 && in->confirm) {
+            o->param = 0x0F;
+            o->why = "Beitritt annehmen";
+        }
+        return;
+    }
+    if (in->role != HMM_NEW && in->role != HMM_JOIN) return;
+    /* Match, Start (Mesh, VT-Wahl), Ergebnis/Debriefing, Live/Chat: das Spiel macht selbst weiter; danach ab 0x31 bzw.
+     * MatchMaking (0x01/0x02) */
+    if (ls >= 0x49 || (ls >= 0x32 && ls <= 0x36) || ls == 0x2F || ls == 0x30 || ls < 0 || (ls >= 0x07 && ls <= 0x21)) {
+        o->act = HMM_A_WAIT;
+        o->why = "warten";
+        return;
+    }
+    if (in->active > (in->post ? HMM_T_POST : HMM_T_LOBBY)) {
+        o->act = HMM_A_FAIL;
+        o->why = "Zeitgrenze";
+        return;
+    }
+    switch (ls) {
+    case 0x2D:
+    case 0x2E:
+        if (in->role == HMM_JOIN && in->joined && ls == 0x2E && !in->host_flag && in->slot0) {
+            o->act = HMM_A_DONE;
+            o->why = "beim neuen Host in der Lobby";
+        } else if (!in->host_flag && in->slot0 && !in->dropped && !in->joined) {
+            o->act = HMM_A_DROP;
+            o->why = "alten Host entfernen";
+        }
+        return;
+    case 0x31:
+        o->param = 0x1D;
+        o->why = "Meldung bestaetigen";
+        return;
+    case 0x01:
+        return; /* Netz neu, das Spiel geht selbst nach 2 */
+    case 0x02:
+        if (in->role == HMM_NEW) {
+            if (in->rules_ok) {
+                o->param = 2;
+                o->why = "Match erstellen";
+            }
+        } else if (in->in_state >= HMM_JOIN_WAIT) {
+            o->param = 3;
+            o->why = "Match suchen";
+        }
+        return;
+    case 0x03:
+        o->param = in->role == HMM_NEW ? 7 : 1;
+        o->why = in->role == HMM_NEW ? "Mission bestaetigen" : "zurueck";
+        return;
+    case 0x04:
+        if (in->role == HMM_NEW) {
+            o->act = HMM_A_RULES;
+            o->param = 4;
+            o->why = "Regeln uebernehmen, anlegen";
+        } else {
+            o->act = HMM_A_FAIL;
+            o->why = "Regel-Menue als Mitspieler";
+        }
+        return;
+    case 0x22:
+    case 0x23:
+        if (in->role == HMM_NEW) {
+            o->act = HMM_A_DONE;
+            o->why = "Match angeboten";
+        } else {
+            o->act = HMM_A_FAIL;
+            o->why = "eigenes Match als Mitspieler";
+        }
+        return;
+    case 0x05:
+        if (in->role != HMM_JOIN) return;
+        if (in->pick >= 0) {
+            o->act = HMM_A_SEARCH_END;
+            o->why = "neuer Host gefunden";
+        } else if (in->in_state > 0 && in->in_state < HMM_SEARCH_MAX && in->in_state % HMM_RESEND == 0) {
+            o->act = HMM_A_SEARCH_AGAIN;
+            o->why = "Suche erneut";
+        }
+        return;
+    case 0x06:
+        if (in->role != HMM_JOIN) return;
+        if (in->pick >= 0) {
+            o->act = HMM_A_PICK;
+            o->param = 5;
+            o->why = "beitreten";
+        } else if (in->retries >= HMM_RETRY_MAX) {
+            o->act = HMM_A_FAIL;
+            o->why = "neuer Host nicht in der Liste";
+        } else {
+            o->act = HMM_A_RESTART;
+            o->why = "neuer Host nicht in der Liste - neu suchen";
+        }
+        return;
+    case 0x26:
+        if (in->role != HMM_JOIN) return;
+        if (in->retries >= HMM_RETRY_MAX) {
+            o->act = HMM_A_FAIL;
+            o->why = "keine Treffer";
+        } else {
+            o->param = 0x12;
+            o->why = "keine Treffer - neu suchen";
+        }
+        return;
+    case 0x24:
+        return; /* wartet auf die Antwort des neuen Hosts */
+    case 0x29:
+        if (in->flips >= 1) {
+            o->act = HMM_A_FAIL;
+            o->why = "beide Seiten voll";
+        } else {
+            o->act = HMM_A_FLIP;
+            o->param = 0x17;
+            o->why = "Seite voll - andere Seite";
+        }
+        return;
+    default: /* 0x00, 0x25, 0x27, 0x28, 0x2A-0x2C, 0x44-0x48 u. a.: abgelehnt, abgebrochen oder unerwartet */
+        o->act = HMM_A_FAIL;
+        o->why = "unerwarteter Lobby-Zustand";
+        return;
+    }
+}
+
+/* Index des neuen Hosts in der Suchliste: XNADDR.ina (Eintrag +0x18) = dessen vip; ohne bekannte vip nur bei genau
+ * einem Eintrag. */
+static int hmm_pick(const unsigned *ina, int n, unsigned vip)
+{
+    int i;
+    if (n <= 0) return -1;
+    if (vip) {
+        for (i = 0; i < n; i++)
+            if (ina[i] == vip) return i;
+        return -1;
+    }
+    return n == 1 ? 0 : -1;
+}
+
+#include "loc_hostmig_rules.h" /* W540: hmm_rules_ok, hmm_pt_ok (auch im Transport) */
+
+/* Seite beim Wiederbeitritt (0 = A, 1 = B): der neue Host behaelt seine Seite; ein Mitspieler bleibt auf seiner bisherigen
+ * Seite, ausser die andere Seite ist beim neuen Host leer (Spielerzahlen je Seite aus dessen Host-Info, Suchlisten-Eintrag
+ * +0x54/+0x55) - sonst stuende z. B. nach dem Weggang eines allein spielenden Hosts jeder auf derselben Seite und BEGIN
+ * ginge nicht (Labor W540 M2). Ohne bekannte Seite: die Seite mit weniger Spielern (gleich: A). */
+static int hmm_side(int prev, int ca, int cb)
+{
+    if (prev != 0 && prev != 1) return ca <= cb ? 0 : 1;
+    if ((prev ? ca : cb) == 0 && (prev ? cb : ca) > 0) return !prev;
+    return prev;
+}
+
+/* W540: Entscheidung mit Wechsel im Spielspeicher (loc_hostmig_mem=1, ohne loc_hostmig_rebuild). Lobby, Meldung 0x31,
+ * MatchMaking, Start, Match und Ergebnis -> HM_ACT_MEM (neuer Host bzw. Mitspieler); Auto-Host-Abgabe und der
+ * abgebende Host wie W523. *desc = Toast-Beschreibung. */
+enum { HM_ACT_MEM = 5 };
+static int hm_decide_mem(int rb, int mem, int ls, int me_new, int me_old, int reason, int run, const char **desc)
+{
+    if (rb || !mem || reason == 3 || me_old) return hm_decide(rb, ls, me_new, me_old, reason, run, desc);
+    if (ls >= 0x49 || (ls >= 0x32 && ls <= 0x35) || ls == 0x2F || ls == 0x30)
+        *desc = "loc.hostmig_mem_inmatch_d"; /* Start/Match/Ergebnis: danach automatisch */
+    else
+        *desc = me_new ? "loc.hostmig_mem_new_d" : "loc.hostmig_mem_d";
+    return HM_ACT_MEM;
+}

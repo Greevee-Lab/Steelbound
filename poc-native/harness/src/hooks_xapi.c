@@ -58,6 +58,16 @@ u32 __stdcall hook_XLaunchNewImageA(u32 pPath, u32 flags)
                g_cfg.xlaunch_self == 2 ? "ENDE" : "NEUSTART");
         sb_relaunch_exec(path); /* kehrt nur bei Fehlschlag zurueck */
     }
+    if (!pPath && g_sba_loc && g_cfg.xlaunch_self && g_cfg.loc_dash_relaunch) {
+        /* W548 (#120/#140): LoC "Your Xbox console cannot connect to Xbox Live ... A = troubleshooter" ruft
+         * @0x1C86C XLaunchNewImageA(NULL, LD) (Dashboard, Netzwerk-Einstellungen), nachdem es Spiel-Threads angehalten
+         * und Netz/Ton heruntergefahren hat (0x12A3FC je Thread, 0x119860, 0x8AEB0). Ignorieren liess das Spiel stehen
+         * (Tester: "A friert ein", 27 Wiederholungen). Ein Dashboard gibt es im Client nicht -> wie die Rueckkehr vom
+         * Dashboard: Neustart zum Titel (xlaunch_self=1) bzw. sauberes Ende (2). loc_dash_relaunch=0 = alt. */
+        HLOG_W("XLAUNCH: LoC verlangt das Dashboard (kein Dashboard im Client) -> %s",
+               g_cfg.xlaunch_self == 2 ? "ENDE" : "NEUSTART zum Titel");
+        sb_relaunch_exec("D:\\default.xbe"); /* kehrt nur bei Fehlschlag zurueck */
+    }
     HLOG_W("XLAUNCH XLaunchNewImageA('%s', flags=0x%X) <- 0x%p -> IGNORIERT",
            path, flags, ret);
     if (!pPath) {

@@ -52,6 +52,7 @@ int sb_gamever_loc_variant(const char *sha256_hex);
  * Gross/Klein egal) oder -1 = unbekannt. sb_gamever_family_sha/_name:
  * SHA (klein) bzw. Kurzname "Europe"/"USA" zum Index (NULL ausserhalb). */
 #define SB_GAMEVER_FAMILY "steel-battalion"
+#define SB_GAMEVER_LOC_FAMILY "line-of-contact" /* W539 LOC-TEXPACK: Texturpakete fuer LoC (alle bekannten LoC-Fassungen) */
 int sb_gamever_family_count(void);
 int sb_gamever_family_idx(const char *sha256_hex);
 const char *sb_gamever_family_sha(int i);

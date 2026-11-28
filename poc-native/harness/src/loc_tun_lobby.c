@@ -3,6 +3,7 @@
  * Relays und Wegwahl (route), peer_info, lobby_state, Lobby betreten, steelnet-Chat, Zeilenleser lb_on_line,
  * Steuerkanal-Zyklus lb_poll, Relay-/Bindungs-Antworten (SBN) auf dem UDP-Socket. ONLINE-Pfad (vgl. LAN, §W464). */
 #include "loc_tun_int.h"
+#include "loc_hostmig_rules.h" /* W540 */
 
 /* ====================================================================== Treffpunkt (steelnet) */
 /* --- Mini-JSON (nur fuer die Antworten unseres eigenen Dienstes, mit Grenzpruefung) --- */
@@ -1005,6 +1006,33 @@ static void hm_on_state(loctun *t, const char *lb, const char *lbe)
     t->hm_auto = hm_true(v, ve);
     v = js_get(lb, lbe, "suggest", &ve);
     t->hm_sugg = (js_num(v, ve, &x) && x > 0 && x <= 4294967295.0) ? (uint32_t)x : 0;
+    { /* W540 HOSTMIG-MEM: Regeln des Hosts (rules aus lobby_create/lobby_update; nur der Host setzt sie). Gilt nur, wenn
+       * alle Spielfelder da und im Wertebereich des Originals sind; Spielzeit optional. */
+        static const char *const k8[8] = {"fa", "fb", "ma", "mb", "tm", "ms", "cf", "op"};
+        const char *ru, *rue;
+        uint8_t rs[8];
+        int i, ok = 1;
+        ru = js_get(lb, lbe, "rules", &rue);
+        for (i = 0; i < 8 && ok && ru; i++) {
+            double x = 0;
+            v = js_get(ru, rue, k8[i], &ve);
+            ok = js_num(v, ve, &x) && x >= -128.0 && x <= 255.0 && x == (double)(int)x;
+            rs[i] = ok ? (uint8_t)(int)x : 0;
+        }
+        if (ru && ok && hmm_rules_ok(rs)) {
+            char hs[72], tail = 0;
+            long hx[5];
+            v = js_get(ru, rue, "hx", &ve);
+            memcpy(t->hm_rs, rs, 8);
+            t->hm_hx_ok = v && js_str(v, ve, hs, sizeof hs) &&
+                          sscanf_s(hs, "%ld/%ld/%ld/%ld/%ld%c", &hx[0], &hx[1], &hx[2], &hx[3], &hx[4], &tail, 1) == 5 &&
+                          hmm_hx_ok(hx);
+            if (t->hm_hx_ok) memcpy(t->hm_hx, hx, sizeof hx);
+            else memset(t->hm_hx, 0, sizeof t->hm_hx);
+            t->hm_rules_ok = 1;
+            t->hm_rules_seq++;
+        }
+    }
     v = js_get(lb, lbe, "members", &ve);
     t->hm_nmem = 0;
     for (el = js_arr_first(v, ve); el; el = js_arr_next(el, ve, NULL)) {
@@ -1043,9 +1071,12 @@ static void hm_on_changed(loctun *t, const char *m, const char *e)
     ev.reason = strcmp(why, "auto") == 0 ? 3 : strcmp(why, "lost") == 0 ? 2 : 1;
     ev.me_new = ev.host_cid == t->my_cid;
     ev.me_old = ev.old_cid != 0 && ev.old_cid == t->my_cid;
+    ev.rules_seq = t->hm_rules_seq; /* W540: Regeln danach (lobby_state nach host_changed) gelten als frisch */
     t->hm_host = ev.host_cid;
     t->hm_gone_sent = 0;
     t->hm_hand_sent = 0;
+    memset(t->hm_ru_sig, 0, sizeof t->hm_ru_sig); /* W540: ein neuer Host meldet die Regeln erneut */
+    t->hm_ru_chg = 0;
     if (t->pub) { /* W373: oeffentliche Lobby - der neue Host veroeffentlicht (lobby_update), der alte nicht mehr */
         t->pub_host = ev.me_new;
         t->pub_started = 0;
@@ -1069,6 +1100,32 @@ int loctun_hostmig_poll(loctun *t, loctun_hostmig_ev *ev)
     }
     LeaveCriticalSection(&t->cs);
     return r;
+}
+
+int loctun_hostmig_rules(loctun *t, uint8_t s[8], long hx[5], unsigned *seq)
+{
+    int r;
+    if (!t) return 0;
+    EnterCriticalSection(&t->cs);
+    r = t->hm_rules_ok ? (t->hm_hx_ok ? 3 : 1) : 0;
+    if (s) memcpy(s, t->hm_rs, 8);
+    if (hx) memcpy(hx, t->hm_hx, sizeof t->hm_hx);
+    if (seq) *seq = t->hm_rules_seq;
+    LeaveCriticalSection(&t->cs);
+    return r;
+}
+
+uint32_t loctun_hostmig_host_vip(loctun *t)
+{
+    uint32_t v = 0;
+    if (!t) return 0;
+    EnterCriticalSection(&t->cs);
+    if (t->hm_host && t->hm_host != t->my_cid) {
+        tlink *L = tl_link_by_cid(t, t->hm_host, 0);
+        if (L) v = L->vip;
+    }
+    LeaveCriticalSection(&t->cs);
+    return v;
 }
 
 int loctun_hostmig_info(loctun *t, int *mig, int *autoh, int *sugg_me, int *am_host)
@@ -1478,6 +1535,8 @@ static void lb_on_line_x(loctun *t, const char *m, const char *e, double now)
         if (t->rs_count && js_num(v, ve, &rx) && rx >= 0 && rx <= 9007199254740992.0) lb_rs_ack(t, (uint64_t)rx);
     } else if (strcmp(typ, "chat") == 0 || strcmp(typ, "chat_sub") == 0 || strcmp(typ, "chat_status") == 0) {
         lb_on_snchat(t, typ, m, e); /* W446 */
+    } else if (strcmp(typ, "menu_info") == 0) { /* W541 MENU-WIDGET */
+        mi_on_line(t, m, e, now);
     } else if (strcmp(typ, "lobby_list") == 0 && t->pub) { /* W373 */
         pub_on_list(t, m, e, now);
     } else if (strcmp(typ, "lobby_list") == 0 && !t->lb_joined) {
@@ -1549,6 +1608,7 @@ static void lb_on_line_x(loctun *t, const char *m, const char *e, double now)
     } else if (strcmp(typ, "error") == 0) {
         char code[32] = "";
         if (t->live && lv_on_error(t, m, e)) return; /* W482: Antwort auf eine Live-Anfrage (ref lv<n>) */
+        if (mi_on_error(t, m, e, now)) return;         /* W541: Antwort auf menu_info (ref mi<n>) */
         v = js_get(m, e, "code", &ve);
         js_str(v, ve, code, sizeof code);
         tl_logf(t, "LOCLOBBY: Fehler vom Treffpunkt: %s", code);
@@ -1581,6 +1641,16 @@ static void lb_on_line_x(loctun *t, const char *m, const char *e, double now)
             tl_logf(t, "LOCVER: Treffpunkt verlangt Client-Version %s (eigene %s) - Online-Spiel aus", nv[0] ? nv : "?",
                     SB_NET_VERSION);
             lb_close(t, code, now);
+            t->lb_next_try = now + 600000.0;
+            return;
+        }
+        if (strcmp(code, "session_replaced") == 0) {
+            /* W545: dasselbe Konto hat sich an anderer Stelle neu angemeldet (zweite Instanz) - der Dienst schliesst
+             * diese Verbindung gleich. Nicht fortsetzen und nicht sofort neu anmelden: der neue Einstieg wuerde die
+             * andere Instanz verdraengen und die dann wieder uns (Ping-Pong im Feld 26.11.). Neuer Versuch in 10 min. */
+            tl_logf(t, "LOCLOBBY: Konto an anderer Stelle angemeldet - keine automatische Neuverbindung (10 min)");
+            lb_close(t, code, now);
+            strcpy_s(t->lb_err, sizeof t->lb_err, "replaced");
             t->lb_next_try = now + 600000.0;
             return;
         }
@@ -1752,6 +1822,8 @@ void lb_poll(loctun *t, double now)
     if (t->my_cid && (now - t->lb_bind_last >= (t->bound ? 25000.0 : 300.0))) lb_bind(t, now);
     if (t->live_cap) pub_live_mode_tick(t, now); /* W501 ONLINE-BOTH: System Link <-> Xbox Live */
     if (t->pub && t->my_cid) pub_tick(t, now); /* W373 */
+    if (t->my_cid) mi_tick(t, now);            /* W541 MENU-WIDGET */
+    if (!t->pub && t->my_cid) pub_code_rules_tick(t, now); /* W540 HOSTMIG-MEM */
     lb_snchat_tick(t);                         /* W446 */
     if (t->lb_s == INVALID_SOCKET) return;
     if (t->my_cid && !t->pub && !t->lb_joined && t->lb_listed == 0 &&
@@ -1915,13 +1987,14 @@ int loctun_test_resume(loctun *t, int op, uint32_t arg, char *out, int cap)
         _snprintf_s(out, (size_t)cap, _TRUNCATE,
                     "susp=%d st=%d cid=%u count=%d rx=%llu base=%llu qn=%d tok=%08x udp=%02x%02x%02x%02x bctr=%llu bound=%d "
                     "links=%d valid=%d sid=%08x ktx=%p pub=%02x%02x%02x%02x lobby=%d joined=%d dl=%d hint=%d relink=%d bye=%d "
-                    "gh=%d",
+                    "gh=%d ntry=%d err=%s",
                     t->rs_susp, t->lb_state, t->my_cid, t->rs_count, (unsigned long long)t->rs_rx,
                     (unsigned long long)t->rs_base, t->rs_qn, w500_fnv(t->rs_tok), t->udp_key[0], t->udp_key[1], t->udp_key[2],
                     t->udp_key[3], (unsigned long long)t->bctr, t->bound, nl, nv, L0 ? L0->e2e.sid : 0,
                     L0 ? L0->e2e.ktx : NULL, t->my_pub[0], t->my_pub[1], t->my_pub[2], t->my_pub[3],
                     loctun_lobby_state(t), t->lb_joined, t->rs_susp ? (int)(t->rs_deadline - t->rs_since) : 0, t->rs_hint,
-                    loctun_relink_state(t), t->lb_bye, L0 ? L0->gone_hint : -1);
+                    loctun_relink_state(t), t->lb_bye, L0 ? L0->gone_hint : -1,
+                    (int)((t->lb_next_try - now) / 1000.0), t->lb_err[0] ? t->lb_err : "-"); /* W545 */
         break;
     case 5:
         t->rs_deadline = now - 1.0;

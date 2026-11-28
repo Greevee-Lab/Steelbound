@@ -22,6 +22,8 @@ typedef struct {
     char loc_net_peers[512]; /* W286: Mitspieler "ip[:basis],..." ("auto" = 127.0.0.2-127.0.0.9 ohne sich selbst); nur Loopback/privat */
     int loc_net_rtt;      /* W286: gemeldete QoS-Rundlaufzeit in ms (XNetQosLookup, Standard 10) */
     int gpu_pref; /* W370: 0 = Standardadapter (wie bisher), 1 = leistungsstaerkster Grafikchip (DXGI 1.6, Laptops mit zwei GPUs) */
+    int speed_guard; /* W550 (#97): 1 = Spieltempo/Zeitbasis messen (Logzeile SPEED je 10 s, nur Echtzeit + SB), Rueckfall auf die Systemuhr bei QPC-Abweichung (Standard); 0 = aus */
+    int speed_test_qpc; /* W550 TEST: gemessenen QPC-Faktor mit N/100 multiplizieren (Rueckfall pruefen), 0 = aus (Standard) */
     int loc_net_leave_reset; /* W350: 1 = Stromende (recv 0) eines Mitspielers meldet das Netz-HLE dem Spiel als WSAECONNRESET (Abgang wie XNet, Platz frei; Standard), 0 = recv 0 durchreichen (Geisterplatz) */
     int loc_net_nodelay;  /* W322: 1 = TCP_NODELAY auf den LoC-Spielverbindungen (kein Nagle-Stau ueber Strecken mit Laufzeit; Standard), 0 = Host-Standard */
     char loc_netsim[256]; /* W322 DIAG/TEST: Verzoegerungsstufe im Netz-HLE, z. B. "dsl", "eu-jp,nagle:0", "rtt:300,jitter:20" (leer = aus, Standard) */
@@ -119,6 +121,8 @@ typedef struct {
     int loc_chat_mission_lobby; /* W474: Lobby-Chat waehrend des Matchs (Standard 1) */
     int loc_chat_mission_team;  /* W474: Team-Chat waehrend des Matchs (Standard 1; ohne Team-Reiter wirkungslos) */
     int loc_lobby_join_delay; /* W446 TEST: Lobby erst N ms nach dem welcome betreten/anlegen (0 = sofort) */
+    int loc_dash_relaunch;    /* W548: LoC verlangt das Dashboard (Troubleshooter) -> Neustart zum Titel wie xlaunch_self (1), 0 = alt (ignorieren) */
+    int loc_xnaddr_wait_ms;   /* W548: XNetXnAddrToInAddr wartet so lange auf eine Mitspieler-Verbindung im Aufbau (6000, 0 = sofort Fehler wie vorher) */
     int loc_lobby_resume;     /* W500: Abriss der Treffpunkt-Verbindung -> Sitzung fortsetzen (1 = Standard, 0 = alter Neuaufbau) */
     int loc_ipv6;             /* W521: eigene globale IPv6-Adresse als Durchstich-Kandidat, IPv6 zuerst (1 = Standard, 0 = nur IPv4) */
     int loc_punch_legacy;     /* W521 TEST/Gegenprobe: 1 = Durchstich wie vor W521 */
@@ -129,6 +133,9 @@ typedef struct {
     int loc_hostmig_rebuild;  /* W523 HOSTMIG-SCOPE TEST/0.7.0 (Standard 0): Neuaufbau der Spiel-Session ueber die Menues nach
                                * einem Host-Wechsel in der Lobby bzw. nach dem Match und Auto-Host. 0 = 0.6.3: nur Hinweis, das
                                * Match laeuft weiter (Host-Wechsel im Match), Lobby bleibt bei steelnet, Neuaufbau von Hand */
+    int loc_hostmig_mem;      /* W540 HOSTMIG-MEM (Standard 1, wirkt nur mit loc_host_migration=1): Host-Wechsel in der Lobby bzw.
+                               * nach dem Match direkt im Spielspeicher (Lobby-Automat ohne Menue), Regeln des ersten Hosts.
+                               * 0 = Verhalten 0.6.3 (Hinweis, von Hand weiter); loc_hostmig_rebuild=1 hat Vorrang (TEST) */
     int loc_hostmig_test;     /* W520 TEST: Bilder aus den Ablaeufen (Taste *) */
     char loc_hostmig_prog_host[400]; /* W520 TEST: anderer Ablauf fuer den neuen Host ("" = eingebaut) */
     char loc_hostmig_prog_join[400]; /* W520 TEST: anderer Ablauf fuer die Mitspieler */
@@ -144,6 +151,7 @@ typedef struct {
     char loc_camp_spki[65];   /* W491: zusaetzlicher Pin (hex64) NUR fuer einen lokalen Test-Zugang (Loopback) */
     int loc_camp_faction_swap;/* W515 FACTIONSWAP (#110): 1 = Enlistment Office im Kampagnen-HQ in jedem Zug offen (Seitenwechsel jederzeit; Original nur Zug 3-6, FUN_000EF6B0 @0xEF73B), 0 = Original; nur loc_live=1 + loc_camp=1 */
     int loc_camp_min_side;    /* W492: Mindestzahl Piloten je Seite (1..3); 0 = nicht gesetzt -> Beta-Standard LOC_CAMP_BETA_MIN_SIDE (1); -1 = Original (Schluessel 0: Kampagne 3, sonst 1; FUN_000FC4B0); nur loc_live=1 */
+    int loc_solo_start;       /* W555 SOLO-MODE (#144): 1 = System-Link-Spiel allein startbar (nur offline, Ende durch Zeitlimit), Standard 0 */
     int loc_lan;              /* W454 LOC-LAN-MODE: 1 = LAN-Modus ohne steelnet (Entdeckung im lokalen Netz, mit loc_transport=udp) */
     char loc_lan_room[17];    /* W454: Raumname (leer = "LAN") */
     char loc_lan_pass[64];    /* W454: Raumpasswort (besser Umgebung SB_LAN_PASS, wie der Launcher; leer = ohne) */
@@ -161,10 +169,17 @@ typedef struct {
     int loc_net_auto;        /* W447 LOC-NET-AUTO: 1 = Netzmodus Auto (Standard): Profil Direkt/Rollback je Mission nach Ping
                                * (loc_rbn.h), nur wenn alle Auto wollen; 0 = Rollback fest (W386). Lockstep = loc_rb_input=0.
                                * Kurzform loc_net_mode=auto|rollback|lockstep */
+    int loc_auto_ls_rtt;     /* W562 NET-DEFAULT (#149): Auto waehlt Lockstep bis zu dieser groessten RTT (ms, Mittel + 2 Schwankung
+                               * wie rbn_rtt_max), darueber Rollback-Profil W447; Standard 500 (W570, vorher 400), 0 = aus (W447: nur Direkt/Rollback) */
     int loc_net_panel;       /* W447: 1 = kleines Panel in der Lobby (Netzmodus, Profil, Verzoegerung, Ping je Spieler, Modus) */
     int loc_lobby_widget;      /* W460 LOC-LOBBY-WIDGET (#95): 1 = Widget offene Lobbys im Hauptmenue/MatchMaking (rechts) */
     int loc_lobby_widget_test; /* W460 TEST: 1 = Bilder des Widgets, 2 = Widget ohne Menueerkennung (Lage pruefen) */
     int loc_lobby_widget_diag; /* W460 DIAG: 1 = Szene/Menue-Woerter bei Aenderung loggen (Seitenerkennung) */
+    int loc_menu_overview;     /* W541 MENU-WIDGET: 1 = Hauptmenue-Uebersicht (Kampagnenkarte links unten + Lobby-Uebersicht in
+                                * drei Bloecken rechts, steelnet menu_info; alter Dienst -> Lobbyliste W460); 0 = kein Widget
+                                * in den Menues (Launcher "Main menu overview"). Standard 1 */
+    char loc_menu_overview_key[8]; /* W541: Taste zum Ein-/Ausblenden in den Menues (F1-F12 ohne F10, "0" = keine), Standard F1 */
+    int loc_menu_overview_test; /* W541 TEST: 1 = Bilder der Uebersicht, 2 = ohne Menueerkennung (Lage pruefen) */
     int loc_net_panel_test;  /* W447 TEST: 1 = Bilder des Panels (W453: hoechstens 6, alle 10 s solange sichtbar), 2 = Panel auch ohne Mitspieler (Lage pruefen) */
     int loc_replay_help;     /* W457: 1 = Bedienhilfe im LoC-Replay-Viewer beim Start sichtbar (F1/replay_help schaltet) */
     int loc_replay_ctrl_test;/* W457 TEST: 1 = Titel-Demo als bedienbarer Replay-Viewer (Demo-Flag aus) + Bilder bei Zustandswechseln */
@@ -222,6 +237,12 @@ typedef struct {
     int loc_hud_predict;    /* W394 LOC-HUD-VIEW: HUD-Marken mit Weltbezug (Zielmarken, Lock-On-Rahmen, Kompass, Radar) zur vorgezeichneten eigenen Kamera zeichnen (nur Anzeige): 0 aus, 1 an (Standard) */
     int loc_view_perframe;  /* W394: Sicht/Fadenkreuz je Bild aus Maus bzw. Hebel vorzeichnen (nur Anzeige, Simulation tastet weiter je Tick ab): 0 aus, 1 an */
     int loc_vpf_repeat;     /* W505 ISSUE-106: mit Eingabeprofil (keine Legacy-Belegung) Vorschau-Rahmen = letzter eigener Satz, damit die Sicht je Bild weiterlaeuft statt in Tick-Stufen: 0 aus (alt), 1 an (Standard) */
+    int loc_nv_bloom;       /* W542 ISSUE-100: 1 = Enhanced-Bloom (bloom_strength/bloom_threshold) nur in der normalen LoC-Monitor-Komposition, Nachtsicht-Komposition mit Original-Bloom (Standard); 0 = alt */
+    int loc_trs_delay;      /* W561 TEST (nur mit loc_trs_diag Bit 128): beim ersten Baum-Draw je Spielbild N ms warten (1..200), Wettlauf-Probe; 0 = aus */
+    unsigned loc_trs_tex;   /* W561 DIAG: Textur (Xbox-Adresse) fuer loc_trs_diag Bit 16 (Aufrufer) bzw. Bit 32 (Matrix je Tick), z. B. 0x744100C = Baeume Mission 01 */
+    int loc_zft_diag;       /* W569 LOC-ZFIGHT DIAG (#150): Bit 1 = Zeilen LOCZFT (ZEnable-Rohwerte, Tiefenformat Geraet/RT), Bit 2 = Mehrlagen-Paare im Tick-Bild (LOCZFT pair/sum, D24-Abstand, Near/Far), Bit 4 = Paare gleicher Tick-N-Matrix im Zwischenbild (LOCZFT rep/inst, repsum/instsum) und Stichprobe der Folger (LOCZFT folger), Bit 16 = Folger im Zwischenbild nicht zeichnen (wo liegen sie?), Bit 32 = loc_zft_fix nur in geraden Ticks (Vorher/Nachher in einem Lauf), 0 = aus */
+    int loc_zft_fix;        /* W569 LOC-ZFIGHT FIX (#150): 1 = exakte Welt-Draws (nomatch/rawchg/reject) folgen im Zwischenbild dem gelerpten Draw mit derselben Tick-N-Matrix (Matrix N-1 eindeutig), dazu die von interp_pass exakt gemachten Durchgaenge; 0 = alt. Nur LoC, nur Zwischenbilder */
+    int loc_trs_diag;       /* W561 TREES-SKY DIAG: Bit 1 = Zeile LOCTRS cam je bewertetem Tick-Paar (Kamera der Welt, hoechstens 600), Bit 2 = nur waehrend pf_ring-Bildfolgen, Bit 4 = Zeile LOCTRS baum je Tick-Paar (Baum-Kandidaten, Weg Vortick->Tick N, groesster Ausreisser LOCTRS baum-top), Bit 64 = Zeile LOCTRS slot (beide Matrix-Puffer der vier Objektlisten, hoechstens 20 je 10 s), Bit 128 = Zeile LOCTRS race (Wettlauf-Probe je 200 Spielbilder, braucht loc_trs_tex), Bit 8 = Zeile LOCTRS bew je sichtbar bewegtem Kandidaten bei stehender Kamera (hoechstens 40 je 10-s-Fenster der Zeile baum561); 0 = aus. Zeile LOCINTERP baum561 (10 s) laeuft immer mit loc_tree_fix */
     int loc_vpf_test_profile; /* W505 TEST (nur mit Testfolge): Vorschau wie mit Eingabeprofil (Legacy-Akku-Vorschau aus), Vergleich alt/neu mit Legacy-Testfolgen */
     int loc_hud_diag;       /* W394 DIAG: Bit 1 HUD-Zensus mit Gegner im Bild (nur mit Testfolge), Bit 2 Zeilen LOCHUD/LOCVPF, Bit 4 Bild-Datei je Wiedergabe (nur mit Testfolge) */
     int loc_vpf_test;       /* W394 TEST: Pseudo-Taste 337 -> Mausschritte (Counts je 5 ms) ab zufaelliger Tickphase (nur input_test_hook + loc_mouse_test + Testfolge) */
@@ -246,6 +267,7 @@ typedef struct {
     unsigned fs_width, fs_height; /* exklusiv: Modusgroesse (0 = Desktop); Trockenlauf randlos: simulierter Monitor */
     int fs_hz;            /* exklusiv: Bildwiederholrate (0 = Desktop) */
     int fs_monitor;       /* 0 = Monitor des Fensters, N = N-ter DXGI-Ausgang (1-basiert) */
+    char screen[40];      /* W546 (#138): Startbildschirm (GDI-Name "\\.\DISPLAYn"), leer = Hauptbildschirm (sb_screen.h) */
     int alt_enter;        /* 1 = Alt+Enter schaltet Fenster <-> Vollbild (eigene Logik), 0 = alt (DXGI-Standard) */
     int alt_enter_mode;   /* Vollbild-Art fuer Alt+Enter bei window_mode=0: 1 = randlos, 2 = exklusiv */
     int win_resize;       /* 1 = Backbuffer folgt der Fenstergroesse (nie strecken), 0 = alt (DXGI streckt) */
@@ -390,6 +412,9 @@ typedef struct {
     int startseq_shots;   /* W87 DIAG(STARTSEQ): 1 = Client-Bild bei jedem Startsequenz-Wechsel + alle 300 Frames bis VT online (braucht input_diag=1), 0 = aus */
     int slide_assist;     /* W380 LOC-DODGE: Ausweich-Hilfe - digitale Slide-Step-Belegung haelt Pedal links + Drehrichtung des Drucks so viele Polls (0 = aus) */
     int toggle_assist;    /* W87: 1 = Druck 1-5 in der Schalterphase auf einen schon eingerasteten, vom Spiel nicht erkannten Kippschalter erzeugt die Flanke neu (bleibt AN), nur mit key_toggles=1; 0 = reine Rast (W79). W451: in LoC ebenso (Schalterpruefung des LoC-Cockpits, Zustand 4 = blinkt rot, z. B. nach Eject) */
+    int toggle_dev_hold;  /* W552 (GitHub #127) FIX: 1 = Kippschalter mit Geraete-Quellen (Joystick/HOTAS, Pad, SBC im Profil) halten ihren Pegel ueber Fokusverlust/Minimieren/Menue/Chat/Geraeteausfall, Belegungsart tog.state gleicht ab (Standard); 0 = alt */
+    int chat_kbd_only;    /* W558 SBC-TOGGLES FIX: 1 = offene LoC-Chatzeile pausiert nur die Tastatur (Original-Controller, Pad, Joystick/HOTAS und Maus wirken weiter, Standard); 0 = alt W437 (alle Eingaben gesperrt, Stellungen gehalten) */
+    int sbc_gap_hold;     /* W558 SBC-TOGGLES FIX: Original-Controller direkt (sbc_usb=1): fehlt der Report bzw. ist er fehlerhaft, gelten Kippschalter/Tuner/Gang so viele ms weiter (Standard 2000), danach wie bisher; 0 = alt */
     int toggle_test;      /* TEST(W451): 1 = Rastschalter (key_toggles) auch mit Testfolge/Replay, damit Pseudo-Tasten 290..294 bzw. '1'..'5' der Testfolge wie Tastendruecke rasten; 0 = Standard (Rast nur ohne Replay) */
     int key_tap_queue;    /* W92: 1 = schnelle Tipper je Taste anstauen (mind. 1 Poll an + 1 Poll Luecke, Deckel 8; nur Nachrichtenpfad input_source=1), 0 = alt (Tipper zwischen Polls verschmelzen) */
     int aim_diag;         /* W87 DIAG(AIMSTEP): 1 = Zielkette pro Frame loggen (nach Hebel-/Mausaenderung, Mission), 0 = aus */
@@ -540,6 +565,8 @@ typedef struct {
     int m3d_census_gate; /* DIAG(MONITORVIEW,W36): 1 = Missions-Zensus erst ab VT-online ([0x53831C]==1, nach START), 2 = nur Modus 4 (W101), 0 = ab 1. Missions-Frame */
     int loc_census_from; /* W285 DIAG(LOC-RENDER): nur LoC-Profil: Zensus (m3d_census = Abstand) ab diesem Frame statt SB-Szene 0x2C; 0 = aus */
     int loc_bbtex; /* W285 LOC-RENDER: 1 = Backbuffer-Surface als Textur (LoC-Glow-Kette) aus einer Kopie der 4:3-Box (Standard), 0 = alt (weiss); nur LoC-Profil */
+    int loc_fx_zadd; /* W563 LOC-LIGHTS (#147): 1 = VS-Programme mit 'ADD oPos.z, R.zzzz, cK.xxxx' (Effekt-Sprites: Kollisions-/BLNC-Lampen im Cockpit) exakt als P2 umrechnen (Standard), 0 = alter Pfad (Sprites landen in der Bildecke oben links); nur LoC */
+    int loc_hatch_parentmove; /* W567 LOC-MONFX (#146): 1 = die W495-Korrektur (loc_hatch_lights) greift nur, solange das Elternteil in der laufenden Animation bewegt wird (Luke); faehrt nach dem Systemcheck der Multimonitor herab, folgen die drei Lampen daneben ihrer Spiel-Lage statt vorab in Endlage zu schweben (Standard), 0 = W495-Verhalten (immer Endlage); nur LoC */
     int loc_hatch_lights; /* W495 HATCH-LIGHTS (#102): 1 = Lichtteile der Cockpit-Lichtgruppe mit bewegtem Elternteil fahren in Endlage mit (Standard), 0 = Original (Monitorlichter haengen bei offener Luke im Himmel); nur LoC */
     int loc_visq; /* W297 LOC-MISSION: Sichtbarkeitstests 1 = echt (Occlusion-Query), 2 = immer sichtbar, 0 = alt (1 Pixel, Standard); nur LoC, A12 ohne sichtbaren Unterschied */
     int loc_text_clear; /* W297 LOC-MISSION: 1 = D3D-Clear der Textebene loescht auch den CPU-Speicher (Standard), 0 = alt; nur LoC */
@@ -742,6 +769,7 @@ typedef struct {
     int fxr_diag;         /* DIAG(REM-FX,W133): 1 = FXR-Zeilen (Glut, Licht, Interp-Zuordnung der Effekt-Draws) */
     int fx_im_uv; /* FIX(FX-ORIG,W90): 1 = IM-Draws mit Transform-VS (P2) lesen die UV aus dem oT0-Quellregister des Programms (Effekte v3), 0 = alt (Slot 9, Fallback 2) */
     int monitor_fx; /* MONITOR-FX (W105): 1 = Monitor-Effekte wie im Original (Korn/Scanlines = Wash mit normierten UVs, Signalstoerung = Zeilen aus RT-Kopie), 0 = aus (kein Korn, keine Stoerung), 2 = alter Pfad vor W105 (A/B) */
+    int monitor_quality; /* W539 MONITOR-Q (Experimental): Hauptmonitor-Bild 0 = Original (Standard, nichts geaendert), 1 = hochaufgeloest, 2 = hochaufgeloest + scharf, 3 = hochaufgeloest + Bildroehre; Wirkung je Spiel s. render_monq.c */
     int monitor_grain; /* MONITOR-FX (W105): Staerke Korn/Scanlines 0..100 % (100 = Original) */
     int monitor_glitch; /* MONITOR-FX (W105): Staerke Signalstoerung (Zeilen-Zittern, Rausch-Spitzen) 0..100 % (100 = Original) */
     int shade_mfx; /* FIX(SHADE-FX,W121, nur shading=1): 1 = Korn-Wash der Monitore (render_mfx) auch im Shading-Pfad mit normierten UVs (keine Texel-Skala 1/128 -> sonst glatter Schleier statt Korn), 0 = alt */
@@ -832,6 +860,8 @@ typedef struct {
     char lang[8];                 /* W142: [ui] lang ("en" | "de", Spielertexte) */
     /* [overlay] (W118 REM-OVERLAY, sb_overlay.c) */
     int overlay;                /* 1 = ESC oeffnet das Einstellungs-Overlay (Spieler-Standard), 0 = aus (ESC wie bisher) */
+    int overlay_scheme;         /* W564b: Farbschema 0 = Default, 1 PRF, 2 HSD, 3 RB, 4 JAR, 5 Auto (LoC: Menuefarbe des Spiels) */
+    int overlay_skin;           /* W564 OVERLAY-SKIN: 0 = Steelbound (Standard), 1 = Steel Battalion (Spielstil), 2 = Chromatic (gruen); F2/F3/Netzpanel bleiben immer gleich */
     char overlay_test[1024];    /* TEST(W118): Skript "<bild>:<aktion>,..." -> PostMessage an das eigene Fenster (leer = aus) */
     char input_hold_test[64];   /* TEST(W423): ab Bild 0 gehaltene synthetische Eingabe: "esc" | "pause" (Tastatur, Wiederholmeldungen ans eigene Fenster) bzw. "pad:<hex>" (Test-Pad, input_test_hook); leer = aus */
     char overlay_save_path[512]; /* "Als Standard speichern": Ziel (leer = user.cfg neben sb_native.cfg bzw. SB_USER_CFG) */
@@ -865,6 +895,8 @@ typedef struct {
     int photo_hud;              /* W290: 1 = HUD im Foto (Standard), 0 = HUD des Hauptmonitors weglassen (Monitor-Effekt bleibt; braucht Tick-Aufzeichnung) */
     int photo_cine_self;        /* W428 PHOTO-CINEMATIC (photo_view=3): Welt-Draws, deren Modell-Ursprung naeher als N/10 Spiel-Einheiten (~m) an der Spielkamera liegt, gelten als eigener VT und fehlen im Foto. Standard 40; 0 = nichts auslassen */
     int photo_cine_diag;        /* DIAG(W428): Bit 1 = Zeile je ausgelassenem Draw (begrenzt), Bit 2 = zusaetzlich alle P2-Draws (Vertex-Programm) im Welt-RT auslassen (Test); 0 = aus */
+    int photo_fx;               /* W559 SHOT-POSTFX: 1 = Schnell-Screenshot/Foto wie auf dem Bildschirm (Endbild-Nachbearbeitung: Leuchten, Licht, Farbe, FXAA, Raender ...; Standard), 0 = sauber (vor der Nachbearbeitung, wie bis 0.6.x) */
+    int photo_test_ref;         /* TEST(W559): zu jeder Aufnahme in der Pause das gezeigte Bild desselben Pausenbilds als shots/w559ref_NN (Vergleich "wie PrtScn"); Standard 0 */
     int save_delete_fix;        /* W433 REPLAY-DELETE: 1 = NtCreateFile/NtOpenFile beachten RootDirectory (Ordner-Handle + relativer Name, XAPI XDeleteSaveGame), Loeschen beim Schliessen auch fuer Ordner, nur im Spiel-Laufwerk (Standard); 0 = alt */
     int save_delete_selftest;   /* DIAG(W433): Selbsttest Spielstand-Ordner loeschen wie XDeleteSaveGame (synthetischer Ordner unter UDATA, vor dem Spiel) */
     int replay_label;           /* W290: 1 = REPLAY-Schriftzug der Wiedergabe zeigen (Original, Standard), 0 = weglassen (live, Foto, Video) */
@@ -968,9 +1000,22 @@ typedef struct {
     int loc_bloom_fast;         /* FIX: Nachlauf des spieleigenen Bloom k-fach schneller bei gleicher Helligkeit (render_bloomlag.h), nur mit Enhanced-Bloom (bloom_strength != 100 oder bloom_threshold > 0); 0/1 = aus (Original-Zeitverhalten), Standard 4 */
     /* W512 ISSUE-109, nur LoC */
     int loc_shadow_border;      /* FIX: Schattenvergleich ausserhalb der Schattenkarte mit der Randfarbe des Spiels (ADDRESS BORDER, LoC: 0xFFFFFFFF = groesste Tiefe = beleuchtet) statt Randtexel; 0 = alt (Randtexel), Standard 1 */
+    /* W553 GROUND-FLICKER (#133/#130/#109), nur LoC */
+    int loc_shadow_eyeclip;     /* FIX: Schattenpass-Draws (Tiefenziel) mit einer Ecke w <= 0 homogen an den Rasterizer (Schnitt an der Augenebene wie NV2A) statt vorzeitig /w - sonst gefaltete Dreiecke ueber den ganzen Puffer, Boden kippt in den Schatten; 0 = alt, Standard 1 */
+    int loc_shadow_dedupe;      /* FIX: Schattenpuffer frueherer Szenen mit derselben Datenadresse freigeben, Kopf mit neuer Adresse neu anlegen, Suche nimmt den zuletzt gerenderten; 0 = alt (erster Treffer), Standard 1 */
+    int loc_shadow_dump;        /* DIAG: ab Spiel-Bild N die Tiefe des 1800^2-Schattenpuffers als PGM (shots/lsd_*) */
+    int loc_shadow_dump_n;      /* DIAG: Anzahl Bilder fuer loc_shadow_dump (Standard 1) */
+    int loc_shadow_bias_test;   /* TEST: Polygon-Offset des Schattenpasses x N/16 (16 = unveraendert); 0 = aus */
+    int loc_shadow_trace;       /* DIAG: ab Spiel-Bild N je Bild eine Zeile LOCSHTRC (Tiefenpass/Clears/Abfragen je Puffer, Polygon-Offset, Viewport); 0 = aus */
+    int loc_shadow_dup_test;    /* TEST: ab Spiel-Bild N einmal den Feldzustand nachstellen (lebender 1800^2-Puffer wird "fruehere Szene", neuer Eintrag dahinter); 0 = aus */
     /* W518 ISSUE-111, nur LoC */
     int loc_ui2d;               /* FIX: Draws mit LoC-UI-Programm (einziger oPos-Schrieb MAD v0*cS+cO, keine Matrix) immer 2D, auch ausserhalb -64..704 x -64..544 (gezoomte Einsatzkarte im Menue); 0 = alt (Bereichs-Heuristik), Standard 1 */
+    int loc_ui2d_xform;         /* W546 (GitHub #137): 1 = LoC-Menue-Programme (ui2d) mit ihrer Skala/Versatz c[47]/c[48] in den
+                                 * 720er-Raum (x = (v0*cS + cO) / Supersampling), wie die Xbox; 0 = Rohposition wie bis 0.6.4 */
     int loc_menu_bg;            /* W518b MENUBG: 1 = bildfuellende ui2d-Hintergrundebene (x auf beiden Seiten ueber -64..704, Verbindungs-/Pilotenmenue) sichtbar (Standard); 0 = alte Bereichsgrenze (unsichtbar wie vor W518); die gezoomte Karte bleibt immer 2D */
+    int loc_zenable;            /* FIX(ISSUE131,W549): 1 = D3DRS_ZENABLE = FALSE des Spiels gilt (kein Tiefentest/-schreiben, Hexagone und Rundentext der Kampagnenkarte ueber der Insel); 0 = alt (jeder 3D-Draw mit Tiefentest), nur LoC */
+    int loc_audio_fpos;         /* FIX(ISSUE145,W568): 1 = Abspielkopf der Puffer-Stimmen im Mischer in double (lange Wellen wie der Sheepdog-Motor E07 behalten ihre Tonhoehe; float rundete den Schritt ab 2^17 Frames auf 1/64 -> +20 Cent alle 4,8 s im Leerlauf); 0 = alt (float), nur LoC */
+    int loc_ui2d_bbtex;         /* FIX(ISSUE99,W549): 1 = ui2d-Draws (LoC-UI-Programm, 640er-Raum) nie als Komposition im 1440er-Puffer werten, auch wenn die Backbuffer-Kopie noch als Textur gebunden ist (Kaesten im WEAPON-SETTING-Menue); 0 = alt (halbe Breite) */
 
     /* W519 STALLHOLD (#122), nur LoC online (Treffpunkt + eigener Transport) */
     int loc_stall_hold;         /* FIX: Stillstand im Spielstrom eines Mitspielers bis zu N s halten, solange der Transport nur einen Stau sieht (kein Abgang gemeldet), statt ihn nach der Original-Grenze (~10 s) zu entfernen; 0 = aus (Original), Standard 60, Bereich 15..120 */

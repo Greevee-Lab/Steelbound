@@ -327,7 +327,10 @@ static int src_open_fixture(src_t *s, const char *path)
     }
     for (i = 0; i < fx.n; i++) {
         sim_ev_t *e = &s->ev[s->nev];
-        e->t = fx.e[i].is_ms ? fx.e[i].when : fx.e[i].when * 1000 / 60;
+        if (fx.e[i].gap) {
+            continue; /* W558: Aussetzer = kein Report */
+        }
+        e->t =fx.e[i].is_ms ? fx.e[i].when : fx.e[i].when * 1000 / 60;
         e->len = SBC_USB_IN_LEN;
         memcpy(e->raw, fx.e[i].raw, SBC_USB_IN_LEN);
         s->nev++;
@@ -1693,6 +1696,11 @@ static int cmd_check(const char *path)
     for (i = 0; i < fx.n; i++) {
         sbc_state_t st;
         uint8_t blk[24];
+        if (fx.e[i].gap) { /* W558: Aussetzer-Eintrag */
+            printf("[%u] %s%llu anker=%d gap (kein Report)\n", i, fx.e[i].is_ms ? "ms" : "f",
+                   (unsigned long long)fx.e[i].when, fx.e[i].anchor);
+            continue;
+        }
         if (sbc_usb_parse_report(fx.e[i].raw, &st) != SBC_OK) {
             printf("FAIL: eintrag %u: parse-Fehler\n", i);
             sbc_fixture_free(&fx);
@@ -2596,6 +2604,23 @@ static void selftest_gearled(void)
         CHECK(a == 0 && b == 1 && c == 1, "gearled Port: ein Port -> ab 2. Aufruf");
         CHECK(sbc_led_port_feed(&t, 4) == 0 && sbc_led_port_feed(NULL, 0) == 0,
               "gearled Port: ungueltig");
+    }
+
+    /* 2b. W563 LOC-LIGHTS: Feedback-Adresse -> Port je Spiel (SB 0x4AF0C0, LoC 0x28EC68). */
+    {
+        int ok = 1, p;
+        for (p = 0; p < 4; p++) {
+            ok &= sbc_fb_port(SBC_FB_BASE_SB + (uint32_t)p * 0x56u, SBC_FB_BASE_SB) == p;
+            ok &= sbc_fb_port(SBC_FB_BASE_LOC + (uint32_t)p * 0x56u, SBC_FB_BASE_LOC) == p;
+        }
+        CHECK(ok, "W563 fb-Port: SB und LoC Ports 0-3 erkannt");
+        CHECK(sbc_fb_port(SBC_FB_BASE_LOC, SBC_FB_BASE_SB) == -1 &&
+              sbc_fb_port(SBC_FB_BASE_SB, SBC_FB_BASE_LOC) == -1,
+              "W563 fb-Port: fremde Basis verworfen (alter LoC-Fehler: jeder Aufruf verworfen)");
+        CHECK(sbc_fb_port(SBC_FB_BASE_LOC + 4u * 0x56u, SBC_FB_BASE_LOC) == -1 &&
+              sbc_fb_port(SBC_FB_BASE_LOC + 0x57u, SBC_FB_BASE_LOC) == -1 &&
+              sbc_fb_port(SBC_FB_BASE_LOC - 0x56u, SBC_FB_BASE_LOC) == -1,
+              "W563 fb-Port: ausserhalb/schief verworfen");
     }
 
     /* 3. Poll-Schleife + Sendetor: alt blinkt bei mehreren Ports, neu nie. */

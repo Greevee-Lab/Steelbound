@@ -141,6 +141,15 @@ typedef struct {
      * gewaehlte Drehrichtung ebenso lange (Original: Richtung erst einen Tick nach dem Druck, Loslassen bricht
      * den Schritt ab). 0 = bisheriges Verhalten bitgenau. Analoge Pedale bleiben unberuehrt. */
     int slide_assist;
+    /* W552 (GitHub #127) TOGGLE-FOCUS: Kippschalter bi34-38 mit Geraete-Quellen (Joystick/HOTAS, Pad, Original-
+     * Controller als Belegungsquelle). Fuellt imap_toggle_dev_eval (Profil-Pfad) vor imap_toggles_apply; Aufrufer
+     * ohne diese Felder lassen sie auf 0 = bisheriges Verhalten bitgenau. */
+    int tog_ext;         /* 1 = Felder unten gueltig */
+    unsigned tog_dev;    /* Bit i: Pegel der Geraete-Quellen (gehalten, solange die Quelle blind ist) */
+    unsigned tog_hasdev; /* Bit i: Schalter hat mindestens eine Geraete-Quelle */
+    unsigned tog_oth;    /* Bit i: uebrige Quellen (Tasten, Maus, Testfolge 256+bi) gedrueckt */
+    unsigned tog_state;  /* Bit i: Belegungsart "Schalter (Zustand)" (Profilzeile tog.state) */
+    int tog_blind;       /* Hook: 1 = Geraete-Quellen gelten als blind (Fenster ohne Fokus bei input_focus_only) */
 } imap_snap_t;
 
 /* W260 MOUSE-WHEEL: Mausrad-Rasten als Tastenimpulse (Quellen
@@ -230,6 +239,10 @@ typedef struct {
     uint8_t sa_age;       /* Polls seit der letzten Drehrichtung != 0 (gesaettigt) */
     int8_t sa_dir;        /* gehaltene Drehrichtung -1/0/+1 */
     int8_t sa_last;       /* letzte Drehrichtung != 0 */
+    /* W552 (GitHub #127) TOGGLE-FOCUS (imap_toggle_dev_eval/imap_toggles_apply): */
+    uint8_t tog_dlast[5]; /* je Schalter: Bit k = letzter gelesener Pegel der Geraete-Alternative k */
+    uint8_t tog_dprev;    /* Geraete-Pegel (tog_dev) im Vor-Poll */
+    uint8_t tog_lvlchg;   /* in diesem Poll vom Geraete-Zustand gesetzte Schalter (Belegungsart Zustand) */
 } imap_state_t;
 
 void imap_state_init(imap_state_t *st); /* gear=8(N), tuner=0, Akkus Mitte */
@@ -248,6 +261,25 @@ void imap_slide_assist(imap_state_t *st, imap_block_t *blk, int dig, int hold);
  * Rueckgabe: Bitmaske der umgeklappten Schalter (Bit i = bi34+i). */
 unsigned imap_toggles_apply(imap_block_t *blk, imap_state_t *st,
                             const imap_snap_t *snap);
+
+/* W552 (GitHub #127) TOGGLE-FOCUS: Geraete-Quellen der Kippschalter getrennt bewerten (vor imap_toggles_apply,
+ * gleicher Snapshot wie imap_profile_apply). Eine Alternative mit Pad-, Joystick- oder SBC-Atom ist eine
+ * Geraete-Quelle; ist ihr Geraet nicht lesbar (fehlt, Overlay/Chat sperrt, Hook meldet tog_blind), gilt ihr
+ * zuletzt gelesener Pegel weiter. So erzeugt ein gehaltener Schalter beim Fokuswechsel, Minimieren, Oeffnen des
+ * Menues oder einem kurzen Geraeteausfall keine Flanke mehr. Setzt snap->tog_*.
+ * imap_toggles_apply mit tog_ext = 1:
+ *  - Taster (umschalten, Standard): Flanke von (uebrige Quellen | Taste | Geraete-Pegel) klappt um.
+ *  - Schalter (Zustand, tog.state): Tasten/uebrige Quellen klappen um wie bisher; aendert sich der Geraete-Pegel,
+ *    folgt die Rast ihm (an = oben). Nur echte Zustandsaenderungen, keine Flanke beim Wiederkommen.
+ * Ohne Geraete-Quelle bleibt alles bitgleich wie bisher.
+ * W558 SBC-TOGGLES: Kippschalter, deren Belegung einen echten Kippschalter des Original-Controllers nutzt
+ * (SBC:bi34..38, auch im Akkord), gelten automatisch als "Schalter (Zustand)", ausser die Profilzeile tog.pulse
+ * waehlt fuer sie ausdruecklich "Taster" (imap_tog_auto_mask). Wirksam: tog.state | (auto & ~tog.pulse). */
+void imap_toggle_dev_eval(const struct imap_profile_s *prof, imap_state_t *st, imap_snap_t *snap);
+/* W558: Bit i = Kippschalter i+1 hat eine Alternative mit Original-Controller-Kippschalter (SBC:bi34..38). Rein. */
+unsigned imap_tog_auto_mask(const struct imap_profile_s *prof);
+/* W558: wirksame Belegungsart "Schalter (Zustand)" = tog_state | (auto & ~tog_pulse), Bits 0..4. Rein. */
+unsigned imap_tog_state_eff(const struct imap_profile_s *prof);
 
 /* W451 LOC-TOGGLE-SYNC (toggle_assist in Line of Contact, GitHub #87): Schalterpruefung des LoC-Cockpits
  * (Cockpit [0x390CA0 + Spieler*0x374], FUN_000733E0): +0x214 = 1 Pruefung laeuft, +0x220 = 1 Schalterstufe,
@@ -375,7 +407,7 @@ typedef enum {
 #define IMAP_LRP_DEFAULTS { "KEY:P", "KEY:T", "KEY:G", "KEY:PAGEUP", "KEY:PAGEDOWN", "KEY:F1" }
 #define IMAP_LRP_NAMES { "replay_pause", "replay_next", "replay_prev", "replay_camera", "replay_speed", "replay_help" }
 
-typedef struct {
+typedef struct imap_profile_s { /* W552: Tag fuer die Vorab-Deklaration (imap_toggle_dev_eval) */
     char name[64];
     imap_bind_t btn[39];
     imap_axis_map_t axis[IMAP_AX_COUNT];
@@ -446,6 +478,16 @@ typedef struct {
      * kein DirectInput, bitgleich wie bisher). */
     char joy_dev[IMAP_JOY_MAX][96];
     unsigned joy_used;
+    /* W546 (GitHub #124) GEAR-ZONES: Profilzeile "gear.hyst = h" (0..10, Prozent des Wegs) = Hysterese der
+     * Gang-Direktwahl aus Achsen-Zonen (gear.r/n/1..5 = JOYn:<Achse>:zone=lo-hi). 0 = aus (bitgleich wie bisher). */
+    int gear_hyst;
+    /* W552 (GitHub #127) TOGGLE-FOCUS: Profilzeile "tog.state = 1,3" = Kippschalter 1..5 (bi34..38) mit
+     * Belegungsart "Schalter (Zustand)": die Rast folgt dem Zustand der Geraete-Quelle (an = oben/gedrueckt).
+     * Bit i = Schalter i+1. 0 = alle "Taster (umschalten)" wie bisher (bitgleich). */
+    unsigned tog_state;
+    /* W558 SBC-TOGGLES: Profilzeile "tog.pulse = 2" = Kippschalter ausdruecklich "Taster", auch wenn seine Belegung
+     * einen Original-Controller-Kippschalter nutzt (sonst automatisch "Schalter (Zustand)"). 0 = keine Zeile. */
+    unsigned tog_pulse;
 } imap_profile_t;
 
 /* Eingebaute Profile (Fallback, falls Datei fehlt): "keyboard_default",
@@ -477,6 +519,10 @@ void imap_mouse_preview(const imap_state_t *st, const imap_snap_t *snap,
  * Unbelegt -> 0. Ohne VR wirkt der Aufruf nicht (vr.c prueft vr_mode). */
 int imap_action_vr_recenter(const imap_profile_t *prof, imap_state_t *st,
                             const imap_snap_t *snap);
+/* W560: Bitmaske (Layout wie sbc_state_t.buttons) der Original-Controller-
+ * Tasten, die allein auf vr_recenter liegen (kein Akkord, keine Bedingung).
+ * Hook: bei aktivem VR nicht ans Spiel durchreichen. */
+void imap_sbc_vr_mask(const imap_profile_t *prof, uint16_t mask[3]);
 /* W188: Client-Aktion "pause" - steigende Flanke der Pad-/Controller-
  * Quellen (Tasten-Quellen zaehlen hier nicht: die wertet das Fenster aus,
  * auch waehrend das Spiel steht). Unbelegt -> 0. */
@@ -536,6 +582,10 @@ unsigned imap_loc_pad_bits(const imap_profile_t *prof, imap_key_fn key, void *ct
 /* W437 LOC-CHAT: Schnappschuss neutralisieren (offene Chatzeile): keine Taste, keine Maus, kein Pad/Controller/
  * Joystick. Danach imap_profile_apply/imap_legacy_apply wie immer (Rastschalter/Gang/Akku behalten ihren Stand). */
 void imap_snap_block_ui(imap_snap_t *snap);
+/* W558 SBC-TOGGLES (Nutzerentscheid): offene Chatzeile pausiert nur die Tastatur - Tasten (und Testfolge-Virtuals)
+ * tragen nichts bei; Maus, Mausrad, Pad, Original-Controller und Joystick/HOTAS wirken weiter. Tastatur-Rast,
+ * Tastatur-Gang und -Tuner behalten ihren Stand (keine Taste = keine Flanke). */
+void imap_snap_block_keys(imap_snap_t *snap);
 /* W290: Uebergang fuer Profile ohne quick_shot-Zeile (von imap_profile_parse gerufen):
  *   photo genau KEY:F12 (alter Standard) -> photo = KEY:SHIFT+KEY:F12, quick_shot = KEY:F12;
  *   sonst bleibt photo, quick_shot = KEY:F12, wenn F12 (ohne Zusatztaste) frei ist, sonst leer.

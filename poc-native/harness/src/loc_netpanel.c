@@ -6,6 +6,7 @@
 #include "overlay_style.h" /* W461 OVERLAY-CORE */
 #include "sb_nethud.h"
 #include "sb_lang.h"
+#include "loc_solo.h" /* W555 */
 #include "loc_net.h"
 #include "loc_assist.h"
 #include "loc_rollback.h"
@@ -80,7 +81,14 @@ static int np_vis(int tun)
     return strcmp(g_cfg.loc_lobby_vis, "public") == 0 ? 2 : 1;
 }
 
+static void loc_netpanel_frame_w564(unsigned f);
 void loc_netpanel_frame(unsigned f)
+{
+    const ovs_theme_t *sc = ovs_theme_scope(OVS_SKIN_STEELBOUND); /* W564: Netzpanel bleibt immer wie bisher (Nutzer 28.11.) */
+    loc_netpanel_frame_w564(f);
+    ovs_theme_unscope(sc);
+}
+static void loc_netpanel_frame_w564(unsigned f)
 {
     np_snap n;
     loc_rb_lobby lb;
@@ -99,20 +107,31 @@ void loc_netpanel_frame(unsigned f)
     /* W474 CHATTABS: zentraler Lobby-Zustand (gemeinsam mit dem Chat-Reiter "Lobby"): nur in der Lobby, nicht im Match,
      * nicht nach dem Verlassen (frueher Sitzung/Transport -> Panel blieb im Hauptmenue stehen) */
     live = loc_net_lobby_state();
-    n.show = live == LCH_SES_LOBBY;
+    n.show = live == LCH_SES_LOBBY || loc_solo_lobby_hint(); /* W555: allein ohne Spielstroeme */
     if (g_cfg.loc_net_panel_test == 2) n.show = 1; /* TEST: Lage ohne Mitspieler pruefen */
     lm = loc_net_assist_mode(&lsrc);
     vis = np_vis(have_net && nh.tun);
     have_rule = loc_rule_hud(&r_on, &r_src, &r_mis);
-    if (n.show) {
+    if (n.show && loc_solo_lobby_hint()) {
+        /* W555 SOLO-MODE: allein in der System-Link-Lobby mit loc_solo_start - kein Netzmodus/Ping/Warten */
+        np_lw("ovl.np_title", fmt, NP_COLS);
+        np_lw("ovl.np_solo", a, NP_COLS);
+        _snwprintf_s(n.row[n.nrow], NP_COLS, _TRUNCATE, fmt, a);
+        n.col[n.nrow++] = OVS_RGB_OK;
+        np_lw("ovl.np_solo_hint", n.row[n.nrow], NP_COLS);
+        n.col[n.nrow++] = OVS_RGB_TEXT;
+        np_lw("ovl.np_solo_end", n.row[n.nrow], NP_COLS);
+        n.col[n.nrow++] = OVS_RGB_DIM;
+    } else if (n.show) {
         /* Zeile 1: Netzmodus und Profil */
         const char *pk = lb.net_mode == 2 ? "ovl.np_ls" : lb.net_mode == 1 ? "ovl.np_rb" :
+                         lb.prof == RBN_PROF_AUTO_LS ? "ovl.np_auto_ls" : /* W562 */
                          lb.prof == RBN_PROF_DIRECT ? "ovl.np_auto_direct" : lb.prof == RBN_PROF_ROLLBACK ? "ovl.np_auto_rb" :
                          lb.npeer > 0 ? "ovl.np_auto_fixed" : "ovl.np_auto_wait";
         np_lw("ovl.np_title", fmt, NP_COLS);
         np_lw(pk, a, NP_COLS);
         _snwprintf_s(n.row[n.nrow], NP_COLS, _TRUNCATE, fmt, a);
-        n.col[n.nrow++] = lb.net_mode == 0 && lb.prof == RBN_PROF_DIRECT ? OVS_RGB_OK : OVS_RGB_MID;
+        n.col[n.nrow++] = lb.net_mode == 0 && (lb.prof == RBN_PROF_DIRECT || lb.prof == RBN_PROF_AUTO_LS) ? OVS_RGB_OK : OVS_RGB_MID;
         /* Zeile 2: Verzoegerung (Start -> Ziel) bzw. Lockstep */
         if (lb.net_mode != 2 && lb.d_start > 0) {
             if (lb.d_target > 0 && lb.d_target != lb.d_start) {
@@ -124,7 +143,7 @@ void loc_netpanel_frame(unsigned f)
                 _snwprintf_s(n.row[n.nrow], NP_COLS, _TRUNCATE, fmt, lb.d_start, lb.d_start * 50);
             }
             n.col[n.nrow++] = OVS_RGB_TEXT;
-        } else if (lb.net_mode == 2) {
+        } else if (lb.net_mode == 2 || lb.prof == RBN_PROF_AUTO_LS) { /* W562: Auto -> Lockstep wie Lockstep */
             np_lw("ovl.np_ls_delay", n.row[n.nrow], NP_COLS);
             n.col[n.nrow++] = OVS_RGB_TEXT;
         }
@@ -299,7 +318,14 @@ static int np_upload(void)
  * (z. B. Wasserzeichen). Chat unten links (W452), Netz-HUD/F2 oben - nichts ueberlappt. */
 #define NP_GAP OVS_LP_GAP
 
+static void loc_netpanel_draw_w564(ID3D11RenderTargetView *rtv, int save);
 void loc_netpanel_draw(ID3D11RenderTargetView *rtv, int save)
+{
+    const ovs_theme_t *sc = ovs_theme_scope(OVS_SKIN_STEELBOUND); /* W564: Netzpanel bleibt immer wie bisher (Nutzer 28.11.) */
+    loc_netpanel_draw_w564(rtv, save);
+    ovs_theme_unscope(sc);
+}
+static void loc_netpanel_draw_w564(ID3D11RenderTargetView *rtv, int save)
 {
     unsigned bx, by, bw, bh;
     float fy, fu;

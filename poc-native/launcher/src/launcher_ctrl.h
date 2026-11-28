@@ -42,6 +42,9 @@ int lctrl_bind_combo_row(int idx);
 int lctrl_bind_key_combo_row(int idx);
 /* W365: 1 = Zusatztaste + Maustaste (Spiel-Elemente, vr_recenter, aim_center). */
 int lctrl_bind_mouse_combo_row(int idx);
+/* W560: Sprachschluessel der Rueckfrage beim Belegen einer Original-Controller-Taste in Zeile idx
+ * ("gui.bind_sbcwarn_vr" fuer vr_recenter, sonst "gui.bind_sbcwarn"). */
+const char *lctrl_bind_sbc_warn_key(int idx);
 /* W290: 1 = eine leere Zeile wird als "<name> =" gespeichert (aus, kein Rueckfall/Uebergang im Client):
  * orig_view, quick_shot. */
 int lctrl_bind_empty_line_row(int idx);
@@ -208,7 +211,69 @@ typedef struct lctrl_bind_s {
      * Zeile; dann gilt im Client das N-te aufgezaehlte Geraet). Wird beim
      * Laden/Speichern erhalten (Abschnitt [joystick]). */
     char joy[IMAP_JOY_MAX][96];
+    /* W546 (#124) GEAR-ZONES: Profilzeile "gear.hyst = h" (0..10 %, 0 = keine Zeile), wird beim Laden/Speichern
+     * und im Export erhalten. */
+    int gear_hyst;
+    /* W552 (#127) TOGGLE-FOCUS: Profilzeile "tog.state = 1, 3" = Belegungsart je Kippschalter 1..5 (bi34..38):
+     * Bit i gesetzt = "Schalter (Zustand)" (Rast folgt dem Geraet, an = oben), sonst "Taster (umschalten)".
+     * 0 = keine Zeile (Standard, bitgleich wie bisher). Laden/Speichern und Export/Import erhalten sie. */
+    unsigned tog_state;
+    /* W558 SBC-TOGGLES: Profilzeile "tog.pulse = 1" = Kippschalter ausdruecklich "Taster", obwohl seine Belegung einen
+     * Original-Controller-Kippschalter (SBC:TOGFILTER..TOGVTLOC bzw. bi34..38) nutzt - der gilt sonst automatisch als
+     * "Schalter (Zustand)" (Client imap_tog_state_eff). 0 = keine Zeile. */
+    unsigned tog_pulse;
 } lctrl_bind_t;
+
+/* W552 (#127): Belegungsart der Kippschalter-Zeilen bi34..bi38. get: -1 = keine Kippschalter-Zeile, 0 = Taster
+ * (umschalten), 1 = Schalter (Zustand). set: 0 = ok, 1 = keine Kippschalter-Zeile. Rein, testbar.
+ * W558: get liefert die wirksame Art (tog.state | automatisch Original-Controller-Schalter & ~tog.pulse); set
+ * merkt eine ausdrueckliche Wahl "Taster" fuer einen solchen Schalter in tog_pulse. */
+int lctrl_tog_state_get(const lctrl_bind_t *b, int idx);
+int lctrl_tog_state_set(lctrl_bind_t *b, int idx, int on);
+/* W558: Bit i = Kippschalter-Zeile i+1 hat eine Alternative mit Original-Controller-Kippschalter. Rein. */
+unsigned lctrl_tog_auto(const lctrl_bind_t *b);
+/* W558: 1 = Quelltext (Alternative, auch Akkord) enthaelt einen Original-Controller-Kippschalter (SBC:TOG..|bi34..38). */
+int lctrl_src_sbc_switch(const char *src);
+/* W558: 1 = Quelltext enthaelt eine Joystick-Taste (JOYn:Bk), fuer den Hinweis im Belegungsdialog. */
+int lctrl_src_joy_button(const char *src);
+/* W558: nach dem Belegen der Zeile idx mit src: Original-Controller-Kippschalter -> Art "Schalter mit Zustand"
+ * setzen (Rueckgabe 1); Joystick-Taste auf einem Kippschalter mit Art Taster -> 2 (Hinweis zeigen); sonst 0. */
+int lctrl_bind_tog_note(lctrl_bind_t *b, int idx, const char *src);
+/* "1, 3" aus der Maske (leer bei 0) bzw. Maske aus dem Text (nur Ziffern 1..5 zaehlen). */
+void lctrl_tog_state_fmt(unsigned mask, char *out, size_t cap);
+unsigned lctrl_tog_state_parse(const char *s);
+
+/* --- W546 (GitHub #124) GEAR-ZONES: Ganghebel aus Zonen einer Achse ------ */
+/* Sieben Zonen R, N, 1..5 auf dem Weg einer JOY-Achse (0 % = Minimum bzw. mit inv = Maximum), getrennt durch
+ * sechs Grenzen b[0] < ... < b[5] (Prozent). Geschrieben als gear.r/n/1..5 = JOYn:<Achse>:zone=lo-hi[:inv=1]
+ * (Client: input_map.c, Direktwahl wie ein Original-Ganghebel; Gang-Automatik setzt dabei aus), dazu
+ * gear.hyst. Rein, testbar (Selbsttest W546). */
+#define LCTRL_GZ_N 6
+#define LCTRL_GZ_MINW 3   /* kleinste Zonenbreite in Prozent */
+#define LCTRL_GZ_DETENT 4 /* halbe Breite der Zone N um den Rastpunkt */
+typedef struct {
+    int slot, axis; /* JOY-Slot 0..3, Achse 0..7 (ijoy_axis_name) */
+    int inv;        /* 1 = Weg gespiegelt (Schubhebel "vorn = Minimum") */
+    int hyst;       /* Hysterese 0..10 % */
+    int b[LCTRL_GZ_N];
+} lctrl_gz_t;
+/* Standard: R 0-10, N 10-20, 1..5 gleich breit (20-36-52-68-84-100), Hysterese 2 %. */
+void lctrl_gz_default(lctrl_gz_t *g, int slot, int axis);
+/* 1 = Grenzen gueltig (0 < b0 < ... < b5 < 100, jede Zone >= LCTRL_GZ_MINW), Slot/Achse/Hysterese im Bereich. */
+int lctrl_gz_valid(const lctrl_gz_t *g);
+/* Rastpunkt: Zone N um pos (+-LCTRL_GZ_DETENT), R darunter, 1..5 gleich breit darueber. 0 = ok, 1 = kein Platz. */
+int lctrl_gz_detent(lctrl_gz_t *g, int pos);
+/* Gang 0..6 (R, N, 1..5) an Stellung pct (0..100, schon gespiegelt) wie der Client: prev = zuletzt gewaehlter
+ * Gang (Hysterese) oder -1. */
+int lctrl_gz_gear_at(const lctrl_gz_t *g, float pct, int prev);
+/* In die Belegung schreiben: in gear.r/n/1..5 fallen alle JOY-Achsenzonen weg (andere Quellen wie Tasten
+ * bleiben), dann je Gang die Zone; gear_hyst = g->hyst. 0 = ok, 1 = ungueltig bzw. Zeile voll. */
+int lctrl_gz_apply(lctrl_bind_t *b, const lctrl_gz_t *g);
+/* Vorhandenen Ganghebel lesen: 1 = alle sieben Gaenge haben je eine Zone derselben Achse (gleicher Slot, gleiche
+ * Richtung), lueckenlos aneinander; sonst 0 (g unveraendert). */
+int lctrl_gz_get(const lctrl_bind_t *b, lctrl_gz_t *g);
+/* Alle JOY-Achsenzonen aus gear.r/n/1..5 entfernen, gear_hyst = 0. Rueckgabe = Anzahl entfernter Quellen. */
+int lctrl_gz_remove(lctrl_bind_t *b);
 
 void lctrl_bind_init(lctrl_bind_t *b);
 /* Datei parsen (Semantik wie imap_profile_parse: '#' inline, ';'/'[',
@@ -252,6 +317,8 @@ int lctrl_helper_axis(int idx);
 #define LCTRL_VIS_JOYDZ 4   /* Totzone: analoge JOY-Achsenquelle da */
 #define LCTRL_VIS_JOYHINT 8 /* Hinweis: Achse ohne JOY-Achsenquelle */
 #define LCTRL_VIS_SMODE 16  /* W271: Stick-Modus (aim_x/aim_y mit Stick-/JOY-Achse) */
+#define LCTRL_VIS_GEARZ 32  /* W546 (#124): Gang-Direktwahl gear.r/n/1..5 -> Knopf "Ganghebel aus Achse..." */
+#define LCTRL_VIS_TOGM 64   /* W552 (#127): Kippschalter bi34..38 -> Knopf "Art: Taster / Schalter (Zustand)" */
 unsigned lctrl_bind_detail_vis(const lctrl_bind_t *b, int idx);
 /* W271 STICK-RELATIVE: zentrierte Analogquelle (PAD:LX/LY/RX/RY oder analoge
  * JOY-Achse, kein Akkord/Zone) -> 1. */

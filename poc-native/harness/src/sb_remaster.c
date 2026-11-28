@@ -32,6 +32,7 @@
 #include "sb_profile.h" /* W229 SBA() */
 #include "sb_pack.h" /* W140 */
 #include "sb_texhash.h" /* W288 */
+#include "sb_atlas.h" /* W556 LOC-TEXPACK-2 */
 #include "hlog.h"
 #include "hcfg.h"
 #include "render_int.h"
@@ -1288,7 +1289,7 @@ static ID3D11ShaderResourceView *hd_lookup(u64 hv, unsigned ow, unsigned oh)
     if (i < 0) { return NULL; }
     e = &g_hd[i];
     g_hd_tick++;
-    if (e->state == 2 || e->state == 3) { return NULL; }
+    if (e->state >= 2) { return NULL; } /* 2 keine Datei, 3 abgelehnt, 4 W556 Atlas nicht zusammensetzbar */
     if (e->state == 0) {
         char p[700];
         unsigned w = 0, h = 0, mips = 0, bytes = 0;
@@ -1373,10 +1374,129 @@ static ID3D11ShaderResourceView *hd_lookup(u64 hv, unsigned ow, unsigned oh)
 }
 
 /* ------------------------------------------------------------------ */
+/* W556 LOC-TEXPACK-2: Atlas-Kacheln (nur LoC, nur mit Dump bzw. HD)    */
+/* ------------------------------------------------------------------ */
+/* Beschreibung in sb_atlas.h. Dump: Atlas UND jede Kachel als eigener Eintrag (Review je Kachel). HD: fehlt ein Ersatz
+ * fuer den ganzen Atlas, wird er aus den Kachel-Ersatzen zusammengesetzt, sofern ALLE Kacheln einen Ersatz gleichen
+ * Formats und gleicher Groesse haben (sonst Original, Zustand 4 = nicht erneut versuchen). Zusammensetzen auf der CPU
+ * (DDS im Speicher) -> dds_load_mem; kein Geraetekontext noetig. SB und LoC ohne remaster/Dump: unveraendert (Aufruf
+ * nur aus sb_rem_upload hinter g_dump_on/g_hd_on). */
+static unsigned g_atl_ok, g_atl_fail;
+static int atl_eligible(int kind, unsigned w, unsigned h) { return g_sba_loc && atl_shape(kind, w, h, ATL_T); }
+/* Kachel-Ersatz als DDS-Bytes (gleiche Aufloesung wie hd_lookup: Pack nach hd_scale bzw. Freigabe-Stufe + Datei). */
+static int atl_tile_read(u64 th, unsigned char **bd, size_t *bn)
+{
+    *bd = NULL;
+    *bn = 0;
+    if (g_cfg.pack_loader) {
+        sb_pack_loc_t loc;
+        unsigned long n = 0;
+        int sc = g_cfg.hd_scale == 2 ? 2 : 4;
+        if (!sb_pack_active() || !sb_pack_find(th, sc, &loc) || !sb_pack_read(&loc, bd, &n)) {
+            free(*bd);
+            *bd = NULL;
+            return 0;
+        }
+        *bn = (size_t)n;
+        return 1;
+    } else {
+        char p[700];
+        int sc = sel_stufe(th);
+        if (sc == 0) { return 0; }
+        _snprintf_s(p, sizeof p, _TRUNCATE, "%s/textures/x%d/%016llx.dds", g_rdir, sc, th);
+        if (GetFileAttributesA(p) == INVALID_FILE_ATTRIBUTES) {
+            _snprintf_s(p, sizeof p, _TRUNCATE, "%s/textures/%016llx.dds", g_rdir, th);
+        }
+        return read_file(p, bd, bn);
+    }
+}
+static ID3D11ShaderResourceView *hd_atlas(u64 hv, unsigned code, unsigned w, unsigned h, const void *pix,
+                                          unsigned pitch)
+{
+    atl_dds_t t[ATL_MAXT];
+    unsigned nx = w / ATL_T, ny = h / ATL_T, nt = nx * ny, k, cm = 0;
+    unsigned outw = 0, outh = 0, outmips = 0, bytes = 0;
+    int i = hd_find(hv, 1), rej = 0, ok = 1;
+    size_t total = 0;
+    unsigned char *buf = NULL;
+    ID3D11ShaderResourceView *srv = NULL;
+    hdent_t *e;
+    char disp[48];
+    if (i < 0 || nt > ATL_MAXT) { return NULL; }
+    e = &g_hd[i];
+    if (e->state != 2) { return NULL; } /* 1 = schon da (hd_lookup), 3/4 = abgelehnt bzw. Versuch gescheitert */
+    memset(t, 0, sizeof t);
+    for (k = 0; k < nt; k++) {
+        int z = 0;
+        u64 th = tex_content_hash(1, code, ATL_T, ATL_T, atl_tile_ptr(code, pix, pitch, ATL_T, k % nx, k / nx), pitch,
+                                  &z);
+        if (!z || !atl_tile_read(th, &t[k].d, &t[k].n) || !atl_parse(&t[k], ATL_T)) { ok = 0; break; }
+    }
+    if (ok && atl_compose(t, nx, ny, &buf, &total, &cm)) {
+        _snprintf_s(disp, sizeof disp, _TRUNCATE, "atlas %016llx", hv);
+        srv = dds_load_mem(buf, total, disp, w, h, &outw, &outh, &outmips, &bytes, &rej); /* gibt buf frei */
+    } else if (ok) {
+        k = nt; /* Kacheln da, aber Format/Groesse/Stufen passen nicht zusammen */
+    }
+    for (i = 0; i < (int)ATL_MAXT; i++) { free(t[i].d); }
+    if (srv) {
+        hd_trim(bytes);
+        if (g_hd_bytes + bytes > hd_limit()) {
+            ID3D11ShaderResourceView_Release(srv);
+            srv = NULL;
+        }
+    }
+    if (!srv) {
+        e->state = 4;
+        g_atl_fail++;
+        if (g_atl_fail <= 16u) {
+            if (k < nt) {
+                HLOG_I("REMASTER atlas: %016llx %ux%u nicht zusammengesetzt (Kachel %u/%u ohne Ersatz) -> Original", hv,
+                       w, h, k + 1u, nt);
+            } else {
+                HLOG_I("REMASTER atlas: %016llx %ux%u nicht zusammengesetzt (Kacheln uneinheitlich bzw. VRAM) -> Original",
+                       hv, w, h);
+            }
+        }
+        return NULL;
+    }
+    e->srv = srv;
+    e->state = 1;
+    e->w = outw; e->h = outh; e->mips = outmips; e->bytes = bytes;
+    g_hd_bytes += bytes;
+    g_hd_load++;
+    g_hd_logdirty = 1;
+    g_atl_ok++;
+    if (g_atl_ok <= 32u) {
+        HLOG_I("REMASTER atlas #%u: %016llx %ux%u aus %u Kacheln -> %ux%u mips=%u %u KB (vram=%.1f MB)", g_atl_ok, hv,
+               w, h, nt, outw, outh, outmips, bytes >> 10, (double)g_hd_bytes / 1048576.0);
+    }
+    e->lastuse = ++g_hd_tick;
+    g_hd_hits++;
+    ID3D11ShaderResourceView_AddRef(e->srv);
+    return e->srv;
+}
+/* Dump: jede Kachel eines LoC-Atlas als eigener Eintrag (zusaetzlich zum Atlas). */
+static void dump_atlas_tiles(unsigned xptr, unsigned fmt, unsigned w, unsigned h, const void *pix, unsigned pitch)
+{
+    unsigned code = fmt_code(fmt), nx = w / ATL_T, ny = h / ATL_T, k;
+    for (k = 0; k < nx * ny; k++) {
+        int z = 0;
+        const unsigned char *tp = atl_tile_ptr(code, pix, pitch, ATL_T, k % nx, k / nx);
+        u64 th = tex_content_hash(1, code, ATL_T, ATL_T, tp, pitch, &z);
+        if (z && !tex_mip0_zero(1, code, ATL_T, ATL_T, tp, pitch)) {
+            dump_texture(xptr, fmt, 1, ATL_T, ATL_T, tp, pitch, 1, th, NULL);
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* Einstiege                                                           */
 /* ------------------------------------------------------------------ */
+static int g_rdir_loc = -1; /* W539: g_sba_loc beim Aufloesen von g_rdir (Effekt-Pakete loesen vor dem LoC-Profil auf) */
 static void rem_resolve_dir(void)
 {
+    g_rdir_loc = g_sba_loc;
     if (g_cfg.remaster_dir[0]) {
         strcpy_s(g_rdir, sizeof g_rdir, g_cfg.remaster_dir);
     } else {
@@ -1397,6 +1517,22 @@ static void rem_resolve_dir(void)
         }
     }
     { size_t l = strlen(g_rdir); while (l && (g_rdir[l - 1] == '/' || g_rdir[l - 1] == '\\')) { g_rdir[--l] = '\0'; } }
+    /* W539 LOC-TEXPACK: Line of Contact hat einen eigenen Remaster-Ordner <remaster_dir>/loc (Dump, textures/x2|x4,
+     * selection.json, manual, packs) - nie mit SB mischen (gleiches sbt1-Verfahren, eigene Freigaben). */
+    if (g_sba_loc) { strcat_s(g_rdir, sizeof g_rdir, "/loc"); }
+}
+
+/* W539: absolute Paketliste (Datenordner) fuer LoC: <ordner>/loc/<datei>; relativ bleibt relativ zu g_rdir (= .../loc). */
+static void rem_loc_pack_list(char *pl, size_t cap)
+{
+    char tmp[1100], *s1, *s2, *s;
+    if (!g_sba_loc || !pl[0]) { return; }
+    s1 = strrchr(pl, '/');
+    s2 = strrchr(pl, '\\');
+    s = (s1 && s2) ? (s1 > s2 ? s1 : s2) : (s1 ? s1 : s2);
+    if (!s) { return; }
+    _snprintf_s(tmp, sizeof tmp, _TRUNCATE, "%.*s%cloc%c%s", (int)(s - pl), pl, *s, *s, s + 1);
+    strcpy_s(pl, cap, tmp);
 }
 
 /* W151 EFFECT-PACK: Effekt-Parameter aus aktiven Effect-Packs lesen und auf
@@ -1421,7 +1557,7 @@ void sb_rem_fx_start(void)
     int out[SB_FXN], hit[SB_FXN], i, n = 0;
     static char src[SB_FXN][128]; /* static: 1,4 KB, Stack schonen */
     if (!g_cfg.pack_loader || !g_cfg.pack_fx) { return; }
-    if (!g_rdir[0]) { rem_resolve_dir(); }
+    if (!g_rdir[0] || g_rdir_loc != g_sba_loc) { rem_resolve_dir(); } /* W539 */
     if (!g_cfg.pack_list[0]) { return; }
     if ((strlen(g_cfg.pack_list) > 1 && g_cfg.pack_list[1] == ':') ||
         g_cfg.pack_list[0] == '/' || g_cfg.pack_list[0] == '\\') {
@@ -1498,6 +1634,7 @@ static void rem_pack_start(void)
     else if ((strlen(g_cfg.pack_list) > 1 && g_cfg.pack_list[1] == ':') ||
              g_cfg.pack_list[0] == '/' || g_cfg.pack_list[0] == '\\') {
         strcpy_s(pl, sizeof pl, g_cfg.pack_list);
+        rem_loc_pack_list(pl, sizeof pl); /* W539: LoC-Pakete getrennt (<datenordner>/packs/loc/packs.json) */
     } else {
         _snprintf_s(pl, sizeof pl, _TRUNCATE, "%s/%s", g_rdir, g_cfg.pack_list);
     }
@@ -1527,6 +1664,11 @@ void sb_rem_init(ID3D11Device *dev)
     g_xm = (xmap_t *)calloc(XM_N, sizeof *g_xm);
     if (g_dump_on) {
         char p[600];
+        if (g_sba_loc) { /* W539: <remaster_dir>/loc - Elternordner zuerst */
+            char par[600], *s;
+            strcpy_s(par, sizeof par, g_rdir);
+            if ((s = strrchr(par, '/')) != NULL) { *s = '\0'; CreateDirectoryA(par, NULL); }
+        }
         CreateDirectoryA(g_rdir, NULL);
         _snprintf_s(p, sizeof p, _TRUNCATE, "%s/dump", g_rdir);
         CreateDirectoryA(p, NULL);
@@ -1561,7 +1703,7 @@ int sb_rem_live_avail(void)
     char p[700];
     DWORD a;
     int m = 0, sc;
-    if (!g_rdir[0]) { rem_resolve_dir(); }
+    if (!g_rdir[0] || g_rdir_loc != g_sba_loc) { rem_resolve_dir(); } /* W539 */
     for (sc = 2; sc <= 4; sc += 2) {
         _snprintf_s(p, sizeof p, _TRUNCATE, "%s/textures/x%d", g_rdir, sc);
         a = GetFileAttributesA(p);
@@ -1583,7 +1725,7 @@ int sb_rem_live_set(int on, int scale)
     if (on && !(sb_rem_live_avail() & (scale == 2 ? 1 : 2))) { return -1; }
     if (on && !g_hd) {
         if (!g_rcs_ok) { InitializeCriticalSection(&g_rcs); g_rcs_ok = 1; }
-        if (!g_rdir[0]) { rem_resolve_dir(); }
+        if (!g_rdir[0] || g_rdir_loc != g_sba_loc) { rem_resolve_dir(); } /* W539 */
         if (!g_xm) { g_xm = (xmap_t *)calloc(XM_N, sizeof *g_xm); }
         g_hd = (hdent_t *)calloc(HD_MAX, sizeof *g_hd);
         g_hdh = (int *)malloc(sizeof(int) * HD_HN);
@@ -1709,6 +1851,7 @@ ID3D11ShaderResourceView *sb_rem_upload(unsigned xptr, unsigned fmt, int kind, u
         } else {
             if (xm && xm->cpu) { xm->cpu_dumped = 1; }
             dump_texture(xptr, fmt, kind, w, h, pix, pitch, nlev, hv, xm);
+            if (atl_eligible(kind, w, h)) { dump_atlas_tiles(xptr, fmt, w, h, pix, pitch); } /* W556 */
         }
     }
     if (g_hd_on) {
@@ -1719,6 +1862,7 @@ ID3D11ShaderResourceView *sb_rem_upload(unsigned xptr, unsigned fmt, int kind, u
             g_hd_logdirty = 1;
         } else {
             rep = hd_lookup(hv, w, h);
+            if (!rep && atl_eligible(kind, w, h)) { rep = hd_atlas(hv, code, w, h, pix, pitch); } /* W556 */
         }
     }
     LeaveCriticalSection(&g_rcs);
@@ -1808,6 +1952,9 @@ void sb_rem_shutdown(void)
                g_hd_load, (double)g_hd_bytes / 1048576.0, g_hd_hits, g_hd_miss, g_hd_rej, g_hd_cpu, g_hd_evict, g_hd_zero);
         HLOG_I("REMASTER sel stat: ende eintraege=%d wahl_original=%u x4_zu_x2=%u stufe=%d", g_nsel, g_sel_orig,
                g_sel_x2, g_cfg.hd_scale == 2 ? 2 : 4);
+        if (g_atl_ok || g_atl_fail) { /* W556 */
+            HLOG_I("REMASTER atlas stat: ende zusammengesetzt=%u nicht_moeglich=%u", g_atl_ok, g_atl_fail);
+        }
         if (g_man_dir) {
             HLOG_I("REMASTER manual stat: ende geladen=%u wahl_original=%u", g_man_load, g_man_orig);
         }

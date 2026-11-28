@@ -25,6 +25,7 @@
 #include <stdlib.h>
 
 int sb_render_offscreen(void); /* d3d11_render.c: 1 = FPS-INTERP-Offscreen-BB */
+ID3D11Resource *sb_render_post_copy(ID3D11Resource *src); /* d3d11_render.c (W559): Kopie mit Nachbearbeitung */
 
 #define PH_TW 4096u
 #define PH_TH 1024u
@@ -1373,6 +1374,9 @@ static int ph_capture(ID3D11Resource *still)
     unsigned W, H, TW, TH, ty, tx;
     unsigned sf = 1, IW, IH; /* W249: Kantenglaettung (intern sf-fach, IW x IH) */
     int cockpit, direct, ok = 0, inm, size, crop, jpg = g_cfg.photo_jpg ? 1 : 0, asp = ph_asp_cfg();
+    int fxmode = 0, pass; /* W559: 0 ohne Nachbearbeitung, 1 Standbild wie gezeigt, 2 hochaufgeloest (Gesamtbild) */
+    ID3D11Texture2D *fxfull = NULL;
+    ID3D11RenderTargetView *fxrtv = NULL;
     float K, KS;
     ph_geo_t g;
     char dir[600], name[160], path8[800];
@@ -1413,6 +1417,18 @@ static int ph_capture(ID3D11Resource *still)
     KS = K * (float)sf;
     IW = W * sf;
     IH = H * sf;
+    if (direct && g_cfg.photo_fx && sb_render_offscreen()) {
+        /* W559 SHOT-POSTFX: mit FPS-INTERP ist das Standbild das Spielbild VOR der Endbild-Nachbearbeitung (die laeuft
+         * erst beim Blit in den Swapchain-BB) -> Kopie mit derselben Kette = wie gezeigt. Ohne FPS-INTERP enthaelt das
+         * Standbild sie bereits (Kette auf g_rtv vor dem Present). */
+        ID3D11Resource *pc = sb_render_post_copy(still);
+        if (pc) { still = pc; fxmode = 1; }
+    } else if (!direct && cockpit && g_cfg.photo_fx && shfx_post_on()) {
+        /* W559: hochaufgeloest - ganzes Bild auf der GPU zusammensetzen, dann Leuchten/Licht/Farbe/FXAA (render_shfx.c);
+         * Grenze 16384 je Seite und 64 MPixel (intern, mit Kantenglaettung) */
+        if (IW <= 16384u && IH <= 16384u && (unsigned long long)IW * IH <= 64ull * 1024ull * 1024ull) { fxmode = 2; }
+        else { ph_cap_notes |= SB_QS_NOTE_NOFX; HLOG_W("SHOT: %ux%u (intern) zu gross fuer die Nachbearbeitung - Foto ohne Effekte", IW, IH); }
+    }
     fmt = direct ? ph_fmt_of(still) : cockpit ? ph_fmt_of((ID3D11Resource *)ph_cen.bb_tex) : ph_fmt_of((ID3D11Resource *)ph_cen.w_tex);
     if (fmt != DXGI_FORMAT_R8G8B8A8_UNORM && fmt != DXGI_FORMAT_B8G8R8A8_UNORM && fmt != DXGI_FORMAT_B8G8R8X8_UNORM) {
         HLOG_W("PHOTO: Bildformat %d nicht unterstuetzt", (int)fmt);
@@ -1457,18 +1473,52 @@ static int ph_capture(ID3D11Resource *still)
         free(strip);
         return 0;
     }
+    if (fxmode == 2) { /* W559: Gesamtbild (intern IW x IH) fuer die Nachbearbeitung */
+        D3D11_TEXTURE2D_DESC fd;
+        memset(&fd, 0, sizeof fd);
+        fd.Width = IW;
+        fd.Height = IH;
+        fd.MipLevels = 1;
+        fd.ArraySize = 1;
+        fd.Format = fmt;
+        fd.SampleDesc.Count = 1;
+        fd.Usage = D3D11_USAGE_DEFAULT;
+        fd.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &fd, NULL, &fxfull))) { fxfull = NULL; }
+        if (fxfull && FAILED(ID3D11Device_CreateRenderTargetView(g_dev, (ID3D11Resource *)fxfull, NULL, &fxrtv))) { fxrtv = NULL; }
+        if (!fxfull || !fxrtv) {
+            if (fxfull) { ID3D11Texture2D_Release(fxfull); fxfull = NULL; }
+            fxmode = 0;
+            ph_cap_notes |= SB_QS_NOTE_NOFX;
+            HLOG_W("SHOT: Gesamtbild %ux%u nicht anlegbar - Foto ohne Effekte", IW, IH);
+        }
+    }
     ok = 1;
     memset(&sc_r, 0, sizeof sc_r);
     memset(&sc_pi, 0, sizeof sc_pi);
     if (sf > 1u) { HLOG_I("PHOTO: Kantenglaettung x%u (intern %ux%u, je %ux%u Pixel gemittelt)", sf, IW, IH, sf, sf); }
     if (!direct && cockpit && KS > 1.0f) { (void)ph_setup_sc(&sc_r, &sc_pi, (unsigned)ceilf(KS - 0.001f)); } /* Monitore/Welt scharf */
+    /* W559: fxmode 2 = Durchgang 0 rendert alle Kacheln ins Gesamtbild, dann Nachbearbeitung, Durchgang 1 liest es in
+     * Kacheln aus; sonst nur Durchgang 1 wie bisher (rendern + auslesen je Kachel). */
+    for (pass = fxmode == 2 ? 0 : 1; pass < 2 && ok; pass++) {
+    if (pass == 1 && fxmode == 2) {
+        unsigned bw = (unsigned)((float)IW / KS + 0.5f), bh = (unsigned)((float)IH / KS + 0.5f);
+        if (!sb_shfx_post_photo(fxrtv, (ID3D11Resource *)fxfull, bw, bh)) { fxmode = 3; } /* Szene ohne Nachbearbeitung */
+        else { HLOG_I("SHOT: Effekte auf %ux%u (Bezug Bildschirm %ux%u)", IW, IH, bw, bh); }
+    }
     for (ty = 0; ty < IH && ok; ty += TH) {
         unsigned th = IH - ty < TH ? IH - ty : TH;
         for (tx = 0; tx < IW && ok; tx += TW) {
             unsigned tw = IW - tx < TW ? IW - tx : TW;
             D3D11_MAPPED_SUBRESOURCE m;
             ID3D11Texture2D *src = NULL, *stg = NULL;
-            if (direct) {
+            if (pass == 1 && fxfull) { /* W559: Kachel aus dem nachbearbeiteten Gesamtbild */
+                D3D11_BOX fb;
+                fb.left = tx; fb.top = ty; fb.front = 0; fb.right = tx + tw; fb.bottom = ty + th; fb.back = 1;
+                ID3D11DeviceContext_CopySubresourceRegion(g_ctx, (ID3D11Resource *)ph_stage, 0, 0, 0, 0,
+                                                          (ID3D11Resource *)fxfull, 0, &fb);
+                src = ph_stage;
+            } else if (direct) {
                 D3D11_TEXTURE2D_DESC td;
                 ID3D11Texture2D_GetDesc((ID3D11Texture2D *)still, &td);
                 td.Usage = D3D11_USAGE_STAGING;
@@ -1526,6 +1576,12 @@ static int ph_capture(ID3D11Resource *still)
                 if (!sb_interp_photo_render(&r, &inf, &ncam, &nred)) { ok = 0; break; }
                 ncam_tot += ncam;
                 bx.left = 0; bx.top = 0; bx.front = 0; bx.right = tw; bx.bottom = th; bx.back = 1;
+                if (pass == 0) { /* W559: Kachel ins Gesamtbild (Nachbearbeitung danach) */
+                    ID3D11DeviceContext_CopySubresourceRegion(g_ctx, (ID3D11Resource *)fxfull, 0, tx, ty, 0,
+                                                              (ID3D11Resource *)ph_tile, 0, &bx);
+                    ntiles++;
+                    continue;
+                }
                 ID3D11DeviceContext_CopySubresourceRegion(g_ctx, (ID3D11Resource *)ph_stage, 0, 0, 0, 0,
                                                           (ID3D11Resource *)ph_tile, 0, &bx);
                 src = ph_stage;
@@ -1540,12 +1596,22 @@ static int ph_capture(ID3D11Resource *still)
             else { ph_copy_rows(&m, fmt, strip, W * 3u, tx, tw, th, 0, 0); }
             ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)src, 0);
             if (stg) { ID3D11Texture2D_Release(stg); }
-            ntiles++;
+            if (!fxfull) { ntiles++; }
         }
-        if (ok && !ph_enc_rows(&enc, th / sf, W * 3u, strip)) { ok = 0; }
+        if (ok && pass == 1 && !ph_enc_rows(&enc, th / sf, W * 3u, strip)) { ok = 0; }
     }
+    } /* W559 pass */
     free(strip);
     ph_free_sc(); /* grosse Zwischenziele sofort frei */
+    if (fxrtv) { ID3D11RenderTargetView_Release(fxrtv); }
+    if (fxfull) { ID3D11Texture2D_Release(fxfull); }
+    if (ok && g_cfg.photo_fx) { /* W559: eigene Zeile (die geparsten PHOTO-/QUICKSHOT-Zeilen bleiben unveraendert) */
+        HLOG_I("SHOT: Effekte %s (%ux%u)", fxmode == 1 ? "wie gezeigt (Standbild + Nachbearbeitungskette)"
+                                         : fxmode == 2 ? "hochaufgeloest (Leuchten/Licht/Farbe/FXAA)"
+                                         : fxmode == 3 ? "keine (Szene ohne Nachbearbeitung)"
+                                         : direct ? (sb_render_offscreen() ? "keine aktiv" : "im Standbild (ohne FPS-INTERP)")
+                                         : (ph_cap_notes & SB_QS_NOTE_NOFX) ? "nicht moeglich (zu gross)" : "keine aktiv bzw. nur Aussenwelt", W, H);
+    }
     if (ok) { ok = ph_enc_end(&enc); } else { ph_enc_free(&enc); DeleteFileW(wpath); }
     q1 = rq_qpc();
     QueryPerformanceFrequency(&qf);
@@ -1623,6 +1689,7 @@ ID3D11Resource *sb_photo_pause_image(ID3D11Resource *still, int *raw)
     int cockpit;
     if (raw) { *raw = 0; }
     if (!ph_on || !still || !g_dev) { return still; }
+    if (raw && !g_cfg.photo_fx) { *raw = 1; } /* W559: "Effekte: sauber" -> Vorschau ohne Endbild-Nachbearbeitung (wie das Foto) */
     ph_pause_check();
     ph_census();
     if (ph_req) {
@@ -1650,6 +1717,6 @@ ID3D11Resource *sb_photo_pause_image(ID3D11Resource *still, int *raw)
         ph_view_valid = ph_preview(still, cockpit);
     }
     if (!ph_view_valid) { return still; }
-    if (raw) { *raw = !cockpit; }
+    if (raw) { *raw = !cockpit || !g_cfg.photo_fx; }
     return (ID3D11Resource *)ph_view;
 }

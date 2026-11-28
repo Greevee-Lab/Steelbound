@@ -2,6 +2,7 @@
  * W462 LAUNCHER-SPLIT: aus launcher_gui.c verschoben (unveraendert), gemeinsamer Zustand
  * in launcher_gui_int.h. */
 #include "launcher_gui_int.h"
+#include "sb_screen.h" /* W546 (#138): Selbsttest Bildschirmwahl */
 void gui_selftest(const char *client_override, int *pass, int *fail)
 {
     char tmp[1024], dir[1100], p[1300], err[1024];
@@ -471,6 +472,9 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
                     lcfg_defaults(&s);
                     lrules_env_default(&fe, &s);
                     lrules_fixture(rule, v, &s, &fe);
+                    if (rule == 18 || rule == 19) { /* W573: Packs-Bedienung sonst grau (Texturen = Original, eigener Fall) */
+                        s.remaster = s.hd_textures = 1;
+                    }
                     g_env_fix = &fe;
                     ui_from_settings(&s); /* ruft ui_apply_rules */
                     if (g_rr[rule].active != ((SB_EDITION_COMMUNITY && rule == 32) ? 0 : v)) {
@@ -540,27 +544,32 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
                     { "remaster", P_GFX }, { "ton", P_AUDIO }, { "steuerung", P_CTRL },
                     { "profile", P_ADV }, { "pfade", P_ADV }, { "6", P_ADV },
                     { "alpha", P_ALPHA }, { "7", P_ALPHA }, /* W272 */
-                    { "8", -1 }, { "xyz", -1 },
+                    { "multiplayer", P_LMP }, { "mp", P_LMP }, { "8", P_LMP }, /* W572: LoC Multiplayer */
+                    { "interface", P_IFACE }, { "ui", P_IFACE }, { "9", P_IFACE }, /* W573 */
+                    { "tools", P_TOOLS }, { "testtools", P_ALPHA }, { "10", -1 }, { "xyz", -1 },
                 };
                 int seen[P_N] = { 0 }, cur = P_PLAY, n;
-                ok44 = gui_page_count() == 8; /* W272: + Alpha Test */
+                ok44 = gui_page_count() == 11; /* W272: + Alpha Test; W572: + LoC Multiplayer; W573: + Interface, Tools */
                 for (i = 0; i < (int)(sizeof al / sizeof al[0]); i++) {
                     if (gui_page_from_name(al[i].n) != al[i].p) {
                         ok44 = 0;
                         _snprintf_s(why44, sizeof why44, _TRUNCATE, "Alias '%s'", al[i].n);
                     }
                 }
-                for (n = 0; n < NAV_ORDER_N; n++) {
+                for (n = 0; n < nav_order_n(); n++) { /* W572/W573: SB 8 Punkte */
                     seen[cur] = 1;
                     cur = nav_next(cur, 1);
                 }
-                for (n = 0; n < P_N; n++) { /* W397: Test tools nicht mehr im Zyklus (unter dem Zahnrad) */
-                    ok44 = ok44 && seen[n] == (n != P_ALPHA);
+                for (n = 0; n < P_N; n++) { /* W397: Test tools nicht mehr im Zyklus (unter dem Zahnrad); W572: Multiplayer nur LoC */
+                    ok44 = ok44 && seen[n] == (n != P_ALPHA && n != P_LMP && n != P_TOOLS); /* W573: Tools nur LoC */
                 }
                 ok44 = ok44 && cur == P_PLAY && nav_next(P_PLAY, -1) == P_ADV && nav_next(P_ALPHA, 1) == P_PLAY &&
                        gui_page_from_name("settings") == P_LSET && strcmp(gui_page_key(P_LSET), "settings") == 0;
                 for (p = 0; p < P_N && ok44; p++) {
                     int vis = 0;
+                    if ((p == P_LMP || p == P_TOOLS) && g_game != LGAME_LOC) {
+                        continue; /* W572: Multiplayer nur LoC (Fall 74i prueft die LoC-Leiste); W573: Tools ebenso */
+                    }
                     for (i = 0; i < g_ui_n; i++) {
                         if (g_ui[i].parent == g_hwnd && g_ui[i].page == p &&
                             ui_visible_on(&g_ui[i], p)) {
@@ -609,6 +618,9 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
                     HWND h0, h;
                     int want = 0, got = 0, steps, last = -1, order_ok = 1;
                     char ord[600] = "";
+                    if ((p == P_LMP || p == P_TOOLS) && g_game != LGAME_LOC) {
+                        continue; /* W572: Multiplayer nur LoC (SB landet auf Packs, schon geprueft); W573: Tools ebenso */
+                    }
                     show_page(p);
                     pump();
                     for (i = 0; i < g_ui_n; i++) {
@@ -1407,6 +1419,272 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
                 if (ok254) { GT_OK("W254 replay UI: button on Advanced, start args"); }
                 else { GT_FAIL("W254 replay UI", "%s", t254); }
             }
+            { /* W546 (#136): "Verbuendete kaempfen ohne dich" liegt auf Erweitert (Karte Spielablauf), nicht mehr
+               * auf Steuerung; gleicher Schalter, gleicher Wert (ui_from_settings/ui_to_settings) */
+                launcher_settings_t s546;
+                uictl_t *u546 = ui_find(ID_CTRL_ALLY);
+                int ok546 = u546 && u546->page == P_ADV && ui_visible_on(u546, P_ADV) && !ui_visible_on(u546, P_CTRL);
+                int keep546 = ui_checked(ID_CTRL_ALLY), v;
+                for (v = 0; v < 2 && ok546; v++) {
+                    ui_set_checked(ID_CTRL_ALLY, v);
+                    s546 = g_cur;
+                    s546.sb_allied_squads = !v;
+                    ui_to_settings(&s546);
+                    ok546 = s546.sb_allied_squads == v;
+                }
+                ui_set_checked(ID_CTRL_ALLY, keep546);
+                if (ok546) { GT_OK("W546 allied squads: Advanced (Gameplay), not Controls, value kept"); }
+                else { GT_FAIL("W546 allied squads", "%s", u546 ? "page/value" : "control missing"); }
+            }
+            { /* W546 (#124): Ganghebel aus Achsen-Zonen - Standard, Uebernehmen (Tasten bleiben, alte Zone weg),
+               * Lesen, Vorschau wie der Client (Hysterese), Rastpunkt, Speichern/Laden und Export/Import mit gear.hyst,
+               * Entfernen */
+                static lctrl_bind_t b, b2;
+                static lcx_data_t d, d2;
+                static char cx[LCX_MAX_BYTES];
+                lctrl_gz_t g, r;
+                char p[1100], tmp[1024], err[256], why[80] = "";
+                int i1 = lctrl_bind_elem_index("gear.1"), ir = lctrl_bind_elem_index("gear.r");
+                lctrl_bind_init(&b);
+                lctrl_bind_add(&b, i1, "KEY:1");
+                lctrl_bind_add(&b, ir, "JOY0:Z:zone=40-60"); /* alte Lern-Zone (W226) wird ersetzt */
+                lctrl_gz_default(&g, 1, 2);
+                g.inv = 1;
+                if (!lctrl_gz_valid(&g) || lctrl_gz_apply(&b, &g) != 0) strcpy_s(why, sizeof why, "apply");
+                else if (b.row[i1].n_alt != 2 || strcmp(b.row[i1].alt[0], "KEY:1") != 0 ||
+                         strcmp(b.row[i1].alt[1], "JOY1:Z:zone=20-36:inv=1") != 0)
+                    strcpy_s(why, sizeof why, "gear.1");
+                else if (b.row[ir].n_alt != 1 || strcmp(b.row[ir].alt[0], "JOY1:Z:zone=0-10:inv=1") != 0 || b.gear_hyst != 2)
+                    strcpy_s(why, sizeof why, "gear.r/hyst");
+                else if (!lctrl_gz_get(&b, &r) || r.slot != 1 || r.axis != 2 || !r.inv || r.hyst != 2 ||
+                         memcmp(r.b, g.b, sizeof g.b) != 0)
+                    strcpy_s(why, sizeof why, "get");
+                else if (lctrl_gz_gear_at(&g, 21.0f, 1) != 1 || lctrl_gz_gear_at(&g, 23.0f, 1) != 2 ||
+                         lctrl_gz_gear_at(&g, 21.0f, -1) != 2 || lctrl_gz_gear_at(&g, 100.0f, -1) != 6 ||
+                         lctrl_gz_gear_at(&g, 0.0f, 3) != 0)
+                    strcpy_s(why, sizeof why, "preview");
+                if (!why[0]) {
+                    lctrl_gz_t t = g;
+                    if (lctrl_gz_detent(&t, 30) != 0 || t.b[0] != 26 || t.b[1] != 34 || t.b[5] != 87 || !lctrl_gz_valid(&t) ||
+                        lctrl_gz_detent(&t, 3) == 0 || lctrl_gz_detent(&t, 90) == 0)
+                        strcpy_s(why, sizeof why, "detent");
+                    t = g;
+                    t.b[2] = t.b[1];
+                    if (!why[0] && lctrl_gz_valid(&t)) strcpy_s(why, sizeof why, "valid");
+                }
+                if (!why[0]) {
+                    u8_GetTempPath(tmp, sizeof tmp);
+                    _snprintf_s(p, sizeof p, _TRUNCATE, "%sw546_gz_%lu.ini", tmp, GetCurrentProcessId());
+                    lctrl_bind_init(&b2);
+                    if (lctrl_bind_save(p, &b, "t", err, sizeof err) != 0 || lctrl_bind_load_file(p, &b2) != 0 ||
+                        b2.gear_hyst != 2 || !lctrl_gz_get(&b2, &r) || r.slot != 1)
+                        strcpy_s(why, sizeof why, "save/load");
+                    u8_DeleteFile(p);
+                }
+                if (!why[0]) {
+                    memset(&d, 0, sizeof d);
+                    strcpy_s(d.profile, sizeof d.profile, "w546");
+                    d.bind = b;
+                    if (lcx_build(&d, cx, sizeof cx) != 0 || lcx_parse(cx, strlen(cx), &d2, err, sizeof err) != LCX_OK ||
+                        d2.bind.gear_hyst != 2 || !lctrl_gz_get(&d2.bind, &r))
+                        strcpy_s(why, sizeof why, "export/import");
+                }
+                if (!why[0] && (lctrl_gz_remove(&b) != 7 || b.gear_hyst != 0 || b.row[i1].n_alt != 1 || lctrl_gz_get(&b, &r)))
+                    strcpy_s(why, sizeof why, "remove");
+                if (!why[0]) { GT_OK("W546 gear lever zones: apply/get/preview+hysteresis/detent/save/export/remove"); }
+                else { GT_FAIL("W546 gear lever zones", "%s", why); }
+            }
+            { /* W552 (#127): Belegungsart der Kippschalter (Taster / Schalter mit Zustand) - nur Zeilen bi34..38,
+               * Knopf sichtbar, Standard ohne Zeile, Speichern/Laden, Export/Import, ungueltiger Import abgelehnt */
+                static lctrl_bind_t b, b2;
+                static lcx_data_t d, d2;
+                static char cx[LCX_MAX_BYTES];
+                char p[1100], tmp[1024], err[256], why[80] = "", fmt[32];
+                int i34 = lctrl_bind_elem_index("bi34"), i36 = lctrl_bind_elem_index("bi36");
+                int i38 = lctrl_bind_elem_index("bi38"), i33 = lctrl_bind_elem_index("bi33");
+                lctrl_bind_init(&b);
+                lctrl_bind_add(&b, i34, "JOY0:B1");
+                lctrl_bind_add(&b, i38, "JOY0:B5");
+                if (lctrl_tog_state_get(&b, i34) != 0 || lctrl_tog_state_get(&b, i33) != -1 ||
+                    lctrl_tog_state_get(&b, lctrl_bind_elem_index("gear.1")) != -1)
+                    strcpy_s(why, sizeof why, "rows");
+                else if (!(lctrl_bind_detail_vis(&b, i36) & LCTRL_VIS_TOGM) ||
+                         (lctrl_bind_detail_vis(&b, i33) & LCTRL_VIS_TOGM))
+                    strcpy_s(why, sizeof why, "vis");
+                else if (lctrl_tog_state_set(&b, i34, 1) != 0 || lctrl_tog_state_set(&b, i38, 1) != 0 ||
+                         lctrl_tog_state_set(&b, i33, 1) == 0 || b.tog_state != 0x11u)
+                    strcpy_s(why, sizeof why, "set");
+                lctrl_tog_state_fmt(b.tog_state, fmt, sizeof fmt);
+                if (!why[0] && (strcmp(fmt, "1, 5") != 0 || lctrl_tog_state_parse("tog 2,4 9 0") != 0x0Au))
+                    strcpy_s(why, sizeof why, "fmt/parse");
+                if (!why[0]) {
+                    u8_GetTempPath(tmp, sizeof tmp);
+                    _snprintf_s(p, sizeof p, _TRUNCATE, "%sw552_tog_%lu.ini", tmp, GetCurrentProcessId());
+                    lctrl_bind_init(&b2);
+                    if (lctrl_bind_save(p, &b, "t", err, sizeof err) != 0 || lctrl_bind_load_file(p, &b2) != 0 ||
+                        b2.tog_state != 0x11u || lctrl_tog_state_get(&b2, i38) != 1 || b2.row[i34].n_alt != 1)
+                        strcpy_s(why, sizeof why, "save/load");
+                    lctrl_tog_state_set(&b2, i34, 0);
+                    lctrl_tog_state_set(&b2, i38, 0);
+                    if (!why[0] && (lctrl_bind_save(p, &b2, "t", err, sizeof err) != 0)) strcpy_s(why, sizeof why, "save0");
+                    if (!why[0]) { /* Standard: keine Zeile tog.state in der Datei */
+                        FILE *f = NULL;
+                        char ln[256];
+                        int found = 0;
+                        if (u8_fopen_s(&f, p, "rb") == 0 && f) {
+                            while (fgets(ln, sizeof ln, f)) { if (strstr(ln, "tog.state")) found = 1; }
+                            fclose(f);
+                        }
+                        if (found) strcpy_s(why, sizeof why, "default line");
+                    }
+                    u8_DeleteFile(p);
+                }
+                if (!why[0]) {
+                    memset(&d, 0, sizeof d);
+                    strcpy_s(d.profile, sizeof d.profile, "w552");
+                    d.bind = b;
+                    if (lcx_build(&d, cx, sizeof cx) != 0 || lcx_parse(cx, strlen(cx), &d2, err, sizeof err) != LCX_OK ||
+                        d2.bind.tog_state != 0x11u)
+                        strcpy_s(why, sizeof why, "export/import");
+                }
+                if (!why[0]) {
+                    char *q = strstr(cx, "tog.state = 1, 5");
+                    if (!q) strcpy_s(why, sizeof why, "export line");
+                    else {
+                        q[12] = 'x'; /* "tog.state = x, 5" -> Wertpruefung */
+                        if (lcx_parse(cx, strlen(cx), &d2, err, sizeof err) == LCX_OK) strcpy_s(why, sizeof why, "bad value");
+                    }
+                }
+                if (!why[0]) { GT_OK("W552 toggle type: rows bi34-38, button, default without line, save/load, export/import, bad value"); }
+                else { GT_FAIL("W552 toggle type", "%s", why); }
+            }
+            { /* W558 SBC-TOGGLES: Standard-Belegungsart fuer den Original-Controller - SBC-Kippschalter auf einer
+               * Kippschalter-Zeile = automatisch "Schalter mit Zustand" (auch bestehende Profile ohne Zeile), SBC-Taster
+               * bleibt Taster, ausdrueckliche Wahl "Taster" bleibt (tog.pulse: Speichern/Laden, Export/Import),
+               * Belegen setzt die Art bzw. zeigt den Joystick-Hinweis */
+                static lctrl_bind_t b, b2;
+                static lcx_data_t d, d2;
+                static char cx[LCX_MAX_BYTES];
+                char p[1100], tmp[1024], err[256], why[80] = "";
+                int i34 = lctrl_bind_elem_index("bi34"), i35 = lctrl_bind_elem_index("bi35");
+                int i36 = lctrl_bind_elem_index("bi36"), i37 = lctrl_bind_elem_index("bi37");
+                lctrl_bind_init(&b);
+                lctrl_bind_add(&b, i34, "SBC:TOGFILTER");         /* bestehendes Profil ohne tog-Zeile */
+                lctrl_bind_add(&b, i35, "KEY:F2+SBC:bi35");       /* Akkord mit Original-Controller-Schalter */
+                lctrl_bind_add(&b, i36, "SBC:CHAFF");             /* Original-Controller-Taster */
+                lctrl_bind_add(&b, i37, "JOY0:B5");
+                if (lctrl_tog_auto(&b) != 0x03u || lctrl_tog_state_get(&b, i34) != 1 || lctrl_tog_state_get(&b, i35) != 1 ||
+                    lctrl_tog_state_get(&b, i36) != 0 || lctrl_tog_state_get(&b, i37) != 0 || b.tog_state != 0)
+                    strcpy_s(why, sizeof why, "auto");
+                else if (lctrl_tog_state_set(&b, i34, 0) != 0 || lctrl_tog_state_get(&b, i34) != 0 || b.tog_pulse != 0x01u)
+                    strcpy_s(why, sizeof why, "explicit push");
+                if (!why[0]) {
+                    u8_GetTempPath(tmp, sizeof tmp);
+                    _snprintf_s(p, sizeof p, _TRUNCATE, "%sw558_tog_%lu.ini", tmp, GetCurrentProcessId());
+                    lctrl_bind_init(&b2);
+                    if (lctrl_bind_save(p, &b, "t", err, sizeof err) != 0 || lctrl_bind_load_file(p, &b2) != 0 ||
+                        b2.tog_pulse != 0x01u || b2.tog_state != 0 || lctrl_tog_state_get(&b2, i34) != 0 ||
+                        lctrl_tog_state_get(&b2, i35) != 1)
+                        strcpy_s(why, sizeof why, "save/load");
+                    u8_DeleteFile(p);
+                }
+                if (!why[0]) {
+                    memset(&d, 0, sizeof d);
+                    strcpy_s(d.profile, sizeof d.profile, "w558");
+                    d.bind = b;
+                    if (lcx_build(&d, cx, sizeof cx) != 0 || !strstr(cx, "tog.pulse = 1") ||
+                        lcx_parse(cx, strlen(cx), &d2, err, sizeof err) != LCX_OK || d2.bind.tog_pulse != 0x01u ||
+                        lctrl_tog_state_get(&d2.bind, i34) != 0)
+                        strcpy_s(why, sizeof why, "export/import");
+                }
+                if (!why[0]) { /* zurueck auf Zustand loescht die ausdrueckliche Wahl */
+                    if (lctrl_tog_state_set(&b, i34, 1) != 0 || b.tog_pulse != 0 || b.tog_state != 0x01u)
+                        strcpy_s(why, sizeof why, "back to state");
+                }
+                if (!why[0]) { /* Belegen: SBC-Schalter -> Art gesetzt (1), Joystick-Taste mit Taster -> Hinweis (2) */
+                    lctrl_bind_init(&b2);
+                    lctrl_bind_set(&b2, i36, "SBC:TOGFUEL");
+                    lctrl_bind_set(&b2, i37, "JOY1:B12");
+                    if (lctrl_bind_tog_note(&b2, i36, "SBC:TOGFUEL") != 1 || b2.tog_state != 0x04u ||
+                        lctrl_bind_tog_note(&b2, i37, "JOY1:B12") != 2 ||
+                        lctrl_bind_tog_note(&b2, i36, "SBC:CHAFF") != 0 ||
+                        lctrl_bind_tog_note(&b2, lctrl_bind_elem_index("bi0"), "SBC:TOGFUEL") != 0 ||
+                        lctrl_src_sbc_switch("SBC:TOGBUFFER") != 1 || lctrl_src_sbc_switch("SBC:TOGFILTERX") != 0 ||
+                        lctrl_src_joy_button("JOY0:X") != 0)
+                        strcpy_s(why, sizeof why, "bind note");
+                    lctrl_tog_state_set(&b2, i37, 1);
+                    if (!why[0] && lctrl_bind_tog_note(&b2, i37, "JOY1:B12") != 0)
+                        strcpy_s(why, sizeof why, "no hint when state");
+                }
+                if (!why[0]) { GT_OK("W558 original controller toggle type: auto switch with state, push kept (tog.pulse), save/load, export/import, bind note"); }
+                else { GT_FAIL("W558 original controller toggle type", "%s", why); }
+            }
+            { /* W546 (#138): Bildschirmwahl mit Testliste - Eintraege, Wahl -> cfg-Wert, Raten/Aufloesung folgen,
+               * fehlender Monitor bleibt gespeichert (Spiel: Hauptbildschirm), zurueck auf Hauptbildschirm */
+                sb_screen_t l[3];
+                launcher_settings_t s138;
+                char keep[48], why[120] = "", t[200];
+                wchar_t wt[200];
+                int hz0 = g_disp_hz, mx0 = g_disp_hz_max, alt0 = g_mon_alt_hz;
+                unsigned w0 = g_mon_w, h0 = g_mon_h;
+                memset(l, 0, sizeof l);
+                strcpy_s(l[0].dev, sizeof l[0].dev, "\\\\.\\DISPLAY1");
+                l[0].primary = 1; l[0].num = 1; l[0].w = 2560; l[0].h = 1440; l[0].hz = 144;
+                strcpy_s(l[1].dev, sizeof l[1].dev, "\\\\.\\DISPLAY2");
+                l[1].num = 2; l[1].w = 3440; l[1].h = 1440; l[1].hz = 165;
+                wcscpy_s(l[1].name, 64, L"Example UW");
+                strcpy_s(l[2].dev, sizeof l[2].dev, "\\\\.\\DISPLAY3");
+                l[2].num = 3; l[2].w = 1920; l[2].h = 1080; l[2].hz = 60;
+                strcpy_s(keep, sizeof keep, scr_value());
+                show_page(P_DISPLAY);
+                scr_test_set(l, 3);
+                scr_fill("");
+                if (ComboBox_GetCount(ctl(ID_SCREEN)) != 4 || ComboBox_GetCurSel(ctl(ID_SCREEN)) != 0)
+                    _snprintf_s(why, sizeof why, _TRUNCATE, "list %d/%d", ComboBox_GetCount(ctl(ID_SCREEN)),
+                                ComboBox_GetCurSel(ctl(ID_SCREEN)));
+                if (!why[0]) {
+                    SendMessageW(ctl(ID_SCREEN), CB_GETLBTEXT, 2, (LPARAM)wt);
+                    w_to_u8(wt, t, (int)sizeof t);
+                    if (!strstr(t, "Example UW") || !strstr(t, "3440") || !strstr(t, "165 Hz"))
+                        _snprintf_s(why, sizeof why, _TRUNCATE, "item '%.80s'", t);
+                }
+                if (!why[0]) {
+                    ComboBox_SetCurSel(ctl(ID_SCREEN), 2);
+                    on_command(ID_SCREEN, CBN_SELCHANGE);
+                    s138 = g_cur;
+                    ui_to_settings(&s138);
+                    if (strcmp(scr_value(), "\\\\.\\DISPLAY2") != 0 || strcmp(s138.screen, "\\\\.\\DISPLAY2") != 0 ||
+                        g_disp_hz != 165 || g_mon_w != 3440 || g_mon_alt_hz != 144)
+                        _snprintf_s(why, sizeof why, _TRUNCATE, "select '%s' hz %d w %u alt %d", scr_value(), g_disp_hz,
+                                    g_mon_w, g_mon_alt_hz);
+                }
+                if (!why[0]) { /* gespeichert, aber nicht angeschlossen */
+                    scr_fill("\\\\.\\DISPLAY9");
+                    if (ComboBox_GetCount(ctl(ID_SCREEN)) != 5 || ComboBox_GetCurSel(ctl(ID_SCREEN)) != 4 ||
+                        strcmp(scr_value(), "\\\\.\\DISPLAY9") != 0 || g_disp_hz != 144)
+                        _snprintf_s(why, sizeof why, _TRUNCATE, "missing %d/%d hz %d", ComboBox_GetCount(ctl(ID_SCREEN)),
+                                    ComboBox_GetCurSel(ctl(ID_SCREEN)), g_disp_hz);
+                }
+                if (!why[0]) {
+                    ComboBox_SetCurSel(ctl(ID_SCREEN), 0);
+                    on_command(ID_SCREEN, CBN_SELCHANGE);
+                    if (scr_value()[0] || ComboBox_GetCount(ctl(ID_SCREEN)) != 4)
+                        strcpy_s(why, sizeof why, "back to main");
+                }
+                if (!why[0] && (sb_screen_devnum("\\\\.\\DISPLAY12") != 12 || sb_screen_find(l, 3, "") != -1 ||
+                                sb_screen_find(l, 3, "\\\\.\\display3") != 2))
+                    strcpy_s(why, sizeof why, "devnum/find");
+                scr_test_set(NULL, -1);
+                scr_fill(keep);
+                g_disp_hz = hz0;
+                g_disp_hz_max = mx0;
+                g_mon_alt_hz = alt0;
+                g_mon_w = w0;
+                g_mon_h = h0;
+                ip_fill(ctl(ID_IPFPS));
+                if (!why[0]) { GT_OK("W546 screen select: list, value, rates follow, missing kept, back to main"); }
+                else { GT_FAIL("W546 screen select", "%s", why); }
+            }
             { /* W255 VIDEO-EXPORT: Standardordner = Fotoordner\Videos, Kette Replay + Video, Exit-Meldungen */
                 char d255[700], p255[700], a255[1000], v255[300];
                 int ok255;
@@ -1739,6 +2017,7 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
             loctab_gui_selftest(pass, fail); /* W276 LOC-LAUNCH (Fall 65) */
             gameswitch_gui_selftest(pass, fail); /* W398 LAUNCHER-GAMESWITCH (Fall 65c) */
             loc_gate_gui_selftest(pass, fail); /* W400 LAUNCHER-LOC-ONLINE-GATE (Fall 65d) */
+            lmenu_gui_selftest(pass, fail); /* W565 LAUNCH-MENU (Fall 65j) */
             loc_lan_gui_selftest(pass, fail); /* W454 LOC-LAN-MODE (Fall 65g) */
             loc_live_gui_selftest(pass, fail); /* W487 LIVE-GAMERTAG (Fall 65h) */
             camp_gui_selftest(pass, fail); /* W491 CAMP-CLIENT (Fall 65i) */
@@ -1747,6 +2026,8 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
             header_polish_selftest(pass, fail); /* W401 LAUNCHER-HEADER-POLISH (Fall 65d) */
             loc_save_gui_selftest(pass, fail); /* W375 LOC-SAVE #50 (Fall 65b) */
             pergame_gui_selftest(pass, fail); /* W402 LAUNCHER-PERGAME (Fall 65e) */
+            gpu_pref_gui_selftest(pass, fail); /* W551 SMALL-FIXES: Grafikchip je Spiel */
+            insig_gui_selftest(pass, fail); /* W554 INSIGNIA-EDITOR (launcher_gui_test_insig.c) */
 #if defined(SB_HAVE_LOCTP) && SB_HAVE_LOCTP
             loctp_gui_selftest(pass, fail); /* W336 LOC-TESTPARTNER (Fall 74) */
             loctp_mode_selftest(pass, fail); /* W351 LOC-TP-FIX (Fall 74b) */
@@ -1772,6 +2053,7 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
             w476_gui_selftest(pass, fail); /* W476 LAUNCHER-CUSTOM-PRESET (Fall 74f) */
             w478_gui_selftest(pass, fail); /* W478 LOC-ENHANCED-VIVID (Fall 74g) */
             w486_gui_selftest(pass, fail); /* W486 SB-GFX-OPTIONS (Fall 74h, #98) */
+            w556_lpk_gui_selftest(pass, fail); /* W556 LTX: LoC-Packs (Fall 74i) */
             w496_gui_selftest(pass, fail); /* W496 NET-TELEMETRY (Fall 77g) */
             w522_gui_selftest(pass, fail); /* W522 CRASH-TELEMETRY (Fall 77h) */
             acc_gui_selftest(pass, fail); /* W328 STEELNET-ACCOUNT (Fall 75/76) */
@@ -3630,6 +3912,141 @@ void w432_gui_selftest(const char *client_override, int *pass, int *fail)
 }
 #undef W432_WHY
 
+/* --- W560 SMALL-2: VR-Zentrieren im Belegungsdialog auf Pad, Joystick/HOTAS und Original-Controller ----------
+ * Offscreen-Dialog im Temp-Client-Ordner (nie echte Profile). Lernen ueber den echten Dialogweg: Pad-Taste RB
+ * (bind_cap_pad_state), Joystick-Taste dazu (Hinzufuegen, Fake-DirectInput wie W432, bind_cap_joy je Takt),
+ * Original-Controller-Taste per Zeile (Lernen braucht das Geraet; Rueckfrage-Text eigener Schluessel), Konflikt
+ * mit einem Spiel-Element, Speichern -> Datei [vr] -> Laden gleich. */
+static char g_w560_why[300];
+static char g_w560_prof[1200];
+#define W560_WHY(...) do { if (!g_w560_why[0]) _snprintf_s(g_w560_why, sizeof g_w560_why, _TRUNCATE, __VA_ARGS__); } while (0)
+
+static void w560_bind_probe(HWND hd)
+{
+    int vr = lctrl_bind_elem_index("vr_recenter"), bi0 = lctrl_bind_elem_index("bi0"), t, n;
+    char row[256], conf[4][160];
+    if (vr < 0 || bi0 < 0) {
+        W560_WHY("Zeilen fehlen");
+        return;
+    }
+    /* Pad: RB druecken und loslassen -> PAD:RB */
+    w365_pad(hd, vr, LCTRL_PB_RB, 0);
+    if (g_cap_mode) bind_end_capture(hd, NULL);
+    lctrl_bind_row_text(&g_bind, vr, row, sizeof row);
+    if (strcmp(row, "PAD:RB") != 0) W560_WHY("Pad: '%s'", row);
+    /* Joystick: Taste 1 des Fake-WingMan hinzufuegen (Hinzufuegen-Modus), druecken, loslassen */
+    if (!g_w560_why[0]) {
+        if (w432_fixture_plug(1, 0) != 2) {
+            W560_WHY("Fake-Geraete nicht aufgezaehlt");
+        } else {
+            w365_select(hd, vr);
+            bind_start_capture(hd, 2);
+            bind_cap_joy_init();
+            for (t = 0; t < 40 && g_cap_mode; t++) {
+                w432_fixture_tick(t, 0, -1, 0, 5, 0); /* Objekt 5 = erste Taste (nach X/Y/RZ/Slider/POV) */
+                bind_cap_joy(hd);
+            }
+            for (t = 0; t < 4 && g_cap_mode; t++) {
+                w432_fixture_tick(0, 0, -1, 0, -1, 0); /* losgelassen -> einzeln belegt */
+                bind_cap_joy(hd);
+            }
+            if (g_cap_mode) bind_end_capture(hd, NULL);
+            lctrl_bind_row_text(&g_bind, vr, row, sizeof row);
+            if (strncmp(row, "PAD:RB, JOY0:B", 14) != 0) W560_WHY("Joystick: '%s'", row);
+        }
+        ijoy_test_end();
+    }
+    /* Original-Controller: Rueckfrage nennt VR (Taste wirkt bei aktivem VR nur als Zentrieren), andere Zeilen nicht */
+    if (strcmp(lctrl_bind_sbc_warn_key(vr), "gui.bind_sbcwarn_vr") != 0 ||
+        strcmp(lctrl_bind_sbc_warn_key(bi0), "gui.bind_sbcwarn") != 0 || !strstr(LT("gui.bind_sbcwarn_vr"), "VR"))
+        W560_WHY("SBC-Rueckfrage");
+    if (lctrl_bind_add(&g_bind, vr, "SBC:CHAFF") != 0) W560_WHY("SBC hinzufuegen");
+    lctrl_bind_row_text(&g_bind, vr, row, sizeof row);
+    if (!strstr(row, "PAD:RB") || !strstr(row, "JOY0:B") || !strstr(row, "SBC:CHAFF")) W560_WHY("Zeile: '%s'", row);
+    /* Konflikt wie bei allen Doppelbelegungen: dieselbe Pad-Taste auf der Hauptwaffe */
+    {
+        static lctrl_bind_t c;
+        c = g_bind;
+        lctrl_bind_set(&c, bi0, "PAD:RB");
+        n = lctrl_bind_conflicts(&c, conf, 4);
+        if (n < 1 || !strstr(conf[0], "PAD:RB") || !strstr(conf[0], "vr_recenter")) W560_WHY("Konflikt PAD:RB fehlt (%d)", n);
+    }
+    /* Speichern -> Datei -> Laden */
+    if (!g_w560_why[0]) {
+        static char buf[8192];
+        static lctrl_bind_t b2;
+        char row2[256];
+        FILE *f = NULL;
+        buf[0] = 0;
+        if (bind_save(hd) != 0) {
+            W560_WHY("Speichern scheiterte");
+            return;
+        }
+        if (u8_fopen_s(&f, g_w560_prof, "rb") == 0 && f) {
+            size_t got = fread(buf, 1, sizeof buf - 1, f);
+            buf[got] = 0;
+            fclose(f);
+        }
+        if (!strstr(buf, "[vr]") || !strstr(buf, "vr_recenter = PAD:RB, JOY0:B") || !strstr(buf, "SBC:CHAFF"))
+            W560_WHY("Datei ohne vr_recenter-Quellen");
+        lctrl_bind_init(&b2);
+        if (lctrl_bind_load_file(g_w560_prof, &b2) != 0) {
+            W560_WHY("Laden scheiterte");
+        } else {
+            lctrl_bind_row_text(&b2, vr, row2, sizeof row2);
+            if (strcmp(row, row2) != 0) W560_WHY("Laden: '%s' statt '%s'", row2, row);
+        }
+    }
+}
+
+void w560_gui_selftest(const char *client_override, int *pass, int *fail)
+{
+    char tmp[1024], dir[1100], pd[1200], keepdir[sizeof g_client_dir], keepl[8];
+    gui_opts_t keepo = g_o;
+    u8_GetTempPath(tmp, sizeof tmp);
+    _snprintf_s(dir, sizeof dir, _TRUNCATE, "%sw560_bind", tmp);
+    _snprintf_s(pd, sizeof pd, _TRUNCATE, "%s/profiles", dir);
+    lcfg_mkdir_p(pd);
+    _snprintf_s(g_w560_prof, sizeof g_w560_prof, _TRUNCATE, "%s/user_w560Test.ini", pd);
+    write_file(g_w560_prof, "[buttons]\nbi0 = KEY:SPACE\n");
+    g_w560_why[0] = 0;
+    strcpy_s(keepl, sizeof keepl, sb_lang_code());
+    sb_lang_set("en");
+    if (!(gui_init(client_override) && gui_create(1))) {
+        strcpy_s(g_w560_why, sizeof g_w560_why, "Fenster nicht erzeugt");
+    } else {
+        build_controls();
+        tips_build();
+        ShowWindow(g_hwnd, SW_SHOWNOACTIVATE); /* ausserhalb des Bildschirms */
+        strcpy_s(keepdir, sizeof keepdir, g_client_dir);
+        strcpy_s(g_client_dir, sizeof g_client_dir, dir); /* nie das echte Profil */
+        g_o.shot = 3;
+        g_o.bind_sel = -1;
+        g_o.bind_learn = g_o.bind_joydemo = g_o.bind_stickdemo = g_o.bind_wheeldemo = g_o.bind_combodemo = 0;
+        g_o.bind_vrdemo = 0;
+        g_bind_testfn = w560_bind_probe;
+        bind_dialog_modal("user_w560Test", g_w560_prof);
+        g_bind_testfn = NULL;
+        g_o = keepo;
+        strcpy_s(g_client_dir, sizeof g_client_dir, keepdir);
+        ShowWindow(g_hwnd, SW_HIDE);
+        gui_teardown();
+    }
+    ijoy_test_end();
+    sb_lang_set(keepl);
+    u8_DeleteFile(g_w560_prof);
+    {
+        wchar_t w[1200];
+        u8_to_w(pd, w, 1200);
+        RemoveDirectoryW(w);
+        u8_to_w(dir, w, 1200);
+        RemoveDirectoryW(w);
+    }
+    if (!g_w560_why[0]) W282_OK("W560 vr_recenter bind-dialog (Pad RB + HOTAS button learned, controller button, conflict, save/load [vr])");
+    else W282_FAIL("W560 vr_recenter bind-dialog", g_w560_why);
+}
+#undef W560_WHY
+
 /* --- W290 QUICK-SHOT: Schnell-Screenshot + Fotomodus im Belegungsdialog, Karte "Fotos & Screenshots" ---------
  * Rein: Uebergang alter Profile (photo=F12 -> Shift+F12 + quick_shot=F12), eigene Belegung bleibt, leere Zeile =
  * aus ("quick_shot =" beim Speichern), "Alle leeren" behaelt beide, Tastenliste mit der echten Belegung.
@@ -4094,6 +4511,78 @@ static void w303_card(void)
     ui_from_settings(&a);
 }
 
+/* W564 OVERLAY-SKIN: Liste "Overlay style" (W573: Seite Interface, Karte Overlays, beide Spiele; Farbschema daneben),
+ * Standard Steelbound, Rundweg Oberflaeche/user.cfg [overlay] overlay_skin, Klemmen. */
+static char g_w564_why[160];
+static void w564_card(void)
+{
+    launcher_settings_t a, b;
+    char f[1300], tmp[1024];
+    int g0 = g_game, k;
+    uictl_t *u[2] = { ui_find(ID_OVLSKIN), ui_find(ID_OVLSCHEME) };
+    if (!u[0] || ComboBox_GetCount(u[0]->h) != 3 || !u[1] || ComboBox_GetCount(u[1]->h) != 6) {
+        strcpy_s(g_w564_why, sizeof g_w564_why, "Listen fehlen/3 bzw. 6 Eintraege");
+        return;
+    }
+    for (k = 0; k < 2; k++) { /* W573: Karte Overlays oben auf Interface */
+        if (u[k]->page != P_IFACE || u[k]->x < CX0 || u[k]->x + u[k]->w > CX0 + CW || u[k]->y < CY0 ||
+            u[k]->y + u[k]->h_ > CY0 + IF_CARD_H) {
+            strcpy_s(g_w564_why, sizeof g_w564_why, "Lage ausserhalb der Karte Overlays (Interface)");
+            return;
+        }
+    }
+    if (u[1]->y != u[0]->y || u[1]->x < u[0]->x + u[0]->w) { /* W564b: Farbschema rechts neben dem Stil */
+        strcpy_s(g_w564_why, sizeof g_w564_why, "W564b Farbschema nicht neben dem Stil");
+        return;
+    }
+    for (k = 0; k < 2 && !g_w564_why[0]; k++) { /* beide Spiele: nur Interface (nicht mehr Ton & Extras) */
+        g_game = k ? LGAME_LOC : LGAME_SB;
+        if (!ui_visible_on(u[0], P_IFACE) || !ui_visible_on(u[1], P_IFACE) || ui_visible_on(u[0], P_AUDIO) ||
+            ui_visible_on(u[1], P_AUDIO) || ui_visible_on(u[0], P_GFX)) {
+            _snprintf_s(g_w564_why, sizeof g_w564_why, _TRUNCATE, "%s: Listen nicht nur auf Interface", k ? "LoC" : "SB");
+        }
+    }
+    g_game = g0;
+    if (g_w564_why[0]) return;
+    lcfg_defaults(&a);
+    if (a.overlay_skin != 0) { strcpy_s(g_w564_why, sizeof g_w564_why, "Standard nicht Steelbound"); return; }
+    ui_from_settings(&a);
+    if (ComboBox_GetCurSel(u[0]->h) != 0) {
+        strcpy_s(g_w564_why, sizeof g_w564_why, "Standard-Auswahl nicht Steelbound");
+        return;
+    }
+    if (a.overlay_scheme != 0 || ComboBox_GetCurSel(ctl(ID_OVLSCHEME)) != 0) { strcpy_s(g_w564_why, sizeof g_w564_why, "W564b Standard nicht Default"); return; }
+    ComboBox_SetCurSel(ctl(ID_OVLSKIN), 2); /* Nutzer waehlt Chromatic */
+    ComboBox_SetCurSel(ctl(ID_OVLSCHEME), 5); /* W564b: Auto */
+    lcfg_defaults(&b);
+    ui_to_settings(&b);
+    if (b.overlay_skin != 2) { _snprintf_s(g_w564_why, sizeof g_w564_why, _TRUNCATE, "Auswahl Chromatic -> %d", b.overlay_skin); return; }
+    u8_GetTempPath(tmp, sizeof tmp);
+    _snprintf_s(f, sizeof f, _TRUNCATE, "%sw564_user_%lu.cfg", tmp, GetCurrentProcessId());
+    u8_DeleteFile(f);
+    if (lcfg_save_user(f, &b) != 0) { strcpy_s(g_w564_why, sizeof g_w564_why, "lcfg_save_user"); return; }
+    {
+        FILE *fp;
+        char buf[60000];
+        size_t got;
+        buf[0] = 0;
+        if (u8_fopen_s(&fp, f, "rb") == 0 && fp) { got = fread(buf, 1, sizeof buf - 1, fp); buf[got] = 0; fclose(fp); }
+        if (!strstr(buf, "overlay_skin=2") || !strstr(buf, "[overlay]") || !strstr(buf, "overlay_scheme=5"))
+            strcpy_s(g_w564_why, sizeof g_w564_why, "user.cfg ohne overlay_skin=2 unter [overlay]");
+    }
+    lcfg_defaults(&a);
+    if (!g_w564_why[0] && (lcfg_load_file(f, &a) != 0 || a.overlay_skin != 2 || a.overlay_scheme != 5))
+        strcpy_s(g_w564_why, sizeof g_w564_why, "Rundweg user.cfg");
+    if (!g_w564_why[0]) {
+        write_file(f, "[overlay]\noverlay_skin=7\noverlay_scheme=9\n");
+        lcfg_defaults(&a);
+        if (lcfg_load_file(f, &a) != 0 || a.overlay_skin != 0 || a.overlay_scheme != 0) strcpy_s(g_w564_why, sizeof g_w564_why, "Klemmen 7 -> Steelbound");
+    }
+    u8_DeleteFile(f);
+    lcfg_defaults(&a);
+    ui_from_settings(&a);
+}
+
 void w303_gui_selftest(const char *client_override, int *pass, int *fail)
 {
     g_w303_why[0] = 0;
@@ -4103,11 +4592,15 @@ void w303_gui_selftest(const char *client_override, int *pass, int *fail)
         build_controls();
         ShowWindow(g_hwnd, SW_SHOWNOACTIVATE); /* ausserhalb des Bildschirms */
         w303_card();
+        g_w564_why[0] = 0;
+        w564_card(); /* W564 */
         ShowWindow(g_hwnd, SW_HIDE);
         gui_teardown();
     }
     if (!g_w303_why[0]) W282_OK("W303 AUDIO-VOLUME gui (Karte Ton & Lautstaerke: 4 Regler auf Ton & Extras, Listen 100..0 %, Standard 100 = Original, Lage ueber Fotokarte, Rundweg Oberflaeche/user.cfg [audio], Rohwert 83 bleibt, Klemmen; W356 Kopfhoerer-Schalter: Lage, Standard aus, Rundweg audio_hrtf)");
     else W282_FAIL("W303 AUDIO-VOLUME gui", g_w303_why);
+    if (!g_w303_why[0] && !g_w564_why[0]) W282_OK("W564 OVERLAY-SKIN gui (W573: Liste Overlay style + W564b Farbschema auf Interface, beide Spiele, nicht mehr Ton & Extras, Standard Steelbound, Rundweg Oberflaeche/user.cfg [overlay] overlay_skin, Klemmen)");
+    else if (!g_w303_why[0]) W282_FAIL("W564 OVERLAY-SKIN gui", g_w564_why);
 }
 #undef W303_WHY
 

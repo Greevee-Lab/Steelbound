@@ -1028,6 +1028,61 @@ void au_complete_due(audio_voice_t *v, int all, au32 st)
     }
 }
 
+/* W568 LOC-SHEEPDOG-BUZZ (#145, loc_audio_fpos, nur LoC): Abspielkopf eines Puffers in double statt float. Die Daten
+ * liegen bereits in 44,1 kHz vor (Sheepdog-Motor E07: 147168 Frames); ab 2^17 Frames hat float nur 1/64 Frame
+ * Aufloesung, der Schritt (Tonhoehe) wird je Zweierpotenz-Bereich anders gerundet: Leerlauf 0,588 -> 0,594 (+20 Cent)
+ * im letzten Schleifenteil, alle 4,8 s ein Tonhoehensprung; RPC-Tonhoehe nur in 1/64-Stufen (bis 46 Cent). Gleiche
+ * Logik wie der float-Zweig in au_render_voice (Schleife, Einmal-Ton, Ende). 1 = Frame geliefert, 0 = Ende (Stopp). */
+static int au_fetch_data_d(audio_voice_t *v, float g, float *l, float *r, float *xs, int *hx)
+{
+    double step = g_cfg.audio_freq ? v->freq_step : 1.0f;
+    double fpos = (double)v->playhead + v->play_frac;
+    au32 lo_end = v->loop_len ? v->loop_start + v->loop_len : v->datalen;
+    au32 smp0, smp1;
+    float smpfr;
+    if (v->step_mul != 1.0f && v->step_mul > 0.0f)
+        step *= v->step_mul;
+    if (g_cfg.audio_loop_fix && !v->looping)
+        lo_end = v->datalen;
+    if (g_cfg.audio_loop_fix && lo_end > v->datalen)
+        lo_end = v->datalen;
+    if (step <= 0.0)
+        step = 1.0;
+    if ((au32)fpos >= lo_end) {
+        if (v->looping && v->datalen) {
+            fpos = (double)(v->loop_len ? v->loop_start % v->datalen : 0);
+        } else {
+            v->playing = 0;
+            v->playhead = v->datalen;
+            v->play_frac = 0.0f;
+            if (v->kind == 1) {
+                g_stat_end++;
+                au_sfx_trace(v, "ENDE", 0, 0, 0, 0);
+            }
+            return 0;
+        }
+    }
+    smp0 = (au32)fpos;
+    smpfr = (float)(fpos - (double)smp0);
+    smp1 = (smp0 + 1 < v->datalen) ? smp0 + 1 : (v->looping ? (v->loop_len ? v->loop_start % v->datalen : 0) : smp0);
+    if (smp0 >= v->datalen)
+        return 2; /* wie float-Zweig: kein Frame, kein Stopp */
+    *l = (v->data[smp0 * 2] + (v->data[smp1 * 2] - v->data[smp0 * 2]) * smpfr) * g;
+    *r = (v->data[smp0 * 2 + 1] + (v->data[smp1 * 2 + 1] - v->data[smp0 * 2 + 1]) * smpfr) * g;
+    if (v->datax) {
+        int c;
+        for (c = 0; c < 4; c++)
+            xs[c] = (v->datax[smp0 * 4 + c] + (v->datax[smp1 * 4 + c] - v->datax[smp0 * 4 + c]) * smpfr) * g;
+        *hx = 1;
+    }
+    fpos += step;
+    if (v->loop_len && (v->looping || !g_cfg.audio_oneshot_fix) && (au32)fpos >= v->loop_start + v->loop_len)
+        fpos = (double)v->loop_start + fmod(fpos - (double)v->loop_start, (double)v->loop_len);
+    v->playhead = (au32)fpos;
+    v->play_frac = (float)(fpos - (double)v->playhead);
+    return 1;
+}
+
 /* Rendert eine Stimme in den Mix (additiv). Muss unter au_lock laufen. */
 static void au_render_voice(audio_voice_t *v, au32 n, int bink_start_ready)
 {
@@ -1043,6 +1098,7 @@ static void au_render_voice(audio_voice_t *v, au32 n, int bink_start_ready)
     int eon = 0;
     float dg = 1.0f, da = 1.0f, sg[4] = { 0.0f, 0.0f, 0.0f, 0.0f }; /* W356 Direktpfad, Surround-Ecken */
     int hrtf = 0, quad = 0;
+    int dpos = g_sba_loc && g_cfg.loc_audio_fpos; /* W568 (#145): Abspielkopf in double, nur LoC */
     au32 nr = 0; /* W356: gerenderte Frames (HRTF-Block) */
     /* W102 (audio_filter): DLS2-Tiefpass; Koeffizient fuer 2x MIXRATE */
     int flt = g_cfg.audio_filter && v->flt_mode == 1 && v->flt_n;
@@ -1134,6 +1190,14 @@ static void au_render_voice(audio_voice_t *v, au32 n, int bink_start_ready)
                 float k = au_ring_gain(v); /* ISSUE-10: Ein-/Ausblenden nach Unterlauf/Reset */
                 l *= k;
                 r *= k;
+            }
+        } else if (v->data && v->datalen && dpos) { /* W568: LoC-Abspielkopf in double (loc_audio_fpos) */
+            if (au_fetch_data_d(v, g, &l, &r, xs, &hx) != 1)
+                break;
+            have = 1;
+            if (ru) {
+                l = r = 0.0f;
+                v->ring_starved = 1;
             }
         } else if (v->data && v->datalen) {
             /* A7B: fraktionaler Playhead, SetFrequency/SetPitch = Schritt */

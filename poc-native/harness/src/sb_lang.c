@@ -3,14 +3,23 @@
  * Zeilenanfang = Kommentar, '\\n'/'\\t'/'\\r'/'\\\\' = Escape. Der Wert
  * beginnt direkt nach dem ersten '=' (fuehrende Leerzeichen bleiben:
  * eingerueckte Overlay-Zeilen); nur CR/LF am Ende wird entfernt.
- * Englisch ist eingebaut (sb_lang_en.inc, aus en.lang erzeugt). */
+ * Englisch ist eingebaut (sb_lang_en.inc, aus en.lang erzeugt).
+ * W543 AV-MOTW: mit SB_LANG_EN_FILE=1 (nur der Launcher) liest auch Englisch aus lang/en.lang neben der Exe (die Datei
+ * liegt ohnehin im Paket). Damit stehen nicht mehr ~130 KB Oberflaechentext in sb_launcher.exe (Virenscanner-ML stufte
+ * den textlastigen Launcher als "Script" ein). Fehlt die Datei, liefert sb_lang den Schluessel (wie bei fehlenden
+ * Eintraegen); sb_lang_en_count() == 0 meldet das. */
 #include "sb_lang.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
 
+#ifndef SB_LANG_EN_FILE
+#define SB_LANG_EN_FILE 0
+#endif
+#if !SB_LANG_EN_FILE
 #include "sb_lang_en.inc" /* kSbLangEn[], kSbLangEnN (sortiert) */
+#endif
 
 /* ---- Fremdsprache (de.lang) ---- */
 #define LANG_FILE_MAX (192 * 1024)
@@ -19,6 +28,13 @@ typedef struct {
     const char *key;
     const char *val;
 } lang_ent_t;
+#if SB_LANG_EN_FILE
+/* W543: Englisch aus lang/en.lang (Heap: kein grosser statischer Puffer) */
+static char *g_en_file;
+static lang_ent_t *g_en_ent;
+static const lang_ent_t **g_en_idx;
+static unsigned g_en_n;
+#endif
 static char g_file[LANG_FILE_MAX];
 static lang_ent_t g_ent[LANG_ENT_MAX];
 static const lang_ent_t *g_idx[LANG_ENT_MAX];
@@ -64,6 +80,30 @@ static int ent_cmp(const void *a, const void *b)
     return strcmp(ea->key, eb->key);
 }
 
+static const char *search_idx(const lang_ent_t *const *idx, unsigned n, const char *key)
+{
+    unsigned lo = 0, hi = n;
+    while (lo < hi) {
+        unsigned mid = lo + (hi - lo) / 2;
+        int c = strcmp(key, idx[mid]->key);
+        if (c == 0) {
+            return idx[mid]->val;
+        }
+        if (c < 0) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    return NULL;
+}
+
+#if SB_LANG_EN_FILE
+static const char *search_en(const char *key)
+{
+    return g_en_idx ? search_idx(g_en_idx, g_en_n, key) : NULL;
+}
+#else
 static const char *search_en(const char *key)
 {
     /* kSbLangEn ist sortiert (lang_gen.py): binaer suchen. */
@@ -82,23 +122,11 @@ static const char *search_en(const char *key)
     }
     return NULL;
 }
+#endif
 
 static const char *search_de(const char *key)
 {
-    unsigned lo = 0, hi = g_ent_n;
-    while (lo < hi) {
-        unsigned mid = lo + (hi - lo) / 2;
-        int c = strcmp(key, g_idx[mid]->key);
-        if (c == 0) {
-            return g_idx[mid]->val;
-        }
-        if (c < 0) {
-            hi = mid;
-        } else {
-            lo = mid + 1;
-        }
-    }
-    return NULL;
+    return search_idx(g_idx, g_ent_n, key);
 }
 
 /* Escapes in-place aufloesen (wird kuerzer, nie laenger). */
@@ -116,13 +144,13 @@ static void unescape(char *s)
     *w = '\0';
 }
 
-static void parse_file(void)
+/* Puffer (in-place) in Eintraege zerlegen und den Index sortieren. Rueckgabe: Anzahl. */
+static unsigned parse_buf(char *buf, lang_ent_t *ent, const lang_ent_t **idx)
 {
-    char *p = g_file, *end;
-    unsigned i;
-    g_ent_n = 0;
-    end = g_file + strlen(g_file);
-    while (p < end && g_ent_n < LANG_ENT_MAX) {
+    char *p = buf, *end;
+    unsigned i, n = 0;
+    end = buf + strlen(buf);
+    while (p < end && n < LANG_ENT_MAX) {
         char *nl = strchr(p, '\n');
         char *key, *val, *t;
         if (nl) {
@@ -146,17 +174,64 @@ static void parse_file(void)
             }
             if (*key) {
                 unescape(val);
-                g_ent[g_ent_n].key = key;
-                g_ent[g_ent_n].val = val;
-                g_ent_n++;
+                ent[n].key = key;
+                ent[n].val = val;
+                n++;
             }
         }
         p = nl ? nl + 1 : end;
     }
-    for (i = 0; i < g_ent_n; i++) {
-        g_idx[i] = &g_ent[i];
+    for (i = 0; i < n; i++) {
+        idx[i] = &ent[i];
     }
-    qsort((void *)g_idx, g_ent_n, sizeof g_idx[0], ent_cmp);
+    qsort((void *)idx, n, sizeof idx[0], ent_cmp);
+    return n;
+}
+
+static void parse_file(void)
+{
+    g_ent_n = parse_buf(g_file, g_ent, g_idx);
+}
+
+#if SB_LANG_EN_FILE
+/* W543: lang/en.lang einmal lesen (hoechstens LANG_FILE_MAX, BOM weg). */
+static void load_en(void)
+{
+    char path[1150];
+    FILE *f = NULL;
+    size_t n;
+    if (g_en_n || !g_dir[0]) {
+        return;
+    }
+    _snprintf_s(path, sizeof path, _TRUNCATE, "%s/en.lang", g_dir);
+    if (fopen_s(&f, path, "rb") != 0 || !f) {
+        return;
+    }
+    if (!g_en_file) g_en_file = (char *)malloc(LANG_FILE_MAX);
+    if (!g_en_ent) g_en_ent = (lang_ent_t *)calloc(LANG_ENT_MAX, sizeof *g_en_ent);
+    if (!g_en_idx) g_en_idx = (const lang_ent_t **)calloc(LANG_ENT_MAX, sizeof *g_en_idx);
+    if (!g_en_file || !g_en_ent || !g_en_idx) {
+        fclose(f);
+        return;
+    }
+    n = fread(g_en_file, 1, LANG_FILE_MAX - 1, f);
+    fclose(f);
+    g_en_file[n] = '\0';
+    if (n >= 3 && (unsigned char)g_en_file[0] == 0xEF && (unsigned char)g_en_file[1] == 0xBB &&
+        (unsigned char)g_en_file[2] == 0xBF) {
+        memmove(g_en_file, g_en_file + 3, n - 2);
+    }
+    g_en_n = parse_buf(g_en_file, g_en_ent, g_en_idx);
+}
+#endif
+
+unsigned sb_lang_en_count(void)
+{
+#if SB_LANG_EN_FILE
+    return g_en_n;
+#else
+    return kSbLangEnN;
+#endif
 }
 
 static void load_code(const char *code)
@@ -166,7 +241,7 @@ static void load_code(const char *code)
     size_t n = 0;
     g_ent_n = 0;
     if (!code || !*code || strcmp(code, "en") == 0) {
-        return; /* Englisch ist eingebaut, keine Datei noetig. */
+        return; /* Englisch: eingebaut bzw. (W543, Launcher) schon per load_en gelesen. */
     }
     if (!g_dir[0]) {
         return;
@@ -193,6 +268,9 @@ void sb_lang_init(const char *lang_dir, const char *code)
     } else {
         g_dir[0] = '\0';
     }
+#if SB_LANG_EN_FILE
+    load_en();
+#endif
     sb_lang_set(code);
 }
 

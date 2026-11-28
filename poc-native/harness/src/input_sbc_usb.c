@@ -223,6 +223,14 @@ int sbc_led_port_feed(sbc_led_port_t *t, unsigned port)
     return t->live >= 0 && (int)port == t->live;
 }
 
+int sbc_fb_port(uint32_t fb, uint32_t base)
+{
+    if (fb < base || fb >= base + 4u * 0x56u || (fb - base) % 0x56u != 0) {
+        return -1;
+    }
+    return (int)((fb - base) / 0x56u);
+}
+
 /* ---- WinUSB-Geraetezugriff ---- */
 
 /* 4 Hexziffern ab p lesen (gross/klein), -1 bei Fehler. */
@@ -979,4 +987,39 @@ void sbc_usb_neutral_hold(const sbc_state_t *last, int have_last, sbc_state_t *o
         out->buttons[2] = (uint16_t)(last->buttons[2] & SBC_TOGGLE_MASK2);
         out->tuner = last->tuner;
     }
+}
+
+/* W558 SBC-TOGGLES (s. Header). */
+int sbc_usb_hold_step(sbc_hold_t *h, int have, sbc_state_t *st, uint64_t now_ms, unsigned hold_ms)
+{
+    if (!h || !st) {
+        return have;
+    }
+    if (have) {
+        if (h->miss) {
+            h->gaps++;
+            h->last_gap = h->miss;
+            h->miss = 0;
+        }
+        h->last = *st;
+        h->have = 1;
+        h->t_ms = now_ms;
+        return 1;
+    }
+    if (!h->have || !hold_ms) {
+        return 0;
+    }
+    if (!h->miss) {
+        h->gap_t0 = now_ms; /* Aussetzer beginnt mit der ersten Abfrage ohne Report (Spiel fragt evtl. selten ab) */
+    }
+    if (now_ms - h->gap_t0 > (uint64_t)hold_ms) {
+        h->have = 0; /* lange getrennt: wie bisher (kein Geraet) */
+        h->miss = 0;
+        h->expired++;
+        return 0;
+    }
+    sbc_usb_neutral_hold(&h->last, 1, st);
+    h->miss++;
+    h->held++;
+    return 1;
 }

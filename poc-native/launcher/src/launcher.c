@@ -130,6 +130,17 @@ int cli_printf(const char *fmt, ...)
 
 static void cli_usage(void)
 {
+#if !LCLI_DEV_TOOLS
+    /* W543 AV-MOTW: Der ausgelieferte Launcher hat nur noch eine kurze Hilfe (die lange Entwickler-Hilfe mit allen
+     * Test- und Bildschalter-Optionen war ~4 KB Kommandozeilentext in der Exe). Alle Optionen funktionieren weiter. */
+    printf("sb_launcher - Steelbound launcher. Without arguments: window.\n"
+           "  --lang en|de        user interface language\n"
+           "  --client-dir DIR    client folder\n"
+           "  --check             show effective settings\n"
+           "  --userdata          show data folders\n"
+           "  --diag-package      create a diagnostic package (nothing is uploaded)\n"
+           "More: docs/GETTING_STARTED.md and docs/FAQ.md\n");
+#else
     printf("sb_launcher - Steel-Battalion-Launcher (A10, Welle 3)\n"
            "Ohne Argumente: Fenster. Mit Argumenten (Exit 0 = ok):\n"
 #if LCLI_DEV_TOOLS
@@ -169,8 +180,11 @@ static void cli_usage(void)
            "  --bind-shot[=AKTION]    Test: Belegungs-Dialog sichern (BMP+PNG)\n"
            "  --bind-learn            mit --bind-shot: Lernmodus im Bild (W228)\n"
            "  --joy-shot              Test: Joystick/HOTAS-Dialog sichern (PNG, Beispieldaten)\n"
+           "  --insig-shot[=import|import_logo] Test: Abzeichen-Editor (LoC) sichern (PNG, Beispielbild)\n"
            "  --ui-shot SEITE|alle    Test: Seiten als PNG (play, display, graphics, packs,\n"
-           "                          controls, audio, advanced; alte Namen start, grafik,\n"
+           "                          interface, controls, audio, advanced,\n"
+           "                          multiplayer + tools = LoC, testtools (W573;\n"
+           "                          alias alpha); alte Namen start, grafik,\n"
            "                          remaster, ton, steuerung, profile, pfade gelten\n"
            "                          weiter); Fenster immer au" U8_SZ "erhalb des\n"
            "                          Bildschirms, ohne Fokus\n"
@@ -211,6 +225,7 @@ static void cli_usage(void)
            "  --diag-package          Diagnosepaket (ZIP im Datenordner, bereinigt, W279)\n"
            "  --gui-start-dry         Test: GUI-Startpfad (user.cfg +\n"
            "                          Spielerbetrieb), Client nicht starten\n");
+#endif /* LCLI_DEV_TOOLS */
 }
 
 static const char *cli_value(int argc, char **argv, const char *flag)
@@ -4510,6 +4525,7 @@ static int cli_selftest(const char *client_override)
     w299_bind_selftest(&pass, &fail); /* W299 REPLAY */
     w365_gui_selftest(client_override, &pass, &fail); /* W365 BIND-COMBO */
     w432_gui_selftest(client_override, &pass, &fail); /* W432 HOTAS-AXES: Belegungsdialog */
+    w560_gui_selftest(client_override, &pass, &fail); /* W560: VR-Zentrieren auf Pad/HOTAS/Controller */
     w419_gui_selftest(client_override, &pass, &fail); /* W419 CTRL-EXPORT */
     w438_gui_selftest(client_override, &pass, &fail); /* W438 CTRL-RESET-040 */
     w430_selftest(&pass, &fail); /* W430 CTRL-IMPORT-FUZZ (kurz) */
@@ -5400,6 +5416,12 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR cmd, int show)
             sb_lang_init(NULL, "en");
         }
         sb_lang_set_warn(app_lang_warn);
+        /* W543 AV-MOTW: Englisch steht nicht mehr in der Exe (lang/en.lang, SB_LANG_EN_FILE). Fehlt die Datei, sagt
+         * das der normale Spielerstart (ohne Argumente) einmal; Tests/CLI laufen weiter (Schluessel statt Text). */
+        if (sb_lang_en_count() == 0 && argc <= 1) {
+            MessageBoxW(NULL, L"The file lang\\en.lang next to sb_launcher.exe is missing or unreadable.\n"
+                        L"Please extract the whole Steelbound package again.", L"Steelbound", MB_ICONWARNING | MB_OK);
+        }
     }
     { /* W150 USER-DATA: Modus an den Client vererben (gleiche Datenorte) */
         char ev[32];
@@ -5598,6 +5620,9 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR cmd, int show)
         o.shot = 3;
         if (bv && strcmp(bv, "vr") == 0) { /* W159: VR-Gruppe in Sicht */
             o.bind_sel = lctrl_bind_elem_index("vr_recenter");
+        } else if (bv && strcmp(bv, "vrdev") == 0) { /* W560: Zentrieren auf Pad/Joystick/Original-Controller */
+            o.bind_sel = lctrl_bind_elem_index("vr_recenter");
+            o.bind_vrdemo = 1;
         } else if (bv && strcmp(bv, "joy") == 0) { /* W226: HOTAS-Beispiel */
             o.bind_sel = lctrl_bind_elem_index("pedal_r");
             o.bind_joydemo = 1;
@@ -5610,10 +5635,36 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR cmd, int show)
         } else if (bv && strcmp(bv, "combo") == 0) { /* W365: Kombination + Tastenname */
             o.bind_sel = lctrl_bind_elem_index("bi1");
             o.bind_combodemo = 1;
+        } else if (bv && strcmp(bv, "gearz") == 0) { /* W546 (#124): Ganghebel aus Achsen-Zonen */
+            o.bind_sel = lctrl_bind_elem_index("gear.1");
+            o.bind_gearzdemo = 1;
+        } else if (bv && strcmp(bv, "togstate") == 0) { /* W552 (#127): Kippschalter mit Zustand */
+            o.bind_sel = lctrl_bind_elem_index("bi35");
+            o.bind_togdemo = 1;
         } else if (bv) {
             o.bind_sel = lctrl_bind_elem_index(bv);
         }
         o.bind_learn = cli_flag(argc, argv, "--bind-learn"); /* W228 */
+        shot_dir(argc, argv, &o);
+        rc = gui_main(client_override, &o);
+#if SB_LAUNCHER_SELFTEST
+    } else if (cli_flag(argc, argv, "--insig-write")) {
+        /* W554: Test-HDD mit einem Abzeichen fuellen (Abnahme "Spiel laedt das Abzeichen"), nur Test-Launcher */
+        extern int insig_cli_write(const char *hdd_u8, int slot, const char *img_u8);
+        int ai;
+        cli_console();
+        for (ai = 1; ai < argc && strcmp(argv[ai], "--insig-write") != 0; ai++) {
+        }
+        rc = insig_cli_write(ai + 1 < argc ? argv[ai + 1] : NULL, ai + 2 < argc ? atoi(argv[ai + 2]) : -1,
+                             ai + 3 < argc ? argv[ai + 3] : NULL);
+#endif
+    } else if (cli_flag(argc, argv, "--insig-shot") || cli_value(argc, argv, "--insig-shot")) {
+        /* W554 INSIGNIA-EDITOR: Abzeichen-Dialog offscreen (Beispielbild, keine Spielstaende), edit | import */
+        const char *iv = cli_value(argc, argv, "--insig-shot");
+        cli_console();
+        o.shot = 7;
+        strncpy_s(o.state, sizeof o.state, (iv && strcmp(iv, "import") == 0) ? "import" :
+                  (iv && strcmp(iv, "import_logo") == 0) ? "import_logo" : "edit", _TRUNCATE); /* W560: import_logo */
         shot_dir(argc, argv, &o);
         rc = gui_main(client_override, &o);
     } else if (cli_flag(argc, argv, "--joy-shot")) {
@@ -5660,9 +5711,9 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR cmd, int show)
         if (v && strcmp(v, "alle") != 0) {
             o.page = gui_page_from_name(v);
             if (o.page < 0) {
-                printf("FEHLER: --ui-shot braucht play|display|graphics|packs|"
-                       "controls|audio|advanced|alpha|alle (alt: start|grafik|remaster|"
-                       "ton|steuerung|profile|pfade).\n");
+                printf("FEHLER: --ui-shot braucht play|display|graphics|packs|interface|"
+                       "controls|audio|advanced|multiplayer|tools|testtools|alle (alt: start|grafik|remaster|"
+                       "ton|steuerung|profile|pfade|alpha).\n"); /* W573: interface, tools (LoC), testtools */
                 return 1;
             }
         }

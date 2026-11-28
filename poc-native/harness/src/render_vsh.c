@@ -104,6 +104,11 @@ int rqv_ui2d_fullbleed_x(float minx, float maxx)
 }
 int rqv_ui2d(const rqv_prog_t *p)
 {
+    return rqv_ui2d_ex(p, NULL, NULL);
+}
+/* W546 (GitHub #137): wie rqv_ui2d, dazu die Spiegel-Indizes von Skala cS (MAD) und Versatz cO (MOV Rt, cO). */
+int rqv_ui2d_ex(const rqv_prog_t *p, unsigned *cs, unsigned *co)
+{
     int k, ps = -1, npos = 0, wr = -1, nw = 0;
     const rqv_op_t *d, *m;
     if (p->rel || p->nops < 2) { return 0; }
@@ -127,6 +132,8 @@ int rqv_ui2d(const rqv_prog_t *p)
         return 0;
     }
     if (m->ilu != 0 && m->ilumask && d->in[2].reg == 1u) { return 0; } /* gepaarte ILU ueberschreibt R1 */
+    if (cs) { *cs = d->cidx; }
+    if (co) { *co = m->cidx; }
     return 1;
 }
 
@@ -519,6 +526,10 @@ int rqv_selftest(void (*logf)(const char *line))
             }
             rqv_decode(sl, n, &p);
             got = rqv_ui2d(&p);
+            if (got) { /* W546 (#137): Skala/Versatz-Konstanten = Spiegel 143 (c[47]) bzw. 144 (c[48]) */
+                unsigned ics = 0, ico = 0;
+                if (!rqv_ui2d_ex(&p, &ics, &ico) || ics != 143u || ico != 144u) { got = -1; }
+            }
             snprintf(line, sizeof line, "VSH %-28s %s got=%d want=%d", kUi[t].name, got == kUi[t].want ? "ok  " : "FAIL",
                      got, kUi[t].want);
             logf(line);

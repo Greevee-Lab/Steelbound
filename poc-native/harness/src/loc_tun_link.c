@@ -181,6 +181,16 @@ int tl_rsim_find_link(loctun *t, const tlink *L)
     return -1;
 }
 
+/* W548: 1 = Adresse ist ein Relay bzw. der Treffpunkt-UDP (kein direkter Weg). */
+static int tl_is_relay_addr(loctun *t, const struct sockaddr_in *a)
+{
+    int i;
+    for (i = 0; i < t->nrelays; i++) {
+        if (t->relays[i].resolved && sa_eq(a, &t->relays[i].addr)) return 1;
+    }
+    return sa_eq(a, &t->srv_udp);
+}
+
 /* Versiegeltes Paket einer Verbindung senden (W494: ueber die Strecke des Mitspielers, falls TEST gesetzt). */
 static void tl_sendto_link(loctun *t, tlink *L, const struct sockaddr_in *to, const uint8_t *buf, int len)
 {
@@ -188,6 +198,7 @@ static void tl_sendto_link(loctun *t, tlink *L, const struct sockaddr_in *to, co
         int k = tl_rsim_find_link(t, L);
         if (k >= 0) {
             if (tl_rsim_cut(t, k)) return;
+            if (t->rsim[k].nodirect && !tl_is_relay_addr(t, to)) return; /* W548 TEST */
             if (t->rsim[k].sim && tl_dest_ok(t, to->sin_addr.s_addr) && !t->netcut) {
                 locnetsim_send(t->rsim[k].sim, t->us, 0, (const char *)buf, len, 0, to);
                 return;
@@ -232,7 +243,9 @@ void tl_rsim_setup(loctun *t)
         strncpy_s(t->rsim[k].name, sizeof t->rsim[k].name, part, _TRUNCATE);
         t->rsim[k].cut_a = t->rsim[k].cut_b = -1;
         for (q = strtok_s(c, ",", &ctx2); q; q = strtok_s(NULL, ",", &ctx2)) {
-            if (_strnicmp(q, "cut:", 4) == 0) {
+            if (_stricmp(q, "nodirect") == 0) { /* W548 TEST "@PREFIX:nodirect": direkter Weg zu diesem Mitspieler tot, Relay geht */
+                t->rsim[k].nodirect = 1;
+            } else if (_strnicmp(q, "cut:", 4) == 0) {
                 const char *dash = strchr(q + 4, '-');
                 t->rsim[k].cut_a = atof(q + 4);
                 t->rsim[k].cut_b = (dash && dash[1]) ? atof(dash + 1) : -1;
@@ -249,8 +262,9 @@ void tl_rsim_setup(loctun *t)
                 tl_logf(t, "LOCROUTE: TEST loc_route_sim %s ungueltig (%s)", t->rsim[k].name, err);
             }
         }
-        tl_logf(t, "LOCROUTE: TEST Weg %s: %s%s, Ausfall %.0f-%.0f s", t->rsim[k].name, spec[0] ? spec : "ohne Verzoegerung",
-                t->rsim[k].sim ? "" : (spec[0] ? " (aus)" : ""), t->rsim[k].cut_a, t->rsim[k].cut_b);
+        tl_logf(t, "LOCROUTE: TEST Weg %s: %s%s, Ausfall %.0f-%.0f s%s", t->rsim[k].name, spec[0] ? spec : "ohne Verzoegerung",
+                t->rsim[k].sim ? "" : (spec[0] ? " (aus)" : ""), t->rsim[k].cut_a, t->rsim[k].cut_b,
+                t->rsim[k].nodirect ? ", ohne direkten Weg" : "");
         t->nrsim++;
     }
 }

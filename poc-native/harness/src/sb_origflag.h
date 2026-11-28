@@ -97,6 +97,7 @@ static const sb_of_key_t kSbOrigFlag[] = {
     { "monitor_fx",         1, SB_OFG_MONITOR, 1, 1 },
     { "monitor_grain",    100, SB_OFG_MONITOR, 1, 1 },
     { "monitor_glitch",   100, SB_OFG_MONITOR, 1, 1 },
+    { "monitor_quality",    0, SB_OFG_MONITOR, 1, 0 }, /* W539 MONITOR-Q (wirkt nach Neustart) */
     /* HD-Texturen (wirksam: remaster && hd_textures) */
     { "hd_textures",        0, SB_OFG_HD, 1, 1 },
     /* Breitbild: 4:3 mit Balken = Original */

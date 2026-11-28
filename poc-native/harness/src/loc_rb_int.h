@@ -315,6 +315,7 @@ extern int s_rbi_npeers;
 extern u32 s_rbl_wdep;
 extern int s_auto_drtt, s_auto_djit;
 extern int s_auto_start1;
+extern int s_auto_ls_rtt; /* W562 */
 extern int s_auto_good, s_auto_lcpm, s_auto_hcpm, s_auto_hjump;
 extern volatile LONG s_auto_prof;
 extern volatile LONG s_auto_rtt, s_auto_var;

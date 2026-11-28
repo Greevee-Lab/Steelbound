@@ -34,6 +34,16 @@ void itap_clear(void)
     itap_init();
 }
 
+void itap_clear_vk(int vk)
+{
+    if (vk <= 0 || vk > 255) return;
+    InterlockedExchange(&t_unseen[vk], 0);
+    InterlockedExchange(&t_pending[vk], 0);
+    t_cur[vk] = 0;
+    t_phase[vk] = 0;
+    t_prev[vk] = 0;
+}
+
 void itap_down_edge(int vk)
 {
     if (vk <= 0 || vk > 255) return;

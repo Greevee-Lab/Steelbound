@@ -23,6 +23,8 @@ typedef struct {
     int audio_live;       /* 0 = nur Capture, 1 = Live-Ton */
     /* W303 AUDIO-VOLUME: [audio] volume_master/_music/_sfx/_voice, 0..100 % (Standard 100 = Original), SB und LoC */
     int volume_master, volume_music, volume_sfx, volume_voice;
+    int overlay_scheme;   /* W564b: [overlay] overlay_scheme 0 Default, 1 PRF, 2 HSD, 3 RB, 4 JAR, 5 Auto (je Spiel) */
+    int overlay_skin;     /* W564 OVERLAY-SKIN: [overlay] overlay_skin 0 = Steelbound (Standard), 1 = Steel Battalion, 2 = Chromatic (je Spiel, wie ESC) */
     int audio_hrtf;       /* W356 AUDIO-2: [audio] audio_hrtf 1 = Kopfhoerer (3D-Klang/HRTF wie die Konsole), 0 = Lautsprecher */
     int aspect_mode;     /* W47: 1 = Pillarbox + Hor+ (nie strecken, S3.10) */
     char input_profile[64]; /* W78: Eingabe-Profil (profiles/<name>.ini), leer = Legacy-Tastatur */
@@ -43,6 +45,8 @@ typedef struct {
     int gfx_preset_rev;     /* W296 PRESET-ORIG: [render] gfx_preset_rev der geladenen Datei (0 = alt); Speichern schreibt immer SB_GP_REV */
     int window_mode;        /* W81: 0 = Fenster, 1 = randloses Vollbild, 2 = exklusives Vollbild */
     int fs_hz;              /* W81: exklusiv: Bildwiederholrate (0 = Desktop) */
+    char screen[40];        /* W546 (#138): [display] screen = GDI-Name des Startbildschirms, leer = Hauptbildschirm */
+    int gpu_pref;           /* W551 SMALL-FIXES: [display] gpu_pref 0 = Grafikchip waehlt Windows (Standard), 1 = hohe Leistung (DXGI 1.6), je Spiel */
     int mouse_mode;         /* W87: 1 = absolut (Fadenkreuz folgt der Maus), 0 = relativ */
     int mouse_sens;         /* W87: Maus-Empfindlichkeit 1..16 ([input] mouse_sens) */
     /* W107 EDGE-MODE: [render] Bildraender ausserhalb der 4:3-Box (Hor+-Rand) */
@@ -59,6 +63,7 @@ typedef struct {
     int fx_enhanced;        /* Platzhalter */
     int ultrawide;          /* Platzhalter */
     int postfx;             /* Platzhalter */
+    int monitor_quality;    /* W539 MONITOR-Q: Hauptmonitor-Bild 0 = Original, 1 = hochaufgeloest, 2 = + scharf, 3 = + Bildroehre ([render] monitor_quality, Experimental, je Spiel) */
     int monitor_grain;      /* W105: Monitor-Korn/Scanlines 0..100 % ([render] monitor_grain, 100 = Original) */
     int monitor_glitch;     /* W105: Monitor-Signalstoerung 0..100 % ([render] monitor_glitch, 100 = Original) */
     int monitor_fx;         /* W252: Monitor-Effekte 1 = Original, 0 = aus ([render] monitor_fx; 2 = DIAG-Altpfad bleibt) */

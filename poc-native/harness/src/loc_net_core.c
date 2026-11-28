@@ -205,6 +205,7 @@ int locnet_init(locnet *n, const char *addr, int base, const char *peers, int rt
     n->claim = INVALID_SOCKET;
     n->log = log;
     n->rtt_ms = (rtt_ms > 0 && rtt_ms < 5000) ? rtt_ms : 10;
+    n->xna_wait_ms = 6000; /* W548: Standard (loc_net.c uebernimmt loc_xnaddr_wait_ms) */
     if (base < 1000 || base > 64000) {
         ln_logf(n, "LOCNET: loc_net_port=%d ausserhalb 1000..64000 - Basis 1000", base);
         base = 1000;
@@ -1220,6 +1221,50 @@ int locnet_addr_known(locnet *n, uint32_t ip_net)
     for (i = 0; i < n->npeers; i++) {
         if (n->peers[i].ip == ip_net) return 1;
     }
+    return 0;
+}
+
+/* W548 NET-LOBBY-BUGS (#120/#141, LOC_BOOT §103, SECURITY.md §61): Beitritt eines Mitspielers. Der Host verteilt die
+ * Adressen aller Mitspieler (Spielertabelle/XNADDR-Liste), bevor der Transport die Verbindung zum neuen Mitspieler
+ * aufgebaut hat (seine vip kennt er erst mit dem ersten HELLO; scheitert der direkte Weg, kommt nach ~3 s das Relay).
+ * Bisher: sofort WSAEINVAL -> Lobby-Zustand 0x52 ("cannot connect to Xbox Live", FUN_000514D0). Jetzt: nur wenn eine solche
+ * Verbindung im Aufbau ist, kurz warten. Gibt weiter nur eigene oder verbundene Adressen heraus (W334 bleibt). */
+int locnet_addr_resolve(locnet *n, uint32_t ip_net, int *waited_ms)
+{
+    DWORD t0, now;
+    int i, cap, ok;
+    if (waited_ms) *waited_ms = -1;
+    if (locnet_addr_known(n, ip_net)) return 1;
+    cap = n->xna_wait_ms;
+    if (!n->tun || cap <= 0 || ip_net == 0 || !locnet_ip_allowed(ip_net)) return 0;
+    if (cap > 15000) cap = 15000;
+    now = GetTickCount();
+    for (i = 0; i < 8; i++) { /* dieselbe Adresse schon einmal vergeblich: nicht erneut warten */
+        if (n->xna_vip[i] == ip_net && (DWORD)(now - n->xna_at[i]) < LOCNET_XNA_MEMO_MS) return 0;
+    }
+    if (loctun_pending(n->tun, LOCNET_XNA_PENDING_AGE_MS) <= 0) return 0;
+    InterlockedIncrement(&n->xna_waits);
+    t0 = now;
+    ok = 0;
+    for (;;) {
+        Sleep(20);
+        if (locnet_addr_known(n, ip_net)) {
+            ok = 1;
+            break;
+        }
+        if ((int)(GetTickCount() - t0) >= cap || loctun_pending(n->tun, LOCNET_XNA_PENDING_AGE_MS) <= 0) break;
+    }
+    now = GetTickCount();
+    if (waited_ms) *waited_ms = (int)(now - t0);
+    if ((LONG)(now - t0) > n->xna_ms_max) InterlockedExchange(&n->xna_ms_max, (LONG)(now - t0));
+    if (ok) {
+        InterlockedIncrement(&n->xna_ok);
+        return 1;
+    }
+    InterlockedIncrement(&n->xna_fail);
+    n->xna_vip[n->xna_pos] = ip_net;
+    n->xna_at[n->xna_pos] = now;
+    n->xna_pos = (n->xna_pos + 1) & 7;
     return 0;
 }
 

@@ -61,7 +61,7 @@ int sb_render_pause_jpg(const char *path, unsigned *ow, unsigned *oh); /* d3d11_
 #include "loc_rollback.h" /* W447 LOC-NET-AUTO: Netzmodus */
 int loc_net_peer_live(void);                                     /* loc_net.c (W357, nur lesend) */
 int loc_mouse_mission(void);                                     /* loc_pad.c (W357: Missionsanker der Testfolge) */
-int sb_render_snap_async(const char *path, int utf8);            /* d3d11_render.c (W357): Bild ohne Pause */
+int sb_render_snap_async(const char *path, int utf8, int fx);    /* d3d11_render.c (W357): Bild ohne Pause; W559 fx = wie gezeigt */
 int sb_render_snap_poll(unsigned *w, unsigned *h, double *ms);   /* d3d11_render.c (W357): 1 ok, -1 Fehler */
 
 /* ------------------------------------------------------------------ */
@@ -113,6 +113,8 @@ enum {
     OI_NETPANEL, /* W453 LOC-LOBBY-INFO: Lobby-Infopanel unten rechts an/aus (Gruppe Spiel, nur LoC, wirkt sofort) */
     OI_LOBBYWIDGET, /* W460 LOC-LOBBY-WIDGET: Widget offene Lobbys im Hauptmenue/MatchMaking an/aus (Gruppe Spiel, nur LoC) */
     OI_SHSUN, /* W466 LOC-ENHANCED-2: Sonnen-/Schattenkontrast (Gruppe Welt, Erweitert, nur LoC, wirkt sofort) */
+    OI_OVLSCHEME, /* W564b: Farbschema Default/PRF/HSD/RB/JAR/Auto (Gruppe Anzeige, nach Overlay-Stil, wirkt sofort) */
+    OI_OVLSKIN, /* W564 OVERLAY-SKIN: Overlay-Stil Steelbound / Steel Battalion / Chromatic (Gruppe Anzeige, wirkt sofort) */
     OI_N
 };
 /* W291 ESC-REWORK: Gruppen statt Seiten (Namen und Reihenfolge wie die
@@ -124,9 +126,9 @@ enum {
 enum { OG_QUICK, OG_GAME, OG_DISP, OG_CKP, OG_WORLD, OG_FX, OG_COLOR, OG_TEX, OG_AUDIO, OG_VR, OG_DEBUG, OG_N };
 #define OV_NPAGES OG_N
 static const short kOgQuick[] = { OI_PRESET, OI_FPS, OI_WINMODE, OI_CHIDE, OI_SMON, OI_STEX };
-static const short kOgGame[] = { OI_NETMODE, OI_NETPANEL, OI_LOBBYWIDGET, OI_ASSIST, OI_AUTOGEAR, OI_ALLY, OI_MMODE, OI_MSENS, OI_STICKAIM, OI_STICKSENS }; /* + W424, W447, W453, W460 */
+static const short kOgGame[] = { OI_NETMODE, OI_NETPANEL, OI_LOBBYWIDGET, OI_ALLY, OI_ASSIST, OI_AUTOGEAR, OI_MMODE, OI_MSENS, OI_STICKAIM, OI_STICKSENS }; /* + W424, W447, W453, W460; W546 (#136): Spiel-Optionen (Netz, Verbuendete) vor der Steuerung */
 static const short kOgGameA[] = { OI_SBCMOUSE, OI_MPAUSE, OI_SAVELOCK, OI_SLCOMMIT };
-static const short kOgDisp[] = { OI_FPS, OI_WINMODE, OI_RES, OI_RTS, OI_EDGE };
+static const short kOgDisp[] = { OI_FPS, OI_WINMODE, OI_RES, OI_RTS, OI_EDGE, OI_OVLSKIN, OI_OVLSCHEME }; /* + W564, W564b */
 static const short kOgDispA[] = { OI_EDGEW, OI_EDGES, OI_CPERSP, OI_CPANINI, OI_CWIDTH, OI_VRON }; /* Breitbild wie Launcher */
 static const short kOgCkp[] = { OI_CHIDE, OI_MONVIEW, OI_SMON }; /* + W319 */
 static const short kOgCkpA[] = { OI_GRAIN, OI_GLITCH, OI_LABEL, OI_RPLABEL, OI_RPLOGO, OI_WMMEDIA }; /* Korn/Stoerung unter Monitor-Effekt; + W290 */
@@ -293,7 +295,10 @@ enum { OA_KEY, OA_SHOT, OA_FOCUS1, OA_FOCUS0, OA_LOG, OA_PHUDPOS, OA_TOAST, /* W
        OA_MHOV, /* W197: Maus nur ueber Zeile N bewegen (VR-Zeiger) */
        OA_WMSG, /* W261: Fenster-Nachrichtenfolge Alt-Tab/Minimieren (vk = Art) */
        OA_CHECK, /* W291: Struktur-Selbsttest der ESC-Gruppen (Log "OVERLAY check:") */
-       OA_NHUD, OA_NHUDPOS }; /* W374: Netz-Overlay an/aus bzw. Ecke (wie F3 / Shift+F3) */
+       OA_NHUD, OA_NHUDPOS, /* W374: Netz-Overlay an/aus bzw. Ecke (wie F3 / Shift+F3) */
+       OA_MODS, /* W559: Zusatztasten fuer den Tastenabgleich vorgeben (SHIFT1/SHIFT0) */
+       OA_SCHEME, /* W564b TEST: Farbschema setzen (SCHEME=0..5) */
+       OA_SKIN }; /* W564 TEST: Overlay-Stil setzen (SKIN=0|1|2, Bildbelege aller Skins in einem Lauf) */
 static ov_step_t g_ov_steps[160]; /* W193: 96 -> 160 (Pause-Live-Belege) */
 static int g_ov_nsteps, g_ov_step, g_ov_test_parsed;
 static unsigned g_ov_mission_f[8];      /* Startbild der k-ten Mission (fuer mN / mK.N) */
@@ -995,6 +1000,16 @@ static void ov_change(int i, int dir)
         g_cfg.loc_net_panel = !g_cfg.loc_net_panel;
         HLOG_I("OVERLAY: loc_net_panel -> %d (f=%u)", g_cfg.loc_net_panel, g_present_no);
         break;
+    case OI_OVLSCHEME: /* W564b: Farbschema, wirkt sofort (Auto folgt der Menuefarbe des Spiels) */
+        g_cfg.overlay_scheme = (ovs_scheme_clamp(g_cfg.overlay_scheme) + (dir < 0 ? OVS_SCHEME_AUTO : 1)) % (OVS_SCHEME_AUTO + 1);
+        ovs_theme_sync();
+        HLOG_I("OVERLAY: overlay_scheme -> %d (f=%u)", g_cfg.overlay_scheme, g_present_no);
+        break;
+    case OI_OVLSKIN: /* W564: Overlay-Stil, wirkt sofort (ovs_theme_sync); dauerhaft ueber "Als Standard speichern" */
+        g_cfg.overlay_skin = (ovs_skin_clamp(g_cfg.overlay_skin) + (dir < 0 ? OVS_SKIN_N - 1 : 1)) % OVS_SKIN_N;
+        ovs_theme_sync();
+        HLOG_I("OVERLAY: overlay_skin -> %d (f=%u)", g_cfg.overlay_skin, g_present_no);
+        break;
     case OI_LOBBYWIDGET: /* W460: Widget offene Lobbys, wirkt sofort (Widget liest g_cfg je Abtastung) */
         g_cfg.loc_lobby_widget = !g_cfg.loc_lobby_widget;
         HLOG_I("OVERLAY: loc_lobby_widget -> %d (f=%u)", g_cfg.loc_lobby_widget, g_present_no);
@@ -1506,6 +1521,8 @@ static const ov_key_t kOvKeys[] = {
     { "sb_allied_squads", "gameplay" }, /* W424 */
     { "loc_net_panel", "overlay" }, /* W453: Lobby-Infopanel (nur LoC wirksam) */
     { "loc_lobby_widget", "overlay" }, /* W460: Widget offene Lobbys (nur LoC wirksam) */
+    { "overlay_skin", "overlay" }, /* W564: Overlay-Stil */
+    { "overlay_scheme", "overlay" }, /* W564b: Farbschema */
     { "stick_aim", "input" },       { "stick_aim_sens", "input" }, /* W271 */
     { "remaster", "remaster" },     { "hd_textures", "remaster" },
     { "hd_scale", "remaster" },     { "window_mode", "display" },
@@ -1573,6 +1590,8 @@ static void ov_key_value(const char *k, char *out, size_t cap)
     else if (strcmp(k, "sb_allied_squads") == 0) { v = g_cfg.sb_allied_squads; } /* W424 */
     else if (strcmp(k, "loc_net_panel") == 0) { v = g_cfg.loc_net_panel; } /* W453 */
     else if (strcmp(k, "loc_lobby_widget") == 0) { v = g_cfg.loc_lobby_widget; } /* W460 */
+    else if (strcmp(k, "overlay_skin") == 0) { v = ovs_skin_clamp(g_cfg.overlay_skin); } /* W564 */
+    else if (strcmp(k, "overlay_scheme") == 0) { v = ovs_scheme_clamp(g_cfg.overlay_scheme); } /* W564b */
     else if (strcmp(k, "stick_aim_sens") == 0) { v = g_cfg.stick_aim_sens; } /* W271 */
     else if (strcmp(k, "remaster") == 0) { v = g_cfg.remaster; }
     else if (strcmp(k, "hd_textures") == 0) { v = g_cfg.hd_textures; }
@@ -1777,9 +1796,10 @@ static int ov_grp_at(int n)
 /* W188: Bildschirm wechseln (Render-Thread) */
 /* W290 QUICK-SHOT: Aufnahme-Einstellungen des Fotomodus (eine Konfiguration mit dem Schnell-Screenshot) beim
  * Verlassen in user.cfg merken, wenn sie sich geaendert haben (Verfahren wie "Als Standard speichern"). */
-static int g_ph_cfg0[6];
+static int g_ph_cfg0[7];
 static void ov_ph_cfg_snap(int *v)
 {
+    v[6] = g_cfg.photo_fx; /* W559 */
     v[0] = g_cfg.photo_view;
     v[1] = sb_photo_size_eff();
     v[2] = g_cfg.photo_jpg;
@@ -1790,11 +1810,12 @@ static void ov_ph_cfg_snap(int *v)
 
 static void ov_ph_persist(void)
 {
-    static const char *const keys[6] = { "photo_view", "photo_size", "photo_format", "photo_aspect", "photo_hud", "photo_cine_self" };
-    static const char *const secs[6] = { "photo", "photo", "photo", "photo", "photo", "photo" };
+    static const char *const keys[7] = { "photo_view", "photo_size", "photo_format", "photo_aspect", "photo_hud", "photo_cine_self",
+                                         "photo_fx" /* W559 */ };
+    static const char *const secs[7] = { "photo", "photo", "photo", "photo", "photo", "photo", "photo" };
     char b0[8], b1[8], b3[8], b5[12];
-    const char *vals[6];
-    int now[6], n;
+    const char *vals[7];
+    int now[7], n;
     ov_ph_cfg_snap(now);
     if (memcmp(now, g_ph_cfg0, sizeof now) == 0) { return; }
     memcpy(g_ph_cfg0, now, sizeof now);
@@ -1813,8 +1834,10 @@ static void ov_ph_persist(void)
     vals[4] = now[4] ? "1" : "0";
     _snprintf_s(b5, sizeof b5, _TRUNCATE, "%d", now[5]);
     vals[5] = b5;
-    n = sb_ovl_cfg_write(g_ov_save_path, 6, keys, secs, vals);
+    vals[6] = now[6] ? "1" : "0"; /* W559 */
+    n = sb_ovl_cfg_write(g_ov_save_path, 7, keys, secs, vals);
     if (n >= 0) { HLOG_I("PHOTO: Einstellungen gemerkt (photo_view=%s photo_size=%s photo_format=%s photo_aspect=%s photo_hud=%s photo_cine_self=%s)", b0, b1, vals[2], b3, vals[4], b5); }
+    if (n >= 0) { HLOG_I("PHOTO: Effekte gemerkt (photo_fx=%s)", vals[6]); } /* W559: eigene Zeile, die obere bleibt gleich */
     else { HLOG_W("PHOTO: Einstellungen merken fehlgeschlagen"); }
 }
 
@@ -2017,7 +2040,7 @@ static void ov_fb_shot(void)
     if (!g_sb_paused && g_pn_net) { /* W357: Netzspiel - Bild ohne Pause (Datei folgt asynchron) */
         g_fb_pkg.shot_ok = 0;
         g_fb_pkg.shot_w = g_fb_pkg.shot_h = 0;
-        if (sb_render_snap_async(shot, 0)) {
+        if (sb_render_snap_async(shot, 0, 0)) {
             g_pn_snap_owner = 1;
             HLOG_I("FEEDBACK: Netzspiel - Bild ohne Pause angefordert (f=%u)", g_present_no);
         } else {
@@ -2218,8 +2241,9 @@ static void ov_key_menu(int vk)
  * stehen nicht mehr im Panel (tote Zeile bzw. Grafik-Einstellung des ESC-Menues). */
 enum { PR_VIEW, PR_FREECAM, PR_MECH, PR_RES, PR_FMT, PR_SHOT, PR_BACK, PR_YAW, PR_PITCH, PR_DIST, PR_RESET, PR_ASPECT, PR_MFX, PR_SHADER,
        PR_HUD /* W290: HUD im Foto an/aus (Monitor-Effekt bleibt) */,
-       PR_CSELF /* W445: Reichweite eigene VT-Teile (nur Cinematic) */ };
-static const int kPhRows0[] = { PR_VIEW, PR_ASPECT, PR_MFX, PR_HUD, PR_CSELF, PR_FREECAM, PR_RES, PR_FMT, PR_SHOT, PR_BACK };
+       PR_CSELF /* W445: Reichweite eigene VT-Teile (nur Cinematic) */,
+       PR_FX /* W559 SHOT-POSTFX: Effekte wie auf dem Bildschirm / sauber */ };
+static const int kPhRows0[] = { PR_VIEW, PR_ASPECT, PR_MFX, PR_HUD, PR_CSELF, PR_FREECAM, PR_RES, PR_FMT, PR_FX, PR_SHOT, PR_BACK };
 static const int kPhRows1[] = { PR_FREECAM, PR_YAW, PR_PITCH, PR_DIST, PR_RESET, PR_SHOT, PR_BACK };
 #define PH_NR0 ((int)(sizeof kPhRows0 / sizeof kPhRows0[0]))
 #define PH_NR1 ((int)(sizeof kPhRows1 / sizeof kPhRows1[0]))
@@ -2244,6 +2268,7 @@ static int ov_ph_enabled(int it, const sb_photo_ui_t *u)
     case PR_MFX: return !u->world && u->view != SB_PV_CINE; /* W290: Aussenwelt hat keinen Monitor; W428: Cinematic schaltet ihn ab */
     case PR_HUD: return !u->world && u->view != SB_PV_CINE && u->rec; /* W290: HUD aus braucht die Aufzeichnung */
     case PR_CSELF: return u->view == SB_PV_CINE && u->cine_ok; /* W445: nur Cinematic */
+    case PR_FX: return !u->world; /* W559: "nur Aussenwelt" ist immer ohne Endbild-Nachbearbeitung */
     case PR_YAW: case PR_PITCH: case PR_DIST: case PR_RESET: return u->freecam;
     default: return 1;
     }
@@ -2296,6 +2321,12 @@ static void ov_ph_change(int it, int dir)
     case PR_MFX: /* W290: die Live-Einstellung Monitor-Effekt (gilt weiter wie im ESC-Menue) */
         if (u.world || u.view == SB_PV_CINE) { ov_status_key(u.view == SB_PV_CINE ? "ovl.ph_st_cine" : "ovl.ph_st_mfx_world"); break; }
         sb_photo_set_effect(0, !u.monitor_fx);
+        break;
+    case PR_FX: /* W559 SHOT-POSTFX: wie auf dem Bildschirm <-> sauber (gilt fuer Fotomodus und Schnell-Screenshot) */
+        if (u.world) { ov_status_key("ovl.ph_st_fx_world"); break; }
+        g_cfg.photo_fx = g_cfg.photo_fx ? 0 : 1;
+        HLOG_I("PHOTO: Effekte -> %s (f=%u)", g_cfg.photo_fx ? "wie gezeigt" : "sauber", g_present_no);
+        ov_status_key(!g_cfg.photo_fx ? "ovl.ph_st_fx_clean" : kSbPhotoSize[u.size] != 1 ? "ovl.ph_st_fx_hi" : "ovl.ph_st_fx_screen");
         break;
     case PR_SHADER: sb_photo_set_effect(1, !u.shading); break;
     case PR_HUD: /* W290 */
@@ -2519,6 +2550,8 @@ static const char *ov_oi_home(int i)
     case OI_ALLY: return "sb_allied_squads"; /* W424 */
     case OI_NETPANEL: return "loc_net_panel"; /* W453 */
     case OI_LOBBYWIDGET: return "loc_lobby_widget"; /* W460 */
+    case OI_OVLSKIN: return "overlay_skin"; /* W564 */
+    case OI_OVLSCHEME: return "overlay_scheme"; /* W564b */
     case OI_SHSUN: return "shadow_sun"; /* W466 */
     case OI_STICKAIM: return "stick_aim";
     case OI_STICKSENS: return "stick_aim_sens";
@@ -2851,8 +2884,10 @@ void sb_ovl_request_qshot(const char *why)
 }
 
 /* W290: Zusatztasten jetzt (Bit 0 Shift, 1 Strg, 2 Alt) */
+static volatile LONG g_ov_test_mods = -1; /* TEST(W559): Zusatztasten aus dem Test-Hook (-1 = echte Tastatur) */
 static int ov_mods_now(void)
 {
+    if (g_ov_test_mods >= 0) { return (int)g_ov_test_mods; }
     return ((GetKeyState(VK_SHIFT) & 0x8000) ? 1 : 0) | ((GetKeyState(VK_CONTROL) & 0x8000) ? 2 : 0) |
            ((GetKeyState(VK_MENU) & 0x8000) ? 4 : 0);
 }
@@ -3234,6 +3269,8 @@ static void ov_test_parse(void)
         else if (_stricmp(act, "FOCUS0") == 0) { s->act = OA_FOCUS0; }
         else if (_stricmp(act, "LOG") == 0) { s->act = OA_LOG; }
         else if (_stricmp(act, "TOAST") == 0) { s->act = OA_TOAST; } /* W467 TEST: Einblendung (Bildbeleg Overlays) */
+        else if (_strnicmp(act, "SKIN=", 5) == 0) { s->act = OA_SKIN; s->vk = atoi(act + 5); } /* W564 TEST */
+        else if (_strnicmp(act, "SCHEME=", 7) == 0) { s->act = OA_SCHEME; s->vk = atoi(act + 7); } /* W564b TEST */
         else if (_stricmp(act, "PHUDPOS") == 0) { s->act = OA_PHUDPOS; } /* W122: Leistungs-Overlay Ecke (wie Shift+F2) */
         else if (_stricmp(act, "NHUD") == 0) { s->act = OA_NHUD; }       /* W374: Netz-Overlay an/aus (wie F3) */
         else if (_stricmp(act, "NHUDPOS") == 0) { s->act = OA_NHUDPOS; } /* W374: Netz-Overlay Ecke (wie Shift+F3) */
@@ -3262,6 +3299,8 @@ static void ov_test_parse(void)
         else if (_stricmp(act, "F9") == 0) { s->vk = VK_F9; }
         else if (_stricmp(act, "PHOTO") == 0) { s->act = OA_PHOTO; } /* W195 */
         else if (_stricmp(act, "QSHOT") == 0) { s->act = OA_QSHOT; s->vk = -1; } /* W290: Schnell-Screenshot (Taste der Belegung) */
+        else if (_stricmp(act, "SHIFT1") == 0) { s->act = OA_MODS; s->vk = 1; } /* W559: Umschalt gilt als gehalten (Tastenabgleich) */
+        else if (_stricmp(act, "SHIFT0") == 0) { s->act = OA_MODS; s->vk = -1; } /* W559: wieder echte Tastatur */
         else if (_strnicmp(act, "QSHOT=", 6) == 0) { /* W290: QSHOT=<ansicht>.<groesse>, z. B. QSHOT=1.4k */
             const char *q = act + 6;
             s->act = OA_QSHOT;
@@ -3363,6 +3402,16 @@ static void ov_test_tick(unsigned n)
         g_ov_step++;
         switch (s->act) {
         case OA_SHOT: g_ov_shot_due = 1; break;
+        case OA_SCHEME: /* W564b TEST */
+            g_cfg.overlay_scheme = ovs_scheme_clamp(s->vk);
+            ovs_theme_sync();
+            g_ov_dirty = 1;
+            break;
+        case OA_SKIN: /* W564 TEST */
+            g_cfg.overlay_skin = ovs_skin_clamp(s->vk);
+            ovs_theme_sync();
+            g_ov_dirty = 1;
+            break;
         case OA_TOAST: sb_ov_toast_msg(L"OVERLAY TEST", L"Toast sample \x00B7 shown together with the other overlays", 8000u); break; /* W467 TEST */
         case OA_FOCUS1: PostMessageA(h, IMOUSE_MSG_TEST_FOCUS, 1, 0); break;
         case OA_FOCUS0: PostMessageA(h, IMOUSE_MSG_TEST_FOCUS, 0, 0); break;
@@ -3407,6 +3456,10 @@ static void ov_test_tick(unsigned n)
             break;
         }
         case OA_PAD: g_pad_inject |= (unsigned)s->vk; break; /* W188: naechster Pad-Poll */
+        case OA_MODS: /* W559: nur der Abgleich der Fenster-Tasten (ov_mods_now), keine Eingabe an das Spiel */
+            InterlockedExchange(&g_ov_test_mods, (LONG)s->vk);
+            HLOG_I("OVERLAY test: Zusatztasten %s", s->vk >= 0 ? "Umschalt" : "echt");
+            break;
         case OA_PEEK: /* W193: Taste "Menue ausblenden" einzeln druecken bzw. loslassen (gehalten) */
             if (ov_peek_vk() > 0) {
                 LPARAM sc = (LPARAM)MapVirtualKeyA((UINT)ov_peek_vk(), MAPVK_VK_TO_VSC) << 16;
@@ -3640,7 +3693,7 @@ static void ov_qs_toast(const sb_photo_qres_t *r)
         if (r->notes) {
             wchar_t nt[120];
             sb_lang_w((r->notes & SB_QS_NOTE_NET) ? "ovl.qs_n_net" : (r->notes & SB_QS_NOTE_NOFLAT) ? "ovl.qs_n_noflat" : (r->notes & SB_QS_NOTE_NOREC) ? "ovl.qs_n_norec"
-                                                                                                        : "ovl.qs_n_smaller", nt, 120);
+                      : (r->notes & SB_QS_NOTE_NOFX) ? "ovl.qs_n_nofx" /* W559 */ : "ovl.qs_n_smaller", nt, 120);
             wcsncat_s(t2, 200, L"  \x00B7  ", _TRUNCATE);
             wcsncat_s(t2, 200, nt, _TRUNCATE);
         }
@@ -3789,7 +3842,7 @@ static void ov_qs_net(unsigned n)
         MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 900);
         if (GetFileAttributesW(wpath) == INVALID_FILE_ATTRIBUTES) { break; }
     }
-    if (sb_render_snap_async(path, 1)) {
+    if (sb_render_snap_async(path, 1, g_cfg.photo_fx)) { /* W559: Schnell-Screenshot wie gezeigt */
         g_pn_snap_owner = 2;
         HLOG_I("QUICKSHOT: Netzspiel - ohne Pause (Fenstergroesse, f=%u)", n);
     } else {
@@ -3985,6 +4038,7 @@ static void ov_frame(unsigned n)
 
 void sb_ovl_present_begin(unsigned n)
 {
+    ovs_theme_sync(); /* W564 OVERLAY-SKIN: Skin je Present (auch ohne ESC-Overlay: Toasts, Panels) */
     if (!g_cfg.overlay) { return; }
     if (!g_ov_init) { ov_init_state(); }
     if (g_cfg.input_hold_test[0] && g_cfg.input_test_hook) { /* TEST(W423): Taste ab Bild 0 gehalten (Wiederholmeldungen) */
@@ -4317,7 +4371,9 @@ static void ov_label(int i, wchar_t *o, size_t cap)
         /* W460 */
         "ovl.lb_lobbywidget",
         /* W466 */
-        "ovl.lb_shsun" };
+        "ovl.lb_shsun",
+        "ovl.lb_ovlscheme", /* W564b (OI-Reihenfolge: vor OI_OVLSKIN) */
+        "ovl.lb_ovlskin" }; /* W564 */
     ov_wkey(o, cap, lb[i]);
 }
 
@@ -4370,6 +4426,15 @@ static void ov_value(int i, wchar_t *o, size_t cap)
     case OI_ALLY: ov_wkey(o, cap, g_cfg.sb_allied_squads ? "ovl.v_on" : "ovl.v_offorig"); break; /* W424 */
     case OI_NETPANEL: ov_wkey(o, cap, g_cfg.loc_net_panel ? "ovl.v_on" : "ovl.v_off"); break; /* W453 */
     case OI_LOBBYWIDGET: ov_wkey(o, cap, g_cfg.loc_lobby_widget ? "ovl.v_on" : "ovl.v_off"); break; /* W460 */
+    case OI_OVLSCHEME: { /* W564b */
+        static const char *const sk[6] = { "ovl.v_sch_default", "ovl.v_sch_prf", "ovl.v_sch_hsd", "ovl.v_sch_rb", "ovl.v_sch_jar", "ovl.v_sch_auto" };
+        ov_wkey(o, cap, sk[ovs_scheme_clamp(g_cfg.overlay_scheme)]);
+        break;
+    }
+    case OI_OVLSKIN: /* W564 */
+        ov_wkey(o, cap, ovs_skin_clamp(g_cfg.overlay_skin) == OVS_SKIN_SB ? "ovl.v_skin_sb" :
+                        ovs_skin_clamp(g_cfg.overlay_skin) == OVS_SKIN_CHROMA ? "ovl.v_skin_chroma" : "ovl.v_skin_steelbound");
+        break;
     case OI_SHSUN: /* W466 */
         if (g_cfg.shadow_sun <= 0) { ov_wkey(o, cap, "ovl.v_off"); }
         else { _snwprintf_s(o, cap, _TRUNCATE, L"%d %%", g_cfg.shadow_sun); }
@@ -4677,7 +4742,7 @@ static void ov_layout(unsigned boxh, unsigned *w, unsigned *h)
 static int ov_gdi_size(unsigned w, unsigned h)
 {
     if (!ovs_canvas_size(&ov_cv, w, h)) { return 0; }
-    if (!ov_font_px) { ovs_canvas_font(&ov_cv, OVS_FACE_MONO, FW_NORMAL, S(OVS_FS_MENU)); }
+    if (!ov_font_px) { ovs_canvas_font(&ov_cv, OVS_FACE_MENU, FW_NORMAL, S(OVS_FS_MENU)); } /* W564: Schrift des Skins */
     return 1;
 }
 
@@ -4745,7 +4810,7 @@ static void ov_paint_menu(void)
             ov_wkey(title + 2, 30, g_ov_notice_tkey); /* W272: Titel je Hinweis (Standard Replay-Start) */
             ov_wkey(tag, 48, g_ov_notice_gkey);
             for (j = 0; j < 6; j++) { ov_wu8(ln[j], 128, g_ov_notice[j]); }
-            lc[0] = OV_C_HEAD;
+            lc[0] = OVS_C_TITLE;
             ov_wkey(hint, 96, "ovl.hint_welcome");
             break;
         }
@@ -4759,7 +4824,7 @@ static void ov_paint_menu(void)
         }
         ov_wu8(tag, 48, nb);
         ov_wkey(ln[0], 128, "ovl.w_thanks");
-        lc[0] = OV_C_HEAD;
+        lc[0] = OVS_C_TITLE;
         ov_wkey(ln[1], 128, "ovl.w_break");
         for (j = 0; j < 3; j++) {
             ov_vk_wname(j == 2 ? VK_ESCAPE : (int)g_fb_vk[j][0], kn, 24);
@@ -4777,7 +4842,7 @@ static void ov_paint_menu(void)
         else if (g_pn_net) { ov_wkey(tag, 48, "ovl.hdr_netrun"); } /* W357: Netzspiel laeuft weiter */
         if (krnl_savelock_active()) { /* W190 SAVE-LOCK: sichtbarer Hinweis, solange der Schutz aktiv ist */
             ov_wkey(ln[0], 128, "ovl.sl_note");
-            lc[0] = OV_C_HEAD;
+            lc[0] = OVS_C_TITLE;
         }
         ov_wkey(hint, 96, "ovl.hint_menu");
         break;
@@ -4854,7 +4919,7 @@ static void ov_paint_menu(void)
     for (k = 0; k < nl; k++) {
         if (g_ov_scr == SC_FBTEXT && k == 1) { /* Eingabefeld */
             ov_fill(pad, y - S(1.0f), W - pad, y + S(11.0f), OV_C_SEL);
-            ov_fill(pad, y + S(11.0f) - b, W - pad, y + S(11.0f), OV_C_TXT);
+            ov_fill(pad, y + S(11.0f) - b, W - pad, y + S(11.0f), OVS_C_MARK);
         }
         ov_text(pad + S(2.0f), y, ln[k], lc[k], 0);
         y += S(11.0f);
@@ -4869,17 +4934,17 @@ static void ov_paint_menu(void)
         int yt = y + (rowh - ov_font_px) / 2 - S(0.5f);
         if (sel) {
             ov_fill(b + S(2.0f), y, W - b - S(2.0f), y + rowh, OV_C_SEL);
-            ov_fill(b + S(2.0f), y, b + S(4.0f), y + rowh, OV_C_TXT);
+            ov_fill(b + S(2.0f), y, b + S(4.0f), y + rowh, OVS_C_MARK);
         }
         ov_wkey(lb, 64, rk[g_ov_scr][k]);
-        ov_text(pad + S(6.0f), yt, lb, dis ? OV_C_DIM : OV_C_TXT, 0);
+        ov_text(pad + S(6.0f), yt, lb, dis ? OV_C_DIM : (sel ? OVS_C_SELTXT : OV_C_TXT), 0);
         if (dis) { /* W195: Fotomodus ausgegraut (VR bzw. photo_mode=0) */
             ov_wkey(vb, 64, g_cfg.vr_enable ? "ovl.ph_m_vr" : "ovl.v_off");
             ov_text(W - pad - S(2.0f), yt, vb, OV_C_DIM, 1);
         } else if (g_ov_scr == SC_MENU && k == MI_PHOTO && !sel && (ov_key_label(g_ov_photo_vk, g_ov_photo_mod, vb, 64), vb[0])) {
             ov_text(W - pad - S(2.0f), yt, vb, OV_C_DIM, 1); /* W195: Taste (W290: Shift+F12) */
         } else if (sel) {
-            ov_text(W - pad - S(2.0f), yt, L"\x25C4", OV_C_TXT, 1);
+            ov_text(W - pad - S(2.0f), yt, OVS_AR_L, OVS_C_MARK, 1); /* W564: Pfeil des Skins */
         }
         y += rowh;
     }
@@ -4901,7 +4966,7 @@ static void ov_paint_photo(void)
     static const char *const lk[] = { "ovl.ph_view", "ovl.ph_freecam", "ovl.ph_mech", "ovl.ph_res", "ovl.ph_fmt",
                                       "ovl.ph_shot", "ovl.lb_back", "ovl.ph_yaw", "ovl.ph_pitch", "ovl.ph_dist",
                                       "ovl.ph_reset", "ovl.ph_aspect", "ovl.ph_monitor_fx", "ovl.ph_shader", "ovl.ph_hud",
-                                      "ovl.ph_cself" /* W445 */ };
+                                      "ovl.ph_cself" /* W445 */, "ovl.ph_fx" /* W559 */ };
     int W = (int)ov_bw, H = (int)ov_bh, rowh = S(12.5f), pad = S(6.0f), b = S(1.0f), th = S(OV_TABH), gap = S(3.0f);
     int y, k, t, x, tw[PH_NTABS], sum = 0, foc = g_ph_sel < 0;
     wchar_t lb[80], vb[80], nm[PH_NTABS][32], tag[48];
@@ -4931,12 +4996,12 @@ static void ov_paint_photo(void)
         g_rel_tab_x[t] = x;
         if (act) {
             ov_fill(x, y, x + tw[t], y + th, foc ? OV_C_HEAD : OV_C_SEL);
-            ov_fill(x, y + th - S(1.0f), x + tw[t], y + th, OV_C_TXT);
+            ov_fill(x, y + th - S(1.0f), x + tw[t], y + th, OVS_C_MARK);
         } else {
             ov_fill(x, y + th - S(1.0f), x + tw[t], y + th, OV_C_DIM);
         }
         SetTextAlign(ov_dc, TA_CENTER | TA_TOP);
-        SetTextColor(ov_dc, act ? (foc ? OV_C_BG : OV_C_TXT) : OV_C_DIM);
+        SetTextColor(ov_dc, act ? (foc ? OVS_C_HEAD_TXT : OVS_C_SELTXT) : OV_C_DIM);
         TextOutW(ov_dc, x + tw[t] / 2, ty, nm[t], (int)wcslen(nm[t]));
         x += tw[t] + gap;
     }
@@ -4952,7 +5017,7 @@ static void ov_paint_photo(void)
         COLORREF c = en ? OV_C_TXT : OV_C_DIM;
         if (sel) {
             ov_fill(b + S(2.0f), y, W - b - S(2.0f), y + rowh, OV_C_SEL);
-            ov_fill(b + S(2.0f), y, b + S(4.0f), y + rowh, OV_C_TXT);
+            ov_fill(b + S(2.0f), y, b + S(4.0f), y + rowh, OVS_C_MARK);
         }
         ov_wkey(lb, 80, lk[it]);
         if (it == PR_SHOT) { /* Taste anzeigen (W290: Schnell-Screenshot-Taste, im Fotomodus = Foto) */
@@ -4964,7 +5029,7 @@ static void ov_paint_photo(void)
                 _snwprintf_s(lb + L, 80 - L, _TRUNCATE, L" (%s)", kl);
             }
         }
-        ov_text(pad + S(6.0f), yt, lb, act ? (en ? OV_C_TXT : OV_C_DIM) : c, 0);
+        ov_text(pad + S(6.0f), yt, lb, sel && en ? OVS_C_SELTXT : (act ? (en ? OV_C_TXT : OV_C_DIM) : c), 0); /* W564 */
         if (it == PR_ASPECT) { /* W290: breit ist experimentell (Kolben, bernstein wenn gewaehlt) */
             SIZE lsz;
             GetTextExtentPoint32W(ov_dc, lb, (int)wcslen(lb), &lsz);
@@ -4974,6 +5039,7 @@ static void ov_paint_photo(void)
         switch (it) {
         case PR_MFX: ov_wkey(vb, 80, (u.monitor_fx && u.view != SB_PV_CINE) ? "ovl.v_on" : "ovl.v_off"); break;
         case PR_HUD: ov_wkey(vb, 80, (g_cfg.photo_hud && u.view != SB_PV_CINE) ? "ovl.v_on" : "ovl.v_off"); break; /* W290; W428: Cinematic = aus */
+        case PR_FX: ov_wkey(vb, 80, (g_cfg.photo_fx && !u.world) ? "ovl.ph_fx_screen" : "ovl.ph_fx_clean"); break; /* W559 */
         case PR_SHADER: ov_wkey(vb, 80, u.shading ? "ovl.ph_original" : "ovl.v_off"); break;
         case PR_CSELF: /* W445: Reichweite in m (Zehntel), 0 = aus */
             if (g_cfg.photo_cine_self > 0) { _snwprintf_s(vb, 80, _TRUNCATE, L"%.1f m", (double)g_cfg.photo_cine_self * 0.1); }
@@ -5010,7 +5076,7 @@ static void ov_paint_photo(void)
         if (vb[0]) {
             if (sel && en && it != PR_MECH) {
                 wchar_t tt[96];
-                _snwprintf_s(tt, 96, _TRUNCATE, L"\u25C4 %s \u25BA", vb);
+                _snwprintf_s(tt, 96, _TRUNCATE, L"%s %s %s", OVS_AR_L, vb, OVS_AR_R); /* W564: Pfeile des Skins */
                 ov_text(W - pad - S(2.0f), yt, tt, OV_C_TXT, 1);
             } else {
                 ov_text(W - pad - S(2.0f), yt, vb, c, 1);
@@ -5080,10 +5146,10 @@ static void ov_paint(void)
             if (!ov_grp_vis(g)) { continue; }
             if (act) {
                 ov_fill(sx0, yy, sx1 - S(3.0f), yy + sh, foc ? OV_C_HEAD : OV_C_SEL);
-                ov_fill(sx0, yy, sx0 + S(2.0f), yy + sh, OV_C_TXT);
+                ov_fill(sx0, yy, sx0 + S(2.0f), yy + sh, OVS_C_MARK);
             }
             ov_wkey(nm, 40, kOvGrp[g].key);
-            ov_text(sx0 + S(5.0f), yt2, nm, act ? (foc ? OV_C_BG : OV_C_TXT) : OV_C_DIM, 0);
+            ov_text(sx0 + S(5.0f), yt2, nm, act ? (foc ? OVS_C_HEAD_TXT : OVS_C_SELTXT) : OV_C_DIM, 0);
             for (k2 = 0; k2 < kOvGrp[g].nmain && st < 2; k2++) {
                 if (ov_row_avail(kOvGrp[g].main[k2]) && ov_exp_state(kOvGrp[g].main[k2]) == 2) { st = 2; }
             }
@@ -5118,19 +5184,19 @@ static void ov_paint(void)
             }
             if (sel) {
                 ov_fill(rx, y, W - b - S(2.0f), y + rowh, OV_C_SEL);
-                ov_fill(rx, y, rx + S(2.0f), y + rowh, OV_C_TXT);
+                ov_fill(rx, y, rx + S(2.0f), y + rowh, OVS_C_MARK);
             }
             if (i == OI_ADV) { /* W291: "Erweitert > (n)" */
                 wchar_t ad[40];
                 ov_wkey(ad, 40, "ovl.lb_adv");
-                _snwprintf_s(lb, 64, _TRUNCATE, L"%s %s (%d)", ad, g_ov_adv[g_ov_page] ? L"\u25BC" : L"\u25BA",
+                _snwprintf_s(lb, 64, _TRUNCATE, L"%s %s (%d)", ad, g_ov_adv[g_ov_page] ? OVS_AR_D : OVS_AR_R, /* W564 */
                              ov_grp_nadv(g_ov_page));
             } else if (i == OI_RESET) {
                 ov_wkey(lb, 64, g_ov_page == OG_QUICK ? (g_ov_undo ? "ovl.lb_undo" : "ovl.lb_reset_all") :
                                 g_ov_page == OG_DEBUG ? "ovl.lb_alloff" : "ovl.lb_reset_grp");
             } else if (i == OI_CLOSE && g_cfg.game_menu) { ov_wkey(lb, 64, "ovl.lb_back"); } /* W188: zurueck ins Spielmenue */
             else { ov_label(i, lb, 64); }
-            ov_text(rx + S(4.0f), yt, lb, (act || i == OI_ADV) ? OV_C_TXT : c, 0);
+            ov_text(rx + S(4.0f), yt, lb, sel && en ? OVS_C_SELTXT : ((act || i == OI_ADV) ? OV_C_TXT : c), 0); /* W564 */
             { /* W278/W287 Kolben, W291 Neustart-Marke hinter dem Text */
                 int xs = ov_exp_state(i), rs = ov_rs_state(i), mx;
                 SIZE lsz;
@@ -5150,7 +5216,7 @@ static void ov_paint(void)
                 else { ov_value(i, vb, 64); }
                 if (sel && ov_enabled(i) && !ov_row_info(i)) {
                     wchar_t t[80];
-                    _snwprintf_s(t, 80, _TRUNCATE, L"\u25C4 %s \u25BA", vb);
+                    _snwprintf_s(t, 80, _TRUNCATE, L"%s %s %s", OVS_AR_L, vb, OVS_AR_R); /* W564: Pfeile des Skins */
                     ov_text(W - pad - S(2.0f), yt, t, OV_C_TXT, 1);
                 } else {
                     ov_text(W - pad - S(2.0f), yt, vb, c, 1);
@@ -5647,6 +5713,10 @@ void sb_ovl_draw(ID3D11RenderTargetView *rtv, int save)
     ov_layout(bh, &pw, &ph);
     if (pw + 8u > bw || ph + 8u > bh) { /* winziges Fenster: auf die Box begrenzen (Faktor 1) */
         if (pw > bw || ph > bh) { return; }
+    }
+    { /* W564: Skin gewechselt -> Schrift neu waehlen, neu zeichnen */
+        static unsigned ser;
+        if (ser != ovs_theme_serial()) { ser = ovs_theme_serial(); ov_font_px = 0; g_ov_dirty = 1; }
     }
     if (!ov_gdi_size(pw, ph)) { return; }
     if (g_ov_dirty || ov_tw != pw || ov_th != ph) {

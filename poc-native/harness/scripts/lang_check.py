@@ -25,10 +25,14 @@ SRC = [
     "launcher/src/launcher_gui_settings.c",  # W462 LAUNCHER-SPLIT
     "launcher/src/launcher_gui_help.c",  # W462 LAUNCHER-SPLIT
     "launcher/src/launcher_gui_bind.c",  # W462 LAUNCHER-SPLIT
+    "launcher/src/launcher_gui_gearz.c",  # W546 (#124) GEAR-ZONES
+    "launcher/src/launcher_gui_insig.c",  # W554 INSIGNIA-EDITOR (gui.ins_*)
+    "launcher/src/launcher_gui_test_insig.c",  # W554: Selbsttest Abzeichen-Editor
     "launcher/src/launcher_gui_assist.c",  # W462 LAUNCHER-SPLIT
     "launcher/src/launcher_gui_content.c",  # W462 LAUNCHER-SPLIT
     "launcher/src/launcher_gui_loc.c",  # W462 LAUNCHER-SPLIT
     "launcher/src/launcher_gui_hub.c",  # W470 LAUNCHER-HUB
+    "launcher/src/launcher_gui_iface.c",  # W573 LAUNCHER-TIDY (Interface, Tools)
     "launcher/src/launcher_gui_netrep.c",  # W496 NET-TELEMETRY
     "launcher/src/launcher_gui_account.c",  # W462 LAUNCHER-SPLIT
     "launcher/src/launcher_gui_test_loc.c",  # W462 LAUNCHER-SPLIT
@@ -66,6 +70,7 @@ SRC = [
     "harness/src/loc_netpanel.c",  # W447 LOC-NET-AUTO: Netz-Panel der Lobby (ovl.np_*)
     "harness/src/loc_replayctl.c",  # W457 LOC-REPLAY-CTRL: Replay-Bedienhilfe (ovl.lrp_*)
     "harness/src/loc_lobbywidget.c",  # W460 LOC-LOBBY-WIDGET: offene Lobbys (ovl.lw_*)
+    "harness/src/loc_menuwidget.c",  # W541 MENU-WIDGET: Hauptmenue-Uebersicht (ovl.mw_*)
     "harness/src/loc_net.c",  # W517 HOSTRESUME: Hinweis Fortsetzung der Treffpunkt-Verbindung (loc.relink_*)
     "harness/src/loc_hostmig.c",  # W520 HOSTMIG (loc.hostmig_*)
     "harness/src/loc_hostmig_prog.h",  # W523 HOSTMIG-SCOPE (hm_decide: Toast-Beschreibungen)

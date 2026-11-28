@@ -34,6 +34,7 @@ static const ov_field_t kOvField[] = {
     { "fx_wireframe", &g_cfg.fx_wireframe }, { "fx_vaporwave", &g_cfg.fx_vaporwave },
     { "monitor_fx", &g_cfg.monitor_fx }, { "monitor_grain", &g_cfg.monitor_grain },
     { "monitor_glitch", &g_cfg.monitor_glitch },
+    { "monitor_quality", &g_cfg.monitor_quality }, /* W539 */
     { "hd_textures", &g_cfg.hd_textures },
     { "edge_mode", &g_cfg.edge_mode }, { "edge_fade_width", &g_cfg.edge_fade_width },
     { "edge_fade_strength", &g_cfg.edge_fade_strength },
@@ -450,10 +451,12 @@ static int to_render(float f, unsigned maxw)
     int p1 = S(f, 10.0f), p2 = S(f, 7.5f), pad = S(f, 5.0f), gap = S(f, 2.0f), bd = S(f, 1.0f);
     unsigned w, h, i, x, y;
     int n1 = (int)wcslen(g_t1), n2 = (int)wcslen(g_t2);
-    if (to_pm && f == to_f && !g_tdirty) { return 1; }
+    static unsigned ser; /* W564: Skin-Wechsel -> neu */
+    if (to_pm && f == to_f && !g_tdirty && ser == ovs_theme_serial()) { return 1; }
+    ser = ovs_theme_serial();
     if (!ovs_canvas_dc(&to_cv)) { return 0; }
-    f1 = ovs_font_get(&to_fn[0], OVS_FACE_MONO, FW_BOLD, p1);
-    f2 = ovs_font_get(&to_fn[1], OVS_FACE_MONO, FW_NORMAL, p2);
+    f1 = ovs_font_get(&to_fn[0], OVS_FACE_MENU, FW_BOLD, p1); /* W564: Schrift des Skins (Chromatic Consolas wie bisher) */
+    f2 = ovs_font_get(&to_fn[1], OVS_FACE_MENU, FW_NORMAL, p2);
     if (!f1 || !f2) { return 0; }
     fold = (HFONT)SelectObject(to_dc, f1);
     if (!GetTextExtentPoint32W(to_dc, g_t1, n1, &s1)) { s1.cx = p1 * n1 / 2; s1.cy = p1; }

@@ -535,6 +535,41 @@ static void rbi_rebind_cases(void)
     rbi_free(r);
 }
 
+/* W562 NET-DEFAULT: Auto -> Lockstep unter der Schwelle: kein R2-Vorschlag, alle Lockstep (Auto); darueber Vorab-Einigung
+ * wie bisher. Schwelle steigt zwischen Vorschlag und Start (RTT faellt): Host nutzt den Vorschlag nicht (miss 8), der
+ * gebundene Client folgt seiner Lockstep-Entscheidung. */
+static void pre_auto_ls(u32 owd, int thr, int expect_ls, int raise_thr)
+{
+    pnet_t N;
+    char why[160];
+    int i, sa;
+    pn_init(&N, 3, owd);
+    for (i = 0; i < 3; i++) {
+        rbn_set_want(N.r[i], 1, 1);
+        rbn_set_auto_ls(N.r[i], thr);
+    }
+    pn_step(&N, 4000);
+    PCHECK(!expect_ls == !!rbn_pre_ready(N.r[0], N.now), "W562 owd %u Schwelle %d: Vorschlag %s (RTT max %d ms)", owd, thr,
+           expect_ls ? "zurueckgenommen" : "steht", rbn_rtt_max(N.r[0], N.now));
+    if (raise_thr) rbn_set_auto_ls(N.r[0], raise_thr);
+    sa = pn_start(&N, 0, 2);
+    pn_step(&N, 60);
+    pn_start(&N, 1, 2);
+    pn_start(&N, 2, 2);
+    pn_step(&N, 2 * owd + 1500);
+    PCHECK(pn_consistent(&N, why, sizeof why), "W562 owd %u: einig (%s)", owd, why);
+    if (expect_ls || raise_thr) {
+        PCHECK(sa == RBN_ST_LS && rbn_why(N.r[0]) == RBN_WHY_AUTO_LS && rbn_why(N.r[1]) == RBN_WHY_AUTO_LS &&
+                   rbn_why(N.r[2]) == RBN_WHY_AUTO_LS,
+               "W562 owd %u: alle Lockstep (Auto) (%d/%d/%d)", owd, rbn_why(N.r[0]), rbn_why(N.r[1]), rbn_why(N.r[2]));
+        if (raise_thr) PCHECK(rbn_pre_miss(N.r[0]) == 8, "W562 Vorschlag beim Start nicht genutzt (miss %d)", rbn_pre_miss(N.r[0]));
+    } else {
+        PCHECK(sa == RBN_ST_R2 && rbn_pre_used(N.r[0]) && rbn_state(N.r[1]) == RBN_ST_R2 && rbn_state(N.r[2]) == RBN_ST_R2,
+               "W562 owd %u: ueber der Schwelle Vorab-Einigung R2 (%d)", owd, sa);
+    }
+    pn_free(&N);
+}
+
 int rbn_pre_selftest(int *ok)
 {
     int k;
@@ -551,6 +586,10 @@ int rbn_pre_selftest(int *ok)
     pre_want_off();
     pre_random(400);
     rbi_rebind_cases();
+    pre_auto_ls(40, 400, 1, 0);   /* W562: 80 ms -> Lockstep */
+    pre_auto_ls(170, 400, 1, 0);  /* ~340 ms (gemessen bis ~380) -> Lockstep */
+    pre_auto_ls(240, 400, 0, 0);  /* 480 ms -> Rollback mit Vorab-Einigung */
+    pre_auto_ls(240, 400, 0, 600); /* Schwelle beim Start hoeher: Vorschlag verworfen, alle Lockstep */
     /* Formatpruefung: zufaellige Bytes nie angenommen, gueltige Vektoren selbst gebaut */
     for (k = 0; k < 20000; k++) {
         uint8_t b[RBN_PRE_MAX];

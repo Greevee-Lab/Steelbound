@@ -48,6 +48,7 @@ struct rbn {
     int want, dmin, dmax, dfix;
     int want_auto, direct_rtt, direct_jit, direct_start1; /* W447 */
     int dec_prof, prof;       /* W447: Host-Entscheidung (Profil) bzw. Profil der laufenden Mission */
+    int auto_ls_rtt;          /* W562: Auto -> Lockstep bis zu dieser groessten RTT (ms), 0 = aus (W447) */
     u32 nonce;
     rbn_peer p[RBN_MAXPEER];
     /* eigene Mission */
@@ -64,6 +65,7 @@ struct rbn {
     u32 app_seq;              /* angewandte Folge (Client: vom Host, Host: eigene) */
     int app_mode;
     u32 last_applied;         /* Client: zuletzt angewandte Folge des Hosts */
+    u32 la_hn;                /* W540: Nonce des Hosts, zu dem last_applied gehoert (Folgen zaehlen je Host-Prozess) */
     int disagree;
     rbn_stats_t st_;
     /* W475 LOC-RB-PREAGREE */
@@ -114,6 +116,7 @@ rbn_t *rbn_new(int want, uint32_t nonce, int dmin, int dmax, int dfix)
     n->self = -1;
     n->direct_rtt = 80; /* W447 (Messreihe: D = 1 rechtzeitig bis ~80 ms gemessen) */
     n->direct_jit = 15;
+    n->auto_ls_rtt = 0; /* W562: Standard setzt der Aufrufer (loc_auto_ls_rtt); 0 = W447-Verhalten (Selbsttests) */
     n->st_.rtt_min = 0xFFFFFFFFu;
     n->conn_n = -1;
     return n;
@@ -123,6 +126,10 @@ void rbn_free(rbn_t *n) { free(n); }
 int rbn_is_hello(const uint8_t *b, int len) { return b && len >= 4 && memcmp(b, "SBRH", 4) == 0; }
 
 static int fresh(const rbn_peer *P, u32 now) { return P->used && (u32)(now - P->last_rx) <= RBN_FRESH_MS; }
+/* W540 HOSTMIG-MEM: zuletzt angewandte Folge nur fuer denselben Host-Prozess. Nach einem Host-Wechsel zaehlt der neue Host
+ * seine Folgen von vorn; ohne diese Trennung galt seine Entscheidung als „schon angewandt“ und die Aushandlung lief nach
+ * 12 s in den Original-Lockstep (Labor W540 M3, zweites Match nach dem Wechsel). */
+static u32 applied_of(const rbn_t *n, u32 hn) { return hn == n->la_hn ? n->last_applied : 0u; }
 
 int rbn_pick_delay(int rtt_ms, int dmin, int dmax)
 {
@@ -175,7 +182,8 @@ int rbn_tx(rbn_t *n, uint32_t now, int self, uint8_t *b, int cap)
         wr32(b + 20, age > AGE_MAX ? AGE_MAX : age);
         b[24] = (uint8_t)n->dec_mode;
         b[25] = (uint8_t)(n->dec_mode == RBN_MODE_R2 ? n->dec_delay : 0);
-        if (n->dec_mode == RBN_MODE_LS && n->dec_why > 0 && n->dec_why < RBN_WHY_N) b[27] = (uint8_t)n->dec_why;
+        /* W562: Auto-Lockstep (RBN_WHY_AUTO_LS) als Grund 0 - aeltere Clients verwerfen Gruende >= 7 */
+        if (n->dec_mode == RBN_MODE_LS && n->dec_why > 0 && n->dec_why < RBN_WHY_WIRE_N) b[27] = (uint8_t)n->dec_why;
         if (n->dec_mode == RBN_MODE_R2 && n->dec_prof > 0 && n->dec_prof <= RBN_PROF_ROLLBACK) b[27] = (uint8_t)n->dec_prof; /* W447 */
     }
     b[26] = (uint8_t)n->app_mode;
@@ -231,7 +239,7 @@ int rbn_rx(rbn_t *n, uint32_t now, const uint8_t *b, int len, uint64_t src)
     if (!nonce || dm > 2 || dd > 8 || am > 2 || dage > AGE_MAX || mage > AGE_MAX) goto bad;
     /* W370: Byte 27 = Lockstep-Grund, nur bei einer Lockstep-Entscheidung des Hosts; W447: bei einer R2-Entscheidung
      * das Profil (1..2); sonst 0 */
-    if (b[27] && (!(fl & 4) || (dm == RBN_MODE_LS && b[27] >= RBN_WHY_N) || (dm == RBN_MODE_R2 && b[27] > RBN_PROF_ROLLBACK) ||
+    if (b[27] && (!(fl & 4) || (dm == RBN_MODE_LS && b[27] >= RBN_WHY_WIRE_N) || (dm == RBN_MODE_R2 && b[27] > RBN_PROF_ROLLBACK) ||
                   (dm != RBN_MODE_LS && dm != RBN_MODE_R2)))
         goto bad;
     if (fl & 4) {
@@ -334,6 +342,15 @@ static void set_ls(rbn_t *n, int why)
     if (why > 0 && why < RBN_WHY_N) n->st_.fallback[why]++;
 }
 
+/* Client folgt einer Lockstep-Entscheidung des Hosts. W562: Grund 0 von einem Host mit Auto-Flag, waehrend wir selbst
+ * Auto wollen = Auto-Regel "Lockstep" (kein Rueckfall); aeltere Hosts senden bei Lockstep immer einen Grund (W370). */
+static void client_follow_ls(rbn_t *n, const rbn_peer *H)
+{
+    n->host_why = H->dec_why;
+    if (!H->dec_why && H->want_auto && n->want_auto) set_ls(n, RBN_WHY_AUTO_LS);
+    else set_ls(n, RBN_WHY_HOST_LS);
+}
+
 static void set_r2(rbn_t *n)
 {
     n->st = RBN_ST_R2;
@@ -348,12 +365,23 @@ static int same_mission(const rbn_t *n, u32 at)
     return at != 0 && d <= RBN_WAIT_MS;
 }
 
+/* W570: Host der laufenden Mission. Mehrere frische Melder mit Platz 0 sind normal, sobald ein anderer Spieler das
+ * naechste Match hostet: der Host einer frueheren Mission bleibt in der steelnet-Lobby (Debriefing, Menue) und meldet
+ * bis zu seiner naechsten eigenen Mission weiter Platz 0, "in Mission" und seine alte Entscheidung (Mission endet in
+ * der Eingabeschicht erst beim naechsten Missionsbeginn). Bisher gewann der erste Eintrag der Tabelle: lag der alte
+ * Host vorn, wartete der Client 12 s auf ihn und fiel auf Lockstep (Frist) - Labor W570 M_SERIES5. Jetzt zaehlt der
+ * Melder, dessen Entscheidung bzw. Missionsbeginn zu unserer Mission passt; sonst wie bisher der erste. */
 static rbn_peer *find_host(rbn_t *n, u32 now)
 {
     int i;
-    for (i = 0; i < RBN_MAXPEER; i++)
-        if (fresh(&n->p[i], now) && n->p[i].pidx == 0) return &n->p[i];
-    return NULL;
+    rbn_peer *first = NULL;
+    for (i = 0; i < RBN_MAXPEER; i++) {
+        rbn_peer *P = &n->p[i];
+        if (!fresh(P, now) || P->pidx != 0) continue;
+        if ((P->dec_valid && same_mission(n, P->dec_at | 1u)) || (P->in_mission && same_mission(n, P->mis_at))) return P;
+        if (!first) first = P;
+    }
+    return first;
 }
 
 /* W370: Host zaehlt Mitspieler (ohne Host-Index 0): ok = frisch, mit Wunsch und Bestaetigung des eigenen Wunsches;
@@ -415,6 +443,11 @@ static int host_decide(rbn_t *n, u32 now, int final)
     if (n->npeers < 1 || ok < n->npeers) {
         n->st_.decisions_ls++;
         host_set_ls(n, RBN_WHY_PEER_NO);
+        return n->st;
+    }
+    if (rbn_auto_ls_now(n, now)) { /* W562: Auto -> Lockstep (kein Rueckfall), fuer alle im Hallo (Grund 0) */
+        n->st_.decisions_ls++;
+        host_set_ls(n, RBN_WHY_AUTO_LS);
         return n->st;
     }
     n->hwait = 0;
@@ -500,7 +533,8 @@ static int pre_host_try(rbn_t *n, u32 now)
 {
     int k, j;
     n->pre_miss = !n->pre_seq ? 1 : n->pre_seq != n->seq ? 2 : (!n->want || n->want_auto != n->pre_wauto) ? 3
-                : n->role != RBN_ROLE_HOST ? 4 : n->npeers != n->pre_npart ? 5 : !rbn_pre_ready(n, now) ? 6 : 0;
+                : n->role != RBN_ROLE_HOST ? 4 : n->npeers != n->pre_npart ? 5 : !rbn_pre_ready(n, now) ? 6
+                : rbn_auto_ls_now(n, now) ? 8 : 0; /* W562: 8 = Auto waehlt jetzt Lockstep */
     if (n->pre_miss) return 0;
     if (n->conn_n >= 0) { /* gleiche Adressen wie die Teilnehmer (Mehrfachmengen-Vergleich) */
         int used[RBN_PRE_MAXPART] = {0};
@@ -563,6 +597,7 @@ static int pre_client_try(rbn_t *n, u32 now)
 static void pre_to_r2(rbn_t *n)
 {
     n->last_applied = n->pre_c;
+    n->la_hn = n->pre_hn;
     n->app_seq = n->pre_c;
     n->pre_used = 1;
     n->pst.used_client++;
@@ -577,7 +612,7 @@ static int pre_client_poll(rbn_t *n, u32 now)
         pre_to_r2(n);
         return n->st;
     }
-    if (H && H->nonce == n->pre_hn && H->dec_valid && H->dec_seq >= n->pre_c && H->dec_seq > n->last_applied &&
+    if (H && H->nonce == n->pre_hn && H->dec_valid && H->dec_seq >= n->pre_c && H->dec_seq > applied_of(n, H->nonce) &&
         same_mission(n, H->dec_at | 1u)) {
         if (H->dec_seq == n->pre_c && H->dec_mode == RBN_MODE_R2 && H->dec_delay == n->delay &&
             H->dec_prof == n->prof) {
@@ -588,6 +623,7 @@ static int pre_client_poll(rbn_t *n, u32 now)
         /* Host hat anders entschieden (bisheriger Weg): folgen wie PEND - noch nichts entnommen */
         n->pst.pre_diverge++;
         n->last_applied = H->dec_seq;
+        n->la_hn = H->nonce;
         n->app_seq = H->dec_seq;
         if (H->dec_mode == RBN_MODE_R2) {
             n->epoch = (H->nonce & 0xFFFF0000u) ^ (H->dec_seq & 0xFFFFu);
@@ -596,8 +632,7 @@ static int pre_client_poll(rbn_t *n, u32 now)
             set_r2(n);
         } else {
             n->pst.pre_ls++;
-            n->host_why = H->dec_why;
-            set_ls(n, RBN_WHY_HOST_LS);
+            client_follow_ls(n, H);
         }
         return n->st;
     }
@@ -683,8 +718,9 @@ int rbn_poll(rbn_t *n, uint32_t now)
     }
     if (n->st == RBN_ST_PEND) {
         rbn_peer *H = find_host(n, now);
-        if (H && H->dec_valid && H->dec_seq > n->last_applied && same_mission(n, H->dec_at | 1u)) {
+        if (H && H->dec_valid && H->dec_seq > applied_of(n, H->nonce) && same_mission(n, H->dec_at | 1u)) {
             n->last_applied = H->dec_seq;
+            n->la_hn = H->nonce;
             n->app_seq = H->dec_seq;
             if (H->dec_mode == RBN_MODE_R2) {
                 n->epoch = (H->nonce & 0xFFFF0000u) ^ (H->dec_seq & 0xFFFFu);
@@ -692,8 +728,7 @@ int rbn_poll(rbn_t *n, uint32_t now)
                 n->prof = H->dec_prof; /* W447 */
                 set_r2(n);
             } else {
-                n->host_why = H->dec_why;
-                set_ls(n, RBN_WHY_HOST_LS);
+                client_follow_ls(n, H);
             }
         } else if (n->hwait && !client_host_known(n, now, 2) && (u32)(now - n->mis_start) > RBN_GRACE_MS) {
             set_ls(n, RBN_WHY_HOST_NO); /* W370: Nachfrist ohne frisches Hallo des Hosts abgelaufen (sonst auf ihn warten) */
@@ -708,7 +743,10 @@ int rbn_poll(rbn_t *n, uint32_t now)
             if (!fresh(P, now) || P->pidx < 0) continue;
             if (n->self == 0 && P->pidx > 0 && P->app_mode == RBN_MODE_LS && P->in_mission && same_mission(n, P->mis_at))
                 n->disagree = 1;
-            if (n->self != 0 && P->pidx == 0 && P->dec_valid && P->dec_seq == n->app_seq && P->dec_mode == RBN_MODE_LS)
+            /* W570: nur der Host, dessen Entscheidung wir angewandt haben (ein alter Host mit zufaellig gleicher Folge und
+             * Lockstep-Entscheidung beendete sonst eine Rollback-Mission als "uneinig") */
+            if (n->self != 0 && P->pidx == 0 && P->nonce == n->la_hn && P->dec_valid && P->dec_seq == n->app_seq &&
+                P->dec_mode == RBN_MODE_LS)
                 n->disagree = 1;
         }
     }
@@ -795,6 +833,23 @@ void rbn_set_direct(rbn_t *n, int direct_rtt, int direct_jit)
 }
 
 int rbn_profile(const rbn_t *n) { return (n && n->st == RBN_ST_R2) ? n->prof : 0; }
+
+/* ---- W562 NET-DEFAULT (Beschreibung in loc_rbn.h) ---- */
+void rbn_set_auto_ls(rbn_t *n, int ls_rtt)
+{
+    if (n) n->auto_ls_rtt = (ls_rtt > 0 && ls_rtt <= 5000) ? ls_rtt : 0;
+}
+int rbn_auto_ls_rtt(const rbn_t *n) { return n ? n->auto_ls_rtt : 0; }
+int rbn_auto_ls_pick(int rtt_eff, int ls_rtt)
+{
+    if (ls_rtt <= 0) return 0;
+    return rtt_eff < 0 || rtt_eff <= ls_rtt;
+}
+int rbn_auto_ls_now(const rbn_t *n, uint32_t now)
+{
+    if (!n || n->auto_ls_rtt <= 0 || n->dfix || !rbn_auto_agreed(n, now)) return 0;
+    return rbn_auto_ls_pick(rbn_rtt_max(n, now), n->auto_ls_rtt);
+}
 void rbn_set_direct_start(rbn_t *n, int start1)
 {
     if (n) n->direct_start1 = (start1 > 0 && start1 <= 1000) ? start1 : 0;
@@ -1279,6 +1334,10 @@ void rbn_pre_tick(rbn_t *n, uint32_t now)
         pre_withdraw(n, now);
         return;
     }
+    if (rbn_auto_ls_now(n, now)) { /* W562: Auto -> Lockstep, keine R2-Vorab-Einigung (Host entscheidet beim Start) */
+        pre_withdraw(n, now);
+        return;
+    }
     sort_part(part, psrc, np);
     rtt = rbn_rtt_max(n, now);
     cd = n->dfix ? n->dfix : rbn_pick_delay(rtt, n->dmin, n->dmax);
@@ -1413,7 +1472,7 @@ int rbn_pre_rx(rbn_t *n, uint32_t now, const uint8_t *b, int len, uint64_t src)
         n->pst.wd_rx++;
         return 1;
     }
-    if (n->st != RBN_ST_IDLE || seq <= n->last_applied) { /* nur in der Lobby, nie fuer eine schon entschiedene Folge */
+    if (n->st != RBN_ST_IDLE || seq <= applied_of(n, hn)) { /* nur in der Lobby, nie fuer eine schon entschiedene Folge */
         n->pst.rx_ign++;
         return 0;
     }

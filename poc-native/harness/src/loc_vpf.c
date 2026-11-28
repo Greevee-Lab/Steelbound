@@ -122,7 +122,7 @@ int loc_vpf_preview(const uint8_t base[14], uint8_t out[14], uint32_t *poll)
         MemoryBarrier();
         p = s_pub;
         (void)imouse_raw_peek(&dx, &dy);
-        if (loc_chat_typing()) dx = dy = 0; /* W437: Simulation bekommt beim Tippen keine Deltas -> Vorschau auch nicht */
+        if (loc_chat_typing() && !g_cfg.chat_kbd_only) dx = dy = 0; /* W437 (alt): beim Tippen keine Deltas; W558: Maus wirkt weiter */
         MemoryBarrier();
         q2 = s_seq;
         ok = q1 == q2;
@@ -146,10 +146,13 @@ int loc_vpf_preview(const uint8_t base[14], uint8_t out[14], uint32_t *poll)
     for (k = 0; k < 4; k++) have[k] = p.leg[k] == p.fin[k];
     ax = p.fin[0]; ay = p.fin[1]; sx = (int8_t)p.fin[2]; sy = (int8_t)p.fin[3];
     if (p.keys_live && !(g_cfg.input_focus_only && !imouse_has_focus()) && !(g_cfg.overlay && sb_ovl_open()) &&
-        !loc_chat_typing()) { /* W437: offene Chatzeile wie offenes Menue */
-        /* Spielerbetrieb: Pfeiltasten jetzt (wie imap_legacy_apply), Maus auf dem Rest */
-        int L = imsg_key_peek(VK_LEFT), R = imsg_key_peek(VK_RIGHT), U = imsg_key_peek(VK_UP), D = imsg_key_peek(VK_DOWN);
-        int sh = imsg_key_peek(VK_SHIFT);
+        !(loc_chat_typing() && !g_cfg.chat_kbd_only)) { /* W437 (alt): offene Chatzeile wie offenes Menue */
+        /* Spielerbetrieb: Pfeiltasten jetzt (wie imap_legacy_apply), Maus auf dem Rest. W558: beim Tippen nur die
+         * Tastatur pausiert (Pfeile/Shift zaehlen nicht), die Maus wirkt weiter. */
+        int kb = !loc_chat_typing();
+        int L = kb && imsg_key_peek(VK_LEFT), R = kb && imsg_key_peek(VK_RIGHT), U = kb && imsg_key_peek(VK_UP),
+            D = kb && imsg_key_peek(VK_DOWN);
+        int sh = kb && imsg_key_peek(VK_SHIFT);
         int arx = L || R, ary = U || D;
         sx = L ? -127 : (R ? 127 : 0);
         sy = U ? -127 : (D ? 127 : 0);

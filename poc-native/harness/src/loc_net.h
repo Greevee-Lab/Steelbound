@@ -60,7 +60,7 @@ int loc_net_lobby_state_ex(int *out);
 void loc_net_lobby_frame(unsigned f);
 /* W520 HOSTMIG: Treffpunkt aktiv (online), Host-Wechsel-Ereignis (einmal), Lobby-Eigenschaften, host_gone,
  * Auto-Host-Anfrage. Ohne Transport: 0 bzw. nichts. */
-typedef struct { int me_new, me_old, reason; unsigned host_cid, old_cid; char host[24], old[24]; } loc_hostmig_ev;
+typedef struct { int me_new, me_old, reason; unsigned host_cid, old_cid; char host[24], old[24]; unsigned rules_seq; } loc_hostmig_ev;
 int loc_net_online(void);
 int loc_net_hostmig_poll(loc_hostmig_ev *ev);
 int loc_net_hostmig_info(int *mig, int *autoh, int *sugg_me, int *am_host);
@@ -68,3 +68,8 @@ void loc_net_host_gone(void);
 void loc_net_hostmig_sugg_name(char *out, int cap);
 int loc_net_hostmig_members(void);
 void loc_net_handover(void);
+/* W540 HOSTMIG-MEM: Regeln des (ersten) Hosts aus dem Lobby-Zustand: S[0..7], hx = Werte des Regel-Menues (Spielzeit u. a.,
+ * loc_hostmig_rules.h), seq zaehlt die Eingaenge. Rueckgabe 0 keine, 1 nur S, 3 S + hx. Dazu vip des aktuellen Lobby-Hosts
+ * (Netzwerk-Reihenfolge, 0 = unbekannt/man selbst). */
+int loc_net_hostmig_rules(unsigned char s[8], long hx[5], unsigned *seq);
+unsigned loc_net_hostmig_host_vip(void);

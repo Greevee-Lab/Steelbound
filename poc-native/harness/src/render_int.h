@@ -102,12 +102,18 @@ typedef struct {
     unsigned rowe;      /* P2: DP4-Zeilen Encoding E..E+3 (= Spiegel-Index) */
     int zadd;           /* P2: oPos.z zusaetzlich + cK.z */
     unsigned zadde;     /* P2: dessen Encoding */
+    int zaddc;          /* W563 LOC-LIGHTS: Komponente von cK, die auf oPos.z kommt (2 = z wie bisher; LoC-Effekte: 0 = x) */
+    int p2x;            /* W563 LOC-LIGHTS: P2-Rechnung nur mit LoC-Erweiterung erkannt (kind bleibt 0); render_im.c nutzt sie
+                         * nur fuer IM-Draws, die der alte Pfad als Bildschirmpixel (rhw) nahm: LoC-Effekt-Sprites */
     int od0;            /* W50 WASH: oD0-Quellregister (v-N, -1 = unbekannt/kein MOV) */
     int ot0;            /* W90 FX-ORIG: oT0-Quellregister (MOV vN -> oT0, -1 = unbekannt) */
     int ot0i;           /* W84 TERRAIN-UV: oT0-Quellregister ueber ILU-MOV (gepaarter Slot 'MOV Rn.w, c1 : MOV oT0, vN', Licht-Programme), -1 = keins */
     int ui2d;           /* W518 ISSUE111: 1 = einziger oPos-Schrieb 'MAD oPos, v0, cS, Rt' mit 'MOV Rt, cO' davor (nur Skala/Versatz,
                          * keine Matrix = Bildschirm-Programm, LoC-UI); kind bleibt 0 */
+    unsigned ui2d_cs, ui2d_co; /* W546 (#137): Spiegel-Indizes von cS/cO (nur mit ui2d) */
 } vsh_prog_t;
+/* W546 (#137): Skala cS und Versatz cO eines ui2d-Programms aus dem Konstanten-Spiegel (SEH). 1 = ok. */
+int vsh_read_ui2d(const vsh_prog_t *vp, float cs[4], float co[4]);
 
 /* MISSION3D-Zensus (W25, render_diag.c). */
 #define M3D_SCENE_ADDR SBA(0x6B96DCu)
@@ -238,6 +244,7 @@ void p2z_post(void);
 void p2z_present(void);
 extern int g_projd_hit; /* DIAG(ISSUE49): aktueller Draw gehoert zu einem Lenkflugkoerper-Modell (proj_diag>=3) */
 void projd_note(const im_vertex_t *out, unsigned nout, int rhw, int em, unsigned prim, const float *mvp, int rq);
+void zft_note(const im_vertex_t *v, unsigned n, const float *raw, unsigned stride, int rhw, int em, const float *mvp); /* W569 DIAG */
 void projd_post(void);
 void lined_note(const im_vertex_t *out, unsigned nout, int rhw, int em, unsigned prim, int zt,
                 const float *c2, const float *c3, int colslot, int shaded); /* DIAG(ISSUE-EMP,W352) */
@@ -280,7 +287,10 @@ void shfx_rq_consts(float *sx, const int srvk[4], int tgt, int is3d, int fog_ps,
 void shfx_rq_consts_rep(float *sx, const unsigned xp[4], int tgt, int is3d, int fog_ps, int st0rt, unsigned nstages,
                         unsigned lbc);
 unsigned shfx_loc_bloom_class(int tgt); /* W507 LOC-BLOOM-LAG: Spielpfad (aktueller Blend-Zustand) */
+void sb_monq_apply(void);       /* W539 MONITOR-Q: Presets einmal beim Geraet anlegen (render_monq.c) */
+unsigned sb_monq_loc_aniso(void); /* W539: LoC-Welt anisotrop (0 = Original) */
 void sb_shfx_post(ID3D11RenderTargetView *rtv, ID3D11Resource *res);
+int sb_shfx_post_photo(ID3D11RenderTargetView *rtv, ID3D11Resource *res, unsigned bw, unsigned bh); /* W559 SHOT-POSTFX: hochaufgeloestes Foto */
 void sb_shfx_ab_shot(const char *base);
 void sb_shfx_present(unsigned n);
 void sb_shfx_present_end(unsigned n); /* W131 SHADER-OPT2: DIAG shfx_ab=4/5 (Ende des Presents) */
@@ -316,6 +326,7 @@ void sb_rtt_keep_stat(unsigned *made, unsigned *jobs, unsigned *swaps, double *j
 void sb_rt_dyn_apply(void);        /* W146: Swap-Anfang (Spiel-Thread): gewuenschten Faktor umsetzen */
 int rtt_dims(unsigned fmt, unsigned size, unsigned *w, unsigned *h);
 struct ID3D11ShaderResourceView *sb_rtt_depth_srv(unsigned xptr, unsigned *w, unsigned *h, float *zscale); /* W100 */
+void sb_rtt_shadow_stat(unsigned f); /* DIAG(W542 ISSUE-133): Zeile LOCSHADOW stat je 200 Spielbilder mit Schattenstufe */
 void rtt_present_restore(void);
 int m3d_vs_mvp_read(float out[16]);
 void mon_dump_slot(int slot, unsigned f, unsigned di, int comp);

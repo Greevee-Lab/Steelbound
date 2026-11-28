@@ -39,3 +39,8 @@ unsigned sb_state_loadcount(void);
 
 /* Szene [0x6B96DC] (W315: Diagnose, z. B. Bildfolgen je Szene). */
 unsigned sb_state_scene(void);
+
+/* W550 (#97) hooks_timing.c: Spieltempo/Zeitbasis je Spielbild pruefen (Spiel-Thread, aus hook_D3DDevice_Swap) und
+ * letztes gemessenes Missions-Tempo in Prozent des Originals (-1 = noch keins; Feedback-Zustand). */
+void sb_timing_speed_tick(void);
+int sb_timing_speed_pct(void);

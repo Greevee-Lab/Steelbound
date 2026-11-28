@@ -178,6 +178,7 @@ static int s_active;
 /* Statistik */
 static volatile LONG st_play, st_prep, st_stop, st_end, st_notes, st_drop_notes, st_wma, st_fail, st_voices, st_reuse,
     st_evict, st_tracks, st_loops, st_cuelog, st_streams, st_spkts, st_sread_fail;
+static volatile LONG st_wavelog; /* W568 DIAG */
 
 /* W367 LOC-WMA: Playlists (Handle = Zeiger), Besitzer-Cue des Players, Zaehler */
 static lw_pl_t s_pl[LW_MAX_PL];
@@ -863,6 +864,12 @@ static void la_cue_start(la_cue_t *c)
                 if (!c->t_end || (int)(e - c->t_end) > 0) c->t_end = e ? e : 1u;
                 InterlockedIncrement(&st_loop_n);
             }
+        }
+        if (g_cfg.loc_audio >= 2 && InterlockedIncrement(&st_wavelog) <= 400) { /* W568 DIAG (#145): Wellenformat je Spur */
+            const char *nm = lxf_xsb_cue_name(&c->sb->x, c->cue);
+            HLOG_I("LOCAUDIO welle: cue %d '%s' Spur %d Bank '%s' Welle %d codec=%d ch=%d rate=%d bits=%d len=%u loop=%d off=%u looplen=%u loopc=%d",
+                   c->cue, nm ? nm : "?", t, s_wb[wbi].b.name, c->c.track[t].wave, w.codec, w.ch, w.rate, w.bits, w.len, w.loop,
+                   w.loop_off, w.loop_len, c->c.track[t].loopc);
         }
         if (la_wave_secs(&w) > LA_STREAM_SECS) la_stream_steal(c, wbi, c->c.track[t].wave); /* W379 (#54) */
         pi = la_wave_secs(&w) > LA_STREAM_SECS ? la_stream_acquire(wbi, c->c.track[t].wave, &w)
@@ -2390,6 +2397,34 @@ void loc_audio_tick(int waited_s)
     if (st_loop_once || st_loop_n) /* W413 (#65): eigene Zeile (geparste Zeilen unveraendert) */
         HLOG_I("LOCAUDIO: t=%ds XSB-Schleifenzahl: Schleifen-Welle einmal gespielt=%ld endlich=%ld (beendet %ld)", waited_s,
                st_loop_once, st_loop_n, st_loop_n_end);
+    { /* W549 DIAG (#128, Toene bleiben nach dem Abschuss bis nach dem Respawn): Cues, die seit mindestens 20 s laufen,
+       * und Pool-Stimmen, die ohne Cue weiterklingen. Nur wenn es welche gibt, hoechstens 6 Namen, keine Eingaben. */
+        char b[400];
+        int nl = 0, orphan = 0;
+        size_t o = 0;
+        DWORD now = GetTickCount();
+        b[0] = 0;
+        lk();
+        for (i = 0; i < LA_MAX_CUE; i++) {
+            const la_cue_t *c = &s_cue[i];
+            DWORD age = (now - c->t0) / 1000u;
+            if (c->state != 2 || c->wma || age < 20u) continue;
+            if (++nl <= 6 && o + 48 < sizeof b) {
+                const char *nm = c->sb ? lxf_xsb_cue_name(&c->sb->x, c->cue) : NULL;
+                o += (size_t)_snprintf_s(b + o, sizeof b - o, _TRUNCATE, "%s'%s' %lus%s%s", nl > 1 ? ", " : "", nm ? nm : "?",
+                                         (unsigned long)age, c->loops ? " Schleife" : "", c->src ? " 3D" : "");
+            }
+        }
+        for (i = 0; i < s_npool; i++) {
+            if (!s_pool[i].busy && !s_pool[i].is_stream && s_pool[i].v &&
+                (audio_get_status(s_pool[i].v) & LA_DSBSTATUS_PLAYING)) {
+                orphan++;
+            }
+        }
+        ulk();
+        if (nl || orphan)
+            HLOG_I("LOCAUDIO: t=%ds lange Cues (ab 20 s)=%d [%s] Stimmen ohne Cue klingend=%d", waited_s, nl, b, orphan);
+    }
     if (g_cfg.loc_sndloop_diag) { /* W413 DIAG: spielende Schleifen (auch ohne Rollback) */
         char b[700];
         int na = loc_audio_loops_active(b, (int)sizeof b);

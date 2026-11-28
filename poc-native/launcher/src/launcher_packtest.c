@@ -1055,6 +1055,8 @@ static void t_anyver(int *pass, int *fail)
         if (!why[0] && (!lcfg_pack_fit_text(SB_PACK_FIT_FAMILY, "", "USA", txt, sizeof txt) ||
             !strstr(txt, li ? "alle Steel-Battalion-Fassungen" : "all Steel Battalion versions")))
             _snprintf_s(why, sizeof why, _TRUNCATE, "Text family %s: %s", li ? "de" : "en", txt);
+        if (!why[0] && !strstr(LT("gui.pk_fit_family_loc"), li ? "Line-of-Contact-Fassungen" : "Line of Contact versions")) /* W574 */
+            _snprintf_s(why, sizeof why, _TRUNCATE, "Text family LoC %s", li ? "de" : "en");
         if (!why[0] && (!lcfg_pack_fit_text(SB_PACK_FIT_EXACT, "", "USA", txt, sizeof txt) ||
             lcfg_pack_fit_text(SB_PACK_FIT_NO, "", "USA", txt, sizeof txt) ||
             !strstr(txt, li ? "anderes Spiel" : "another game")))
@@ -1066,6 +1068,46 @@ static void t_anyver(int *pass, int *fail)
     } else {
         P_FAIL("47b packs-anyver", "%s", why);
     }
+}
+
+/* W556 LTX: gruenes Ein-Eintrags-Paket (Ordner dir, gueltiges DDS) mit Spielangabe game_json fuer den
+ * GUI-Selbsttest der LoC-Packs (launcher_gui_test_lpk.c). Rueckgabe 1 = ok. */
+int packs_fixture_green(const char *dir, const char *id, const char *hash, const char *game_json)
+{
+    char fp[1200], sha[65], mp[1200], t[4096];
+    CreateDirectoryA(dir, NULL);
+    _snprintf_s(fp, sizeof fp, _TRUNCATE, "%s/t.dds", dir);
+    if (!pk_dds(fp, 4, 4, "DXT1") || !pk_sha_of(fp, sha)) {
+        return 0;
+    }
+    _snprintf_s(mp, sizeof mp, _TRUNCATE, "%s/manifest.json", dir);
+    _snprintf_s(t, sizeof t, _TRUNCATE,
+        "{ \"format\": \"sbpack\", \"format_version\": 1,\n"
+        "  \"id\": \"%s\", \"name\": \"T %s\", \"version\": \"1.0.0\",\n"
+        "  \"author\": \"A\", \"license\": \"CC0\", \"type\": \"texture\",\n"
+        "  \"hash_algo\": \"sbt1-fnv64\", \"game\": %s,\n"
+        "  \"entries\": [ { \"hash\": \"%s\", \"category\": \"menu\",\n"
+        "    \"orig\": { \"w\": 2, \"h\": 2 },\n"
+        "    \"variants\": { \"x2\": { \"file\": \"t.dds\", \"w\": 4, \"h\": 4,\n"
+        "      \"fmt\": \"BC1\", \"mips\": 1, \"sha256\": \"%s\" } } } ] }",
+        id, id, game_json, hash, sha);
+    return pk_write(mp, t);
+}
+
+/* W572: Fixture-Ordner (manifest.json + t.dds aus packs_fixture_green) als .sbpack (stored ZIP) */
+int packs_fixture_zip(const char *dir, const char *zpath)
+{
+    char files[2][2][1100];
+    strcpy_s(files[0][0], 1100, "manifest.json");
+    _snprintf_s(files[0][1], 1100, _TRUNCATE, "%s/manifest.json", dir);
+    strcpy_s(files[1][0], 1100, "t.dds");
+    _snprintf_s(files[1][1], 1100, _TRUNCATE, "%s/t.dds", dir);
+    return pk_zip(zpath, (const char(*)[2][1100])files, 2);
+}
+
+void packs_fixture_rm(const char *dir) /* W556: Fixture-Ordner rekursiv entfernen */
+{
+    pk_rmdir(dir);
 }
 
 void packs_selftest(int *pass, int *fail)

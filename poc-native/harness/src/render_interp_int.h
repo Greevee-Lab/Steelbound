@@ -129,6 +129,7 @@ typedef struct {
                         * 3 nicht affin zur Kamera, 4 anderer VT (Versatz X), 5 Welt ohne K (keine Vorhersage),
                         * 6 Himmel (Weltkoordinaten, eigene Tiefe) mit K (loc_wlag_fix) */
     unsigned char lsk; /* W435 LOC-SKY-LAG-REG: 1 = Himmel (Weltkoordinaten, eigene Tiefe) am Swap erkannt (li_aim_attach) */
+    unsigned char z569; /* W569 LOC-ZFIGHT: 1 = folgt im Zwischenbild dem gelerpten Draw derselben Tick-N-Matrix (loc_zft_fix) */
 } ip_op_t;
 /* W317 INTERP-PAIR: Matrix N-1 eines gelerpten Draws (rzm: eigene Matrix, sonst die des Partners a) */
 #define IP_AMVP(o, a) ((o)->rzm ? (o)->mva : (a)->mvp)
@@ -663,6 +664,9 @@ extern unsigned st_pr_ticks, st_pr_set, st_pr_pair, st_pr_raw, st_pr_cam, st_pr_
 extern double st_pr_ms, st_pr_max, st_pr_ms1, st_pr_ms2, st_pr_ms3;
 extern unsigned st_w415_rzm, st_w415_nm, st_w415_nocam, st_w415_cam, st_w415_rej;
 extern unsigned st_w506_ex, st_w506_part, st_w506_keep, st_w506_mov, st_w506_n; /* W506 ISSUE-105 (LOCINTERP baum506) */
+extern unsigned st_w569_fol, st_w569_pass, st_w569_amb, st_w569_grp; /* W569 #150 (LOCINTERP zft569) */
+extern unsigned st_w561_sl, st_w561_bl, st_w561_tmany, st_w561_ticks, st_w561_still, st_w561_n, st_w561_st, st_w561_lp, st_w561_ex, st_w561_rz, st_w561_mv, st_w561_mvrz; /* W561 TREES-SKY (LOCINTERP baum561) */
+extern double st_w561_max;
 extern unsigned li_rj_w, li_rj_j[4], li_rj_big, li_rj_n, li_rj_cam;
 extern unsigned li_rz_alt, li_rz_vl, li_rj_cam2;
 extern unsigned st_p2c[5];

@@ -30,13 +30,19 @@
 static const char *const kPageName[P_N] = {
     "gui.page_play", "gui.page_display", "gui.page_graphics", "gui.page_packs",
     "gui.page_controls", "gui.page_audio_extras", "gui.page_advanced", /* W195: Ton & Extras */
-    "gui.alpha_page" /* W272 */
+    "gui.alpha_page", /* W272 */
+    "gui.page_mp", /* W572: LoC Multiplayer (W397; W392 Network) - eigene Seite, Packs in beiden Spielen */
+    "gui.page_iface", "gui.page_tools" /* W573: Interface (Overlay-Stil, Farbschema, Vorschau), Tools (nur LoC) */
 };
 const char *const kPageKey[P_N] = {
-    "play", "display", "graphics", "packs", "controls", "audio", "advanced", "tools" /* W301 (alt: alpha) */
+    "play", "display", "graphics", "packs", "controls", "audio", "advanced",
+    "testtools", /* W301 (alt: alpha); W573: "tools" ist jetzt die Seite Tools, Test tools = testtools bzw. alpha */
+    "multiplayer", /* W572 (vorher --ui-shot packs bei LoC) */
+    "interface", "tools" /* W573 */
 };
 const wchar_t kPageIcon[P_N] = { 0xE768, 0xE7F4, 0xE790, 0xE7B8,
-                                        0xE7FC, 0xE767, 0xE713, 0xEBE8 };
+                                        0xE7FC, 0xE767, 0xE713, 0xEBE8, 0xE774 /* W392: Globus */,
+                                        0xE771 /* W573: Interface (Personalisieren) */, 0xE90F /* W573: Tools (Reparieren) */ };
 /* W272 ALPHA-TEST: Seite "Test tools" (W301, vorher "Alpha Test"; launcher_alpha.inc, vor den Selbsttests) */
 int g_alpha_tools = 1; /* launcher_ui.cfg test_tools (W301; Rueckfall alpha_tools), 0 = Seite aus */
 int g_show_adv; /* W291 ESC-REWORK: launcher_ui.cfg show_advanced (Feinregler auf Anzeige/Grafik zeigen) */
@@ -66,6 +72,8 @@ static const struct {
     { "ton", P_AUDIO },      { "steuerung", P_CTRL }, { "profile", P_ADV },
     { "pfade", P_ADV },
     { "alpha", P_ALPHA }, /* W301 BETA-VERSION: Seite heisst jetzt "tools" */
+    { "mp", P_LMP },      { "network", P_LMP }, /* W572: LoC Multiplayer */
+    { "ui", P_IFACE },    { "overlay", P_IFACE }, /* W573 */
 };
 
 int gui_page_count(void)
@@ -248,10 +256,10 @@ void set_status_k(const char *msg, int kind); /* W187 */
 /* W276 LOC-LAUNCH: Spielauswahl (Block "W276 LOCTAB" vor build_controls) */
 int g_game;                 /* LGAME_SB | LGAME_LOC */
 void pergame_mark(void);    /* W402: launcher_pergame=1 in user.cfg */
-/* W392 LAUNCHER-NETTAB: bei LoC heisst der Packs-Platz "Netzwerk" (eigenes Symbol: Globus). */
+/* W392 LAUNCHER-NETTAB: LoC-Seite Multiplayer (Symbol Globus); W572: eigene Seite P_LMP, Packs in beiden Spielen. */
 const char *page_name_key(int p)
 {
-    return g_game == LGAME_LOC && p == P_PACKS ? "gui.page_mp" : kPageName[p]; /* W397: Multiplayer (W392: Network) */
+    return (p >= 0 && p < P_N) ? kPageName[p] : "";
 }
 int loctab_visible(const uictl_t *u, int page); /* -1 = keine Vorgabe */
 void paint_loc_play(void);
@@ -428,25 +436,30 @@ wchar_t g_face_body[64];
 /* ------------------------------------------------------------------ */
 /* Hauptfenster                                                        */
 /* ------------------------------------------------------------------ */
-/* W171: Launch-Menue der Fussleiste (Bildschirm / VR, R5 graut VR aus). */
+/* W171: Launch-Menue der Fussleiste (Bildschirm / VR, R5 graut VR aus).
+ * W565: eigenes Menue im Steelbound-Look (lmenu_track) statt TrackPopupMenu; graues VR liefert -2 -> Grund (R5). */
+int g_lmenu_pick = 1; /* nur Selbsttest/Shot: 0 = abgebrochen, 1 = Spielen, 2 = VR */
+
+int sb_menu_items(lmenu_item_t *it)
+{
+    memset(it, 0, 2 * sizeof *it);
+    it[0].id = 1;
+    it[0].text = LT("gui.launch_screen");
+    it[1].id = 2;
+    it[1].text = LT("gui.launch_vr");
+    it[1].gray = g_rr[5].disable != 0;
+    return 2;
+}
+
 static int launch_menu(void)
 {
-    HMENU m = CreatePopupMenu();
-    RECT r;
-    wchar_t w1[128], w2[128];
-    int cmd;
-    if (!m) {
-        return 0;
+    lmenu_item_t it[LMENU_MAX];
+    int n = sb_menu_items(it), cmd;
+    if (g_in_gui_selftest || g_o.shot != 0) {
+        return g_lmenu_pick;
     }
-    u8_to_w(LT("gui.launch_screen"), w1, 128);
-    u8_to_w(LT("gui.launch_vr"), w2, 128);
-    AppendMenuW(m, MF_STRING, 1, w1);
-    AppendMenuW(m, MF_STRING | (g_rr[5].disable ? MF_GRAYED : 0), 2, w2);
-    GetWindowRect(ctl(ID_START), &r);
-    cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_BOTTOMALIGN,
-                              r.right + (r.bottom - r.top), r.top, 0, g_hwnd, NULL);
-    DestroyMenu(m);
-    return cmd;
+    cmd = lmenu_track(it, n, ctl(ID_START_MENU) ? ctl(ID_START_MENU) : ctl(ID_START), 0);
+    return cmd < 0 ? -cmd : cmd;
 }
 
 /* W171 Muster C: Stand vor einer automatischen Umschaltung. */
@@ -1665,6 +1678,18 @@ static void on_command_inner(int id, int code)
             set_status(LT("gui.vol_status"));
         }
         break;
+    case ID_OVLSKIN: /* W564 OVERLAY-SKIN (wirkt beim naechsten Start; im Spiel ESC > Anzeige sofort); W573: Seite Interface */
+        if (code == CBN_SELCHANGE && !g_updating) {
+            set_status(LT("gui.ovlskin_status"));
+            redraw_all(); /* W573: Vorschau und Beschreibung */
+        }
+        break;
+    case ID_OVLSCHEME: /* W564b Farbschema */
+        if (code == CBN_SELCHANGE && !g_updating) {
+            set_status(LT("gui.ovlscheme_status"));
+            redraw_all(); /* W573: Vorschau */
+        }
+        break;
     case ID_PH_VIEW: /* W445: Reichweite eigene VT-Teile folgt der Ansicht (nur Cinematic) */
         if (code == CBN_SELCHANGE && !g_updating) {
             ui_apply_rules();
@@ -1898,6 +1923,15 @@ static void on_command_inner(int id, int code)
             ip_status();
         }
         break;
+    case ID_SCREEN: /* W546 (#138) SCREEN-SELECT: Startbildschirm; Hz-Hinweise und Bildratenliste folgen */
+        if (code == CBN_SELCHANGE && !g_updating) {
+            scr_from_ui();
+            set_status(LT(scr_value()[0] ? "gui.scr_on" : "gui.scr_off"));
+            ip_status();
+            update_aspect_info();
+            redraw_all();
+        }
+        break;
     case ID_WINMODE: /* W171: Hz/Aufloesung frei per Regel R7/R8 */
         if (code == CBN_SELCHANGE && !g_updating) {
             update_aspect_info();
@@ -1976,7 +2010,13 @@ static void on_command_inner(int id, int code)
         SetFocus(ctl(ID_MEDIA));
         break;
     case ID_GFX_PACKS:
-        show_page(P_PACKS);
+        show_page(P_PACKS); /* W572: in beiden Spielen die Seite Packs (LoC: <Packs>/loc/packs.json) */
+        break;
+    case ID_PK_USEHD: /* W573: Band auf Packs - Grafik > Texturen auf "Packs" (wie die Auswahl dort, inkl. Preset-Folge) */
+        if (ctl(ID_GFX_TEX) && ComboBox_GetCurSel(ctl(ID_GFX_TEX)) != 1) {
+            ComboBox_SetCurSel(ctl(ID_GFX_TEX), 1);
+            on_command_inner(ID_GFX_TEX, CBN_SELCHANGE);
+        }
         break;
     case ID_SAVES_IMPORT: adv_saves_transfer(0); break;
     case ID_SAVES_EXPORT: adv_saves_transfer(1); break;
@@ -2007,6 +2047,11 @@ static void on_command_inner(int id, int code)
         }
         break;
     }
+    case ID_LOC_INSIG: /* W554 INSIGNIA-EDITOR: Dialog (W573: LoC > Tools, Karte Insignia editor, "Open...") */
+        if (g_o.shot == 0) {
+            insig_dialog_modal(g_hwnd);
+        }
+        break;
     case ID_PH_OPEN: { /* W195: Fotoordner im Explorer (fehlt er noch: Hinweis, er entsteht mit dem ersten Foto) */
         char path[700];
         extras_dir(path, sizeof path);
@@ -2429,6 +2474,9 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         break;
     case WM_NCACTIVATE:
         return DefWindowProcW(h, msg, wp, -1); /* keinen Rahmen malen */
+    case WM_ACTIVATEAPP: /* W575 AV-070: eigene Aktivierung merken (Menue lmenu_track bricht bei Wechsel ab) */
+        g_app_active = wp != 0;
+        break;
     case WM_NCHITTEST: {
         POINT p = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
         ScreenToClient(h, &p);
@@ -2812,6 +2860,7 @@ static const struct {
     /* W227 LAUNCHER-POLISH: startbereit mit Beispiel-Abbild (Fixture, bereinigt) */
     { "ready", "xbe_path=;media_root=", 0 },
     { "ready_hover", "xbe_path=;media_root=", 0 }, /* W398: wie ready, Maus auf dem inaktiven Spielnamen */
+    { "ready_menu", "xbe_path=;media_root=", 0 },  /* W565: wie ready, Launch-Menue offen (zweites Bild _menu) */
     { "ready_pg", "xbe_path=;media_root=", 0 }, /* W402: SB mit eigenen Werten (2560x1440, 120 FPS, PAL, Zielhilfe) */
     { "ready_us", "xbe_path=;media_root=", 0 },  /* W231: US-Beispielabbild */
     { "exit8_us", "xbe_path=;media_root=", 0 },  /* W231: + Meldung Exitcode 8 */
@@ -2842,6 +2891,7 @@ static const struct {
     { "fade", "xbe_path=;media_root=;edge_mode=2", 0 }, /* W296: Breitbild "Fade out" mit Verlaufszeile ohne Erweitert */
     { "fpslist", "xbe_path=;media_root=;window_mode=0;interp_fps=120", 0 }, /* W309: Bildratenliste offen (120 gewaehlt) */
     { "fpslist_auto", "xbe_path=;media_root=;window_mode=0;interp_fps=-1", 0 }, /* W309: Bildratenliste offen (auto) */
+    { "screens", "xbe_path=;media_root=;window_mode=0;interp_fps=-1;screen=\\\\.\\DISPLAY2", 0 }, /* W546: Bildschirmliste offen (Beispielmonitore) */
     { "crash", "xbe_path=;media_root=", 0 }, /* W279: Karte "The last session crashed" (Fixture) */
     { "gfx_custom", "xbe_path=;media_root=;launcher_gfx_custom=1", 0 }, /* W476: Custom ausdruecklich gewaehlt (Werte Original) */
     { "loctp_err", "", 0 }, /* W344: Testpartner-Dialog im Fehlerfall (nur interne Ausgabe, Attrappe) */
@@ -2854,6 +2904,17 @@ static const struct {
     /* W276 LOC-LAUNCH: Bereich Line of Contact (Pruef-Fixture, bereinigte Pfade) */
     { "loc_empty", "", 0 },
     { "loc_ok", "", 0 },
+    { "loc_packs", "", 0 }, /* W556 LTX: LoC-Packs (Liste aus SB_PACKS_DIR/loc/packs.json); W572: --ui-shot packs */
+    /* W573 LAUNCHER-TIDY: Grafik > Texturen Original | Packs, Packs-Seite inaktiv, Interface je Skin (nur Speicher) */
+    { "loc_packs_off", "remaster=0;hd_textures=0", 0 }, /* wie loc_packs, Texturen = Original (Band, grau) */
+    { "loc_packs_on", "remaster=1;hd_textures=1", 0 },  /* wie loc_packs, Texturen = Packs */
+    { "loc_tex_orig", "remaster=0;hd_textures=0", 0 },
+    { "loc_tex_packs", "remaster=1;hd_textures=1", 0 },
+    { "loc_if_steelbound", "overlay_skin=0;overlay_scheme=0", 0 },
+    { "loc_if_sb", "overlay_skin=1;overlay_scheme=0", 0 },
+    { "loc_if_chroma", "overlay_skin=2;overlay_scheme=0", 0 },
+    { "loc_if_sb_prf", "overlay_skin=1;overlay_scheme=1", 0 }, /* Farbschema PRF */
+    { "loc_if_auto", "overlay_skin=0;overlay_scheme=5", 0 },   /* Auto mit Hinweis */
     { "loc_enh", "", 0 }, /* W465: wie loc_169 mit den Werten einer frischen LoC-Installation (Preset Enhanced) */
     { "loc_vivid", "", 0 }, /* W478: wie loc_enh mit Preset Enhanced Vivid */
     { "loc_adv", "", 0 }, /* W427: wie loc_ok mit "Erweiterte Einstellungen zeigen" (gesperrte Zeilen sichtbar) */
@@ -2897,10 +2958,11 @@ static const struct {
     { "loc_onl_priv", "", 0 }, /* W373: Online an, privat mit Raumcode (noch keine Lobby) */
     { "loc_onl_verold", "", 0 }, /* W421: steelnet verlangt 0.3.3, Launcher 0.3.2 -> LoC-Start gesperrt */
     { "loc_onl_vercur", "", 0 }, /* W421: steelnet verlangt 0.3.2 = eigene Version -> frei */
-    /* W392 LAUNCHER-NETTAB: Seite Netzwerk (--ui-shot packs = Platz der Seite bei LoC) */
+    /* W392 LAUNCHER-NETTAB: Seite Netzwerk (W572: --ui-shot multiplayer) */
     { "loc_net", "", 0 },     /* Standard: alles an, Gegner glaetten Auto */
     { "loc_net_off", "", 0 }, /* Rollback aus: abhaengige Schalter grau, Hinweis auf Spielen */
     { "loc_net_priv", "", 0 }, /* W450: Seite Netzwerk + Datenschutz-Fenster (zweites Bild) */
+    { "loc_solo_menu", "", 0 }, /* W555b/c: offline, Pfeil frei, Launch-Menue offen (zweites Bild _menu: Multiplayer = Fussleiste, Spielen = Pfeil am Start) */
     { "loc_net_chat", "", 0 },    /* W473: Netzwerk-Karte, Reiter "Lobby & chat" (Standard) */
     { "loc_net_chatoff", "", 0 }, /* W473: Reiter "Lobby & chat", Chat und steelnet-Chat aus (abhaengige grau) */
     { "loc_net_lan", "", 0 },     /* W473: LAN-Modus (Karte Match: Verbindung LAN, Raum, Passwort) */
@@ -2916,6 +2978,13 @@ static const struct {
     { "loc_netq", "", 0 },    /* W397: Erstabfrage "Online & Updates" auf LoC-Spielen (Release-Version) */
     { "loc_net_nrqask", "", 0 }, /* W496: Dialog "anonyme Netzwerkstatistik" (Stufe steelnet, nie beantwortet) */
     { "loc_net_nrq", "", 0 },    /* W496: Netzwerk-Seite mit Schalter an (Zustimmung) */
+    { "tex_orig", "xbe_path=;media_root=;remaster=0;hd_textures=0", 0 },  /* W573 */
+    { "tex_packs", "xbe_path=;media_root=;remaster=1;hd_textures=1", 0 }, /* W573 */
+    { "packs_off", "xbe_path=;media_root=;remaster=0;hd_textures=0", 0 }, /* W573: SB-Packs-Seite inaktiv */
+    { "if_steelbound", "xbe_path=;media_root=;overlay_skin=0;overlay_scheme=0", 0 }, /* W573 */
+    { "if_sb", "xbe_path=;media_root=;overlay_skin=1;overlay_scheme=0", 0 },
+    { "if_chroma", "xbe_path=;media_root=;overlay_skin=2;overlay_scheme=0", 0 },
+    { "if_sb_hsd", "xbe_path=;media_root=;overlay_skin=1;overlay_scheme=2", 0 },
     { "effectpack", "shading=1;world_sharpen=60;aa_mode=3;ssao=25;color_sat=110;color_gain=103;"
                     "shade_shadow=1;fx_soft=60;fx_embers=160;fx_light=40;fx_light_cockpit=30;"
                     "fx_interp=1;remaster=1;hd_textures=1", 0 },
@@ -3370,12 +3439,12 @@ static int bmp_save(const canvas_t *c, const char *path)
  * (--state fpslist*). Die Liste der Combo wird unter der Combo gezeigt,
  * ohne Aktivierung und wie das Fenster ausserhalb des Bildschirms, per
  * PrintWindow gesichert und in das Seitenbild kopiert, danach versteckt. */
-static int ip_list_shot(const char *path)
+static int ip_list_shot(const char *path, int id) /* W546: id = Combo (auch ID_SCREEN) */
 {
     canvas_t c, lc;
     COMBOBOXINFO ci;
     RECT wr, cr, vr, lr;
-    HWND cb = ctl(ID_IPFPS), lb;
+    HWND cb = ctl(id), lb;
     int n, ih, w, h, rc = 1, x0, y0, yy;
     memset(&c, 0, sizeof c);
     memset(&lc, 0, sizeof lc);
@@ -3387,7 +3456,8 @@ static int ip_list_shot(const char *path)
     GetWindowRect(cb, &cr);
     n = ComboBox_GetCount(cb);
     ih = (int)SendMessageW(lb, LB_GETITEMHEIGHT, 0, 0);
-    w = cr.right - cr.left;
+    w = (int)SendMessageW(cb, CB_GETDROPPEDWIDTH, 0, 0); /* W546: Liste so breit wie im Betrieb */
+    if (w < cr.right - cr.left) { w = cr.right - cr.left; }
     h = n * ih + 2;
     vr.left = GetSystemMetrics(SM_XVIRTUALSCREEN);
     vr.top = GetSystemMetrics(SM_YVIRTUALSCREEN);
@@ -3419,6 +3489,35 @@ static int ip_list_shot(const char *path)
     }
     ShowWindow(lb, SW_HIDE);
     cv_free(&lc);
+    cv_free(&c);
+    return rc;
+}
+
+/* W555b: Unterseite mit offenem Launch-Menue (--state loc_solo_menu, W565 auch ready_menu fuer SB).
+ * W565: das Menue ist jetzt selbst gezeichnet (lmenu_paint) und wird genau so ueber das Seitenbild gelegt - gleiche
+ * Lage wie im Betrieb (lmenu_place: rechtsbuendig am Pfeil, ueber bzw. auf Spielen unter dem Pfeil), Fokus auf dem
+ * ersten freien Eintrag (zeigt die Akzentfarbe). */
+static int launch_menu_shot(const char *path, int anchor, int below, const lmenu_item_t *it, int n)
+{
+    canvas_t c;
+    RECT wr, ar, mr;
+    int i, w, h, hot = -1, rc;
+    memset(&c, 0, sizeof c);
+    if (!ctl(anchor) || window_pixels(g_hwnd, &c) != 0) {
+        return 1;
+    }
+    GetWindowRect(g_hwnd, &wr);
+    GetWindowRect(ctl(anchor), &ar);
+    lmenu_layout(it, n, &w, &h, NULL);
+    lmenu_place(&ar, below, w, h, &mr);
+    for (i = 0; i < n && hot < 0; i++) {
+        if (it[i].id && !it[i].gray) {
+            hot = i;
+        }
+    }
+    lmenu_paint(&c, it, n, mr.left - wr.left, mr.top - wr.top, hot, 1);
+    GdiFlush();
+    rc = png_save(c.px, c.w, c.h, path);
     cv_free(&c);
     return rc;
 }
@@ -3549,6 +3648,12 @@ int gui_main(const char *client_override, const gui_opts_t *o)
         gui_teardown();
         return 0;
     }
+    if (g_o.shot == 7) { /* W554: --insig-shot (Abzeichen-Editor, Beispielbild) */
+        ShowWindow(g_hwnd, SW_HIDE);
+        insig_dialog_modal(NULL);
+        gui_teardown();
+        return 0;
+    }
     if (g_o.shot == 6) { /* W221: --joy-shot (HOTAS-Dialog, Beispieldaten) */
         ShowWindow(g_hwnd, SW_HIDE);
         joy_dialog_modal();
@@ -3601,12 +3706,24 @@ int gui_main(const char *client_override, const gui_opts_t *o)
             for (p = 0; p <= P_HUB_LAST; p++) { /* W397: + Launcher-Einstellungen; W470: + steelnet */
                 char path[1200];
                 int r;
-                if ((g_o.page >= 0 && g_o.page != p) || (p == P_ALPHA && !g_alpha_tools)) {
+                if ((g_o.page >= 0 && g_o.page != p) || (p == P_ALPHA && !g_alpha_tools) ||
+                    (p == P_LMP && g_game != LGAME_LOC)) { /* W572: Multiplayer gibt es nur bei LoC */
                     continue;
                 }
-                /* W276: Packs im Bereich LoC ausgeblendet; W392: dort jetzt die Seite Netzwerk (mit Shot) */
+                /* W276: Packs im Bereich LoC ausgeblendet; W392: dort jetzt die Seite Netzwerk (mit Shot);
+                 * W572: Packs in beiden Spielen, LoC-Multiplayer eigene Seite (--ui-shot multiplayer) */
                 show_page(p);
                 loctab_state_after(g_o.state); /* W276 */
+                if (p == P_PACKS && strncmp(g_o.state, "loc_packs", 9) == 0) { /* W556 LTX: LoC-Packs, geprueft (W572: Seite Packs; W573: _off/_on) */
+                    memset(&g_loc_res, 0, sizeof g_loc_res); /* Beispiel-Disc (LoC-Fassung) nur fuer V2, keine Datei */
+                    g_loc_res.kind = LGAME_IMG_LOC;
+                    strcpy_s(g_loc_res.sha256, sizeof g_loc_res.sha256, SB_GAMEVER_LOC_SHA_STOCK);
+                    strcpy_s(g_loc_res_path, sizeof g_loc_res_path, g_loc.loc_image);
+                    g_loc_checked = 1;
+                    packs_check_all();
+                    g_pk_sel = g_pk_n - 1; /* letztes Paket gewaehlt (Bild: SB-Paket mit Grund) */
+                    packs_refresh(0);
+                }
                 if (p == P_PLAY && strncmp(g_o.state, "img_", 4) == 0) {
                     w220_state(g_o.state); /* W220: kein zusaetzliches Neuzeichnen */
                 }
@@ -3646,9 +3763,48 @@ int gui_main(const char *client_override, const gui_opts_t *o)
                     size_t pl = strlen(path);
                     if (pl > 4) {
                         _snprintf_s(path + pl - 4, sizeof path - (pl - 4), _TRUNCATE, "_list_%dhz.png", g_disp_hz);
-                        r = ip_list_shot(path);
+                        r = ip_list_shot(path, ID_IPFPS);
                         printf("shot: Bildratenliste (%d Hz, %d Eintraege) -> %s%s\n", g_disp_hz,
                                ComboBox_GetCount(ctl(ID_IPFPS)), r ? "FEHLER " : "", path);
+                        rc |= r;
+                    }
+                }
+                if (p == P_DISPLAY && g_o.shot == 2 && strcmp(g_o.state, "screens") == 0) { /* W546 (#138) */
+                    size_t pl = strlen(path);
+                    if (pl > 4) {
+                        _snprintf_s(path + pl - 4, sizeof path - (pl - 4), _TRUNCATE, "_screens.png");
+                        r = ip_list_shot(path, ID_SCREEN);
+                        printf("shot: Bildschirmliste (%d Eintraege, Startmonitor %d Hz) -> %s%s\n",
+                               ComboBox_GetCount(ctl(ID_SCREEN)), g_disp_hz, r ? "FEHLER " : "", path);
+                        rc |= r;
+                    }
+                }
+                if ((p == P_LNET || p == P_PLAY) && g_o.shot == 2 && strcmp(g_o.state, "loc_solo_menu") == 0) { /* W555b/c */
+                    int an = p == P_PLAY ? ID_LOC_START_MENU : ID_START_MENU;
+                    size_t pl = strlen(path);
+                    if (pl > 4) {
+                        _snprintf_s(path + pl - 4, sizeof path - (pl - 4), _TRUNCATE, "_menu.png");
+                        lmenu_item_t mi[LMENU_MAX];
+                        int mn = loc_menu_items(mi);
+                        r = launch_menu_shot(path, an, an == ID_LOC_START_MENU, mi, mn);
+                        printf("shot: LoC-Launch-Menue (Pfeil %s, grau %u) -> %s%s\n",
+                               IsWindowEnabled(ctl(an)) ? "frei" : "grau", loc_menu_gray(),
+                               r ? "FEHLER " : "", path);
+                        rc |= r;
+                    }
+                }
+                if (g_o.shot == 2 && g_game != LGAME_LOC && strcmp(g_o.state, "ready_menu") == 0 &&
+                    IsWindowVisible(ctl(ID_START_MENU))) { /* W565: Seiten mit Fussleiste (z. B. display) */
+                    size_t pl = strlen(path);
+                    if (pl > 4) {
+                        lmenu_item_t mi[LMENU_MAX];
+                        int mn = sb_menu_items(mi);
+                        _snprintf_s(path + pl - 4, sizeof path - (pl - 4), _TRUNCATE, "_menu.png");
+                        r = launch_menu_shot(path, ID_START_MENU, 0, mi, mn);
+                        printf("shot: SB-Launch-Menue (Pfeil %s %s, VR grau %d) -> %s%s\n",
+                               IsWindowVisible(ctl(ID_START_MENU)) ? "sichtbar" : "unsichtbar",
+                               IsWindowEnabled(ctl(ID_START_MENU)) ? "frei" : "grau", mi[1].gray, r ? "FEHLER " : "",
+                               path);
                         rc |= r;
                     }
                 }

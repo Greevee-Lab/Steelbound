@@ -116,6 +116,10 @@ void loctun_bye_crash(loctun *t); /* W519: wie bye_all beim Absturz (ohne Netzbe
 int loctun_dgram(loctun *t, uint32_t dst_vip, uint16_t src_gp, uint16_t dst_gp, const char *buf, int len);
 /* 1 = vip gehoert einem verbundenen Mitspieler. */
 int loctun_is_peer(loctun *t, uint32_t vip);
+/* W548 (#120/#141): Zahl der Mitspieler, deren Verbindung gerade aufgebaut wird (vom Treffpunkt gepaart, Schluessel
+ * bereit, noch nicht "steht", nicht gesperrt/abgelehnt, Paarung juenger als max_age_ms). Ihre vip kennt der Transport
+ * erst mit dem ersten HELLO ueber einen Weg (direkt bzw. Relay). */
+int loctun_pending(loctun *t, int max_age_ms);
 /* W519 STALLHOLD: Zustand des Mitspielers vip fuer das Halten eines Stillstands im Spielstrom (LNH_PEER_* aus
  * loc_net_core.h): 0 keine Verbindung (beendet/blockiert/unbekannt), 1 Transport hoert ihn (< 3 s), 2 still ohne
  * Abgangsmeldung, 3 Abgang gemeldet (gone_hint). rx_age_ms (optional): ms seit dem letzten Paket. */
@@ -186,8 +190,14 @@ int loctun_relink_state(loctun *t);
 /* W520 HOSTMIG: Host-Wechsel der steelnet-Lobby (host_changed). Liefert ein Ereignis genau einmal (1), sonst 0.
  * me_new = 1: dieser Client ist der neue Host; me_old = 1: dieser Client war der Host (Auto-Host). reason 1 = Host
  * gegangen, 2 = Host verloren, 3 = Auto-Host. Namen druckbares ASCII (Anzeige), nie ins Log. */
-typedef struct { int me_new, me_old, reason; uint32_t host_cid, old_cid; char host[24], old[24]; } loctun_hostmig_ev;
+typedef struct { int me_new, me_old, reason; uint32_t host_cid, old_cid; char host[24], old[24]; unsigned rules_seq; } loctun_hostmig_ev; /* W540: rules_seq = Zaehler der Regeln beim Wechsel */
 int loctun_hostmig_poll(loctun *t, loctun_hostmig_ev *ev);
+/* W540 HOSTMIG-MEM: Regeln des (ersten) Hosts aus dem letzten lobby_state mit gueltigen rules: s = S[0..7] (Lager A/B,
+ * Sitze A/B, Modus, Mission, Bestaetigung, Option), hx = weitere Werte des Regel-Menues (rules.hx, loc_hostmig_rules.h),
+ * *seq = Zaehler der Eingaenge. Rueckgabe 0 keine, 1 nur S, 3 S + hx. loctun_hostmig_host_vip: vip des aktuellen
+ * Lobby-Hosts (Netzwerk-Reihenfolge, 0 = unbekannt bzw. man selbst). */
+int loctun_hostmig_rules(loctun *t, uint8_t s[8], long hx[5], unsigned *seq);
+uint32_t loctun_hostmig_host_vip(loctun *t);
 /* W520: Lobby-Eigenschaften fuer das Infopanel: *mig/*autoh = Lobby darf migrieren / Auto-Host, *sugg_me = 1 der
  * Dienst schlaegt diesen Client als Host vor, *am_host = dieser Client ist Host. Rueckgabe 1 = in einer Lobby. */
 int loctun_hostmig_info(loctun *t, int *mig, int *autoh, int *sugg_me, int *am_host);
@@ -269,6 +279,14 @@ typedef struct loctun_pub_entry {
 } loctun_pub_entry;
 void loctun_pub_watch(loctun *t, int on);
 int loctun_pub_list(loctun *t, loctun_pub_entry *out, int cap, int *total);
+/* W541 MENU-WIDGET: Uebersicht fuer das Hauptmenue-Widget (steelnet "menu_info", loc_menuinfo.h).
+ * loctun_menu_watch(t, 1): solange das Widget sichtbar ist, fragt der Transport hoechstens alle 5 s; mit 2 (W557:
+ * Kampagnenkarte sichtbar) zusaetzlich die Kampagne, hoechstens einmal je Minute. loctun_menu_get: LMI_OK (Kopie in out, *camp_age_ms = Alter der Kampagnenangaben),
+ * LMI_OFF (keine steelnet-Verbindung/LAN), LMI_WAIT (noch keine bzw. > 20 s alte Antwort), LMI_OLD (Dienst ohne
+ * menu_info). */
+struct lmi_info;
+void loctun_menu_watch(loctun *t, int on);
+int loctun_menu_get(loctun *t, struct lmi_info *out, unsigned *camp_age_ms);
 /* W374 LOC-NET-OVERLAY (F3): Werte des i-ten Mitspielers fuer das Netz-Overlay (nur Zahlen und der Pilotname
  * aus dem Treffpunkt, keine Adressen). 0 = kein solcher Eintrag. */
 #define LOCTUN_HUD_ALT 4 /* W395: Wege je Mitspieler im Overlay */
@@ -296,6 +314,8 @@ typedef struct loctun_game_info {
     /* W519 STALLHOLD (Zaehler seit Prozessstart, der Bericht bildet die Differenz je Match): Luecken im Spielstrom nach
      * Laenge (< 5, < 15, < 30, < 60, >= 60 s), gehaltene Stillstaende, davon fortgesetzt bzw. bis zur Obergrenze */
     unsigned st_gh[5], st_holds, st_ok, st_cap;
+    int nm; /* W562: Netzmodus der letzten Mission: 0 unbekannt, 1 Lockstep (Auto), 2 Lockstep (Spieler aus), 3 Lockstep
+             * (Rueckfall: Aushandlung gescheitert), 4 Rollback, 5 Rollback beendet (Freilauf) */
 } loctun_game_info;
 typedef int (*loctun_game_fn)(loctun_game_info *o);
 void loctun_set_game_fn(loctun *t, loctun_game_fn fn);

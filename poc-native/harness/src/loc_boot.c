@@ -30,6 +30,7 @@
 #include "loc_mem.h"
 #include "sb_mauto.h"
 #include "sb_cchain.h"
+#include "loc_hostmig.h" /* W540 */
 #include "loc_net.h"
 #include "loc_pad.h"
 #include "loc_audio.h"
@@ -37,6 +38,7 @@
 #include "loc_rollback.h" /* W325 */
 #include "loc_lsarb_game.h" /* LOC-LOCKSTEP-ARBITER */
 #include "loc_rulenet.h" /* W420 LOC-CLIPDUMP */
+#include "loc_solo.h" /* W555 SOLO-MODE */
 #include "loc_chatnet.h" /* W437 LOC-CHAT */
 #include "loc_camp.h" /* W492 CAMP-E2E: Reinforcements-Schutz */
 #include "sb_tex.h" /* W297: Texttextur nach Lock neu hochladen */
@@ -811,7 +813,10 @@ static void locu_patch(u32 va, const uint8_t *expect, u32 len, uint8_t op, void 
  * Korrektur (loc_hatch_lights=1): vor dem Zeichnen erhaelt jedes Teil der Gruppe mit bewegtem Elternteil
  * (Eltern-Index >= 1) im Zeichen-Slot die Welt Endlage (letzter Schluessel der Spur) x Eltern-Welt. Das Licht
  * faehrt starr mit Luke und Monitor; in der Endlage (Luke zu) ist das Ergebnis gleich. Spielzustand und
- * Animationsdaten bleiben unveraendert (das Spiel rechnet die Welt beim naechsten Update selbst neu). */
+ * Animationsdaten bleiben unveraendert (das Spiel rechnet die Welt beim naechsten Update selbst neu).
+ * W567 (#146): Nach dem Systemcheck faehrt der Multimonitor in einer zweiten Animation herab; dort ruht das Lukenlicht
+ * und die Lichtleiste (die drei Lampen neben dem Multimonitor) faehrt mit eigener Spur. Endlage setzte sie vorab an
+ * den Zielplatz (Lampen schweben, bis der Monitor ankommt). Seither nur bei bewegtem Elternteil (loc_hatch_parentmove). */
 typedef void(__cdecl *loc_euler_mtx_t)(float *out, const float *rot3, const float *pos3); /* FUN_00084B70 */
 typedef void(__cdecl *loc_draw_lights_t)(int ent);                                       /* FUN_00075200 */
 static void hl_mul(float *o, const float *a, const float *b) /* o = a x b (Zeilenvektoren, wie FUN_0012F3F9) */
@@ -825,7 +830,23 @@ static void hl_mul(float *o, const float *a, const float *b) /* o = a x b (Zeile
     }
     memcpy(o, r, sizeof r);
 }
-static unsigned s_hl_fixed;
+static unsigned s_hl_fixed, s_hl_still;
+/* W567 LOC-MONFX (Steelbound#146): bewegt die Spur des Elternteils q in der laufenden Animation dessen lokale Lage?
+ * (Schluessel wie oben: Rotation/Position ab +4/+0x10, 0x1C Byte je Schluessel.) Statisch = alle Schluessel gleich. */
+static int hl_track_moves(u32 an, u32 q)
+{
+    const u32 tr = an + *(const u32 *)(uintptr_t)(an + q * 4u);
+    const u32 n = *(const uint16_t *)(uintptr_t)(tr + 2u);
+    const float *k0 = (const float *)(uintptr_t)(tr + 4u + 4u);
+    u32 i, j;
+    for (i = 1; i < n; i++) {
+        const float *ki = (const float *)(uintptr_t)(tr + 4u + i * 0x1Cu + 4u);
+        for (j = 0; j < 6u; j++) {
+            if (fabsf(ki[j] - k0[j]) > 1e-4f) return 1;
+        }
+    }
+    return 0;
+}
 static void hl_fix(int ei)
 {
     __try {
@@ -846,6 +867,15 @@ static void hl_fix(int ei)
             tr = an + *(const u32 *)(uintptr_t)(an + p * 4u);
             n = *(const uint16_t *)(uintptr_t)(tr + 2u);
             if (n < 2u) continue; /* keine Animation */
+            /* W567 (#146): Steht das Elternteil in dieser Animation still (Multimonitor faehrt nach dem Systemcheck herab:
+             * Lukenlicht ruht, die Lichtleiste faehrt mit eigener Spur mit dem Monitor), rechnet das Spiel richtig - Endlage
+             * wuerde die Lampen vorab an den Zielplatz setzen. Korrektur nur, solange das Elternteil sich bewegt. */
+            if (g_cfg.loc_hatch_parentmove && !hl_track_moves(an, (u32)q)) {
+                if (s_hl_still++ == 0) {
+                    HLOG_I("HATCH-LIGHTS: Ent %d Teil %u: Eltern %d ruht in dieser Animation - Spiel-Lage bleibt (W567)", ei, p, q);
+                }
+                continue;
+            }
             last = tr + 4u + (n - 1u) * 0x1Cu; /* Schluessel: u16, u16 Zeit, Rotation xyz, Position xyz */
             ((loc_euler_mtx_t)(uintptr_t)0x84B70u)(loc, (const float *)(uintptr_t)(last + 4u), (const float *)(uintptr_t)(last + 0x10u));
             hl_mul((float *)(uintptr_t)(parts + p * 0x1E0u + (drw + 4u) * 0x40u), loc,
@@ -856,9 +886,43 @@ static void hl_fix(int ei)
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
+/* DIAG(W567) loc_lampdiag>=2: Teile der Cockpit-Lichtgruppe (Eltern, Spurlaenge, Spur des Elternteils bewegt ja/nein,
+ * Welt-Position im Zeichen-Slot vor der Korrektur), je Entity alle 30 Spielbilder eine Zeile, mit loc_census_from=N
+ * erst ab Bild N und dann alle 3 Bilder; hoechstens 1500 Zeilen. Nur lesen. */
+static void hl_dump(int ei)
+{
+    static unsigned nl, last[64];
+    extern unsigned g_present_no;
+    const int dense = g_cfg.loc_census_from > 0;
+    __try {
+        const u32 en = *(const u32 *)(uintptr_t)0x2F70ACu + (u32)ei * 0x60u;
+        const u32 an = *(const u32 *)(uintptr_t)(en + 0x4Cu), parts = *(const u32 *)(uintptr_t)(en + 0x50u);
+        const u32 np = *(const uint8_t *)(uintptr_t)(en + 0x36u), drw = *(const u32 *)(uintptr_t)0x3071E0u;
+        const u32 mdl = *(const u32 *)(uintptr_t)(*(const u32 *)(uintptr_t)0x560BD4u + *(const uint16_t *)(uintptr_t)(en + 2u) * 4u);
+        const u32 par = mdl ? *(const u32 *)(uintptr_t)(mdl + 0x18u) : 0u;
+        char b[400];
+        int o = 0;
+        u32 p;
+        if (nl >= 1500u || ei < 0 || ei >= 64 || drw > 2u || !parts) return;
+        if (dense && g_present_no < (unsigned)g_cfg.loc_census_from) return;
+        if (last[ei] && g_present_no - last[ei] < (dense ? 3u : 30u)) return;
+        last[ei] = g_present_no ? g_present_no : 1u;
+        for (p = 0; p < np && p < 8u && o < 330; p++) {
+            const float *w = (const float *)(uintptr_t)(parts + p * 0x1E0u + (drw + 4u) * 0x40u);
+            const int q = par ? (int)*(const signed char *)(uintptr_t)(par + p) : -9;
+            const u32 n = an ? *(const uint16_t *)(uintptr_t)(an + *(const u32 *)(uintptr_t)(an + p * 4u) + 2u) : 0u;
+            const int qm = (an && q >= 1 && (u32)q < p) ? hl_track_moves(an, (u32)q) : -1;
+            o += _snprintf_s(b + o, sizeof b - (size_t)o, _TRUNCATE, " [%u q=%d k=%u em=%d %.1f,%.1f,%.1f]", p, q, n, qm,
+                             (double)w[12], (double)w[13], (double)w[14]);
+        }
+        nl++;
+        HLOG_I("HATCH-DIAG f=%u ent=%d typ=%u np=%u an=0x%X%s", g_present_no, ei, *(const uint16_t *)(uintptr_t)(en + 2u), np, an, b);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
 /* ersetzt den Aufruf FUN_00075200 in FUN_0007B890 (0x7B9EE) */
 static void __cdecl loc_hatch_draw(int ei)
 {
+    if (g_cfg.loc_lampdiag >= 2) { hl_dump(ei); } /* DIAG(W567) */
     hl_fix(ei);
     ((loc_draw_lights_t)(uintptr_t)0x75200u)(ei);
 }
@@ -1065,6 +1129,8 @@ void loc_boot_install(void)
         loc_pace_install(); /* W320: Missionstakt (loc_pace_diag/loc_fields, Standard aus) */
         loc_rb_install(); /* W325: Rollback-Spike (loc_rb_spike, Standard aus) */
         loc_lsarb_install(); /* LOC-LOCKSTEP-ARBITER: Pufferregler im Lockstep (nach loc_rb_install) */
+        loc_hostmig_install(); /* W540 HOSTMIG-MEM: Host-Wechsel im Spielspeicher (nur online, Experimental) */
+        loc_solo_install(); /* W555 SOLO-MODE (#144): System Link allein (nur offline, loc_solo_start) */
     } else { /* sonst "Netz nicht bereit" wie W275 */
         LOC_STUB(XNetStartup);
         LOC_STUB(WSAStartup);

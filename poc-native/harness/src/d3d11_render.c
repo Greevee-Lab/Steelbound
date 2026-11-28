@@ -91,6 +91,7 @@ static float g_last_game_aspect, g_last_out_aspect;
 
 #include "vr.h" /* W134 VR-PROTO */
 #include "sb_relaunch.h" /* W186 RESET-TITLE */
+#include "sb_screen.h" /* W546 (#138) SCREEN-SELECT */
 #include "sb_pause.h" /* W188 GAME-MENU */
 #include "sb_photo.h" /* W195 PHOTO-MODE */
 #include "sb_watermark.h" /* W219 WATERMARK */
@@ -569,6 +570,24 @@ static void side_bars_track(int had3d); /* W508 CHATBAR */
 static HANDLE g_ui_ready; /* gesetzt, wenn das Fenster steht (oder scheiterte) */
 static DWORD g_ui_tid;
 
+/* W546 (#138) SCREEN-SELECT: Startlage des Fensters fuer [display] screen (nach sb_winmode_ui_dpi, gleiche
+ * DPI-Art wie CreateWindow). Leer = Standard (CW_USEDEFAULT, unveraendert); fehlt der Monitor, bleibt es beim
+ * Hauptbildschirm. Neustart-Kind (W186) und versteckte Testfenster haben Vorrang (Aufrufer). */
+static void sb_screen_startpos(int *x, int *y, int ww, int wh, int dry)
+{
+    int px = *x, py = *y, r = sb_screen_window_pos(g_cfg.screen, ww, wh, &px, &py);
+    if (r > 0) { /* dry = verstecktes Testfenster: nur melden, Lage bleibt neben allen Monitoren */
+        HLOG_I("render: Bildschirm %s -> Fenster %dx%d bei %d,%d%s (W546)", g_cfg.screen, ww, wh, px, py,
+               dry ? " (versteckt: nur Probe)" : "");
+        if (!dry) {
+            *x = px;
+            *y = py;
+        }
+    } else if (r < 0) {
+        HLOG_W("render: Bildschirm %s nicht angeschlossen -> Hauptbildschirm (W546)", g_cfg.screen);
+    }
+}
+
 static DWORD WINAPI sb_ui_thread(LPVOID unused)
 {
     HINSTANCE hinst;
@@ -590,8 +609,9 @@ static DWORD WINAPI sb_ui_thread(LPVOID unused)
             ex = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
             x = GetSystemMetrics(SM_XVIRTUALSCREEN) - (rc.right - rc.left) - 200;
             y = GetSystemMetrics(SM_YVIRTUALSCREEN);
-        } else {
-            sb_relaunch_winpos(&x, &y); /* W186: Neustart-Kind an der Stelle des alten Fensters */
+            sb_screen_startpos(&x, &y, rc.right - rc.left, rc.bottom - rc.top, 1); /* W546: nur Probe */
+        } else if (!sb_relaunch_winpos(&x, &y)) { /* W186: Neustart-Kind an der Stelle des alten Fensters */
+            sb_screen_startpos(&x, &y, rc.right - rc.left, rc.bottom - rc.top, 0); /* W546 (#138) */
         }
         g_hwnd = CreateWindowExW(ex, L"SB_NATIVE", L"Steel Battalion - Game Preservation Project",
                                  WS_OVERLAPPEDWINDOW, x, y,
@@ -656,7 +676,14 @@ static IDXGIAdapter *sb_adapter_pick(int hw)
         IDXGIAdapter1_Release(a);
         a = NULL;
     }
-    if (hw && g_cfg.gpu_pref == 1 && SUCCEEDED(IDXGIFactory1_QueryInterface(f1, &IID_IDXGIFactory6, (void **)&f6)) && f6) {
+    /* W551: Rueckfall ohne DXGI 1.6 (vor Windows 10 1803) = Standardadapter wie gpu_pref=0, jetzt mit Logzeile;
+     * SB_TEST_NO_DXGI16 (nur Test) simuliert die fehlende Schnittstelle */
+    if (hw && g_cfg.gpu_pref == 1 && (GetEnvironmentVariableA("SB_TEST_NO_DXGI16", NULL, 0) > 0 ||
+                                      FAILED(IDXGIFactory1_QueryInterface(f1, &IID_IDXGIFactory6, (void **)&f6)) || !f6)) {
+        f6 = NULL;
+        HLOG_I("render: gpu_pref=1 -> DXGI 1.6 fehlt (EnumAdapterByGpuPreference), Standardadapter wie gpu_pref=0");
+    }
+    if (f6) {
         if (FAILED(IDXGIFactory6_EnumAdapterByGpuPreference(f6, 0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, &IID_IDXGIAdapter,
                                                             (void **)&pick))) {
             pick = NULL;
@@ -686,7 +713,8 @@ static void sb_adapter_used(void)
                    (unsigned)d.VendorId, mb, g_ad_n, g_cfg.gpu_pref);
             if (g_ad_n > 1 && g_ad_best_mb >= 2u * (mb + 256u)) {
                 HLOG_W("render: Spiel laeuft nicht auf dem staerksten Grafikchip ('%s', %u MB, Hersteller 0x%04X) - "
-                       "Windows-Grafikeinstellungen: sb_ldr.exe auf 'Hohe Leistung' oder gpu_pref=1", g_ad_best, g_ad_best_mb,
+                       "Launcher > Grafik > Grafikchip 'Hohe Leistung' (gpu_pref=1) oder Windows-Grafikeinstellungen: "
+                       "sb_ldr.exe auf 'Hohe Leistung'", g_ad_best, g_ad_best_mb, /* W551: Launcher-Option */
                        g_ad_best_vendor);
             }
         }
@@ -772,8 +800,9 @@ void sb_render_init(void)
             ex = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
             x = GetSystemMetrics(SM_XVIRTUALSCREEN) - (rc.right - rc.left) - 200;
             y = GetSystemMetrics(SM_YVIRTUALSCREEN);
-        } else {
-            sb_relaunch_winpos(&x, &y); /* W186: Neustart-Kind an der Stelle des alten Fensters */
+            sb_screen_startpos(&x, &y, rc.right - rc.left, rc.bottom - rc.top, 1); /* W546: nur Probe */
+        } else if (!sb_relaunch_winpos(&x, &y)) { /* W186: Neustart-Kind an der Stelle des alten Fensters */
+            sb_screen_startpos(&x, &y, rc.right - rc.left, rc.bottom - rc.top, 0); /* W546 (#138) */
         }
         g_hwnd = CreateWindowExW(ex, L"SB_NATIVE", L"Steel Battalion - Game Preservation Project",
                                  WS_OVERLAPPEDWINDOW, x, y,
@@ -1140,7 +1169,7 @@ int g_fix_blend; /* W2B-FIX: scoped Blend-Off aktiv (Save/Restore) */
  * shots/pf<s>_<iiii>_<art>.(jpg|bmp) schreiben + Zeile PF je Bild (Zeit,
  * Art g = Spiel-Present, x = Interp exakt, i = Interp-Zwischenbild t,
  * Spiel-Frame der Quelle). Start pf_from Spiel-Frames nach Missionsbeginn. */
-#define PFR_MAX 1200
+#define PFR_MAX 4000 /* W553 DIAG: lange Folgen bei kleiner Aufloesung */
 static ID3D11Texture2D *pf_tex[PFR_MAX];
 static struct { unsigned f, src; float t; char kind; double ms; } pf_meta[PFR_MAX];
 static unsigned pf_n, pf_seq, pf_next, pf_m0;
@@ -1171,7 +1200,11 @@ static void pf_present_tick(unsigned n)
 {
     if (g_cfg.pf_ring <= 0 || pf_on) { return; }
     if (!pf_m0) {
-        if (g_cfg.pf_mode > 0) { /* W215: pf_mode=2 = Titel-Demo/Replay (Ladezaehler-Wert gezielt) */
+        if (g_cfg.pf_mode < 0) { /* DIAG(W553 GROUND-FLICKER): pf_mode=-1 = ab Spiel-Present pf_from, jede Szene (LoC-Titel-Demo) */
+            pf_m0 = 1u;
+            pf_next = (unsigned)(g_cfg.pf_from > 0 ? g_cfg.pf_from : 0);
+            HLOG_I("PF: Anker absolut (pf_mode=-1), Bildfolge ab f=%u (%d Bilder)", pf_next, g_cfg.pf_ring);
+        } else if (g_cfg.pf_mode > 0) { /* W215: pf_mode=2 = Titel-Demo/Replay (Ladezaehler-Wert gezielt) */
             unsigned sc = 0, ml = 0, md = 0;
             __try {
                 sc = *(volatile unsigned *)(uintptr_t)M3D_SCENE_ADDR;
@@ -1182,9 +1215,11 @@ static void pf_present_tick(unsigned n)
         } else if (g_sba_loc) { /* W340 LOC-FRAMES: LoC-Missionsbild (Lockstep aktiv + Render-Auftrag, W323) */
             if (!loc_render_interp_mission()) { return; }
         } else if (!sb_in_mission()) { return; } /* W232: Spielermission ohne Titel-Demo (statt Ladezaehler == 4) */
-        pf_m0 = n;
-        pf_next = n + (unsigned)(g_cfg.pf_from > 0 ? g_cfg.pf_from : 0);
-        HLOG_I("PF: Missionsbeginn f=%u, Bildfolge ab f=%u (%d Bilder)", n, pf_next, g_cfg.pf_ring);
+        if (g_cfg.pf_mode >= 0) {
+            pf_m0 = n;
+            pf_next = n + (unsigned)(g_cfg.pf_from > 0 ? g_cfg.pf_from : 0);
+            HLOG_I("PF: Missionsbeginn f=%u, Bildfolge ab f=%u (%d Bilder)", n, pf_next, g_cfg.pf_ring);
+        }
     }
     if (pf_seq >= (unsigned)(g_cfg.pf_max > 0 ? g_cfg.pf_max : 1) || n < pf_next) { return; }
     pf_on = 1;
@@ -1286,6 +1321,60 @@ static int post_swap_get(sb_post_tgt_t *t)
     return 1;
 }
 
+/* W559 SHOT-POSTFX: Bild src (Backbuffer-Groesse) mit derselben Nachbearbeitungskette wie das gezeigte Bild
+ * (Leuchten, Licht, Farbe, FXAA, Panini, Raender ...; ohne Wasserzeichen, Einblendungen, Menues) in eine eigene
+ * Textur. Das gezeigte Bild bleibt unberuehrt; Passes mit Zeitzustand lesen ihn nur (g_post_capture). Unter
+ * ctx_lock, nur fuer Aufnahmen. NULL = kein Pass aktiv bzw. nicht anlegbar (Aufrufer nimmt src). */
+static ID3D11Texture2D *g_pc_tex;
+static ID3D11RenderTargetView *g_pc_rtv;
+static int post_cap_get(sb_post_tgt_t *t)
+{
+    t->rtv = g_pc_rtv;
+    t->res = (ID3D11Resource *)g_pc_tex;
+    return g_pc_rtv != NULL;
+}
+ID3D11Resource *sb_render_post_copy(ID3D11Resource *src)
+{
+    D3D11_TEXTURE2D_DESC sd, cd;
+    if (!src || !g_dev || !g_ctx || !sb_post_any_on()) { return NULL; }
+    ID3D11Texture2D_GetDesc((ID3D11Texture2D *)src, &sd);
+    if (g_pc_tex) {
+        ID3D11Texture2D_GetDesc(g_pc_tex, &cd);
+        if (cd.Width != sd.Width || cd.Height != sd.Height || cd.Format != sd.Format) {
+            if (g_pc_rtv) { ID3D11RenderTargetView_Release(g_pc_rtv); g_pc_rtv = NULL; }
+            ID3D11Texture2D_Release(g_pc_tex);
+            g_pc_tex = NULL;
+        }
+    }
+    if (!g_pc_tex) {
+        cd = sd;
+        cd.MipLevels = 1;
+        cd.ArraySize = 1;
+        cd.SampleDesc.Count = 1;
+        cd.SampleDesc.Quality = 0;
+        cd.Usage = D3D11_USAGE_DEFAULT;
+        cd.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        cd.CPUAccessFlags = 0;
+        cd.MiscFlags = 0;
+        if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &cd, NULL, &g_pc_tex))) { g_pc_tex = NULL; }
+        if (g_pc_tex && FAILED(ID3D11Device_CreateRenderTargetView(g_dev, (ID3D11Resource *)g_pc_tex, NULL, &g_pc_rtv))) {
+            ID3D11Texture2D_Release(g_pc_tex);
+            g_pc_tex = NULL;
+            g_pc_rtv = NULL;
+        }
+        if (!g_pc_tex) {
+            HLOG_W("SHOT: Kopie fuer die Nachbearbeitung %ux%u fmt=%d nicht anlegbar - Aufnahme ohne Effekte", sd.Width,
+                   sd.Height, (int)sd.Format);
+            return NULL;
+        }
+    }
+    ID3D11DeviceContext_CopyResource(g_ctx, (ID3D11Resource *)g_pc_tex, src);
+    g_post_capture = 1;
+    sb_post_chain(SB_POST_SITE_SWAP, 1, 0, post_cap_get, NULL);
+    g_post_capture = 0;
+    return (ID3D11Resource *)g_pc_tex;
+}
+
 void sb_render_present(unsigned flags)
 {
     int z0 = g_ph_zone; /* DIAG(PERF-TICK,W168) */
@@ -1337,6 +1426,7 @@ static void sb_render_present_body(unsigned flags)
     if (g_cfg.m3d_census > 0) { m3d_present_tick(n_present); }
     if (g_cfg.rq_diag) { rq_census_present(n_present); } /* DIAG(RENDER-QA,W77) */
     if (g_cfg.rq_perf) { rq_perf_present(n_present); } /* DIAG(SHADE-PERF,W80) */
+    if (g_sba_loc) { sb_rtt_shadow_stat(n_present); } /* DIAG(W542 ISSUE-133): Zeile LOCSHADOW stat (nur Zaehler) */
     if (g_cfg.im_fast == 2) { im_fast_check_present(n_present); } /* DIAG(IM-PERF,W99) */
     if (g_cfg.fx_diag) { sb_ctx_enter(); fx_present(); sb_ctx_leave(); } /* DIAG(FX-ORIG,W90) */
     if (g_cfg.p2z_diag) { sb_ctx_enter(); p2z_present(); sb_ctx_leave(); } /* DIAG(P2-ZTEST,W313) */
@@ -1445,7 +1535,7 @@ static void sb_render_present_body(unsigned flags)
         char rnm[48];
         if (loc_rpc_shot_due(rnm, sizeof rnm)) { sb_render_shot_name(rnm, NULL); }
     }
-    if (g_cfg.loc_lobby_widget_test && !g_swap_res) { /* TEST(W460): Lobby-Widget */
+    if ((g_cfg.loc_lobby_widget_test || g_cfg.loc_menu_overview_test) && !g_swap_res) { /* TEST(W460, W541): Lobby-Widget/Uebersicht */
         char wnm[48];
         if (loc_lobbywidget_shot_due(wnm, sizeof wnm)) { sb_render_shot_name(wnm, NULL); }
     }
@@ -1932,7 +2022,7 @@ void sb_render_blit(ID3D11Resource *src)
         if (loc_rpc_shot_due(rnm, sizeof rnm)) { sb_render_shot_name(rnm, g_swap_res); }
         sb_ctx_leave();
     }
-    if (g_cfg.loc_lobby_widget_test) { /* TEST(W460): Lobby-Widget (gezeigtes Bild) */
+    if (g_cfg.loc_lobby_widget_test || g_cfg.loc_menu_overview_test) { /* TEST(W460, W541): Lobby-Widget/Uebersicht (gezeigtes Bild) */
         char wnm[48];
         sb_ctx_enter();
         if (loc_lobbywidget_shot_due(wnm, sizeof wnm)) { sb_render_shot_name(wnm, g_swap_res); }
@@ -2181,12 +2271,18 @@ void sb_render_pause_frame(void)
         }
         {
             ID3D11Resource *show = (ID3D11Resource *)(g_pl_use && g_pause_live ? g_pause_live : g_pause_snap);
-            int raw = 0, vb0 = g_vr_blit;
-            if (sb_photo_quick_pending()) { sb_photo_quick_run(show); } /* W290 QUICK-SHOT: Aufnahme ohne Panel */
+            int raw = 0, vb0 = g_vr_blit, qs = sb_photo_quick_pending();
+            if (qs) { sb_photo_quick_run(show); } /* W290 QUICK-SHOT: Aufnahme ohne Panel */
             if (sb_photo_active()) { show = sb_photo_pause_image(show, &raw); } /* W195 PHOTO-MODE: Vorschau/Aufnahme */
             if (raw) { g_vr_blit = 1; } /* Aussenwelt ohne Endbild-Nachbearbeitung (Cockpit-Licht, Bildraender ...) */
             sb_render_blit(show);
             g_vr_blit = vb0;
+            if (qs && g_cfg.photo_test_ref) { /* TEST(W559): gezeigtes Bild desselben Pausenbilds ("wie PrtScn") */
+                static unsigned nref;
+                char rnm[32];
+                _snprintf_s(rnm, sizeof rnm, _TRUNCATE, "w559ref_%02u", ++nref);
+                sb_render_shot_name(rnm, g_swap_res);
+            }
         }
         sb_render_present_raw();
         sb_ctx_leave();
@@ -2302,6 +2398,7 @@ int sb_render_pause_jpg(const char *path, unsigned *ow, unsigned *oh)
  * Nur das Client-Bild, nie der Desktop. */
 static ID3D11Texture2D *g_snap_stg;
 static int g_snap_st, g_snap_wait;       /* 0 frei, 1 gewuenscht, 2 Kopie unterwegs */
+static int g_snap_fx;                    /* W559 SHOT-POSTFX: 1 = mit der Nachbearbeitungskette (wie gezeigt) */
 static WCHAR g_snap_path[800];
 static volatile LONG g_snap_busy;        /* 1 = Wunsch bis Datei fertig */
 static volatile LONG g_snap_res;         /* 0 offen, 1 ok, -1 Fehler (einmal geliefert) */
@@ -2348,7 +2445,7 @@ static void sb_snap_fail(const char *why)
 }
 
 /* path: utf8 = 1 UTF-8 (Fotoordner), 0 = ANSI wie sb_render_pause_jpg (Feedback-Ordner). 0 = belegt/ungueltig. */
-int sb_render_snap_async(const char *path, int utf8)
+int sb_render_snap_async(const char *path, int utf8, int fx)
 {
     if (!path || !g_dev) { return 0; }
     if (InterlockedCompareExchange(&g_snap_busy, 1, 0) != 0) { return 0; }
@@ -2357,6 +2454,7 @@ int sb_render_snap_async(const char *path, int utf8)
         return 0;
     }
     InterlockedExchange(&g_snap_res, 0);
+    g_snap_fx = fx ? 1 : 0; /* W559 */
     g_snap_st = 1;
     return 1;
 }
@@ -2419,7 +2517,12 @@ void sb_render_snap_tick(void)
             sb_snap_fail("keine Staging-Textur");
             return;
         }
-        ID3D11DeviceContext_CopyResource(g_ctx, (ID3D11Resource *)g_snap_stg, res);
+        {
+            /* W559: g_rtv ist hier (Anfang des Spiel-Presents) in beiden Wegen das Bild VOR der Nachbearbeitung */
+            ID3D11Resource *pc = g_snap_fx ? sb_render_post_copy(res) : NULL;
+            ID3D11DeviceContext_CopyResource(g_ctx, (ID3D11Resource *)g_snap_stg, pc ? pc : res);
+            if (g_snap_fx) { HLOG_I("SHOT: Netzspiel-Bild %s", pc ? "wie gezeigt (Nachbearbeitungskette)" : "ohne Nachbearbeitung (keine aktiv)"); }
+        }
         ID3D11Resource_Release(res);
         g_snap_st = 2;
         g_snap_wait = 0;

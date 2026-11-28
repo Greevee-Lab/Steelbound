@@ -20,6 +20,7 @@
  *
  * Alles laeuft auf dem Spiel-/Render-Thread (Presents, Swaps, Hooks); der
  * UI-Thread meldet nur Tasten (Interlocked). */
+#include "loc_lobbywidget.h" /* W541 */
 #include "render_int.h"
 #include "sb_profile.h" /* W229 SBA() */
 #include "render_qa.h"
@@ -247,6 +248,7 @@ static void ph_key_name(wchar_t *o, size_t cap)
 int sb_phud_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 {
     if (sb_nhud_wndproc(w, msg, wp, lp)) { return 1; } /* W374: F3 */
+    if (loc_lobbywidget_wndproc(w, msg, wp, lp)) { return 1; } /* W541: Taste der Hauptmenue-Uebersicht (nur LoC-Menues) */
     if (ph_vk < 0) { InterlockedExchange(&ph_vk, ph_parse_key(g_cfg.perf_hud_key)); }
     if (ph_vk <= 0 || (WPARAM)ph_vk != wp) { return 0; }
     if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
@@ -1738,7 +1740,14 @@ static int ph_tex_upload(void)
 static void sb_phud_draw_perf(ID3D11RenderTargetView *rtv, int save, unsigned *rect);
 
 /* W374: F2-Panel, danach das F3-Panel (weicht dem F2-Panel aus) */
+static void sb_phud_draw_w564(ID3D11RenderTargetView *rtv, int save);
 void sb_phud_draw(ID3D11RenderTargetView *rtv, int save)
+{
+    const ovs_theme_t *sc = ovs_theme_scope(OVS_SKIN_CHROMA); /* W564: F2 bleibt immer im gruenen Look (Nutzer 28.11.) */
+    sb_phud_draw_w564(rtv, save);
+    ovs_theme_unscope(sc);
+}
+static void sb_phud_draw_w564(ID3D11RenderTargetView *rtv, int save)
 {
     unsigned rect[4] = { 0, 0, 0, 0 };
     if (ph_vis) { sb_phud_draw_perf(rtv, save, rect); }
@@ -1750,7 +1759,14 @@ static unsigned ph_rect[4]; /* W467: Flaeche des zuletzt gezeichneten F2-Panels 
 /* W467 OVERLAY-UNIFY: F2/F3 zeichnen als letzte (ueber den LoC-Panels). Damit Netzpanel, Replay-Hilfe und Widget ihnen
  * im Belegungsplan trotzdem ausweichen, melden sie vor allen anderen die Flaeche des letzten Bildes an (ein Bild alt,
  * beim Zeichnen ersetzt dieselbe Anmeldung sie). */
+static void sb_phud_layout_pre_w564(void);
 void sb_phud_layout_pre(void)
+{
+    const ovs_theme_t *sc = ovs_theme_scope(OVS_SKIN_CHROMA); /* W564: F2 bleibt immer im gruenen Look (Nutzer 28.11.) */
+    sb_phud_layout_pre_w564();
+    ovs_theme_unscope(sc);
+}
+static void sb_phud_layout_pre_w564(void)
 {
     if (ph_vis && ph_rect[2] && ph_rect[3]) { ovs_layout_claim(OVS_SLOT_PERF, ph_rect[0], ph_rect[1], ph_rect[2], ph_rect[3]); }
     if (sb_nhud_visible()) { sb_nhud_layout_pre(); }
@@ -1806,7 +1822,15 @@ static void ph_gdi_swap(ovs_canvas_t *o)
     *o = t;
 }
 
+static int sb_phud_vr_panel_w564(ID3D11ShaderResourceView **srv, unsigned *tw, unsigned *th, float *uw, float *uh);
 int sb_phud_vr_panel(ID3D11ShaderResourceView **srv, unsigned *tw, unsigned *th, float *uw, float *uh)
+{
+    const ovs_theme_t *sc = ovs_theme_scope(OVS_SKIN_CHROMA); /* W564: F2 bleibt immer im gruenen Look (Nutzer 28.11.) */
+    int r = sb_phud_vr_panel_w564(srv, tw, th, uw, uh);
+    ovs_theme_unscope(sc);
+    return r;
+}
+static int sb_phud_vr_panel_w564(ID3D11ShaderResourceView **srv, unsigned *tw, unsigned *th, float *uw, float *uh)
 {
     LONGLONG now;
     if (!ph_init || !ph_vis || !g_dev || !g_ctx) { return 0; }

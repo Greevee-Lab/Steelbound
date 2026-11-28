@@ -266,6 +266,13 @@ void sb_vr_recenter(const char *why)
     InterlockedExchange(&vr_rc_req, 1);
 }
 
+/* W560: 1 = VR laeuft (Vorschau oder OpenXR); Hook nimmt dann die als
+ * vr_recenter belegten Original-Controller-Tasten aus dem Spiel. */
+int sb_vr_active(void)
+{
+    return vr_mode != 0;
+}
+
 /* ---------- Augenziel ---------- */
 
 static int vr_ensure_target(unsigned w, unsigned h)

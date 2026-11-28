@@ -446,8 +446,8 @@ void alpha_gui_selftest(const char *client_override, int *pass, int *fail)
         }
         if (ok && (nav_next(P_ADV, 1) != P_PLAY || nav_next(P_ALPHA, 1) != P_PLAY || /* W397: nicht im Zyklus */
                    nav_next(P_PLAY, -1) != P_ADV || gui_page_from_name("alpha") != P_ALPHA ||
-                   gui_page_from_name("tools") != P_ALPHA || /* W301: neuer Name + alter Alias */
-                   strcmp(gui_page_key(P_ALPHA), "tools") != 0)) {
+                   gui_page_from_name("testtools") != P_ALPHA || /* W301: neuer Name + alter Alias; W573: testtools */
+                   strcmp(gui_page_key(P_ALPHA), "testtools") != 0)) {
             ok = 0;
             strcpy_s(why, sizeof why, "Navigation/Name");
         }

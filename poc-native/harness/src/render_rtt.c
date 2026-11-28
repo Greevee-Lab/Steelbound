@@ -10,6 +10,7 @@
 #include <stdlib.h>
 
 rtt_entry_t g_rtt[RTT_MAX];
+extern unsigned g_rtt_dsrv_n[5], g_rtt_shadow_new, g_rtt_shadow_pass; /* DIAG(W542 ISSUE-133), sb_rtt_shadow_stat */
 int g_rtt_n;
 /* W204 DRAW-OPT: a missing bit proves that this address was never an RT.
  * Keep old bits on release/reuse: collisions only cost a normal lookup.
@@ -120,7 +121,8 @@ static int rtt_ensure(int idx);
 static unsigned rtt_scale_for(unsigned w, unsigned h, unsigned fmt, unsigned surf)
 {
     unsigned n, xf = (fmt >> 8) & 0xFFu, mn = (unsigned)(g_cfg.rt_scale_min > 0 ? g_cfg.rt_scale_min : 1);
-    if (g_cfg.rt_scale == 1) { return 1u; }
+    int monq = g_cfg.monitor_quality >= 1; /* W539 MONITOR-Q: Monitor-RTs (256..512; SB Haupt-/Sub-Monitor, LoC Lock-on-Kamera) immer 4x */
+    if (g_cfg.rt_scale == 1 && !monq) { return 1u; }
     if (loc_render_vismap(surf, NULL, NULL)) { return 1u; } /* W311: LoC-Sichtkarte liest die CPU (1:1) */
     if (loc_render_insignia_rt(surf)) { return 1u; } /* W422: Stift-RT des Insignien-Editors (CPU liest/loescht, 1:1) */
     if (w < mn || h < mn || w > 512u || h > 512u) { return 1u; }
@@ -133,6 +135,7 @@ static unsigned rtt_scale_for(unsigned w, unsigned h, unsigned fmt, unsigned sur
     if (n < 1u) { n = 1u; }
     if (n > 4u) { n = 4u; }
     if (g_rt_dyn && n >= 2u) { n = g_rt_dyn; } /* W146 rt_scale_dyn: aktueller Faktor */
+    if (monq) { n = 4u; } /* W539: Hauptmonitor/FRONT VIEW (Welt- und Kompositions-RT) in 4x, unabhaengig von rt_scale */
     return n;
 }
 
@@ -140,6 +143,7 @@ static unsigned rtt_scale_for(unsigned w, unsigned h, unsigned fmt, unsigned sur
 unsigned sb_rtt_base_factor(void)
 {
     unsigned n;
+    if (g_cfg.monitor_quality >= 1) { return 4u; } /* W539 MONITOR-Q (wie rtt_scale_for) */
     if (g_cfg.rt_scale == 1) { return 1u; }
     n = g_cfg.rt_scale >= 2 ? (unsigned)g_cfg.rt_scale : (g_bb_h + 639u) / 640u;
     return n < 1u ? 1u : (n > 4u ? 4u : n);
@@ -212,6 +216,10 @@ static void rtt_shadow_rs(int on, float zscale)
         rd.DepthClipEnable = TRUE;
         rd.SlopeScaledDepthBias = sl.f;
         rd.DepthBias = (INT)(of.f / (zscale > 0.0f ? zscale : 1.0f) * 16777215.0f + 0.5f); /* D24-Einheiten */
+        if (g_sba_loc && g_cfg.loc_shadow_bias_test > 0) { /* TEST(W553): Polygon-Offset x N/16 (Messung Bodenkippen) */
+            rd.SlopeScaledDepthBias *= (float)g_cfg.loc_shadow_bias_test / 16.0f;
+            rd.DepthBias = (INT)((float)rd.DepthBias * (float)g_cfg.loc_shadow_bias_test / 16.0f);
+        }
         if (FAILED(ID3D11Device_CreateRasterizerState(g_dev, &rd, &g_rs_shadow))) { g_rs_shadow = NULL; }
         if (nlog < 8u) {
             nlog++;
@@ -1364,6 +1372,57 @@ static void rtt_session_end(unsigned surf, const char *why)
     rtt_bind_bb();
 }
 
+/* FIX(W553 GROUND-FLICKER, loc_shadow_dedupe): Der Schattenpuffer wird ueber die Datenadresse gefunden
+ * (sb_rtt_depth_srv). Zwei lebende Tiefenpuffer teilen sich keinen Speicher; ein zweiter Tiefen-Eintrag
+ * mit derselben Adresse ist der Puffer einer frueheren Szene (Titel-Demo, voriges Match), den das Spiel
+ * freigegeben hat. W124 (veraltet bei gleicher Adresse) nimmt Tiefen-Eintraege aus; die Suche nahm den
+ * ersten Treffer -> eingefrorene Tiefe einer anderen Szene gegen das aktuelle Sonnenlicht. Hier: alle
+ * anderen Tiefen-Eintraege mit dieser Adresse freigeben. Nur LoC (SB unveraendert). Rueckgabe: Anzahl. */
+unsigned g_rtt_shadow_dup, g_rtt_shadow_relabel; /* DIAG(W553): Zaehler fuer LOCSHADOW stat */
+unsigned g_trc_draw[2], g_trc_clr[2], g_trc_look[2], g_trc_k[2], g_trc_vp[2], g_trc_sfn[2], g_trc_sfv; /* DIAG(W553) loc_shadow_trace: je Bild, [0] = 1800^2, [1] = 512^2 */
+static char g_trc_seq[48]; static unsigned g_trc_seqn; /* DIAG(W553): Reihenfolge der Schatten-Ereignisse je Bild */
+static void trc_ev(char e) { if (!g_cfg.loc_shadow_trace) { return; } if (g_trc_seqn && g_trc_seq[g_trc_seqn - 1u] == e) { return; } if (g_trc_seqn + 1u < sizeof g_trc_seq) { g_trc_seq[g_trc_seqn++] = e; g_trc_seq[g_trc_seqn] = 0; } }
+static unsigned rtt_shadow_dedupe(int idx, unsigned data)
+{
+    unsigned n = 0;
+    int j;
+    if (!g_sba_loc || !g_cfg.loc_shadow_dedupe || !data) { return 0; }
+    for (j = 0; j < g_rtt_n; j++) {
+        if (j == idx || !g_rtt[j].isdepth || g_rtt[j].data != data) { continue; }
+        {
+            static unsigned nlog;
+            if (nlog < 16u) {
+                nlog++;
+                HLOG_I("LOCSHADOW alt freigegeben (W553): slot %d surf=0x%X data=0x%X %ux%u zuletzt f=%u -> lebend slot %d surf=0x%X f=%u",
+                       j, g_rtt[j].surf, data, g_rtt[j].w, g_rtt[j].h, g_rtt[j].lastset ? g_rtt[j].lastset - 1u : 0u,
+                       idx, g_rtt[idx].surf, g_present_no);
+            }
+        }
+        if (g_rtt_bound == j) { rtt_bind_bb(); }
+        if (g_rtt_cur == j) { g_rtt_cur = -1; }
+        rtt_release_entry(j); /* Slot frei (surf 0, lastset 0) -> naechste Verdraengung nimmt ihn */
+        n++;
+    }
+    g_rtt_shadow_dup += n;
+    return n;
+}
+
+/* TEST(W553) loc_shadow_dup_test=F: stellt den Feldzustand nach (Puffer einer frueheren Szene mit derselben
+ * Datenadresse in einem kleineren Slot). Einmal ab Spiel-Bild F: der lebende 1800^2-Eintrag bekommt einen
+ * Kopf, den das Spiel nie setzt (= "fruehere Szene", Inhalt ab jetzt eingefroren); der naechste Tiefenpass
+ * legt einen neuen Eintrag in einem groesseren Slot an. Nur Schalter, Standard 0. */
+static int g_rtt_duptest_old = -1;
+static int rtt_shadow_duptest(int idx)
+{
+    if (!g_cfg.loc_shadow_dup_test || g_rtt_duptest_old != -1 || idx < 0 || g_rtt[idx].w < 1024u ||
+        g_present_no < (unsigned)g_cfg.loc_shadow_dup_test) { return 0; }
+    g_rtt[idx].surf ^= 0x40000000u; /* Kopf nie wieder gesetzt */
+    g_rtt_duptest_old = idx;
+    HLOG_I("LOCSHADOW TEST dup (W553): slot %d data=0x%X wird fruehere Szene (eingefroren) f=%u", idx, g_rtt[idx].data,
+           g_present_no);
+    return 1;
+}
+
 void sb_rtt_on_set_target(unsigned surf, unsigned depth, unsigned caller)
 {
     static unsigned seen[64], nseen;
@@ -1417,10 +1476,33 @@ void sb_rtt_on_set_target(unsigned surf, unsigned depth, unsigned caller)
          * BERICHT W36). Die Tiefenflaeche wird ein eigenes RT (Schluessel =
          * Tiefen-Surface), ihre Tiefe sampelt der Shading-Pfad als Stufe 1
          * (sb_rtt_depth_srv). Sonst wie bisher (Dummy-Tiefenpass). */
+        int fresh = -1, lo = -1; /* W553 */
+        static int duptest_placed;
         idx = rtt_find(depth);
         if (idx >= 0 && !g_rtt[idx].isdepth) { idx = -1; }
+        if (idx >= 0 && rtt_shadow_duptest(idx)) { idx = -1; } /* TEST(W553) */
+        if (idx >= 0 && g_sba_loc && g_cfg.loc_shadow_dedupe &&
+            (g_rtt[idx].data != data || g_rtt[idx].w != w || g_rtt[idx].h != h)) {
+            /* FIX(W553): gleicher Kopf, neue Datenadresse bzw. Groesse (Spiel hat den Puffer neu angelegt, Kopf-Speicher
+             * wiederverwendet) - wie W124 beim Farbziel neu anlegen. Vorher blieb die alte Adresse im Eintrag: die
+             * Suche ueber die neue Adresse fand ihn nicht bzw. einen eingefrorenen Eintrag einer frueheren Szene. */
+            static unsigned nrl;
+            if (nrl < 16u) {
+                nrl++;
+                HLOG_I("LOCSHADOW Kopf neu belegt (W553): slot %d surf=0x%X data 0x%X->0x%X %ux%u->%ux%u f=%u", idx, depth,
+                       g_rtt[idx].data, data, g_rtt[idx].w, g_rtt[idx].h, w, h, g_present_no);
+            }
+            g_rtt_shadow_relabel++;
+            if (g_rtt_bound == idx) { rtt_bind_bb(); }
+            if (g_rtt_cur == idx) { g_rtt_cur = -1; }
+            rtt_release_entry(idx);
+            fresh = idx;
+            idx = -1;
+        }
+        if (g_rtt_duptest_old >= 0 && !duptest_placed) { lo = g_rtt_duptest_old; duptest_placed = 1; } /* TEST(W553) */
         if (idx < 0) {
-            if (g_rtt_n < RTT_MAX) { idx = g_rtt_n++; }
+            if (fresh >= 0) { idx = fresh; }
+            else if (g_rtt_n < RTT_MAX) { idx = g_rtt_n++; }
             else if (g_cfg.rtt_stale) {
                 /* FIX(W466): volle Tabelle (LoC: 64 Lobby-RTs) -> wie der normale Weg einen veralteten bzw.
                  * den am laengsten nicht gerenderten Eintrag verdraengen. Vorher: goto shadow_fail mit
@@ -1428,7 +1510,7 @@ void sb_rtt_on_set_target(unsigned surf, unsigned depth, unsigned caller)
                  * auswertbar (LoC-Cockpit-Mission ohne Schatten). */
                 int j, best = -1;
                 for (j = 0; j < RTT_MAX; j++) {
-                    if (j == g_rtt_bound || j == g_rtt_cur) { continue; }
+                    if (j == g_rtt_bound || j == g_rtt_cur || j <= lo) { continue; } /* lo: TEST(W553) Slot hinter dem alten */
                     if (best < 0 || (g_rtt[j].stale && !g_rtt[best].stale) ||
                         (g_rtt[j].stale == g_rtt[best].stale && g_rtt[j].lastset < g_rtt[best].lastset)) { best = j; }
                 }
@@ -1451,9 +1533,12 @@ void sb_rtt_on_set_target(unsigned surf, unsigned depth, unsigned caller)
                                     (zf == 0x2Cu || zf == 0x30u) ? 65535.0f :
                                     (zf == 0x2Au || zf == 0x2Eu) ? 16777215.0f : 1.0f;
             }
+            g_rtt_shadow_new++; /* DIAG(W542) */
             HLOG_I("RTT Schattenpuffer: depth=0x%X data=0x%X %ux%u fmt=0x%08X caller=0x%X f=%u (slot %d)",
                    depth, data, w, h, fmt, caller, g_present_no, idx);
         }
+        (void)rtt_shadow_dedupe(idx, data); /* FIX(W553) */
+        trc_ev(w >= 1024u ? 'S' : 's'); /* DIAG(W553) */
         surf = depth;
         goto have_entry;
     }
@@ -1675,6 +1760,15 @@ void rtt_note_draw(unsigned prim, unsigned n, int rhw, unsigned xptr)
             g_rtt[c].vph = g_vp_game.h;
         }
         if (g_rtt[c].isdepth && g_rtt_bound == c) { sb_ctx_enter(); rtt_shadow_rs(1, g_rtt[c].zscale); sb_ctx_leave(); } /* W100: Polygon-Offset je Draw */
+        if (g_rtt[c].isdepth) { g_rtt_shadow_pass++; } /* DIAG(W542): Tiefenpass-Draws in den Schattenpuffer */
+        if (g_rtt[c].isdepth) { /* DIAG(W553) loc_shadow_trace */
+            int q = g_rtt[c].w >= 1024u ? 0 : 1;
+            g_trc_draw[q]++;
+            trc_ev(q ? 'd' : 'D');
+            g_trc_k[0] = *(volatile unsigned *)(uintptr_t)(SBA(0x21AAB0u) + 77u * 4u);
+            g_trc_k[1] = *(volatile unsigned *)(uintptr_t)(SBA(0x21AAB0u) + 78u * 4u);
+            g_trc_vp[q] = (g_vp_game.w << 16) | (g_vp_game.h & 0xFFFFu);
+        }
         if (g_rtt[c].isdepth) { /* RENDER-QA3 (W100): z-Skala des Tiefenpasses (c[-38].z, Spiegel 0x21BCA8 + 58*16) */
             float zs = 0.0f;
             __try { zs = *(volatile float *)(uintptr_t)(SBA(0x21BCA8u) + 58u * 16u + 8u); }
@@ -1697,21 +1791,165 @@ ID3D11ShaderResourceView *sb_rtt_depth_srv(unsigned xptr, unsigned *w, unsigned 
     unsigned tf = 0;
     __try { data = *(unsigned *)(uintptr_t)(xptr + 4); tf = (*(unsigned *)(uintptr_t)(xptr + 0xCu) >> 8) & 0xFFu; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return NULL; }
-    if (!data) { return NULL; }
+    if (!data) { g_rtt_dsrv_n[1]++; return NULL; }
     /* FIX(W466 LOC-ENHANCED-2): LoC legt den 1800^2-Schattenpuffer und das 256^2-Glow-Ziel auf dieselbe
      * Datenadresse (0x5718000). Nur Texturen im Tiefenformat (0x2A..0x31) sind der Schattenpuffer; ein
      * Farbtextur-Zugriff (Glow in der Komposition) bekam sonst die Tiefe -> Bild weiss. SB: Schattenpuffer
      * ist LIN_F16 0x31, Bedingung dort immer erfuellt. */
-    if (g_sba_loc && (tf < 0x2Au || tf > 0x31u)) { return NULL; }
+    if (g_sba_loc && (tf < 0x2Au || tf > 0x31u)) { g_rtt_dsrv_n[2]++; return NULL; }
+    if (g_sba_loc && g_cfg.loc_shadow_dedupe) {
+        /* FIX(W553): bei mehreren Treffern den zuletzt gerenderten (vorher: kleinster Slot = ggf. Puffer einer
+         * frueheren Szene, eingefroren). Nach rtt_shadow_dedupe gibt es normal nur einen. */
+        int best = -1;
+        for (i = 0; i < g_rtt_n; i++) {
+            if (g_rtt[i].isdepth && g_rtt[i].data == data && g_rtt[i].dsrv &&
+                (best < 0 || g_rtt[i].lastset > g_rtt[best].lastset)) { best = i; }
+        }
+        if (best >= 0) {
+            i = best;
+            g_trc_look[g_rtt[i].w >= 1024u ? 0 : 1]++; trc_ev(g_rtt[i].w >= 1024u ? 'L' : 'l'); /* DIAG(W553) */
+            if (w) { *w = g_rtt[i].w; }
+            if (h) { *h = g_rtt[i].h; }
+            if (zscale) { *zscale = g_rtt[i].zscale; }
+            g_rtt_dsrv_n[0]++;
+            if (g_rtt[i].lastset + 64u < g_present_no) { g_rtt_dsrv_n[4]++; }
+            return g_rtt[i].dsrv;
+        }
+        g_rtt_dsrv_n[3]++;
+        return NULL;
+    }
     for (i = 0; i < g_rtt_n; i++) {
         if (g_rtt[i].isdepth && g_rtt[i].data == data && g_rtt[i].dsrv) {
             if (w) { *w = g_rtt[i].w; }
             if (h) { *h = g_rtt[i].h; }
             if (zscale) { *zscale = g_rtt[i].zscale; }
+            g_rtt_dsrv_n[0]++;
+            if (g_rtt[i].lastset + 64u < g_present_no) { g_rtt_dsrv_n[4]++; } /* Puffer seit > 64 Bildern nicht gerendert */
             return g_rtt[i].dsrv;
         }
     }
+    g_rtt_dsrv_n[3]++;
     return NULL;
+}
+
+/* DIAG(W553) loc_shadow_trace: Tiefenpass-Draws mit grosser Bildflaeche (NDC-Rechteck > 1/4 des Ziels) je Bild im
+ * Fenster loggen (Vertexzahl, Primitiv, VS-Handle, Rechteck, z/w- und w-Bereich, erste Vertices). Nur Geometrie. */
+void sb_rtt_shtrc_draw(const im_vertex_t *v, unsigned n, unsigned prim, int rhw)
+{
+    static unsigned lf, nl;
+    float x0 = 1e30f, x1 = -1e30f, y0 = 1e30f, y1 = -1e30f, z0 = 1e30f, z1 = -1e30f, w0 = 1e30f, w1 = -1e30f;
+    unsigned i, f = g_present_no;
+    if (!v || !n || f < (unsigned)g_cfg.loc_shadow_trace || f >= (unsigned)g_cfg.loc_shadow_trace + 4000u) { return; }
+    if (f != lf) { lf = f; nl = 0; }
+    if (nl >= 12u) { return; }
+    for (i = 0; i < n; i++) {
+        float w = v[i].pos[3], iw = (w != 0.0f && !rhw) ? 1.0f / w : 1.0f;
+        float x = v[i].pos[0] * iw, y = v[i].pos[1] * iw, z = v[i].pos[2] * iw;
+        if (x < x0) { x0 = x; } if (x > x1) { x1 = x; }
+        if (y < y0) { y0 = y; } if (y > y1) { y1 = y; }
+        if (z < z0) { z0 = z; } if (z > z1) { z1 = z; }
+        if (w < w0) { w0 = w; } if (w > w1) { w1 = w; }
+    }
+    { float tw = rhw ? (float)g_rtt[g_rtt_bound].w : 2.0f, th = rhw ? (float)g_rtt[g_rtt_bound].h : 2.0f;
+      if ((x1 - x0) * (y1 - y0) < 0.25f * tw * th) { return; } }
+    nl++;
+    HLOG_I("LOCSHDRAW f=%u n=%u prim=%u rhw=%d vs=0x%X x=%.3f..%.3f y=%.3f..%.3f z=%.4f..%.4f w=%.3f..%.3f v0=(%.2f %.2f %.4f %.3f)",
+           f, n, prim, rhw, g_im_shader, x0, x1, y0, y1, z0, z1, w0, w1, v[0].pos[0], v[0].pos[1], v[0].pos[2], v[0].pos[3]);
+}
+
+/* DIAG(W553) loc_shadow_dump=F, loc_shadow_dump_n=N: Tiefe des zuletzt gerenderten 1800^2-Schattenpuffers am Bildende der
+ * Spiel-Bilder F..F+N-1 als PGM (450x450, jedes 4. Texel) nach <out>/shots/lsd_<f>_{v,n}.pgm: v = voller Bereich 0..1,
+ * n = Fernbereich 0,98..1 gespreizt. Nur Bildinhalt des Puffers, keine Eingaben. */
+static void rtt_shadow_dump(unsigned f)
+{
+    int i, best = -1;
+    ID3D11Resource *res = NULL;
+    ID3D11Texture2D *st = NULL;
+    D3D11_TEXTURE2D_DESC dd;
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (!g_cfg.loc_shadow_dump || f < (unsigned)g_cfg.loc_shadow_dump ||
+        f >= (unsigned)g_cfg.loc_shadow_dump + (unsigned)(g_cfg.loc_shadow_dump_n > 0 ? g_cfg.loc_shadow_dump_n : 1)) { return; }
+    for (i = 0; i < g_rtt_n; i++) {
+        if (g_rtt[i].isdepth && g_rtt[i].dsrv && g_rtt[i].w >= 1024u && (best < 0 || g_rtt[i].lastset > g_rtt[best].lastset)) { best = i; }
+    }
+    if (best < 0 || !g_dev || !g_ctx) { return; }
+    ID3D11View_GetResource((ID3D11View *)g_rtt[best].dsrv, &res);
+    if (!res) { return; }
+    ID3D11Texture2D_GetDesc((ID3D11Texture2D *)res, &dd);
+    dd.Usage = D3D11_USAGE_STAGING; dd.BindFlags = 0; dd.CPUAccessFlags = D3D11_CPU_ACCESS_READ; dd.MiscFlags = 0;
+    if (SUCCEEDED(ID3D11Device_CreateTexture2D(g_dev, &dd, NULL, &st)) && st) {
+        sb_ctx_enter();
+        ID3D11DeviceContext_CopyResource(g_ctx, (ID3D11Resource *)st, res);
+        if (SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)st, 0, D3D11_MAP_READ, 0, &m))) {
+            unsigned ow = dd.Width / 4u, oh = dd.Height / 4u, x, y, q, nmax = 0, nmin = 0xFFFFFFu;
+            unsigned char *pv = (unsigned char *)malloc((size_t)ow * oh), *pn = (unsigned char *)malloc((size_t)ow * oh);
+            if (pv && pn) {
+                char nm[1200];
+                FILE *fp;
+                for (y = 0; y < oh; y++) {
+                    const unsigned *row = (const unsigned *)((const unsigned char *)m.pData + (size_t)(y * 4u) * m.RowPitch);
+                    for (x = 0; x < ow; x++) {
+                        unsigned dz = row[x * 4u] & 0xFFFFFFu;
+                        double dn = (double)dz / 16777215.0;
+                        if (dz > nmax) { nmax = dz; }
+                        if (dz < nmin) { nmin = dz; }
+                        pv[y * ow + x] = (unsigned char)(dn * 255.0 + 0.5);
+                        dn = (dn - 0.98) / 0.02;
+                        pn[y * ow + x] = (unsigned char)(dn < 0.0 ? 0 : dn > 1.0 ? 255 : dn * 255.0 + 0.5);
+                    }
+                }
+                for (q = 0; q < 2u; q++) {
+                    _snprintf_s(nm, sizeof nm, _TRUNCATE, "%s/shots/lsd_%06u_%c.pgm", hcfg_out_dir(), f, q ? 'n' : 'v');
+                    if (fopen_s(&fp, nm, "wb") == 0 && fp) {
+                        fprintf(fp, "P5\n%u %u\n255\n", ow, oh);
+                        fwrite(q ? pn : pv, 1, (size_t)ow * oh, fp);
+                        fclose(fp);
+                    }
+                }
+                HLOG_I("LOCSHADOW dump f=%u slot %d %ux%u min=%.6f max=%.6f lastset=%u", f, best, dd.Width, dd.Height,
+                       (double)nmin / 16777215.0, (double)nmax / 16777215.0, g_rtt[best].lastset);
+            }
+            free(pv); free(pn);
+            ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)st, 0);
+        }
+        sb_ctx_leave();
+        ID3D11Texture2D_Release(st);
+    }
+    ID3D11Resource_Release(res);
+}
+
+/* DIAG(W542 ISSUE-133/130): Zeile LOCSHADOW stat alle 200 Spielbilder (nur LoC mit Spielschatten, nur Zaehler). Zeigt im
+ * Feedback-Log, ob der Schattenvergleich der Welt in Bildern ohne Schattenpuffer lief (Boden kippt dann gemeinsam). */
+unsigned g_rtt_dsrv_n[5], g_rtt_shadow_new, g_rtt_shadow_pass;
+void sb_rtt_shadow_stat(unsigned f)
+{
+    static unsigned fr, fr_miss, fr_old, fr_nopass, last[5], last_pass;
+    unsigned d[5], k, pass;
+    if (!g_sba_loc || !g_cfg.shading || !g_cfg.shade_shadow) { return; }
+    if (g_cfg.loc_shadow_dump) { rtt_shadow_dump(f); } /* DIAG(W553) */
+    if (g_cfg.loc_shadow_trace > 0 && f >= (unsigned)g_cfg.loc_shadow_trace && f < (unsigned)g_cfg.loc_shadow_trace + 4000u) {
+        /* DIAG(W553) loc_shadow_trace=F: je Spiel-Bild (4000 ab F) Tiefenpass-Draws/Clears/Abfragen je Puffer, Polygon-Offset,
+         * Viewport des Tiefenpasses - nur Zaehler/Zustandswerte, keine Eingaben */
+        HLOG_I("LOCSHTRC f=%u d=%u/%u c=%u/%u l=%u/%u k=%08X/%08X vp=%ux%u/%ux%u sf=%u/%u(%X) seq=%s", f, g_trc_draw[0], g_trc_draw[1],
+               g_trc_clr[0], g_trc_clr[1], g_trc_look[0], g_trc_look[1], g_trc_k[0], g_trc_k[1], g_trc_vp[0] >> 16,
+               g_trc_vp[0] & 0xFFFFu, g_trc_vp[1] >> 16, g_trc_vp[1] & 0xFFFFu, g_trc_sfn[0], g_trc_sfn[1], g_trc_sfv, g_trc_seq);
+    }
+    memset(g_trc_draw, 0, sizeof g_trc_draw); memset(g_trc_clr, 0, sizeof g_trc_clr); memset(g_trc_look, 0, sizeof g_trc_look); memset(g_trc_sfn, 0, sizeof g_trc_sfn); g_trc_seqn = 0; g_trc_seq[0] = 0;
+    for (k = 0; k < 5u; k++) { d[k] = g_rtt_dsrv_n[k] - last[k]; last[k] = g_rtt_dsrv_n[k]; }
+    pass = g_rtt_shadow_pass - last_pass; last_pass = g_rtt_shadow_pass;
+    if (!d[0] && !d[1] && !d[3]) { return; } /* Bild ohne Schattenpuffer-Abfrage (Menue; Format = Farbziel, W466) */
+    fr++;
+    if (d[1] || d[3]) { fr_miss++; } /* Schattenstufe ohne Tiefen-SRV: Boden ohne Schattenvergleich */
+    if (d[4]) { fr_old++; }
+    if (!pass) { fr_nopass++; }
+    if (fr >= 200u) {
+        HLOG_I("LOCSHADOW stat: f=%u Bilder mit Schattenpuffer=%u davon ohne Puffer=%u Puffer alt=%u ohne Tiefenpass=%u | "
+               "Abfragen ok=%u ohne-Daten=%u Farbziel=%u kein-Eintrag=%u alt=%u | Puffer angelegt=%u (W542) | "
+               "alte Doppel freigegeben=%u Kopf neu belegt=%u dedupe=%d (W553)",
+               f, fr, fr_miss, fr_old, fr_nopass, g_rtt_dsrv_n[0], g_rtt_dsrv_n[1], g_rtt_dsrv_n[2], g_rtt_dsrv_n[3],
+               g_rtt_dsrv_n[4], g_rtt_shadow_new, g_rtt_shadow_dup, g_rtt_shadow_relabel, g_cfg.loc_shadow_dedupe);
+        fr = fr_miss = fr_old = fr_nopass = 0;
+    }
 }
 
 void rtt_note_clear(unsigned flags, unsigned color)
@@ -1721,6 +1959,7 @@ void rtt_note_clear(unsigned flags, unsigned color)
     /* W215 rtt_rb_sync=2: Farb-Clear (Xbox 0xF0 je Kanal; D3D11 loescht das ganze
      * Ziel, sb_render_clear) auch im CPU-Schatten der Zellenkarte. */
     if (c >= 0 && c == g_rbc_slot && (flags & (XBX_CLEAR_TARGET | XB_CLEAR_TARGET))) { rbc_clear(color); }
+    if (c >= 0 && c < g_rtt_n && g_rtt[c].isdepth) { g_trc_clr[g_rtt[c].w >= 1024u ? 0 : 1]++; trc_ev(g_rtt[c].w >= 1024u ? 'C' : 'c'); } /* DIAG(W553) */
     if (c >= 0 && c < g_rtt_n && (flags & XB_CLEAR_TARGET)) {
         g_rtt[c].clears++;
         g_rtt[c].clr = color;
@@ -2077,9 +2316,14 @@ have_match:
                                 }
                             }
                         }
-                        _snprintf_s(path, sizeof path, _TRUNCATE,
-                            "%s/shots/rtrd_%d_%ux%u.jpg", hcfg_out_dir(), i,
-                            g_rtt[i].pw, g_rtt[i].ph);
+                        if (g_cfg.rtt_dump > 1) { /* W567: Serien-Dumps je Bild eigene Datei (sonst ueberschrieben) */
+                            _snprintf_s(path, sizeof path, _TRUNCATE, "%s/shots/rtrd_%d_%ux%u_f%06u.jpg", hcfg_out_dir(), i,
+                                        g_rtt[i].pw, g_rtt[i].ph, g_present_no);
+                        } else {
+                            _snprintf_s(path, sizeof path, _TRUNCATE,
+                                "%s/shots/rtrd_%d_%ux%u.jpg", hcfg_out_dir(), i,
+                                g_rtt[i].pw, g_rtt[i].ph);
+                        }
                         sb_render_write_jpg(path, bgr, g_rtt[i].pw, g_rtt[i].ph);
                         HLOG_I("RTT dump #%u: slot %d %ux%u first=0x%08X distinct=%u%s avg=%u f=%u",
                                ndump, i, g_rtt[i].pw, g_rtt[i].ph, first,

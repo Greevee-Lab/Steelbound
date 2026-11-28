@@ -173,6 +173,16 @@ int lctrl_bind_mouse_combo_row(int idx)
            strcmp(kCtrlElems[idx].key, "aim_center") == 0;
 }
 
+/* W560 SMALL-2: Rueckfrage beim Belegen einer Original-Controller-Taste. vr_recenter: Taste wirkt bei
+ * aktivem VR nur als Zentrieren (Client nimmt sie dann aus dem Spiel), sonst Doppelbelegung. */
+const char *lctrl_bind_sbc_warn_key(int idx)
+{
+    if (idx >= 0 && idx < LCTRL_ELEM_N && strcmp(kCtrlElems[idx].key, "vr_recenter") == 0) {
+        return "gui.bind_sbcwarn_vr";
+    }
+    return "gui.bind_sbcwarn";
+}
+
 int lctrl_bind_empty_line_row(int idx)
 {
     return idx >= 0 && idx < LCTRL_ELEM_N &&
@@ -1276,6 +1286,19 @@ static int bind_parse_line(char *line, lctrl_bind_t *b)
         strcpy_s(b->joy[line[3] - '0'], sizeof b->joy[0], spec);
         return -1;
     }
+    if (_stricmp(line, "gear.hyst") == 0) { /* W546 (#124): Hysterese der Gang-Zonen erhalten (0..10) */
+        int h = atoi(eq + 1);
+        b->gear_hyst = h < 0 ? 0 : h > 10 ? 10 : h;
+        return -1;
+    }
+    if (_stricmp(line, "tog.state") == 0) { /* W552 (#127): Belegungsart der Kippschalter erhalten */
+        b->tog_state = lctrl_tog_state_parse(eq + 1);
+        return -1;
+    }
+    if (_stricmp(line, "tog.pulse") == 0) { /* W558: ausdruecklich Taster (Original-Controller-Schalter) erhalten */
+        b->tog_pulse = lctrl_tog_state_parse(eq + 1);
+        return -1;
+    }
     idx = lctrl_bind_elem_index(line);
     if (idx < 0) { return -1; } /* unbekannt: ignorieren */
     val = eq + 1;
@@ -1590,6 +1613,7 @@ int lctrl_helper_axis(int idx)
     return lctrl_bind_elem_index(nm);
 }
 
+static int joy_is_gear_direct(int idx); /* W546: unten (W226) */
 unsigned lctrl_bind_detail_vis(const lctrl_bind_t *b, int idx)
 {
     unsigned v = 0;
@@ -1607,7 +1631,128 @@ unsigned lctrl_bind_detail_vis(const lctrl_bind_t *b, int idx)
     }
     if (axis && !(v & LCTRL_VIS_JOY)) { v |= LCTRL_VIS_JOYHINT; }
     if (lctrl_stick_mode_get(b, idx) >= 0) { v |= LCTRL_VIS_SMODE; } /* W271 */
+    if (joy_is_gear_direct(idx)) { v |= LCTRL_VIS_GEARZ; } /* W546 (#124) */
+    if (lctrl_tog_state_get(b, idx) >= 0) { v |= LCTRL_VIS_TOGM; } /* W552 (#127) */
     return v;
+}
+
+/* W552 (#127) TOGGLE-FOCUS: Belegungsart der Kippschalter (s. Header). */
+static int tog_row(int idx)
+{
+    const char *k;
+    if (idx < 0 || idx >= LCTRL_ELEM_N || kCtrlElems[idx].kind != LCTRL_DIG) { return -1; }
+    k = kCtrlElems[idx].key;
+    if (k[0] == 'b' && k[1] == 'i' && k[2] == '3' && k[3] >= '4' && k[3] <= '8' && !k[4]) { return k[3] - '4'; }
+    return -1;
+}
+
+/* W558 SBC-TOGGLES: Original-Controller-Kippschalter in einem Quelltext ("SBC:TOGFUEL", "KEY:F3+SBC:bi36", ...). */
+static int sbc_switch_name(const char *p, size_t n)
+{
+    static const char *const kSw[] = { "TOGFILTER", "TOGOXYGEN", "TOGFUEL", "TOGBUFFER", "TOGVTLOC", "TOGLOC",
+                                       "BI34", "BI35", "BI36", "BI37", "BI38" };
+    size_t i;
+    for (i = 0; i < sizeof kSw / sizeof kSw[0]; i++) {
+        if (strlen(kSw[i]) == n && _strnicmp(p, kSw[i], n) == 0) { return 1; }
+    }
+    return 0;
+}
+int lctrl_src_sbc_switch(const char *src)
+{
+    const char *p;
+    if (!src) { return 0; }
+    for (p = src; *p; p++) {
+        if ((p == src || p[-1] == '+' || p[-1] == ' ' || p[-1] == ',') && _strnicmp(p, "SBC:", 4) == 0) {
+            const char *nm = p + 4;
+            size_t n = strcspn(nm, "+:, \t");
+            if (sbc_switch_name(nm, n)) { return 1; }
+        }
+    }
+    return 0;
+}
+int lctrl_src_joy_button(const char *src)
+{
+    const char *p;
+    if (!src) { return 0; }
+    for (p = src; *p; p++) {
+        if ((p == src || p[-1] == '+' || p[-1] == ' ' || p[-1] == ',') && _strnicmp(p, "JOY", 3) == 0 &&
+            p[3] >= '0' && p[3] <= '9' && p[4] == ':' && (p[5] == 'B' || p[5] == 'b') && p[6] >= '0' && p[6] <= '9') {
+            return 1;
+        }
+    }
+    return 0;
+}
+int lctrl_bind_tog_note(lctrl_bind_t *b, int idx, const char *src)
+{
+    int t = tog_row(idx);
+    if (!b || t < 0 || !src) { return 0; }
+    if (lctrl_src_sbc_switch(src)) {
+        (void)lctrl_tog_state_set(b, idx, 1); /* Original-Controller-Schalter: "Schalter mit Zustand" anlegen */
+        return 1;
+    }
+    if (lctrl_src_joy_button(src) && lctrl_tog_state_get(b, idx) == 0) { return 2; }
+    return 0;
+}
+unsigned lctrl_tog_auto(const lctrl_bind_t *b)
+{
+    unsigned m = 0;
+    int i;
+    if (!b) { return 0; }
+    for (i = 0; i < LCTRL_ELEM_N; i++) {
+        int t = tog_row(i), a;
+        if (t < 0) { continue; }
+        for (a = 0; a < b->row[i].n_alt && a < LCTRL_ALT_N; a++) {
+            if (lctrl_src_sbc_switch(b->row[i].alt[a])) { m |= 1u << t; }
+        }
+    }
+    return m;
+}
+
+int lctrl_tog_state_get(const lctrl_bind_t *b, int idx)
+{
+    int t = tog_row(idx);
+    unsigned eff;
+    if (!b || t < 0) { return -1; }
+    eff = b->tog_state | (lctrl_tog_auto(b) & ~b->tog_pulse); /* W558: wie der Client (imap_tog_state_eff) */
+    return (eff >> t) & 1u ? 1 : 0;
+}
+
+int lctrl_tog_state_set(lctrl_bind_t *b, int idx, int on)
+{
+    int t = tog_row(idx);
+    if (!b || t < 0) { return 1; }
+    if (on) { b->tog_state |= 1u << t; b->tog_pulse &= ~(1u << t); }
+    else {
+        b->tog_state &= ~(1u << t);
+        /* W558: "Taster" fuer einen Original-Controller-Schalter ausdruecklich merken (sonst automatisch Zustand) */
+        if (lctrl_tog_auto(b) & (1u << t)) { b->tog_pulse |= 1u << t; }
+        else { b->tog_pulse &= ~(1u << t); }
+    }
+    return 0;
+}
+
+void lctrl_tog_state_fmt(unsigned mask, char *out, size_t cap)
+{
+    size_t n = 0;
+    int i;
+    if (!out || cap == 0) { return; }
+    out[0] = '\0';
+    for (i = 0; i < 5; i++) {
+        int r;
+        if (!(mask & (1u << i))) { continue; }
+        r = _snprintf_s(out + n, cap - n, _TRUNCATE, "%s%d", n ? ", " : "", i + 1);
+        if (r < 0) { break; }
+        n += (size_t)r;
+    }
+}
+
+unsigned lctrl_tog_state_parse(const char *s)
+{
+    unsigned m = 0;
+    for (; s && *s; s++) {
+        if (*s >= '1' && *s <= '5') { m |= 1u << (*s - '1'); }
+    }
+    return m;
 }
 
 /* W271 STICK-RELATIVE (s. Header). */
@@ -1796,6 +1941,24 @@ int lctrl_bind_save(const char *path, const lctrl_bind_t *b, const char *base,
             fprintf(f, "%s%s", a ? ", " : "", b->row[i].alt[a]);
         }
         fprintf(f, "\n");
+    }
+    if (b->gear_hyst > 0) { /* W546 (#124): nur mit Ganghebel-Zonen (ohne Zeile bitgleich wie bisher) */
+        fprintf(f, "\n[gear]\ngear.hyst = %d\n", b->gear_hyst > 10 ? 10 : b->gear_hyst);
+    }
+    {
+        unsigned pul = b->tog_pulse & lctrl_tog_auto(b) & 0x1Fu; /* W558: nur fuer Original-Controller-Schalter */
+        if ((b->tog_state & 0x1Fu) || pul) { /* W552 (#127): nur mit Schaltern (Zustand), ohne Zeile bitgleich */
+            char ts[32];
+            fprintf(f, "\n[toggles]\n");
+            if (b->tog_state & 0x1Fu) {
+                lctrl_tog_state_fmt(b->tog_state, ts, sizeof ts);
+                fprintf(f, "tog.state = %s\n", ts);
+            }
+            if (pul) {
+                lctrl_tog_state_fmt(pul, ts, sizeof ts);
+                fprintf(f, "tog.pulse = %s\n", ts);
+            }
+        }
     }
     fclose(f);
     if (err && errcap) { err[0] = '\0'; }
@@ -2816,6 +2979,19 @@ int lcx_build(const lcx_data_t *d, char *out, size_t cap)
         }
         cx_add(&b, "\n");
     }
+    if (d->bind.gear_hyst > 0) { /* W546 (#124) */
+        cx_add(&b, "gear.hyst = %d\n", d->bind.gear_hyst > 10 ? 10 : d->bind.gear_hyst);
+    }
+    if (d->bind.tog_state & 0x1Fu) { /* W552 (#127) */
+        char ts[32];
+        lctrl_tog_state_fmt(d->bind.tog_state, ts, sizeof ts);
+        cx_add(&b, "tog.state = %s\n", ts);
+    }
+    if (d->bind.tog_pulse & lctrl_tog_auto(&d->bind) & 0x1Fu) { /* W558 */
+        char ts[32];
+        lctrl_tog_state_fmt(d->bind.tog_pulse & lctrl_tog_auto(&d->bind) & 0x1Fu, ts, sizeof ts);
+        cx_add(&b, "tog.pulse = %s\n", ts);
+    }
     cx_add(&b, "\n[end]\n");
     return b.full ? 1 : 0;
 }
@@ -3052,6 +3228,22 @@ int lcx_parse(const char *buf, size_t len, lcx_data_t *d, char *err, size_t cap)
                 }
                 if (!ok) { cx_err(err, cap, "gui.cx_err_value", key, lineno); rc = LCX_E_VALUE; break; }
                 _snprintf_s(row, sizeof row, _TRUNCATE, "joy%c = %s\n", key[3], val);
+            } else if (_stricmp(key, "gear.hyst") == 0) { /* W546 (#124): Hysterese 0..10 */
+                int v = -1;
+                if (!cx_int(val, &v) || v < 0 || v > 10) { cx_err(err, cap, "gui.cx_err_value", key, lineno); rc = LCX_E_VALUE; break; }
+                _snprintf_s(row, sizeof row, _TRUNCATE, "gear.hyst = %d\n", v);
+            } else if (_stricmp(key, "tog.state") == 0 || _stricmp(key, "tog.pulse") == 0) {
+                /* W552 (#127) / W558: nur Ziffern 1..5, Komma, Leerzeichen */
+                const char *c;
+                char ts[32];
+                int ok = 1;
+                for (c = val; *c && ok; c++) {
+                    ok = (*c >= '1' && *c <= '5') || *c == ',' || *c == ' ';
+                }
+                if (!ok) { cx_err(err, cap, "gui.cx_err_value", key, lineno); rc = LCX_E_VALUE; break; }
+                lctrl_tog_state_fmt(lctrl_tog_state_parse(val), ts, sizeof ts);
+                _snprintf_s(row, sizeof row, _TRUNCATE, "%s = %s\n",
+                            _stricmp(key, "tog.pulse") == 0 ? "tog.pulse" : "tog.state", ts);
             } else if (strlen(key) < 32 && lctrl_bind_elem_index(key) >= 0) {
                 char *one, *ctx = NULL;
                 size_t rl;
@@ -3192,4 +3384,167 @@ int lcx_missing(const lcx_data_t *d, const ijoy_info_t *list, int n, int sbc_pre
     }
     if (sbc && !sbc_present) { cx_miss_add(out, max, &cnt, LT("gui.cx_sbc_name")); }
     return cnt;
+}
+
+/* ------------------------------------------------------------------ */
+/* W546 (GitHub #124) GEAR-ZONES: Ganghebel aus Zonen einer Achse       */
+/* ------------------------------------------------------------------ */
+static const char *const kGzKey[LCTRL_GZ_N + 1] = { "gear.r", "gear.n", "gear.1", "gear.2", "gear.3", "gear.4", "gear.5" };
+
+void lctrl_gz_default(lctrl_gz_t *g, int slot, int axis)
+{
+    static const int kDef[LCTRL_GZ_N] = { 10, 20, 36, 52, 68, 84 };
+    memset(g, 0, sizeof *g);
+    g->slot = slot;
+    g->axis = axis;
+    g->hyst = 2;
+    memcpy(g->b, kDef, sizeof kDef);
+}
+
+int lctrl_gz_valid(const lctrl_gz_t *g)
+{
+    int k, lo = 0;
+    if (!g || g->slot < 0 || g->slot >= IMAP_JOY_MAX || g->axis < 0 || g->axis >= IJOY_AXES || g->hyst < 0 ||
+        g->hyst > 10) {
+        return 0;
+    }
+    for (k = 0; k <= LCTRL_GZ_N; k++) {
+        int hi = k < LCTRL_GZ_N ? g->b[k] : 100;
+        if (hi - lo < LCTRL_GZ_MINW || hi > 100) { return 0; }
+        lo = hi;
+    }
+    return 1;
+}
+
+int lctrl_gz_detent(lctrl_gz_t *g, int pos)
+{
+    int nlo = pos - LCTRL_GZ_DETENT, nhi = pos + LCTRL_GZ_DETENT, k, rest;
+    lctrl_gz_t t;
+    if (!g || nlo < LCTRL_GZ_MINW || 100 - nhi < 5 * LCTRL_GZ_MINW) { return 1; }
+    t = *g;
+    t.b[0] = nlo;
+    t.b[1] = nhi;
+    rest = 100 - nhi;
+    for (k = 2; k < LCTRL_GZ_N; k++) {
+        t.b[k] = nhi + (rest * (k - 1) + 2) / 5; /* 1..5 gleich breit (gerundet) */
+    }
+    if (!lctrl_gz_valid(&t)) { return 1; }
+    *g = t;
+    return 0;
+}
+
+/* Zone k: [lo, hi), die letzte schliesst 100 ein (wie imap_joy_atom_active). */
+static int gz_in(const lctrl_gz_t *g, int k, float pct, int h)
+{
+    int lo = (k == 0 ? 0 : g->b[k - 1]) - h, hi = (k == LCTRL_GZ_N ? 100 : g->b[k]) + h;
+    if (lo < 0) { lo = 0; }
+    if (hi > 100) { hi = 100; }
+    return pct >= (float)lo && (pct < (float)hi || (hi >= 100 && pct <= 100.0f));
+}
+
+int lctrl_gz_gear_at(const lctrl_gz_t *g, float pct, int prev)
+{
+    int k;
+    if (!g) { return -1; }
+    if (g->hyst > 0 && prev >= 0 && prev <= LCTRL_GZ_N && gz_in(g, prev, pct, g->hyst)) { return prev; }
+    for (k = 0; k <= LCTRL_GZ_N; k++) {
+        if (gz_in(g, k, pct, 0)) { return k; }
+    }
+    return -1;
+}
+
+/* 1 = alt ist eine JOY-Achsenzone (auch Z+/Z-), Slot/Achse/Grenzen/inv optional. */
+static int gz_alt_zone(const char *alt, int *slot, int *axis, int *lo, int *hi, int *inv)
+{
+    char v[24];
+    int s = 0, a = 0;
+    if (lctrl_joy_src_axis(alt, &s, &a) != 2) { return 0; }
+    if (slot) { *slot = s; }
+    if (axis) { *axis = a; }
+    if (inv) { *inv = lctrl_joy_param_get(alt, "inv", v, sizeof v) && atoi(v) != 0; }
+    if (lo && hi) {
+        *lo = -1;
+        *hi = -1;
+        if (lctrl_joy_param_get(alt, "zone", v, sizeof v)) {
+            const char *mi = strchr(v, '-');
+            *lo = atoi(v);
+            *hi = mi ? atoi(mi + 1) : 100;
+        }
+    }
+    return 1;
+}
+
+int lctrl_gz_remove(lctrl_bind_t *b)
+{
+    int k, n = 0;
+    if (!b) { return 0; }
+    for (k = 0; k <= LCTRL_GZ_N; k++) {
+        int idx = lctrl_bind_elem_index(kGzKey[k]), a;
+        if (idx < 0) { continue; }
+        for (a = b->row[idx].n_alt - 1; a >= 0; a--) {
+            if (gz_alt_zone(b->row[idx].alt[a], NULL, NULL, NULL, NULL, NULL)) {
+                lctrl_bind_remove_alt(b, idx, a);
+                n++;
+            }
+        }
+    }
+    b->gear_hyst = 0;
+    return n;
+}
+
+int lctrl_gz_apply(lctrl_bind_t *b, const lctrl_gz_t *g)
+{
+    int k;
+    if (!b || !lctrl_gz_valid(g)) { return 1; }
+    for (k = 0; k <= LCTRL_GZ_N; k++) { /* Platz pruefen, bevor etwas geaendert wird */
+        int idx = lctrl_bind_elem_index(kGzKey[k]), a, keep = 0;
+        if (idx < 0) { return 1; }
+        for (a = 0; a < b->row[idx].n_alt; a++) {
+            if (!gz_alt_zone(b->row[idx].alt[a], NULL, NULL, NULL, NULL, NULL)) { keep++; }
+        }
+        if (keep >= LCTRL_ALT_N) { return 1; }
+    }
+    lctrl_gz_remove(b);
+    for (k = 0; k <= LCTRL_GZ_N; k++) {
+        char alt[96];
+        int lo = k == 0 ? 0 : g->b[k - 1], hi = k == LCTRL_GZ_N ? 100 : g->b[k];
+        _snprintf_s(alt, sizeof alt, _TRUNCATE, "JOY%d:%s:zone=%d-%d%s", g->slot, ijoy_axis_name(g->axis), lo, hi,
+                    g->inv ? ":inv=1" : "");
+        if (lctrl_bind_add(b, lctrl_bind_elem_index(kGzKey[k]), alt) != 0) { return 1; }
+    }
+    b->gear_hyst = g->hyst;
+    return 0;
+}
+
+int lctrl_gz_get(const lctrl_bind_t *b, lctrl_gz_t *g)
+{
+    lctrl_gz_t t;
+    int k, prev_hi = 0;
+    if (!b || !g) { return 0; }
+    memset(&t, 0, sizeof t);
+    for (k = 0; k <= LCTRL_GZ_N; k++) {
+        int idx = lctrl_bind_elem_index(kGzKey[k]), a, found = 0;
+        if (idx < 0) { return 0; }
+        for (a = 0; a < b->row[idx].n_alt && !found; a++) {
+            int s, ax, lo, hi, inv;
+            if (!gz_alt_zone(b->row[idx].alt[a], &s, &ax, &lo, &hi, &inv) || lo < 0) { continue; }
+            if (k == 0) {
+                t.slot = s;
+                t.axis = ax;
+                t.inv = inv;
+            } else if (s != t.slot || ax != t.axis || inv != t.inv) {
+                continue;
+            }
+            if (lo != prev_hi) { continue; }
+            if (k < LCTRL_GZ_N) { t.b[k] = hi; }
+            else if (hi != 100) { continue; }
+            prev_hi = hi;
+            found = 1;
+        }
+        if (!found) { return 0; }
+    }
+    t.hyst = b->gear_hyst;
+    if (!lctrl_gz_valid(&t)) { return 0; }
+    *g = t;
+    return 1;
 }

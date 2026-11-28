@@ -11,6 +11,9 @@
 #include "loc_net_core.h"
 #include "loc_assist.h"
 #include "loc_lobbywidget.h"
+#include "loc_menuinfo.h"   /* W541 MENU-WIDGET */
+#include "loc_menuwidget.h" /* W541 */
+#include "loc_live_hle.h"   /* W557: Xbox-Live-Fluss (Live-Hauptmenue = Szene 5 wie CONNECTION TYPE) */
 #include "hlog.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,6 +33,9 @@ typedef uint32_t u32;
 #define LW_SCENE 0x727988u
 #define LW_TEXT_ID 0x6DC68Cu
 #define LW_NITEMS 0x6DD2B0u
+#define LW_GAME 0x361708u /* W557: Zeiger auf den Spielzustand G (loc_lobbywidget.h lw_mode_from) */
+#define LW_G_CONN 0x5179u
+#define LW_G_FREE 0x4u
 
 /* ------------------------------------------------------------------ Schnappschuss (Spiel-Thread -> Render-Thread) */
 typedef struct lw_snap {
@@ -92,18 +98,64 @@ void loc_lobbywidget_set_source(const lw_source *src)
     s_src = src;
 }
 
-/* ------------------------------------------------------------------ Seitenerkennung */
-static int lw_screen(int *scene, int *tid, int *nit)
+/* ------------------------------------------------------------------ W541: Taste (UI-Thread) */
+static volatile LONG s_ov_hidden;  /* 1 = per Taste ausgeblendet (gilt bis zum Ende bzw. bis zur naechsten Taste) */
+static volatile LONG s_ov_screen;  /* Spiel-Thread: eine Widget-Seite ist gerade aktiv */
+
+static int lw_key_vk(void)
 {
+    const char *k = g_cfg.loc_menu_overview_key;
+    int n;
+    if ((k[0] == 'F' || k[0] == 'f') && (n = atoi(k + 1)) >= 1 && n <= 12 && n != 10) return VK_F1 + n - 1;
+    return 0;
+}
+
+int loc_lobbywidget_wndproc(void *hwnd, unsigned msg, uintptr_t wp, intptr_t lp)
+{
+    int vk;
+    (void)hwnd;
+    if (msg != WM_KEYDOWN && msg != WM_KEYUP && msg != WM_SYSKEYDOWN && msg != WM_SYSKEYUP) return 0;
+    if (!g_sba_loc || !g_cfg.loc_menu_overview || !s_ov_screen || sb_ovl_open()) return 0;
+    vk = lw_key_vk();
+    if (!vk || (int)wp != vk || GetKeyState(VK_SHIFT) < 0 || GetKeyState(VK_CONTROL) < 0) return 0;
+    if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && !(lp & 0x40000000)) {
+        LONG h = !InterlockedCompareExchange(&s_ov_hidden, 0, 0);
+        InterlockedExchange(&s_ov_hidden, h);
+        HLOG_I("LOCMENU: Uebersicht per Taste %s", h ? "ausgeblendet" : "eingeblendet");
+    }
+    return 1;
+}
+
+/* ------------------------------------------------------------------ Seitenerkennung */
+static int lw_screen(int *scene, int *tid, int *nit, int *mode)
+{
+    int conn = -1, cb = -1, live = loc_live_active();
     *scene = *tid = *nit = -1;
+    *mode = LW_MODE_NONE;
     __try {
+        uint32_t g;
         *scene = *(const uint16_t *)(uintptr_t)LW_SCENE;
         *tid = (int)*(const uint32_t *)(uintptr_t)LW_TEXT_ID;
         *nit = *(const uint8_t *)(uintptr_t)LW_NITEMS;
+        g = *(const uint32_t *)(uintptr_t)LW_GAME; /* W557: Spielzustand G (Verbindungsart, Kampagne/Free Mission) */
+        if (g >= 0x10000u) {
+            conn = *(const uint8_t *)(uintptr_t)(g + LW_G_CONN);
+            cb = *(const uint8_t *)(uintptr_t)(g + LW_G_FREE);
+        }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return 0;
     }
-    return lw_screen_from(*scene, *tid, *nit);
+    *mode = lw_mode_from(conn, cb);
+    if (g_cfg.loc_lobby_widget_diag) { /* DIAG (W460/W557): Seitenwerte bei Aenderung, alle Szenen (nur Zahlen) */
+        static int p[6] = { -9, -9, -9, -9, -9, -9 };
+        int c[6] = { *scene, *tid, *nit, conn, cb, live };
+        if (memcmp(c, p, sizeof c) != 0) {
+            memcpy(p, c, sizeof c);
+            HLOG_I("LOCWIDGET diag: Szene %d Text-Id 0x%X Zeilen %d Verbindung %d Free %d Live %d -> Seite %d", c[0],
+                   (unsigned)c[1], c[2], c[3], c[4], c[5], lw_menu_screen_from(*scene, *tid, *nit, *mode, live));
+        }
+    }
+    return lw_menu_screen_from(*scene, *tid, *nit, *mode, live); /* W541/W557: Seite je Modus */
 }
 
 /* ------------------------------------------------------------------ Spiel-Thread */
@@ -112,21 +164,35 @@ void loc_lobbywidget_frame(unsigned f)
     static int s_watch = -1, s_log[4] = { -9, -9, -9, -9 };
     const lw_source *src = s_src ? s_src : &kSteelnet;
     lw_snap n;
-    int scr, on, scene, tid, nit;
+    int scr, on, scene, tid, nit, mode;
     if (!g_sba_loc) return;
     if ((f % 15u) != 0u) return; /* 2x/s bei 30 Spielbildern (Menue) */
     memset(&n, 0, sizeof n);
-    scr = lw_screen(&scene, &tid, &nit);
-    if (g_cfg.loc_lobby_widget_diag && scene == 8) { /* DIAG: Seitenwerte bei Aenderung (nur Zahlen) */
-        static int pt = -2, pn = -2;
-        if (tid != pt || nit != pn) {
-            pt = tid;
-            pn = nit;
-            HLOG_I("LOCWIDGET diag: Szene 8 Text-Id 0x%X Zeilen %d -> Seite %d (f=%u)", (unsigned)tid, nit, scr, f);
+    scr = lw_screen(&scene, &tid, &nit, &mode); /* W557: Seite je Modus (System Link, Mission Play, Kampagne) */
+    if (g_cfg.loc_lobby_widget_test == 2 || g_cfg.loc_menu_overview_test == 2) scr = 1; /* TEST: Lage ohne Menueerkennung */
+    { /* W541 MENU-WIDGET: Uebersicht (steelnet menu_info); Launcher-Schalter/Taste blenden das ganze Widget aus */
+        static int s_mlog[6] = { -9, -9, -9, -9, -9, -9 };
+        static lmi_info mi;
+        int allowed = g_cfg.loc_lobby_widget && g_cfg.loc_menu_overview && !s_ov_hidden, want, ovst = LMI_OFF;
+        unsigned age = 0;
+        loctun *t = s_src ? NULL : lw_tun();
+        InterlockedExchange(&s_ov_screen, scr != 0);
+        want = allowed && scr != 0 && t != NULL;
+        if (t) loctun_menu_watch(t, want ? ((lw_screen_content(scr) & LW_C_MAP) ? 2 : 1) : 0); /* W557: Kampagne nur mit Karte */
+        if (want) ovst = loctun_menu_get(t, &mi, &age);
+        lmw_update(want && ovst == LMI_OK, scr, ovst == LMI_OK ? &mi : NULL, age);
+        {
+            int cur[6] = { scr, want && ovst == LMI_OK, ovst, ovst == LMI_OK ? mi.b[0].n : -1, ovst == LMI_OK ? mi.b[1].n + 100 * mi.b[2].n : -1,
+                           ovst == LMI_OK ? mi.camp_state : -9 };
+            if (memcmp(cur, s_mlog, sizeof cur) != 0) {
+                memcpy(s_mlog, cur, sizeof cur);
+                HLOG_I("LOCMENU: screen=%d show=%d state=%d sl=%d qm=%d cr=%d camp=%d f=%u", cur[0], cur[1], cur[2], cur[3],
+                       ovst == LMI_OK ? mi.b[1].n : -1, ovst == LMI_OK ? mi.b[2].n : -1, cur[5], f);
+            }
         }
+        /* bisherige Lobbyliste (W460): LAN-Quelle oder Dienst ohne menu_info; nur MAIN MENU/MatchMaking */
+        on = allowed && (scr == 1 || scr == 2) && (s_src != NULL || ovst == LMI_OLD);
     }
-    if (g_cfg.loc_lobby_widget_test == 2) scr = 1; /* TEST: Lage ohne Menueerkennung pruefen */
-    on = g_cfg.loc_lobby_widget && scr != 0;
     if (on != s_watch) {
         if (src->watch) src->watch(on);
         s_watch = on;
@@ -166,7 +232,13 @@ static u32 s_drawn_gen, s_drawn_box, s_shot_t;
 static int s_tex_dirty, s_have;
 static unsigned s_ox, s_oy;
 
+static int lw_old_visible(void);
 int loc_lobbywidget_visible(void)
+{
+    return lw_old_visible() || lmw_visible(); /* W541: Uebersicht oder bisherige Liste */
+}
+
+static int lw_old_visible(void)
 {
     int a;
     u32 t;
@@ -351,11 +423,12 @@ void loc_lobbywidget_draw(ID3D11RenderTargetView *rtv, int save)
     float fy, fu;
     lw_snap sn;
     u32 box;
-    if (!loc_lobbywidget_visible() || !rtv || !g_dev || !g_ctx || !g_bb_w || !g_bb_h) return;
+    if (lmw_visible()) lmw_draw(rtv, save); /* W541 MENU-WIDGET */
+    if (!lw_old_visible() || !rtv || !g_dev || !g_ctx || !g_bb_w || !g_bb_h) return;
     ovs_loc_box(&bx, &by, &bw, &bh);
     if (bw < 64u || bh < 48u) return;
     fy = (float)bh / 480.0f;
-    box = (u32)bw * 7919u + (u32)bh * 31u + (u32)bx * 3u + (u32)by;
+    box = (u32)bw * 7919u + (u32)bh * 31u + (u32)bx * 3u + (u32)by + ovs_theme_serial() * 0x9E3779B1u; /* W564: Skin-Wechsel -> neu zeichnen */
     AcquireSRWLockShared(&s_lock);
     sn = s_snap;
     ReleaseSRWLockShared(&s_lock);
@@ -386,6 +459,7 @@ void loc_lobbywidget_draw(ID3D11RenderTargetView *rtv, int save)
 
 void loc_lobbywidget_restore(void)
 {
+    lmw_restore(); /* W541 */
     if (!s_save.saved) return;
     sb_ctx_enter();
     sb_ovl_save_put(&s_save);
@@ -394,6 +468,7 @@ void loc_lobbywidget_restore(void)
 
 int loc_lobbywidget_shot_due(char *name, unsigned cap)
 {
+    if (lmw_shot_due(name, cap)) return 1; /* W541 */
     if (!s_shot_req || !name || cap < 16u) return 0;
     InterlockedExchange(&s_shot_req, 0);
     _snprintf_s(name, cap, _TRUNCATE, "w460_widget_%02ld", InterlockedIncrement(&s_shot_n));

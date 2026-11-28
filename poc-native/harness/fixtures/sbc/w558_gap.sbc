@@ -1,0 +1,11 @@
+# w558_gap.sbc - W558 SBC-TOGGLES: Report-Aussetzer (input_selftest Block W558, synthetisch).
+# Kippschalter 1 (FILT CONTROL, bi34) und 3 (FUEL FLOW, bi36) oben, Tuner 5, Gang 1, sonst Ruhe.
+# "<when> gap" = ab hier kein Report (USB-Aussetzer) bis zum naechsten Dateneintrag (sbc_fixture.h).
+# Ablauf bei 60 Abfragen/s: 1 Abfrage Aussetzer (f10), 60 Abfragen (f20..f79, 1 s), lang (f100..f249, 2,5 s).
+f0 00 1A 00 00 00 00 14 00 00 80 00 80 00 00 00 00 00 00 00 00 00 00 00 00 05 09
+f10 gap
+f11 00 1A 00 00 00 00 14 00 00 80 00 80 00 00 00 00 00 00 00 00 00 00 00 00 05 09
+f20 gap
+f80 00 1A 00 00 00 00 14 00 00 80 00 80 00 00 00 00 00 00 00 00 00 00 00 00 05 09
+f100 gap
+f250 00 1A 00 00 00 00 14 00 00 80 00 80 00 00 00 00 00 00 00 00 00 00 00 00 05 09

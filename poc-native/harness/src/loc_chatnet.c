@@ -25,6 +25,14 @@ typedef uint32_t u32;
 #pragma comment(lib, "imm32.lib")
 
 void imouse_release_keys(void); /* input_mouse.c (UI-Thread) */
+void imouse_release_kbd(void);  /* W558: nur Tastatur (input_mouse.c, UI-Thread) */
+/* W558 SBC-TOGGLES (Nutzerentscheid): Chatzeile pausiert nur die Tastatur (chat_kbd_only=1, Standard) -> beim Oeffnen
+ * und Schliessen nur Tastatur-Tasten loesen; Maus, Pad, Joystick und Original-Controller wirken weiter. */
+static void chat_release(void)
+{
+    if (g_cfg.chat_kbd_only) imouse_release_kbd();
+    else imouse_release_keys();
+}
 HWND sb_render_hwnd(void);       /* d3d11_render.c (W452: Fenster ohne eigene Nachricht kennen) */
 
 static volatile LONG s_inst, s_typing, s_avail, s_wiped;
@@ -188,12 +196,12 @@ static void chat_close(const char *why) /* UI-Thread */
     InterlockedExchange(&s_composing, 0);
     InterlockedExchange(&s_typing, 0);
     InterlockedIncrement(&s_in_gen);
-    imouse_release_keys(); /* waehrend des Tippens gedrueckte Tasten nicht als gehalten weitergeben */
+    chat_release(); /* waehrend des Tippens gedrueckte Tasten nicht als gehalten weitergeben (W558: nur Tastatur) */
 }
 
 static void chat_open(void) /* UI-Thread */
 {
-    imouse_release_keys(); /* gehaltene Spieltasten loslassen: Spiel bekommt ab jetzt keine Eingabe */
+    chat_release(); /* gehaltene Spieltasten loslassen: ab jetzt keine Tastatur ans Spiel (W558: Maus/Geraete weiter) */
     EnterCriticalSection(&s_cs);
     lch_input_clear(&s_in);
     LeaveCriticalSection(&s_cs);
@@ -525,7 +533,7 @@ int loc_chat_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN: case WM_XBUTTONDOWN:
     case WM_LBUTTONDBLCLK: case WM_RBUTTONDBLCLK: case WM_MBUTTONDBLCLK: case WM_XBUTTONDBLCLK:
     case WM_MOUSEWHEEL:
-        return 1; /* Maustasten nicht ans Spiel, solange getippt wird */
+        return g_cfg.chat_kbd_only ? 0 : 1; /* W437 (alt): Maustasten nicht ans Spiel; W558: die Maus wirkt weiter */
     default:
         return 0;
     }
@@ -1243,7 +1251,7 @@ void loc_chat_draw(ID3D11RenderTargetView *rtv, int save)
     sig[4] = cw;
     sig[5] = maxh;
     sig[6] = (u32)bar;
-    sig[7] = 0;
+    sig[7] = ovs_theme_serial(); /* W564: Skin-Wechsel -> neu zeichnen */
     if (memcmp(sig, s_sig, sizeof sig) != 0 || !s_pm) {
         if (!chat_render(nrows, f, cw, maxh)) return;
         memcpy(s_sig, sig, sizeof sig);

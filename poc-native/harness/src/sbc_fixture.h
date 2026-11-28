@@ -11,6 +11,8 @@
  *   <when> <hex26>              Daten: 52 Hexziffern (26 B inkl. 00 1A),
  *                               Leerzeichen erlaubt; when = fN/fN... Frames
  *                               (Default), Nms = Millisekunden seit Start
+ *   <when> gap                  W558: ab hier kein Report (USB-Aussetzer),
+ *                               bis zum naechsten Dateneintrag
  *   mem:0xADDR=0xVAL            Anker: setzt den Zeitursprung folgender
  *                               fN-Eintraege auf die erste Flanke nach
  *                               u32[ADDR]==VAL (Syntax wie replay_steps)
@@ -41,6 +43,7 @@ typedef struct {
     int is_ms;
     int anchor; /* Anker-Index darueber (-1 = Laufstart) */
     uint8_t raw[26]; /* IN-Report inkl. Header (sbc_usb_parse_report) */
+    int gap; /* W558: 1 = "<when> gap": ab hier kein Report (USB-Aussetzer), raw = 0 */
 } sbc_fix_entry_t;
 
 typedef struct {

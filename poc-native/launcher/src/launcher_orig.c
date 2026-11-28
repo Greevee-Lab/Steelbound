@@ -25,6 +25,7 @@ static int *lorig_field(launcher_settings_t *s, const char *k)
     if (strcmp(k, "monitor_fx") == 0) { return &s->monitor_fx; }
     if (strcmp(k, "monitor_grain") == 0) { return &s->monitor_grain; }
     if (strcmp(k, "monitor_glitch") == 0) { return &s->monitor_glitch; }
+    if (strcmp(k, "monitor_quality") == 0) { return &s->monitor_quality; } /* W539 */
     if (strcmp(k, "hd_textures") == 0) { return &s->hd_textures; }
     if (strcmp(k, "edge_mode") == 0) { return &s->edge_mode; }
     if (strcmp(k, "edge_fade_width") == 0) { return &s->edge_fade_width; }

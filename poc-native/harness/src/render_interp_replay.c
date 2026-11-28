@@ -1118,6 +1118,130 @@ static int ip_la_prep0(const ip_list_t *B, const ip_list_t *A, int lerp_ok, floa
                        li_ret_t *rr);
 /* Rueckgabe Bitmaske: 1 = Kamera-Korrektur M[0] (o->law 1), 2 = Fadenkreuz-Verschiebung M[1] (o->law 2),
  * 4 << j = Marken des VT j (W394). */
+/* DIAG(W569 LOC-ZFIGHT, loc_zft_diag Bit 4): Mehrlagen-Paare im Zwischenbild. Zwei Welt-Draws mit Tiefe, gleichem
+ * Geometrie-Schluessel, Ziel und bitgleicher Tick-N-Matrix (derselbe Gegenstand in zwei Durchgaengen) liegen im Tick-
+ * Bild bitgleich uebereinander. Im Zwischenbild zaehlt, ob beide gleich wiedergegeben werden (Lerp-Flag, Matrix N-1,
+ * Strom N-1, Kamera-Korrektur W376); sonst die Tiefe der vier Bezugs-Vertices wie im Lerp-VS (float) in D24-Schritten. */
+static void zft_rep_mat(float out[16], const float *m, int law, int la_on, float la_M[LA_NM][16])
+{
+    if (LA_ON(la_on, law)) { ip_la_mul(out, m, la_M[law - 1]); } else { memcpy(out, m, 16u * sizeof(float)); }
+}
+static void zft_rep_note(const ip_list_t *B, const ip_list_t *A, unsigned i, int lerp, float t, int la_on, float la_M[LA_NM][16])
+{
+    typedef struct { const ip_op_t *o; unsigned i; int lerp; float z[4]; float m0[16]; } zr_t;
+    static zr_t tab[1024];
+    static unsigned ntab, nfr, npair, neq, nne, nlerpmix, nm0, nstr, nlaw, nlog, lastsum;
+    static const ip_list_t *lastB;
+    static float lastt = -1.0f;
+    const ip_op_t *o = &B->ops[i];
+    float M1[16], M0[16], z[4];
+    unsigned q, k;
+    if (B != lastB || t != lastt || i == 0u) { lastB = B; lastt = t; ntab = 0; nfr++; }
+    if (o->kind != IP_DRAW || !o->cls || !o->dsv || !o->nv || ip_mvp_affine(o->mvp)) { return; } /* nur perspektivische Welt-Draws */
+    zft_rep_mat(M1, o->mvp, o->law, la_on, la_M);
+    for (q = 0; q < 4u; q++) {
+        const float *p = o->pref[q];
+        float c1[4], c[4];
+        for (k = 0; k < 4u; k++) { c1[k] = p[0] * M1[k] + p[1] * M1[4 + k] + p[2] * M1[8 + k] + p[3] * M1[12 + k]; }
+        memcpy(c, c1, sizeof c);
+        if (lerp && A) {
+            const ip_op_t *a = &A->ops[o->match];
+            const float *p0 = o->rzb ? o->pref[q] : a->pref[q];
+            float c0[4];
+            if (q == 0u) { zft_rep_mat(M0, IP_AMVP(o, a), o->law, la_on, la_M); }
+            for (k = 0; k < 4u; k++) { c0[k] = p0[0] * M0[k] + p0[1] * M0[4 + k] + p0[2] * M0[8 + k] + p0[3] * M0[12 + k]; }
+            for (k = 0; k < 4u; k++) { c[k] = c0[k] + t * (c1[k] - c0[k]); }
+        }
+        z[q] = c[3] > 1e-6f ? c[2] / c[3] * 16777215.0f : -1.0f;
+    }
+    for (k = 0; k < ntab; k++) {
+        const ip_op_t *u = tab[k].o;
+        if (u->gkey != o->gkey || u->dsv != o->dsv || u->rtv != o->rtv || u->nv != o->nv ||
+            memcmp(u->mvp, o->mvp, sizeof o->mvp) != 0 || memcmp(u->pref, o->pref, sizeof o->pref) != 0) { continue; }
+        {
+            float dmax = 0.0f;
+            for (q = 0; q < 4u; q++) { float d = fabsf(z[q] - tab[k].z[q]); if (d > dmax) { dmax = d; } }
+            npair++;
+            if (dmax == 0.0f) { neq++; break; }
+            nne++;
+            if (tab[k].lerp != lerp) { nlerpmix++; }
+            else if (lerp && u->law != o->law) { nlaw++; }
+            else if (lerp && u->rzb != o->rzb) { nstr++; }
+            else { nm0++; }
+            if (nlog < 60u) {
+                nlog++;
+                HLOG_I("LOCZFT rep f=%u t=%.3f i=%u/%u n=%u dz24=%.2f z24=%.1f A:lerp=%d why=%u rzb=%d rzm=%d law=%u wlc=%u vs=0x%X tex=0x%X B:lerp=%d why=%u rzb=%d rzm=%d law=%u wlc=%u vs=0x%X tex=0x%X",
+                       B->frame, (double)t, tab[k].i, i, o->nv, (double)dmax, (double)z[0], tab[k].lerp, u->why, u->rzb, u->rzm,
+                       (unsigned)u->law, (unsigned)u->wlc, u->pvs, u->pxp, lerp, o->why, o->rzb, o->rzm, (unsigned)o->law,
+                       (unsigned)o->wlc, o->pvs, o->pxp);
+            }
+        }
+        break;
+    }
+    if (ntab < 1024u) {
+        tab[ntab].o = o; tab[ntab].i = i; tab[ntab].lerp = lerp; memcpy(tab[ntab].z, z, sizeof z);
+        memcpy(tab[ntab].m0, lerp && A ? M0 : M1, sizeof M0);
+        ntab++;
+    }
+    { /* Gleiche Instanz (bitgleiche Tick-N-Matrix, gleiches Ziel), andere Geometrie: liegen beide im Zwischenbild gleich?
+       * Beide Wiedergaben (Lerp-Flag, Matrix N-1) auf die Bezugs-Vertices von o angewandt, Abstand in Pixeln und D24. */
+        static unsigned ninst, ninst_ok, ninst_vis, ninst_lx, nilog;
+        static double vis_max;
+        const float *m0o = lerp && A ? M0 : M1;
+        for (k = 0; k + 1u < ntab; k++) {
+            const ip_op_t *u = tab[k].o;
+            double dpx = 0.0, dz = 0.0, hw = 0.5 * (double)o->vp.Width, hh = 0.5 * (double)o->vp.Height;
+            if (u == o || u->mvp[12] != o->mvp[12] || u->mvp[13] != o->mvp[13] || u->dsv != o->dsv || u->rtv != o->rtv ||
+                memcmp(u->mvp, o->mvp, sizeof o->mvp) != 0 ||
+                (u->gkey == o->gkey && memcmp(u->pref, o->pref, sizeof o->pref) == 0)) { continue; }
+            ninst++;
+            for (q = 0; q < 4u; q++) {
+                const float *p = o->pref[q];
+                float c1[4], ca[4], cb[4], x0[4], x1[4];
+                {
+                    unsigned j;
+                    for (j = 0; j < 4u; j++) {
+                        c1[j] = p[0] * M1[j] + p[1] * M1[4 + j] + p[2] * M1[8 + j] + p[3] * M1[12 + j];
+                        x0[j] = p[0] * m0o[j] + p[1] * m0o[4 + j] + p[2] * m0o[8 + j] + p[3] * m0o[12 + j];
+                        x1[j] = p[0] * tab[k].m0[j] + p[1] * tab[k].m0[4 + j] + p[2] * tab[k].m0[8 + j] + p[3] * tab[k].m0[12 + j];
+                        ca[j] = lerp ? x0[j] + t * (c1[j] - x0[j]) : c1[j];
+                        cb[j] = tab[k].lerp ? x1[j] + t * (c1[j] - x1[j]) : c1[j];
+                    }
+                }
+                if (ca[3] > 1e-3f && cb[3] > 1e-3f) {
+                    double ax = ca[0] / ca[3], ay = ca[1] / ca[3], bx = cb[0] / cb[3], by = cb[1] / cb[3];
+                    double d = sqrt((ax - bx) * (ax - bx) * hw * hw + (ay - by) * (ay - by) * hh * hh);
+                    double e = fabs((double)ca[2] / ca[3] - (double)cb[2] / cb[3]) * 16777215.0;
+                    if (d > dpx) { dpx = d; }
+                    if (e > dz) { dz = e; }
+                }
+            }
+            if (dpx <= 0.25 && dz <= 2.0) { ninst_ok++; break; }
+            ninst_vis++;
+            if (tab[k].lerp != lerp) { ninst_lx++; }
+            if (dpx > vis_max) { vis_max = dpx; }
+            if (nilog < 300u && (ninst_vis % 499u) == 1u) {
+                nilog++;
+                HLOG_I("LOCZFT inst f=%u t=%.3f i=%u/%u px=%.2f dz24=%.0f A:n=%u lerp=%d why=%u exr=%u m=%d rzb=%d rzm=%d tex=0x%X vs=0x%X B:n=%u lerp=%d why=%u exr=%u m=%d rzb=%d rzm=%d tex=0x%X vs=0x%X ndc=%.2f,%.2f w=%.0f",
+                       B->frame, (double)t, tab[k].i, i, dpx, dz, u->nv, tab[k].lerp, u->why, (unsigned)u->exr, u->match, u->rzb,
+                       u->rzm, u->pxp, u->pvs, o->nv, lerp, o->why, (unsigned)o->exr, o->match, o->rzb, o->rzm, o->pxp, o->pvs,
+                       (double)o->rn[0][0], (double)o->rn[0][1], (double)o->rn[0][2]);
+            }
+            break;
+        }
+        if (nfr - lastsum >= 1200u) {
+            HLOG_I("LOCZFT instsum Wiedergaben=%u Instanz-Paare=%u gleich=%u sichtbar_verschoben=%u (davon exakt/lerp=%u) max=%.1fpx",
+                   nfr, ninst, ninst_ok, ninst_vis, ninst_lx, vis_max);
+            vis_max = 0.0;
+        }
+    }
+    if (nfr - lastsum >= 1200u) {
+        lastsum = nfr;
+        HLOG_I("LOCZFT repsum Wiedergaben=%u Paare=%u gleich=%u ungleich=%u (exakt/lerp=%u Kamera-Korrektur=%u Strom=%u Matrix-N-1=%u)",
+               nfr, npair, neq, nne, nlerpmix, nlaw, nstr, nm0);
+    }
+}
+
 static int ip_la_prep(const ip_list_t *B, const ip_list_t *A, int lerp_ok, float t, int dbg, int vr, float M[LA_NM][16])
 {
     li_ret_t rr;
@@ -1636,6 +1760,8 @@ void ip_replay_ex(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, 
             }
         }
         lerp = lerp_ok && o->flag && o->match >= 0 && (unsigned)o->match < A->nops;
+        if (g_sba_loc && (g_cfg.loc_zft_diag & 4) && !dbg && !vrp) { zft_rep_note(B, A, i, lerp, t, la_on, la_M); } /* DIAG(W569) */
+        if ((g_cfg.loc_zft_diag & 16) && lerp && o->z569) { continue; } /* DIAG(W569) Bit 16: Folger im Zwischenbild auslassen (wo liegen sie?) */
         rc.ndraw++; /* DIAG(PERF-M2,W174) */
         if (lerp) { rc.nlerp++; }
         rc.vbytes += (unsigned long long)o->nv * sizeof(im_vertex_t) * (lerp ? 2u : 1u);

@@ -33,6 +33,8 @@
 #define IDB_JDZL 530
 #define IDB_JNOW 531
 #define IDB_SMODE 532  /* W271: Stick-Modus der Zielhebel-Zeile (global/Position/wie Maus) */
+#define IDB_GEARZ 534  /* W546 (#124): Ganghebel aus Achsen-Zonen (Gang-Direktwahl) */
+#define IDB_TOGM 535   /* W552 (#127): Kippschalter-Art Taster (umschalten) / Schalter (Zustand) */
 /* Rahmen (logische Punkte, SX skaliert) */
 #define BD_W 860
 #define BD_H 680
@@ -148,6 +150,24 @@ static void bind_smode_text(HWND hd)
     int m = g_bind_sel >= 0 ? lctrl_stick_mode_get(&g_bind, g_bind_sel) : -1;
     ui_settext(bctl(hd, IDB_SMODE), LT(kK[m >= 0 && m <= 2 ? m : 0]));
     EnableWindow(bctl(hd, IDB_SMODE), m >= 0 && !g_cap_mode);
+    { /* W552 (#127): Knopf "Art: ..." der Kippschalter-Zeilen */
+        int t = g_bind_sel >= 0 ? lctrl_tog_state_get(&g_bind, g_bind_sel) : -1;
+        ui_settext(bctl(hd, IDB_TOGM), LT(t == 1 ? "gui.bind_togm1" : "gui.bind_togm0"));
+        EnableWindow(bctl(hd, IDB_TOGM), t >= 0 && !g_cap_mode);
+    }
+}
+
+/* W552 (#127): Klick schaltet die Belegungsart des gewaehlten Kippschalters um (gespeichert mit der Belegung). */
+static void bind_togm_toggle(HWND hd)
+{
+    char line[300];
+    int t = g_bind_sel >= 0 ? lctrl_tog_state_get(&g_bind, g_bind_sel) : -1;
+    if (t < 0 || lctrl_tog_state_set(&g_bind, g_bind_sel, !t) != 0) {
+        return;
+    }
+    _snprintf_s(line, sizeof line, _TRUNCATE, "%s", LT(t ? "gui.bind_togm_res0" : "gui.bind_togm_res1"));
+    bind_set_result(hd, line);
+    bind_smode_text(hd);
 }
 
 static void bind_refresh(HWND hd, int keep_joy);
@@ -451,6 +471,8 @@ static void bind_enable(HWND hd)
     EnableWindow(bctl(hd, IDB_MY), act && (vis & LCTRL_VIS_MOUSE));
     EnableWindow(bctl(hd, IDB_DEL), act && bind_src_sel(hd) >= 0);
     EnableWindow(bctl(hd, IDB_RST), act);
+    EnableWindow(bctl(hd, IDB_GEARZ), act && (vis & LCTRL_VIS_GEARZ)); /* W546 (#124) */
+    EnableWindow(bctl(hd, IDB_TOGM), act && (vis & LCTRL_VIS_TOGM)); /* W552 (#127) */
     EnableWindow(bctl(hd, IDB_LIST), en);
     EnableWindow(bctl(hd, IDB_SRC), en);
     EnableWindow(bctl(hd, IDB_NAME), en);
@@ -559,6 +581,14 @@ static void bind_layout(HWND hd)
     }
     bplace(hd, IDB_SMODE, x, y, w, 30, (vis & LCTRL_VIS_SMODE) != 0); /* W271 */
     if (vis & LCTRL_VIS_SMODE) {
+        y += 38;
+    }
+    bplace(hd, IDB_GEARZ, x, y, w, 30, (vis & LCTRL_VIS_GEARZ) != 0); /* W546 (#124) */
+    if (vis & LCTRL_VIS_GEARZ) {
+        y += 38;
+    }
+    bplace(hd, IDB_TOGM, x, y, w, 30, (vis & LCTRL_VIS_TOGM) != 0); /* W552 (#127) */
+    if (vis & LCTRL_VIS_TOGM) {
         y += 38;
     }
     bplace(hd, IDB_PROMPT, x, y, w, 40, 1);
@@ -770,6 +800,12 @@ static int bind_same(const lctrl_bind_t *a, const lctrl_bind_t *b)
             return 0;
         }
     }
+    if (a->gear_hyst != b->gear_hyst || (a->tog_state & 0x1Fu) != (b->tog_state & 0x1Fu)) {
+        return 0; /* W552: Hysterese (W546) und Belegungsart der Kippschalter zaehlen als Aenderung */
+    }
+    if ((a->tog_pulse & lctrl_tog_auto(a) & 0x1Fu) != (b->tog_pulse & lctrl_tog_auto(b) & 0x1Fu)) {
+        return 0; /* W558: ausdrueckliche Wahl "Taster" fuer Original-Controller-Schalter */
+    }
     return 1;
 }
 
@@ -877,6 +913,18 @@ void bind_start_capture(HWND hd, int mode)
     SetTimer(hd, 7, 50, NULL);
 }
 
+/* W558 SBC-TOGGLES: Kippschalter-Zeile belegt -> Original-Controller-Schalter = "Schalter mit Zustand" (mit Hinweis),
+ * Joystick-Taste mit Art Taster -> kurzer Hinweis auf "Schalter mit Zustand". Text an t anhaengen. */
+static void bind_tog_note(int idx, const char *src, char *t, size_t cap)
+{
+    int r = lctrl_bind_tog_note(&g_bind, idx, src);
+    size_t L = strlen(t);
+    if (!r || L + 2 >= cap) {
+        return;
+    }
+    _snprintf_s(t + L, cap - L, _TRUNCATE, " %s", LT(r == 1 ? "gui.bind_togm_auto" : "gui.bind_togm_hint"));
+}
+
 /* W159: 0 = uebernommen, 1 = Fehler (voll/doppelt), 2 = Warnung abgelehnt. */
 static int bind_apply(HWND hd, const char *src)
 {
@@ -897,7 +945,7 @@ static int bind_apply(HWND hd, const char *src)
         } else {
             fn[0] = '\0';
         }
-        _snprintf_s(q, sizeof q, _TRUNCATE, LT("gui.bind_sbcwarn"), nm,
+        _snprintf_s(q, sizeof q, _TRUNCATE, LT(lctrl_bind_sbc_warn_key(g_bind_sel)), nm, /* W560 */
                     fn, LT(kCtrlElems[g_bind_sel].lkey));
         if (ui_msgbox(hd, q, LT("gui.bind_sbctitle"),
                       MB_YESNO | MB_ICONWARNING) != IDYES) {
@@ -925,7 +973,9 @@ static int bind_apply(HWND hd, const char *src)
                             kCtrlElems[row].key);
             }
         }
+        bind_tog_note(g_bind_sel, src, t, sizeof t); /* W558 */
         bind_set_result(hd, t);
+        bind_smode_text(hd);
     }
     return rc;
 }
@@ -1475,6 +1525,26 @@ static LRESULT CALLBACK bind_proc(HWND hd, UINT msg, WPARAM wp, LPARAM lp)
             bind_check(hd);
         } else if (id == IDB_SMODE) { /* W271: Stick-Modus umschalten */
             bind_smode_cycle(hd);
+        } else if (id == IDB_TOGM && !g_cap_mode) { /* W552 (#127): Kippschalter-Art umschalten */
+            bind_togm_toggle(hd);
+        } else if (id == IDB_GEARZ && !g_cap_mode) { /* W546 (#124): Ganghebel aus Achsen-Zonen */
+            int r = gearz_dialog_modal(hd, &g_bind);
+            if (r) {
+                char t[300];
+                lctrl_gz_t gz;
+                if (r == 1 && lctrl_gz_get(&g_bind, &gz)) {
+                    _snprintf_s(t, sizeof t, _TRUNCATE, LT("gui.gz_done"), gz.slot + 1, ijoy_axis_name(gz.axis),
+                                gz.b[0], gz.b[1], gz.b[2], gz.b[3], gz.b[4], gz.b[5], gz.hyst);
+                } else {
+                    strncpy_s(t, sizeof t, LT("gui.gz_removed"), _TRUNCATE);
+                }
+                bind_set_result(hd, t);
+                bind_refresh(hd, 1);
+                bind_refresh_conf(hd);
+            }
+            if (!g_o.shot) {
+                SetFocus(bctl(hd, IDB_GEARZ)); /* wie der Joystick-Dialog: Fokus zurueck in den eigenen Dialog */
+            }
         } else if (id == IDB_JINV) { /* W221: Schalter Invertieren, W228 sofort */
             uictl_t *u = ui_by_hwnd(bctl(hd, IDB_JINV));
             if (u) {
@@ -1609,6 +1679,8 @@ static void bind_build(HWND hd, const char *base_name)
     mk(hd, K_BTN, IDB_MX, PG_DIALOG, BD_IX, 300, 218, 30, LT("gui.bind_mousex"), 0);
     mk(hd, K_BTN, IDB_MY, PG_DIALOG, BD_IX + 226, 300, 218, 30, LT("gui.bind_mousey"), 0);
     mk(hd, K_BTN, IDB_SMODE, PG_DIALOG, BD_IX, 338, BD_IW, 30, LT("gui.bind_smode0"), 0); /* W271 */
+    mk(hd, K_BTN, IDB_GEARZ, PG_DIALOG, BD_IX, 338, BD_IW, 30, LT("gui.gz_btn"), 0); /* W546 (#124) */
+    mk(hd, K_BTN, IDB_TOGM, PG_DIALOG, BD_IX, 338, BD_IW, 30, LT("gui.bind_togm0"), 0); /* W552 (#127) */
     mk(hd, K_STATIC, IDB_PROMPT, PG_DIALOG, BD_IX, 338, BD_IW, 40, LT("gui.bind_idle"),
        WS_VISIBLE);
     mk(hd, K_STATIC, IDB_RESULT, PG_DIALOG, BD_IX, 382, BD_IW, 34, "", WS_VISIBLE);
@@ -1750,6 +1822,18 @@ void bind_dialog_modal(const char *base_name, const char *base_path)
         _snprintf_s(t, sizeof t, _TRUNCATE, "%s = %s.", kCtrlElems[g_o.bind_sel].key, d);
         bind_set_result(hd, t);
     }
+    if (g_o.shot == 3 && g_o.bind_gearzdemo && g_o.bind_sel >= 0) { /* W546 (#124): --bind-shot=gearz */
+        strcpy_s(g_bind.joy[0], sizeof g_bind.joy[0], "Example HOTAS Throttle");
+        if (gearz_dialog_modal(hd, &g_bind) == 1) { /* Dialogbild mit Beispielwerten, dann uebernommen */
+            char t[300];
+            lctrl_gz_t gz;
+            if (lctrl_gz_get(&g_bind, &gz)) {
+                _snprintf_s(t, sizeof t, _TRUNCATE, LT("gui.gz_done"), gz.slot + 1, ijoy_axis_name(gz.axis), gz.b[0],
+                            gz.b[1], gz.b[2], gz.b[3], gz.b[4], gz.b[5], gz.hyst);
+                bind_set_result(hd, t);
+            }
+        }
+    }
     if (g_o.shot == 3 && g_o.bind_stickdemo && g_o.bind_sel >= 0) { /* W271: --bind-shot=stick */
         lctrl_bind_set(&g_bind, g_o.bind_sel,
                        "MOUSE:X:mode=aim, PAD:LX:dz=0.15:curve=1.5:mode=rate");
@@ -1766,7 +1850,20 @@ void bind_dialog_modal(const char *base_name, const char *base_path)
             }
         }
     }
+    if (g_o.shot == 3 && g_o.bind_vrdemo && g_o.bind_sel >= 0) { /* W560: --bind-shot=vrdev */
+        char t[400];
+        strcpy_s(g_bind.joy[0], sizeof g_bind.joy[0], "Example HOTAS Throttle");
+        lctrl_bind_set(&g_bind, g_o.bind_sel, "KEY:F8, PAD:RB, JOY0:B5, SBC:CHAFF");
+        _snprintf_s(t, sizeof t, _TRUNCATE, "%s = KEY:F8, PAD:RB, JOY0:B5, SBC:CHAFF.", kCtrlElems[g_o.bind_sel].key);
+        bind_set_result(hd, t);
+    }
     bind_refresh_cur(hd);
+    if (g_o.shot == 3 && g_o.bind_togdemo && g_o.bind_sel >= 0) { /* W552 (#127): --bind-shot=togstate */
+        strcpy_s(g_bind.joy[0], sizeof g_bind.joy[0], "Example HOTAS Throttle");
+        lctrl_bind_set(&g_bind, g_o.bind_sel, "KEY:2, JOY0:B7");
+        bind_refresh_cur(hd);
+        bind_togm_toggle(hd); /* derselbe Weg wie der Klick */
+    }
     if (g_o.shot == 3 && g_o.bind_learn) { /* W228: --bind-learn */
         bind_start_capture(hd, g_o.bind_wheeldemo ? 2 : 1);
         if (g_o.bind_wheeldemo) {

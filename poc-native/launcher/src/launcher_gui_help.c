@@ -335,57 +335,62 @@ static void keyshtml_table(char *out, size_t cap, size_t *o, const char *h,
 
 /* Eingebettetes CSS (Launcher-Farbwelt, Keycaps, zwei Spalten,
  * Druck hell). Keine externen Verweise. */
+/* W543 AV-MOTW: Das CSS der Hilfeseiten (Tastenuebersicht, Controller-SVG, Zadig-Anleitung) steht nicht mehr als
+ * Textblock in sb_launcher.exe, sondern in res/help.css neben der Exe (Abschnitte "keys", "svg", "zadig", je nach
+ * einer Zeile "/" "*@name*" "/"). Die erzeugten Seiten sind byte-gleich. Fehlt die Datei, sind die Seiten ungestaltet
+ * (Inhalt vollstaendig). CR werden entfernt (Git-Zeilenenden). */
+static char *g_help_css;
+static int g_help_css_tried;
+
+static const char *help_css(const char *name)
+{
+    static char sec[3][8] = { "keys", "svg", "zadig" };
+    static const char *start[3], *end_[3];
+    static char *buf;
+    char mark[24];
+    int i;
+    if (!g_help_css_tried) {
+        char dir[1024], path[1100];
+        FILE *f = NULL;
+        g_help_css_tried = 1;
+        if (u8_ExeDir(dir, sizeof dir)) {
+            _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\res\\help.css", dir);
+            if (u8_fopen_s(&f, path, "rb") == 0 && f) {
+                long n;
+                fseek(f, 0, SEEK_END);
+                n = ftell(f);
+                fseek(f, 0, SEEK_SET);
+                if (n > 0 && n < 256 * 1024 && (g_help_css = (char *)malloc((size_t)n + 1)) != NULL) {
+                    size_t r = fread(g_help_css, 1, (size_t)n, f), w = 0, k;
+                    for (k = 0; k < r; k++)
+                        if (g_help_css[k] != '\r') g_help_css[w++] = g_help_css[k];
+                    g_help_css[w] = '\0';
+                }
+                fclose(f);
+            }
+        }
+        buf = g_help_css;
+        for (i = 0; buf && i < 3; i++) {
+            _snprintf_s(mark, sizeof mark, _TRUNCATE, "/*@%s*/\n", sec[i]);
+            start[i] = strstr(buf, mark);
+            if (start[i]) start[i] += strlen(mark);
+        }
+        for (i = 0; buf && i < 3; i++) {
+            const char *nx = start[i] ? strstr(start[i], "/*@") : NULL;
+            end_[i] = start[i] ? (nx ? nx : start[i] + strlen(start[i])) : NULL;
+        }
+        for (i = 0; buf && i < 3; i++) /* Abschnitte im Puffer abschliessen (alle Grenzen sind schon bekannt) */
+            if (end_[i]) *(char *)end_[i] = '\0';
+    }
+    for (i = 0; i < 3; i++) {
+        if (strcmp(name, sec[i]) == 0 && start[i]) return start[i];
+    }
+    return "";
+}
+
 static void keyshtml_css(char *out, size_t cap, size_t *o)
 {
-    static const char *const css =
-        "*{box-sizing:border-box}\n"
-        "body{margin:0;background:#0b0d11;color:#eaedf2;"
-        "font-family:system-ui,\"Segoe UI\",SegoeUI,Roboto,Arial,sans-serif;"
-        "line-height:1.5}\n"
-        ".wrap{max-width:1240px;margin:0 auto;padding:24px 20px 40px}\n"
-        "h1{font-size:26px;margin:0 0 4px;letter-spacing:.5px}\n"
-        ".sub{color:#98a0ac;margin:0 0 16px;font-size:14px}\n"
-        ".prim{background:#2a1f10;border:1px solid #e2963a;"
-        "border-left-width:6px;border-radius:8px;padding:10px 14px;"
-        "margin:0 0 20px}\n"
-        ".prim-h{color:#f2a84e;font-size:12px;letter-spacing:1.5px;"
-        "font-weight:700}\n"
-        ".prim-k{font-size:17px;font-weight:600}\n"
-        ".grid{display:grid;gap:14px;grid-template-columns:1fr}\n"
-        "@media(min-width:900px){.grid{grid-template-columns:1fr 1fr}}\n"
-        "section{background:#15181e;border:1px solid #2a2f3a;"
-        "border-radius:10px;padding:12px 14px;break-inside:avoid}\n"
-        "section.full{grid-column:1/-1}\n"
-        "h2{font-size:15px;margin:0 0 8px;color:#f2a84e;letter-spacing:.4px}\n"
-        "p{margin:0 0 8px;font-size:14px;color:#c9cfd9}\n"
-        "table{width:100%;border-collapse:collapse;font-size:13.5px}\n"
-        "td{padding:4px 6px;vertical-align:top;border-top:1px solid #242932}\n"
-        "tr:first-child td{border-top:0}\n"
-        "td.k{white-space:nowrap;width:38%}\n"
-        "tr.prim td{background:#2a1f10}\n"
-        "kbd{display:inline-block;min-width:22px;text-align:center;"
-        "background:#1e222a;border:1px solid #3e4552;border-bottom-width:2px;"
-        "border-radius:6px;padding:1px 7px;margin:1px 1px;"
-        "font-family:Consolas,\"Courier New\",monospace;font-size:12.5px;"
-        "color:#fff}\n"
-        "pre{background:#0e1116;border:1px solid #2a2f3a;border-radius:8px;"
-        "padding:10px 12px;font-size:12.5px;overflow-x:auto;"
-        "white-space:pre-wrap;word-break:break-word;color:#d6dbe3}\n"
-        "footer{margin-top:18px;color:#6c7480;font-size:12.5px}\n"
-        "@media print{\n"
-        "body{background:#fff;color:#111}\n"
-        ".wrap{max-width:none}\n"
-        ".prim{background:#fff7ec;border-color:#b26a1b}\n"
-        ".prim-h{color:#8a4d00}\n"
-        "section{background:#fff;border-color:#bbb}\n"
-        "h2{color:#8a4d00}\n"
-        "p{color:#333}\n"
-        "td{border-top-color:#ddd}\n"
-        "tr.prim td{background:#fff3e2}\n"
-        "kbd{background:#f2f2f2;border-color:#999;color:#000}\n"
-        "pre{background:#f7f7f7;border-color:#bbb;color:#222}\n"
-        "footer{color:#555}\n"
-        "}\n";
+    const char *css = help_css("keys"); /* W543: res/help.css */
     keyshtml_add(out, cap, o, "<style>\n");
     keyshtml_add(out, cap, o, css);
     keyshtml_add(out, cap, o, "</style>\n");
@@ -994,91 +999,7 @@ static int ks_masks(const ks_toks_t *k, int cell, int m[3])
 /* Hover-Kopplung Element <-> Callout <-> Tabellenzeile (nur CSS). */
 static void ks_css(char *out, size_t cap, size_t *o)
 {
-    static const char *const css =
-        ".ctl{margin:0 0 20px}\n"
-        ".ctl svg{display:block;width:100%;height:auto;margin:6px 0 4px;"
-        "font-family:system-ui,\"Segoe UI\",Roboto,Arial,sans-serif}\n"
-        ".ctl .bd{fill:#15181e;stroke:#343a46;stroke-width:2}\n"
-        ".ctl .bdc{fill:#6c7480;font-size:12px;font-weight:700;"
-        "letter-spacing:2px;text-anchor:middle}\n"
-        ".ctl .sh{fill:#1e222a;stroke:#4a5260;stroke-width:1.5}\n"
-        ".ctl .bs{fill:#191c22;stroke:#3a404c;stroke-width:1.2}\n"
-        ".ctl .ic{fill:none;stroke:#98a0ac;stroke-width:1.5;"
-        "stroke-linecap:round}\n"
-        ".ctl .sl{fill:none;stroke:#5a6270;stroke-width:5;"
-        "stroke-linecap:round}\n"
-        ".ctl .kn{fill:#2b303a}\n"
-        ".ctl .gl{fill:#98a0ac;font-size:12px;font-weight:700;"
-        "text-anchor:middle}\n"
-        ".ctl .ej{fill:#4a1a1a;stroke:#d9534f}\n"
-        ".ctl .cv{fill:none;stroke:#d9534f;stroke-width:1.2;"
-        "stroke-dasharray:4 3}\n"
-        ".ctl .cvh{stroke:#d9534f;stroke-width:3;stroke-linecap:round}\n"
-        ".ctl .hzf{fill:url(#ks-hz);stroke:#d9534f;stroke-width:1.2}\n"
-        ".ctl .hz{fill:#7a6418}\n.ctl .hzb{fill:#1a1c20}\n"
-        ".ctl .ldr{fill:#e0524c}\n.ctl .ldg{fill:#5cc15a}\n"
-        ".ctl .ldb{fill:#3d9be0}\n"
-        ".ctl .fd{fill:none;stroke:#3a414d;stroke-width:1.2}\n"
-        ".ctl .fdc{fill:#7d8592;font-size:10px;font-weight:700;"
-        "letter-spacing:1.5px}\n"
-        ".ctl .lb{fill:#11141a;stroke:#2f3541;stroke-width:1}\n"
-        ".ctl .lbc{fill:transparent;stroke:none}\n"
-        ".ctl .ld{fill:none;stroke:#6c7480;stroke-width:1;"
-        "stroke-dasharray:3 3}\n"
-        ".ctl .nm{fill:#eaedf2;font-size:11.5px;font-weight:600}\n"
-        ".ctl .cl{font-size:12px;font-weight:600}\n"
-        ".ctl svg .tk{fill:#ffffff}\n.ctl svg .tm{fill:#7cc4ff}\n"
-        ".ctl svg .tp{fill:#8fdc8a}\n"
-        ".ctl svg .un,.ctl svg .sep{fill:#5c6470}\n"
-        ".ctl .pf .sh{fill:#3a2810;stroke:#e2963a;stroke-width:2}\n"
-        ".ctl .pf .lb{stroke:#e2963a}\n"
-        ".ctl .el:hover .sh{stroke:#f2a84e;stroke-width:2.6}\n"
-        ".ctl .el:hover .lb{stroke:#f2a84e;fill:#2a1f10}\n"
-        ".lg{display:flex;flex-wrap:wrap;gap:6px 18px;margin:0 0 6px;"
-        "font-size:13px;color:#c9cfd9}\n"
-        ".lg .sw{display:inline-block;width:12px;height:12px;"
-        "border-radius:3px;margin-right:6px;vertical-align:-1px;"
-        "border:1px solid #3e4552}\n"
-        ".sw.kb{background:#fff}.sw.ms{background:#7cc4ff}"
-        ".sw.pd{background:#8fdc8a}.sw.pf{background:#e2963a}"
-        ".sw.un{background:#5c6470}\n"
-        ".note{font-size:12.5px;color:#98a0ac}\n"
-        "table.et th{text-align:left;font-size:12px;color:#98a0ac;"
-        "padding:4px 6px;font-weight:600}\n"
-        "table.et tr.grp th{color:#f2a84e;padding-top:10px;"
-        "letter-spacing:.4px}\n"
-        "table.et td:first-child{width:30%}\n"
-        "table.et .tm,table.et .tp{display:inline-block;margin:1px 2px;"
-        "padding:0 6px;border-radius:6px;font-size:12.5px;"
-        "font-family:Consolas,\"Courier New\",monospace}\n"
-        "table.et .tm{color:#7cc4ff;border:1px solid #2c4a66}\n"
-        "table.et .tp{color:#8fdc8a;border:1px solid #2f5230}\n"
-        "table.et .un{color:#5c6470}\n"
-        "table.et tr:hover td{background:#1f2430}\n"
-        "@media print{\n"
-        ".ctl svg{break-inside:avoid}\n"
-        ".ctl .bd{fill:#f6f6f6;stroke:#999}\n.ctl .bdc{fill:#555}\n"
-        ".ctl .sh{fill:#fff;stroke:#444}\n.ctl .bs{fill:#eee;stroke:#888}\n"
-        ".ctl .ic{stroke:#555}\n.ctl .sl{stroke:#888}\n.ctl .kn{fill:#ddd}\n"
-        ".ctl .gl{fill:#333}\n"
-        ".ctl .ej{fill:#fde8e8;stroke:#b22}\n.ctl .cv,.ctl .cvh{stroke:#b22}\n"
-        ".ctl .hzf{stroke:#b22}\n.ctl .hz{fill:#e8c440}\n"
-        ".ctl .hzb{fill:#fff}\n"
-        ".ctl .ldr{fill:#c62828}\n.ctl .ldg{fill:#2e7d32}\n"
-        ".ctl .ldb{fill:#1565c0}\n"
-        ".ctl .fd{stroke:#aaa}\n.ctl .fdc{fill:#555}\n"
-        ".ctl .lb{fill:#fff;stroke:#bbb}\n.ctl .lbc{fill:none;stroke:none}\n"
-        ".ctl .ld{stroke:#999}\n.ctl .nm{fill:#111}\n"
-        ".ctl svg .tk{fill:#000}\n.ctl svg .tm{fill:#0a58a8}\n"
-        ".ctl svg .tp{fill:#1d7a1d}\n"
-        ".ctl svg .un,.ctl svg .sep{fill:#888}\n"
-        ".ctl .pf .sh{fill:#fff3e2;stroke:#b26a1b}\n"
-        ".ctl .pf .lb{stroke:#b26a1b}\n"
-        ".lg{color:#333}\n.note{color:#555}\n"
-        "table.et .tm{color:#0a58a8;border-color:#9bb8d6}\n"
-        "table.et .tp{color:#1d7a1d;border-color:#a8cfa6}\n"
-        "table.et tr.grp th{color:#8a4d00}\n"
-        "}\n";
+    const char *css = help_css("svg"); /* W543: res/help.css */
     int i, r;
     keyshtml_add(out, cap, o, "<style>\n");
     keyshtml_add(out, cap, o, css);
@@ -1891,17 +1812,9 @@ void keyshtml_open(void)
 /* Zusatz-CSS: Listen + die eine Link-Farbe (Schirm, Druck). */
 static void zadig_css(char *out, size_t cap, size_t *o)
 {
-    keyshtml_add(out, cap, o,
-                 "<style>\n"
-                 "ol,ul{margin:0 0 8px;padding-left:22px;font-size:14px;"
-                 "color:#c9cfd9}\n"
-                 "li{margin:0 0 4px}\n"
-                 "a{color:#f2a84e}\n"
-                 "@media print{\n"
-                 "ol,ul{color:#333}\n"
-                 "a{color:#8a4d00}\n"
-                 "}\n"
-                 "</style>\n");
+    keyshtml_add(out, cap, o, "<style>\n");
+    keyshtml_add(out, cap, o, help_css("zadig")); /* W543: res/help.css */
+    keyshtml_add(out, cap, o, "</style>\n");
 }
 
 /* Eine Anleitungszeile als <li> (escapen, Zadig-Adresse verlinken). */
@@ -2439,6 +2352,12 @@ void ui_from_settings(const launcher_settings_t *s)
     ui_set_checked(ID_AUDIO, s->audio);
     ui_set_checked(ID_LIVE, s->audio_live);
     ui_set_checked(ID_HRTF, s->audio_hrtf); /* W356 */
+    { /* W564 OVERLAY-SKIN; W573: eine Liste auf Interface, Wert des aktiven Spiels */
+        int sk = (s->overlay_skin >= 0 && s->overlay_skin <= 2) ? s->overlay_skin : 0;
+        if (ctl(ID_OVLSKIN)) ComboBox_SetCurSel(ctl(ID_OVLSKIN), sk);
+        sk = (s->overlay_scheme >= 0 && s->overlay_scheme <= 5) ? s->overlay_scheme : 0; /* W564b */
+        if (ctl(ID_OVLSCHEME)) ComboBox_SetCurSel(ctl(ID_OVLSCHEME), sk);
+    }
     { /* W303 AUDIO-VOLUME: auf 5 gerundet anzeigen, Rohwert merken (ui_to_settings behaelt ihn, wenn unveraendert) */
         const int vv[4] = { s->volume_master, s->volume_music, s->volume_sfx, s->volume_voice };
         int k;
@@ -2495,6 +2414,7 @@ void ui_from_settings(const launcher_settings_t *s)
     }
     ComboBox_SetCurSel(ctl(ID_RTSCALE), s->rt_scale_dyn ? 0 : /* W148 */
                        (s->rt_scale <= 0 ? 1 : s->rt_scale <= 4 ? s->rt_scale + 1 : 5));
+    scr_fill(s->screen); /* W546 (#138): Bildschirm; Raten folgen nur bei Wechsel des Startmonitors */
     {
         int k, hsel = 0;
         c = ctl(ID_FSHZ);
@@ -2513,6 +2433,8 @@ void ui_from_settings(const launcher_settings_t *s)
         }
         ComboBox_SetCurSel(c, hsel);
     }
+    ComboBox_SetCurSel(ctl(ID_MONQ), (s->monitor_quality >= 0 && s->monitor_quality <= 3) ? s->monitor_quality : 0); /* W539 */
+    ComboBox_SetCurSel(ctl(ID_GPUPREF), s->gpu_pref == 1 ? 1 : 0); /* W551 */
     ComboBox_SetCurSel(ctl(ID_MONFX), monfx_index(s->monitor_grain, s->monitor_glitch));
     g_monfx_grain = s->monitor_grain; /* W105: Zwischenwerte (von Hand) bleiben erhalten */
     g_monfx_glitch = s->monitor_glitch;
@@ -2554,6 +2476,14 @@ void ui_to_settings(launcher_settings_t *s)
     s->audio = ui_checked(ID_AUDIO);
     s->audio_live = ui_checked(ID_LIVE);
     s->audio_hrtf = ui_checked(ID_HRTF) ? 1 : 0; /* W356 */
+    { /* W564 OVERLAY-SKIN; W573: eine Liste (Seite Interface), gespeichert fuer das aktive Spiel */
+        HWND oc = ctl(ID_OVLSKIN);
+        int sel = oc ? ComboBox_GetCurSel(oc) : 0;
+        s->overlay_skin = (sel >= 0 && sel <= 2) ? sel : 0;
+        oc = ctl(ID_OVLSCHEME); /* W564b */
+        sel = oc ? ComboBox_GetCurSel(oc) : 0;
+        s->overlay_scheme = (sel >= 0 && sel <= 5) ? sel : 0;
+    }
     { /* W303 AUDIO-VOLUME */
         int *vp[4] = { &s->volume_master, &s->volume_music, &s->volume_sfx, &s->volume_voice };
         int k;
@@ -2617,6 +2547,10 @@ void ui_to_settings(launcher_settings_t *s)
         if (rs >= 0 && rs < KVRRES_N) { s->vr_render_scale = kVrRes[rs]; }
         s->vr_preset = lcfg_vr_preset_match(s);
     }
+    sel = ComboBox_GetCurSel(ctl(ID_MONQ)); /* W539 MONITOR-Q */
+    if (sel >= 0 && sel <= 3) { s->monitor_quality = sel; }
+    sel = ComboBox_GetCurSel(ctl(ID_GPUPREF)); /* W551: Grafikchip */
+    if (sel == 0 || sel == 1) { s->gpu_pref = sel; }
     sel = ComboBox_GetCurSel(ctl(ID_RTSCALE)); /* W148 */
     if (sel == 0) { s->rt_scale_dyn = 1; s->rt_scale = 0; }
     else if (sel == 1) { s->rt_scale_dyn = 0; s->rt_scale = 0; }
@@ -2634,6 +2568,7 @@ void ui_to_settings(launcher_settings_t *s)
             s->monitor_glitch = kMonFx[sel][1];
         }
     }
+    strcpy_s(s->screen, sizeof s->screen, scr_value()); /* W546 (#138) */
     sel = ComboBox_GetCurSel(ctl(ID_FSHZ));
     if (sel >= 0 && sel < KFSHZ_N) {
         s->fs_hz = kFsHz[sel].hz;

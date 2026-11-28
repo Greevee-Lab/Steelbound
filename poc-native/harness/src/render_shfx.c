@@ -51,6 +51,7 @@
 #include "render_sblook.h" /* W459: SB look (LoC) */
 #include "render_bloomlag.h" /* W507: Bloom-Nachlauf (LoC) */
 #include "loc_render.h" /* W465: loc_render_post_scene */
+#include "render_post.h" /* W559: g_post_capture */
 
 int rq_ab_base(void); /* render_shade.c */
 
@@ -262,7 +263,12 @@ static void sfx_consts_core(float *sx, const int srvk[4], const unsigned *xp_in,
             flags |= 2u << k;
             g_sfx_nflag[0]++;
         } else if ((sfx_bloom_pct() != 100 || g_cfg.bloom_threshold > 0) && g_rtt[s].w <= 32u && g_rtt[s].h <= 32u &&
-                   tgt >= 0 && tgt < g_rtt_n && g_rtt[tgt].w >= 128u) {
+                   tgt >= 0 && tgt < g_rtt_n && g_rtt[tgt].w >= 128u &&
+                   !(g_sba_loc && g_cfg.loc_nv_bloom && nstages > 4u)) {
+            /* FIX(W542 ISSUE-100): Enhanced-Bloom (Schwelle/Staerke) nur in der normalen Monitor-Komposition des Spiels
+             * (4 Combiner-Stufen, Bloom additiv). Die Nachtsicht-Komposition (7 Stufen) rechnet R1 = R1*R1 + Bloom (2x)
+             * und verstaerkt danach dot(R1, R1) * 4: die Schwelle loeschte dort den Bloom-Anteil dunkler Flaechen, der Rest
+             * kippte in die Saettigung -> Nachtsicht in Enhanced nur noch gruene Flecken auf Blau. Dort Bloom wie Original. */
             flags |= 0x20u << k;
             g_sfx_nflag[1]++;
         } else if (g_cfg.world_focus != 100 && nstages >= 5u && g_rtt[s].w > 32u && g_rtt[s].w < 256u &&
@@ -497,6 +503,8 @@ static ID3D11ShaderResourceView *sfx_t4; /* W465: 5. Eingang (t4) fuer sfx_pass,
 static int sfx_fl_cur = 9, sfx_fl_reset = 1; /* W465: aktueller Blitz-Zustand (9/10), Neustart */
 static LONGLONG sfx_fl_t; /* W465: letzte Auswertung (QPC) */
 static int sfx_noupd; /* TEST(W465) shfx_var: Blitz-Zustand nur lesen */
+static ID3D11ShaderResourceView *sfx_bsrc; /* W559: Quelle der Leuchten-Kette (hochaufgeloestes Foto: verkleinerte Mip-Stufe), NULL = Kopie 0 */
+static unsigned sfx_bsw, sfx_bsh;
 static float sfx_fl_hold; /* W465: Sekunden seit Neustart des Blitz-Zustands */
 static int sfx_scene_last = -1; /* W465: Szenenwechsel -> Blitz-Zustand neu */
 static int sfx_scene; /* W465: LoC-Szene dieses Bilds (loc_render_post_scene), SB 1 */
@@ -844,20 +852,22 @@ static void sfx_apply(ID3D11RenderTargetView *rtv, ID3D11Resource *res, int quie
     memset(p, 0, sizeof p);
     if (bloom) {
         ID3D11ShaderResourceView *loc_mean = NULL;
+        ID3D11ShaderResourceView *bsrv = sfx_bsrc ? sfx_bsrc : sfx_srv[0]; /* W559 */
+        unsigned bsw = sfx_bsrc ? sfx_bsw : sfx_w[0], bsh = sfx_bsrc ? sfx_bsh : sfx_h[0];
         if (g_sba_loc) { /* W465 LoC: lokales Mittel (1/16) - grosse helle Flaechen (Himmel) leuchten nicht, nur
                           * kleine Lichtquellen (Lampen, LEDs, Anzeigen, Feuer, Funken) */
-            p[0] = 1.0f / (float)sfx_w[0]; p[1] = 1.0f / (float)sfx_h[0];
-            sfx_pass(SP_DOWN, sfx_rtv[2], sfx_w[2], sfx_h[2], sfx_srv[0], NULL, NULL, NULL, p);
+            p[0] = 1.0f / (float)bsw; p[1] = 1.0f / (float)bsh;
+            sfx_pass(SP_DOWN, sfx_rtv[2], sfx_w[2], sfx_h[2], bsrv, NULL, NULL, NULL, p);
             p[0] = 1.0f / (float)sfx_w[2]; p[1] = 1.0f / (float)sfx_h[2];
             sfx_pass(SP_DOWN, sfx_rtv[4], sfx_w[4], sfx_h[4], sfx_srv[2], NULL, NULL, NULL, p);
             loc_mean = sfx_srv[4];
             p[7] = (float)sfx_pct(g_cfg.shfx_loc_lc, 0, 300) / 100.0f; /* Schwelle = lokales Mittel x Faktor */
         }
         /* Hellpass Kopie -> 1/4 (Abgriffe in der Mitte der 2x2-Bloecke) */
-        p[0] = 1.0f / (float)sfx_w[0]; p[1] = 1.0f / (float)sfx_h[0];
+        p[0] = 1.0f / (float)bsw; p[1] = 1.0f / (float)bsh;
         p[2] = 0.55f; p[3] = 0.35f; /* Schwelle max(R,G,B) 0,55 .. 0,9 */
         if (g_sba_loc) { p[2] = (float)sfx_pct(g_cfg.shfx_loc_th, 0, 100) / 100.0f; p[3] = 0.25f; }
-        sfx_pass(SP_BRIGHT, sfx_rtv[1], sfx_w[1], sfx_h[1], sfx_srv[0], loc_mean, NULL, NULL, p);
+        sfx_pass(SP_BRIGHT, sfx_rtv[1], sfx_w[1], sfx_h[1], bsrv, loc_mean, NULL, NULL, p);
         p[7] = 0.0f;
         /* Glow: Gauss H/V auf 1/4 */
         p[4] = 1.0f / (float)sfx_w[1]; p[5] = 0.0f; p[6] = 1.0f;
@@ -1054,7 +1064,93 @@ void sb_shfx_post(ID3D11RenderTargetView *rtv, ID3D11Resource *res)
     unsigned sf = (unsigned)g_cfg.screenshot_frame, ev = (unsigned)g_cfg.screenshot_every;
     int abase = g_cfg.shfx_ab && sf && ev && g_present_no >= sf && ((g_present_no - sf) % ev) == 0u;
     if (!shfx_post_on() || g_shfx_bypass || abase || !sfx_mission()) { return; }
+    if (g_post_capture) { sfx_noupd = 1; sfx_apply(rtv, res, 1); sfx_noupd = 0; return; } /* W559: Aufnahme-Kopie */
     sfx_apply(rtv, res, 0);
+}
+
+/* W559 SHOT-POSTFX: Nachbearbeitung auf ein hochaufgeloestes Foto (rtv/res, Groesse beliebig), wie im gezeigten
+ * Bild. Leuchten (1/4) und Abstrahlung (1/16) entstehen in der Groesse, die dieser Bildausschnitt auf dem
+ * Bildschirm hat (bw x bh), damit Hof und Abstrahlung relativ gleich breit bleiben; Licht, Farbe, Blitzlicht und
+ * FXAA rechnen in voller Groesse. Eigener Satz Zwischenbilder (der Satz des gezeigten Bilds bleibt unberuehrt),
+ * Blitzlicht-Zustand nur gelesen. Unter ctx_lock. 1 = angewendet, 0 = nichts aktiv bzw. nicht anlegbar. */
+int sb_shfx_post_photo(ID3D11RenderTargetView *rtv, ID3D11Resource *res, unsigned bw, unsigned bh)
+{
+    ID3D11Texture2D *st[SFX_NTEX];
+    ID3D11ShaderResourceView *ss[SFX_NTEX];
+    ID3D11RenderTargetView *sr[SFX_NTEX];
+    unsigned sw[SFX_NTEX], sh[SFX_NTEX];
+    DXGI_FORMAT sfmt = sfx_fmt;
+    int sreset = sfx_fl_reset, k, ok = 0;
+    D3D11_TEXTURE2D_DESC dd;
+    if (!rtv || !res || !g_dev || !shfx_post_on() || g_shfx_bypass || !sfx_mission() || !sfx_init()) { return 0; }
+    ID3D11Texture2D_GetDesc((ID3D11Texture2D *)res, &dd);
+    if (bw < 16u) { bw = 16u; }
+    if (bh < 16u) { bh = 16u; }
+    for (k = 0; k < SFX_NTEX; k++) {
+        st[k] = sfx_tex[k]; ss[k] = sfx_srv[k]; sr[k] = sfx_rtv[k]; sw[k] = sfx_w[k]; sh[k] = sfx_h[k];
+        if (k < 8) { sfx_tex[k] = NULL; sfx_srv[k] = NULL; sfx_rtv[k] = NULL; sfx_w[k] = sfx_h[k] = 0; } /* 8..10: Blitz-Zustand */
+    }
+    sfx_fmt = dd.Format;
+    if (sfx_mk(0, dd.Width, dd.Height, dd.Format, 0) &&
+        sfx_mk(1, (bw + 3) / 4, (bh + 3) / 4, DXGI_FORMAT_R16G16B16A16_FLOAT, 1) &&
+        sfx_mk(2, (bw + 3) / 4, (bh + 3) / 4, DXGI_FORMAT_R16G16B16A16_FLOAT, 1) &&
+        sfx_mk(3, (bw + 15) / 16, (bh + 15) / 16, DXGI_FORMAT_R16G16B16A16_FLOAT, 1) &&
+        sfx_mk(4, (bw + 15) / 16, (bh + 15) / 16, DXGI_FORMAT_R16G16B16A16_FLOAT, 1)) {
+        /* Hellpass aus einer verkleinerten Mip-Stufe (>= Bildschirmgroesse, Box-Mittel), nicht aus dem vollen Bild:
+         * sonst trifft der Hellpass (Abgriffe fuer 4:1) bei 8:1 und mehr nur die Mitte der Bloecke (Leuchten zu stark) */
+        ID3D11Texture2D *mt = NULL;
+        ID3D11ShaderResourceView *mall = NULL, *mlev = NULL;
+        unsigned lev = 0, mw = dd.Width, mh = dd.Height;
+        while (lev < 12u && mw / 2u >= bw && mh / 2u >= bh) { mw /= 2u; mh /= 2u; lev++; }
+        if (lev > 0u) {
+            D3D11_TEXTURE2D_DESC md = dd;
+            D3D11_SHADER_RESOURCE_VIEW_DESC sd;
+            md.MipLevels = lev + 1u;
+            md.ArraySize = 1;
+            md.SampleDesc.Count = 1;
+            md.SampleDesc.Quality = 0;
+            md.Usage = D3D11_USAGE_DEFAULT;
+            md.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+            md.CPUAccessFlags = 0;
+            md.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+            memset(&sd, 0, sizeof sd);
+            sd.Format = dd.Format;
+            sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+            sd.Texture2D.MostDetailedMip = lev;
+            sd.Texture2D.MipLevels = 1;
+            if (SUCCEEDED(ID3D11Device_CreateTexture2D(g_dev, &md, NULL, &mt)) &&
+                SUCCEEDED(ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)mt, NULL, &mall)) &&
+                SUCCEEDED(ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)mt, &sd, &mlev))) {
+                ID3D11DeviceContext_CopySubresourceRegion(g_ctx, (ID3D11Resource *)mt, 0, 0, 0, 0, res, 0, NULL);
+                ID3D11DeviceContext_GenerateMips(g_ctx, mall);
+                sfx_bsrc = mlev;
+                sfx_bsw = mw;
+                sfx_bsh = mh;
+            } else {
+                HLOG_W("SHFX: Foto-Mip-Stufe %u (%ux%u) nicht anlegbar - Hellpass aus dem vollen Bild", lev, mw, mh);
+            }
+        }
+        sfx_noupd = 1;
+        sfx_apply(rtv, res, 1);
+        sfx_noupd = 0;
+        sfx_bsrc = NULL;
+        if (mlev) { ID3D11ShaderResourceView_Release(mlev); }
+        if (mall) { ID3D11ShaderResourceView_Release(mall); }
+        if (mt) { ID3D11Texture2D_Release(mt); }
+        ok = 1;
+    } else {
+        HLOG_W("SHFX: Foto-Zwischenbilder %ux%u (Bezug %ux%u) nicht anlegbar - Foto ohne Nachbearbeitung", dd.Width,
+               dd.Height, bw, bh);
+    }
+    for (k = 0; k < SFX_NTEX; k++) { /* nur die eigenen Zwischenbilder freigeben, dann den Satz des gezeigten Bilds zurueck */
+        if (sfx_rtv[k] && sfx_rtv[k] != sr[k]) { ID3D11RenderTargetView_Release(sfx_rtv[k]); }
+        if (sfx_srv[k] && sfx_srv[k] != ss[k]) { ID3D11ShaderResourceView_Release(sfx_srv[k]); }
+        if (sfx_tex[k] && sfx_tex[k] != st[k]) { ID3D11Texture2D_Release(sfx_tex[k]); }
+        sfx_tex[k] = st[k]; sfx_srv[k] = ss[k]; sfx_rtv[k] = sr[k]; sfx_w[k] = sw[k]; sfx_h[k] = sh[k];
+    }
+    sfx_fmt = sfmt;
+    sfx_fl_reset = sreset;
+    return ok;
 }
 
 /* DIAG(W121) shfx_ab: zum Screenshot <base> (Original-Werte) dasselbe Bild

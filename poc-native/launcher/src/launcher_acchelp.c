@@ -70,6 +70,49 @@ static void copy_in(char *dst, size_t cap, const char *src)
     else dst[0] = '\0';
 }
 
+#if !LACH_SPAWN
+/* W543 AV-MOTW: Auftrag im Launcher selbst (Hintergrund-Thread des Aufrufers), kein Kindprozess. Gleiche Felder und
+ * Fehlercodes wie der W537-Weg; Abbruch wirkt wie dort ueber das Flag (Discord-Ablauf, "wait"), Netz-Auftraege enden
+ * ueber ihre WinHTTP-Fristen. Passwort und Ergebnis werden danach geloescht, der Schluessel K verlaesst lach_job nie. */
+int lach_run(const char *op, const char *dir, const char *a, const char *b, const char *c, int k, int timeout_ms,
+             volatile long *cancel, lach_res_t *res, char *err, size_t ecap)
+{
+    lach_shm_t *q = (lach_shm_t *)calloc(1, sizeof *q);
+    lach_res_t *r = (lach_res_t *)calloc(1, sizeof *r);
+    ULONGLONG t0 = GetTickCount64();
+    char e[48] = "";
+    int rc = 1;
+    if (res) memset(res, 0, sizeof *res);
+    set_err(err, ecap, "helper");
+    if (timeout_ms <= 0) timeout_ms = 60000;
+    if (q && r) {
+        copy_in(q->op, sizeof q->op, op);
+        copy_in(q->dir, sizeof q->dir, dir);
+        copy_in(q->a, sizeof q->a, a);
+        copy_in(q->b, sizeof q->b, b);
+        copy_in(q->c, sizeof q->c, c);
+        q->k = k;
+        q->timeout_ms = timeout_ms;
+        rc = lach_job(q, r, e, sizeof e, cancel, open_url) ? 1 : 0;
+        e[sizeof e - 1] = '\0';
+        if (res) *res = *r;
+        if (rc && strcmp(e, "browser") != 0 && !(cancel && *cancel) &&
+            GetTickCount64() - t0 > (ULONGLONG)timeout_ms)
+            set_err(err, ecap, "timeout"); /* Frist des Aufrufers verstrichen (wie beim Hilfsprogramm) */
+        else
+            set_err(err, ecap, rc ? (e[0] ? e : "bad") : "");
+    }
+    if (q) {
+        SecureZeroMemory(q, sizeof *q); /* Passwort */
+        free(q);
+    }
+    if (r) {
+        SecureZeroMemory(r, sizeof *r);
+        free(r);
+    }
+    return rc;
+}
+#else
 int lach_run(const char *op, const char *dir, const char *a, const char *b, const char *c, int k, int timeout_ms,
              volatile long *cancel, lach_res_t *res, char *err, size_t ecap)
 {
@@ -210,6 +253,7 @@ done:
     }
     return started ? rc : 1;
 }
+#endif /* LACH_SPAWN */
 
 #if SB_LAUNCHER_SELFTEST
 typedef struct {
@@ -292,12 +336,12 @@ void lach_selftest(int *pass, int *fail_n)
     if (!why[0] && lach_children() > 0) strcpy_s(why, sizeof why, "sb_account.exe laeuft nach dem Auftrag weiter");
     free(res);
     if (!why[0]) {
-        printf("PASS W537 LAUNCHER-SLIM sb_account.exe: URL-Pruefung (nur Discord-Autorisierung), ping, unbekannter "
-               "Auftrag, %s, kein Restprozess\n",
+        printf("PASS W537/W543 Konto-Auftraege (%s): URL-Pruefung (nur Discord-Autorisierung), ping, unbekannter "
+               "Auftrag, %s, kein Restprozess\n", LACH_SPAWN ? "sb_account.exe" : "im Launcher",
                wait_ok ? "Abbruch + Frist" : "Abbruch/Frist uebersprungen (Release-Hilfsprogramm)");
         (*pass)++;
     } else {
-        printf("FAIL W537 LAUNCHER-SLIM sb_account.exe: %s\n", why);
+        printf("FAIL W537/W543 Konto-Auftraege (%s): %s\n", LACH_SPAWN ? "sb_account.exe" : "im Launcher", why);
         (*fail_n)++;
     }
 }

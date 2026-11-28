@@ -720,7 +720,8 @@ static void sbpk_validate(sbpk_pk_t *p, const char *xbe, sbpk_finds_t *f)
         const jnode_t *fv = (g && g->kind == 5) ? jget(g, "family") : NULL;
         /* W256 PACK-ANYVER: game.family "steel-battalion" = alle bekannten
          * Fassungen; xbe_sha256 darf dann fehlen oder leer sein. */
-        int fam = fv && fv->kind == 4 && strcmp(fv->s, SB_GAMEVER_FAMILY) == 0;
+        int fam = fv && fv->kind == 4 && (strcmp(fv->s, SB_GAMEVER_FAMILY) == 0 ||
+                                          strcmp(fv->s, SB_GAMEVER_LOC_FAMILY) == 0); /* W539: LoC-Pakete */
         if (fv && !fam) {
             sbpk_add(f, 1, "V1", "bad_game", "family");
         }

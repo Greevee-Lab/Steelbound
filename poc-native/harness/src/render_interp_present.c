@@ -1003,6 +1003,20 @@ static void pd_stat_log(LONGLONG now)
                    secs, st_w506_n, st_w506_ex, st_w506_part, st_w506_keep, st_w506_mov);
             st_w506_n = st_w506_ex = st_w506_part = st_w506_keep = st_w506_mov = 0;
         }
+        if (g_cfg.loc_zft_fix) { /* W569 #150: eigene Zeile (LOCINTERP stat bleibt unveraendert) */
+            HLOG_I("LOCINTERP zft569: %.1fs Tick-Paare mit Folgern=%u | exakt -> folgt Gruppe=%u interp_pass -> folgt=%u mehrdeutig=%u",
+                   secs, st_w569_grp, st_w569_fol, st_w569_pass, st_w569_amb);
+            st_w569_grp = st_w569_fol = st_w569_pass = st_w569_amb = 0;
+        }
+        if (g_cfg.loc_tree_fix && st_w561_ticks) { /* W561 TREES-SKY: eigene Zeile (nur Zaehler), Pixel bei Fensterhoehe */
+            double tk = (double)st_w561_ticks;
+            HLOG_I("LOCINTERP baum561: %.1fs Ticks=%u Kamera steht=%u | Baum-Draws je Tick=%.1f ruhend=%.1f gelerpt=%.1f exakt=%.1f mit Welt-Kamera=%.1f | "
+                   "bei stehender Kamera bewegt >2px gelerpt=%u mit Welt-Kamera=%u max=%.1fpx Ticks mit >=8 bewegten=%u (Hoehe %u)",
+                   secs, st_w561_ticks, st_w561_still, st_w561_n / tk, st_w561_st / tk, st_w561_lp / tk, st_w561_ex / tk, st_w561_rz / tk,
+                   st_w561_mv, st_w561_mvrz, st_w561_max, st_w561_tmany, g_cfg.height);
+            st_w561_sl = st_w561_bl = st_w561_tmany = st_w561_ticks = st_w561_still = st_w561_n = st_w561_st = st_w561_lp = st_w561_ex = st_w561_rz = st_w561_mv = st_w561_mvrz = 0;
+            st_w561_max = 0.0;
+        }
         if (g_cfg.loc_interp_rawrzb) { /* W410 LOC-GFX-JITTER: eigene Zeile (LOCINTERP stat bleibt unveraendert) */
             HLOG_I("LOCINTERP rawrzb: %.1fs rawlerp->Matrix-Lerp=%u (>=1000 Vertices %u) Gelaende mit Kamera=%u Kamera passt nicht=%u bewegt=%u",
                    secs, st_w410_rzb, st_w410_big, st_w410_rzm, st_w410_cam, st_w410_mov);

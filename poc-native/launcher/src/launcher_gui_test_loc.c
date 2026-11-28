@@ -131,17 +131,25 @@ void loctab_gui_selftest(int *pass, int *fail)
     for (k = 0; k < P_N; k++) { /* gemeinsame Seiten bleiben, W293: Erweitert auch; W392: Packs-Platz = Netzwerk */
         loctab_vis(ID_NAV0 + k, k != P_ALPHA, "LoC", why, sizeof why); /* W397: Test tools unter dem Zahnrad */
     }
-    if (!why[0]) { /* W397: LoC-Leiste Play, Display, Graphics, Controls, Audio & extras, Multiplayer, Advanced */
+    if (!why[0]) { /* W397: LoC-Leiste; W573: Play, Display, Graphics, Packs, Interface, Controls, Audio & extras,
+                    * Multiplayer, Tools, Advanced */
         uictl_t *c = ui_find(ID_NAV0 + P_CTRL), *a = ui_find(ID_NAV0 + P_AUDIO), *mp = ui_find(ID_NAV0 + P_LNET);
-        uictl_t *ad = ui_find(ID_NAV0 + P_ADV);
-        char nt[300];
+        uictl_t *ad = ui_find(ID_NAV0 + P_ADV), *pk = ui_find(ID_NAV0 + P_PACKS);
+        uictl_t *ifc = ui_find(ID_NAV0 + P_IFACE), *tl = ui_find(ID_NAV0 + P_TOOLS);
+        char nt[300], nm[300];
         ui_gettext(ctl(ID_NAV0 + P_PACKS), nt, sizeof nt);
-        if (!c || !a || !mp || !ad || c->y != TITLE_H + 16 + 3 * 44 || a->y != TITLE_H + 16 + 4 * 44 ||
-            mp->y != TITLE_H + 16 + 5 * 44 || ad->y != TITLE_H + 16 + 6 * 44) {
+        ui_gettext(ctl(ID_NAV0 + P_LNET), nm, sizeof nm);
+        if (!c || !a || !mp || !ad || !pk || !ifc || !tl || pk->y != TITLE_H + 16 + 3 * 44 ||
+            ifc->y != TITLE_H + 16 + 4 * 44 || c->y != TITLE_H + 16 + 5 * 44 || a->y != TITLE_H + 16 + 6 * 44 ||
+            mp->y != TITLE_H + 16 + 7 * 44 || tl->y != TITLE_H + 16 + 8 * 44 || ad->y != TITLE_H + 16 + 9 * 44 ||
+            ad->y + ad->h_ > WIN_H - 2 * (NAVSUB_H + 2) - 6) { /* passt auch mit aufgeklappten Unterpunkten */
             strcpy_s(why, sizeof why, "Navigation LoC: Reihenfolge/Luecke");
-        } else if (strncmp(nt, LT("gui.page_mp"), strlen(LT("gui.page_mp"))) != 0) {
-            _snprintf_s(why, sizeof why, _TRUNCATE, "Navigation LoC: Packs-Platz heisst '%s'", nt);
-        } else if (nav_next(P_AUDIO, 1) != P_LNET || nav_next(P_LNET, 1) != P_ADV || nav_next(P_GFX, 1) != P_CTRL) {
+        } else if (strncmp(nt, LT("gui.page_packs"), strlen(LT("gui.page_packs"))) != 0 ||
+                   strncmp(nm, LT("gui.page_mp"), strlen(LT("gui.page_mp"))) != 0) {
+            _snprintf_s(why, sizeof why, _TRUNCATE, "Navigation LoC: Packs '%s', Multiplayer '%s'", nt, nm);
+        } else if (nav_next(P_AUDIO, 1) != P_LNET || nav_next(P_LNET, 1) != P_TOOLS || nav_next(P_TOOLS, 1) != P_ADV ||
+                   nav_next(P_GFX, 1) != P_PACKS || nav_next(P_PACKS, 1) != P_IFACE || nav_next(P_IFACE, 1) != P_CTRL ||
+                   nav_next(P_ADV, 1) != P_PLAY || nav_next(P_PLAY, -1) != P_ADV) {
             strcpy_s(why, sizeof why, "Navigation LoC: Strg+Tab-Reihenfolge");
         }
     }
@@ -150,9 +158,9 @@ void loctab_gui_selftest(int *pass, int *fail)
     if (!why[0] && (!strstr(buf, "launcher_game=loc\n") || !strstr(buf, "# fremde Zeile\n"))) {
         _snprintf_s(why, sizeof why, _TRUNCATE, "Wahl nicht gemerkt: %.120s", buf);
     }
-    /* W392: Packs-Platz im Bereich LoC = Seite Netzwerk (keine Pack-Elemente); W293: Erweitert erreichbar */
+    /* W392: Seite Netzwerk im Bereich LoC (keine Pack-Elemente); W572: eigene Seite, Packs eigene Seite; W293: Erweitert erreichbar */
     if (!why[0]) {
-        show_page(P_PACKS);
+        show_page(P_LNET);
         pump();
         if (g_page != P_LNET) {
             strcpy_s(why, sizeof why, "LoC: Seite Netzwerk nicht erreichbar");
@@ -161,6 +169,16 @@ void loctab_gui_selftest(int *pass, int *fail)
     loctab_vis(ID_LNET_RB, 1, "LoC-Netzwerk", why, sizeof why);
     loctab_vis(ID_PK_LIST, 0, "LoC-Netzwerk (Pack-Liste)", why, sizeof why);
     loctab_vis(ID_PK_ADD, 0, "LoC-Netzwerk (Pack hinzufuegen)", why, sizeof why);
+    if (!why[0]) { /* W572: Seite Packs bei LoC = Pack-Elemente, nichts von Multiplayer */
+        show_page(P_PACKS);
+        pump();
+        if (g_page != P_PACKS) {
+            strcpy_s(why, sizeof why, "LoC: Seite Packs nicht erreichbar");
+        }
+    }
+    loctab_vis(ID_PK_ADD, 1, "LoC-Packs (Pack hinzufuegen)", why, sizeof why);
+    loctab_vis(ID_LNET_RB, 0, "LoC-Packs (Netzwerk-Element)", why, sizeof why);
+    loctab_vis(ID_PK_CREATOR, 0, "LoC-Packs (Pack Creator)", why, sizeof why);
     if (!why[0]) {
         show_page(P_PLAY);
         pump();
@@ -171,6 +189,29 @@ void loctab_gui_selftest(int *pass, int *fail)
     loctab_vis(ID_LOC_FOLDER, 0, "LoC-Spielen (Ordner liegt auf Erweitert)", why, sizeof why);
     loctab_vis(ID_START_BIG, 0, "LoC-Spielen (SB-Start)", why, sizeof why);
     loctab_vis(ID_START_VR, 0, "LoC-Spielen (SB-VR)", why, sizeof why);
+    if (!why[0]) { /* W571: eigener VR-Knopf unter dem Start, immer grau, Tooltip EN/DE, gleiche Breite wie Start + Pfeil */
+        RECT rs, rv, ra;
+        char t1[200] = "", t2[200] = "";
+        int gated = lgame_loc_client_ready() && (loc_ver_gate() || loc_img_gate(NULL, 0) || loc_gate_shown());
+        GetWindowRect(ctl(ID_LOC_START), &rs);
+        GetWindowRect(ctl(ID_LOC_VR), &rv);
+        GetWindowRect(ctl(ID_LOC_START_MENU), &ra);
+        xtip_text(ID_LOC_VR, t1, sizeof t1);
+        if (!ctl(ID_LOC_VR) || IsWindowVisible(ctl(ID_LOC_VR)) == gated || IsWindowEnabled(ctl(ID_LOC_VR)) ||
+            rv.top < rs.bottom || rv.left != rs.left || rv.right != ra.right || !loc_tip_id(ID_LOC_VR) ||
+            strcmp(t1, "VR is not available for Line of Contact yet") != 0)
+            _snprintf_s(why, sizeof why, _TRUNCATE, "W571 VR-Knopf: sichtbar %d gesperrt %d aktiv %d Tip '%.60s'",
+                        IsWindowVisible(ctl(ID_LOC_VR)), gated, IsWindowEnabled(ctl(ID_LOC_VR)), t1);
+        if (!why[0]) {
+            char keep[16];
+            strcpy_s(keep, sizeof keep, sb_lang_code());
+            sb_lang_set("de");
+            xtip_text(ID_LOC_VR, t2, sizeof t2);
+            sb_lang_set(keep);
+            if (strcmp(t2, "VR gibt es für Line of Contact noch nicht") != 0)
+                _snprintf_s(why, sizeof why, _TRUNCATE, "W571 VR-Tooltip DE '%.80s'", t2);
+        }
+    }
     loctab_vis(ID_IMAGE, 0, "LoC-Spielen (SB-Abbild)", why, sizeof why);
     loctab_vis(ID_SUM_GO0, 0, "LoC-Spielen (SB-Bereitschaft)", why, sizeof why);
     if (!why[0] && !IsWindowEnabled(ctl(ID_LOC_START)) != !(lgame_loc_client_ready() && !loc_img_gate(NULL, 0))) {
@@ -231,13 +272,13 @@ void loctab_gui_selftest(int *pass, int *fail)
     }
     /* 3: LoC-Start gesperrt mit Meldung (alle Startwege), kein SB-Start */
     if (!why[0]) {
-        static const int ids[] = { ID_LOC_START, ID_START, ID_START_MENU, ID_START_BIG, IDOK };
+        static const int ids[] = { ID_LOC_START, ID_START, ID_START_MENU, ID_START_BIG, IDOK, ID_LOC_START_MENU }; /* W555c */
         int li;
         gt_setenv("SB_TEST_LOC_READY", "0"); /* W353: Sperre erzwingen (intern/Testpaket sonst frei) */
         for (li = 0; li < 2 && !why[0]; li++) {
             sb_lang_set(li ? "de" : "en");
             ui_apply_language();
-            for (k = 0; k < 5 && !why[0]; k++) {
+            for (k = 0; k < 6 && !why[0]; k++) {
                 set_status_k("x", 0);
                 if (ids[k] == IDOK) {
                     SetFocus(NULL);
@@ -287,11 +328,11 @@ void loctab_gui_selftest(int *pass, int *fail)
         }
     }
     for (k = 0; k < P_N; k++) {
-        loctab_vis(ID_NAV0 + k, k != P_ALPHA, "SB", why, sizeof why); /* W397: Test tools unter dem Zahnrad */
+        loctab_vis(ID_NAV0 + k, k != P_ALPHA && k != P_LMP && k != P_TOOLS, "SB", why, sizeof why); /* W397: Test tools unter dem Zahnrad; W572: Multiplayer nur LoC; W573: Tools nur LoC */
     }
     if (!why[0]) {
         uictl_t *c = ui_find(ID_NAV0 + P_CTRL);
-        if (!c || c->y != TITLE_H + 16 + P_CTRL * 44) {
+        if (!c || c->y != TITLE_H + 16 + 5 * 44) { /* W573: SB Play, Display, Graphics, Packs, Interface, Controls */
             strcpy_s(why, sizeof why, "Navigation SB verschoben");
         }
     }
@@ -595,12 +636,17 @@ void loc_gate_gui_selftest(int *pass, int *fail)
             loctab_sum_rows(r);
             if (!why[0] && (strcmp(r[4].value, LT("gui.loc_sum_net_off")) != 0 || r[4].col != C_WARN))
                 _snprintf_s(why, sizeof why, _TRUNCATE, "%s Zeile Online '%s'", li ? "de" : "en", r[4].value);
+            /* W555b: Fussleiste - Launch grau, Pfeil frei (Solo practice geht offline), im Menue nur Spielen grau */
+            if (!why[0] && (IsWindowEnabled(ctl(ID_START)) || !IsWindowEnabled(ctl(ID_START_MENU)) || loc_menu_gray() != 1u))
+                _snprintf_s(why, sizeof why, _TRUNCATE, "Stufe %d: Fussleiste Launch %d Pfeil %d Menue grau %u (erwartet 0/1/1)",
+                            m, IsWindowEnabled(ctl(ID_START)), IsWindowEnabled(ctl(ID_START_MENU)), loc_menu_gray());
             for (k = 0; k < 5 && !why[0]; k++) { /* jeder Startweg: gleiche Sperre, keine Hintertuer */
                 set_status_k("x", 0);
                 g_loc_last_cmd[0] = '\0';
                 if (kIds[k] == IDOK) {
                     SetFocus(NULL);
                 }
+                g_loc_menu_pick = 1; /* W555b: Pfeil = Menue, Testauswahl "Play on screen" (grau) */
                 on_command(kIds[k], BN_CLICKED);
                 if (g_loc_last_cmd[0] || strcmp(g_status, LT("gui.loc_gate_why")) != 0)
                     _snprintf_s(why, sizeof why, _TRUNCATE, "Stufe %d Start %d: '%.120s' '%.80s'", m, kIds[k],
@@ -668,7 +714,8 @@ void loc_gate_gui_selftest(int *pass, int *fail)
         loctab_sum_rows(r);
         if (netm_get() != NETM_STEEL || !IsWindowEnabled(ctl(ID_LOC_START)) || IsWindowVisible(ctl(ID_LOC_GATE_GO)))
             strcpy_s(why, sizeof why, "steelnet: Start nicht frei");
-        else if (!strstr(g_loc_last_cmd, "loc_transport=udp") || !strstr(g_loc_last_cmd, LOC_ISO))
+        else if (!strstr(g_loc_last_cmd, "loc_transport=udp") || !strstr(g_loc_last_cmd, LOC_ISO) ||
+                 strstr(g_loc_last_cmd, "loc_solo_start")) /* W555: Spielen nie mit Solo */
             _snprintf_s(why, sizeof why, _TRUNCATE, "steelnet: Startweg '%.200s'", g_loc_last_cmd);
         else if (strcmp(r[4].value, LT("gui.loc_sum_net_off")) == 0)
             strcpy_s(why, sizeof why, "steelnet: Zeile Online warnt weiter");
@@ -678,6 +725,104 @@ void loc_gate_gui_selftest(int *pass, int *fail)
         show_page(P_PLAY);
         if (IsWindowEnabled(ctl(ID_LOC_START)))
             strcpy_s(why, sizeof why, "Offline danach: Start nicht grau");
+    }
+    if (!why[0]) { /* 7: W555 Solo practice, W555b als Testmodus im Pfeilmenue der Fussleiste (kein Knopf mehr auf der
+                    * Karte Multiplayer): offline Pfeil frei, Launch grau, im Menue Spielen grau und Solo frei;
+                    * Auswahl Spielen bzw. Abbrechen -> gesperrt mit Grund; Auswahl Solo -> LAN-Start allein mit eigenem
+                    * Raum, gemerkte LAN-Wahl bleibt; Startweg ohne Prozess (Shot-Pfad) */
+        int shot0 = g_o.shot, lan0 = g_loc_lan, n0 = g_loc_menu_n, pk;
+        char gm[700];
+        show_page(P_LNET); /* Fussleiste (Launch v) nur auf den Unterseiten */
+        pump();
+        loc_gate_msg(gm, sizeof gm);
+        if (!IsWindowVisible(ctl(ID_START_MENU)) || !IsWindowEnabled(ctl(ID_START_MENU)) || IsWindowEnabled(ctl(ID_START)))
+            _snprintf_s(why, sizeof why, _TRUNCATE, "Solo: Fussleiste offline Pfeil %d/%d Launch %d (erwartet 1/1/0)",
+                        IsWindowVisible(ctl(ID_START_MENU)), IsWindowEnabled(ctl(ID_START_MENU)), IsWindowEnabled(ctl(ID_START)));
+        for (pk = 1; pk >= 0 && !why[0]; pk--) { /* Spielen (grau) bzw. Menue abgebrochen: kein Start, Grund */
+            g_loc_menu_pick = pk;
+            g_loc_last_cmd[0] = '\0';
+            set_status_k("x", 0);
+            on_command(ID_START_MENU, BN_CLICKED);
+            if (g_loc_menu_gray != 1u || g_loc_last_cmd[0] ||
+                strcmp(g_status, pk ? LT("gui.loc_gate_why") : gm) != 0)
+                _snprintf_s(why, sizeof why, _TRUNCATE, "Solo-Menue Auswahl %d: grau %u '%.120s' '%.60s'", pk,
+                            g_loc_menu_gray, g_status, g_loc_last_cmd);
+        }
+        /* W571: kein VR-Eintrag mehr im Menue (eigener Knopf, Test 67) */
+        if (!why[0] && g_loc_menu_n != n0 + 2)
+            _snprintf_s(why, sizeof why, _TRUNCATE, "Solo-Menue %d-mal geoeffnet (erwartet 2)", g_loc_menu_n - n0);
+        if (!why[0]) {
+            g_o.shot = 1;
+            g_loc_menu_pick = 2;
+            g_loc_last_cmd[0] = '\0';
+            on_command(ID_START_MENU, BN_CLICKED);
+            g_o.shot = shot0;
+            if (!strstr(g_loc_last_cmd, "loc_solo_start=1") || !strstr(g_loc_last_cmd, "loc_lan=1") ||
+                !strstr(g_loc_last_cmd, "loc_lan_room=Solo-") || strstr(g_loc_last_cmd, "loc_lobby="))
+                _snprintf_s(why, sizeof why, _TRUNCATE, "Solo: Startweg '%.200s'", g_loc_last_cmd);
+            else if (g_loc_lan != lan0)
+                strcpy_s(why, sizeof why, "Solo: gemerkte LAN-Wahl veraendert");
+        }
+        if (!why[0]) { /* Texte EN/DE: Menueeintrag + Tooltip am Pfeil (nur LoC) */
+            char tt[800];
+            for (li = 0; li < 2 && !why[0]; li++) {
+                sb_lang_set(li ? "de" : "en");
+                xtip_text(ID_START_MENU, tt, sizeof tt);
+                if (!strstr(LT("gui.loc_menu_solo_sub"), li ? "Testmodus" : "test mode") ||
+                    !strstr(tt, li ? "Testmodus" : "Test mode") || !strstr(tt, "System") ||
+                    !strstr(tt, LT("gui.loc_menu_solo"))) /* W565: Tooltip nennt den neuen Eintrag */
+                    _snprintf_s(why, sizeof why, _TRUNCATE, "%s Texte '%.80s' '%.120s'", li ? "de" : "en",
+                                LT("gui.loc_menu_solo_sub"), tt);
+                if (!why[0]) { /* W555c: gleicher Tooltip am Pfeil auf Spielen */
+                    char t2[800];
+                    xtip_text(ID_LOC_START_MENU, t2, sizeof t2);
+                    if (strcmp(t2, tt) != 0)
+                        _snprintf_s(why, sizeof why, _TRUNCATE, "%s Tooltip Spielen-Pfeil '%.120s'", li ? "de" : "en", t2);
+                }
+            }
+        }
+        if (!why[0]) { /* W555c: Pfeil rechts am grossen Start (LoC > Spielen) - offline frei, Start grau, gleiches
+                        * Menue: Spielen grau mit Grund, Solo-Kette; Lage rechts direkt am Start, gleiche Hoehe */
+            RECT rs, ra;
+            show_page(P_PLAY);
+            pump();
+            GetWindowRect(ctl(ID_LOC_START), &rs);
+            GetWindowRect(ctl(ID_LOC_START_MENU), &ra);
+            if (!IsWindowVisible(ctl(ID_LOC_START_MENU)) || !IsWindowEnabled(ctl(ID_LOC_START_MENU)) ||
+                IsWindowEnabled(ctl(ID_LOC_START)))
+                _snprintf_s(why, sizeof why, _TRUNCATE, "Spielen-Pfeil offline %d/%d Start %d (erwartet 1/1/0)",
+                            IsWindowVisible(ctl(ID_LOC_START_MENU)), IsWindowEnabled(ctl(ID_LOC_START_MENU)),
+                            IsWindowEnabled(ctl(ID_LOC_START)));
+            else if (ra.left <= rs.right || ra.left - rs.right > SX(6) || ra.top != rs.top || ra.bottom != rs.bottom)
+                _snprintf_s(why, sizeof why, _TRUNCATE, "Spielen-Pfeil Lage (%ld,%ld-%ld,%ld) Start (%ld,%ld-%ld,%ld)",
+                            ra.left, ra.top, ra.right, ra.bottom, rs.left, rs.top, rs.right, rs.bottom);
+            if (!why[0]) {
+                n0 = g_loc_menu_n;
+                g_loc_menu_pick = 1;
+                g_loc_last_cmd[0] = '\0';
+                set_status_k("x", 0);
+                on_command(ID_LOC_START_MENU, BN_CLICKED);
+                if (g_loc_menu_n != n0 + 1 || g_loc_menu_gray != 1u || g_loc_last_cmd[0] ||
+                    strcmp(g_status, LT("gui.loc_gate_why")) != 0)
+                    _snprintf_s(why, sizeof why, _TRUNCATE, "Spielen-Pfeil Auswahl Spielen: grau %u '%.120s' '%.60s'",
+                                g_loc_menu_gray, g_status, g_loc_last_cmd);
+            }
+            if (!why[0]) {
+                g_o.shot = 1;
+                g_loc_menu_pick = 2;
+                g_loc_last_cmd[0] = '\0';
+                on_command(ID_LOC_START_MENU, BN_CLICKED);
+                g_o.shot = shot0;
+                if (!strstr(g_loc_last_cmd, "loc_solo_start=1") || !strstr(g_loc_last_cmd, "loc_lan=1") ||
+                    !strstr(g_loc_last_cmd, "loc_lan_room=Solo-") || strstr(g_loc_last_cmd, "loc_lobby="))
+                    _snprintf_s(why, sizeof why, _TRUNCATE, "Spielen-Pfeil Solo: Startweg '%.200s'", g_loc_last_cmd);
+                else if (g_loc_lan != lan0)
+                    strcpy_s(why, sizeof why, "Spielen-Pfeil Solo: gemerkte LAN-Wahl veraendert");
+            }
+        }
+        g_loc_menu_pick = 1;
+        g_loc_last_cmd[0] = '\0';
+        show_page(P_PLAY);
     }
     /* aufraeumen */
     SetEnvironmentVariableA("SB_TEST_LOC_READY", NULL);
@@ -700,9 +845,156 @@ void loc_gate_gui_selftest(int *pass, int *fail)
     netm_sync_ui();
     show_page(P_PLAY);
     if (!why[0]) {
-        GT_OK("65d W400 LOC-ONLINE-GATE (LoC nur mit steelnet: Version/Offline grau + Grund + Sprung, alle Startwege gesperrt, ohne Disc Disc-Grund zuerst, steelnet sofort frei, Testpartner und SB frei)");
+        GT_OK("65d W400 LOC-ONLINE-GATE (LoC nur mit steelnet: Version/Offline grau + Grund + Sprung, alle Startwege gesperrt, ohne Disc Disc-Grund zuerst, steelnet sofort frei, Testpartner und SB frei; W555 Solo practice offline frei, LAN-Start allein mit eigenem Raum; W555b im Pfeilmenue der Fussleiste: Pfeil offline frei, Spielen grau mit Grund, Texte EN/DE; W555c Pfeil am grossen Start auf Spielen: Lage, frei, gleiches Menue, Solo-Kette)");
     } else {
         GT_FAIL("65d W400 LOC-ONLINE-GATE", "%s", why);
+    }
+}
+
+/* --- 65j (W565 LAUNCH-MENU): eigenes Pfeilmenue im Steelbound-Look statt TrackPopupMenu. Eintraege LoC (Reihenfolge,
+ * Grau wie loc_menu_gray, VR immer grau, Texte EN/DE) und SB (Spielen / In VR spielen, VR grau nach R5), Tastatur- und
+ * Trefferlogik, DPI-Groessen, Zeichnung (Akzent beim Fokus, grauer Fokus neutral, dunkle Flaeche, runde Ecke), echtes
+ * Popup ausserhalb des Bildschirms mit Eingaben per PostMessage an das eigene Fenster (kein SendInput, keine
+ * Aktivierung): Pfeile/Pos1/Ende/Enter/Esc/Klick daneben. --- */
+static uint32_t lm_rgb(COLORREF k)
+{
+    return ((uint32_t)GetRValue(k) << 16) | ((uint32_t)GetGValue(k) << 8) | (uint32_t)GetBValue(k);
+}
+
+void lmenu_gui_selftest(int *pass, int *fail)
+{
+    static const struct {
+        int keys[3];
+        int nk, click, want;
+    } kSeq[] = {
+        { { VK_DOWN, VK_DOWN, VK_RETURN }, 3, 0, 3 }, /* Fokus A -> B (grau) -> C (Trennlinie uebersprungen) */
+        { { VK_DOWN, VK_RETURN, 0 }, 2, 0, -2 },      /* grauer Eintrag gewaehlt -> -id */
+        { { VK_UP, VK_SPACE, 0 }, 2, 0, 3 },          /* im Kreis nach oben -> C, Leertaste */
+        { { VK_END, VK_HOME, VK_RETURN }, 3, 0, 1 },
+        { { VK_ESCAPE, 0, 0 }, 1, 0, 0 },
+        { { 0, 0, 0 }, 0, 1, 0 }, /* Klick auf das Hauptfenster = daneben */
+    };
+    char why[300] = "", keep[16];
+    lmenu_item_t it[LMENU_MAX], t[4];
+    int n, li, w = 0, h = 0, ys[LMENU_MAX + 1], k;
+    strcpy_s(keep, sizeof keep, sb_lang_code());
+    for (li = 0; li < 2 && !why[0]; li++) { /* 1: Eintraege */
+        unsigned g;
+        sb_lang_set(li ? "de" : "en");
+        n = loc_menu_items(it);
+        g = loc_menu_gray();
+        /* W571: Start, Trennlinie, Solo-Test - kein VR-Eintrag */
+        if (n != 3 || it[0].id != 1 || it[1].id != 0 || it[2].id != 2 || it[0].gray != ((g & 1u) != 0) ||
+            it[2].gray != ((g & 2u) != 0))
+            _snprintf_s(why, sizeof why, _TRUNCATE, "LoC-Eintraege n %d ids %d/%d/%d grau %d/%d (loc %u)", n,
+                        it[0].id, it[1].id, it[2].id, it[0].gray, it[2].gray, g);
+        else if (strcmp(it[0].text, li ? "LoC starten" : "Start Line of Contact") != 0 ||
+                 strcmp(it[2].text, li ? "Solo-Test starten" : "Start solo test") != 0 ||
+                 !strstr(it[2].sub, li ? "Testmodus" : "test mode") || (it[0].sub && *it[0].sub) ||
+                 strstr(it[0].text, "VR") || strstr(it[2].text, "VR"))
+            _snprintf_s(why, sizeof why, _TRUNCATE, "%s LoC-Texte '%s' '%s' / '%s'", li ? "de" : "en", it[0].text,
+                        it[2].text, it[2].sub);
+        if (!why[0]) {
+            n = sb_menu_items(it);
+            if (n != 2 || it[0].id != 1 || it[1].id != 2 || it[0].gray || it[1].gray != (g_rr[5].disable != 0) ||
+                strcmp(it[0].text, li ? "Spielen" : "Play") != 0 ||
+                strcmp(it[1].text, li ? "In VR spielen" : "Play in VR") != 0)
+                _snprintf_s(why, sizeof why, _TRUNCATE, "%s SB-Eintraege n %d '%s' '%s' grau %d", li ? "de" : "en", n,
+                            it[0].text, it[1].text, it[1].gray);
+        }
+    }
+    sb_lang_set(keep);
+    memset(t, 0, sizeof t);
+    t[0].id = 1;
+    t[0].text = "A";
+    t[1].id = 2;
+    t[1].text = "B";
+    t[1].sub = "b";
+    t[1].gray = 1;
+    t[3].id = 3;
+    t[3].text = "C";
+    if (!why[0]) { /* 2: Schritte (Trennlinie uebersprungen, grau fokussierbar, im Kreis) */
+        int s1 = lmenu_step(t, 4, -1, 1), s2 = lmenu_step(t, 4, 0, 1), s3 = lmenu_step(t, 4, 1, 1),
+            s4 = lmenu_step(t, 4, 3, 1), s5 = lmenu_step(t, 4, 0, -1), s6 = lmenu_step(t, 4, -1, -1);
+        if (s1 != 0 || s2 != 1 || s3 != 3 || s4 != 0 || s5 != 3 || s6 != 3)
+            _snprintf_s(why, sizeof why, _TRUNCATE, "Schritte %d %d %d %d %d %d (erwartet 0 1 3 0 3 3)", s1, s2, s3,
+                        s4, s5, s6);
+    }
+    if (!why[0]) { /* 3: Groessen (DPI) und Treffer */
+        lmenu_layout(t, 4, &w, &h, ys);
+        if (w < SX(230) || ys[0] != SX(6) || ys[1] - ys[0] != SX(34) || ys[2] - ys[1] != SX(50) ||
+            ys[3] - ys[2] != SX(11) || h != ys[4] + SX(6))
+            _snprintf_s(why, sizeof why, _TRUNCATE, "Layout %dx%d Zeilen %d/%d/%d/%d/%d (dpi %d)", w, h, ys[0], ys[1],
+                        ys[2], ys[3], ys[4], g_dpi);
+        else if (lmenu_hit(t, 4, w / 2, (ys[0] + ys[1]) / 2) != 0 || lmenu_hit(t, 4, w / 2, (ys[1] + ys[2]) / 2) != 1 ||
+                 lmenu_hit(t, 4, w / 2, (ys[2] + ys[3]) / 2) != -1 || lmenu_hit(t, 4, w / 2, (ys[3] + ys[4]) / 2) != 3 ||
+                 lmenu_hit(t, 4, 1, (ys[0] + ys[1]) / 2) != -1 || lmenu_hit(t, 4, w / 2, h + 5) != -1)
+            strcpy_s(why, sizeof why, "Treffer falsch");
+    }
+    if (!why[0]) { /* 4: Zeichnung */
+        canvas_t c;
+        memset(&c, 0, sizeof c);
+        if (!cv_make(&c, w + 40, h + 40)) {
+            strcpy_s(why, sizeof why, "Zeichenflaeche");
+        } else {
+            int hy0 = 20 + (ys[0] + ys[1]) / 2, hy1 = 20 + (ys[1] + ys[2]) / 2, hx = 20 + w - SX(6) - SX(4);
+            uint32_t p0, p1, pb, pc;
+            cv_fill(&c, 0, 0, c.w, c.h, RGB(255, 255, 255), 255, 0);
+            lmenu_paint(&c, t, 4, 20, 20, 0, 0);
+            p0 = c.px[(size_t)hy0 * c.w + hx] & 0xFFFFFFu;
+            pb = c.px[(size_t)(20 + h / 2) * c.w + 20 + SX(3)] & 0xFFFFFFu;
+            pc = c.px[(size_t)20 * c.w + 20] & 0xFFFFFFu;
+            lmenu_paint(&c, t, 4, 20, 20, 1, 0);
+            p1 = c.px[(size_t)hy1 * c.w + hx] & 0xFFFFFFu;
+            if (p0 != lm_rgb(C_ACCENT) || p1 != lm_rgb(C_BTN) || pb != lm_rgb(C_DIALOG) || ((pc >> 16) & 255u) < 200u)
+                _snprintf_s(why, sizeof why, _TRUNCATE, "Zeichnung Fokus %06X grau %06X Flaeche %06X Ecke %06X", p0, p1,
+                            pb, pc);
+        }
+        cv_free(&c);
+    }
+    if (!why[0]) { /* 5: echtes Popup ausserhalb des Bildschirms */
+        HWND fg0 = GetForegroundWindow(), an = ctl(ID_START_MENU) ? ctl(ID_START_MENU) : ctl(ID_START);
+        int sh0 = g_lmenu_shown, rf0 = g_lmenu_refused;
+        if (!is_offscreen(g_hwnd)) {
+            strcpy_s(why, sizeof why, "Fenster auf dem Bildschirm - Popup-Test ausgelassen");
+        }
+        for (k = 0; k < (int)(sizeof kSeq / sizeof kSeq[0]) && !why[0]; k++) {
+            MSG m;
+            int j, got;
+            for (j = 0; j < kSeq[k].nk; j++) {
+                PostMessageW(g_hwnd, WM_KEYDOWN, (WPARAM)kSeq[k].keys[j], 1);
+                PostMessageW(g_hwnd, WM_KEYUP, (WPARAM)kSeq[k].keys[j], (LPARAM)0xC0000001u);
+            }
+            if (kSeq[k].click) {
+                PostMessageW(g_hwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(5, 5));
+            }
+            got = lmenu_track(t, 4, an, k & 1);
+            while (PeekMessageW(&m, g_hwnd, WM_KEYFIRST, WM_KEYLAST, PM_REMOVE)) { /* Reste nie ans Hauptfenster */
+            }
+            while (PeekMessageW(&m, g_hwnd, WM_LBUTTONDOWN, WM_LBUTTONDOWN, PM_REMOVE)) {
+            }
+            if (got != kSeq[k].want)
+                _snprintf_s(why, sizeof why, _TRUNCATE, "Popup Folge %d: %d statt %d (gezeigt %d, verweigert %d)", k, got,
+                            kSeq[k].want, g_lmenu_shown - sh0, g_lmenu_refused - rf0);
+        }
+        if (!why[0]) {
+            RECT v, x;
+            v.left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            v.top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            v.right = v.left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+            v.bottom = v.top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            if (g_lmenu_shown - sh0 != (int)(sizeof kSeq / sizeof kSeq[0]) || g_lmenu_refused != rf0 ||
+                IntersectRect(&x, &g_lmenu_last, &v) || GetForegroundWindow() != fg0 ||
+                g_lmenu_last.right - g_lmenu_last.left != w || g_lmenu_last.bottom - g_lmenu_last.top != h)
+                _snprintf_s(why, sizeof why, _TRUNCATE, "Popup gezeigt %d verweigert %d Lage (%ld,%ld)-(%ld,%ld) Vordergrund %d",
+                            g_lmenu_shown - sh0, g_lmenu_refused - rf0, g_lmenu_last.left, g_lmenu_last.top,
+                            g_lmenu_last.right, g_lmenu_last.bottom, GetForegroundWindow() == fg0);
+        }
+    }
+    if (!why[0]) {
+        GT_OK("65j W565 LAUNCH-MENU (eigenes Pfeilmenue statt Systemmenue: LoC LoC starten/Trennlinie/Solo-Test starten (W571: kein VR-Eintrag), SB Spielen/In VR spielen, EN/DE, Tastatur/Treffer/DPI, Akzent beim Fokus, echtes Popup ausserhalb des Bildschirms per PostMessage ohne Aktivierung)");
+    } else {
+        GT_FAIL("65j W565 LAUNCH-MENU", "%s", why);
     }
 }
 
@@ -1386,7 +1678,8 @@ void r1_polish_gui_selftest(int *pass, int *fail)
     pump();
     /* 1a: LoC ohne Disc (steelnet an): grau, Disc-Sprung statt steelnet-Sprung, Start verweigert */
     if (IsWindowEnabled(ctl(ID_LOC_START)) || !IsWindowVisible(ctl(ID_LOC_IMG_GO)) ||
-        IsWindowVisible(ctl(ID_LOC_GATE_GO)) || IsWindowEnabled(ctl(ID_START)) || IsWindowEnabled(ctl(ID_START_MENU))) {
+        IsWindowVisible(ctl(ID_LOC_GATE_GO)) || IsWindowEnabled(ctl(ID_START)) || IsWindowEnabled(ctl(ID_START_MENU)) ||
+        IsWindowEnabled(ctl(ID_LOC_START_MENU))) { /* W555c: ohne Disc auch der Pfeil am Start grau */
         _snprintf_s(why, sizeof why, _TRUNCATE, "ohne Disc: en %d img %d gate %d fuss %d/%d", IsWindowEnabled(ctl(ID_LOC_START)),
                     IsWindowVisible(ctl(ID_LOC_IMG_GO)), IsWindowVisible(ctl(ID_LOC_GATE_GO)),
                     IsWindowEnabled(ctl(ID_START)), IsWindowEnabled(ctl(ID_START_MENU)));
@@ -1422,14 +1715,16 @@ void r1_polish_gui_selftest(int *pass, int *fail)
         show_page(P_PLAY);
         pump();
         if (IsWindowEnabled(ctl(ID_LOC_START)) || IsWindowVisible(ctl(ID_LOC_IMG_GO)) ||
-            !IsWindowVisible(ctl(ID_LOC_GATE_GO)) || IsWindowEnabled(ctl(ID_START)) || IsWindowEnabled(ctl(ID_START_MENU))) {
+            !IsWindowVisible(ctl(ID_LOC_GATE_GO)) || IsWindowEnabled(ctl(ID_START)) || !IsWindowEnabled(ctl(ID_START_MENU)) ||
+            loc_menu_gray() != 1u) { /* W555b: Pfeil frei (Solo practice geht ohne steelnet), Menue: nur Spielen grau */
             strcpy_s(why, sizeof why, "Disc + offline: Knopf/Sprung/Fussleiste");
         } else {
             on_command(ID_NETM0 + NETM_STEEL, BN_CLICKED);
             show_page(P_PLAY);
             pump();
             if (!IsWindowEnabled(ctl(ID_LOC_START)) || IsWindowVisible(ctl(ID_LOC_IMG_GO)) ||
-                IsWindowVisible(ctl(ID_LOC_GATE_GO)) || !IsWindowEnabled(ctl(ID_START)) || !IsWindowEnabled(ctl(ID_START_MENU)))
+                IsWindowVisible(ctl(ID_LOC_GATE_GO)) || !IsWindowEnabled(ctl(ID_START)) || !IsWindowEnabled(ctl(ID_START_MENU)) ||
+                loc_menu_gray() != 0u)
                 strcpy_s(why, sizeof why, "Disc + steelnet: nicht frei (Knopf/Fussleiste)");
         }
     }
@@ -1453,6 +1748,7 @@ void r1_polish_gui_selftest(int *pass, int *fail)
         show_page(P_PLAY);
         pump();
         if (!g_rr[3].active || IsWindowEnabled(ctl(ID_START_BIG)) || IsWindowEnabled(ctl(ID_START)) ||
+            IsWindowVisible(ctl(ID_LOC_START_MENU)) || /* W555c: Pfeil nur bei LoC */
             IsWindowEnabled(ctl(ID_START_MENU)) || strcmp(g_rr[3].text, LT("gui.rule_r3")) != 0 ||
             !strstr(LT("gui.rule_r3"), LT("gui.btn_browse"))) {
             _snprintf_s(why, sizeof why, _TRUNCATE, "SB ohne Abbild: r3 %d en %d '%.100s'", g_rr[3].active,
@@ -1699,7 +1995,7 @@ __declspec(noinline) void locver_gui_selftest(int *pass, int *fail)
         _snprintf_s(w, sizeof w, _TRUNCATE, LT("gui.loc_ver_gate"), "0.3.3");
         loc_gate_msg(m, sizeof m);
         if (!loc_ver_gate() || IsWindowEnabled(ctl(ID_LOC_START)) || IsWindowEnabled(ctl(ID_START)) ||
-            IsWindowEnabled(ctl(ID_START_MENU)) || !IsWindowVisible(ctl(ID_LOC_VER_GO)) ||
+            IsWindowEnabled(ctl(ID_START_MENU)) || IsWindowEnabled(ctl(ID_LOC_START_MENU)) || !IsWindowVisible(ctl(ID_LOC_VER_GO)) ||
             IsWindowVisible(ctl(ID_LOC_GATE_GO)) || IsWindowVisible(ctl(ID_LOC_IMG_GO)) || loc_launch_ok())
             _snprintf_s(why, sizeof why, _TRUNCATE, "%s veraltet: en %d fuss %d/%d ver %d gate %d img %d", li ? "de" : "en",
                         IsWindowEnabled(ctl(ID_LOC_START)), IsWindowEnabled(ctl(ID_START)),
@@ -1717,6 +2013,19 @@ __declspec(noinline) void locver_gui_selftest(int *pass, int *fail)
             if (g_loc_last_cmd[0] || strcmp(g_status, w) != 0)
                 _snprintf_s(why, sizeof why, _TRUNCATE, "veraltet Start %d: '%.120s' '%.80s'", kIds[k], g_status,
                             g_loc_last_cmd);
+        }
+        if (!why[0]) { /* W555b: Solo practice im Pfeilmenue ebenso gesperrt (grau, Auswahl -> Grund, kein Start) */
+            int shot0 = g_o.shot;
+            set_status_k("x", 0);
+            g_loc_last_cmd[0] = '\0';
+            g_o.shot = 1; /* falls die Sperre fehlt: nie ein Prozess */
+            g_loc_menu_pick = 2;
+            on_command(ID_START_MENU, BN_CLICKED);
+            g_loc_menu_pick = 1;
+            g_o.shot = shot0;
+            if (g_loc_menu_gray != 3u || g_loc_last_cmd[0] || strcmp(g_status, w) != 0)
+                _snprintf_s(why, sizeof why, _TRUNCATE, "veraltet Solo: grau %u '%.120s' '%.80s'", g_loc_menu_gray,
+                            g_status, g_loc_last_cmd);
         }
         if (!why[0]) { /* Multiplayer-Karte (Infozeile rot) + Knopf Release-Seite auf Multiplayer */
             if (onl_info(t, sizeof t, &col) != 0 || strcmp(t, w) != 0 || col != C_ERR)
@@ -2043,6 +2352,130 @@ void pergame_gui_selftest(int *pass, int *fail)
               "SB frei, 16:9 in Startbereit/Anzeige/Warnband, Texte DE/EN ohne 'geteilt')");
     } else {
         GT_FAIL("65e W402 LAUNCHER-PERGAME", "%s", why);
+    }
+}
+
+/* W551 SMALL-FIXES: Grafikchip (gpu_pref) - Seite Grafik in beiden Spielen, Standard 0, Wahl -> Wert, je Spiel
+ * gespeichert (user.cfg | user_loc.cfg) und geladen, ungueltiger Wert = 0, nicht Teil des Grafik-Presets. */
+void gpu_pref_gui_selftest(int *pass, int *fail)
+{
+    char why[200] = "", tmp[1024], cfg[1200], lcf[1200], t[400];
+    launcher_settings_t a, keep_s = g_s, keep_base = g_disk_base;
+    int keep_ok = g_disk_base_ok, keep_game = g_game, keep_page = g_page, p0;
+    lgame_state_t keep_loc = g_loc;
+    uictl_t *u = ui_find(ID_GPUPREF);
+    u8_GetTempPath(tmp, sizeof tmp);
+    _snprintf_s(cfg, sizeof cfg, _TRUNCATE, "%sw551_gpu_user_%lu.cfg", tmp, GetCurrentProcessId());
+    lgame_cfg_path(cfg, LGAME_LOC, lcf, sizeof lcf);
+    u8_DeleteFile(lcf);
+    write_file(cfg, "[display]\nwidth=1280\nlauncher_pergame=1\n");
+    strcpy_s(g_ucfg_test, sizeof g_ucfg_test, cfg);
+    memset(g_pg_ok, 0, sizeof g_pg_ok);
+    lcfg_defaults(&a);
+    if (!u || u->page != P_GFX || u->kind != K_COMBO || ComboBox_GetCount(ctl(ID_GPUPREF)) != 2 || a.gpu_pref != 0)
+        strcpy_s(why, sizeof why, "control/default");
+    /* a: SB - sichtbar auf Grafik, Standard 0, Wahl 1 -> user.cfg gpu_pref=1, Preset bleibt */
+    if (!why[0]) {
+        g_game = LGAME_SB;
+        g_s = a;
+        disk_base_sync(&g_s);
+        ui_from_settings(&g_s);
+        show_page(P_GFX);
+        ui_apply_rules();
+        p0 = lcfg_gfx_preset(&g_gfx, gfx_lock_now());
+        if (!ui_visible_on(u, P_GFX) || !IsWindowEnabled(ctl(ID_GPUPREF)) || ComboBox_GetCurSel(ctl(ID_GPUPREF)) != 0)
+            strcpy_s(why, sizeof why, "a: SB not visible/enabled/default");
+        else {
+            ComboBox_SetCurSel(ctl(ID_GPUPREF), 1);
+            on_command(ID_GPUPREF, CBN_SELCHANGE);
+            ui_to_settings(&g_s);
+            if (g_s.gpu_pref != 1 || lcfg_gfx_preset(&g_gfx, gfx_lock_now()) != p0)
+                _snprintf_s(why, sizeof why, _TRUNCATE, "a: value %d / preset changed", g_s.gpu_pref);
+            else if (save_user_merged(cfg) < 0 || !pg_has(cfg, "gpu_pref=1\n"))
+                strcpy_s(why, sizeof why, "a: user.cfg without gpu_pref=1");
+        }
+    }
+    /* b: LoC - eigener Wert (Standard 0), sichtbar; 0 speichern -> user_loc.cfg gpu_pref=0, user.cfg bleibt 1 */
+    if (!why[0]) {
+        loctab_set_game(LGAME_LOC);
+        show_page(P_GFX);
+        ui_apply_rules();
+        if (g_game != LGAME_LOC || !ui_visible_on(u, P_GFX) || !IsWindowEnabled(ctl(ID_GPUPREF)) ||
+            ComboBox_GetCurSel(ctl(ID_GPUPREF)) != 0 || g_s.gpu_pref != 0)
+            _snprintf_s(why, sizeof why, _TRUNCATE, "b: LoC shows %d (want own default 0)",
+                        ComboBox_GetCurSel(ctl(ID_GPUPREF)));
+        else if (do_save(0) != 0 || !pg_has(lcf, "gpu_pref=0\n") || !pg_has(cfg, "gpu_pref=1\n"))
+            _snprintf_s(why, sizeof why, _TRUNCATE, "b: files (%.80s)", g_status);
+    }
+    /* c: LoC auf 1, SB zurueck zeigt 1, SB auf 0 speichern -> getrennt geladen */
+    if (!why[0]) {
+        ComboBox_SetCurSel(ctl(ID_GPUPREF), 1);
+        on_command(ID_GPUPREF, CBN_SELCHANGE);
+        if (do_save(0) != 0 || !pg_has(lcf, "gpu_pref=1\n"))
+            strcpy_s(why, sizeof why, "c: LoC 1 not saved");
+    }
+    if (!why[0]) {
+        loctab_set_game(LGAME_SB);
+        if (ComboBox_GetCurSel(ctl(ID_GPUPREF)) != 1)
+            strcpy_s(why, sizeof why, "c: SB lost its value after switching");
+        else {
+            ComboBox_SetCurSel(ctl(ID_GPUPREF), 0);
+            on_command(ID_GPUPREF, CBN_SELCHANGE);
+            ui_to_settings(&g_s);
+            if (save_user_merged(cfg) < 0 || !pg_has(cfg, "gpu_pref=0\n") || !pg_has(lcf, "gpu_pref=1\n"))
+                strcpy_s(why, sizeof why, "c: SB 0 / LoC 1 not kept apart");
+        }
+    }
+    if (!why[0]) {
+        launcher_settings_t x, y;
+        lcfg_defaults(&x);
+        lcfg_defaults(&y);
+        if (lcfg_load_file(cfg, &x) != 0 || lcfg_load_file(lcf, &y) != 0 || x.gpu_pref != 0 || y.gpu_pref != 1)
+            _snprintf_s(why, sizeof why, _TRUNCATE, "c: load SB %d LoC %d", x.gpu_pref, y.gpu_pref);
+    }
+    /* d: ungueltige Werte -> 0; Text EN/DE und Tooltip */
+    if (!why[0]) {
+        static const char *const kBad[] = { "gpu_pref=7\n", "gpu_pref=-1\n", "gpu_pref=x\n" };
+        int k;
+        for (k = 0; k < 3 && !why[0]; k++) {
+            launcher_settings_t z;
+            char body[64];
+            _snprintf_s(body, sizeof body, _TRUNCATE, "[display]\n%s", kBad[k]);
+            write_file(cfg, body);
+            lcfg_defaults(&z);
+            z.gpu_pref = 1;
+            if (lcfg_load_file(cfg, &z) != 0 || z.gpu_pref != 0)
+                _snprintf_s(why, sizeof why, _TRUNCATE, "d: '%.20s' -> %d", kBad[k], z.gpu_pref);
+        }
+    }
+    if (!why[0]) {
+        int li;
+        for (li = 0; li < 2 && !why[0]; li++) {
+            sb_lang_set(li ? "de" : "en");
+            xtip_text(ID_GPUPREF, t, sizeof t);
+            if (!strstr(t, LT("gui.gpu_txt")) || !LT("gui.gpu_label")[0] || !strcmp(LT("gui.gpu_0"), LT("gui.gpu_1")))
+                _snprintf_s(why, sizeof why, _TRUNCATE, "d: text %s '%.60s'", li ? "de" : "en", t);
+        }
+        sb_lang_set("en");
+    }
+    u8_DeleteFile(cfg);
+    u8_DeleteFile(lcf);
+    g_ucfg_test[0] = '\0';
+    g_loc = keep_loc;
+    memset(g_pg_ok, 0, sizeof g_pg_ok);
+    g_game = keep_game;
+    g_s = keep_s;
+    g_disk_base = keep_base;
+    g_disk_base_ok = keep_ok;
+    ui_from_settings(&g_s);
+    loctab_nav_layout();
+    show_page(keep_page);
+    ui_apply_rules();
+    if (!why[0]) {
+        GT_OK("W551 graphics chip: Graphics page in SB and LoC, default 0, value saved/loaded per game, invalid -> 0, "
+              "not part of the preset, EN/DE + tooltip");
+    } else {
+        GT_FAIL("W551 graphics chip", "%s", why);
     }
 }
 
@@ -3696,6 +4129,30 @@ __declspec(noinline) void accux_gui_selftest(int *pass, int *fail)
         show_page(P_PLAY);
         pump();
         if (!why[0] && acc_gt_vis(ID_LOC_MP_ACC)) strcpy_s(why, sizeof why, "Knopf auch mit steelnet sichtbar");
+        if (!why[0]) { /* W571: Punktzeile je Kontostand, EN/DE; Farben: angemeldet gruen, sonst nie Warnfarbe */
+            static const struct { int srv, have; const char *en, *de; COLORREF col; } kD[] = {
+                { 1, 1, "\xE2\x97\x8F Signed in as Ace Pilot", "\xE2\x97\x8F Angemeldet als Ace Pilot", C_OK },
+                { 1, 0, "\xE2\x97\x8F Not signed in \xE2\x80\x93 create a free account under Multiplayer \xE2\x80\xBA Account",
+                  "\xE2\x97\x8F Nicht angemeldet \xE2\x80\x93 lege unter Multiplayer \xE2\x80\xBA Konto ein kostenloses Konto an",
+                  C_TEXT },
+                { 0, 0, "\xE2\x97\x8F steelnet offline", "\xE2\x97\x8F steelnet offline", C_FAINT },
+            };
+            char keepl[16];
+            int di, dl;
+            COLORREF dc;
+            strcpy_s(keepl, sizeof keepl, sb_lang_code());
+            for (di = 0; di < 3 && !why[0]; di++) {
+                acc_fixture(kD[di].srv, kD[di].have, 1, 1, 0);
+                for (dl = 0; dl < 2 && !why[0]; dl++) {
+                    sb_lang_set(dl ? "de" : "en");
+                    mp_card_dot(t, sizeof t, &dc);
+                    if (strcmp(t, dl ? kD[di].de : kD[di].en) != 0 || dc != kD[di].col || dc == C_WARN ||
+                        !ui_text_fits(F_TINY, t, LOC_NET_X + 18, LOC_NET_Y + 34, LOC_NET_W - 36, 32, 0))
+                        _snprintf_s(why, sizeof why, _TRUNCATE, "W571 Punktzeile %d/%s: '%.100s'", di, dl ? "de" : "en", t);
+                }
+            }
+            sb_lang_set(keepl);
+        }
         on_command(ID_NETM0 + nm0, BN_CLICKED);
     }
     /* 6: W502: offenes Codeformular bleibt in der Sitzung offen (Seitenwechsel), Abbrechen schliesst, nichts gespeichert */
@@ -4354,8 +4811,8 @@ __declspec(noinline) void onl_gui_selftest(int *pass, int *fail)
         if (!g_loc_public || !ctl(ID_LOC_VIS) || ComboBox_GetCurSel(ctl(ID_LOC_VIS)) != 0 ||
             !IsWindowEnabled(ctl(ID_LOC_VIS)) || !acc_gt_vis(ID_LOC_VIS) || ComboBox_GetCount(ctl(ID_LOC_VIS)) != 2)
             strcpy_s(why, sizeof why, "W373: Standard nicht oeffentlich bzw. Auswahl fehlt/grau");
-        else if (onl_info(t, sizeof t, &col) != 0 || strcmp(t, LT("gui.loc_onl_trust")) != 0 || col != C_WARN ||
-                 !strstr(t, "don't know"))
+        else if (onl_info(t, sizeof t, &col) != 0 || strcmp(t, LT("gui.loc_onl_trust")) != 0 || col == C_WARN || col == C_ERR ||
+                 !strstr(t, "Jump in")) /* W571: freundlich, keine Warnfarbe */
             _snprintf_s(why, sizeof why, _TRUNCATE, "W373: Vertrauenshinweis oeffentlich '%s'", t);
         else {
             ui_settext(ctl(ID_LOC_CODE), "7K3M-Q9TX"); /* Code eingegeben: tritt privat bei, Hinweis dazu */
@@ -5087,6 +5544,45 @@ __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
                 _snprintf_s(why, sizeof why, _TRUNCATE, "W518b Menue-Hintergrund wieder an: %.120s", buf);
         }
     }
+    /* W541 MENU-WIDGET: Hauptmenue-Uebersicht - Reiter Network, Standard an (Startzeile unveraendert), gemerkt,
+     * aus = ;loc_menu_overview=0 */
+    if (!why[0]) {
+        char s4[200] = "vr_enable=0";
+        int tabw = g_lnet_tab;
+        lnet_tab_pick(0);
+        onl_sync_ui();
+        loctab_vis(ID_LNET_MENUOV, 1, "W541 Schalter Hauptmenue-Uebersicht", why, sizeof why);
+        loc_rule_set_append(s4, sizeof s4);
+        if (!why[0] && (!g_loc_menuov || !ui_checked(ID_LNET_MENUOV) || strstr(s4, "loc_menu_overview")))
+            _snprintf_s(why, sizeof why, _TRUNCATE, "W541 Uebersicht nicht an bzw. Startzeile '%s'", s4);
+        if (!why[0]) {
+            RECT rc;
+            if (GetWindowRect(ctl(ID_LNET_MENUOV), &rc) && rc.bottom <= rc.top)
+                _snprintf_s(why, sizeof why, _TRUNCATE, "W541 Schalter ohne Hoehe");
+        }
+        if (!why[0]) {
+            strcpy_s(s4, sizeof s4, "vr_enable=0");
+            on_command(ID_LNET_MENUOV, BN_CLICKED);
+            gt_read(cfg, buf, sizeof buf);
+            loc_rule_set_append(s4, sizeof s4);
+            if (g_loc_menuov || ui_checked(ID_LNET_MENUOV) || !strstr(buf, "launcher_loc_menu_overview=0\n") ||
+                !strstr(s4, ";loc_menu_overview=0") || lnet_is_default())
+                _snprintf_s(why, sizeof why, _TRUNCATE, "W541 Uebersicht aus: '%s' / %.120s", s4, buf);
+        }
+        if (!why[0]) { /* neu laden: gemerkter Wert gilt */
+            g_loc_menuov = 1;
+            onl_load();
+            if (g_loc_menuov) _snprintf_s(why, sizeof why, _TRUNCATE, "W541 Uebersicht aus nicht gemerkt");
+        }
+        if (!why[0]) { /* zurueck auf an */
+            on_command(ID_LNET_MENUOV, BN_CLICKED);
+            gt_read(cfg, buf, sizeof buf);
+            if (!g_loc_menuov || !strstr(buf, "launcher_loc_menu_overview=1\n"))
+                _snprintf_s(why, sizeof why, _TRUNCATE, "W541 Uebersicht wieder an: %.120s", buf);
+        }
+        lnet_tab_pick(tabw);
+        onl_sync_ui();
+    }
     /* W520 HOSTMIG: Host-Wechsel (Standard an, Startzeile ohne Zusatz, aus = ;loc_host_migration=0), gemerkt, im Reiter
      * Network; W523: Auto-Host ausgeblendet und wirkungslos */
     if (!why[0]) {
@@ -5272,7 +5768,7 @@ __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
         char nt[300], tt[300];
         sb_lang_set("de");
         ui_apply_language();
-        ui_gettext(ctl(ID_NAV0 + P_PACKS), nt, sizeof nt);
+        ui_gettext(ctl(ID_NAV0 + P_LNET), nt, sizeof nt); /* W572: eigene Seite Multiplayer */
         ui_gettext(ctl(ID_LNET_RB), tt, sizeof tt);
         if (strncmp(nt, "Multiplayer", 11) != 0 || strcmp(tt, "Auto (empfohlen)") != 0) /* W397; W447: Netzmodus; W473: nur der Wert */
             _snprintf_s(why, sizeof why, _TRUNCATE, "de '%s' / '%s'", nt, tt);
@@ -7089,7 +7585,8 @@ void locl_gui_selftest(int *pass, int *fail)
         }
     }
     loctab_vis(ID_NAV0 + P_ADV, 1, "LoC", why, sizeof why);
-    loctab_vis(ID_NAV0 + P_PACKS, 1, "LoC (Netzwerk)", why, sizeof why); /* W392 */
+    loctab_vis(ID_NAV0 + P_LNET, 1, "LoC (Netzwerk)", why, sizeof why); /* W392 */
+    loctab_vis(ID_NAV0 + P_PACKS, 1, "LoC (Packs)", why, sizeof why); /* W572 */
     for (k = 0; k < (int)(sizeof kAdvLoc / sizeof kAdvLoc[0]); k++) {
         loctab_vis(kAdvLoc[k], 1, "LoC-Erweitert", why, sizeof why);
     }
@@ -7213,13 +7710,13 @@ static int hub_gt_vis(int id)
 static void hub_gt_area(int area, const char *tag, char *why, size_t cap)
 {
     const int *o = nav_order();
-    int k, gnav = 0, opt = hub_gt_vis(ID_HUBNAV0), net = hub_gt_vis(ID_HUBNAV0 + 1);
+    int k, gnav = 0, opt = hub_gt_vis(ID_HUBNAV0), net = hub_gt_vis(ID_HUBNAV0 + 1), nn = nav_order_n();
     if (why[0]) return;
-    for (k = 0; k < NAV_ORDER_N; k++) {
+    for (k = 0; k < nn; k++) { /* W572: Laenge je Spiel */
         gnav += hub_gt_vis(ID_NAV0 + o[k]);
     }
-    if (area == HUB_GAME && (gnav != NAV_ORDER_N || opt || net)) {
-        _snprintf_s(why, cap, _TRUNCATE, "%s: Spielbereich Navigation %d/%d, Reiter %d/%d", tag, gnav, NAV_ORDER_N, opt, net);
+    if (area == HUB_GAME && (gnav != nn || opt || net)) {
+        _snprintf_s(why, cap, _TRUNCATE, "%s: Spielbereich Navigation %d/%d, Reiter %d/%d", tag, gnav, nn, opt, net);
     } else if (area != HUB_GAME && (gnav || hub_gt_vis(ID_NAVSUB_MATCH) || hub_gt_vis(ID_NAVSUB_ACC) ||
                                     opt != (area == HUB_OPTS) || net != (area == HUB_NET))) {
         _snprintf_s(why, cap, _TRUNCATE, "%s: Bereich %d mit Spiel-Navigation %d / Reiter %d/%d", tag, area, gnav, opt, net);

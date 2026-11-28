@@ -184,9 +184,20 @@ int sbc_fixture_load(const char *path, sbc_fixture_t *fx)
                 skipped++;
                 continue;
             }
-            if (parse_hex26(sp + 1, e[n].raw) != 0) {
-                skipped++;
-                continue;
+            {
+                /* W558: "<when> gap" = Aussetzer (kein Report) */
+                const char *d = sp + 1;
+                d += strspn(d, " \t");
+                if (_strnicmp(d, "gap", 3) == 0 && (d[3] == '\0' || d[3] == '\r' || d[3] == '\n' ||
+                                                     d[3] == ' ' || d[3] == '\t')) {
+                    memset(e[n].raw, 0, sizeof e[n].raw);
+                    e[n].gap = 1;
+                } else if (parse_hex26(sp + 1, e[n].raw) != 0) {
+                    skipped++;
+                    continue;
+                } else {
+                    e[n].gap = 0;
+                }
             }
             e[n].when = when;
             e[n].is_ms = is_ms;

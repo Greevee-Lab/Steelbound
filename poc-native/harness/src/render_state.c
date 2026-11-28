@@ -4,6 +4,7 @@
  * d3d11_render.c verschoben. */
 #include "render_int.h"
 #include "sb_perfhud.h" /* W125 TICK-PERF */
+#include "sb_profile.h" /* W549 LUI: g_sba_loc */
 
 /* ---------- RenderState-Spiegel COLORMASK (W33) ----------
  * Methoden (XDK-Tabelle @0x25D038, statisch verifiziert): 0x358 COLOR_MASK
@@ -201,6 +202,10 @@ static void rs_apply_ds(int rhw)
      * Ins Tiefen-RT gilt der Tiefenzustand wie bei 3D (NV2A: ZENABLE/
      * ZWRITE/DEPTH_FUNC des Spiels, z = z/w wie im Texgen-Vergleich). */
     if (rhw && rtt_active() && g_rtt_bound >= 0 && g_rtt_bound < g_rtt_n && g_rtt[g_rtt_bound].isdepth) { rhw = 0; }
+    /* FIX(ISSUE131,W549) loc_zenable: LoC setzt D3DRS_ZENABLE = FALSE (Hexagon-Gitter und Rundentext der Kampagnenkarte
+     * nach der Insel); NV2A testet und schreibt dann keine Tiefe. Bisher galt fuer jeden 3D-Draw der Tiefentest ->
+     * die Ebene verschwand hinter der Insel. Nur LoC (SB unveraendert, Golden bitgleich). */
+    if (!rhw && g_sba_loc && g_cfg.loc_zenable && !m3d_zenable) { rhw = 1; }
     if (!g_cfg.rs_stencil) { /* exakt alter Pfad */
         sb_ctx_enter();
         ID3D11DeviceContext_OMSetDepthStencilState(g_ctx,

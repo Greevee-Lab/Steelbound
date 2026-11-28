@@ -23,7 +23,7 @@ int gametab_id(int id) /* W398: Wortmarken-Tabs im Kopf */
  * Dort liegen Rollback, eigene Bewegung sofort, Gegner glaetten (ID_LOC_SMOOTH, frueher unter dem Start) und
  * niedrigere Eingabeverzoegerung sowie "Standard wiederherstellen". */
 #define ID_LNET_FIRST ID_LNET_RB
-#define ID_LNET_LAST ID_LNET_MENUBG /* W518b: + Schalter Menue-Hintergrund (2819). W520: + Host-Wechsel/Auto-Host (2817/2818). W508: + Schalter Chat in den Seitenbalken (2816). W496: + Schalter Netzwerkstatistik (2813/2814 = Dialog, nrq_visible zuerst); vorher ID_LNET_CAMP. W454; W473: Reiter + Chat im Spiel (W485 MERGEFIX: Live-Schalter entfiel, Wahl per ID_LNET_KIND); W491: Kampagne (intern) */
+#define ID_LNET_LAST ID_LNET_MENUOV /* W541: + Schalter Hauptmenue-Uebersicht (2820). W518b: + Schalter Menue-Hintergrund (2819). W520: + Host-Wechsel/Auto-Host (2817/2818). W508: + Schalter Chat in den Seitenbalken (2816). W496: + Schalter Netzwerkstatistik (2813/2814 = Dialog, nrq_visible zuerst); vorher ID_LNET_CAMP. W454; W473: Reiter + Chat im Spiel (W485 MERGEFIX: Live-Schalter entfiel, Wahl per ID_LNET_KIND); W491: Kampagne (intern) */
 /* W293 LOC-LAYOUT: Spielen = Kopf, Start, Bereitschaft (wie SB), Hinweisband
  * unten; Disc, Spielstaende & Daten und Online liegen links auf Erweitert
  * (rechts die gemeinsamen Teile Feinabstimmung + Launcher). */
@@ -306,6 +306,11 @@ int g_loc_chatbar = 1;
  * loc_menu_bg=0 an den Start (Standard-Startzeile unveraendert). */
 #define LNET_MENUBG_KEY "launcher_loc_menu_bg"
 int g_loc_menubg = 1;
+/* W541 MENU-WIDGET (GitHub #126): Hauptmenue-Uebersicht im Spiel (Kampagnenkarte + Lobby-Uebersicht) - an (Standard) =
+ * sichtbar, aus = kein Widget in den Menues. Gemerkt in user.cfg (fehlt/ungueltig = 1); nur aus geht als
+ * loc_menu_overview=0 an den Start (Standard-Startzeile unveraendert). */
+#define LNET_MENUOV_KEY "launcher_loc_menu_overview"
+int g_loc_menuov = 1;
 /* W520 HOSTMIG (GitHub #123): Host-Wechsel offener Lobbys + Auto-Host. Host-Wechsel: Standard an (nur Abweichung geht als
  * loc_host_migration=0 an den Start); Auto-Host: Standard aus (an = loc_auto_host=1), wirkt nur mit Host-Wechsel.
  * W523 HOSTMIG-SCOPE (0.6.3): Schalter heisst „Host-Wechsel im Match“; Auto-Host ausgeblendet, gemerkter Wert ignoriert,
@@ -357,7 +362,7 @@ int g_lnet_tab; /* W473: Reiter der Netzwerk-Karte (0 = Network, 1 = Lobby & cha
 
 int loc_tip_id(int id) /* W387: Tooltip am Element (tips_build, Text in xtip_text) */
 {
-    return id == ID_LOC_SMOOTH || id == ID_CTRL_AIMASSIST || id == ID_CTRL_AUTOGEAR; /* W440: Hinweis nur in LoC */
+    return id == ID_LOC_SMOOTH || id == ID_CTRL_AIMASSIST || id == ID_CTRL_AUTOGEAR || id == ID_LOC_VR; /* W440: Hinweis nur in LoC; W571: VR */
 }
 int g_onl_fix_srv = -1;       /* Shots/Selbsttest: -1 = echte Pins, sonst 0/1 */
 int g_onl_fixture;            /* Shots: Status vorgegeben, nie von der Platte */
@@ -646,6 +651,10 @@ void loc_rule_set_append(char *set, size_t cap)
         l = strlen(set);
         _snprintf_s(set + l, cap - l, _TRUNCATE, ";loc_menu_bg=0");
     }
+    if (!g_loc_menuov) { /* W541: nur die Abweichung vom Standard */
+        l = strlen(set);
+        _snprintf_s(set + l, cap - l, _TRUNCATE, ";loc_menu_overview=0");
+    }
     if (!g_loc_hostmig) { /* W520: nur die Abweichung vom Standard */
         l = strlen(set);
         _snprintf_s(set + l, cap - l, _TRUNCATE, ";loc_host_migration=0");
@@ -658,7 +667,7 @@ void loc_rule_set_append(char *set, size_t cap)
 int lnet_is_default(void)
 {
     return g_loc_rb_on && g_loc_net_auto && g_loc_own_pred && g_loc_lowd && g_loc_smooth_opp == 1 && g_loc_clip && g_loc_chat &&
-           g_loc_snchat && !g_loc_arcade && g_loc_chatbar && g_loc_menubg && /* W518b; W440: Standard Sim; W446; W447; W508 */
+           g_loc_snchat && !g_loc_arcade && g_loc_chatbar && g_loc_menubg && g_loc_menuov && /* W541; W518b; W440: Standard Sim; W446; W447; W508 */
            g_loc_hostmig && !g_loc_autohost && /* W520 */
            !g_loc_msn && g_loc_mlobby && g_loc_mteam && /* W473: Chat im Spiel (steelnet aus, Lobby/Team an) */
            !g_camp_test; /* W491: Saison (Community immer 0) */
@@ -1288,8 +1297,8 @@ int onl_info(char *out, size_t cap, COLORREF *col)
         return 1;
     }
     if (g_loc_public && !raw[0]) { /* W373: oeffentlich (Standard) - Vertrauenshinweis */
-        strncpy_s(out, cap, LT("gui.loc_onl_trust"), _TRUNCATE);
-        *col = C_WARN;
+        strncpy_s(out, cap, LT("gui.loc_onl_trust"), _TRUNCATE); /* W571: freundlicher Satz, keine Warnfarbe */
+        *col = C_TEXT;
         return 0;
     }
     strncpy_s(out, cap, LT(g_loc_public ? "gui.loc_code_hint_pub" : "gui.loc_code_hint"), _TRUNCATE);
@@ -1314,6 +1323,7 @@ void onl_load(void)
     g_loc_snchat = 1; /* W446: Standard an */
     g_loc_chatbar = 1; /* W508: Standard auto */
     g_loc_menubg = 1; /* W518b: Standard an */
+    g_loc_menuov = 1; /* W541: Standard an */
     g_loc_hostmig = 1; /* W520: Standard an */
     g_loc_autohost = 0; /* W520: Standard aus */
     g_loc_arcade = 0; /* W440: Standard Sim */
@@ -1361,6 +1371,9 @@ void onl_load(void)
             }
             if (strncmp(line, LNET_MENUBG_KEY "=", sizeof LNET_MENUBG_KEY) == 0) { /* W518b: fehlt/ungueltig = 1 */
                 g_loc_menubg = lnet_bool_parse(line + sizeof LNET_MENUBG_KEY);
+            }
+            if (strncmp(line, LNET_MENUOV_KEY "=", sizeof LNET_MENUOV_KEY) == 0) { /* W541: fehlt/ungueltig = 1 */
+                g_loc_menuov = lnet_bool_parse(line + sizeof LNET_MENUOV_KEY);
     }
             if (strncmp(line, LNET_HOSTMIG_KEY "=", sizeof LNET_HOSTMIG_KEY) == 0) { /* W520: fehlt/ungueltig = 1 */
                 g_loc_hostmig = lnet_bool_parse(line + sizeof LNET_HOSTMIG_KEY);
@@ -1534,6 +1547,9 @@ void onl_sync_ui(void)
     }
     if (ctl(ID_LNET_MENUBG)) { /* W518b */
         ui_set_checked(ID_LNET_MENUBG, g_loc_menubg);
+    }
+    if (ctl(ID_LNET_MENUOV)) { /* W541 */
+        ui_set_checked(ID_LNET_MENUOV, g_loc_menuov);
     }
     if (ctl(ID_LNET_HOSTMIG)) { /* W520 */
         ui_set_checked(ID_LNET_HOSTMIG, g_loc_hostmig);
@@ -1716,6 +1732,7 @@ static const lnet_row_t kLnetRows[] = {
     { 0, 4, ID_LNET_NETREP, NULL, "gui.lnet_netrep_hint", 0 }, /* W496: anonyme Netzwerkstatistik (Zustimmung) */
     { 0, 5, ID_LNET_HOSTMIG, NULL, "gui.lnet_hostmig_hint", 0 }, /* W520: Host-Wechsel (experimentell) */
     { -1, 6, ID_LNET_AUTOHOST, NULL, "gui.lnet_autohost_hint", 4 }, /* W520: Auto-Host; W523: in 0.6.3 nie sichtbar (Reiter -1) */
+    { 0, 6, ID_LNET_MENUOV, NULL, "gui.lnet_menuov_hint", 0 }, /* W541 MENU-WIDGET: freie Zeile des Reiters Network */
     { 1, 0, ID_LNET_MODE, "gui.lnet_mode", "gui.lnet_mode_hint", 0 },
     { 1, 1, ID_LNET_CLIP, NULL, "gui.lnet_clip_hint", 0 },
     { 1, 2, ID_LNET_CHAT, NULL, "gui.lnet_chat_hint", 0 },
@@ -1894,6 +1911,11 @@ static int *lnet_var(int id, const char **key, const char **name)
         *name = "gui.lnet_menubg";
         return &g_loc_menubg;
     }
+    if (id == ID_LNET_MENUOV) { /* W541 */
+        *key = LNET_MENUOV_KEY;
+        *name = "gui.lnet_menuov";
+        return &g_loc_menuov;
+    }
     if (id == ID_LNET_CHATBAR) { /* W508 */
         *key = LNET_CHATBAR_KEY;
         *name = "gui.lnet_chatbar";
@@ -2038,7 +2060,7 @@ void lnet_toggle(int id)
         return;
     }
     if (id != ID_LNET_RB && id != ID_LNET_CLIP && id != ID_LNET_CHAT && id != ID_LNET_SNCHAT && id != ID_LNET_CHATBAR &&
-        id != ID_LNET_HOSTMIG && id != ID_LNET_AUTOHOST && id != ID_LNET_MENUBG && !g_loc_rb_on) { /* W420/W437/W446/W508: auch im Lockstep */
+        id != ID_LNET_HOSTMIG && id != ID_LNET_AUTOHOST && id != ID_LNET_MENUBG && id != ID_LNET_MENUOV && !g_loc_rb_on) { /* W420/W437/W446/W508: auch im Lockstep */
         onl_sync_ui();
         return;
     }
@@ -2063,6 +2085,7 @@ void lnet_reset(void)
     g_loc_snchat = 1; /* W446 */
     g_loc_chatbar = 1; /* W508 */
     g_loc_menubg = 1; /* W518b */
+    g_loc_menuov = 1; /* W541 */
     g_loc_hostmig = 1; /* W520 */
     g_loc_autohost = 0;
     g_loc_arcade = 0; /* W440: Sim */
@@ -2075,6 +2098,7 @@ void lnet_reset(void)
     bad |= onl_save_key(LNET_SNCHAT_KEY, 1) < 0;
     bad |= onl_save_key(LNET_CHATBAR_KEY, 1) < 0; /* W508 */
     bad |= onl_save_key(LNET_MENUBG_KEY, 1) < 0; /* W518b */
+    bad |= onl_save_key(LNET_MENUOV_KEY, 1) < 0; /* W541 */
     bad |= onl_save_key(LNET_HOSTMIG_KEY, 1) < 0; /* W520 */
     bad |= onl_save_key(LNET_AUTOHOST_KEY, 0) < 0;
     bad |= onl_save_key(LNET_MODE_KEY, 0) < 0;
@@ -2389,7 +2413,7 @@ static void lnet_build(HWND w)
                        { ID_LNET_MLOBBY, "gui.lnet_mlobby" }, { ID_LNET_MTEAM, "gui.lnet_mteam" },
                        { ID_LNET_NETREP, "gui.lnet_netrep" }, { ID_LNET_CHATBAR, "gui.lnet_chatbar" },
                        { ID_LNET_HOSTMIG, "gui.lnet_hostmig" }, { ID_LNET_AUTOHOST, "gui.lnet_autohost" },
-                       { ID_LNET_MENUBG, "gui.lnet_menubg" } };
+                       { ID_LNET_MENUBG, "gui.lnet_menubg" }, { ID_LNET_MENUOV, "gui.lnet_menuov" } };
             int k;
             for (k = 0; k < (int)(sizeof kT / sizeof kT[0]); k++) {
                 if (kT[k].id == r->id) {
@@ -2420,7 +2444,8 @@ static void lnet_relabel(void)
                { ID_LNET_MSN, "gui.lnet_msn" },         { ID_LNET_MLOBBY, "gui.lnet_mlobby" },
                { ID_LNET_MTEAM, "gui.lnet_mteam" },       { ID_LNET_NETREP, "gui.lnet_netrep" },
                { ID_LNET_CHATBAR, "gui.lnet_chatbar" }, { ID_LNET_HOSTMIG, "gui.lnet_hostmig" },
-               { ID_LNET_AUTOHOST, "gui.lnet_autohost" }, { ID_LNET_MENUBG, "gui.lnet_menubg" } };
+               { ID_LNET_AUTOHOST, "gui.lnet_autohost" }, { ID_LNET_MENUBG, "gui.lnet_menubg" },
+               { ID_LNET_MENUOV, "gui.lnet_menuov" } };
     int i;
     lnet_netmode_fill(); /* W447 */
     for (i = 0; i < (int)(sizeof kL / sizeof kL[0]); i++) {
@@ -2459,16 +2484,24 @@ void onl_paint(void)
         label1(F_SMALL, LT("gui.mp_sum_lan"), x + 18, y + 38, w - 36, 22, C_TEXT);
         lan_info(t, sizeof t, &col);
         label(F_TINY, t, x + 18, y + 62, w - 36, 32, col);
-    } else if (netm_get() == NETM_STEEL) { /* W501: eigener Xbox-Live-Zweig entfiel (Status steht auf der Karte Match) */
-        label1(F_SMALL, LT(g_loc_public ? "gui.mp_sum_pub" : "gui.mp_sum_priv"), x + 18, y + 38, w - 36, 22, C_TEXT);
-        onl_info(t, sizeof t, &col);
-        if (col != C_DIM) { /* Raumcode der eigenen Lobby, Fehler, Vertrauenshinweis (Eingabehinweise: Multiplayer) */
-            label(F_TINY, t, x + 18, y + 62, w - 36, 32, col);
+    } else {
+        /* W571 (Nutzer 28.11.): freundlich - oben der Kontostand als Punktzeile (nur Kontoname), darunter ein
+         * positiver Satz je Modus; Warnfarbe nur fuer echte Probleme (Version, Fehler). */
+        mp_card_dot(t, sizeof t, &col);
+        label(F_TINY, t, x + 18, y + 34, w - 36, 32, col);
+        if (netm_get() == NETM_STEEL) { /* W501: eigener Xbox-Live-Zweig entfiel (Status steht auf der Karte Match) */
+            onl_info(t, sizeof t, &col);
+            if (!onl_srv_on()) {
+                strcpy_s(t, sizeof t, LT("gui.mp_fr_off"));
+                col = C_DIM;
+            } else if (col == C_DIM && !g_loc_public) {
+                strcpy_s(t, sizeof t, LT("gui.mp_fr_priv"));
+                col = C_TEXT;
+            }
+            label(F_TINY, t, x + 18, y + 66, w - 36, 32, col); /* Raumcode, Fehler, Satz je Modus */
+        } else { /* W403: ohne steelnet (Grund + Sprung stehen unter dem Startknopf) */
+            label(F_TINY, LT("gui.mp_fr_off"), x + 18, y + 66, w - 36, 32, C_DIM);
         }
-    } else { /* W403: ohne steelnet nur der Konto-Stand (Grund + Sprung stehen unter dem Startknopf) */
-        mp_card_acc_line(t, sizeof t);
-        label1(F_SMALL, t, x + 18, y + 38, w - 36, 22, C_DIM);
-        label(F_TINY, LT("gui.mp_card_off"), x + 18, y + 62, w - 36, 32, C_FAINT);
     }
 }
 
@@ -2523,14 +2556,19 @@ const char *mp_labels_fit(void)
     }
     { /* Hinweiszeile unter den Feldern (LAN-Hinweise mit/ohne Passwort, Status, Fehler; online aus) - auch auf der
        * Karte Multiplayer unter Spielen (gleiche Texte, gleiche Breite, 2 Zeilen) */
-        static const char *const kI[7] = { "gui.lan_hint", "gui.lan_hint_pass", "gui.lan_status", "gui.lan_ver_bad",
-                                           "gui.lan_err", "gui.mp_off", "gui.loc_onl_nosrv" };
+        static const char *const kI[14] = { "gui.lan_hint", "gui.lan_hint_pass", "gui.lan_status", "gui.lan_ver_bad",
+                                            "gui.lan_err", "gui.mp_off", "gui.loc_onl_nosrv",
+                                            /* W571: freundliche Saetze + Kontozeilen der Karte Multiplayer (Spielen) */
+                                            "gui.loc_onl_trust", "gui.mp_fr_priv", "gui.mp_fr_off", "gui.mp_dot_in",
+                                            "gui.mp_dot_none", "gui.mp_dot_conn", "gui.mp_dot_off" };
         static char t[400];
-        for (i = 0; i < 7; i++) {
+        for (i = 0; i < 14; i++) {
             if (i == 2) {
                 _snprintf_s(t, sizeof t, _TRUNCATE, LT(kI[i]), 12, 12); /* %d gefunden / %d verbunden */
             } else if (i == 3) {
                 _snprintf_s(t, sizeof t, _TRUNCATE, LT(kI[i]), "0.4.12"); /* %s = Versionsnummer */
+            } else if (i == 10) {
+                _snprintf_s(t, sizeof t, _TRUNCATE, LT(kI[i]), "Iron Wolf 1234"); /* %s = Kontoname */
             } else {
                 strcpy_s(t, sizeof t, LT(kI[i]));
             }
@@ -2607,6 +2645,8 @@ void onl_build(HWND w)
     mk(w, K_EDIT, ID_LNET_LANPASS, P_LNET, fx, MP_ROW(2), fw, 28, "", 0);
     mk(w, K_BTN, ID_LOC_MP_GO, P_PLAY, LOC_NET_X + LOC_NET_W - 18 - 150, LOC_NET_Y + LOC_NET_H - 40, 150, 28,
        LT("gui.mp_go"), 0);
+    /* W555b: Solo practice nicht mehr auf der Karte Multiplayer, sondern als Testmodus im Pfeilmenue der Fussleiste
+     * (loctab_start_menu) */
     /* W387: Gegner glaetten lag unter dem Startknopf; W392: jetzt auf der Seite Netzwerk */
     lnet_build(w);
     onl_vis_fill();
@@ -2817,6 +2857,25 @@ int loc_launch_ok(void)
     return !lgame_loc_client_ready() || (loc_net_ok() && !loc_img_gate(NULL, 0) && !loc_ver_gate());
 }
 
+/* W555b: Solo practice (Testmodus, offline im LAN-Modus) moeglich: startbarer Client, gepruefte Disc, nicht veraltet
+ * laut steelnet - wie Spielen, aber ohne steelnet-Sperre. */
+int loc_solo_ok(void)
+{
+    return lgame_loc_client_ready() && !loc_img_gate(NULL, 0) && !loc_ver_gate();
+}
+
+/* W555b: Pfeil der Fussleiste (Launch-Menue) frei, sobald Spielen oder Solo geht. */
+int loc_menu_ok(void)
+{
+    return loc_launch_ok() || loc_solo_ok();
+}
+
+/* W555b: graue Eintraege des Launch-Menues (Bit 0 Spielen, Bit 1 Solo practice). */
+unsigned loc_menu_gray(void)
+{
+    return (loc_launch_ok() ? 0u : 1u) | (loc_solo_ok() ? 0u : 2u);
+}
+
 /* Sperrgrund LoC (Spielen-Seite und Fussleiste): W421 Version zuerst (gilt auch mit Disc), dann Disc, dann
  * steelnet kurz. */
 void loc_gate_msg(char *m, size_t cap)
@@ -2845,8 +2904,16 @@ void loc_gate_sync(void)
         if ((IsWindowEnabled(ctl(ID_LOC_START)) != FALSE) != (en != FALSE)) {
             EnableWindow(ctl(ID_LOC_START), en);
         }
+        if (ctl(ID_LOC_START_MENU)) { /* W555c: Pfeil am grossen Start frei, wenn Spielen oder Solo geht */
+            BOOL me = en || loc_solo_ok() ? TRUE : FALSE;
+            if ((IsWindowEnabled(ctl(ID_LOC_START_MENU)) != FALSE) != (me != FALSE)) {
+                EnableWindow(ctl(ID_LOC_START_MENU), me);
+                InvalidateRect(ctl(ID_LOC_START_MENU), NULL, FALSE);
+            }
+        }
         for (i = 0; g_game == LGAME_LOC && i < 2; i++) { /* Fussleiste: grau wie Play Line of Contact */
-            BOOL fe = loc_launch_ok() ? TRUE : FALSE;
+            /* W555b: der Pfeil (Menue mit Solo practice) ist auch ohne steelnet frei, sobald Solo geht */
+            BOOL fe = (i == 0 ? loc_launch_ok() : loc_menu_ok()) ? TRUE : FALSE;
             if (ctl(kFoot[i]) && (IsWindowEnabled(ctl(kFoot[i])) != FALSE) != (fe != FALSE)) {
                 EnableWindow(ctl(kFoot[i]), fe);
                 InvalidateRect(ctl(kFoot[i]), NULL, FALSE);
@@ -2864,8 +2931,27 @@ int loctab_visible(const uictl_t *u, int page)
     if (u->id == ID_XEXP_DISP && pergame_box_169() && !lgame_wide_experimental(loctab_wide_val())) {
         return 0; /* W414: LoC 16:9 - Karte Breitbild ohne experimentelle Option (Raender folgen der 16:9-Box) */
     }
+    if (u->id == ID_OVLSKIN || u->id == ID_OVLSCHEME) { /* W564/W564b; W573: Seite Interface, beide Spiele */
+        return page == P_IFACE;
+    }
+    if (u->id == ID_LOC_INSIG) { /* W554: Abzeichen-Editor nur LoC; W573: Seite Tools (Werkzeug-Karte) */
+        return g_game == LGAME_LOC && page == P_TOOLS;
+    }
+    if (u->id == ID_NAV0 + P_TOOLS) { /* W573: Tools vorerst nur LoC (bei SB kein Werkzeug) */
+        return g_game == LGAME_LOC;
+    }
     if (u->id == ID_NAVSUB_MATCH || u->id == ID_NAVSUB_ACC) { /* W399: nur LoC, nur auf Multiplayer */
         return g_game == LGAME_LOC && page == P_LNET;
+    }
+    if (u->id == ID_NAV0 + P_LNET) { /* W572: Navigationspunkt Multiplayer nur bei LoC (Packs in beiden Spielen) */
+        return g_game == LGAME_LOC;
+    }
+    if (u->id == ID_LOC_START_MENU) { /* W555c: Pfeil am grossen Start, nur LoC > Spielen */
+        return g_game == LGAME_LOC && page == P_PLAY;
+    }
+    if (u->id == ID_LOC_VR) { /* W571: VR-Knopf (immer grau) nur LoC > Spielen; mit Sprungknopf (Version/Disc/steelnet) weicht er dem Grund */
+        return g_game == LGAME_LOC && page == P_PLAY &&
+               !(lgame_loc_client_ready() && (loc_ver_gate() || loc_img_gate(NULL, 0) || loc_gate_shown()));
     }
     if (u->id == ID_LOC_VER_GO) { /* W421: Versionssperre zuerst (ein Sprung) */
         return g_game == LGAME_LOC && page == P_PLAY && lgame_loc_client_ready() && loc_ver_gate();
@@ -2927,9 +3013,7 @@ int loctab_visible(const uictl_t *u, int page)
     if (g_game != LGAME_LOC) {
         return -1;
     }
-    if (u->page == P_PACKS) {
-        return 0; /* W392: Pack-Elemente nie auf der LoC-Seite Netzwerk (gleicher Seitenplatz) */
-    }
+    /* W572: Pack-Elemente (Seite P_PACKS) wie bei SB; Multiplayer hat eine eigene Seitennummer (P_LNET) */
     if (u->page == P_PLAY) {
         return 0; /* SB-Spielen (Start, VR, Abbild, Bereitschaft, Update-Karte) */
     }
@@ -2950,8 +3034,8 @@ static int nav_sub_open(void)
 void nav_sub_layout(void)
 {
     const int *o = nav_order();
-    int k, y = TITLE_H + 16, open = nav_sub_open();
-    for (k = 0; k < NAV_ORDER_N; k++) {
+    int k, y = TITLE_H + 16, open = nav_sub_open(), n = nav_order_n();
+    for (k = 0; k < n; k++) { /* W572: LoC 8 Punkte (+ Packs), SB 7 */
         uictl_t *u = ui_find(ID_NAV0 + o[k]);
         if (u && u->y != y) {
             u->y = y;
@@ -2987,9 +3071,12 @@ void loctab_nav_layout(void)
     nav_sub_layout();
     ui_set_checked(ID_GAME_SB, g_game == LGAME_SB);
     ui_set_checked(ID_GAME_LOC, g_game == LGAME_LOC);
-    xicon_texts(); /* W392: Navigation Packs <-> Netzwerk (Text inkl. Hinweiszeile, Symbol beim Zeichnen) */
+    xicon_texts(); /* W392: Navigation (Text inkl. Hinweiszeile, Symbol beim Zeichnen) */
     if (ctl(ID_NAV0 + P_PACKS)) {
         InvalidateRect(ctl(ID_NAV0 + P_PACKS), NULL, FALSE);
+    }
+    if (ctl(ID_NAV0 + P_LNET)) { /* W572 */
+        InvalidateRect(ctl(ID_NAV0 + P_LNET), NULL, FALSE);
     }
     loc_gate_sync(); /* W400: grau ohne startbaren Client oder ohne steelnet */
 }
@@ -3006,6 +3093,7 @@ void loctab_set_game(int game)
         g_game = game;
         pergame_switch(from, game); /* W402: eigene Werte je Spiel */
     }
+    packs_load(); /* W556 LTX: Packs-Liste des Spiels (SB packs.json, LoC loc/packs.json) fuer Seite + Regeln */
     loctab_save();
     loctab_nav_layout();
     ui_apply_rules(); /* W326: Experimental-Hinweis haengt am Bereich (LoC-Bildformat) */
@@ -3087,6 +3175,8 @@ void loctab_open_folder(void)
     ShellExecuteW(g_hwnd, L"open", w, NULL, NULL, SW_SHOWNORMAL);
 }
 
+static int g_loc_solo_run; /* W555: dieser Start ist "Solo practice (offline)" */
+
 /* Start im Bereich LoC: gesperrt mit Meldung, solange der Client LoC nicht
  * startet (lgame_loc_client_ready). Danach: Abbild + eigener Datenordner. */
 void loctab_start(void)
@@ -3144,6 +3234,10 @@ void loctab_start(void)
             set_status_k(LT("gui.lan_room_bad"), 2);
             onl_redraw();
             return;
+        }
+        if (g_loc_solo_run) { /* W555 SOLO-MODE: BEGIN allein, Ende mit dem Zeitlimit (nur offline wirksam) */
+            k = strlen(set);
+            _snprintf_s(set + k, sizeof set - k, _TRUNCATE, ";loc_solo_start=1");
         }
         nrq_set_append(set, sizeof set, onl); /* W496: Netzbericht nur online und mit Zustimmung, sonst ausdruecklich 0 */
         if (live_set_append(set, sizeof set, onl)) { /* W487/W485/W501: genau einmal, Online + Konto mit Gamertag, nie LAN */
@@ -3204,6 +3298,7 @@ void loctab_start(void)
                 size_t ml = strlen(m);
                 _snprintf_s(m + ml, sizeof m - ml, _TRUNCATE, " %s", camp_text(cs, ct, sizeof ct));
             }
+            if (g_loc_solo_run) _snprintf_s(m, sizeof m, _TRUNCATE, "%s %s", LT("gui.loc_solo_hint"), LT("gui.loc_solo_how")); /* W555 */
             set_status_k(m, 1);
         } else {
             set_status_k(m, 2);
@@ -3216,3 +3311,87 @@ void loctab_start(void)
 
 
 /* ------------------------------------------------------------------ */
+
+/* W555 SOLO-MODE (GitHub #144): "Solo practice (offline)" - einmaliger LoC-Start im LAN-Modus ohne steelnet und ohne
+ * Konto, eigener Raum "Solo-XXXX" ohne Passwort (niemand im Netz tritt versehentlich bei) und loc_solo_start=1 (BEGIN
+ * geht allein, Ende mit dem Zeitlimit). Die gemerkte Verbindung, Raum und Passwort bleiben unveraendert. */
+void loctab_start_solo(void)
+{
+    int lan0 = g_loc_lan;
+    char room0[sizeof g_loc_lan_room], pass0[sizeof g_loc_lan_pass];
+    if (lgame_loc_client_ready() && loc_ver_gate()) { /* W555b: veraltet laut steelnet gilt auch fuer Solo (der
+                                                       * LAN-Modus unten wuerde die Versionssperre sonst umgehen) */
+        char m[600];
+        loc_gate_msg(m, sizeof m);
+        set_status_k(m, 2);
+        return;
+    }
+    memcpy(room0, g_loc_lan_room, sizeof room0);
+    memcpy(pass0, g_loc_lan_pass, sizeof pass0);
+    g_loc_lan = 1;
+    _snprintf_s(g_loc_lan_room, sizeof g_loc_lan_room, _TRUNCATE, "Solo-%04X",
+                (unsigned)(GetTickCount() ^ (GetCurrentProcessId() << 4)) & 0xFFFFu);
+    SecureZeroMemory(g_loc_lan_pass, sizeof g_loc_lan_pass);
+    g_loc_solo_run = 1;
+    loctab_start();
+    g_loc_solo_run = 0;
+    g_loc_lan = lan0;
+    memcpy(g_loc_lan_room, room0, sizeof room0);
+    memcpy(g_loc_lan_pass, pass0, sizeof pass0);
+    SecureZeroMemory(pass0, sizeof pass0);
+    ui_refresh_visibility();
+    onl_redraw();
+}
+
+/* W555b (Nutzer 28.11.): Launch-Menue der Fussleiste im Bereich LoC (Pfeil neben Launch, wie launch_menu bei SB):
+ * "Play on screen" (grau wie Launch) und "Solo practice - test mode (offline)" (grau ohne Disc/Version bzw. ohne
+ * startbaren Client). Selbsttest und Shots oeffnen nie ein modales Menue: g_loc_menu_pick ist die Testauswahl. */
+int g_loc_menu_pick = 1;  /* nur Selbsttest/Shot: 0 = abgebrochen, 1 = Spielen, 2 = Solo practice, 3 = VR (W565) */
+unsigned g_loc_menu_gray; /* zuletzt graue Eintraege (Bit 0 Spielen, Bit 1 Solo practice; VR immer grau) */
+int g_loc_menu_n;         /* Menue geoeffnet (gezaehlt, Selbsttest) */
+
+/* W565 (Nutzer 28.11.): Eintraege im eigenen Menue - "Start Line of Contact" (grau wie Launch), "Start in VR" (bei LoC
+ * immer grau, Zweitzeile mit Hinweis), Trennlinie, "Start solo test" (grau wie bisher, Zweitzeile Testmodus). Die
+ * Rueckgabewerte bleiben 1 = Spielen, 2 = Solo (W555b), neu 3 = VR. */
+int loc_menu_items(lmenu_item_t *it)
+{
+    unsigned g = loc_menu_gray();
+    memset(it, 0, 4 * sizeof *it);
+    it[0].id = 1;
+    it[0].text = LT("gui.loc_menu_start");
+    it[0].gray = (g & 1u) != 0;
+    /* W571: kein VR-Eintrag mehr (eigener ausgegrauter Knopf unter "Play Line of Contact"); it[1] = Trennlinie */
+    it[2].id = 2;
+    it[2].text = LT("gui.loc_menu_solo");
+    it[2].sub = LT("gui.loc_menu_solo_sub");
+    it[2].gray = (g & 2u) != 0;
+    return 3;
+}
+
+static int loc_launch_menu(int anchor)
+{
+    lmenu_item_t it[LMENU_MAX];
+    int n, cmd, below = anchor == ID_LOC_START_MENU; /* W555c: auf Spielen nach unten, in der Fussleiste nach oben */
+    g_loc_menu_gray = loc_menu_gray();
+    g_loc_menu_n++;
+    if (g_in_gui_selftest || g_o.shot != 0) {
+        return g_loc_menu_pick;
+    }
+    n = loc_menu_items(it);
+    cmd = lmenu_track(it, n, ctl(anchor) ? ctl(anchor) : ctl(ID_START), below);
+    return cmd < 0 ? -cmd : cmd; /* graue Eintraege: die Startwege pruefen ihre Sperre selbst und nennen den Grund */
+}
+
+void loctab_start_menu(int anchor)
+{
+    int cmd = loc_launch_menu(anchor);
+    if (cmd == 2) {
+        loctab_start_solo(); /* Sperren (Client, Disc, Version) prueft der Startweg selbst */
+    } else if (cmd == 1) {
+        loctab_start();
+    } else if (lgame_loc_client_ready() && !loc_launch_ok()) {
+        char m[700]; /* abgebrochen bzw. graues Spielen gewaehlt: Grund wie bei Launch */
+        loc_gate_msg(m, sizeof m);
+        set_status_k(m, 2);
+    }
+}

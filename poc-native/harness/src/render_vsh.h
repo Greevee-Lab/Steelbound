@@ -43,6 +43,8 @@ int rqv_decode(const unsigned *slots, unsigned n, rqv_prog_t *p);
 /* W518 ISSUE111: 1 = Bildschirm-Programm mit Skala/Versatz: einziger oPos-Schrieb 'MAD oPos, v0, cS, Rt' und Rt genau
  * einmal davor per 'MOV Rt, cO' (keine Matrix, also nie 3D; LoC-UI c[47]/c[48]). */
 int rqv_ui2d(const rqv_prog_t *p);
+/* W546 (GitHub #137): wie rqv_ui2d, dazu die Spiegel-Indizes (0..191) von cS und cO (NULL = nicht gebraucht). */
+int rqv_ui2d_ex(const rqv_prog_t *p, unsigned *cs, unsigned *co);
 /* W518b MENUBG: 1 = x-Ausdehnung eines ui2d-Draws ragt auf BEIDEN Seiten ueber -64..704 hinaus (bildfuellende Ebene);
  * die gezoomte Karte ragt nur in y hinaus und zaehlt nicht. */
 int rqv_ui2d_fullbleed_x(float minx, float maxx);

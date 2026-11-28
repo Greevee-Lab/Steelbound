@@ -35,6 +35,12 @@ u32 __stdcall hook_Direct3D_CreateDevice(u32 adapter, u32 devType, u32 hwnd,
         *(u32 *)(uintptr_t)ppDev = (u32)(uintptr_t)g_fake_device;
     }
     if (g_sba_loc) { loc_render_on_present_params(pParams); } /* W326 LOC-WIDE: 16:9/720p (nur LoC) */
+    if (g_sba_loc && (g_cfg.loc_zft_diag & 1) && pParams) { /* DIAG(W569): EnableAutoDepthStencil @32, AutoDepthStencilFormat @36 */
+        __try {
+            HLOG_I("LOCZFT device autodepth=%u fmt=0x%X flags=0x%X", *(u32 *)(uintptr_t)(pParams + 32),
+                   *(u32 *)(uintptr_t)(pParams + 36), *(u32 *)(uintptr_t)(pParams + 40));
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
     sb_render_on_create_device(w, h); /* M2a: echtes Fenster + Swapchain */
     return 0; /* S_OK */
 }
@@ -570,6 +576,7 @@ u32 __stdcall hook_D3DDevice_Swap(u32 flags)
         HLOG_I("D3D Swap #%u (%.1f FPS)", g_frames, 120.0 / dt);
         g_fps_start = now;
     }
+    sb_timing_speed_tick(); /* W550 (#97): Spieltempo/Zeitbasis (nur Echtzeit, SB) */
     sb_render_present(flags); /* M2a: Msg-Pump + echtes Present */
     diag_states_tick(g_frames); /* DIAG(STATES): Modus/Szene (A3, nur bei diag_states=1) */
     diag_input_tick(g_frames); /* DIAG(INPUT): SBC/Out/Flags (A8, nur bei input_diag=1) */
@@ -876,9 +883,29 @@ u32 __stdcall hook_D3DDevice_SetPixelShader(u32 handle)
  * Original-Zustand ([dev+0x21B4]/[dev+0x21B8], keine Refcount-Aenderung
  * in D3D_CommonSetRenderTarget) und meldet an sb_rtt (Notiz immer,
  * Umleitung bei rtt=1). Fake-Surface aus GetBackBuffer2 = Backbuffer. */
+/* DIAG(W569 LOC-ZFIGHT, loc_zft_diag Bit 1): Xbox-Tiefenflaeche je SetRenderTarget (Format-Dword +12),
+ * je neuem (Format, Aufrufer) eine Zeile. */
+static void zft_note_rt(u32 surf, u32 depth, unsigned caller)
+{
+    static unsigned seen[32], nseen;
+    unsigned dfmt = 0, sfmt = 0, key, i;
+    extern unsigned g_present_no;
+    __try {
+        if (depth) { dfmt = *(unsigned *)(uintptr_t)(depth + 12u); }
+        if (surf) { sfmt = *(unsigned *)(uintptr_t)(surf + 12u); }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    key = (dfmt * 2654435761u) ^ caller ^ ((sfmt >> 8) & 0xFFu);
+    for (i = 0; i < nseen; i++) { if (seen[i] == key) { return; } }
+    if (nseen >= 32u) { return; }
+    seen[nseen++] = key;
+    HLOG_I("LOCZFT rt f=%u surf=0x%X sfmt=0x%08X depth=0x%X dfmt=0x%08X (zf=0x%02X) caller=0x%X",
+           g_present_no, surf, sfmt, depth, dfmt, (dfmt >> 8) & 0xFFu, caller);
+}
+
 u32 __stdcall hook_D3DDevice_SetRenderTarget(u32 surf, u32 depth)
 {
     unsigned caller = (unsigned)(uintptr_t)_ReturnAddress();
+    if (g_sba_loc && (g_cfg.loc_zft_diag & 1)) { zft_note_rt(surf, depth, caller); }
     /* RTT-DIAG: Titel-Kompositions-Zaehler [0x4C19C0] (FUN_0004ef50 malt nur
      * bei >0, je Tabelleneintrag Draw-Helper-Aufrufe). Aenderung loggen. */
     __try {
@@ -1306,6 +1333,16 @@ u32 __stdcall hook_D3D_SetRenderState_ZEnable(u32 v)
         have = 1;
         last = v;
         HLOG_T("D3D SetRenderState_ZEnable(0x%X)", v);
+    }
+    if (g_sba_loc && (g_cfg.loc_zft_diag & 1)) { /* DIAG(W569): Rohwerte (2 = D3DZB_USEW, W-Puffer) */
+        static unsigned nv[4], nlog;
+        extern unsigned g_present_no;
+        unsigned b = v < 3u ? v : 3u;
+        if (nv[b]++ == 0u || (nlog < 40u && (nv[b] & (nv[b] - 1u)) == 0u && nv[b] >= 1024u)) {
+            nlog++;
+            HLOG_I("LOCZFT zenable f=%u v=0x%X caller=0x%X n0=%u n1=%u n2=%u nx=%u", g_present_no, v,
+                   (unsigned)(uintptr_t)_ReturnAddress(), nv[0], nv[1], nv[2], nv[3]);
+        }
     }
     sb_render_note_zenable(v);
     return 0;

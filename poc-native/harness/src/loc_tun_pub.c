@@ -2,6 +2,7 @@
  * Oeffentliche Lobbys: Geister (lokale Vertreter fremder Hosts) mit gepruefter Host-Info, Liste/Beitritt ueber
  * lobby_id, Veroeffentlichen und Lebenszyklus der eigenen Lobby. */
 #include "loc_tun_int.h"
+#include "loc_hostmig_rules.h" /* W540 */
 
 /* ====================================================================== W373 LOC-PUBLIC-LOBBY
  * Oeffentliche Lobbys (loc_lobby_vis=public, ohne Raumcode; LOC_BOOT §49, net/SECURITY.md §23):
@@ -22,10 +23,13 @@ static int pub_lockstep(loctun *t)
 }
 
 /* Host-Zustand aus dem Spiel (loc_net.c schreibt pub_w): 1 = gueltig. */
-static int pub_snap(loctun *t, uint8_t s[8], uint8_t c[2], int *state)
+static int pub_snap(loctun *t, uint8_t s[8], uint8_t c[2], int *state, long hx[5])
 {
     LONG w0 = t->n->pub_w[0], w1 = t->n->pub_w[1], w2 = t->n->pub_w[2];
+    int k;
     if (!(w2 & 0x1000000)) return 0;
+    for (k = 0; k < 5; k++) hx[k] = (long)t->n->pub_w[3 + k]; /* W540: Werte des Regel-Menues */
+    if (!hmm_hx_ok(hx)) memset(hx, 0, 5 * sizeof(long));
     put32(s, (uint32_t)w0);
     put32(s + 4, (uint32_t)w1);
     *state = (int)(w2 & 0xFF);
@@ -174,11 +178,12 @@ static void pub_leave(loctun *t, const char *why, double now)
     t->pub_nmem = 0;
     t->pub_idle_at = 0;
     t->pub_off_at = 0;
+    t->pub_alone_at = 0; /* W548 */
     t->pub_create_at = now + 2000.0;
 }
 
 /* rules der eigenen Lobby: vip, Spielfelder, gerundete Relay-Pings (rt_<Relay>, 10-ms-Stufen). */
-static int pub_rules(loctun *t, const uint8_t s[8], const uint8_t c[2], char *out, int cap)
+static int pub_rules(loctun *t, const uint8_t s[8], const uint8_t c[2], const long hx[5], char *out, int cap)
 {
     int i, n, nr = 0;
     n = _snprintf_s(out, (size_t)cap, _TRUNCATE,
@@ -186,6 +191,9 @@ static int pub_rules(loctun *t, const uint8_t s[8], const uint8_t c[2], char *ou
                     "\"ca\":%d,\"cb\":%d",
                     (unsigned)ntohl(t->n->self_ip), s[0], s[1], (int8_t)s[2], (int8_t)s[3], s[4], s[5], s[6], s[7],
                     (int8_t)c[0], (int8_t)c[1]);
+    if (hmm_hx_ok(hx) && n > 0 && n < cap - 64) /* W540 HOSTMIG-MEM: Werte des Regel-Menues fuer einen neuen Host */
+        n += _snprintf_s(out + n, (size_t)(cap - n), _TRUNCATE, ",\"hx\":\"%ld/%ld/%ld/%ld/%ld\"", hx[0], hx[1], hx[2],
+                         hx[3], hx[4]);
     for (i = 0; i < t->nrelays && nr < 4 && n > 0 && n < cap - 64; i++) {
         trelay *r = &t->relays[i];
         size_t k, l = strlen(r->name);
@@ -202,12 +210,13 @@ static int pub_rules(loctun *t, const uint8_t s[8], const uint8_t c[2], char *ou
     return 1;
 }
 
-static void pub_publish(loctun *t, const uint8_t s[8], const uint8_t c[2], int create, double now)
+static void pub_publish(loctun *t, const uint8_t s[8], const uint8_t c[2], const long hx[5], int create, double now)
 {
     char rules[400], b[700], nm[64];
-    if (!pub_rules(t, s, c, rules, sizeof rules)) return;
+    if (!pub_rules(t, s, c, hx, rules, sizeof rules)) return;
     memcpy(t->pub_sig, s, 8);
     memcpy(t->pub_sig + 8, c, 2);
+    memcpy(t->pub_sig + 10, hx, 20);
     t->pub_upd_at = now;
     if (create) {
         int maxp = (int8_t)s[2] + (int8_t)s[3];
@@ -488,17 +497,18 @@ void pub_tick(loctun *t, double now)
 {
     uint8_t s[8], c[2];
     int state = -1, snap, open_host;
+    long hx[5];
     if (t->live) { /* W482: Host per live_create (keine oeffentliche Lobby), keine System-Link-Suche; Beitritt wie W373 */
         lv_tick(t, now);
         pub_join_tick(t, now); /* waehlt das Spiel einen anderen Host, verlaesst es die eigene Lobby (pub_leave) */
         return;
     }
-    snap = pub_snap(t, s, c, &state);
+    snap = pub_snap(t, s, c, &state, hx);
     open_host = snap && (state == 0x22 || state == 0x23) && pub_fields_ok(s, c);
     /* --- Host --- */
     if (!t->lb_joined) {
         if (open_host && !t->pub_creating && t->pub_join < 0 && !t->pub_joining && now >= t->pub_create_at) {
-            pub_publish(t, s, c, 1, now);
+            pub_publish(t, s, c, hx, 1, now);
             t->pub_create_at = now + 3000.0;
         }
         if (t->pub_creating && now >= t->pub_create_at) t->pub_creating = 0; /* keine Antwort: spaeter erneut */
@@ -511,18 +521,30 @@ void pub_tick(loctun *t, double now)
             } else if (!open_host && t->pub_nmem <= 1 && t->pub_off_at && now - t->pub_off_at >= 3000.0) {
                 pub_leave(t, "Host hat das Match verlassen", now);
                 return;
-            } else if (open_host && memcmp(t->pub_sig, s, 8) == 0 && memcmp(t->pub_sig + 8, c, 2) == 0) {
+            } else if (open_host && memcmp(t->pub_sig, s, 8) == 0 && memcmp(t->pub_sig + 8, c, 2) == 0 &&
+                       memcmp(t->pub_sig + 10, hx, 20) == 0) {
                 t->pub_chg_at = 0;
             } else if (open_host) {
                 if (!t->pub_chg_at) t->pub_chg_at = now; /* erst nach 1 s Ruhe (keine Zwischenstaende) */
                 if (now - t->pub_chg_at >= 1000.0 && now - t->pub_upd_at >= 1500.0) {
-                    pub_publish(t, s, c, 0, now);
+                    pub_publish(t, s, c, hx, 0, now);
                     t->pub_chg_at = 0;
                 }
             }
         } else if (open_host && t->pub_nmem <= 1 && !pub_lockstep(t)) {
             pub_leave(t, "Match zu Ende, Host allein", now); /* danach neue offene Lobby */
             return;
+        } else if (!open_host && t->pub_nmem <= 1 && !pub_lockstep(t)) {
+            /* W548 (#139): alle Mitspieler haben die Lobby verlassen (Absturz bzw. Abgang im Match), das Spiel bietet
+             * nichts an (Mission steht, Debriefing, MatchMaking). Bisher blieb der Host fuer immer Mitglied der
+             * gestarteten Lobby -> keine Lobbyliste mehr (Widget/Suche leer) bis zum Neustart. */
+            if (!t->pub_alone_at) t->pub_alone_at = now;
+            else if (now - t->pub_alone_at >= TUN_PUB_ALONE_MS) {
+                pub_leave(t, "alle Mitspieler weg, Spiel ohne Match", now);
+                return;
+            }
+        } else {
+            t->pub_alone_at = 0;
         }
         if (open_host) t->pub_off_at = 0;
         else if (!t->pub_off_at) t->pub_off_at = now;
@@ -571,5 +593,38 @@ static void pub_join_tick(loctun *t, double now)
         if (pub_host_stream(t)) t->pub_idle_at = now;
         else if (now - t->pub_idle_at > 20000.0) pub_leave(t, "keine Spielverbindung zum Host", now);
     }
+}
+
+/* W540 HOSTMIG-MEM (Netz-Thread, unter cs): Code-Lobby mit Host-Wechsel, dieser Client ist Host und sein Spiel bietet
+ * ein Match an -> Regeln des Spiels (S, Spielzeit) wie bei oeffentlichen Lobbys per lobby_update an steelnet (nach 1 s
+ * Ruhe, hoechstens alle 1,5 s; derselbe Ratenbegrenzer im Dienst). steelnet schickt sie beim Host-Wechsel mit dem
+ * Lobby-Zustand an alle; der neue Host legt das Match damit an. Oeffentliche Lobbys melden sie schon (pub_tick). */
+void pub_code_rules_tick(loctun *t, double now)
+{
+    uint8_t s[8], c[2], sig[30];
+    int state = -1;
+    long hx[5];
+    char rules[400], b[480];
+    if (t->pub || t->live || !t->c.host_mig || !t->lb_joined || t->lb_state != LB_LOBBY || !t->my_cid ||
+        t->hm_host != t->my_cid)
+        return;
+    if (!pub_snap(t, s, c, &state, hx) || (state != 0x22 && state != 0x23) || !pub_fields_ok(s, c)) return;
+    memcpy(sig, s, 8);
+    memset(sig + 8, 0, 2); /* Spielerzahl je Seite zaehlt hier nicht (keine Liste) */
+    memcpy(sig + 10, hx, 20);
+    if (memcmp(sig, t->hm_ru_sig, sizeof sig) == 0) {
+        t->hm_ru_chg = 0;
+        return;
+    }
+    if (!t->hm_ru_chg) t->hm_ru_chg = now;
+    if (now - t->hm_ru_chg < 1000.0 || now - t->hm_ru_at < 1500.0) return;
+    if (!pub_rules(t, s, c, hx, rules, sizeof rules)) return;
+    _snprintf_s(b, sizeof b, _TRUNCATE, "{\"t\":\"lobby_update\",\"rules\":%s}", rules);
+    lb_send(t, b);
+    memcpy(t->hm_ru_sig, sig, sizeof sig);
+    t->hm_ru_at = now;
+    t->hm_ru_chg = 0;
+    tl_logf(t, "LOCHOSTMIG: Regeln des Matches an den Treffpunkt gemeldet (Mission %u, Sitze %d/%d, Spielzeit %ld s)", s[5],
+            (int8_t)s[2], (int8_t)s[3], hx[0] / 20);
 }
 

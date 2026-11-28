@@ -714,6 +714,28 @@ void imouse_release_keys(void)
     if (g_installed == 1) imsg_clear();
 }
 
+/* W558 SBC-TOGGLES: nur Tastatur-Tasten loesen (Chatzeile oeffnet/schliesst; UI-Thread). Maustasten, Mausrad und
+ * Maus-Fang bleiben - die Maus wirkt beim Tippen weiter. Kurz-Tipps der Tastatur verfallen (Generation 0). */
+static int imsg_is_mouse_vk(int vk)
+{
+    return vk == VK_LBUTTON || vk == VK_RBUTTON || vk == VK_MBUTTON || vk == VK_XBUTTON1 || vk == VK_XBUTTON2;
+}
+void imsg_clear_kbd(void)
+{
+    int i;
+    for (i = 1; i < 256; i++) {
+        if (imsg_is_mouse_vk(i)) continue;
+        InterlockedExchange(&g_kdown[i], 0);
+        InterlockedExchange(&g_kpend[i], 0);
+        InterlockedExchange(&g_kseen_gen[i], 0);
+        itap_clear_vk(i);
+    }
+}
+void imouse_release_kbd(void)
+{
+    if (g_installed == 1) imsg_clear_kbd();
+}
+
 /* W208: derive capture from current state, never from capture history.
  * Called on every window message (including the timer) and menu transition. */
 void imouse_menu_capture(int open)

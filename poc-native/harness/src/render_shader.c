@@ -5,6 +5,7 @@
 #include "render_int.h"
 #include "sb_profile.h" /* W229 SBA() */
 #include "render_vsh.h" /* W518 ISSUE111: rqv_ui2d */
+#include "render_vsh_zadd.h" /* W563 LOC-LIGHTS: z-Versatz cK.xxxx */
 
 /* ---------- M2b-Geometriepfad (IM -> D3D11) ---------- */
 /* Fixed-Function-Ersatz: Spiel nutzt Vertex-Shader-PROGRAMME (kein FVF).
@@ -489,11 +490,11 @@ static int vsh_classify(unsigned handle, vsh_prog_t *p)
      * (render_im.c loc_ui2d). Pruefung rein in render_vsh.c (render_selftest). */
     {
         rqv_prog_t ui_p; /* ~3 KB Stapel, nur bei der Erstklassifizierung je Handle */
-        if (rqv_decode(slots, nslots, &ui_p) && rqv_ui2d(&ui_p)) { p->ui2d = 1; }
+        if (rqv_decode(slots, nslots, &ui_p) && rqv_ui2d_ex(&ui_p, &p->ui2d_cs, &p->ui2d_co)) { p->ui2d = 1; }
     }
     /* P2: oPos.x/y/z/w aus DP4(v0, cE..) (+Tail MUL/MAD als letzte oPos). */
     {
-        int opos[136], npos2 = 0, t1, t2, ex = -1, ey = -1, ew = -1, zx = -1;
+        int opos[136], npos2 = 0, t1, t2, ex = -1, ey = -1, ew = -1, zx = -1, ext, rcc;
         int dp4z[12], dp4zp[12];
         int q, s2;
         for (q = 0; q < 12; q++) { dp4z[q] = -1; dp4zp[q] = -1; }
@@ -502,24 +503,42 @@ static int vsh_classify(unsigned handle, vsh_prog_t *p)
         }
         if (npos2 < 6) { return 1; }
         t1 = opos[npos2 - 2]; t2 = opos[npos2 - 1];
+        /* W563 LOC-LIGHTS (#147): LoC-Effekt-Sprites (..ED11/..EEE1) schreiben den Tail getrennt: 'MUL oPos.xyz,
+         * R12.xyzz, c-38.xyzz', RCC erst im naechsten Slot gepaart ('MOV oD0, v1 : RCC R1.x, R12.w'), dazwischen
+         * oFog/oT0. Gleiche Rechnung; nur im LoC-Profil (ext) zugelassen, SB-Programme bleiben bitgleich. */
+        ext = g_sba_loc && g_cfg.loc_fx_zadd;
+        rcc = -1;
         /* Tail T1: MUL R12,c-38 -> oPos.xyz + RCC R12.w -> R1.x. */
         {
             vsh_dec_t *d = &dec[t1];
-            if (d->mac != 2 || d->ilu != 3 || d->omux != 0 || d->omask != 0xE) { return 1; }
-            if (!vsh_in_temp(d, 0, 12, 0x1B)) { return 1; }
-            if (!vsh_in_const(d, 1, 0x1B) || d->craw != 58) { return 1; }
-            if (d->ilumask != 8 || !vsh_in_temp(d, 2, 12, 0xFF)) { return 1; }
+            if (d->mac != 2 || d->omux != 0 || d->omask != 0xE) { return 1; }
+            if (!vsh_in_temp(d, 0, 12, 0x1B) && !(ext && vsh_in_temp(d, 0, 12, 0x1A))) { return 1; }
+            if ((!vsh_in_const(d, 1, 0x1B) && !(ext && vsh_in_const(d, 1, 0x1A))) || d->craw != 58) { return 1; }
+            if (d->ilu == 3) {
+                if (d->ilumask != 8 || !vsh_in_temp(d, 2, 12, 0xFF)) { return 1; }
+                rcc = t1;
+            } else if (d->ilu == 0 && ext) {
+                for (q = t1 + 1; q < t2 && rcc < 0; q++) { /* W563: RCC R1.x, R12.w im eigenen Slot */
+                    vsh_dec_t *e = &dec[q];
+                    if (e->ilu == 3 && e->ilumask == 8 && (e->mac != 0 || e->outr == 1) &&
+                        vsh_in_temp(e, 2, 12, 0xFF)) { rcc = q; }
+                }
+            }
+            if (rcc < 0) { return 1; }
         }
         /* Tail T2: MAD R12,R1.x,c-37 -> oPos.xyz (letzter oPos-Schrieb). */
         {
             vsh_dec_t *d = &dec[t2];
             if (d->mac != 4 || d->ilu != 0 || d->omux != 0 || d->omask != 0xE) { return 1; }
-            if (!vsh_in_temp(d, 0, 12, 0x1B)) { return 1; }
+            if (!vsh_in_temp(d, 0, 12, 0x1B) && !(ext && vsh_in_temp(d, 0, 12, 0x1A))) { return 1; }
             if (!vsh_in_temp(d, 1, 1, 0x00)) { return 1; }
-            if (!vsh_in_const(d, 2, 0x1B) || d->craw != 59) { return 1; }
+            if ((!vsh_in_const(d, 2, 0x1B) && !(ext && vsh_in_const(d, 2, 0x1A))) || d->craw != 59) { return 1; }
         }
-        for (q = t1 + 1; q < t2; q++) {
+        for (q = rcc + 1; q < t2; q++) {
             if (vsh_writes_temp(&dec[q], 1, 8)) { return 1; }
+        }
+        for (q = t1 + 1; q < t2; q++) { /* W563: zwischen T1 und T2 kein weiterer R12-/oPos-Bezug ausser dem RCC */
+            if (q != rcc && dec[q].ilu != 0 && dec[q].cmux == 1 && dec[q].cr == 12) { return 1; }
         }
         /* R12 nur in T1 (A, C) und T2 (A) gelesen (zugewiesene Eingaenge). */
         for (q = 0; q < (int)nslots; q++) {
@@ -532,7 +551,7 @@ static int vsh_classify(unsigned handle, vsh_prog_t *p)
             if (d->ilu != 0) { useC = 1; }
             if (useA && d->amux == 1 && d->ar == 12 && q != t1 && q != t2) { return 1; }
             if (useB && d->bmux == 1 && d->br == 12) { return 1; }
-            if (useC && d->cmux == 1 && d->cr == 12 && q != t1) { return 1; }
+            if (useC && d->cmux == 1 && d->cr == 12 && q != t1 && q != rcc) { return 1; }
         }
         /* DP4-Temp-Tracking: R#.z = DP4(v0, cK).z (fuer oPos.z via Temp). */
         for (q = 0; q < (int)nslots; q++) {
@@ -584,15 +603,26 @@ static int vsh_classify(unsigned handle, vsh_prog_t *p)
                 int tt = (int)d->ar;
                 if (tt < 0 || tt > 11 || dp4z[tt] != ex + 2 || dp4zp[tt] < 0 || dp4zp[tt] >= zx) { return 1; }
             } else if (d->mac == 3 && d->amux == 1 && d->aneg == 0 && d->aswz == 0xAA &&
-                       vsh_in_const(d, 2, 0xAA)) {
+                       d->cmux == 3 && d->cneg == 0 &&
+                       vsh_zadd_comp(d->cswz, g_sba_loc && g_cfg.loc_fx_zadd) >= 0) { /* W563: zzzz, LoC auch xxxx */
                 int tt = (int)d->ar;
                 unsigned kk = d->craw;
                 if (tt < 0 || tt > 11 || dp4z[tt] != ex + 2 || dp4zp[tt] < 0 || dp4zp[tt] >= zx) { return 1; }
                 if (kk > 191 || kk == 58 || kk == 59) { return 1; }
                 p->zadd = 1; p->zadde = kk;
+                p->zaddc = vsh_zadd_comp(d->cswz, g_sba_loc && g_cfg.loc_fx_zadd); /* W563 */
             } else { return 1; }
         }
-        p->kind = 2; p->rowe = (unsigned)ex;
+        p->rowe = (unsigned)ex;
+        /* W563: Programme, die nur mit der LoC-Erweiterung passen (getrennter RCC, xyzz-Swizzle, z-Versatz ohne zzzz),
+         * bleiben kind 0 (alter Pfad unveraendert, z. B. 256 Welt-Draws je Bild mit ..F3E1); p2x erlaubt die exakte
+         * P2-Rechnung nur dort, wo der alte Pfad die Ecken als Bildschirmpixel nahm (render_im.c, Effekt-Sprites). */
+        if (rcc != t1 || !vsh_in_temp(&dec[t1], 0, 12, 0x1B) || !vsh_in_const(&dec[t1], 1, 0x1B) ||
+            !vsh_in_temp(&dec[t2], 0, 12, 0x1B) || !vsh_in_const(&dec[t2], 2, 0x1B) || (p->zadd && p->zaddc != 2)) {
+            p->kind = 0; p->p2x = 1;
+            return 1;
+        }
+        p->kind = 2;
         return 1;
     }
 }
@@ -625,9 +655,9 @@ const vsh_prog_t *vsh_program(unsigned handle)
         vsh_prog_t *np = &g_vsh_cache[g_vsh_ncache];
         if (vsh_classify(handle, np) && np->nslots) {
             if (g_cfg.vsh_dump) {
-                HLOG_W("VSHEMU vs=0x%X hash=%08X kind=%d nslots=%u E=%u od0=%d%s",
+                HLOG_W("VSHEMU vs=0x%X hash=%08X kind=%d nslots=%u E=%u od0=%d%s%s",
                        handle, np->hash, np->kind, np->nslots, np->rowe, np->od0,
-                       np->zadd ? " zadd" : "");
+                       np->zadd ? " zadd" : "", np->p2x ? " p2x" : "");
                 HLOG_W("VSHOT0 vs=0x%X ot0=%d ot0i=%d", handle, np->ot0, np->ot0i); /* W90/W84 */
             }
             g_vsh_ncache++;
@@ -655,9 +685,25 @@ int vsh_read_mat(const vsh_prog_t *vp, float m[4][4], float zadd[4])
         if (vp->zadd) {
             const float *c = (const float *)(uintptr_t)(SBA(0x21BCA8u) + vp->zadde * 16u);
             zadd[0] = c[0]; zadd[1] = c[1]; zadd[2] = c[2]; zadd[3] = c[3];
+            zadd[2] = vsh_zadd_value(c, vp->zaddc); /* W563: Komponente aus dem Swizzle (bisher immer z) */
         } else {
             zadd[0] = zadd[1] = zadd[2] = zadd[3] = 0.0f;
         }
+        ok = 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { ok = 0; }
+    return ok;
+}
+
+/* W546 (GitHub #137): Skala/Versatz eines ui2d-Programms (LoC-Menue: c[47]/c[48]) aus dem CPU-Spiegel (SEH). */
+int vsh_read_ui2d(const vsh_prog_t *vp, float cs[4], float co[4])
+{
+    int ok = 0;
+    if (!vp || !vp->ui2d || vp->ui2d_cs > 191u || vp->ui2d_co > 191u) { return 0; }
+    __try {
+        const float *a = (const float *)(uintptr_t)(SBA(0x21BCA8u) + vp->ui2d_cs * 16u);
+        const float *b = (const float *)(uintptr_t)(SBA(0x21BCA8u) + vp->ui2d_co * 16u);
+        cs[0] = a[0]; cs[1] = a[1]; cs[2] = a[2]; cs[3] = a[3];
+        co[0] = b[0]; co[1] = b[1]; co[2] = b[2]; co[3] = b[3];
         ok = 1;
     } __except (EXCEPTION_EXECUTE_HANDLER) { ok = 0; }
     return ok;

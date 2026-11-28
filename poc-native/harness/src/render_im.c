@@ -10,6 +10,7 @@
 #include "sb_perfhud.h" /* W125 TICK-PERF */
 #include "sb_remaster.h" /* W103 REM-FRAME */
 #include "render_qa.h"
+#include <math.h> /* W561 DIAG fmaxf/fabsf */
 #include "sb_texhealth.h" /* W315 */
 #include "render_vsh.h" /* W518b rqv_ui2d_fullbleed_x */
 
@@ -1357,6 +1358,25 @@ static void sb_im_submit_body(void)
                   if (rqv_ui2d_fullbleed_x(mnx, mxx)) { wide = 0; }
               }
               if (wide) { rx0 = ry0 = -4096.0f; rx1 = ry1 = 4096.0f; }
+              /* FIX(ISSUE137,W546) loc_ui2d_xform: Das Programm rechnet oPos = v0 * c[47] + c[48] in den Xbox-Puffer
+               * (1440x480 bei horizontalem Supersampling: 640er-Menue -> 64,8 ... 1375,2). Bisher zeichneten wir v0 roh
+               * als 720er-Einheit: das ganze Menue lag 32 Einheiten zu weit links und 2,3 % zu schmal, Elemente bis zum
+               * rechten Menuerand (Hilfeleiste, Spielerzeilen) endeten 48 Einheiten vor ihrem Platz, rechts blieb ein
+               * schwarzer Streifen (GitHub #137). Jetzt wie die Xbox: x = (v0.x*cS.x + cO.x) / Supersampling,
+               * y = v0.y*cS.y + cO.y. Nur IM-Draws (SetVertexData*, eigener Puffer je Draw), Werte plausibel. */
+              if (wide && g_cfg.loc_ui2d_xform && !g_submit_vb && !fast) {
+                  float cs[4], co[4];
+                  if (vsh_read_ui2d(up, cs, co) && cs[0] > 0.25f && cs[0] < 16.0f && cs[1] > 0.25f && cs[1] < 16.0f &&
+                      co[0] > -4096.0f && co[0] < 4096.0f && co[1] > -4096.0f && co[1] < 4096.0f) {
+                      const float k = 1.0f / (float)(g_loc_ss ? g_loc_ss : 1u);
+                      unsigned q;
+                      for (q = 0; q < n; q++) {
+                          float *qp = IMPOS(q);
+                          qp[0] = (qp[0] * cs[0] + co[0]) * k;
+                          qp[1] = qp[1] * cs[1] + co[1];
+                      }
+                  }
+              }
           }
       }
     if (fast && g_im_force3d) { rhw = 0; } else
@@ -1378,6 +1398,30 @@ static void sb_im_submit_body(void)
         vsh_p = vsh_program(g_im_shader);
         if (vsh_p && vsh_p->kind == 1) { vsh_em = 1; }
         else if (vsh_p && vsh_p->kind == 2 && vsh_read_mat(vsh_p, vsh_mat, vsh_zadd)) { vsh_em = 2; }
+        /* W563 LOC-LIGHTS (#147): LoC-Effekt-Sprites (Cockpit-Lampen Kollision/BLNC/Feuer) - Quad-Ecken +-8/+-4 lagen im
+         * Pixelbereich, der alte Pfad nahm sie als Bildschirmpixel (Ecke oben links). Nur IM-Draws mit rhw. */
+        else if (vsh_p && vsh_p->p2x && rhw && !g_submit_vb && g_sba_loc && g_cfg.loc_fx_zadd &&
+                 vsh_read_mat(vsh_p, vsh_mat, vsh_zadd)) { vsh_em = 2; }
+        /* DIAG(W567 LOC-MONFX, #151) loc_lampdiag>=2: dieselben Sprites je Ziel (Backbuffer/Haupt-RT/Untermonitor-RT) zaehlen */
+        if (vsh_p && vsh_p->p2x && rhw && !g_submit_vb && g_sba_loc && g_cfg.loc_lampdiag >= 2) {
+            extern void loc_lampdiag_p2x(int rt, unsigned w, unsigned h, int exact);
+            const int rb = rtt_active() ? g_rtt_bound : -1;
+            static unsigned nd, ndf = 0xFFFFFFFFu;
+            loc_lampdiag_p2x(rb, rb >= 0 ? g_rtt[rb].w : 0u, rb >= 0 ? g_rtt[rb].h : 0u, vsh_em == 2);
+            if (nd < 120u && ndf != g_present_no) { /* je Bild der erste Draw */
+                ndf = g_present_no;
+                float x0 = 1e30f, x1 = -1e30f, y0 = 1e30f, y1 = -1e30f;
+                unsigned q;
+                nd++;
+                for (q = 0; q < n; q++) {
+                    const float *qp = IMPOS(q);
+                    x0 = fminf(x0, qp[0]); x1 = fmaxf(x1, qp[0]); y0 = fminf(y0, qp[1]); y1 = fmaxf(y1, qp[1]);
+                }
+                HLOG_I("LAMPD p2x-draw f=%u ziel=%s%ux%u n=%u x=%.1f..%.1f y=%.1f..%.1f vs=0x%X tex=0x%X em=%d", g_present_no,
+                       rb >= 0 ? "rt" : "bb", rb >= 0 ? g_rtt[rb].w : 0u, rb >= 0 ? g_rtt[rb].h : 0u, n, (double)x0, (double)x1,
+                       (double)y0, (double)y1, g_im_shader, sb_tex_xptr(), vsh_em);
+            }
+        }
     }
     if (g_cfg.fx_diag) { /* DIAG(FX-ORIG,W90): Rohpositionen + VSH-Matrix fuer FXKEY */
         unsigned q;
@@ -1484,8 +1528,15 @@ static void sb_im_submit_body(void)
              * P2-Draws (lange Linie quer ueber den Hauptmonitor in M4).
              * eye_clip_all=1 (Option, Standard 0): fuer jeden Blendmodus. Die
              * flackernde Linie war ein Zwischenbild-Fehler (interp_eyefix). */
+            /* FIX(W553 GROUND-FLICKER, loc_shadow_eyeclip): LoC-Schattenpass (Tiefenziel). Grosse Netze (Faecher mit
+             * 342 Vertices, Himmel/Kuppel) schneiden in manchen Bildern die Augenebene der Sonnenprojektion; das
+             * vorzeitige /w faltete ihre Dreiecke ueber den ganzen 1800^2-Puffer (Pixelkoordinaten bis 1e7, z quer
+             * durch 0..1) -> Tiefe vor dem Boden, ganzer Boden im Schatten (#133/#130/#109). Homogen wie W194, der
+             * Rasterizer schneidet an w = 0 wie die NV2A. Nur Draws mit einer Ecke w <= 0, sonst bitgleich. */
             int eye_any = g_cfg.eye_clip_all ||
-                          (flash_blend && flash_src == 2u && flash_dst == 2u);
+                          (flash_blend && flash_src == 2u && flash_dst == 2u) ||
+                          (g_sba_loc && g_cfg.loc_shadow_eyeclip && g_rtt_bound >= 0 && g_rtt_bound < g_rtt_n &&
+                           g_rtt[g_rtt_bound].isdepth);
             for (i = 0; (eye_any || g_cfg.eyeclip_diag > 0 || g_cfg.cam_diag > 0) && i < n; i++) {
                 const float *pp = IMPOS(i);
                 float cw = pp[0] * vsh_mat[3][0] + pp[1] * vsh_mat[3][1] +
@@ -1582,6 +1633,20 @@ static void sb_im_submit_body(void)
             /* Feste 640x480-Referenz (RHW = Framebuffer-Pixel, s.o.). */
             vw = (float)g_game_fb_w; vh = (float)g_game_fb_h; /* W277: SB 640x480, LoC 720x480 */
             int loc_comp = g_sba_loc && loc_render_is_bbtex(sb_tex_xptr());
+            /* FIX(ISSUE99,W549) loc_ui2d_bbtex: das LoC-UI-Programm (oPos = v0 * c[47] + c[48]) arbeitet immer im
+             * 640er-Raum; die Backbuffer-Kopie bleibt nach der Komposition (P1-Quad 0..1440) oft als Textur
+             * gebunden, auch fuer die folgenden Kaesten ohne Textur (WEAPON SETTING) -> diese sassen sonst im
+             * 1440er-Raum auf halber Breite links. Nur LoC; SB ohne Wirkung. */
+            if (loc_comp && g_cfg.loc_ui2d_bbtex && g_im_shader >= 0x10000u) {
+                const vsh_prog_t *ub = vsh_program(g_im_shader);
+                if (ub && ub->ui2d) {
+                    static unsigned nub;
+                    loc_comp = 0;
+                    if (++nub <= 3u) {
+                        HLOG_I("LOCUI2D W549: ui2d-Draw mit Backbuffer-Textur im 640er-Raum #%u f=%u", nub, g_present_no);
+                    }
+                }
+            }
             if (loc_comp) { vw *= (float)g_loc_ss; } /* W285: LoC-Komposition im 1440er-Puffer (W326: 720p 1:1) */
             unsigned bx, by, bw, bh;
             sb_aspect_box(&bx, &by, &bw, &bh);
@@ -2427,6 +2492,117 @@ static void sb_im_submit_body(void)
     IMP_MARK(IMP_ST); /* DIAG(IM-PERF,W99): Zustaende + Diagnosen */
     lgs = sb_line_gs_for_draw(topo, g_rq_active); /* FIX(ISSUE-EMP,W352) */
     g_line_gs_rec = lgs; /* W352: Zwischenbilder zeichnen die Linie gleich breit */
+    if (g_sba_loc && (g_cfg.loc_trs_diag & 16) && n <= 64u && sb_tex_xptr() == g_cfg.loc_trs_tex) {
+        /* DIAG(W561) Bit 16: Aufrufer der Draws mit Textur loc_trs_tex (Baeume), je Aufrufer einmal, hoechstens 16 */
+        extern unsigned g_im_end_caller, dd_caller;
+        static unsigned seen[16], nseen;
+        unsigned c = g_submit_vb ? dd_caller : g_im_end_caller, k;
+        for (k = 0; k < nseen && seen[k] != c; k++) {}
+        if (k == nseen && nseen < 16u) {
+            seen[nseen++] = c;
+            HLOG_I("LOCTRS tex-aufrufer tex=0x%X aufrufer=0x%X vb=%d n=%u vs=0x%X f=%u", sb_tex_xptr(), c, g_submit_vb ? 1 : 0, n,
+                   g_im_shader, g_present_no);
+        }
+    }
+    if (g_sba_loc && (g_cfg.loc_trs_diag & 64)) {
+        /* DIAG(W561) Bit 64: je Spielbild einmal die Teilmatrizen der Objekte aus den vier Zeichenlisten des Spiels
+         * (L0 [0x3025D0] u16/Anzahl [0x2FF4C4] -> FUN_0003c2b0, L1 [0x2FE010] u32/[0x2FF990] -> FUN_0003c4c0,
+         * L2 [0x2FF4D8] u16/[0x300DCC] und L3 [0x2FFA50] u16/[0x300E1C] -> FUN_0003c6d0; je Eintrag 4 Byte).
+         * Objekttabelle [0x2F70AC] je 0x60, Teile ab +0x50 je 0x1E0, Weltmatrix je Puffer (k+4)*0x40, k = 0/1, gezeichnet
+         * wird k = [0x3071E0], geschrieben [0x306A6C]. Je Liste: Teile, Teile mit ungleichen Puffern, Teile, deren
+         * gezeichneter Puffer sich gegen das vorletzte Spielbild (gleicher Puffer) geaendert hat. Nur lesen. */
+        static const unsigned lst[4][3] = { { 0x3025D0u, 0x2FF4C4u, 2u }, { 0x2FE010u, 0x2FF990u, 4u },
+                                            { 0x2FF4D8u, 0x300DCCu, 2u }, { 0x2FFA50u, 0x300E1Cu, 2u } };
+        static unsigned lastf2 = 0xFFFFFFFFu, nl2;
+        static float snap[2][256][16];
+        extern unsigned st_w561_sl; /* hoechstens 20 Zeilen je 200 Spielbilder, damit ein Respawn spaet im Match erfasst wird */
+        static unsigned slf0;
+        if (g_present_no - slf0 >= 200u) { slf0 = g_present_no; st_w561_sl = 0; }
+        if (g_present_no != lastf2 && nl2 < 20000u && st_w561_sl < 20u && (!(g_cfg.loc_trs_diag & 2) || sb_pf_active())) {
+            unsigned vw = 0, wr = 0, tab = 0, L, np_all = 0, ns = 0;
+            unsigned cnt[4] = { 0, 0, 0, 0 }, nparts[4] = { 0, 0, 0, 0 }, ndiff[4] = { 0, 0, 0, 0 }, nchg[4] = { 0, 0, 0, 0 };
+            float mxd = 0.0f, mxc = 0.0f;
+            lastf2 = g_present_no;
+            __try {
+                vw = *(volatile const unsigned *)(uintptr_t)0x3071E0u;
+                wr = *(volatile const unsigned *)(uintptr_t)0x306A6Cu;
+                tab = *(volatile const unsigned *)(uintptr_t)0x2F70ACu;
+                for (L = 0; L < 4u; L++) {
+                    unsigned i;
+                    cnt[L] = *(volatile const unsigned *)(uintptr_t)lst[L][1];
+                    if (cnt[L] > 512u) { cnt[L] = 0; }
+                    for (i = 0; i < cnt[L]; i++) {
+                        unsigned id = lst[L][2] == 2u ? *(volatile const unsigned short *)(uintptr_t)(lst[L][0] + i * 4u)
+                                                      : *(volatile const unsigned *)(uintptr_t)(lst[L][0] + i * 4u);
+                        unsigned ent = tab + (id & 0xFFFFu) * 0x60u, np = *(volatile const unsigned char *)(uintptr_t)(ent + 0x36u);
+                        unsigned parts = *(volatile const unsigned *)(uintptr_t)(ent + 0x50u), p, q;
+                        for (p = 0; p < np && p < 16u; p++) {
+                            const volatile float *m0 = (const volatile float *)(uintptr_t)(parts + p * 0x1E0u + 4u * 0x40u);
+                            const volatile float *m1 = m0 + 16;
+                            float d = 0.0f, c = 0.0f;
+                            for (q = 0; q < 16u; q++) { d = fmaxf(d, fabsf(m0[q] - m1[q])); }
+                            if (d > 1e-3f) { ndiff[L]++; }
+                            mxd = fmaxf(mxd, d);
+                            if (ns < 256u) {
+                                const volatile float *mv = (vw & 1u) ? m1 : m0;
+                                for (q = 0; q < 16u; q++) { c = fmaxf(c, fabsf(mv[q] - snap[vw & 1u][ns][q])); snap[vw & 1u][ns][q] = mv[q]; }
+                                if (c > 1e-3f) { nchg[L]++; }
+                                mxc = fmaxf(mxc, c);
+                                ns++;
+                            }
+                            nparts[L]++; np_all++;
+                        }
+                    }
+                }
+            } __except (EXCEPTION_EXECUTE_HANDLER) { np_all = 0xFFFFFFFFu; }
+            nl2++; st_w561_sl++;
+            HLOG_I("LOCTRS slot f=%u sicht=%u schreib=%u | L0 %u/%u/%u/%u L1 %u/%u/%u/%u L2 %u/%u/%u/%u L3 %u/%u/%u/%u (Objekte/Teile/ungleich/geaendert) max ungleich %.4g geaendert %.4g",
+                   g_present_no, vw, wr, cnt[0], nparts[0], ndiff[0], nchg[0], cnt[1], nparts[1], ndiff[1], nchg[1], cnt[2], nparts[2],
+                   ndiff[2], nchg[2], cnt[3], nparts[3], ndiff[3], nchg[3], (double)mxd, (double)mxc);
+        }
+    }
+    if (g_sba_loc && (g_cfg.loc_trs_diag & 128) && n <= 64u && sb_tex_xptr() == g_cfg.loc_trs_tex) {
+        /* DIAG(W561) Bit 128: Wettlauf-Probe je Baum-Draw: Zeichenpuffer [0x3071E0] gegen den Stand beim ersten Baum-Draw
+         * dieses Spielbilds, Schreibpuffer [0x306A6C] gleich Zeichenpuffer, Render-Auftrag [0x306EEC]; Thread. Zeile je 200
+         * Spielbilder (Zaehler). */
+        static unsigned lastf3 = 0xFFFFFFFFu, vw0, nfr, ndr, nsw, neq, njob0, nthr, tid0, nlr;
+        unsigned vw = 0, wr = 0, job = 0, tid = GetCurrentThreadId();
+        __try {
+            vw = *(volatile const unsigned *)(uintptr_t)0x3071E0u;
+            wr = *(volatile const unsigned *)(uintptr_t)0x306A6Cu;
+            job = *(volatile const unsigned *)(uintptr_t)0x306EECu;
+        } __except (EXCEPTION_EXECUTE_HANDLER) { vw = wr = job = 0xFFFFFFFFu; }
+        if (g_present_no != lastf3) {
+            lastf3 = g_present_no; vw0 = vw; nfr++;
+            if (g_cfg.loc_trs_delay > 0 && g_cfg.loc_trs_delay <= 200) { Sleep((DWORD)g_cfg.loc_trs_delay); } /* TEST(W561): Zeichnen verzoegern */
+            if (!tid0) { tid0 = tid; }
+            if (nfr >= 200u && nlr < 200u) {
+                nlr++;
+                HLOG_I("LOCTRS race f=%u Spielbilder=%u Baum-Draws=%u Zeichenpuffer gewechselt waehrend Bild=%u Schreib==Zeichen=%u Auftrag frei beim Zeichnen=%u anderer Thread=%u",
+                       g_present_no, nfr, ndr, nsw, neq, njob0, nthr);
+                nfr = ndr = nsw = neq = njob0 = nthr = 0;
+            }
+        }
+        ndr++;
+        if (vw != vw0) { nsw++; }
+        if (vw == wr) { neq++; }
+        if (job == 0u) { njob0++; }
+        if (tid != tid0) { nthr++; }
+    }
+    if (g_sba_loc && (g_cfg.loc_trs_diag & 32) && n <= 64u && sb_tex_xptr() == g_cfg.loc_trs_tex) {
+        /* DIAG(W561) Bit 32: Matrix der ersten 3 Draws mit Textur loc_trs_tex je Spielbild (nur Zahlen), hoechstens 1500 Zeilen;
+         * mit Bit 2 nur waehrend pf_ring */
+        static unsigned nml, lastf = 0xFFFFFFFFu, kf;
+        if (g_present_no != lastf) { lastf = g_present_no; kf = 0; }
+        if (kf < 3u && nml < 1500u && (!(g_cfg.loc_trs_diag & 2) || sb_pf_active())) {
+            kf++; nml++;
+            unsigned vw = 0xFFFFFFFFu;
+            __try { vw = *(volatile const unsigned *)(uintptr_t)0x3071E0u; } __except (EXCEPTION_EXECUTE_HANDLER) { vw = 0xFFFFFFFFu; } /* Sicht-Index des Spiels (FUN_0003c6d0) */
+            HLOG_I("LOCTRS mat f=%u k=%u sicht=%u m=%.5g %.5g %.5g %.5g | %.5g %.5g %.5g %.5g | %.5g %.5g %.5g %.5g | %.5g %.5g %.5g %.5g", g_present_no, kf, vw,
+                   mvp[0], mvp[1], mvp[2], mvp[3], mvp[4], mvp[5], mvp[6], mvp[7], mvp[8], mvp[9], mvp[10], mvp[11], mvp[12], mvp[13],
+                   mvp[14], mvp[15]);
+        }
+    }
     if (g_ip_recording) { /* FPS-INTERP (W69): Draw samt Zustand aufzeichnen */
         long long q0 = RQP_ON ? rq_qpc() : 0;
         g_phud_in_cap = 1; /* W125: Zwischenbilder hier stecken in cap */
@@ -2451,6 +2627,7 @@ static void sb_im_submit_body(void)
     { long long q0 = RQP_ON ? rq_qpc() : 0;
     int fxq = g_cfg.fx_diag ? fx_draw_pre(out, nout, rhw, g_im_prim, mvp) : 0; /* DIAG(FX-ORIG,W90) */
     if (g_cfg.p2z_diag) { p2z_note(out, nout, rhw, vsh_em, g_im_prim, g_im_p2zt, mvp); } /* DIAG(P2-ZTEST,W313) */
+    if (g_cfg.loc_zft_diag & 2) { zft_note(fast ? ov : out, fast ? n : nout, &g_im_buf[0][0][0], IM_SLOTS * 4u, rhw, vsh_em, mvp); } /* DIAG(W569) */
     if (g_projd_hit) { projd_note(fast ? ov : out, fast ? n : nout, rhw, vsh_em, g_im_prim, mvp, g_rq_active); } /* DIAG(ISSUE49) */
     if (g_cfg.line_diag) { static const float z4[4]; lined_note(out, nout, rhw, vsh_em, g_im_prim, g_im_p2zt, fast ? z4 : g_im_buf[0][2], fast ? z4 : g_im_buf[0][3], g_im_col_slot, g_rq_active); } /* DIAG(ISSUE-EMP,W352) */
     if (g_cfg.bloom_diag) { bloom_diag_pre(out, nout, n, rhw, g_im_prim, rq_srv0); } /* DIAG(SHADE-BLOOM,W112) */
@@ -2495,6 +2672,10 @@ static void sb_im_submit_body(void)
                g_present_no, wvk, m3d_ndraw, g_rtt_bound, g_im_shader, sb_tex_xptr(), nout);
         mon_dump_slot(g_rtt_bound, g_present_no, 500u + wvk, 0);
     }
+    }
+    if (g_sba_loc && g_cfg.loc_shadow_trace && rtt_active() && g_rtt[g_rtt_bound].isdepth) { /* DIAG(W553): grosse Tiefenpass-Draws */
+        extern void sb_rtt_shtrc_draw(const im_vertex_t *v, unsigned n, unsigned prim, int rhw);
+        sb_rtt_shtrc_draw(fast ? ov : out, fast ? n : nout, g_im_prim, rhw);
     }
     rtt_note_draw(g_im_prim, nout, rhw, sb_tex_xptr());
     if (g_cfg.tex_dump) { sb_rem_note_draw(rhw, sb_tex_xptr()); } /* DIAG(REM-FRAME,W103) */

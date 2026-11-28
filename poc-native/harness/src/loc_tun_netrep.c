@@ -232,6 +232,10 @@ static void nr_report(loctun *t, const char *kind, const char *end, const char *
                              ds > 100 ? 100 : ds);
         }
         if (have) o += nr_stall_fields(b + o, (int)sizeof b - o, &gi, r->gh0, r->sh0, r->sho0, r->shc0); /* W519 */
+        if (have && gi.nm >= 1 && gi.nm <= 5) { /* W562: Netzmodus der Mission (feste Codes, aeltere Dienste verwerfen ihn) */
+            static const char *const k_nm[6] = {"", "ls_auto", "ls_off", "ls_fb", "rb", "rb_end"};
+            o += _snprintf_s(b + o, sizeof b - o, _TRUNCATE, ",\"nm\":\"%s\"", k_nm[gi.nm]);
+        }
         o += _snprintf_s(b + o, sizeof b - o, _TRUNCATE, ",\"path\":\"%s\"",
                          r->path_mask == 3 ? "mixed" : r->path_mask == 2 ? "relay" : r->path_mask == 1 ? "direct" : "none");
         if ((r->path_mask & 2) && r->relay_i >= 0 && r->relay_i < t->nrelays) nr_clean(t->relays[r->relay_i].name, rel, 24, 1);

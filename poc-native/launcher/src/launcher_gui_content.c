@@ -866,6 +866,91 @@ void packs_json_path(char *out, size_t cap)
     _snprintf_s(out, cap, _TRUNCATE, "%s/packs/packs.json", dir);
 }
 
+/* W571: Paketliste fuer Line of Contact, derselbe Pfad wie der Client (sb_remaster.c rem_resolve_dir/rem_loc_pack_list).
+ * Datenordner-Layout (und SB_PACKS_DIR): <Packs-Ordner>/loc/packs.json. Entwickler-/Legacy-Layout: der Client loest
+ * pack_list (packs/packs.json) relativ zu <remaster>/loc auf, also <remaster>/loc/packs/packs.json. */
+void loc_packs_json_path(char *out, size_t cap)
+{
+    char dir[1024], env[1024], acp[1024], *s;
+    if (u8_GetEnv("SB_PACKS_DIR", env, sizeof env) > 0 && env[0]) {
+        _snprintf_s(out, cap, _TRUNCATE, "%s/loc/packs.json", env);
+    } else if (sb_userdata_path(SB_UD_PACKS, acp, sizeof acp) == 1) {
+        u8_from_acp(acp, dir, sizeof dir);
+        _snprintf_s(out, cap, _TRUNCATE, "%s/loc/packs.json", dir);
+    } else {
+        rem_pkg_detect(g_client_disp, dir, sizeof dir);
+        _snprintf_s(out, cap, _TRUNCATE, "%s/loc/packs/packs.json", dir);
+    }
+    for (s = out; *s; s++) {
+        if (*s == '\\') {
+            *s = '/';
+        }
+    }
+}
+
+/* W539 LOC-TEXPACK: Texturquellen fuer Line of Contact (der Client liest <Packs-Ordner>/loc/packs.json bzw.
+ * <remaster>/loc/textures, sb_remaster.c). Rueckgabe: aktive Paket-Eintraege + 1 fuer den lokalen LoC-Ordner.
+ * Nur Datei-Tests (packs.json bis 64 KB), kein Paket-Scan. */
+int loc_tex_sources(void)
+{
+    static const char *const sub[] = { "x4", "x2", "manual" };
+    char pj[1100], p[1300], dir[1024], *s, *buf;
+    FILE *f;
+    int n = 0, i;
+    loc_packs_json_path(p, sizeof p);
+    (void)pj;
+    (void)s;
+    {
+        if (u8_fopen_s(&f, p, "rb") == 0 && f) {
+            buf = (char *)calloc(1, 65537);
+            if (buf) {
+                size_t got = fread(buf, 1, 65536, f), k;
+                const char *q = buf;
+                for (k = 0; k < got; k++) {
+                    if (buf[k] == ' ' || buf[k] == '\t' || buf[k] == '\r' || buf[k] == '\n') {
+                        buf[k] = ' ';
+                    }
+                }
+                while ((q = strstr(q, "\"enabled\"")) != NULL) {
+                    q += 9;
+                    while (*q == ' ' || *q == ':') {
+                        q++;
+                    }
+                    if (strncmp(q, "true", 4) == 0) {
+                        n++;
+                    }
+                }
+                free(buf);
+            }
+            fclose(f);
+        }
+    }
+    rem_pkg_detect(g_client_disp, dir, sizeof dir);
+    for (i = 0; i < 3; i++) {
+        _snprintf_s(p, sizeof p, _TRUNCATE, "%s/loc/textures/%s", dir, sub[i]);
+        if (is_dir_u8(p)) {
+            n++;
+            break;
+        }
+    }
+    return n;
+}
+
+/* W556 LTX: Packs-Seite je Spiel. SB = <Packs-Ordner>/packs.json (unveraendert), LoC = <Packs-Ordner>/loc/packs.json
+ * (wie der Client, sb_remaster.c). Die Seite zeigt immer die Liste des aktiven Spiels (g_game). */
+static int g_pk_game = -1; /* Spiel der geladenen Liste (-1 = noch nie geladen) */
+
+static void packs_json_path_game(char *out, size_t cap)
+{
+    char *s;
+    if (g_game != LGAME_LOC) {
+        packs_json_path(out, cap);
+        return;
+    }
+    loc_packs_json_path(out, cap);
+    (void)s;
+}
+
 static void packs_dir_of(char *out, size_t cap)
 {
     char *s;
@@ -1054,8 +1139,9 @@ typedef struct {
 
 void packs_load(void)
 {
-    static pk_stash_t old[PK_MAXN];
-    int nold, i;
+    static pk_stash_t old[PK_MAXN], keep[PK_MAXN]; /* W556: keep = Pruefstand der Liste des anderen Spiels */
+    static int nkeep;
+    int nold, i, game = g_game == LGAME_LOC ? LGAME_LOC : LGAME_SB;
     char pj[1100];
     nold = g_pk_n;
     for (i = 0; i < nold && i < PK_MAXN; i++) {
@@ -1067,7 +1153,18 @@ void packs_load(void)
         strcpy_s(old[i].reason, sizeof old[i].reason, g_pk_chk_reason[i]);
         strcpy_s(old[i].detail, sizeof old[i].detail, g_pk_chk_detail[i]);
     }
-    packs_json_path(g_pk_pj, sizeof g_pk_pj);
+    if (g_pk_game >= 0 && g_pk_game != game) { /* W556: Spielwechsel - Pruefstaende je Spiel tauschen */
+        static pk_stash_t t[PK_MAXN];
+        int nt = nkeep;
+        memcpy(t, keep, sizeof t);
+        memcpy(keep, old, sizeof keep);
+        nkeep = nold;
+        memcpy(old, t, sizeof old);
+        nold = nt;
+        g_pk_sel = -1;
+    }
+    g_pk_game = game;
+    packs_json_path_game(g_pk_pj, sizeof g_pk_pj);
     pk_acp(g_pk_pj, pj, sizeof pj);
     memset(g_pk_caps, 0, sizeof g_pk_caps);
     memset(g_pk_overs, 0, sizeof g_pk_overs);
@@ -1083,6 +1180,9 @@ void packs_load(void)
         if (g_pk_n > PK_MAXN) {
             g_pk_n = PK_MAXN;
         }
+    }
+    if (game == LGAME_LOC && ctl(ID_REM_SCALE)) { /* W556: LoC-Stufe = Auswahl auf Grafik (hd_scale, der Client liest nur sie) */
+        strcpy_s(g_pk_level, sizeof g_pk_level, ComboBox_GetCurSel(ctl(ID_REM_SCALE)) == 0 ? "x2" : "x4");
     }
     g_pk_ncaps = 0;
     for (i = 0; i < PK_MAXCAP && g_pk_caps[i].name[0]; i++) {
@@ -1260,6 +1360,9 @@ void packs_draw_row(const DRAWITEMSTRUCT *d)
         } else if (g_pk_drop == g_pk_n && i == g_pk_n - 1) {
             cv_fill(&c, 0, h - SX(2), w, SX(2), C_ACCENT_HI, 255, 0);
         }
+    }
+    if (packs_inactive()) { /* W573: Texturen = Original - Liste sichtbar und bedienbar (Verwaltung), aber ausgegraut */
+        cv_fill(&c, 0, 0, w, h, C_INPUT, 150, 0);
     }
     if (focus && !(d->itemState & ODS_NOFOCUSRECT)) {
         cv_ring(&c, 0, 0, w, h, C_ACCENT, 160, SX(5), 1);
@@ -1535,7 +1638,7 @@ void packs_drop(HDROP hd)
         }
     }
     DragFinish(hd);
-    if (g_page != P_PACKS) {
+    if (g_page != P_PACKS) { /* W572: auch bei LoC die Seite Packs (Liste des aktiven Spiels) */
         show_page(P_PACKS);
     }
     if (bad && !added) {
@@ -1664,6 +1767,22 @@ static const char *packs_xbe(char *hex, size_t cap)
     launcher_settings_t s;
     uint8_t dg[32];
     char xp[1024], full[1200], eff[1024];
+    if (g_game == LGAME_LOC) { /* W556 LTX: V2 gegen die LoC-Disc (geprueftes Abbild, sonst gemerktes lesen) */
+        lgame_img_t r;
+        const lgame_img_t *pr = NULL;
+        if (g_loc_checked && strcmp(g_loc_res_path, g_loc.loc_image) == 0) {
+            pr = &g_loc_res;
+        } else if (g_loc.loc_image[0]) {
+            memset(&r, 0, sizeof r);
+            lgame_loc_check(g_loc.loc_image, &r);
+            pr = &r;
+        }
+        if (!pr || strlen(pr->sha256) != 64) {
+            return NULL;
+        }
+        strcpy_s(hex, cap, pr->sha256);
+        return hex;
+    }
     s = g_s;
     ui_to_settings(&s);
     if (s.game_image[0]) { /* W150 ISO-DIRECT: default.xbe aus dem Abbild */
@@ -2015,66 +2134,81 @@ void paint_packs(void)
 {
     int i = (g_pk_sel >= 0 && g_pk_sel < g_pk_n) ? g_pk_sel : -1;
     int x = PKR_X + 18, w = PKR_W - 36, y, ymax = CY0 + 426;
+    int off = packs_inactive(), s = off ? PK_BAND_S : 0, y0 = CY0 + s; /* W573: Band bei Texturen = Original */
+    COLORREF cdim = off ? C_FAINT : C_DIM;
     char t[700];
+    if (off) { /* W573: Hinweisband ueber beiden Spalten, Knopf "Use texture packs" (ID_PK_USEHD) rechts */
+        L_fill(CX0, CY0, CW, PK_BAND_H, C_WARN, 34, 8);
+        L_ring(CX0, CY0, CW, PK_BAND_H, C_WARN, 120, 8);
+        label1(F_SMALL, LT("gui.pk_inactive"), CX0 + 14, CY0, CW - 14 - 196, PK_BAND_H, C_WARN);
+    }
     /* --- links oben: installierte Packs --- */
-    card(CX0, CY0, PKL_W, 284, LT("gui.pk_list"));
+    card(CX0, y0, PKL_W, 284 - s, LT(g_game == LGAME_LOC ? "gui.pk_list_loc" : "gui.pk_list")); /* W556 */
     /* W287: Packs experimentell = Symbol ID_XEXP_PACKS */
-    if (g_pk_n > 0) {
-        if (!paint_reason(31, CX0 + 18, CY0 + 38, PKL_W - 36, 16)) {
-            label1(F_TINY, LT("gui.pk_list_hint"), CX0 + 18, CY0 + 38, PKL_W - 36,
+    if (g_game == LGAME_LOC && g_pk_n == 0) { /* W556: leere LoC-Liste - wohin, welche Pakete (kein Pack Creator) */
+        label(F_SEMI, LT("gui.pk_loc_empty"), CX0 + 18, y0 + 52, PKL_W - 36, 48, C_TEXT);
+        /* W572: eigene bzw. von Freunden erhaltene .sbpack-Datei hinzufuegen (keine Links, keine Downloads) */
+        label(F_SMALL, LT("gui.pk_loc_friends"), CX0 + 18, y0 + 84, PKL_W - 36, 40, C_TEXT);
+        label(F_TINY, LT("gui.pk_loc_note"), CX0 + 18, y0 + 128, PKL_W - 36, 60 - s / 2, C_DIM);
+        label(F_TINY, LT("gui.pk_drop_hint"), CX0 + 18, y0 + 192 - s / 2, PKL_W - 36, 44, C_FAINT);
+    } else if (g_pk_n > 0) {
+        if (!paint_reason(31, CX0 + 18, y0 + 38, PKL_W - 36, 16)) {
+            label1(F_TINY, LT("gui.pk_list_hint"), CX0 + 18, y0 + 38, PKL_W - 36,
                    16, C_DIM);
         }
     } else { /* leerer Zustand (Konzept 6.7, R29/R32) */
         if (g_rr[29].active) { /* R29 als Ueberschrift des leeren Zustands */
-            label(F_SEMI, g_rr[29].text, CX0 + 18, CY0 + 52, PKL_W - 36, 48, C_TEXT);
+            label(F_SEMI, g_rr[29].text, CX0 + 18, y0 + 52, PKL_W - 36, 48, C_TEXT);
         }
 #if !SB_EDITION_COMMUNITY
         if (!g_rr[32].active) {
-            label(F_TINY, LT("gui.pk_creator_txt"), CX0 + 18, CY0 + 152,
+            label(F_TINY, LT("gui.pk_creator_txt"), CX0 + 18, y0 + 152 - s / 2,
                   PKL_W - 36, 30, C_DIM);
         } else {
-            paint_reason(32, CX0 + 18, CY0 + 118, PKL_W - 36, 64);
+            paint_reason(32, CX0 + 18, y0 + 118, PKL_W - 36, 64 - s / 2);
         }
 #endif
-        label(F_TINY, LT("gui.pk_drop_hint"), CX0 + 18, CY0 + 192, PKL_W - 36, 44,
+        label(F_TINY, LT("gui.pk_drop_hint"), CX0 + 18, y0 + 192 - s / 2, PKL_W - 36, 44,
               C_FAINT);
     }
-    /* --- links unten: Texturdetail + Grenzen je Kategorie --- */
+    /* --- links unten: Texturdetail + Grenzen je Kategorie (W573: bei Texturen = Original grau, ohne Wirkung) --- */
     card(CX0, CY0 + 296, PKL_W, 200, LT("gui.pk_level"));
-    if (!paint_reason(18, CX0 + 18, CY0 + 334, PKL_W - 36, 16)) {
+    if (off) {
+        label1(F_TINY, LT("gui.pk_level_off"), CX0 + 18, CY0 + 334, PKL_W - 36, 16, C_FAINT);
+    } else if (!paint_reason(18, CX0 + 18, CY0 + 334, PKL_W - 36, 16)) {
         label1(F_TINY, LT(packs_level_num() == 0 ? "gui.pk_level_orig"
                                                  : "gui.pk_level_hint"),
                CX0 + 18, CY0 + 334, PKL_W - 36, 16,
                packs_level_num() == 0 ? C_WARN : C_DIM);
     }
-    if (!paint_reason(19, CX0 + 18, CY0 + 354, PKL_W - 36 - 118, 18)) {
+    if (off || !paint_reason(19, CX0 + 18, CY0 + 354, PKL_W - 36 - 118, 18)) {
         label1(F_SMALL, LT("gui.pk_caps"), CX0 + 18, CY0 + 354, PKL_W - 36 - 118,
-               18, C_DIM);
+               18, cdim);
     }
     {
         int c;
         for (c = 0; c < SB_PACK_NCAT; c++) {
             int cx = CX0 + 18 + (c % 3) * 122, cy = CY0 + 377 + (c / 3) * 37;
-            label1(F_TINY, LT(kPkCatKey[c]), cx, cy, 112, 14, C_DIM);
+            label1(F_TINY, LT(kPkCatKey[c]), cx, cy, 112, 14, cdim);
         }
     }
     /* --- rechts: gewaehltes Pack / "Was sind Packs?" --- */
     if (i < 0) {
-        card(PKR_X, CY0, PKR_W, 496, LT("gui.pk_what"));
-        label(F_SMALL, LT("gui.pk_what_txt"), x, CY0 + 44, w, 300, C_DIM);
+        card(PKR_X, y0, PKR_W, 496 - s, LT("gui.pk_what"));
+        label(F_SMALL, LT("gui.pk_what_txt"), x, y0 + 44, w, 300 - s, C_DIM);
         return;
     }
-    card(PKR_X, CY0, PKR_W, 496, NULL);
+    card(PKR_X, y0, PKR_W, 496 - s, NULL);
     {
         const char *word, *reason;
         COLORREF scol;
         int fx = packs_is_fx(i);
         packs_state(i, &word, &reason, &scol);
-        label1(F_CARD, g_pk_scan[i].name, x, CY0 + 12, w, 24, C_TEXT);
+        label1(F_CARD, g_pk_scan[i].name, x, y0 + 12, w, 24, C_TEXT);
         _snprintf_s(t, sizeof t, _TRUNCATE, LT("gui.pk_head"),
                     LT(fx ? "gui.pk_type_fx" : "gui.pk_type_tex"),
                     g_pk_scan[i].version, g_pk_scan[i].author);
-        y = pk_line(F_TINY, t, x, CY0 + 40, w, C_DIM);
+        y = pk_line(F_TINY, t, x, y0 + 40, w, C_DIM);
         if (strstr(g_pk_scan[i].license, "rivate") ||
             strstr(g_pk_scan[i].license, "not distribute")) {
             y = pk_line(F_TINY, LT("gui.pk_private"), x, y, w, C_WARN);
@@ -2094,6 +2228,9 @@ void paint_packs(void)
                 static char ft[200];
                 lcfg_pack_fit_text(g_pk_chk_xbe[i], g_pk_chk_made[i],
                                    g_pk_chk_act[i], ft, sizeof ft);
+                if (g_pk_chk_xbe[i] == SB_PACK_FIT_FAMILY && g_game == LGAME_LOC) { /* W574: LoC-Text */
+                    strncpy_s(ft, sizeof ft, LT("gui.pk_fit_family_loc"), _TRUNCATE);
+                }
                 fit = ft;
                 fc = C_OK;
             } else if (g_rr[22].active) {
@@ -2102,7 +2239,12 @@ void paint_packs(void)
                 fit = LT("gui.pk_fit_unk");
             }
             _snprintf_s(t, sizeof t, _TRUNCATE, "%s: %s", LT("gui.pk_fit"), fit);
-            y = pk_line(F_TINY, t, x, y, w, fc);
+            if (ui_text_fits(F_TINY, t, x, y, w, 16, 1)) {
+                y = pk_line(F_TINY, t, x, y, w, fc);
+            } else { /* W574: zu lang (DE) -> zwei Zeilen statt Auslassung */
+                label(F_TINY, t, x, y, w, 32, fc);
+                y += 32;
+            }
         }
         /* Status im Klartext (Code nur mit offener Diagnose) */
         if (reason && reason[0]) {
@@ -2236,11 +2378,79 @@ void paint_packs(void)
     paint_reason(21, x, CY0 + 430, w, 16);
 }
 
+/* W556 LTX: LoC-Packs, Liste <Packs>/loc/packs.json. W572 LOC-PACKS-PAGE: eigene Seite Packs in der Navigation
+ * (wie SB; Multiplayer hat jetzt eine eigene Seitennummer). Gleiche Elemente und Regeln wie bei SB; der
+ * Pack Creator baut SB-Pakete und bleibt bei LoC aus. -1 = keine Vorgabe. */
+int lpk_visible(const uictl_t *u, int page)
+{
+    if (g_game != LGAME_LOC || page != P_PACKS) {
+        return -1;
+    }
+    if (u->id == ID_PK_CREATOR) {
+        return 0;
+    }
+    return -1;
+}
+
+/* W573 LAUNCHER-TIDY: Packs wirken nur mit Grafik > Texturen = Packs (hd_textures, beide Spiele). Bei "Original" bleibt
+ * die Seite Packs verwaltbar (Hinzufuegen, Pruefen, Entfernen, Liste), Texturdetail und Grenzen sind grau, oben ein Band. */
+int packs_inactive(void)
+{
+    return !lcfg_gfx_value(&g_gfx, LGK_HD);
+}
+
+int packs_effect_ctl(int id)
+{
+    return id == ID_PK_LVL2 || id == ID_PK_LVL4 || id == ID_PK_CAPRESET ||
+           (id >= ID_PK_CAT0 && id < ID_PK_CAT0 + SB_PACK_NCAT);
+}
+
+static void pk_move(int id, int y, int h)
+{
+    uictl_t *u = ui_find(id);
+    if (u && (u->y != y || (h > 0 && u->h_ != h))) {
+        u->y = y;
+        if (h > 0) {
+            u->h_ = h;
+        }
+        ui_place(u);
+    }
+}
+
+/* Mit Band ruecken Liste und gewaehltes Pack um PK_BAND_S nach unten (Liste kuerzer, Unterkanten bleiben). */
+void packs_layout(void)
+{
+    int s = packs_inactive() ? PK_BAND_S : 0;
+    pk_move(ID_PK_ADD, CY0 + 9 + s, 0);
+    pk_move(ID_XEXP_PACKS, CY0 + 12 + s, 0); /* Experimental-Symbol links neben "Pack hinzufuegen" */
+    pk_move(ID_PK_LIST, CY0 + 58 + s, 180 - s);
+    pk_move(ID_PK_CREATOR, CY0 + 118 + s, 0);
+}
+
+/* "Packs ->" der Karte Texturen: W573 in beiden Spielen im Kartenkopf (die Stufe 2x/4x steht nur noch auf Packs). */
+static void lpk_layout(void)
+{
+    uictl_t *u = ui_find(ID_GFX_PACKS);
+    int y = LAY_TEX_Y + 9;
+    if (u && u->y != y) {
+        u->y = y;
+        ui_place(u);
+    }
+    packs_layout();
+}
+
 void show_page(int p)
 {
     int i;
+    lpk_layout();
     if (p < 0 || p > P_HUB_LAST) { /* W397: P_LSET = Launcher-Einstellungen (Zahnrad); W470: P_NETI = steelnet */
         p = P_PLAY;
+    }
+    if (p == P_LMP && g_game != LGAME_LOC) { /* W572: Multiplayer nur LoC; SB an derselben Stelle wie bisher Packs */
+        p = P_PACKS;
+    }
+    if (p == P_TOOLS && g_game != LGAME_LOC) { /* W573: Tools vorerst nur LoC (Abzeichen-Editor); SB: Erweitert */
+        p = P_ADV;
     }
     if (p == P_ALPHA && !g_alpha_tools) { /* W272: Seite ausgeblendet */
         p = P_ADV;
@@ -2279,7 +2489,7 @@ void show_page(int p)
         update_summary();
         update_vr_button(); /* W159 */
     }
-    if (p == P_PACKS && g_game != LGAME_LOC) { /* W148 (W392: bei LoC Netzwerk) */
+    if (p == P_PACKS) { /* W148 (W572: beide Spiele, Liste des aktiven Spiels) */
         packs_refresh(1);
     }
     if (p == P_LNET && g_game == LGAME_LOC) {
@@ -2319,14 +2529,23 @@ void show_page(int p)
     redraw_all();
 }
 
-/* W397 LAUNCHER-STRUCT: Seitenleiste je Spiel gleich aufgebaut. SB: Play, Display, Graphics, Packs, Controls,
- * Audio & extras, Advanced. LoC: Play, Display, Graphics, Controls, Audio & extras, Multiplayer (Packs-Platz),
- * Advanced. Test tools liegen unter dem Zahnrad (nicht mehr in der Leiste). */
-static const int kNavSb[NAV_ORDER_N] = { P_PLAY, P_DISPLAY, P_GFX, P_PACKS, P_CTRL, P_AUDIO, P_ADV };
-static const int kNavLoc[NAV_ORDER_N] = { P_PLAY, P_DISPLAY, P_GFX, P_CTRL, P_AUDIO, P_LNET, P_ADV };
+/* W397 LAUNCHER-STRUCT: Seitenleiste je Spiel gleich aufgebaut. Test tools liegen unter dem Zahnrad.
+ * W573 LAUNCHER-TIDY: SB Play, Display, Graphics, Packs, Interface, Controls, Audio & extras, Advanced;
+ * LoC Play, Display, Graphics, Packs, Interface, Controls, Audio & extras, Multiplayer, Tools, Advanced.
+ * Begruendung: erst das Bild (Anzeige, Grafik, Packs = was die Texturen-Auswahl auf Grafik schaltet), dann das, was
+ * man im Spiel sieht und bedient (Interface = Einblendungen, Steuerung, Ton), danach Online (nur LoC), Werkzeuge
+ * ausserhalb des Spiels und zuletzt Erweitert. Beide Leisten gleich bis Ton & Extras. */
+static const int kNavSb[NAV_ORDER_N] = { P_PLAY, P_DISPLAY, P_GFX, P_PACKS, P_IFACE, P_CTRL, P_AUDIO, P_ADV, -1, -1 };
+static const int kNavLoc[NAV_ORDER_N] = { P_PLAY, P_DISPLAY, P_GFX, P_PACKS, P_IFACE, P_CTRL, P_AUDIO, P_LNET,
+                                          P_TOOLS, P_ADV };
 const int *nav_order(void)
 {
     return g_game == LGAME_LOC ? kNavLoc : kNavSb;
+}
+
+int nav_order_n(void)
+{
+    return g_game == LGAME_LOC ? NAV_ORDER_N : NAV_ORDER_N - 2; /* W573: LoC 10, SB 8 */
 }
 
 /* W171: Strg+Tab / Strg+Umschalt+Tab = naechste/vorige Seite (zyklisch, W397: in der Reihenfolge der Leiste;
@@ -2334,13 +2553,13 @@ const int *nav_order(void)
 int nav_next(int page, int dir)
 {
     const int *o = nav_order();
-    int i;
-    for (i = 0; i < NAV_ORDER_N; i++) {
+    int i, n = nav_order_n();
+    for (i = 0; i < n; i++) {
         if (o[i] == page) {
-            return o[(i + (dir < 0 ? NAV_ORDER_N - 1 : 1)) % NAV_ORDER_N];
+            return o[(i + (dir < 0 ? n - 1 : 1)) % n];
         }
     }
-    return dir < 0 ? o[NAV_ORDER_N - 1] : o[0];
+    return dir < 0 ? o[n - 1] : o[0];
 }
 
 /* W142: Fenster-Texte in der aktiven Sprache neu setzen (ohne Neustart).
@@ -2392,7 +2611,8 @@ void ui_apply_language(void)
     static const char *const kFxlLoc[] = { "gui.gfx_fx_orig", "gui.gfx_p_enh", "gui.gfx_p_vivid" }; /* W466: LoC Original/Enhanced, W478: Vivid */
     int nfx = 3, fxloc = g_game == LGAME_LOC;
     static const char *const kTex[] = { "gui.gfx_tex_o", "gui.gfx_tex_hd" };
-    static const char *const kScale[] = { "gui.scale2", "gui.scale4" };
+    static const char *const kGpu[] = { "gui.gpu_0", "gui.gpu_1" }; /* W551 */
+    static const char *const kScale[] = { "gui.pk_x2", "gui.pk_x4" }; /* W539: kurz (LoC-Stufe, 96 px) */
     static const char *const kEdge[] = { "gui.edge_off", "gui.edge_cut", "gui.edge_fade" };
     static const char *const kVr[] = { "gui.vr_prev_sbs", "gui.vr_prev_left", "gui.vr_prev_right", "gui.vr_prev_off" };
     static const char *const kVrPre[] = { "gui.vrp_perf", "gui.vrp_bal", "gui.vrp_qual", "gui.vrp_custom" }; /* W183 */
@@ -2443,6 +2663,11 @@ void ui_apply_language(void)
         ComboBox_SetCurSel(c, (sel >= 0 && sel < 4) ? sel : 0);
     }
     combo_refill(ID_WINMODE, kWinmode, 3);
+    {   /* W546 (#138): Bildschirm-Texte in der neuen Sprache (Wahl bleibt) */
+        char keep[48];
+        strcpy_s(keep, sizeof keep, scr_value());
+        scr_fill(keep);
+    }
     combo_set0(ID_FSHZ, "gui.fshz_desktop");
     if (ctl(ID_IPFPS)) { /* W223; W309: ip_fill behaelt die Wahl */
         ip_fill(ctl(ID_IPFPS));
@@ -2458,6 +2683,14 @@ void ui_apply_language(void)
     }
     combo_refill(ID_GFX_FX, fxloc ? kFxlLoc : kFxl, nfx);
     combo_refill(ID_GFX_TEX, kTex, 2);
+    { /* W573: Seite Interface (Skin-Namen sind Eigennamen, Farbschema uebersetzt) */
+        static const char *const kSkin[] = { "ovl.v_skin_steelbound", "ovl.v_skin_sb", "ovl.v_skin_chroma" };
+        static const char *const kSch[] = { "ovl.v_sch_default", "ovl.v_sch_prf", "ovl.v_sch_hsd", "ovl.v_sch_rb",
+                                            "ovl.v_sch_jar", "ovl.v_sch_auto" };
+        combo_refill(ID_OVLSKIN, kSkin, 3);
+        combo_refill(ID_OVLSCHEME, kSch, 6);
+    }
+    combo_refill(ID_GPUPREF, kGpu, 2); /* W551 */
     ui_settext(ctl(ID_GP_RESET), LT("gui.gfx_reset"));
     ui_settext(ctl(ID_REM_LABEL), LT("gui.rem_label"));
     combo_refill(ID_CHIDE, kCview, 4); /* W268, W319 */
@@ -2509,6 +2742,8 @@ void ui_apply_language(void)
     ui_settext(ctl(ID_SAVE_LOCK), LT("gui.save_lock")); /* W190 */
     ui_settext(ctl(ID_PH_BROWSE), LT("gui.btn_browse")); /* W195 */
     ui_settext(ctl(ID_PH_OPEN), LT("gui.extras_open"));
+    ui_settext(ctl(ID_LOC_INSIG), LT("gui.tool_open")); /* W554; W573: Knopf der Werkzeug-Karte */
+    ui_settext(ctl(ID_PK_USEHD), LT("gui.pk_use")); /* W573 */
     {
         HWND c = ctl(ID_PH_RES); /* W290: Fenster, 4K, 8K, x2, x4, x8 */
         if (c) {

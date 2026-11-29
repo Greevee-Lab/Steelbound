@@ -33,6 +33,7 @@
 #include "sb_relaunch.h" /* W186 RESET-TITLE */
 #include "sb_rauto.h" /* W254 REPLAY-LAUNCHER */
 #include "sb_mauto.h" /* W272 ALPHA-TEST */
+#include "sb_quick.h" /* W590 SB-QUICKSTART */
 #include "sb_watermark.h" /* W301: sb_version_str */
 #include "sb_version.h"   /* W301: sb_release_stage */
 #include "sb_edition.h"   /* W301: SB_EDITION_NAME */
@@ -1870,6 +1871,7 @@ __declspec(dllexport) void __stdcall sb_emulate(void)
     }
     sb_rauto_init(); /* W254 REPLAY-LAUNCHER: nur mit replay_autoplay */
     sb_mauto_init(); /* W272 ALPHA-TEST: nur mit mission_autostart */
+    sb_quick_init(); /* W590 SB-QUICKSTART: Kind nach "Return to main menu" -> ins Hauptmenue */
     sb_cchain_init(); /* W303 CAMPAIGN-CHAIN: nur mit campaign_chain (Testwerkzeug) */
     if (g_cfg.loc_boot) { loc_mem_prereserve(); } /* W277: Contig-Bereich < 256 MB vor D3D sichern (nur [expert] loc_boot=1) */
     sb_vexp_init(); /* W255 VIDEO-EXPORT: nur mit video_export (setzt Groesse/Testtakt vor sb_render_init) */

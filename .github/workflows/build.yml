@@ -3,10 +3,9 @@
 #  - Tag v* (e.g. v0.7.0) or manual start: full package (ZIP + SHA256SUMS.txt + BUILDINFO.txt) as
 #    workflow artifact, plus a first-start check of the unpacked package (no game data involved).
 #  - Push to main that touches the sources: short check build only, no artifact.
-#  - Code signing (job "sign"): only for tags, and only while the repository variable
-#    SIGNPATH_SIGNING is "on". Signing requests go to SignPath and are approved by hand there.
-# Actions are pinned to full commit SHAs (tag in the comment). The only secret is the SignPath
-# API token of the sign job.
+#  - Code signing is not done here: official releases are signed by the maintainer with a Certum
+#    Open Source Code Signing certificate (see CODE_SIGNING.md).
+# Actions are pinned to full commit SHAs (tag in the comment). No secrets are used.
 name: Build
 
 on:
@@ -138,80 +137,3 @@ jobs:
           path: ${{ runner.temp }}/sb/symbols/
           if-no-files-found: error
           retention-days: 90
-
-  # Code signing with SignPath (free for open source, certificate by SignPath Foundation).
-  # Off until the repository variable SIGNPATH_SIGNING is set to "on" (Settings > Secrets and
-  # variables > Actions > Variables). Then it also needs the variables SIGNPATH_ORGANIZATION_ID and
-  # SIGNPATH_PROJECT_SLUG (the placeholders below are not valid) and the secret SIGNPATH_API_TOKEN.
-  # Every request waits for a manual approval in SignPath.
-  sign:
-    needs: build
-    if: needs.build.outputs.full == 'true' && github.ref_type == 'tag' && vars.SIGNPATH_SIGNING == 'on'
-    runs-on: windows-2022
-    timeout-minutes: 300
-    permissions:
-      actions: read
-      contents: read
-    env:
-      PACKAGE: ${{ needs.build.outputs.package }}
-      PYTHONUTF8: "1"
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.13"
-
-      - name: Submit signing request and wait for approval
-        id: signpath
-        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID || '00000000-0000-0000-0000-000000000000' }}
-          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'steelbound' }}
-          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
-          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG || 'release-package' }}
-          github-artifact-id: ${{ needs.build.outputs.unsigned-artifact-id }}
-          wait-for-completion: true
-          wait-for-completion-timeout-in-seconds: 14400
-          output-artifact-directory: ${{ runner.temp }}/signed/${{ needs.build.outputs.package }}
-          parameters: |
-            version: ${{ toJSON(needs.build.outputs.version) }}
-
-      - name: Download unsigned package folder
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ${{ needs.build.outputs.package }}-unsigned
-          path: ${{ runner.temp }}/unsigned/${{ needs.build.outputs.package }}
-
-      - name: Check signatures and build the signed package
-        shell: pwsh
-        env:
-          REQUEST_URL: ${{ steps.signpath.outputs.signing-request-web-url }}
-        run: |
-          $t = $env:RUNNER_TEMP
-          python poc-native/tools/ci/package_signed.py --unsigned "$t/unsigned/$env:PACKAGE" `
-            --signed "$t/signed/$env:PACKAGE" --out "$t/signed_out" --name $env:PACKAGE `
-            --expect-signer "SignPath Foundation" --request-url "$env:REQUEST_URL"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $d = New-Item -ItemType Directory -Force "$t/signed_artifact"
-          Copy-Item "$t/signed_out/$env:PACKAGE.zip", "$t/signed_out/SHA256SUMS.txt", "$t/signed_out/SIGNING.txt" $d
-          "## Signed $env:PACKAGE" >> $env:GITHUB_STEP_SUMMARY
-          '```' >> $env:GITHUB_STEP_SUMMARY
-          Get-Content "$t/signed_out/SHA256SUMS.txt" | Select-String -Pattern '\.(exe|dll|zip)$' | ForEach-Object { $_.Line } >> $env:GITHUB_STEP_SUMMARY
-          '```' >> $env:GITHUB_STEP_SUMMARY
-
-      - name: Upload signed package
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ needs.build.outputs.package }}-signed
-          path: ${{ runner.temp }}/signed_artifact/
-          if-no-files-found: error
-          retention-days: 90
-
-  # The GitHub release itself is created by hand from the "-signed" artifact (release notes,
-  # checksums); this workflow only reads the repository.

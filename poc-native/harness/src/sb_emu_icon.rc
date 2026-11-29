@@ -1,0 +1,4 @@
+// W585 ICONS: Fensterklassen-Icon des Spielfensters (d3d11_render.c, LoadIconA(sb_emu.dll, 1)).
+// Nur 16..64 px als BMP (tools/icons/make_icons.py) - die Ressourcen von sb_ldr.exe sind zur
+// Laufzeit nicht lesbar (XBE-Header-Swap auf 0x10000).
+1 ICON "sb_game_win.ico"

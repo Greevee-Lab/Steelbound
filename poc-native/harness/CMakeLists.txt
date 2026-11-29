@@ -90,6 +90,7 @@ add_library(sb_emu SHARED
   src/sb_rauto_core.c
   src/sb_mauto.c
   src/sb_mauto_core.c
+  src/sb_quick.c
   src/sb_ally.c
   src/sb_cchain.c
   src/sb_cchain_core.c
@@ -122,6 +123,7 @@ add_library(sb_emu SHARED
   src/render_interp_diag.c
   src/render_interp_photo.c
   src/render_interp_loc.c
+  src/render_interp_audit.c
   src/render_warm.c
   src/render_locmenu.c
   src/render_edge.c
@@ -531,6 +533,11 @@ endforeach()
 include(${CMAKE_CURRENT_SOURCE_DIR}/src/sb_verinfo.cmake)
 sb_add_verinfo(sb_ldr "Steelbound client loader")
 sb_add_verinfo(sb_emu "Steelbound client core")
+# W585 ICONS: Programm-Icon (Explorer/Taskleiste) an sb_ldr.exe, Fensterklassen-Icon an sb_emu.dll
+# (sb_ldr-Ressourcen sind zur Laufzeit vom XBE-Header verdeckt). Nur Ressourcen, keine neuen Importe
+# ausser LoadIconA in sb_emu.dll. Quelle: tools/icons/make_icons.py.
+target_sources(sb_ldr PRIVATE src/sb_ldr_icon.rc)
+target_sources(sb_emu PRIVATE src/sb_emu_icon.rc)
 
 # W116: Edition an alle C-Ziele (nur community setzt etwas)
 if(SB_EDITION_COMMUNITY)

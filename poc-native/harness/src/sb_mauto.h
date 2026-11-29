@@ -65,6 +65,7 @@ typedef struct {
     unsigned f_play;      /* MISSION: Frame des Schleifenbeginns */
     ma_seq_t name_seq;    /* NAME: Tastenfolge */
     ma_seq_t diff_seq;    /* DIFF: Tastenfolge */
+    int stop_menu;        /* W590: nur bis ins Hauptmenue (Szene 1), dann DONE */
 } ma_t;
 
 void ma_init(ma_t *m, int skip_film);
@@ -94,6 +95,13 @@ void sb_mauto_tick(void);     /* je Swap (hooks_d3d) */
 void sb_mauto_apply(void *sbc_block); /* je Eingabe-Abfrage, sbc_in_t* (hooks_input) */
 /* 1 = mission_autostart gesetzt und noch nicht beendet */
 int sb_mauto_active(void);
+/* W590 SB-QUICKSTART: Menuefuehrung zur Laufzeit starten (ESC-Menue, Spieler-Spielstaende).
+ * mno 0 = Training, 1 = Mission 01; Spiel-VT und -Schwierigkeit. 0 = gestartet. */
+int sb_mauto_start_quick(int mno);
+/* W590: nur bis ins Hauptmenue fuehren (Kind nach "Return to main menu"). */
+void sb_mauto_start_menu(void);
+/* W590: aktuelle Phase (MA_*), fuer sb_quick.c */
+int sb_mauto_phase(void);
 
 #ifdef __cplusplus
 }

@@ -1909,6 +1909,11 @@ int rq_bind(ID3D11ShaderResourceView *srv0, int rhw)
         g_rq_rec.lay = g_rq_vse->lay; g_rq_rec.layl = g_rq_vse->layl;
     }
     g_rq_rec.ps = g_rq_pse->ps;
+    if (g_ip_recording && g_sba_loc) { /* W583 LOC-HIFPS-FX: Bloom-Draw (W507) -> Konstanten fuer die Zwischenbilder */
+        float bla = 0.0f, blk = 0.0f;
+        unsigned blc = shfx_loc_bloom_last(&bla, &blk);
+        sb_interp_bl_note(blc ? pblk : NULL, blc, bla, blk);
+    }
     /* Binden */
     ID3D11DeviceContext_IASetInputLayout(g_ctx, g_rq_rec.lay);
     if (g_rq_rec.xsrv) { ID3D11DeviceContext_VSSetShaderResources(g_ctx, 0, 1, &g_rq_rec.xsrv); }

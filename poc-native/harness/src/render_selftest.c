@@ -43,6 +43,7 @@
 #include "render_interp_eye.h" /* W448 LOC-CHAFF-LOOK */
 #include "render_sblook.h" /* W459 LOC-FX-LIGHT */
 #include "render_bloomlag.h" /* W507 LOC-BLOOM-LAG */
+#include "render_interp_audit.h" /* W594 INTERP-ALL */
 #include "loc_postscene.h" /* W509 DEBRIEF-BLOOM */
 #include "render_vsh_zadd.h" /* W563 LOC-LIGHTS */
 #include "render_visqz.h" /* W477 SB-SUN-WHITEOUT */
@@ -2818,6 +2819,149 @@ static void test_bloomlag(void)
     g_fail += fail;
 }
 
+/* ---------- W583 LOC-HIFPS-FX (#157): Bloom im Zwischenbild (bloomlag_frac) ----------
+ * Wiedergabe zur Phase t: B(t) = B(N-1) * (1 - a'(t)) + G * c(t). Pruefung: Grenzen (t -> 1 = Tick-Schritt, t -> 0 =
+ * Stand N-1, stetig), Gleichgewicht fuer jedes t, ungueltige Eingaben, und das Alter des Bloom-Inhalts gegen die
+ * Geometrie (Kamera schwenkt gleichmaessig): mit dem ganzen Schritt Saegezahn ueber den Tick, mit dem Bruchteil
+ * nahezu konstant (Spanne < 0,1 Tick). */
+static void test_bloomfrac(void)
+{
+    int fail = 0, n = 0, s;
+    float a = bloomlag_a(20u), kt = 0.0f, c = 0.0f, k = 4.0f;
+    /* Grenzen und Ablehnung */
+    n++; if (bloomlag_frac(a, k, 0.0f, &kt, &c) || bloomlag_frac(a, k, 1.0f, &kt, &c)) { fail++; }   /* Tick-Bilder: Original */
+    n++; if (bloomlag_frac(0.0f, k, 0.5f, &kt, &c) || bloomlag_frac(1.0f, k, 0.5f, &kt, &c)) { fail++; }
+    n++; if (bloomlag_frac(a, 0.5f, 0.5f, &kt, &c)) { fail++; }
+    n++; if (!bloomlag_frac(a, k, 0.999f, &kt, &c) || fabsf(c - bloomlag_comp(a, 4)) > 2e-3f * bloomlag_comp(a, 4)) { fail++; } /* t -> 1 */
+    n++; if (!bloomlag_frac(a, k, 0.001f, &kt, &c) || c > 0.01f) { fail++; }                       /* t -> 0: kaum Neues */
+    n++; if (!bloomlag_frac(a, k, 0.5f, &kt, &c) || fabsf(kt - 2.0f) > 1e-6f) { fail++; }           /* PS: sfx2.x = k t */
+    /* Gleichgewicht fuer jedes t: B = G/a bleibt G/a */
+    for (s = 1; s < 6; s++) {
+        float t = (float)s / 6.0f, al, b = 0.3f, g = b * a;
+        (void)bloomlag_frac(a, k, t, &kt, &c);
+        al = 1.0f - powf(1.0f - a, kt);
+        n++; if (fabsf(b * (1.0f - al) + g * c - b) > 1e-5f) { fail++; printf("  BLOOMFRAC Gleichgewicht t=%.3f\n", t); }
+    }
+    /* Alter des Bloom-Inhalts (Ticks) relativ zur Zeit des Zwischenbilds N-1+t, Gleichgewicht der Ticks: B(N-1) hat
+     * mittleres Alter m = (1-a')/a'. Ganzer Schritt: (1-a')(m+t); Bruchteil: (1-a'(t))(m+t). */
+    {
+        float ak = bloomlag_alpha(a, 4), m = (1.0f - ak) / ak, full_lo = 1e9f, full_hi = -1e9f, fr_lo = 1e9f, fr_hi = -1e9f;
+        for (s = 1; s < 6; s++) {
+            float t = (float)s / 6.0f, af, full, fr;
+            (void)bloomlag_frac(a, k, t, &kt, &c);
+            af = 1.0f - powf(1.0f - a, kt);
+            full = (1.0f - ak) * (m + t); fr = (1.0f - af) * (m + t);
+            if (full < full_lo) { full_lo = full; } if (full > full_hi) { full_hi = full; }
+            if (fr < fr_lo) { fr_lo = fr; } if (fr > fr_hi) { fr_hi = fr; }
+        }
+        /* Tick-Bild (t = 0 bzw. 1): Alter m in beiden Faellen */
+        if (m < full_lo) { full_lo = m; } if (m > full_hi) { full_hi = m; }
+        if (m < fr_lo) { fr_lo = m; } if (m > fr_hi) { fr_hi = m; }
+        n++; if (full_hi - full_lo < 0.5f) { fail++; }   /* vorher: Saegezahn ~0,7 Tick */
+        n++; if (fr_hi - fr_lo > 0.1f) { fail++; }       /* nachher: nahezu konstant */
+        printf("BLOOMFRAC Alter des Bloom gegen die Geometrie (Ticks, k=4, a=20/255): ganzer Schritt %.2f..%.2f, Bruchteil %.2f..%.2f\n",
+               full_lo, full_hi, fr_lo, fr_hi);
+    }
+    printf("BLOOMFRAC (W583): %d Faelle (Grenzen t=0/1, Gleichgewicht je t, Alter Saegezahn vs. stetig): %d Fehler\n", n, fail);
+    g_fail += fail;
+}
+
+/* ---------- W594 INTERP-ALL: Konstanten-Phase t und Positivliste (render_interp_audit.h) ----------
+ * Registerregeln: gleich / interpolierbar / Ganzzahl-Bits / Sprung (Wrap, Vorzeichen). Phase t: t=0 -> N-1, t=1 -> N,
+ * gehaltene Register exakt N, Flag-Register (PS 23) immer N. Kamera-Matrix, die sich je Tick um 2 Grad dreht: alle
+ * Register interpolierbar, Zwischenbild-Matrix liegt zwischen den Ticks (Fehler gegen echte Drehung < 1e-3).
+ * Positivliste: 'T' (springt im Spieltakt) ist fuer keine Kategorie/Eingabe erlaubt, alle anderen Status schon. */
+static void test_interpaudit(void)
+{
+    int n = 0, fail = 0, k, in, st;
+    float a[4] = { 0.5f, -1.0f, 2.0f, 1.0f }, b[4] = { 0.52f, -0.98f, 2.05f, 1.0f }, o[4];
+    float w1[4] = { 0.95f, 0.0f, 0.0f, 0.0f }, w2[4] = { 0.05f, 0.0f, 0.0f, 0.0f };
+    float s1[4] = { 1.0f, 0.0f, 0.0f, 0.0f }, s2[4] = { -1.0f, 0.0f, 0.0f, 0.0f };
+    float i1[4], i2[4], nan4[4];
+    unsigned u1[4] = { 3u, 0u, 0u, 0u }, u2[4] = { 5u, 0u, 0u, 0u }, un[4] = { 0x7FC00000u, 0u, 0u, 0u };
+    memcpy(i1, u1, 16); memcpy(i2, u2, 16); memcpy(nan4, un, 16);
+    n++; if (ia_reg_kind(a, a) != IA_R_SAME) { fail++; printf("  INTERPAUDIT gleich\n"); }
+    n++; if (ia_reg_kind(a, b) != IA_R_LERP) { fail++; printf("  INTERPAUDIT klein\n"); }
+    n++; if (ia_reg_kind(w1, w2) != IA_R_JUMP) { fail++; printf("  INTERPAUDIT Wrap\n"); }
+    n++; if (ia_reg_kind(s1, s2) != IA_R_JUMP) { fail++; printf("  INTERPAUDIT Vorzeichen\n"); }
+    n++; if (ia_reg_kind(i1, i2) != IA_R_INT) { fail++; printf("  INTERPAUDIT Ganzzahl\n"); }
+    n++; if (ia_reg_kind(nan4, a) != IA_R_INT) { fail++; printf("  INTERPAUDIT NaN\n"); }
+    n++; if (ia_reg_kind(i1, i1) != IA_R_SAME) { fail++; printf("  INTERPAUDIT Ganzzahl gleich\n"); }
+    ia_reg_phase(o, a, b, 0.0f);
+    n++; if (memcmp(o, a, 16) != 0) { fail++; printf("  INTERPAUDIT t=0\n"); }
+    ia_reg_phase(o, a, b, 1.0f);
+    for (k = 0; k < 4; k++) { n++; if (fabsf(o[k] - b[k]) > 1e-6f) { fail++; printf("  INTERPAUDIT t=1 k=%d\n", k); } }
+    ia_reg_phase(o, a, b, 0.25f);
+    for (k = 0; k < 4; k++) { n++; if (fabsf(o[k] - (a[k] + 0.25f * (b[k] - a[k]))) > 1e-6f) { fail++; } }
+    ia_reg_phase(o, w1, w2, 0.5f);
+    n++; if (memcmp(o, w2, 16) != 0) { fail++; printf("  INTERPAUDIT Wrap gehalten\n"); }
+    { /* Verlauf N-2 (ia_reg_kind3): gleichmaessig durch 0 -> interpolierbar; Wrap, Schalter aus der Ruhe, ohne Verlauf -> halten */
+        const float zp[4] = { 1.0f, 0.0f, 0.0f, 30.0f }, za[4] = { 1.0f, 0.0f, 0.0f, 10.0f }, zb[4] = { 1.0f, 0.0f, 0.0f, -10.0f };
+        const float wp0[4] = { 0.85f, 0.0f, 0.0f, 0.0f };
+        const float acc[4] = { 1.0f, 0.0f, 0.0f, 40.0f }; /* beschleunigt: Schritt -30 dann -20 */
+        float zo[4];
+        unsigned nl = 0, nh = 0;
+        n++; if (ia_reg_kind(za, zb) != IA_R_JUMP) { fail++; printf("  INTERPAUDIT Null-Durchgang ohne Verlauf\n"); }
+        n++; if (ia_reg_kind3(zp, za, zb) != IA_R_HLERP) { fail++; printf("  INTERPAUDIT Null-Durchgang mit Verlauf\n"); }
+        n++; if (ia_reg_kind3(acc, za, zb) != IA_R_HLERP) { fail++; printf("  INTERPAUDIT Null-Durchgang beschleunigt\n"); }
+        n++; if (ia_reg_kind3(NULL, za, zb) != IA_R_JUMP) { fail++; printf("  INTERPAUDIT ohne Verlauf\n"); }
+        n++; if (ia_reg_kind3(wp0, w1, w2) != IA_R_JUMP) { fail++; printf("  INTERPAUDIT Wrap mit Verlauf\n"); }
+        n++; if (ia_reg_kind3(s1, s1, s2) != IA_R_JUMP) { fail++; printf("  INTERPAUDIT Schalter aus Ruhe\n"); }
+        n++; if (ia_reg_kind3(zp, a, b) != IA_R_LERP) { fail++; printf("  INTERPAUDIT klein mit Verlauf\n"); }
+        n++; if (ia_reg_kind3(zp, i1, i2) != IA_R_INT) { fail++; printf("  INTERPAUDIT Ganzzahl mit Verlauf\n"); }
+        ia_win_phase3(zo, zp, za, zb, 1u, 0.25f, -1, &nl, &nh);
+        n++; if (nl != 1u || nh != 0u || fabsf(zo[3] - 5.0f) > 1e-5f) { fail++; printf("  INTERPAUDIT Fenster mit Verlauf %.4f\n", (double)zo[3]); }
+        ia_win_phase3(zo, wp0, w1, w2, 1u, 0.25f, -1, &nl, &nh);
+        n++; if (nl != 0u || nh != 1u || memcmp(zo, w2, 16) != 0) { fail++; printf("  INTERPAUDIT Fenster Wrap mit Verlauf\n"); }
+    }
+    { /* Shader-Gruppe (ia_glob_upd): Register 0 global (Kamera, in allen Draws gleich), 1 draw-eigen (Lage des Stuecks) */
+        const float g0[8] = { 1.0f, 2.0f, 3.0f, 4.0f, 10.0f, 0.0f, 0.0f, 1.0f };
+        const float g1[8] = { 1.0f, 2.0f, 3.0f, 4.0f, 20.0f, 0.0f, 0.0f, 1.0f };
+        const float g2[8] = { 1.0f, 2.0f, 3.0f, 4.0f, 30.0f, 0.0f, 0.0f, 1.0f };
+        unsigned char gm[2] = { 1, 1 };
+        ia_glob_upd(gm, g1, g0, 2u);
+        ia_glob_upd(gm, g2, g0, 2u);
+        n++; if (gm[0] != 1 || gm[1] != 0) { fail++; printf("  INTERPAUDIT Gruppe global=%u eigen=%u\n", gm[0], gm[1]); }
+        ia_glob_upd(gm, g0, g0, 2u);
+        n++; if (gm[0] != 1 || gm[1] != 0) { fail++; printf("  INTERPAUDIT Gruppe bleibt\n"); }
+    }
+    { /* Fenster 32 Register: 0..3 Kamera (Drehung 2 Grad je Tick + Verschiebung), 23 Flags (immer N), 24 Wrap, Rest gleich */
+        float wa[32 * 4], wb[32 * 4], wo[32 * 4];
+        unsigned nl = 0, nh = 0, r;
+        const double d2r = 3.14159265358979 / 180.0, y0 = 10.0 * d2r, y1 = 12.0 * d2r;
+        int ret;
+        for (r = 0; r < 32u * 4u; r++) { wa[r] = wb[r] = (float)(r % 7u) * 0.25f; }
+        for (r = 0; r < 16u; r++) { wa[r] = wb[r] = (r == 5u || r == 15u) ? 1.0f : 0.0f; }
+        wa[0] = (float)cos(y0); wa[2] = (float)-sin(y0); wa[8] = (float)sin(y0); wa[10] = (float)cos(y0);
+        wb[0] = (float)cos(y1); wb[2] = (float)-sin(y1); wb[8] = (float)sin(y1); wb[10] = (float)cos(y1);
+        wa[12] = 5.0f; wb[12] = 5.4f; /* Verschiebung */
+        memcpy(&wa[23 * 4], u1, 16); memcpy(&wb[23 * 4], u2, 16);
+        memcpy(&wa[24 * 4], w1, 16); memcpy(&wb[24 * 4], w2, 16);
+        ret = ia_win_phase(wo, wa, wb, 32u, 0.5f, 23, &nl, &nh);
+        n++; if (ret != 3 || nl != 3u || nh != 2u) { fail++; printf("  INTERPAUDIT Fenster ret=%d nl=%u nh=%u\n", ret, nl, nh); }
+        n++; if (memcmp(&wo[23 * 4], &wb[23 * 4], 16) != 0 || memcmp(&wo[24 * 4], &wb[24 * 4], 16) != 0) { fail++; printf("  INTERPAUDIT Flags/Wrap\n"); }
+        { /* Zwischenmatrix gegen echte Drehung um 11 Grad (Lerp der Eintraege: Fehler ~ 1 - cos 1 Grad) */
+            const double ym = 11.0 * d2r;
+            n++; if (fabs(wo[0] - cos(ym)) > 1e-3 || fabs(wo[8] - sin(ym)) > 1e-3 || fabs(wo[12] - 5.2) > 1e-5) {
+                fail++; printf("  INTERPAUDIT Drehung %.5f %.5f\n", (double)wo[0], (double)wo[8]);
+            }
+        }
+        for (r = 4u; r < 32u; r++) {
+            if (r == 23u || r == 24u) { continue; }
+            n++; if (memcmp(&wo[r * 4], &wb[r * 4], 16) != 0) { fail++; printf("  INTERPAUDIT unveraendert r=%u\n", r); break; }
+        }
+    }
+    for (k = 0; k < IA_K_N; k++) {
+        for (in = 0; in < IA_IN_N; in++) {
+            for (st = 0; st < IA_S_N; st++) {
+                n++; if (ia_allowed(k, in, st) != (st != IA_S_TAKT)) { fail++; printf("  INTERPAUDIT Positivliste %s/%s/%c\n", k_ia_kat[k], k_ia_in[in], k_ia_s[st]); }
+            }
+        }
+    }
+    printf("INTERPAUDIT (W594): %d Faelle (Registerregeln, Phase t, Fenster mit Flags/Wrap/Kamera, Positivliste): %d Fehler\n", n, fail);
+    g_fail += fail;
+}
+
 /* ---------- W563 LOC-LIGHTS (#147): z-Versatz der P2-Erkennung (render_vsh_zadd.h) ----------
  * LoC-Effekt-Sprites (Cockpit-Lampen) addieren cK.xxxx auf oPos.z. Ohne Erweiterung (SB) nur zzzz wie bisher;
  * mit Erweiterung x/y/w als Komponente; Mischswizzles bleiben alter Pfad. Rechnung: Clip-z = DP4(z-Zeile) + c[comp]. */
@@ -2839,25 +2983,35 @@ static void test_vsh_zadd(void)
     g_fail += fail;
 }
 
-/* ---------- W509 DEBRIEF-BLOOM: Szene der LoC-Nachbearbeitung nach dem Missionsende (loc_postscene.h) ----------
+/* ---------- W509 DEBRIEF-BLOOM / W581 LOC-MENU-BLOOM: Szene der LoC-Nachbearbeitung nach dem Missionsende ----------
  * Lockstep-Maske steht im Debriefing noch; Cockpit-Szene nur, solange die Missionsschleife laeuft (Zaehler 0 oder
  * Abblende laeuft). Replay/Demo ohne Lockstep-Mission unveraendert. */
 static void test_postscene(void)
 {
     int n = 0, fail = 0;
-    n++; if (lps_scene(1, 0u, 0u, 0u) != 1) { fail++; }       /* Mission laeuft */
-    n++; if (lps_scene(1, 0u, 60u, 0u) != 1) { fail++; }      /* Laenge von der letzten Mission, Zaehler zurueckgesetzt */
-    n++; if (lps_scene(1, 1u, 60u, 0u) != 1) { fail++; }      /* TIME UP: Abblende beginnt, Missionsbild */
-    n++; if (lps_scene(1, 59u, 60u, 0u) != 1) { fail++; }     /* letztes Bild der Abblende */
-    n++; if (lps_scene(1, 60u, 60u, 0u) != 0) { fail++; }     /* Schleife beendet -> Debriefing ohne Cockpit-Effekte */
-    n++; if (lps_scene(1, 60u, 60u, 1u) != 0) { fail++; }     /* auch mit stehendem Replay-Wort */
-    n++; if (lps_scene(1, 1u, 1u, 0u) != 0) { fail++; }       /* Abblende 1 Bild */
-    n++; if (lps_scene(0, 60u, 60u, 1u) != 2) { fail++; }     /* Replay-Viewer/Demo ohne Lockstep: wie bisher */
-    n++; if (lps_scene(0, 0u, 0u, 1u) != 2) { fail++; }
-    n++; if (lps_scene(0, 0u, 0u, 0u) != 0) { fail++; }       /* Menue/Lobby */
-    n++; if (lps_scene(0, 60u, 60u, 0u) != 0) { fail++; }
-    n++; if (lps_mission_over(0u, 0u) || !lps_mission_over(2u, 1u)) { fail++; }
-    printf("POSTSCENE (W509): %d Faelle (Mission, Abblende, Debriefing, Replay, Menue): %d Fehler\n", n, fail);
+    n++; if (lps_scene(1, 0u, 0u, 0u, 0u) != 1) { fail++; }       /* Mission laeuft */
+    n++; if (lps_scene(1, 0u, 60u, 0u, 0u) != 1) { fail++; }      /* Laenge von der letzten Mission, Zaehler zurueckgesetzt */
+    n++; if (lps_scene(1, 1u, 60u, 6u, 0u) != 1) { fail++; }      /* TIME UP: Abblende beginnt, Missionsbild */
+    n++; if (lps_scene(1, 59u, 60u, 6u, 0u) != 1) { fail++; }     /* letztes Bild der Abblende */
+    n++; if (lps_scene(1, 60u, 60u, 6u, 0u) != 0) { fail++; }     /* Schleife beendet -> Debriefing ohne Cockpit-Effekte */
+    n++; if (lps_scene(1, 60u, 60u, 6u, 1u) != 0) { fail++; }     /* auch mit stehendem Replay-Wort */
+    n++; if (lps_scene(1, 1u, 1u, 6u, 0u) != 0) { fail++; }       /* Abblende 1 Bild */
+    n++; if (lps_scene(0, 60u, 60u, 6u, 1u) != 2) { fail++; }     /* Replay-Viewer/Demo ohne Lockstep: wie bisher */
+    n++; if (lps_scene(0, 0u, 0u, 0u, 1u) != 2) { fail++; }
+    n++; if (lps_scene(0, 0u, 0u, 0u, 0u) != 0) { fail++; }       /* Menue/Lobby */
+    n++; if (lps_scene(0, 60u, 60u, 6u, 0u) != 0) { fail++; }
+    n++; if (lps_mission_over(0u, 0u, 0u) || !lps_mission_over(2u, 1u, 6u)) { fail++; }
+    /* W581 LOC-MENU-BLOOM: Ende ohne Abblende (FUN_00029C60(Art, 0)) -> Zaehler 0 / Laenge 0 wie in der Mission, nur die
+     * Art [0x306FC8] unterscheidet: danach Menues (Ergebnis, DEBRIEFING, neue Lobby) ohne Cockpit-Nachbearbeitung. */
+    n++; if (lps_scene(1, 0u, 0u, 9u, 0u) != 0) { fail++; }   /* Herausnehmen/Verbindungsfehler/TEST tend (Art 9) */
+    n++; if (lps_scene(1, 0u, 0u, 7u, 0u) != 0) { fail++; }   /* Abmelden (FUN_0001C400, Art 7) */
+    n++; if (lps_scene(1, 0u, 0u, 11u, 0u) != 0) { fail++; }  /* Nachbereitung setzt Art 11 */
+    n++; if (lps_scene(1, 1u, 0u, 9u, 0u) != 0) { fail++; }   /* gesetzt, Schleife klemmt im selben Takt auf 0 */
+    n++; if (lps_scene(1, 1u, 60u, 0u, 0u) != 1) { fail++; }  /* Zaehler vor der Art geschrieben: Abblende */
+    n++; if (lps_scene(0, 0u, 0u, 9u, 1u) != 2) { fail++; }   /* Replay/Demo unveraendert */
+    n++; if (!lps_mission_over(0u, 0u, 9u) || lps_mission_over(0u, 60u, 0u)) { fail++; }
+    printf("POSTSCENE (W509/W581): %d Faelle (Mission, Abblende, Debriefing, Ende ohne Abblende, Replay, Menue): %d Fehler\n",
+           n, fail);
     g_fail += fail;
 }
 
@@ -3485,6 +3639,8 @@ int main(int argc, char **argv)
     test_eye448(); /* W448 */
     test_sblook(); /* W459 */
     test_bloomlag(); /* W507 */
+    test_bloomfrac(); /* W583 */
+    test_interpaudit(); /* W594 */
     test_vsh_zadd(); /* W563 */
     test_postscene(); /* W509 */
     test_visqz(); /* W477 */

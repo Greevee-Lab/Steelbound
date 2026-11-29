@@ -133,6 +133,7 @@ ID3D11InputLayout *ip_lay2;
 /* FIX(W237) interp_hlerp: Strom 3/4 = Clip-w von Tick N (B, ab o->vstart) und N-1 (A, ab a->vstart);
  * ohne w-Puffer eines der beiden Ticks w = 1 fuer beide (alter Bildraum-Lerp). */
 ID3D11Buffer *ip_cb0, *ip_cb1;
+ID3D11Buffer *ip_cbl; /* W583: Bloom-Konstanten im Zwischenbild (Spiel-Thread) */
 ID3D11PixelShader *ip_dbg_ps; /* DIAG: Klassifikationsbild (interp_diag>=3) */
 ID3D11PixelShader *ip_id_ps;  /* DIAG(W251 INTERP-GROUND): Draw-ID-Bild (nur SV_Position, Farbe aus b1) */
 unsigned ip_dd_lo, ip_dd_ser; /* DIAG(W251): Listen B (Serien lo..ser), deren Bilder ID-Bilder bekommen (interp_ddrel) */
@@ -235,6 +236,8 @@ void ip_list_reset(ip_list_t *L)
     L->nverts = 0;
     L->rqxpos = 0;
     L->rqcpos = 0;
+    L->rqcm_ok = 0; /* W594 */
+    L->rqcp_ok = 0; /* W594: Verlauf N-2 */
     L->overflow = 0;
     L->ready = 0;
     L->snap_ok = 0;
@@ -250,6 +253,7 @@ void ip_list_reset(ip_list_t *L)
     L->ddsel = 0; /* W284 */
     L->tvb0 = 0; L->ncopy = 0; /* W340 */
     L->la_ok = 0; L->la_seq = 0; /* W376 */
+    L->nbl = 0; /* W583 */
     if (L->smp0) { ID3D11SamplerState_Release(L->smp0); L->smp0 = NULL; } /* W126 */
 }
 
@@ -794,6 +798,14 @@ int sb_interp_rq_cwrite(const void *data, unsigned nconst, ID3D11Buffer **buf, U
     }
     memcpy((unsigned char *)m.pData + (size_t)pos * 16u, data, (size_t)nconst * 16u);
     ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)L->rqc, 0);
+    if (IA_MIRROR_ON()) { /* W594 INTERP-ALL: CPU-Spiegel (Audit, Konstanten-Phase t) */
+        if (pos == 0u) { L->rqcm_ok = 1; }
+        if (L->rqcm_ok && L->rqcmcap < L->rqccap) {
+            float *nm = (float *)realloc(L->rqcm, (size_t)L->rqccap * 16u);
+            if (nm) { L->rqcm = nm; L->rqcmcap = L->rqccap; } else { L->rqcm_ok = 0; }
+        }
+        if (L->rqcm_ok) { memcpy(L->rqcm + (size_t)pos * 4u, data, (size_t)nconst * 16u); }
+    }
     *buf = L->rqc;
     *first = pos;
     L->rqcpos = pos + nconst;
@@ -872,9 +884,10 @@ int sb_interp_vb_write(const im_vertex_t *v, unsigned n, ID3D11Buffer **vb, unsi
 /* Interp-VS (Stream 0 = Tick N, Stream 1 = Tick N-1), b0 wie IM-Pfad. */
 static const char *kIP_VS =
     "cbuffer CB : register(b0) { row_major float4x4 mvp; uint has_tex; };\n"
-    "cbuffer IP : register(b1) { row_major float4x4 mvp0; float ip_t; };\n"
+    "cbuffer IP : register(b1) { row_major float4x4 mvp0; float ip_t; float ip_a; };\n" /* W594: ip_a = Farbe/UV zur Phase t */
     "struct VSIN { float4 pos : POSITION0; float4 col : COLOR0;\n"
     "              float2 uv : TEXCOORD0; float4 pos0 : POSITION1;\n"
+    "              float4 col0 : COLOR1; float2 uv0 : TEXCOORD1;\n" /* W594: Strom 1 (Tick N-1) */
     "#ifdef IP_HW\n" /* FIX(W237): echte Clip-w Tick N / N-1 (Strom 3/4) */
     "              float hw1 : IPW0; float hw0 : IPW1;\n"
     "#endif\n"
@@ -913,7 +926,10 @@ static const char *kIP_VS =
     "#ifdef IP_GUARD\n"
     "  o.gw = float2(ew0, ew1);\n"
     "#endif\n"
-    "  o.col = i.col; o.uv = i.uv; return o; }\n";
+    "  o.col = i.col; o.uv = i.uv;\n"
+    "  if (ip_a > 0.5) { o.col = i.col0 + ip_t * (i.col - i.col0);\n" /* W594 INTERP-ALL: Farbe/UV zur Phase t */
+    "    float2 du = i.uv - i.uv0; if (all(abs(du) <= 0.5)) { o.uv = i.uv0 + ip_t * du; } }\n" /* Wrap > 0,5: Tick N */
+    "  return o; }\n";
 
 /* FIX(W265 LINE-GUARD): Dreieck-Waechter fuer gelerpte Dreiecke im Zwischenbild (Geometry Shader).
  * Der Lerp-VS (IM bzw. Shading, IP_GUARD/Flag 16) liefert je Vertex zusaetzlich die Strom-Lagen
@@ -1022,7 +1038,7 @@ void ip_gd_poll(void)
 int ip_init(void)
 {
     ID3DBlob *vsb = NULL;
-    D3D11_INPUT_ELEMENT_DESC el[6];
+    D3D11_INPUT_ELEMENT_DESC el[8];
     D3D11_BUFFER_DESC bd;
     HRESULT hr;
     int i;
@@ -1059,7 +1075,14 @@ int ip_init(void)
     el[4].Format = DXGI_FORMAT_R32_FLOAT; el[4].InputSlot = 3; el[4].AlignedByteOffset = 0;
     el[5].SemanticName = "IPW"; el[5].SemanticIndex = 1; /* Tick N-1 (Strom 4) */
     el[5].Format = DXGI_FORMAT_R32_FLOAT; el[5].InputSlot = 4; el[5].AlignedByteOffset = 0;
-    hr = ID3D11Device_CreateInputLayout(g_dev, el, sb_ip_hlerp() ? 6 : 4, vsb->lpVtbl->GetBufferPointer(vsb),
+    { /* W594: Farbe/UV Tick N-1 aus Strom 1 (gleiches Format wie Strom 0) */
+        const UINT ne = sb_ip_hlerp() ? 6u : 4u;
+        el[ne].SemanticName = "COLOR"; el[ne].SemanticIndex = 1;
+        el[ne].Format = DXGI_FORMAT_R32G32B32A32_FLOAT; el[ne].InputSlot = 1; el[ne].AlignedByteOffset = 16;
+        el[ne + 1u].SemanticName = "TEXCOORD"; el[ne + 1u].SemanticIndex = 1;
+        el[ne + 1u].Format = DXGI_FORMAT_R32G32_FLOAT; el[ne + 1u].InputSlot = 1; el[ne + 1u].AlignedByteOffset = 32;
+    }
+    hr = ID3D11Device_CreateInputLayout(g_dev, el, sb_ip_hlerp() ? 8 : 6, vsb->lpVtbl->GetBufferPointer(vsb),
                                         vsb->lpVtbl->GetBufferSize(vsb), &ip_lay2);
     vsb->lpVtbl->Release(vsb);
     if (FAILED(hr)) { return 0; }
@@ -1070,6 +1093,9 @@ int ip_init(void)
     bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     if (FAILED(ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &ip_cb0))) { return 0; }
     if (FAILED(ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &ip_cb1))) { return 0; }
+    bd.ByteWidth = IP_BL_NC * 16u; /* W583: PS-Fenster eines Bloom-Draws; fehlt er, bleibt der Tick-Schritt */
+    if (FAILED(ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &ip_cbl))) { ip_cbl = NULL; }
+    bd.ByteWidth = 80;
     if (sb_ip_hlerp()) { /* FIX(W237): Ersatz-Strom w = 1 (Stride 0) fuer Ticks ohne w-Puffer */
         static const float ones[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
         D3D11_SUBRESOURCE_DATA sd;
@@ -1178,6 +1204,32 @@ static void ip_rec_draw_core(const float pref[4][4], unsigned outhash, unsigned 
 static float s_prefw[4]; /* FIX(W429): echte w der Bezugs-Vertices des naechsten Draws (P2 im RT) */
 static int s_prefw_ok;
 
+/* W583 LOC-HIFPS-FX: rq_bind meldet je Shading-Draw, ob er ein W507-Bloom-Draw ist (pblk = PS-Konstanten, NULL = nein).
+ * Der naechste aufgezeichnete Shading-Draw (derselbe Draw, rq_bind laeuft direkt davor) nimmt die Meldung mit. */
+static struct { int ok; unsigned cls; float a, k; float pc[IP_BL_NC * 4]; } s_blp;
+unsigned g_bl583_rec, g_bl583_full; /* Zaehler: aufgezeichnete Bloom-Draws, Tabelle voll */
+void sb_interp_bl_note(const float *pblk, unsigned cls, float a, float k)
+{
+    s_blp.ok = 0;
+    if (!pblk || !cls) { return; }
+    memcpy(s_blp.pc, pblk, sizeof s_blp.pc);
+    s_blp.cls = cls; s_blp.a = a; s_blp.k = k;
+    s_blp.ok = 1;
+}
+static void ip_bl_attach(ip_list_t *L, const ip_op_t *o)
+{
+    if (!s_blp.ok) { return; }
+    s_blp.ok = 0;
+    if (L->nbl >= IP_BL_MAX) { g_bl583_full++; return; }
+    L->bl[L->nbl].op = (unsigned)(o - L->ops);
+    L->bl[L->nbl].cls = (unsigned char)s_blp.cls;
+    L->bl[L->nbl].a = s_blp.a;
+    L->bl[L->nbl].k = s_blp.k;
+    memcpy(L->bl[L->nbl].pc, s_blp.pc, sizeof s_blp.pc);
+    L->nbl++;
+    g_bl583_rec++;
+}
+
 /* FIX(W429 M3-ROAD-FIX): wirksamer interp_hlerp-Modus. interp_hlerp gesetzt -> dieser (1/2 wie W237); sonst mit
  * interp_p2hom (nur SB) Modus 3 = homogener Lerp der P2-Draws im RT mit echter Clip-w, W224-Regel mit echter w,
  * OHNE die W237-Bildsprung-Regel - also dieselbe Regel je Vertex wie beim 3D-Pass derselben Geometrie. */
@@ -1185,6 +1237,23 @@ int sb_ip_hlerp(void)
 {
     if (g_cfg.interp_hlerp) { return g_cfg.interp_hlerp; }
     return (g_cfg.interp_p2hom && !g_sba_loc) ? 3 : 0;
+}
+
+/* W594 INTERP-ALL: Hash von Vertexfarbe und Texturkoordinaten (Stichprobe wie sb_interp_hash); im = Index-Abbildung
+ * (prim/nsrc wie sb_im_exp_src) oder direkt. 0 wird zu 1 (0 = nicht erfasst). */
+static unsigned s_ip_ah;
+static unsigned ip_ahash(const im_vertex_t *v, unsigned n, int exp, unsigned prim, unsigned nsrc)
+{
+    unsigned h = 2166136261u, i, k, step = n > 64u ? n / 64u : 1u;
+    for (i = 0; i < n; i += step) {
+        const im_vertex_t *p = &v[exp ? sb_im_exp_src(prim, nsrc, i) : i];
+        const unsigned *w = (const unsigned *)p->col;
+        for (k = 0; k < 4u; k++) { h = (h ^ w[k]) * 16777619u; }
+        w = (const unsigned *)p->uv;
+        h = (h ^ w[0]) * 16777619u;
+        h = (h ^ w[1]) * 16777619u;
+    }
+    return h ? h : 1u;
 }
 
 void sb_interp_rec_draw(const im_vertex_t *v, unsigned n, unsigned topo,
@@ -1205,6 +1274,7 @@ void sb_interp_rec_draw(const im_vertex_t *v, unsigned n, unsigned topo,
         if (!sb_interp_vb_write(v, n, &vb, &vstart)) { L->overflow = 1; return; }
     }
     for (q = 0; q < 4u; q++) { memcpy(pref[q], v[(n - 1u) * q / 3u].pos, sizeof pref[q]); }
+    s_ip_ah = IA_AHASH_ON() ? ip_ahash(v, n, 0, 0u, 0u) : 0u; /* W594 */
     {   /* W237: echte Clip-w (P2 im RT) fuer interp_hlerp / Diagnose */
         const float *tw = g_ip_tw;
         unsigned twn = g_ip_tw_n, twp = g_ip_tw_prim;
@@ -1279,6 +1349,7 @@ void sb_interp_rec_draw_src(const im_vertex_t *src, unsigned prim, unsigned nsrc
     for (q = 0; q < 4u; q++) {
         memcpy(pref[q], src[sb_im_exp_src(prim, nsrc, (n - 1u) * q / 3u)].pos, sizeof pref[q]);
     }
+    s_ip_ah = IA_AHASH_ON() ? ip_ahash(src, n, 1, prim, nsrc) : 0u; /* W594 */
     {   /* W237: echte Clip-w (P2 im RT) fuer interp_hlerp / Diagnose */
         const float *tw = g_ip_tw;
         unsigned twn = g_ip_tw_n, twp = g_ip_tw_prim;
@@ -1318,6 +1389,8 @@ static void ip_rec_draw_core(const float pref[4][4], unsigned outhash, unsigned 
     if (!o) { return; }
     o->kind = IP_DRAW;
     if (pw) { memcpy(o->prefw, s_prefw, sizeof o->prefw); o->p2w = 1; } /* W429 */
+    o->ah = s_ip_ah; /* W594 */
+    s_ip_ah = 0u;
     o->cls = (unsigned char)(cls ? 1 : 0);
     o->topo = topo;
     memcpy(o->mvp, mvp, sizeof o->mvp);
@@ -1354,6 +1427,9 @@ static void ip_rec_draw_core(const float pref[4][4], unsigned outhash, unsigned 
         o->rq = 1;
         o->rqr = g_rq_rec;
         for (k = 1; k < 4; k++) { if (o->rqr.srv[k]) { ID3D11ShaderResourceView_AddRef(o->rqr.srv[k]); } }
+        ip_bl_attach(L, o); /* W583 */
+    } else {
+        s_blp.ok = 0; /* W583: Meldung gehoert nur zum Shading-Draw */
     }
     if (rtt_active()) { /* W195 PHOTO-MODE: Spiel-Viewport/RT-Groesse fuer die freie Kamera der Foto-Wiedergabe */
         unsigned rw = 0, rh = 0;

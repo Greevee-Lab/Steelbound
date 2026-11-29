@@ -410,8 +410,18 @@ void ip_cb_write(const ip_cx_t *x, ID3D11Buffer *cb, const float m[16], unsigned
         return;
     }
     memcpy(map.pData, m, 64);
-    if (isf) { *(float *)((unsigned char *)map.pData + 64) = f; }
+    if (isf) { *(float *)((unsigned char *)map.pData + 64) = f; *(float *)((unsigned char *)map.pData + 68) = 0.0f; } /* W594: ip_a = 0 (Farbe/UV aus Tick N) */
     else { *(unsigned *)((unsigned char *)map.pData + 64) = u; }
+    ID3D11DeviceContext_Unmap(x->c, (ID3D11Resource *)cb, 0);
+}
+/* W594 INTERP-ALL: cb1 eines gelerpten IM-Draws mit Schalter Farbe/UV zur Phase t (+68, sonst Padding = 0) */
+void ip_cb_write_a(const ip_cx_t *x, ID3D11Buffer *cb, const float m[16], float t, float ia)
+{
+    D3D11_MAPPED_SUBRESOURCE map;
+    if (FAILED(ID3D11DeviceContext_Map(x->c, (ID3D11Resource *)cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) { return; }
+    memcpy(map.pData, m, 64);
+    ((float *)map.pData)[16] = t;
+    ((float *)map.pData)[17] = ia;
     ID3D11DeviceContext_Unmap(x->c, (ID3D11Resource *)cb, 0);
 }
 ip_ring_t ip_ring[2]; /* 0 = Immediate, 1 = Deferred (Render-Thread) */
@@ -476,6 +486,7 @@ int ip_ring_fill(const ip_cx_t *x, const ip_list_t *B, const ip_list_t *A, int l
             if (LA_ON(laOn, o->law)) { float lm[16]; ip_la_mul(lm, IP_AMVP(o, &A->ops[o->match]), laM[o->law - 1]); memcpy(r, lm, 64); } /* W376, W394 */
             else { memcpy(r, IP_AMVP(o, &A->ops[o->match]), 64); } /* W317 rzm */
             memcpy(r + 64, &t, 4);
+            { float ia = o->rq ? 0.0f : ia_alerp_a(B, o, &A->ops[o->match]); memcpy(r + 68, &ia, 4); } /* W594 Farbe/UV zur Phase t */
             if (last1 == 0xFFFFFFFFu || memcmp(r, p1, 80) != 0) {
                 memcpy(d + (size_t)n * IP_RING_SLOT, r, 80);
                 memcpy(p1, r, 80);

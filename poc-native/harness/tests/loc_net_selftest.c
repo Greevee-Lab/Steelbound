@@ -6215,6 +6215,20 @@ static void t_netrep(void)
     loctun_netrep_test(t, 2, 1500, 0, 0, NULL, out, sizeof out);
     CHECK(strstr(out, "\"end\":\"peer_lost\"") && strstr(out, "\"plb\":1") && strstr(out, "\"plh\":0"),
           "W521: BYE eines Mitspielers -> peer_lost mit plb 1");
+    CHECK(!strstr(out, "\"ls\":"), "W577: ohne Lockstep-Netzmodus kein Feld ls");
+    /* W577 NET-JITTER: Lockstep-Match - Aufhol-Phasen, Sekunden im Aufholen, Pufferwechsel, Beinahe-Rauswuerfe als
+     * Differenz seit Matchbeginn (Stand vorher zaehlt nicht), nur Zahlen */
+    loctun_netrep_test(t, 23, 1, 4, 100, "up", out, sizeof out);
+    loctun_netrep_test(t, 1, 1, 400, 1, NULL, out, sizeof out);
+    loctun_netrep_test(t, 2, 1500, 0, 0, NULL, out, sizeof out);
+    loctun_netrep_test(t, 23, 1, 2, 50, "up", out, sizeof out);
+    loctun_netrep_test(t, 23, 1, 0, 0, "dn", out, sizeof out);
+    loctun_netrep_test(t, 23, 1, 0, 0, "near", out, sizeof out);
+    loctun_netrep_test(t, 1, 0, 400, 1, NULL, out, sizeof out);
+    loctun_netrep_test(t, 2, 1500, 0, 0, NULL, out, sizeof out);
+    CHECK(strstr(out, "\"nm\":\"ls_auto\",\"ls\":[2,3,1,1,1]") && !nr_private(out),
+          "W577: Match-Bericht mit Lockstep-Feld ls (Differenz seit Matchbeginn)");
+    loctun_netrep_test(t, 23, 0, 0, 0, NULL, out, sizeof out); /* Netzmodus wieder unbekannt */
     loctun_netrep_test(t, 5, 0, 0, 0, NULL, out, sizeof out);
     loctun_netrep_test(t, 2, 1500, 0, 0, NULL, out, sizeof out);
     CHECK(strstr(out, "\"kind\":\"lobby\"") && strstr(out, "\"end\":\"left\"") && !nr_private(out),

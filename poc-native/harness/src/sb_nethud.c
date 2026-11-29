@@ -316,6 +316,13 @@ static void nh_sample(void)
                 if (ltk) nh_lw("ovl.nh_ls_tk", d, 32);
                 nh_lw("ovl.nh_lsarb", f, 96);
                 nh_add(&x, ll >= 5, f, ll, ll * 50, c, d);
+                { /* W577 NET-JITTER: Aufholen laeuft (Tempo, 200 = Original x2) */
+                    int pace = 200;
+                    if (loc_lsarb_hud_catchup(&pace)) {
+                        nh_lw("ovl.nh_ls_cu", f, 96);
+                        nh_add(&x, 1, f, pace / 100, pace % 100);
+                    }
+                }
             }
         }
         /* Rollbacks/s, Tiefe, Vorhersage, Vorsprung (nur Rollback-Modus) */

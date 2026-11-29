@@ -240,4 +240,145 @@ void paint_tools(void)
         label(F_SMALL, LT(kTools[k].text), CX0 + 18, y + 44, CW - 36 - 160, 56, C_DIM);
         n++;
     }
+    texc_paint(CY0 + n * (TL_CARD_H + 12));
+}
+
+/* ------------------------------------------------------------------ Collect textures (W582) */
+/* W582 TEX-DUMP-REAL: Hilfsfunktion fuer eigene Texturpakete (Texture Studio). Der Knopf schaltet tex_dump nur fuer den
+ * naechsten Start des gewaehlten Spiels ein (Zusatz-Kette tex_dump=1;tex_dump_dir=<Ordner>, nie user.cfg); beim Start
+ * faellt der Merker zurueck, die Sitzung danach sammelt also nicht mehr. Merker nur im Speicher (Launcher zu = aus).
+ * Ordner: <Datenordner>\texture_dump (Profil/portabel), sonst <Client>\texture_dump - nie relativ. Der Client legt
+ * SB unter dump\, LoC unter loc\dump\ ab (das Texture Studio findet beide, wenn man diesen Ordner waehlt). */
+static int g_texc_arm[LGAME_N];
+
+void texc_dir(char *out, size_t cap)
+{
+    char acp[1024], base[1100];
+    if (sb_userdata_path_peek(SB_UD_ROOT, acp, sizeof acp) == 1) {
+        u8_from_acp(acp, base, sizeof base);
+    } else {
+        strcpy_s(base, sizeof base, g_client_dir);
+    }
+    _snprintf_s(out, cap, _TRUNCATE, "%s\\texture_dump", base);
+}
+
+int texc_armed(int game)
+{
+    return game >= 0 && game < LGAME_N && g_texc_arm[game];
+}
+
+/* Zusatz-Kette fuer den Start von game (SB: do_start_ex, LoC: loctab_start); der Merker faellt erst nach erfolgreichem
+ * Start (texc_started), Trockenlauf/Shot/Startfehler lassen ihn stehen. Rueckgabe 1 = angehaengt.
+ * Pfad: ';' als "\;" (hcfg_apply_set), ACP wie hdd_root. */
+int texc_set_append(char *set, size_t cap, int game)
+{
+    char d[1100], acp[1100];
+    size_t n, i;
+    if (!texc_armed(game)) {
+        return 0;
+    }
+    texc_dir(d, sizeof d);
+    u8_to_acp(d, acp, sizeof acp);
+    n = strlen(set);
+    _snprintf_s(set + n, cap - n, _TRUNCATE, "%stex_dump=1;tex_dump_dir=", n ? ";" : "");
+    n = strlen(set);
+    for (i = 0; acp[i] && n + 3 < cap; i++) {
+        if (acp[i] == ';') {
+            set[n++] = '\\';
+        }
+        set[n++] = acp[i];
+    }
+    set[n] = '\0';
+    return 1;
+}
+
+void texc_arm(int game, int on) /* Shot-Zustaende texc_on / loc_texc_on */
+{
+    if (game >= 0 && game < LGAME_N) {
+        g_texc_arm[game] = on ? 1 : 0;
+    }
+}
+
+void texc_started(int game)
+{
+    if (texc_armed(game)) {
+        g_texc_arm[game] = 0; /* nur diese Sitzung */
+        texc_relabel();
+    }
+}
+
+/* Knoepfe der Karte: Lage haengt vom Spiel ab (LoC: unter dem Abzeichen-Editor). */
+static int texc_card_y(void)
+{
+    return CY0 + (g_game == LGAME_LOC ? 1 : 0) * (TL_CARD_H + 12);
+}
+
+void texc_layout(void)
+{
+    static const int ids[2] = { ID_TEXC_ARM, ID_TEXC_OPEN };
+    int k, y = texc_card_y();
+    for (k = 0; k < 2; k++) {
+        uictl_t *u = ui_find(ids[k]);
+        int want = y + 40 + k * 38;
+        if (u && u->y != want) {
+            u->y = want;
+            ui_place(u);
+        }
+    }
+}
+
+void texc_relabel(void)
+{
+    ui_settext(ctl(ID_TEXC_ARM), LT(texc_armed(g_game) ? "gui.texc_btn_off" : "gui.texc_btn_on"));
+    ui_settext(ctl(ID_TEXC_OPEN), LT("gui.texc_open"));
+}
+
+void texc_paint(int y)
+{
+    char t[1400], d[1100];
+    int on = texc_armed(g_game);
+    card(CX0, y, CW, TEXC_CARD_H, LT("gui.texc_title"));
+    label(F_SMALL, LT("gui.texc_txt"), CX0 + 18, y + 44, CW - 36 - 196, 58, C_DIM);
+    if (on) {
+        strcpy_s(t, sizeof t, LT("gui.texc_on"));
+    } else {
+        if (g_o.shot != 0) { /* Shots/Belege: nie der echte Pfad (Benutzername), bereinigtes Beispiel */
+            strcpy_s(d, sizeof d, "%LOCALAPPDATA%\\SB-Preservation\\texture_dump");
+        } else {
+            texc_dir(d, sizeof d);
+        }
+        _snprintf_s(t, sizeof t, _TRUNCATE, LT("gui.texc_off"), d);
+    }
+    label1(F_TINY, t, CX0 + 18, y + 108, CW - 36 - 196, 16, on ? C_OK : C_FAINT);
+}
+
+int texc_command(int id, int code)
+{
+    if (id != ID_TEXC_ARM && id != ID_TEXC_OPEN) {
+        return 0;
+    }
+    if (code != BN_CLICKED) {
+        return 1;
+    }
+    if (id == ID_TEXC_ARM) {
+        char t[300];
+        g_texc_arm[g_game] = !g_texc_arm[g_game];
+        _snprintf_s(t, sizeof t, _TRUNCATE, LT(g_texc_arm[g_game] ? "gui.texc_st_on" : "gui.texc_st_off"),
+                    g_game == LGAME_LOC ? "Line of Contact" : "Steel Battalion");
+        set_status_k(t, 1);
+        texc_relabel();
+    } else {
+        char d[1100];
+        wchar_t w[1100];
+        texc_dir(d, sizeof d);
+        if (g_o.shot != 0) { /* Test/Shot: nie ein Explorer-Fenster, nichts anlegen */
+            printf("[open] %s\n", d);
+            return 1;
+        }
+        lcfg_mkdir_p(d);
+        u8_to_w(d, w, 1100);
+        ShellExecuteW(g_hwnd, L"open", w, NULL, NULL, SW_SHOWNORMAL);
+    }
+    redraw_all();
+    return 1;
 }

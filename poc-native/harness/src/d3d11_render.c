@@ -752,6 +752,10 @@ void sb_render_init(void)
     wc.hInstance = GetModuleHandleA("sb_emu.dll");
     wc.lpszClassName = L"SB_NATIVE";
     wc.hCursor = LoadCursorA(NULL, IDC_ARROW);
+    /* W585 ICONS: Spiel-Icon fuer Titelleiste/Taskleiste/Alt+Tab aus sb_emu.dll (sb_game_win.ico,
+     * Ressource 1) - die Ressourcen von sb_ldr.exe sind zur Laufzeit nicht lesbar (Header-Swap,
+     * s. o.). Kleine Groesse je DPI waehlt Windows selbst aus derselben Ressource (hIconSm leer). */
+    wc.hIcon = LoadIconA(wc.hInstance, MAKEINTRESOURCEA(1));
     RegisterClassW(&wc);
     /* A6 ui_thread: Fenster gehoert dem UI-Thread (erzeugt+pumpt dort).
      * Alter Pfad (0): Loader erzeugt, Present + Pump-Thread pumpen. */

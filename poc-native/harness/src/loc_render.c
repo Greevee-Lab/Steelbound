@@ -553,7 +553,7 @@ int loc_render_post_scene(void)
 {
     extern int loc_mouse_mission(void); /* loc_pad.c */
     static int last = -1;
-    unsigned rep = 0, ec = 0, el = 0;
+    unsigned rep = 0, ec = 0, el = 0, ek = 0;
     int m, s;
     if (!g_sba_loc) { return 0; }
     m = loc_mouse_mission();
@@ -561,10 +561,15 @@ int loc_render_post_scene(void)
         rep = *(volatile const unsigned *)(uintptr_t)0x306BA8u;
         ec = *(volatile const unsigned *)(uintptr_t)LPS_END_CTR; /* W509: Missionsende-Zaehler (nur lesen) */
         el = *(volatile const unsigned *)(uintptr_t)LPS_END_LEN;
-    } __except (EXCEPTION_EXECUTE_HANDLER) { rep = 0; ec = 0; el = 0; }
-    s = lps_scene(m, ec, el, rep); /* W509 DEBRIEF-BLOOM: nach dem Missionsende (Debriefing) keine Cockpit-Szene */
+        ek = *(volatile const unsigned *)(uintptr_t)LPS_END_KIND; /* W581: Art des Endes (Ende ohne Abblende) */
+    } __except (EXCEPTION_EXECUTE_HANDLER) { rep = 0; ec = 0; el = 0; ek = 0; }
+    /* W509 DEBRIEF-BLOOM: nach dem Missionsende (Debriefing) keine Cockpit-Szene; W581 LOC-MENU-BLOOM: auch nach
+     * einem Ende ohne Abblende (Abmelden, Herausnehmen, Verbindungsfehler) - sonst Enhanced-Effekte auf allen Menues
+     * bis zur naechsten Mission */
+    s = lps_scene(m, ec, el, ek, rep);
     if (s != last) {
-        HLOG_I("LOCPOST: Szene %d -> %d (Mission=%d Ende=%u/%u Replay=%u f=%u)", last, s, m, ec, el, rep, g_present_no);
+        HLOG_I("LOCPOST: Szene %d -> %d (Mission=%d Ende=%u/%u Art=%u Replay=%u f=%u)", last, s, m, ec, el, ek, rep,
+               g_present_no);
         last = s;
     }
     return s;

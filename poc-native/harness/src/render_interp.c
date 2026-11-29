@@ -343,6 +343,7 @@ int sb_interp_swap(void)
             } else
             L->pair_ok = ip_match(A, L, log);
             L->prevser = A->serial;
+            if (IA_MIRROR_ON()) { ia_hist_fill(ip_nhist >= 2 ? &g_ipl[ip_hist[ip_nhist - 2]] : NULL, A, L); } /* W594: Verlauf N-2 */
             if (g_cfg.fxr_diag) { /* DIAG(REM-FX,W133): Zuordnung der Effekt-Draws */
                 unsigned q;
                 for (q = 0; q < L->nops; q++) {
@@ -503,6 +504,7 @@ int sb_interp_swap(void)
     sb_ctx_leave();
     if (ip_live) { ip_poll(); }
     if (g_cfg.interp_diag >= 1 && st_ticks >= 300u) { sb_ctx_enter(); ip_stat_log(); sb_ctx_leave(); } /* W138: Zaehler auch vom Takt-Thread */
+    if (g_cfg.interp_audit) { sb_ctx_enter(); ia_audit_swap(); sb_ctx_leave(); } /* W594 INTERP-ALL */
     return took;
 }
 

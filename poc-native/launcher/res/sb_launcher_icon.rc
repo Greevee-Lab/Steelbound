@@ -1,0 +1,3 @@
+// W585 ICONS: Programm-Icon von sb_launcher.exe (Explorer, Fensterklasse SbLauncher2, Taskleiste).
+// Abgewandelte Fassung (Amber) des Spiel-Icons; erzeugt von tools/icons/make_icons.py.
+1 ICON "sb_launcher.ico"

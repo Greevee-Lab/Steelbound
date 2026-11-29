@@ -20,7 +20,7 @@ BEGIN
             VALUE "FileDescription", "@SB_VI_DESC@"
             VALUE "FileVersion", "@SB_VI_STR@"
             VALUE "InternalName", "@SB_VI_INTERNAL@"
-            VALUE "LegalCopyright", "Copyright (C) 2026 Steelbound (https://steelbound.dev). PolyForm Noncommercial License 1.0.0, see LICENSE."
+            VALUE "LegalCopyright", "Copyright (C) 2026 Steelbound (https://steelbound.dev). Free software under the GNU GPL v3 or later, see LICENSE."
             VALUE "OriginalFilename", "@SB_VI_ORIG@"
             VALUE "ProductName", "Steelbound"
             VALUE "ProductVersion", "@SB_VI_STR@"

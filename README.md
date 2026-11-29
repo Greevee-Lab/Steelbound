@@ -12,7 +12,7 @@ modern hardware. It is a launcher and a client for **your own copy** of the
 game — an Xbox high-level-emulation layer (32-bit, D3D8 → D3D11) plus a
 starter application. No game content is included or distributed.
 
-This repository is source-available (see [License](#license)). It is not an
+Steelbound is free software under the GNU GPL v3 or later (see [License](#license)). It is not an
 official product and is not affiliated with Capcom or Microsoft.
 
 ## Support the project
@@ -269,25 +269,30 @@ cmake --build poc-native/launcher/build-community --config Release
 
 ## License
 
-My own code is **source-available** under the **PolyForm Noncommercial
-License 1.0.0** (see `LICENSE`). In short, and without replacing the
-license text:
+Copyright (C) 2026 Sebastian Graeser (https://steelbound.dev)
 
-- free noncommercial use and modification by the community;
-- no commercial use by third parties without the author's written permission
-  (see `COMMERCIAL.md`);
-- voluntary donations to the author change nothing about the license
-  (see `DONATE.md`).
-
-“Source-available” is deliberate: this license is not OSI-approved, so this
-is not called “Open Source”.
+Steelbound is **free software**: my own code is licensed under the
+**GNU General Public License, version 3 or (at your option) any later version** (SPDX: `GPL-3.0-or-later`, full text in `LICENSE`). You may use,
+study, share and change it, also commercially; if you distribute it or a
+changed version, you must pass on the source code under the same license.
+It comes **without any warranty**.
 
 - The `.sbpack` format specification (`PACK_FORMAT.md`) is openly documented
   under **CC BY 4.0**, so anyone can build their own tools for it.
-- Bundled or referenced third-party components keep their own licenses;
-  see `THIRD_PARTY.md`.
-- Contributions by third parties require a rights agreement; see
-  `CONTRIBUTING.md` (draft, pending legal review).
+- Bundled third-party code keeps its own license (BearSSL: MIT); see
+  `THIRD_PARTY.md`.
+- The screenshot `assets/cockpit.jpg` shows the original game. It is only
+  here to illustrate this page and is **not** covered by the GPL.
+- Contributions are accepted under the same license with a sign-off
+  (Developer Certificate of Origin); see `CONTRIBUTING.md`.
+- Voluntary donations change nothing about the license (see `DONATE.md`).
+
+## Code signing policy
+
+Official releases are signed with an Open Source Code Signing certificate
+from [Certum](https://www.certum.eu) (first signed release after 0.7.0). What
+is signed, how releases are built and who is in the team:
+[CODE_SIGNING.md](CODE_SIGNING.md).
 
 ## Legal notice
 

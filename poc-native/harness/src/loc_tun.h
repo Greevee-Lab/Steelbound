@@ -316,6 +316,9 @@ typedef struct loctun_game_info {
     unsigned st_gh[5], st_holds, st_ok, st_cap;
     int nm; /* W562: Netzmodus der letzten Mission: 0 unbekannt, 1 Lockstep (Auto), 2 Lockstep (Spieler aus), 3 Lockstep
              * (Rueckfall: Aushandlung gescheitert), 4 Rollback, 5 Rollback beendet (Freilauf) */
+    /* W577 NET-JITTER (Zaehler seit Prozessstart, Bericht bildet die Differenz je Match; nur Lockstep-Netzwerte):
+     * Aufhol-Phasen, Bilder im Aufholen, Pufferwechsel rauf/runter, Beinahe-Rauswuerfe */
+    unsigned ls_cu_n, ls_cu_f, ls_up, ls_dn, ls_near;
 } loctun_game_info;
 typedef int (*loctun_game_fn)(loctun_game_info *o);
 void loctun_set_game_fn(loctun *t, loctun_game_fn fn);

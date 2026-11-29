@@ -8,3 +8,8 @@ void loc_lsarb_reg_entry(void);
 /* F3-Overlay: 1 = Lockstep-Mission laeuft (letzter Tick < 2 s), mode 1 = neuer Regler, lead = Vorlauf in Ticks,
  * tk = 1 wenn wir Taktgeber sind */
 int loc_lsarb_hud(int *mode, int *lead, int *tk);
+/* W577 F3: 1 = gerade Aufholen (Phase aktiv), *pace = Tempo in Prozent (200 = Original x2) */
+int loc_lsarb_hud_catchup(int *pace);
+/* W577 Netzbericht: Zaehler seit Prozessstart (Aufhol-Phasen, Bilder im Aufholen, Pufferwechsel rauf/runter,
+ * Beinahe-Rauswuerfe); nur Zahlen, keine Eingaben. Ohne Lockstep-Mission alle 0. */
+void loc_lsarb_counters(unsigned out[5]);

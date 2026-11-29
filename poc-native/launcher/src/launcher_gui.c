@@ -1527,6 +1527,9 @@ static void on_command_inner(int id, int code)
     if (orig_command(id, code)) { /* W278 ORIG-FLAG: Back to original, Einmal-Start */
         return;
     }
+    if (texc_command(id, code)) { /* W582: Tools > Collect textures */
+        return;
+    }
     switch (id) {
     case ID_MIN:
         ShowWindow(g_hwnd, SW_MINIMIZE);
@@ -1847,6 +1850,7 @@ static void on_command_inner(int id, int code)
     case ID_GFX_TEX:
     case ID_AAMODE:
     case ID_MONFX: /* W252: "Aus" = monitor_fx 0 (Preset Klare Sicht) */
+    case ID_GFX_MGLOW: /* W588: Menue-Leuchten (LoC; Enhanced/Vivid verlangen an -> sonst Benutzerdefiniert) */
         if (code == CBN_SELCHANGE && !g_updating) {
             lgp_mask_t lock = gfx_lock_now();
             int sel = ComboBox_GetCurSel(ctl(id));
@@ -1871,6 +1875,7 @@ static void on_command_inner(int id, int code)
                     g_monfx_glitch = kMonFx[sel][1];
                 }
                 break;
+            case ID_GFX_MGLOW: g_gfx.loc_menu_glow = sel ? 1 : 0; break;
             default: if (sel <= 3) { g_gfx.shx[LSHX_AA] = sel; } break;
             }
             gfx_sync_ui();
@@ -1879,6 +1884,8 @@ static void on_command_inner(int id, int code)
                 gfx_state_name(&g_gfx, nm, sizeof nm);
                 _snprintf_s(m, sizeof m, _TRUNCATE, LT("gui.rule_c_shader"), nm);
                 set_status_undo(m, &before);
+            } else if (id == ID_GFX_MGLOW) { /* W588 */
+                set_status(LT(g_gfx.loc_menu_glow ? "gui.mglow_on" : "gui.mglow_off"));
             }
             ui_refresh_visibility();
             redraw_all();
@@ -2722,7 +2729,13 @@ int gui_init(const char *client_override)
     wc.hInstance = GetModuleHandleW(NULL);
     wc.lpszClassName = L"SbLauncher2";
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
-    wc.hIcon = LoadIcon(NULL, IDI_APPLICATION);
+    /* W585 ICONS: Programm-Icon (res/sb_launcher.ico, Ressource 1). Klassen-Icon genuegt fuer
+     * Titelleiste, Taskleiste und Alt+Tab: ohne hIconSm sucht Windows die kleine Groesse je DPI
+     * selbst in derselben Icon-Ressource (LoadIcon behaelt den Ressourcenbezug). */
+    wc.hIcon = LoadIconA(wc.hInstance, MAKEINTRESOURCEA(1));
+    if (!wc.hIcon) {
+        wc.hIcon = LoadIcon(NULL, IDI_APPLICATION);
+    }
     if (!RegisterClassW(&wc)) {
         return 0;
     }
@@ -2905,6 +2918,8 @@ static const struct {
     { "loc_empty", "", 0 },
     { "loc_ok", "", 0 },
     { "loc_packs", "", 0 }, /* W556 LTX: LoC-Packs (Liste aus SB_PACKS_DIR/loc/packs.json); W572: --ui-shot packs */
+    { "texc_on", "", 0 },     /* W582: Tools > Collect textures an (SB) */
+    { "loc_texc_on", "", 0 }, /* W582: dasselbe im LoC-Bereich */
     /* W573 LAUNCHER-TIDY: Grafik > Texturen Original | Packs, Packs-Seite inaktiv, Interface je Skin (nur Speicher) */
     { "loc_packs_off", "remaster=0;hd_textures=0", 0 }, /* wie loc_packs, Texturen = Original (Band, grau) */
     { "loc_packs_on", "remaster=1;hd_textures=1", 0 },  /* wie loc_packs, Texturen = Packs */
@@ -2917,6 +2932,7 @@ static const struct {
     { "loc_if_auto", "overlay_skin=0;overlay_scheme=5", 0 },   /* Auto mit Hinweis */
     { "loc_enh", "", 0 }, /* W465: wie loc_169 mit den Werten einer frischen LoC-Installation (Preset Enhanced) */
     { "loc_vivid", "", 0 }, /* W478: wie loc_enh mit Preset Enhanced Vivid */
+    { "loc_enh_mglow0", "", 0 }, /* W588: wie loc_enh, "Menu glow" aus (-> Benutzerdefiniert, Basis Enhanced) */
     { "loc_adv", "", 0 }, /* W427: wie loc_ok mit "Erweiterte Einstellungen zeigen" (gesperrte Zeilen sichtbar) */
     { "loc_hover", "", 0 }, /* W398: wie loc_ok, Maus auf dem inaktiven Spielnamen */
     { "loc_pg", "", 0 }, /* W402: LoC mit eigenen Werten (16:9, 1920x1080, 60 FPS) */
@@ -2967,6 +2983,7 @@ static const struct {
     { "loc_net_chatoff", "", 0 }, /* W473: Reiter "Lobby & chat", Chat und steelnet-Chat aus (abhaengige grau) */
     { "loc_net_lan", "", 0 },     /* W473: LAN-Modus (Karte Match: Verbindung LAN, Raum, Passwort) */
     { "loc_net_lanchat", "", 0 }, /* W473: LAN-Modus, Reiter "Lobby & chat" (steelnet grau) */
+    { "loc_net_ls", "", 0 },      /* W577 NET-JITTER: Reiter "Lockstep" (Aufholen, Puffer, Aussetzer) */
     { "loc_net_live", "", 0 },      /* W487/W501: Online mit Gamertag (System Link + Xbox Live, Kampagne) */
     { "loc_net_live_campx", "", 0 },   /* W491: Live bereit, Kampagnenserver nicht erreichbar */
     { "loc_net_live_campold", "", 0 }, /* W491: Live bereit, Launcher veraltet (Mindestversion 0.3.3) */
@@ -3023,9 +3040,10 @@ static void gui_apply_state(const char *name)
         w220_fixture(W220_ISO, 0);
         strcpy_s(g_s.game_image, sizeof g_s.game_image, W220_ISO);
     }
-    if (strcmp(name, "loc_enh") == 0 || strcmp(name, "loc_vivid") == 0) { /* W465: frische LoC-Installation - Preset
+    if (strncmp(name, "loc_enh", 7) == 0 || strcmp(name, "loc_vivid") == 0) { /* W465: frische LoC-Installation - Preset
                                                                                 * Enhanced (W478: Vivid), Raender Fade out (16:9) */
         lcfg_gfx_apply(&g_s, name[4] == 'v' ? LGP_VIVID : LGP_ENHANCED);
+        g_s.loc_menu_glow = strcmp(name, "loc_enh_mglow0") != 0; /* W588 */
         g_s.edge_mode = LGAME_LOC169_EDGE_MODE;
         g_s.edge_fade_width = LGAME_LOC169_EDGE_W;
         g_s.edge_fade_strength = LGAME_LOC169_EDGE_S;
@@ -3120,6 +3138,7 @@ static void gui_apply_state(const char *name)
             g_upd_res.rel.prerelease = 0; /* W301: Betas ab 0.2.0 sind normale Releases */
         }
     }
+    texc_arm(g_game, strcmp(name, "texc_on") == 0 || strcmp(name, "loc_texc_on") == 0); /* W582 */
     for (i = 0; i < (int)(sizeof kStates / sizeof kStates[0]); i++) {
         if (strcmp(name, kStates[i].name) == 0) {
             lcfg_apply_set(&g_s, kStates[i].set);

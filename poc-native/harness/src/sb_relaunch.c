@@ -50,7 +50,7 @@ static int g_wait_res = -1;      /* 0 = beendet, 1 = Zeitablauf, 2 = kein Handle
 static int g_have_pos;
 static int g_pos_x, g_pos_y;
 static wchar_t g_cwd[MAX_PATH + 1];
-static char g_set[512];          /* SB_RELAUNCH_SET (Kind) */
+static char g_set[1024];         /* SB_RELAUNCH_SET (Kind; W590: Platz fuer overlay_test_child) */
 static char g_from[260];         /* SB_RELAUNCH_FROM (Kind, nur Log) */
 
 #define RL_WAIT_MAX_MS 30000u    /* Elternprozess-Ende abwarten (hoechstens) */
@@ -174,7 +174,7 @@ static void rl_exit(const char *why)
 /* Zustand fuer das Kind in die eigene Umgebung (CreateProcess erbt sie). */
 static void rl_env(const char *path, int left)
 {
-    char b[600];
+    char b[1024];
     HWND hw = sb_render_hwnd();
     int wm = g_cfg.window_hidden ? -1 : sb_winmode_current();
     _snprintf_s(b, sizeof b, _TRUNCATE, "%d", g_child + 1);
@@ -200,6 +200,11 @@ static void rl_env(const char *path, int left)
     if (g_cfg.mission_autostart >= 0) { /* W272: Teststart nur im ersten Prozess (Testordner bleibt) */
         size_t k = strlen(b);
         _snprintf_s(b + k, sizeof b - k, _TRUNCATE, "%smission_autostart=-1", k ? ";" : "");
+    }
+    if (g_cfg.overlay_test_child[0]) { /* TEST(W590): eigenes Testskript fuer das Kind (Kette ueber den Neustart) */
+        size_t k = strlen(b);
+        _snprintf_s(b + k, sizeof b - k, _TRUNCATE, "%soverlay_test=%s;overlay_test_child=", k ? ";" : "",
+                    g_cfg.overlay_test_child);
     }
     if (wm >= 0 && wm != g_cfg.window_mode) {
         size_t k = strlen(b);

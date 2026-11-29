@@ -44,7 +44,9 @@ typedef struct {
     uint8_t log_x[6000];   /* Tick -> Zusatzrahmen angewandt */
 } mcl;
 
-typedef struct { int owd, jit, spike_t0, spike_t1, spike_ms, phase_b, rtt_meas, pb; } mlink; /* pb = Takt B (ms, 0 = 50) */
+typedef struct { int owd, jit, spike_t0, spike_t1, spike_ms, phase_b, rtt_meas, pb, per, per_len, per_ms, loss_pm; } mlink;
+/* pb = Takt B (ms, 0 = 50); W577: per/per_len/per_ms = alle per ms eine kurze Spitze (per_len ms lang +per_ms) */
+static int s_m_calm; /* W577: Modell mit loc_ls_calm=1 (add_eps 2 in 600 Ticks) */
 
 static u32 s_mr = 0x2468ACE1u;
 static int mrnd(int n)
@@ -66,6 +68,8 @@ static void m_send(mcl *C, int me, mcl *O, const mlink *k, int now, u32 flags)
     C->q[me][C->qt[me]++ % MQ] = f; /* eigener Ring sofort */
     a = now + k->owd + mrnd(k->jit + 1);
     if (now >= k->spike_t0 && now < k->spike_t1) a += k->spike_ms;
+    if (k->per > 0 && (now % k->per) < k->per_len) a += k->per_ms;
+    if (k->loss_pm > 0 && mrnd(1000) < k->loss_pm) a += 2 * k->owd + 20; /* W577: Verlust -> Wiederholung nach ~RTT */
     if (a < s_last_arr[me]) a = s_last_arr[me]; /* TCP: Reihenfolge bleibt */
     s_last_arr[me] = a;
     f.arr = a;
@@ -158,6 +162,12 @@ static void m_run(const mlink *k, int new_a, int new_b, int ms, mres *r)
     B.newarb = new_b;
     lsarb_cfg_default(&A.cfg);
     lsarb_cfg_default(&B.cfg);
+    if (s_m_calm) {
+        A.cfg.add_eps = B.cfg.add_eps = 2;
+        A.cfg.eps_win = B.cfg.eps_win = 600;
+        A.cfg.ep_gap = B.cfg.ep_gap = 20;
+        A.cfg.ep_span = B.cfg.ep_span = 40;
+    }
     lsarb_reset(&A.st, &A.cfg);
     lsarb_reset(&B.st, &B.cfg);
     delay0 = (k->owd < 100 ? 100 : k->owd) / 50; /* clamp(Ping = RTT/2, 100, 5000)/50 */
@@ -182,6 +192,190 @@ static void m_run(const mlink *k, int new_a, int new_b, int ms, mres *r)
     for (i = 0; i < (int)r->ticks && i < 6000; i++) {
         if (A.log_set[i] != B.log_set[i] || A.log_x[i] != B.log_x[i]) { r->same = 0; break; }
         r->xa += A.log_x[i];
+    }
+}
+
+/* W577 NET-JITTER: Aufhol-Tempo je Bild, Pufferwechsel-Zaehler, Optionen */
+static void unit_w577(void)
+{
+    lsarb_cu cu;
+    lsarb_bu bu;
+    lsarb_cfg c;
+    int f, x2 = 0, st, i;
+    lsarb_cfg_default(&c);
+    LCHECK(c.add_eps == 1 && c.eps_win == 600, "W577: Standard add_eps/eps_win falsch (%d/%d)", c.add_eps, c.eps_win);
+    LCHECK(lsarb_cfg_parse(&c, "add_eps=2,eps_win=150") == 0 && c.add_eps == 2 && c.eps_win == 150, "W577: add_eps/eps_win");
+    /* x1,25: 40 Bilder mit Aufholwunsch -> 10 Bilder mit zwei Schritten; zweiter Aufruf im selben Bild gleich */
+    lsarb_cu_reset(&cu);
+    for (f = 1; f <= LSARB_CU_ESC; f++) {
+        st = lsarb_cu_step(&cu, 125, (u32)f, 1);
+        LCHECK(lsarb_cu_step(&cu, 125, (u32)f, 1) == st && lsarb_cu_step(&cu, 125, (u32)f, 0) == st,
+               "W577: Aufrufe im selben Bild liefern verschiedene Schritte (Bild %d)", f);
+        if (st == 2) x2++;
+        if (f == 1) LCHECK(st == 2, "W577: erstes Bild einer Aufhol-Phase ohne Zusatzschritt");
+    }
+    LCHECK(x2 == 10 && cu.xsteps == 10u && cu.ph_n == 1u && cu.want_frames == 40u && cu.ph_max == 40u,
+           "W577: x1,25 ergab %d Doppelschritte (Phasen %u, Bilder %u)", x2, cu.ph_n, cu.want_frames);
+    /* lange Phase: Tempo steigt bis 200 (nach 2 s + 3 Stufen zu 1 s), danach jedes Bild zwei Schritte */
+    for (; f <= LSARB_CU_ESC + 4 * LSARB_CU_ESC_STEP; f++) lsarb_cu_step(&cu, 125, (u32)f, 1);
+    for (x2 = 0, i = 0; i < 20; i++, f++) x2 += lsarb_cu_step(&cu, 125, (u32)f, 1) == 2;
+    LCHECK(x2 == 20 && cu.pace_eff == 200, "W577: lange Aufhol-Phase nicht auf x2 gestiegen (%d/20, Tempo %d)", x2,
+           cu.pace_eff);
+    /* Phase endet erst nach LSARB_CU_GAP Bildern ohne Wunsch, danach neue Phase */
+    for (i = 0; i < LSARB_CU_GAP - 1; i++) lsarb_cu_step(&cu, 125, (u32)(f++), 0);
+    LCHECK(cu.on == 1, "W577: Phase endet zu frueh");
+    lsarb_cu_step(&cu, 125, (u32)(f++), 0);
+    LCHECK(cu.on == 0, "W577: Phase endet nicht");
+    lsarb_cu_step(&cu, 125, (u32)(f++), 1);
+    LCHECK(cu.ph_n == 2u, "W577: zweite Phase nicht gezaehlt");
+    /* Original (200): je Aufruf want ? 2 : 1, kein Guthaben */
+    lsarb_cu_reset(&cu);
+    LCHECK(lsarb_cu_step(&cu, 200, 7u, 1) == 2 && lsarb_cu_step(&cu, 200, 7u, 0) == 1 && lsarb_cu_step(&cu, 200, 8u, 1) == 2,
+           "W577: Tempo 200 entspricht nicht dem Original (0x1D0D4/0x1D232)");
+    lsarb_cu_reset(&cu);
+    for (f = 1; f <= 40; f++) lsarb_cu_step(&cu, 200, (u32)f, 1);
+    LCHECK(cu.xsteps == 40u, "W577: Tempo 200 zaehlt %u statt 40 Zusatzschritte", cu.xsteps);
+    /* Pufferwechsel: erst nach LSARB_BU_HOLD Ticks auf dem neuen Wert; kurzes Zucken zaehlt nicht */
+    memset(&bu, 0, sizeof bu);
+    lsarb_bu_step(&bu, 3);
+    for (i = 0; i < 5; i++) lsarb_bu_step(&bu, 4);
+    for (i = 0; i < 20; i++) lsarb_bu_step(&bu, 3);
+    LCHECK(bu.up == 0u && bu.dn == 0u, "W577: kurzes Zucken als Pufferwechsel gezaehlt");
+    for (i = 0; i < LSARB_BU_HOLD; i++) lsarb_bu_step(&bu, 5);
+    for (i = 0; i < LSARB_BU_HOLD; i++) lsarb_bu_step(&bu, 4);
+    LCHECK(bu.up == 1u && bu.up_t == 2u && bu.dn == 1u && bu.dn_t == 1u && bu.stable == 4,
+           "W577: Pufferwechsel %u(+%u)/%u(-%u) L=%d", bu.up, bu.up_t, bu.dn, bu.dn_t, bu.stable);
+    { /* bf_all: Rauf wegen der Untergrenze 20 s nach einem Runter verdoppelt die Sperre (Pendel), alt nicht */
+        int h;
+        for (h = 0; h < 2; h++) {
+            lsarb_st s3;
+            lsarb_ovars o3;
+            lsarb_in in3;
+            lsarb_out ou;
+            int t, drop_t = -1, add_t = -1;
+            lsarb_cfg_default(&c);
+            c.bf_all = h;
+            lsarb_reset(&s3, &c);
+            memset(&o3, 0, sizeof o3);
+            lsarb_need_update(&s3, &c, 266); /* Untergrenze 4 */
+            memset(&in3, 0, sizeof in3);
+            in3.npl = 2;
+            in3.mask = 3;
+            in3.self = in3.local = 0;
+            in3.q[1] = 3;
+            for (t = 1; t <= 700; t++) {
+                in3.tick = (u32)t;
+                in3.q[0] = drop_t < 0 ? 5 : (t < drop_t + 400 ? 4 : 3); /* Ueberhang -> Rahmen weg; 20 s spaeter Absacken */
+                lsarb_tk_step(&c, &s3, &o3, &in3, &ou);
+                if ((ou.flags_or & LSARB_F_DROP) && drop_t < 0) drop_t = t;
+                if ((ou.flags_or & LSARB_F_EXTRA) && add_t < 0 && drop_t > 0) add_t = t;
+            }
+            LCHECK(drop_t > 0 && add_t == drop_t + 400, "W577 bf_all=%d: Ablauf (Runter %d, Rauf %d)", h, drop_t, add_t);
+            LCHECK(h ? (s3.hold == 2 * c.hold0 && s3.n_bf == 1u) : (s3.hold == c.hold0 && s3.n_bf == 0u),
+                   "W577 bf_all=%d: Sperre %d (Verdopplungen %u)", h, s3.hold, s3.n_bf);
+        }
+    }
+    { /* ep_gap: ein kurzer Aussetzer staut beim Nachliefern mehrmals (Stau bei Tick 100, 105, 110) - mit ep_gap 20 eine
+       * Phase (kein Zusatzrahmen), mit ep_gap 1 drei Phasen (Zusatzrahmen); anhaltender Stau (> ep_span) hebt an */
+        int h;
+        for (h = 0; h < 3; h++) {
+            lsarb_st s4;
+            lsarb_ovars o4;
+            lsarb_in in4;
+            lsarb_out ou;
+            int t, adds = 0;
+            u32 stall = 0;
+            lsarb_cfg_default(&c);
+            c.add_eps = 2;
+            c.ep_gap = h ? 20 : 1;
+            c.ep_span = 40;
+            lsarb_reset(&s4, &c);
+            memset(&o4, 0, sizeof o4);
+            lsarb_need_update(&s4, &c, 266); /* Untergrenze 4 */
+            memset(&in4, 0, sizeof in4);
+            in4.npl = 2;
+            in4.mask = 3;
+            in4.self = in4.local = 0;
+            in4.q[0] = 4;
+            in4.q[1] = 2;
+            for (t = 1; t <= 300; t++) {
+                in4.tick = (u32)t;
+                if (t == 100 || t == 105 || t == 110 || (h == 2 && t > 110 && t < 200 && t % 5 == 0)) stall += 3;
+                in4.stall_total = stall;
+                lsarb_tk_step(&c, &s4, &o4, &in4, &ou);
+                if (ou.flags_or & LSARB_F_EXTRA) adds++;
+            }
+            if (h == 0) LCHECK(adds >= 1, "W577 ep_gap 1: drei Phasen ohne Zusatzrahmen");
+            else if (h == 1) LCHECK(adds == 0 && s4.n_calm >= 1u, "W577 ep_gap 20: kurzer Aussetzer hob an (%d)", adds);
+            else LCHECK(adds >= 1, "W577 ep_gap 20: anhaltender Stau (> 2 s) ohne Zusatzrahmen");
+        }
+    }
+    { /* einzelner Aussetzer mit Absacken des Vorlaufs (Tick 100: Stau, L 3 statt 4 bis Tick 103): ruhig kein Zusatzrahmen,
+       * alt sofort; bleibt L danach unter der Untergrenze, hebt auch ruhig an */
+        int h;
+        for (h = 0; h < 3; h++) {
+            lsarb_st s5;
+            lsarb_ovars o5;
+            lsarb_in in5;
+            lsarb_out ou;
+            int t, adds = 0;
+            u32 stall = 0;
+            lsarb_cfg_default(&c);
+            if (h) {
+                c.add_eps = 2;
+                c.ep_gap = 20;
+                c.ep_span = 40;
+            }
+            lsarb_reset(&s5, &c);
+            memset(&o5, 0, sizeof o5);
+            lsarb_need_update(&s5, &c, 266); /* Untergrenze 4 */
+            memset(&in5, 0, sizeof in5);
+            in5.npl = 2;
+            in5.mask = 3;
+            in5.self = in5.local = 0;
+            in5.q[1] = 2;
+            for (t = 1; t <= 300; t++) {
+                in5.tick = (u32)t;
+                if (t == 100) stall += 5;
+                in5.stall_total = stall;
+                in5.q[0] = (t >= 100 && t <= 103) || (h == 2 && t >= 100) ? 3 : 4;
+                lsarb_tk_step(&c, &s5, &o5, &in5, &ou);
+                if (ou.flags_or & LSARB_F_EXTRA) adds++;
+            }
+            if (h == 0) LCHECK(adds >= 1, "W577 Absacken alt: kein Zusatzrahmen");
+            else if (h == 1) LCHECK(adds == 0 && s5.n_calm >= 1u, "W577 Absacken ruhig: Zusatzrahmen (%d)", adds);
+            else LCHECK(adds >= 1, "W577 Absacken ruhig, L bleibt darunter: kein Zusatzrahmen");
+        }
+    }
+    { /* low_hold: kurzes Absacken unter die Untergrenze (nach einem Stau) hebt nicht an, anhaltendes schon; 0 = sofort */
+        static const int kHold[2] = {0, 20};
+        int h;
+        for (h = 0; h < 2; h++) {
+            lsarb_st s2;
+            lsarb_ovars o2;
+            lsarb_in in2;
+            lsarb_out ou;
+            int t, first = -1;
+            lsarb_cfg_default(&c);
+            c.low_hold = kHold[h];
+            lsarb_reset(&s2, &c);
+            memset(&o2, 0, sizeof o2);
+            lsarb_need_update(&s2, &c, 266); /* Untergrenze 4 */
+            memset(&in2, 0, sizeof in2);
+            in2.npl = 2;
+            in2.mask = 3;
+            in2.self = in2.local = 0;
+            in2.q[1] = 3;
+            for (t = 1; t <= 60; t++) {
+                in2.tick = (u32)t;
+                in2.q[0] = (t <= 10 || (t > 15 && t <= 25)) ? 4 : 3; /* 5 Ticks drunter, dann 10 Ticks gut, dann dauerhaft */
+                lsarb_tk_step(&c, &s2, &o2, &in2, &ou);
+                if ((ou.flags_or & LSARB_F_EXTRA) && first < 0) first = t;
+            }
+            if (h == 0) LCHECK(first == 11, "W577 low_hold 0: Zusatzrahmen bei Tick %d statt sofort (11)", first);
+            else LCHECK(first == 26 + 20 && s2.n_low_held == 2u, "W577 low_hold 20: Zusatzrahmen bei Tick %d (erwartet 46), "
+                        "gehalten %u", first, s2.n_low_held);
+        }
     }
 }
 
@@ -228,6 +422,7 @@ static void unit_tests(void)
     in.self = in.local = 0;
     lsarb_tk_step(&c, &st, &ov, &in, &o);
     LCHECK(o.mask_clear == 0u && st.n_spike == 1u, "neu: Rauswurf oder Spitze nicht gezaehlt");
+    unit_w577();
 }
 
 static void scen(const char *name, const mlink *k, int ms, double lmax_new, double lmin_gain)
@@ -282,6 +477,60 @@ int lsarb_selftest(int *ok)
                ro.la, ro.sa, ro.ticks, ro.kicked ? "RAUSWURF" : "-", rn.la, rn.sa, rn.ticks, rn.kicked ? "RAUSWURF" : "-");
         /* Original im Modell nur zur Info: im echten Lauf (V5, loc_fields=4) hielt die Original-Regelung L ~3 */
         LCHECK(!rn.kicked && rn.la <= 7.0 && rn.same, "langsamer Mitspieler: neu Rauswurf oder Vorlauf %.2f > 7", rn.la);
+    }
+    { /* W577 NET-JITTER: seltene kurze Spitzen (alle 40 s 300 ms lang +350 ms) - die alte Regel hebt bei jeder Spitze an und
+       * senkt wieder (Schwingen), die ruhige Regel (loc_ls_calm=1) haelt den Puffer; wiederkehrende Spitzen (alle 12 s)
+       * gleicht auch die ruhige Regel aus; immer synchron, kein Rauswurf */
+        static const int per[2] = {40000, 12000};
+        int pi;
+        for (pi = 0; pi < 2; pi++) {
+            mres ra, rc, rcm;
+            memset(&k, 0, sizeof k);
+            k.owd = 100; k.jit = 6; k.phase_b = 23; k.rtt_meas = 212; k.per = per[pi]; k.per_len = 300; k.per_ms = 350;
+            m_run(&k, 1, 1, 240000, &ra);
+            s_m_calm = 1;
+            m_run(&k, 1, 1, 240000, &rc);
+            m_run(&k, 1, 0, 240000, &rcm); /* Mitspieler alt: nur der Taktgeber zaehlt */
+            s_m_calm = 0;
+            printf("  Spitzen alle %2d s       alt: L %.2f Stau %u/%u Zusatz %u | ruhig: L %.2f Stau %u/%u Zusatz %u%s",
+                   per[pi] / 1000, ra.la, ra.sa, ra.sb, ra.xa, rc.la, rc.sa, rc.sb, rc.xa, "\n");
+            LCHECK(ra.same && rc.same && rcm.same && !ra.kicked && !rc.kicked, "W577 Spitzen: abweichend oder Rauswurf");
+            LCHECK(rcm.xa == rc.xa && rcm.ticks == rc.ticks, "W577 Spitzen: Mitspieler-Schalter aenderte das Ergebnis");
+            if (pi == 0) {
+                LCHECK(rc.xa < ra.xa && rc.la < ra.la, "W577 seltene Spitzen: ruhig (Zusatz %u, L %.2f) nicht ruhiger als alt "
+                       "(%u, %.2f)", rc.xa, rc.la, ra.xa, ra.la);
+            } else {
+                LCHECK(rc.sa + rc.sb <= ra.sa + ra.sb + 30u, "W577 wiederkehrende Spitzen: ruhig deutlich mehr Stau "
+                       "(%u/%u vs. %u/%u)", rc.sa, rc.sb, ra.sa, ra.sb);
+            }
+        }
+    }
+    { /* W577: 1 % Verlust bei 200 ms (Wiederholung nach ~RTT) - ruhige Regel nicht mehr Stau, weniger Hin und Her */
+        mres ra, rc;
+        memset(&k, 0, sizeof k);
+        k.owd = 100; k.jit = 10; k.phase_b = 23; k.rtt_meas = 230; k.loss_pm = 10;
+        m_run(&k, 1, 1, 240000, &ra);
+        s_m_calm = 1;
+        m_run(&k, 1, 1, 240000, &rc);
+        s_m_calm = 0;
+        printf("  %-22s alt: L %.2f Stau %u/%u Zusatz %u | ruhig: L %.2f Stau %u/%u Zusatz %u%s", "Verlust 1 %, 200 ms",
+               ra.la, ra.sa, ra.sb, ra.xa, rc.la, rc.sa, rc.sb, rc.xa, "\n");
+        LCHECK(rc.same && !rc.kicked && rc.sa + rc.sb <= ra.sa + ra.sb + 10u && rc.xa <= ra.xa,
+               "W577 Verlust: ruhige Regel abweichend/Rauswurf/mehr Stau/mehr Zusatz (%u/%u Zusatz %u vs. %u/%u Zusatz %u)",
+               rc.sa, rc.sb, rc.xa, ra.sa, ra.sb, ra.xa);
+    }
+    { /* W577: echter Jitter (30 ms) - ruhige Regel muss weiter anheben, wenn es wiederholt staut */
+        mres ra, rc;
+        memset(&k, 0, sizeof k);
+        k.owd = 75; k.jit = 30; k.phase_b = 9; k.rtt_meas = 210;
+        m_run(&k, 1, 1, 240000, &ra);
+        s_m_calm = 1;
+        m_run(&k, 1, 1, 240000, &rc);
+        s_m_calm = 0;
+        printf("  %-22s alt: L %.2f Stau %u/%u Zusatz %u | ruhig: L %.2f Stau %u/%u Zusatz %u\n", "Jitter 30, ruhig",
+               ra.la, ra.sa, ra.sb, ra.xa, rc.la, rc.sa, rc.sb, rc.xa);
+        LCHECK(rc.same && !rc.kicked && rc.sa + rc.sb <= ra.sa + ra.sb + 20u,
+               "W577 Jitter: ruhige Regel abweichend/Rauswurf/mehr Stau (%u/%u vs. %u/%u)", rc.sa, rc.sb, ra.sa, ra.sb);
     }
     memset(&k, 0, sizeof k); /* wie Lauf V6: ab 40 s einfache Laufzeit 2,5 s (RTT 5000) */
     k.owd = 85; k.jit = 6; k.phase_b = 31; k.rtt_meas = 5018;

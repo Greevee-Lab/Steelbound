@@ -33,6 +33,7 @@
 #define LSARB_F_EXTRA 0x40000000u
 #define LSARB_F_DROP 0x10000000u
 #define LSARB_KICK_Q 45 /* Original-Grenze @0x1D31D */
+#define LSARB_BF_WIN 600 /* W577 bf_all: Hin und Her = Rauf binnen 30 s nach einem Runter (Pendel im Labor ~20 s) */
 
 typedef struct lsarb_cfg {
     int lmin, lmax;              /* Vorlauf-Grenzen in Ticks (Standard 2, 60) */
@@ -46,6 +47,19 @@ typedef struct lsarb_cfg {
     int fast_cd;                 /* Pause beim Abbau (10 = hoechstens 2 Rahmen/s) */
     int hold0, hold_max;         /* Sperrzeit Rahmen-weg nach Zusatzrahmen, waechst x2 bei Hin und Her (100, 1200) */
     int need_add_ms;             /* Untergrenze L = ceil((RTT+2*Jitter + need_add_ms)/100) (50); 0 = RTT nicht nutzen */
+    int add_eps, eps_win;        /* W577: Stau-Zusatzrahmen erst ab add_eps getrennten Stau-Phasen in eps_win Ticks
+                                  * (Standard 1 = alt; loc_ls_calm=1 setzt 2/600: eine einzelne Spitze hebt nicht an,
+                                  * wiederkehrende Spitzen (zweite binnen 30 s) wie bisher) */
+    int low_hold;                /* W577 DIAG (Standard 0): Zusatzrahmen wegen L unter der Untergrenze erst, wenn L low_hold Taktgeber-Ticks am
+                                  * Stueck darunter liegt (0 = sofort, alt; loc_ls_calm=1: 20 = 1 s). Nach einem Stau liest
+                                  * der Taktgeber L kurz eins zu niedrig - das loeste Rauf/Runter aus (Lauf V200) */
+    int bf_all;                  /* W577 DIAG: Sperrzeit fuer Rahmen weg waechst nach jedem Hin und Her (auch Zusatzrahmen wegen der
+                                  * Untergrenze, Fenster 30 s), nicht nur nach Stau-Zusatzrahmen (0 = alt, Standard; 1 liess
+                                  * den Vorlauf im Labor bis zur Kappe steigen) */
+    int ep_gap, ep_span;         /* W577: Stau-Ticks mit weniger als ep_gap Ticks Abstand gehoeren zu einer Phase (Standard 1 =
+                                  * nur direkt aufeinander folgende; loc_ls_calm=1: 20 = 1 s - ein kurzer Aussetzer staut beim
+                                  * Nachliefern mehrmals, Lauf Z_NSP). Die Zwei-Phasen-Regel haelt nur Phasen bis ep_span Ticks
+                                  * zurueck (0 = immer; calm: 40 = 2 s), anhaltender Verlust hebt wie bisher an */
 } lsarb_cfg;
 
 typedef struct lsarb_in {
@@ -79,7 +93,42 @@ typedef struct lsarb_st {
     uint32_t hn;
     uint8_t hr[LSARB_HIST], hs[LSARB_HIST];
     uint32_t n_add, n_add_rtt, n_drop, n_fast, n_spike; /* Entscheidungen; n_spike = qmax > 45 (Original haette entfernt) */
+    uint32_t n_calm;             /* W577: Stau-Zusatzrahmen, die die Phasen-Regel (add_eps) zurueckhielt */
+    uint32_t ep_t[8];            /* W577: Beginn der letzten Stau-Phasen (Tick), Ring */
+    uint32_t ep_n;
+    int in_ep;
+    uint32_t ep_first, ep_last;  /* W577: Beginn der laufenden Stau-Phase, letzter Stau-Tick */
+    int low_n;                   /* W577: Taktgeber-Ticks am Stueck mit L unter der Untergrenze */
+    uint32_t n_low_held;         /* W577: kurze Unterschreitungen ohne Zusatzrahmen */
+    uint32_t n_bf;               /* W577: Sperrzeit verdoppelt (Hin und Her erkannt) */
 } lsarb_st;
+
+/* W577 NET-JITTER: Aufholen (Original 0x1D232: [0x306944] = 2, wenn qmax-qmin > 1 und der eigene Ring der knappste ist)
+ * mit einstellbarem Tempo. Entscheidung je Bild (Bildzaehler [0x306A74] steigt einmal je Bild nach den Schritten,
+ * FUN_0002F100); alle Aufrufe im selben Bild liefern denselben Wert. pace 200 = Original (je Aufruf want ? 2 : 1).
+ * Sonst Guthaben: je Bild mit Aufholwunsch + (pace-100), ab 100 ein Bild mit zwei Schritten; das erste Bild einer Phase
+ * hat immer zwei Schritte (ein Tick Rueckstand wie im Original sofort). Nur lokales Tempo: jeder
+ * Tick wird genau einmal gerechnet, nur die Zahl der Ticks je Bild aendert sich (Simulation unveraendert). */
+#define LSARB_CU_GAP 10 /* Phase endet nach 10 Bildern ohne Aufholwunsch */
+/* Dauert eine Phase laenger als LSARB_CU_ESC Bilder (2 s), steigt das Tempo je LSARB_CU_ESC_STEP Bilder um 25 Prozentpunkte
+ * bis 200 (Original): ein dauerhaft zu langsamer Rechner (z. B. 15 statt 20 Ticks/s) holt sonst mit x1,25 nie auf */
+#define LSARB_CU_ESC 40
+#define LSARB_CU_ESC_STEP 20
+typedef struct lsarb_cu {
+    uint32_t frame;
+    int have, acc, steps, on, off, pace_eff;
+    uint32_t ph_n, ph_frames, ph_cur, ph_max, xsteps, want_frames;
+} lsarb_cu;
+void lsarb_cu_reset(lsarb_cu *cu);
+int lsarb_cu_step(lsarb_cu *cu, int pace, uint32_t frame, int want);
+
+/* W577: Pufferwechsel zaehlen - Vorlauf L gilt als gewechselt, wenn er 10 Ticks auf dem neuen Wert bleibt */
+#define LSARB_BU_HOLD 10
+typedef struct lsarb_bu {
+    int have, stable, cand, cnt;
+    uint32_t up, dn, up_t, dn_t;
+} lsarb_bu;
+void lsarb_bu_step(lsarb_bu *b, int L);
 
 void lsarb_cfg_default(lsarb_cfg *c);
 /* "k=v,k=v" (Schluessel wie die Feldnamen); unbekannte Schluessel zaehlen als Fehler (Rueckgabe Anzahl) */

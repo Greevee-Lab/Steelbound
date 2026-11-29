@@ -1164,12 +1164,12 @@ typedef struct { int cm_y, cm_h, wl_y, wl_h, wl_rr, fx_y, fx_h; } lay_gfx_t;
 static void lay_gfx(lay_gfx_t *l)
 {
     l->cm_y = CY0;
-    l->cm_h = g_show_adv ? 160 : 124;          /* Monitor-Effekt, Cockpit, [Zieletikett] */
+    l->cm_h = g_show_adv && g_game != LGAME_LOC ? 160 : 124; /* Monitor-Effekt, Cockpit, [Zieletikett] (W588: nicht LoC) */
     l->wl_y = l->cm_y + l->cm_h + 12;
     l->wl_rr = g_show_adv ? 152 : 116;          /* Begruendungszeile unter den Zeilen */
     l->wl_h = l->wl_rr + 24;                    /* Weltbeleuchtung, Schatten, [Weiche Schatten] */
     l->fx_y = l->wl_y + l->wl_h + 12;
-    l->fx_h = 132;                              /* Effekte, Kantenglaettung, Begruendung */
+    l->fx_h = g_game == LGAME_LOC ? 168 : 132;  /* Effekte, Kantenglaettung, [Menue-Leuchten W588, nur LoC], Begruendung */
 }
 
 
@@ -1221,6 +1221,7 @@ void lay_gfx_apply(void)
     ui_move_xy(ID_XEXP_WORLD, COL2 + COLW - 18 - XI_W, l.wl_y + 12);
     ui_move_xy(ID_GFX_FX, COL2 + 120, l.fx_y + 44);
     ui_move_xy(ID_AAMODE, COL2 + 120, l.fx_y + 80);
+    ui_move_xy(ID_GFX_MGLOW, COL2 + 120, l.fx_y + 116); /* W588 */
     ui_move_xy(ID_XEXP_IMAGE, COL2 + COLW - 18 - XI_W, l.fx_y + 12);
 }
 
@@ -1277,6 +1278,11 @@ int ui_visible_on(const uictl_t *u, int page)
      * die alte Kombi bleibt unsichtbar als Traeger fuer hd_scale. */
     if (u->id == ID_REM_SCALE) {
         return 0; /* W573: auch LoC nur noch auf Packs (Texturdetail); W539 zeigte die LoC-Stufe hier */
+    }
+    /* W588 LOC-MENU-GLOW-UI: "Menu glow" nur in LoC. Das HUD-Etikett (in LoC ohnehin gesperrt, W427) entfaellt dort,
+     * damit die rechte Spalte mit "Erweitert" nicht hoeher wird. */
+    if ((u->id == ID_GFX_MGLOW && g_game != LGAME_LOC) || (u->id == ID_REM_LABEL && g_game == LGAME_LOC)) {
+        return 0;
     }
     if (u->id == ID_PK_USEHD) { /* W573: Knopf im Hinweisband der Packs-Seite */
         return page == P_PACKS && packs_inactive();
@@ -2014,7 +2020,15 @@ static void paint_gfx(void)
     /* W287: Symbol ID_XEXP_IMAGE */
     gfx_label("gui.gfx_fx", COL2, l.fx_y + 44, fxbits);
     gfx_label("gui.gfx_aa", COL2, l.fx_y + 80, (dm & ((lgp_mask_t)1 << LSHX_AA)) != 0);
-    paint_reason(20, COL2 + 18, l.fx_y + 112, COLW - 36, 16);
+    if (g_game == LGAME_LOC) { /* W588: Menue-Leuchten; grau -> Hinweis in der Begruendungszeile */
+        gfx_label("gui.gfx_mglow", COL2, l.fx_y + 116, (dm & LGP_MASK_MGLOW) != 0);
+        if (!paint_reason(20, COL2 + 18, l.fx_y + 148, COLW - 36, 16) && !mglow_free()) {
+            L_text(F_TINY, LT("gui.mglow_only"), COL2 + 18, l.fx_y + 148, COLW - 36, 16, C_DIM,
+                   DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+    } else {
+        paint_reason(20, COL2 + 18, l.fx_y + 112, COLW - 36, 16);
+    }
 }
 
 /* W195 PHOTO-MODE: Standard-Fotoordner (wie der Client: <Nutzerdaten>\Screenshots, legacy <Client>\out\Screenshots) */

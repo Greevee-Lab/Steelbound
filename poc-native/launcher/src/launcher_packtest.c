@@ -601,6 +601,38 @@ static void t_check_yellow(int *pass, int *fail)
     }
 }
 
+/* W582 TEX-DUMP-REAL: DXT3/DXT2 = BC2 (wie der Client laedt); BC3 fuer DXT3 = alter Werkzeugfehler -> gelb. */
+static void t_check_dxt3(int *pass, int *fail)
+{
+    static const char *const fm[3] = { "BC2", "BC3", "BC1" };
+    static const int want[3] = { 2, 1, 0 };
+    static const char *const wr[3] = { "", "fmt_dxt3_bc3", "fmt_mismatch" };
+    char dir[1100], fp[1200], sha[65], xbe[65], id[16], reason[64], detail[300], bad[200] = "";
+    int k, st;
+    memset(xbe, 'd', 64);
+    xbe[64] = '\0';
+    for (k = 0; k < 3; k++) {
+        _snprintf_s(dir, sizeof dir, _TRUNCATE, "%s/d3_%d", pk_tmp, k);
+        _snprintf_s(id, sizeof id, _TRUNCATE, "t.d3%d", k);
+        CreateDirectoryA(dir, NULL);
+        _snprintf_s(fp, sizeof fp, _TRUNCATE, "%s/t.dds", dir);
+        pk_dds(fp, 4, 4, "DXT3");
+        pk_sha_of(fp, sha);
+        pk_manifest(dir, id, "7777777777777777", "t.dds", 4, 4, fm[k], 1, sha, 2, 2, "menu", xbe, NULL);
+        reason[0] = '\0';
+        st = sb_pack_check(dir, NULL, reason, sizeof reason, detail, sizeof detail);
+        if (st != want[k] || (wr[k][0] && strcmp(reason, wr[k]) != 0)) {
+            size_t n = strlen(bad);
+            _snprintf_s(bad + n, sizeof bad - n, _TRUNCATE, " %s:%d/%s", fm[k], st, reason);
+        }
+    }
+    if (!bad[0]) {
+        P_OK("35b packs-check-dxt3 (DXT3 = BC2 gruen, alt BC3 gelb, BC1 rot)");
+    } else {
+        P_FAIL("35b packs-check-dxt3", "%s", bad);
+    }
+}
+
 static void t_shadow(int *pass, int *fail)
 {
     char da[1100], db[1100], fa[1200], fb1[1200], fb2[1200], pj[1100];
@@ -1123,6 +1155,7 @@ void packs_selftest(int *pass, int *fail)
     t_check_red(pass, fail);
     t_check_red2(pass, fail);
     t_check_yellow(pass, fail);
+    t_check_dxt3(pass, fail);
     t_shadow(pass, fail);
     t_rtcfg(pass, fail);
     t_scan_fx(pass, fail);

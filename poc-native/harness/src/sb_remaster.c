@@ -33,6 +33,7 @@
 #include "sb_pack.h" /* W140 */
 #include "sb_texhash.h" /* W288 */
 #include "sb_atlas.h" /* W556 LOC-TEXPACK-2 */
+#include "sb_watermark.h" /* W582: sb_version_str fuer den index.json-Kopf */
 #include "hlog.h"
 #include "hcfg.h"
 #include "render_int.h"
@@ -540,6 +541,18 @@ static const char *de_category(const dent_t *e, const char **why)
     for (k = 0; k + 1 < sizeof s && e->src[k]; k++) { s[k] = (char)tolower((unsigned char)e->src[k]); }
     s[k] = 0;
     if (e->cpu) { *why = "cpu"; return "cpu"; }
+    if (g_sba_loc && strstr(s, "texture.bin")) {
+        /* W582 TEX-DUMP-REAL: LoC legt fast alles in bin/TEXTURE.BIN ab; die SB-Regel "bin/tex" machte daraus immer
+         * "ground" (echter Dump: Cockpit, HUD, Himmel, Atlanten). Regeln aus der W556-Durchsicht (remaster_loc_prep
+         * auto_category), nur Groesse/Format; der Rest faellt auf die Zeichen-Heuristik unten. */
+        *why = "loc";
+        if (e->w == 1024u && e->h == 512u && e->code == 0x0Cu) { return "cockpit"; }
+        if (e->w == 128u && e->h == 128u && e->code == 0x0Cu) { return "menu"; } /* Pilotenbilder */
+        if (e->code == 0x0Eu && e->w >= 1024u && e->h >= 1024u) { return "buildings"; } /* Hangar-/Gebaeude-/VT-Atlanten */
+        if (e->code == 0x0Eu && e->w == 512u && e->h == 512u) { return "font_hud"; } /* HUD-Atlanten je VT */
+        if (e->code == 0x0Eu && e->w < 512u && e->h != e->w) { return "effects"; } /* Rauch-/Blitz-Streifen */
+        if (e->code == 0x0Cu && e->w == 512u && e->h == 512u && e->d2 <= e->d3) { return "world"; } /* Himmel/Wolken je Karte (Titel-Logos 2D -> unten menu) */
+    }
     if (strstr(s, "fonts/")) { *why = "src"; return "font_hud"; }
     if (strstr(s, "cockpit/")) { *why = "src"; return "cockpit"; }
     if (strstr(s, "advance")) { *why = "src"; return (e->alpha && e->d2 > e->d3) ? "font_hud" : "menu"; }
@@ -548,7 +561,7 @@ static const char *de_category(const dent_t *e, const char **why)
     if (strstr(s, "effdata/")) { *why = "src"; return "effects"; }
     if (strstr(s, "model.bin")) { *why = "src"; return "vehicles"; }
     if (strstr(s, "texobj")) { *why = "src"; return "buildings"; }
-    if (strstr(s, "bin/tex") && !strstr(s, "texmovie")) { *why = "src"; return "ground"; }
+    if (strstr(s, "bin/tex") && !strstr(s, "texmovie") && !(g_sba_loc && strstr(s, "texture.bin"))) { *why = "src"; return "ground"; }
     if (!mission && e->d3 == 0u) { *why = "scene"; return "menu"; }
     if (e->dark >= 70 && e->alpha == 0 && e->w >= 256u) { *why = "dark"; return "cockpit"; } /* Monitor-/OS-Textbilder */
     if (e->d2 > e->d3) {
@@ -566,9 +579,43 @@ static const char *de_category(const dent_t *e, const char **why)
     return "unknown";
 }
 
+/* W582 TEX-DUMP-REAL: Zielordner des Dumps. tex_dump_dir (Launcher "Collect textures": Datenordner) gewinnt,
+ * sonst wie bisher g_rdir. LoC jeweils mit /loc (wie W539), damit SB und LoC nie mischen. */
+static char g_ddir[600];
 static void idx_path(char *out, size_t cap, const char *name)
 {
-    _snprintf_s(out, cap, _TRUNCATE, "%s/dump/%s", g_rdir, name);
+    _snprintf_s(out, cap, _TRUNCATE, "%s/dump/%s", g_ddir[0] ? g_ddir : g_rdir, name);
+}
+
+/* W582: mkdir -p (Datenordner kann noch fehlen); '/' und '\\' als Trenner. */
+static void dd_mkdirs(const char *dir)
+{
+    char t[600], *s;
+    strcpy_s(t, sizeof t, dir);
+    for (s = t; *s; s++) {
+        if ((*s == '/' || *s == '\\') && s > t && s[-1] != ':') {
+            char c = *s;
+            *s = '\0';
+            CreateDirectoryA(t, NULL);
+            *s = c;
+        }
+    }
+    CreateDirectoryA(t, NULL);
+}
+
+/* W582: String fuer index.json escapen ("\\", '"', Steuerzeichen; Bytes >= 0x80 als \u00XX = Latin-1,
+ * damit die Datei immer gueltiges JSON/UTF-8 bleibt). Rueckweg: json_s. */
+static void json_esc(char *out, size_t cap, const char *s)
+{
+    size_t n = 0;
+    if (!cap) { return; }
+    for (; *s && n + 7 < cap; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == '"' || c == '\\') { out[n++] = '\\'; out[n++] = (char)c; }
+        else if (c < 0x20u || c >= 0x80u) { n += (size_t)_snprintf_s(out + n, cap - n, _TRUNCATE, "\\u%04x", c); }
+        else { out[n++] = (char)c; }
+    }
+    out[n] = '\0';
 }
 
 static int json_u(const char *l, const char *key, unsigned *v)
@@ -595,9 +642,29 @@ static void json_s(const char *l, const char *key, char *out, size_t cap)
     p = strstr(l, k);
     if (!p) { return; }
     p += strlen(k);
-    e = strchr(p, '"');
-    if (!e) { return; }
-    _snprintf_s(out, cap, _TRUNCATE, "%.*s", (int)(e - p), p);
+    { /* W582: Escapes zurueck (\\ \" \/ \uXXXX bis 0xFF, Rest '?'); Ende = erstes nicht maskiertes '"' */
+        size_t n = 0;
+        for (e = p; *e && *e != '"' && n + 1 < cap; e++) {
+            char c = *e;
+            if (c == '\\' && e[1]) {
+                e++;
+                c = *e;
+                if (c == 'u') {
+                    unsigned u = 0;
+                    int d;
+                    for (d = 1; d <= 4 && isxdigit((unsigned char)e[d]); d++) {
+                        u = u * 16u + (unsigned)(isdigit((unsigned char)e[d]) ? e[d] - '0' : (tolower((unsigned char)e[d]) - 'a' + 10));
+                    }
+                    e += d - 1;
+                    c = (char)(u <= 0xFFu ? u : '?');
+                } else if (c == 'n') { c = '\n'; }
+                else if (c == 't') { c = '\t'; }
+                else if (c == 'r') { c = '\r'; }
+            }
+            out[n++] = c;
+        }
+        out[n] = '\0';
+    }
 }
 
 /* index.json einlesen (eine Textur je Zeile, wie idx_save schreibt). */
@@ -658,14 +725,23 @@ static void idx_save(const char *why)
     idx_path(p, sizeof p, "index.json");
     idx_path(pt, sizeof pt, "index.json.tmp");
     if (fopen_s(&f, pt, "w") != 0 || !f) { return; }
-    fprintf(f, "{\n\"format\":\"sb-remaster-dump\",\"version\":1,\n"
-               "\"hash_algo\":\"fnv1a64(SBT1|code|w|h|palette_len=0|mip0 dicht, nach Deswizzle)\",\n"
-               "\"textures\":[\n");
+    { /* W582 TEX-DUMP-REAL: Kopf mit Spiel, Client-Version und Format-Version (Texture Studio); Eintraege wie v1 */
+        char ver[64];
+        const char *v = sb_version_str();
+        json_esc(ver, sizeof ver, (v && v[0]) ? v : "dev");
+        fprintf(f, "{\n\"format\":\"sb-remaster-dump\",\"version\":2,\"format_version\":2,\n"
+                   "\"game\":\"%s\",\"game_name\":\"%s\",\"client\":\"Steelbound\",\"client_version\":\"%s\",\n"
+                   "\"hash_algo\":\"fnv1a64(SBT1|code|w|h|palette_len=0|mip0 dicht, nach Deswizzle)\",\n"
+                   "\"textures\":[\n",
+                g_sba_loc ? "loc" : "sb", g_sba_loc ? "Line of Contact" : "Steel Battalion", ver);
+    }
     for (i = 0; i < g_nde; i++) {
         const dent_t *e = &g_de[i];
         const char *why2 = "", *cat = de_category(e, &why2);
+        char srce[sizeof e->src * 6 + 8];
         int k;
         for (k = 0; k < 10; k++) { if (strcmp(cats[k], cat) == 0) { ncat[k]++; break; } }
+        json_esc(srce, sizeof srce, e->src);
         fprintf(f, "{\"hash\":\"%016llx\",\"png\":\"%016llx.png\",\"file\":\"%016llx.png\",\"w\":%u,\"h\":%u,"
                    "\"width\":%u,\"height\":%u,\"fmt\":\"%s\",\"format\":\"%s\",\"code\":%u,"
                    "\"mips\":%u,\"alpha\":%s,\"alpha_kind\":\"%s\",\"first_scene\":\"0x%X\",\"first_mode\":%u,"
@@ -674,7 +750,7 @@ static void idx_save(const char *why)
                 e->hash, e->hash, e->hash, e->w, e->h, e->w, e->h, fmt_name(e->code), fmt_name(e->code), e->code, e->mips,
                 e->alpha ? "true" : "false", e->alpha == 2 ? "full" : e->alpha == 1 ? "1bit" : "none",
                 e->scene, e->mode, e->mno, e->mloop, e->frame, e->uses, e->uploads, e->runs,
-                e->d2, e->d3, e->dark, e->cpu ? "true" : "false", e->src, cat, why2,
+                e->d2, e->d3, e->dark, e->cpu ? "true" : "false", srce, cat, why2,
                 (i + 1 < g_nde) ? "," : "");
     }
     fprintf(f, "]\n}\n");
@@ -1662,7 +1738,18 @@ void sb_rem_init(ID3D11Device *dev)
     g_rcs_ok = 1;
     rem_resolve_dir();
     g_xm = (xmap_t *)calloc(XM_N, sizeof *g_xm);
-    if (g_dump_on) {
+    if (g_dump_on && g_cfg.tex_dump_dir[0]) { /* W582: eigener Dump-Ordner (Datenordner), kein relativer remaster-Rueckfall */
+        char p[640];
+        size_t l;
+        strcpy_s(g_ddir, sizeof g_ddir, g_cfg.tex_dump_dir);
+        for (l = 0; g_ddir[l]; l++) { if (g_ddir[l] == '\\') { g_ddir[l] = '/'; } }
+        while (l && g_ddir[l - 1] == '/') { g_ddir[--l] = '\0'; }
+        if (g_sba_loc) { strcat_s(g_ddir, sizeof g_ddir, "/loc"); }
+        _snprintf_s(p, sizeof p, _TRUNCATE, "%s/dump", g_ddir);
+        dd_mkdirs(p);
+        HLOG_I("REMASTER dump: Ordner %s (tex_dump_dir)", p);
+    }
+    if (g_dump_on && !g_ddir[0]) {
         char p[600];
         if (g_sba_loc) { /* W539: <remaster_dir>/loc - Elternordner zuerst */
             char par[600], *s;
@@ -1672,6 +1759,8 @@ void sb_rem_init(ID3D11Device *dev)
         CreateDirectoryA(g_rdir, NULL);
         _snprintf_s(p, sizeof p, _TRUNCATE, "%s/dump", g_rdir);
         CreateDirectoryA(p, NULL);
+    }
+    if (g_dump_on) {
         g_de = (dent_t *)calloc(DE_MAX, sizeof *g_de);
         g_deh = (int *)malloc(sizeof(int) * DE_HN);
         if (!g_de || !g_deh) { g_dump_on = 0; }

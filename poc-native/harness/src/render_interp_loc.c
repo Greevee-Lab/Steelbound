@@ -631,6 +631,20 @@ void li_smooth_apply(ip_list_t *L)
         ls_cam_xform(K, eye, oc);
         camon = 1;
     }
+    if (g_cfg.loc_hifps_diag & 2) { /* DIAG(W583): Listen ohne eigene Kamera K zwischen Listen mit K (Grund, Tick der Daten) */
+        static int s_pcam;
+        static unsigned s_pgt, s_gap, s_lists, s_why[6], s_same, s_tl;
+        int why = camon ? 0 : (!apply ? 1 : (pb.own < 0 || pb.own >= LS_MAXV ? 2 : (!pb.v[pb.own].ok ? 3 : (!pb.v[pb.own].on ? 4 : 5))));
+        s_lists++;
+        if (!camon && s_pcam) { s_gap++; s_why[why]++; }
+        if (pb.gtick && pb.gtick == s_pgt) { s_same++; }
+        s_pcam = camon; s_pgt = pb.gtick;
+        if (++s_tl >= 200u) {
+            HLOG_I("LOCHIFPS kamera: Listen=%u K-Luecken=%u (ohne Versatz-Daten %u, kein eigener VT %u, VT nicht ok %u, Versatz 0 %u, "
+                   "kein Auge %u) gleicher Daten-Tick wie Vorliste=%u", s_lists, s_gap, s_why[1], s_why[2], s_why[3], s_why[4], s_why[5], s_same);
+            s_tl = s_lists = s_gap = s_same = 0; memset(s_why, 0, sizeof s_why);
+        }
+    }
     for (j = 0; j < LS_MAXV; j++) {
         double p[3], off[4];
         int k;

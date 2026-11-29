@@ -209,6 +209,7 @@ int ma_step(ma_t *m, unsigned f, unsigned scene, unsigned mloop, int film, unsig
     case MA_TITLE:
         if (scene == MA_SC_MENU && mloop == 0u) { /* Hauptmenue: sofort loslassen */
             ma_release(m);
+            if (m->stop_menu) { m->phase = MA_DONE; break; } /* W590: Ziel erreicht */
             ma_phase(m, MA_MENU, f, MA_SETTLE);
             break;
         }
@@ -369,6 +370,18 @@ int sb_mauto_selftest(void)
         for (f = 1; f < 40000 && m.phase == MA_TITLE; f++) ma_step(&m, f, MA_SC_LOAD, 0, 1, 16);
         MA_CHECK(m.phase == MA_FAIL && m.err == MA_ERR_TITLE && ma_key(&m, f) == MA_KEY_NONE, "Titel-Zeitablauf");
     }
+    /* 7b: W590 nur bis ins Hauptmenue: DONE in Szene 1, keine weitere Taste */
+    ma_init(&m, 0);
+    m.stop_menu = 1;
+    memset(&g, 0, sizeof g);
+    MA_CHECK(ma_sim(&g, &m, 20000) == MA_DONE && g.scene == MA_SC_MENU && g.presses == 1, "stop_menu: DONE im Hauptmenue");
+    /* 7c: W590 Start im Hauptmenue (Quick start aus Szene 1) */
+    ma_init(&m, 0);
+    memset(&g, 0, sizeof g);
+    g.scene = MA_SC_MENU;
+    g.cur = 3;
+    g.film_left = 50;
+    MA_CHECK(ma_sim(&g, &m, 60000) == MA_DONE && m.err == MA_ERR_NONE, "Start im Hauptmenue endet mit DONE");
     /* 8: Argumente */
     MA_CHECK(ma_args_valid(0, -1, -1) == 0 && ma_args_valid(23, 22, 5) == 0 && ma_args_valid(5, 16, 1) == 0, "gueltige Argumente");
     MA_CHECK(ma_args_valid(24, -1, -1) && ma_args_valid(-1, -1, -1) && ma_args_valid(1, 12, -1) &&

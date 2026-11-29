@@ -35,6 +35,10 @@ static unsigned g_ma_pokes;
 static int g_ma_done_logged;
 static int g_ma_last_key;
 static ULONGLONG g_ma_t0;
+/* W590: Werte des laufenden Starts (Alpha-Test aus cfg, Quick start aus dem ESC-Menue) */
+static int g_ma_mno = -1, g_ma_vt = -1, g_ma_diff = -1;
+static int g_ma_mode;            /* 0 = Alpha-Test (mission_autostart), 1 = Quick start, 2 = nur Hauptmenue */
+static const char *const k_ma_mode[3] = { "Alpha-Test", "Quick start", "Hauptmenue" };
 
 int sb_mauto_active(void)
 {
@@ -86,6 +90,14 @@ static void ma_notice(int err)
     case MA_ERR_LOAD: k1 = "ovl.ma_load"; break;
     default: break;
     }
+    if (g_ma_mode != 0) { /* W590: Quick start / Hauptmenue - Spieler-Spielstaende, kein Testwerkzeug */
+        l[0] = LT(g_ma_mode == 2 ? "ovl.qk_fail_menu" : "ovl.qk_fail");
+        l[1] = LT(g_ma_mode == 2 ? "ovl.qk_fail2_menu" : "ovl.qk_fail2");
+        l[2] = "";
+        l[3] = LT("ovl.ma_cont");
+        sb_ovl_notice_ex("ovl.qk_title", "ovl.qk_tag", l, 4);
+        return;
+    }
     l[0] = LT(k1);
     l[1] = LT("ovl.ma_fail2");
     l[2] = "";
@@ -118,6 +130,10 @@ void sb_mauto_init(void)
                g_cfg.mission_autostart, g_cfg.mission_vt, g_cfg.mission_difficulty);
         return;
     }
+    g_ma_mno = g_cfg.mission_autostart;
+    g_ma_vt = g_cfg.mission_vt;
+    g_ma_diff = g_cfg.mission_difficulty;
+    g_ma_mode = 0;
     ma_init(&g_ma, g_cfg.mission_skip_intro);
     if (g_cfg.mission_nav_name[0] && ma_seq_parse(g_cfg.mission_nav_name, &g_ma.name_seq) != 0) {
         HLOG_W("MISSION-AUTO: mission_nav_name '%s' ungueltig - Standardfolge", g_cfg.mission_nav_name);
@@ -142,10 +158,10 @@ static void ma_stage(void)
     char zdir[1100], dst[1200], rel[64];
     unsigned char *buf = NULL;
     unsigned len = 0;
-    int mno = g_cfg.mission_autostart;
+    int mno = g_ma_mno;
     g_ma_staged = 1;
-    if (g_cfg.mission_vt > 0) {
-        _snprintf_s(rel, sizeof rel, _TRUNCATE, "Media\\EngData\\ENGDAT%02d.ENG", g_cfg.mission_vt);
+    if (g_ma_vt > 0) {
+        _snprintf_s(rel, sizeof rel, _TRUNCATE, "Media\\EngData\\ENGDAT%02d.ENG", g_ma_vt);
         if (krnl_read_d(rel, &buf, &len) == 0 && len >= 0xC0u) {
             g_ma_ckp_want = (int)(buf[0xBC] | (buf[0xBD] << 8));
             HLOG_I("MISSION-AUTO: VT-Daten %s (%u Byte, Cockpit-Modus %d)", rel, len, g_ma_ckp_want);
@@ -189,19 +205,69 @@ static void ma_stage(void)
  * durch: DFC70 in Szene 0xF setzt mno 0/1 und VT 8, W27/W243). */
 static void ma_poke(void)
 {
-    unsigned short mno = (unsigned short)g_cfg.mission_autostart;
+    unsigned short mno = (unsigned short)g_ma_mno;
+    if (g_ma_mno < 0) return;
     if (ma_rd16(MA_MNO) != mno) ma_wr16(MA_MNO, mno);
-    if (g_cfg.mission_vt > 0 && ma_rd16(MA_VT) != (unsigned short)g_cfg.mission_vt) {
-        ma_wr16(MA_VT, (unsigned short)g_cfg.mission_vt);
+    if (g_ma_vt > 0 && ma_rd16(MA_VT) != (unsigned short)g_ma_vt) {
+        ma_wr16(MA_VT, (unsigned short)g_ma_vt);
     }
-    if (g_cfg.mission_difficulty >= 0) {
+    if (g_ma_diff >= 0) {
         unsigned d = ma_rd(MA_DIFFV);
-        if ((d & 0xFFu) != (unsigned)g_cfg.mission_difficulty) ma_wr8(MA_DIFFV, (unsigned char)g_cfg.mission_difficulty);
+        if ((d & 0xFFu) != (unsigned)g_ma_diff) ma_wr8(MA_DIFFV, (unsigned char)g_ma_diff);
     }
     if (g_ma_pokes++ == 0) {
         HLOG_I("MISSION-AUTO: Missionswerte gesetzt (f=%u szene=0x%X mno=%u vt=%u schwierigkeit=%u)",
                g_frames, ma_rd(SB_ST_SCENE), ma_rd16(MA_MNO), ma_rd16(MA_VT), ma_rd(MA_DIFFV) & 0xFFu);
     }
+}
+
+static void ma_reset_run(int mode)
+{
+    g_ma_last_phase = -1;
+    g_ma_noticed = 0;
+    g_ma_staged = 0;
+    g_ma_ckp_want = -1;
+    g_ma_pokes = 0;
+    g_ma_done_logged = 0;
+    g_ma_last_key = 0;
+    g_ma_t0 = 0;
+    g_ma_mode = mode;
+}
+
+int sb_mauto_phase(void)
+{
+    return g_ma.phase;
+}
+
+/* W590 SB-QUICKSTART: Neu-Piloten-Weg wie der Alpha-Test, aber auf den Spieler-Spielstaenden (Platzwahl
+ * und Sicherung in sb_quick.c), Missionsvideo wie im Original (kein Skip), Spiel-VT/-Schwierigkeit. */
+int sb_mauto_start_quick(int mno)
+{
+    if (sb_mauto_active() || mno < 0 || mno > 1) {
+        return -1;
+    }
+    ma_reset_run(1);
+    g_ma_mno = mno;
+    g_ma_vt = -1;
+    g_ma_diff = -1;
+    ma_init(&g_ma, 0);
+    HLOG_I("MISSION-AUTO: Quick start mission=%d (%s) f=%u szene=0x%X", mno, mno ? "Mission 01" : "Training",
+           g_frames, ma_rd(SB_ST_SCENE));
+    return 0;
+}
+
+void sb_mauto_start_menu(void)
+{
+    if (sb_mauto_active()) {
+        return;
+    }
+    ma_reset_run(2);
+    g_ma_mno = -1;
+    g_ma_vt = -1;
+    g_ma_diff = -1;
+    ma_init(&g_ma, 0);
+    g_ma.stop_menu = 1;
+    HLOG_I("MISSION-AUTO: Return to main menu - Fuehrung bis ins Hauptmenue (f=%u)", g_frames);
 }
 
 void sb_mauto_tick(void)
@@ -219,10 +285,14 @@ void sb_mauto_tick(void)
                    g_ma.err, g_ma_last_phase < 0 ? "Start" : ma_phase_name(g_ma_last_phase), g_frames, ma_rd(SB_ST_SCENE));
             ma_notice(g_ma.err);
         }
+        if (g_ma.phase == MA_DONE && !g_ma_done_logged && g_ma_mode == 2) {
+            g_ma_done_logged = 1;
+            HLOG_I("MISSION-AUTO: Hauptmenue erreicht (f=%u szene=0x%X) - Steuerung beim Spieler", g_frames, ma_rd(SB_ST_SCENE));
+        }
         if (g_ma.phase == MA_DONE && !g_ma_done_logged) {
             g_ma_done_logged = 1;
-            HLOG_I("MISSION-AUTO: Mission laeuft (f=%u mno=%u vt=%u cockpit=%u erwartet=%d schwierigkeit=%u) - "
-                   "Steuerung beim Spieler", g_frames, ma_rd16(MA_MNO), ma_rd16(MA_VT), ma_rd(MA_CKP),
+            HLOG_I("MISSION-AUTO: [%s] Mission laeuft (f=%u mno=%u vt=%u cockpit=%u erwartet=%d schwierigkeit=%u) - "
+                   "Steuerung beim Spieler", k_ma_mode[g_ma_mode], g_frames, ma_rd16(MA_MNO), ma_rd16(MA_VT), ma_rd(MA_CKP),
                    g_ma_ckp_want, ma_rd(MA_DIFFV) & 0xFFu);
         }
         return;

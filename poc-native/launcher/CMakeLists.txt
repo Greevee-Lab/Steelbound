@@ -294,6 +294,8 @@ target_compile_definitions(sb_launcher PRIVATE "SB_NET_VERSION=\"${SB_NET_VERSIO
 # src/sb_launcher.manifest + Linker-UAC-Eintrag.
 include(${CMAKE_CURRENT_SOURCE_DIR}/../harness/src/sb_verinfo.cmake)
 sb_add_verinfo(sb_launcher "Steelbound Launcher")
+# W585 ICONS: Programm-Icon (Amber-Fassung, res/sb_launcher.ico aus tools/icons/make_icons.py).
+target_sources(sb_launcher PRIVATE res/sb_launcher_icon.rc)
 target_compile_options(sb_launcher PRIVATE /W3)
 # W217 FIRST-RUN: Launcher mit statischer CRT (/MT) - startet auch ohne
 # VC++-Redistributable und meldet dann vor dem Spielstart klar, dass der

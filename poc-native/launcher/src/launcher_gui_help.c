@@ -2192,6 +2192,14 @@ static int monfx_sel_now(void)
 }
 
 /* Steuerelemente der Seite Grafik aus g_gfx (Optionsfelder, Einzeloptionen). */
+/* W588 LOC-MENU-GLOW-UI: "Menu glow" nur in LoC und nur, wenn die Werte Cockpit-Leuchten setzen (wie Client
+ * shfx_cockpit_on: Enhanced, Enhanced Vivid, eigene Werte); Original -> grau mit Hinweis. */
+int mglow_free(void)
+{
+    return g_game == LGAME_LOC &&
+           (g_gfx.shx[LSHX_GLOW] > 0 || g_gfx.shx[LSHX_SPILL] > 0 || g_gfx.shx[LSHX_LIGHT] < 100);
+}
+
 void gfx_sync_ui(void)
 {
     lgp_mask_t lock = gfx_lock_now(), dm = 0;
@@ -2296,6 +2304,9 @@ void gfx_sync_ui(void)
     ComboBox_SetCurSel(ctl(ID_AAMODE), (aa >= 0 && aa <= 3) ? aa : 0);
     ComboBox_SetCurSel(ctl(ID_MONFX), monfx_sel_now()); /* W252: Preset setzt monitor_fx */
     ui_set_checked(ID_REM_LABEL, g_gfx.shx[LSHX_LABEL] ? 1 : 0); /* nicht im Preset */
+    if (ctl(ID_GFX_MGLOW)) { /* W588: Preset setzt loc_menu_glow (LoC) */
+        ComboBox_SetCurSel(ctl(ID_GFX_MGLOW), g_gfx.loc_menu_glow && mglow_free() ? 1 : 0); /* grau = wirksam aus */
+    }
     g_updating--;
 }
 
@@ -2308,6 +2319,7 @@ static void gfx_to_settings(launcher_settings_t *s)
     s->remaster = g_gfx.remaster;
     s->hd_textures = g_gfx.hd_textures;
     s->gfx_custom = g_gfx.gfx_custom; /* W476: Custom ausdruecklich gewaehlt */
+    s->loc_menu_glow = g_gfx.loc_menu_glow ? 1 : 0; /* W588 */
     /* W114: nur 2x/4x; die Freigaben aus der Bewertung gelten bei beiden */
     s->hd_scale = ComboBox_GetCurSel(ctl(ID_REM_SCALE)) == 0 ? 2 : 4;
     lcfg_gfx_normalize(s);

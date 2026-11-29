@@ -236,7 +236,7 @@ static int sbpk_suffix_ok(const char *n)
 /* ------------------------------------------------------------------ */
 /* DDS-Kopf (wie sbpack.dds_info)                                      */
 /* ------------------------------------------------------------------ */
-typedef struct { int w, h, mips; char fmt[8]; } sbpk_dds_t;
+typedef struct { int w, h, mips, dxt3; char fmt[8]; } sbpk_dds_t; /* W582: dxt3 = FourCC DXT3/DXT2 */
 
 static int sbpk_dds(const unsigned char *d, size_t n, sbpk_dds_t *o)
 {
@@ -253,13 +253,15 @@ static int sbpk_dds(const unsigned char *d, size_t n, sbpk_dds_t *o)
     pff = u32le(d + 80);
     bits = u32le(d + 88);
     o->fmt[0] = '\0';
+    o->dxt3 = 0;
     if (pff & 4u) {
         if (memcmp(d + 84, "DXT1", 4) == 0) {
             strcpy_s(o->fmt, sizeof o->fmt, "BC1");
-        } else if (memcmp(d + 84, "DXT3", 4) == 0) {
-            strcpy_s(o->fmt, sizeof o->fmt, "BC3");
-        } else if (memcmp(d + 84, "DXT2", 4) == 0) {
+        } else if (memcmp(d + 84, "DXT3", 4) == 0 || memcmp(d + 84, "DXT2", 4) == 0) {
+            /* W582: DXT3/DXT2 = BC2 (explizites 4-Bit-Alpha), so laedt der Client (sb_remaster.c dds_load);
+             * frueher hier faelschlich BC3. */
             strcpy_s(o->fmt, sizeof o->fmt, "BC2");
+            o->dxt3 = 1;
         } else if (memcmp(d + 84, "DXT5", 4) == 0 ||
                    memcmp(d + 84, "DXT4", 4) == 0) {
             strcpy_s(o->fmt, sizeof o->fmt, "BC3");
@@ -946,7 +948,13 @@ static void sbpk_validate(sbpk_pk_t *p, const char *xbe, sbpk_finds_t *f)
                     mw = sbpk_jint(v, "w", &okw);
                     mh = sbpk_jint(v, "h", &okh);
                     mmips = sbpk_jint(v, "mips", &okm);
-                    if (!vf || strcmp(vf, di.fmt) != 0) {
+                    if (vf && di.dxt3 && strcmp(vf, "BC3") == 0) {
+                        /* W582: aeltere Werkzeuge meldeten DXT3 als BC3; der Client laedt nach dem DDS-Kopf
+                         * (BC2), das Paket wirkt also richtig -> nur Hinweis statt rot. */
+                        char b[160];
+                        _snprintf_s(b, sizeof b, _TRUNCATE, "%s manifest=BC3 dds=DXT3(BC2)", vtag);
+                        sbpk_add(f, 0, "V5", "fmt_dxt3_bc3", b);
+                    } else if (!vf || strcmp(vf, di.fmt) != 0) {
                         char b[160];
                         _snprintf_s(b, sizeof b, _TRUNCATE,
                                     "%s manifest=%s dds=%s", vtag,

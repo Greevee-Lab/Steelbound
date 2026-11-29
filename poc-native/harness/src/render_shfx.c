@@ -112,6 +112,17 @@ unsigned shfx_loc_bloom_class(int tgt)
 }
 
 static unsigned s_lb_n[2]; /* W507: Draws mit schnellerem Bloom (Abklingen, additiv) */
+static unsigned s_bl_cls; /* W583: Klasse/Abklingwert/k des zuletzt im Spielpfad beschleunigten Bloom-Draws (0 = keiner) */
+static float s_bl_a, s_bl_k;
+
+/* W583 LOC-HIFPS-FX: hat der letzte shfx_rq_consts-Aufruf (Spielpfad) einen W507-Bloom-Draw beschleunigt? Dann Klasse
+ * (BLOOMLAG_DECAY/ADD), Abklingwert a und k - die Zwischenbilder rechnen damit den Bruchteil des Schritts. */
+unsigned shfx_loc_bloom_last(float *a, float *k)
+{
+    if (!s_bl_cls) { return 0u; }
+    *a = s_bl_a; *k = s_bl_k;
+    return s_bl_cls;
+}
 static unsigned s_lb_last[2] = { 0xFFFFFFFFu, 0xFFFFFFFFu }, s_lb_nlog; /* W507: Zeile LOCBLOOM fast je Ziel bei neuem
                                                                          * Abklingwert (max. 24) */
 
@@ -129,6 +140,7 @@ static int sfx_bloomlag(unsigned lbc, int tgt, float *k_out, float *c_out)
     if (a <= 0.0f) { return 0; } /* kein Abklingen im Spiel (a = 0): Original lassen */
     *k_out = (float)k;
     *c_out = bloomlag_comp(a, k);
+    s_bl_cls = lbc; s_bl_a = a; s_bl_k = (float)k; /* W583: fuer die Zwischenbilder (render_interp_rec.c) */
     if (a8 != s_lb_last[g_rtt[tgt].w <= 11u] && s_lb_nlog < 24u) {
         s_lb_last[g_rtt[tgt].w <= 11u] = a8;
         s_lb_nlog++;
@@ -208,13 +220,15 @@ static void sfx_consts_core(float *sx, const int srvk[4], const unsigned *xp_in,
                             int st0rt, unsigned nstages, unsigned lbc);
 void shfx_rq_consts(float *sx, const int srvk[4], int tgt, int is3d, int fog_ps, int st0rt, unsigned nstages, unsigned lbc)
 {
+    s_bl_cls = 0u; /* W583 */
     sfx_consts_core(sx, srvk, NULL, tgt, is3d, fog_ps, st0rt, nstages, lbc);
 }
 
 void shfx_rq_consts_rep(float *sx, const unsigned xp[4], int tgt, int is3d, int fog_ps, int st0rt, unsigned nstages,
                         unsigned lbc)
 {
-    unsigned nf[5], ln[2];
+    unsigned nf[5], ln[2], bcls = s_bl_cls;
+    float ba = s_bl_a, bk = s_bl_k;
     int srvk[4], k;
     memcpy(nf, g_sfx_nflag, sizeof nf);
     memcpy(ln, s_lb_n, sizeof ln);
@@ -222,6 +236,7 @@ void shfx_rq_consts_rep(float *sx, const unsigned xp[4], int tgt, int is3d, int 
     sfx_consts_core(sx, srvk, xp, tgt, is3d, fog_ps, st0rt, nstages, lbc);
     memcpy(g_sfx_nflag, nf, sizeof nf); /* Statistik nur aus dem Spielpfad */
     memcpy(s_lb_n, ln, sizeof ln);
+    s_bl_cls = bcls; s_bl_a = ba; s_bl_k = bk; /* W583: nur der Spielpfad meldet Bloom-Draws */
 }
 
 static void sfx_consts_core(float *sx, const int srvk[4], const unsigned *xp_in, int tgt, int is3d, int fog_ps,
@@ -798,6 +813,7 @@ static void sfx_apply(ID3D11RenderTargetView *rtv, ID3D11Resource *res, int quie
     int k;
 
     if (sfx_scene == 2) { light = 1.0f; } /* W465: LoC Replay/Aussenkamera - kein Cockpit zum Abdunkeln */
+    if (g_sba_loc && sfx_scene == 0) { ssao = 0; } /* W581: Menue-Leuchten ohne SSAO (keine Szenentiefe) */
     if (!rtv || !res || !g_ctx || !sfx_init()) { return; }
     ID3D11Texture2D_GetDesc((ID3D11Texture2D *)res, &dd);
     if (!sfx_size(dd.Width, dd.Height, dd.Format)) { return; }
@@ -987,13 +1003,30 @@ static void sfx_apply(ID3D11RenderTargetView *rtv, ID3D11Resource *res, int quie
     }
 }
 
+/* W581 LOC-MENU-BLOOM (Nutzer 28.11.): Menue-Leuchten in LoC. Die Cockpit-Nachbearbeitung (Leuchten, Abstrahlung,
+ * Licht, Farbe, FXAA) laeuft mit loc_menu_glow (Standard 1) auch ausserhalb der Cockpit-Mission (Titel, Menues, Lobby,
+ * Karte, Debriefing) - so, wie die Menues bis W581 nur nach einem Missionsende ohne Abblende aussahen (Szene blieb 1).
+ * Wirkt nur, wenn das Preset Cockpit-Leuchten setzt (Enhanced/Enhanced Vivid, eigene Werte); Original setzt keins ->
+ * unveraendert. Blitzlicht (W465/W509) und SSAO bleiben der Cockpit-Mission vorbehalten. */
+static int sfx_menu_glow(void)
+{
+    static int logged;
+    int on = g_sba_loc && g_cfg.loc_menu_glow && shfx_cockpit_on();
+    if (on && !logged) {
+        logged = 1;
+        HLOG_I("SHFX: LoC-Menue-Leuchten an (W581, glow=%d spill=%d light=%d f=%u)", g_cfg.cockpit_glow,
+               g_cfg.cockpit_spill, g_cfg.cockpit_light, g_present_no);
+    }
+    return on;
+}
+
 static int sfx_mission(void)
 {
     unsigned s = 0, m = 0;
     if (g_sba_loc) { /* W465 LOC-ENHANCED: LoC-eigene Szenenerkennung statt SB-Adressen (Null-Seite) */
         sfx_scene = loc_render_post_scene();
         if (sfx_scene != sfx_scene_last) { sfx_fl_reset = 1; sfx_scene_last = sfx_scene; }
-        return sfx_scene != 0;
+        return sfx_scene != 0 || sfx_menu_glow(); /* W581: Menue-Leuchten (Szene 0) */
     }
     sfx_scene = 1;
     __try {
@@ -1380,6 +1413,9 @@ int sb_gfx_preset_match_for(int fps, int rt)
     int q;
     for (q = 0; q < SB_GP_NPRE; q++) {
         if (!sb_gp_visible(q, g_sba_loc || g_cfg.loc_boot)) { continue; } /* W465: nur waehlbare Presets des Spiels */
+        if ((g_sba_loc || g_cfg.loc_boot) && (q == SB_GP_ENHANCED || q == SB_GP_VIVID) && !g_cfg.loc_menu_glow) {
+            continue; /* W588: Enhanced/Vivid verlangen Menue-Leuchten an (wie Launcher lcfg_mglow_want) -> sonst Custom */
+        }
         if (sb_gfx_part_is(q, SB_GFX_SHADER) && sb_gfx_part_is(q, SB_GFX_FX) &&
             gp_cur(SB_GP_HD) == kSbGfxPreset[SB_GP_HD].v[q] &&
             fps == kSbGfxPreset[SB_GP_FPS].v[q] &&

@@ -125,7 +125,7 @@ __declspec(noinline) void w556_lpk_gui_selftest(int *pass, int *fail)
             _snprintf_s(why, sizeof why, _TRUNCATE, "SB: Seite %d, n=%d (%s)", g_page, g_pk_n,
                         g_pk_n > 0 ? g_pk_ord[0].id : "-");
         else if (IsWindowVisible(ctl(ID_NAV0 + P_LNET)) || !IsWindowVisible(ctl(ID_NAV0 + P_PACKS)) ||
-                 nav_order_n() != 8) /* W573: + Interface */
+                 nav_order_n() != 9) /* W573: + Interface; W582: + Tools */
             strcpy_s(why, sizeof why, "SB: Leiste (Multiplayer sichtbar oder Packs fehlt)");
         if (!why[0]) { /* SB kennt keine Seite Multiplayer: Sprung dorthin landet auf Packs (Platz wie bisher) */
             show_page(P_LNET);
@@ -439,9 +439,9 @@ __declspec(noinline) void w556_lpk_gui_selftest(int *pass, int *fail)
                             a.hd_scale);
                 break;
             }
-            /* Interface (beide), Tools (nur LoC), Ton & Extras ohne Overlay/Editor */
+            /* Interface (beide), Tools (beide seit W582, Abzeichen-Editor nur LoC), Ton & Extras ohne Overlay/Editor */
             show_page(P_TOOLS);
-            if (g_page != (g ? P_TOOLS : P_ADV) || IsWindowVisible(ctl(ID_NAV0 + P_TOOLS)) != (g ? TRUE : FALSE) ||
+            if (g_page != P_TOOLS || !IsWindowVisible(ctl(ID_NAV0 + P_TOOLS)) || /* W582: Tools in beiden Spielen */
                 !IsWindowVisible(ctl(ID_NAV0 + P_IFACE)) || ui_visible_on(ui_find(ID_LOC_INSIG), P_TOOLS) != g) {
                 _snprintf_s(w573, sizeof w573, _TRUNCATE, "%s Tools/Interface in der Leiste (Seite %d)", gn, g_page);
                 break;
@@ -470,7 +470,7 @@ __declspec(noinline) void w556_lpk_gui_selftest(int *pass, int *fail)
         on_command(ID_GFX_TEX, CBN_SELCHANGE);
         if (!w573[0]) {
             GT_OK("74j W573 LAUNCHER-TIDY (Texturen Original|Packs SB+LoC, keine Stufe auf Grafik, Packs-Seite bei Original "
-                  "grau mit Band + Knopf, Verwaltung frei, Migration HD+2x, Interface beide/Tools nur LoC, Extras ohne "
+                  "grau mit Band + Knopf, Verwaltung frei, Migration HD+2x, Interface beide/Tools beide (W582), Extras ohne "
                   "Overlay/Editor, Leiste passt, Shot-Namen)");
         } else {
             GT_FAIL("74j W573 LAUNCHER-TIDY", "%s", w573);
@@ -498,5 +498,105 @@ __declspec(noinline) void w556_lpk_gui_selftest(int *pass, int *fail)
               "umgekehrt, An/Aus/Reihenfolge/Stufe, Hinweis leere Liste EN/DE, SB ohne Multiplayer, SB-Liste unveraendert)");
     } else {
         GT_FAIL("74i W556/W572 LOC-PACKS", "%s", why);
+    }
+}
+
+/* W582 TEX-DUMP-REAL (Fall 74k): Tools > Collect textures in beiden Spielen. Knopf schaltet nur den naechsten Start des
+ * gewaehlten Spiels (Merker je Spiel), Kette tex_dump=1;tex_dump_dir=<absoluter Datenordner>\texture_dump, Merker faellt
+ * erst mit texc_started; ohne Merker keine Zusatzwerte; Knoepfe unter dem Abzeichen-Editor (LoC) bzw. oben (SB). */
+__declspec(noinline) void w582_texc_gui_selftest(int *pass, int *fail)
+{
+    char why[400] = "", tmp[1024], base[1100], cfg[1200], keep_ucfg[1200], set[1600], d[1100], t[300];
+    int keep_game = g_game, keep_page = g_page, g;
+    strcpy_s(keep_ucfg, sizeof keep_ucfg, g_ucfg_test);
+    u8_GetTempPath(tmp, sizeof tmp);
+    _snprintf_s(base, sizeof base, _TRUNCATE, "%sw582_texc_%lu", tmp, GetCurrentProcessId());
+    CreateDirectoryA(base, NULL);
+    _snprintf_s(cfg, sizeof cfg, _TRUNCATE, "%s/user.cfg", base);
+    write_file(cfg, "[display]\nwidth=1280\n");
+    strcpy_s(g_ucfg_test, sizeof g_ucfg_test, cfg);
+    texc_started(LGAME_SB);
+    texc_started(LGAME_LOC);
+    texc_dir(d, sizeof d);
+    if (strlen(d) <= 13 || strcmp(d + strlen(d) - 13, "\\texture_dump") != 0 ||
+        !((d[1] == ':' && (d[2] == '\\' || d[2] == '/')) || (d[0] == '\\' && d[1] == '\\'))) {
+        _snprintf_s(why, sizeof why, _TRUNCATE, "Ordner nicht absolut/texture_dump: '%s'", d);
+    }
+    for (g = 0; g < 2 && !why[0]; g++) {
+        uictl_t *ua, *uo;
+        int y0 = CY0 + (g ? TL_CARD_H + 12 : 0);
+        loctab_set_game(g ? LGAME_LOC : LGAME_SB);
+        show_page(P_TOOLS);
+        pump();
+        ua = ui_find(ID_TEXC_ARM);
+        uo = ui_find(ID_TEXC_OPEN);
+        if (g_page != P_TOOLS || !IsWindowVisible(ctl(ID_NAV0 + P_TOOLS)) || !ui_visible_on(ua, P_TOOLS) ||
+            !ui_visible_on(uo, P_TOOLS) || ui_visible_on(ua, P_PACKS) || ui_visible_on(ui_find(ID_LOC_INSIG), P_TOOLS) != g ||
+            !ua || !uo || ua->y != y0 + 40 || uo->y != y0 + 78) {
+            _snprintf_s(why, sizeof why, _TRUNCATE, "%s: Seite %d, Knoepfe sichtbar %d/%d, y %d/%d (soll %d)", g ? "LoC" : "SB",
+                        g_page, ui_visible_on(ua, P_TOOLS), ui_visible_on(uo, P_TOOLS), ua ? ua->y : -1,
+                        uo ? uo->y : -1, y0 + 40);
+            break;
+        }
+        strcpy_s(set, sizeof set, "a=1");
+        if (texc_set_append(set, sizeof set, g ? LGAME_LOC : LGAME_SB) || strcmp(set, "a=1") != 0) {
+            _snprintf_s(why, sizeof why, _TRUNCATE, "%s: ohne Merker Zusatzkette '%.80s'", g ? "LoC" : "SB", set);
+            break;
+        }
+        on_command(ID_TEXC_ARM, BN_CLICKED);
+        pump();
+        ui_gettext(ctl(ID_TEXC_ARM), t, sizeof t);
+        if (!texc_armed(g ? LGAME_LOC : LGAME_SB) || texc_armed(g ? LGAME_SB : LGAME_LOC) ||
+            strcmp(t, LT("gui.texc_btn_off")) != 0) {
+            _snprintf_s(why, sizeof why, _TRUNCATE, "%s: Merker/Knopf nach Klick (%d '%s')", g ? "LoC" : "SB",
+                        texc_armed(g ? LGAME_LOC : LGAME_SB), t);
+            break;
+        }
+        {
+            char want[1300], acp[1100];
+            u8_to_acp(d, acp, sizeof acp);
+            _snprintf_s(want, sizeof want, _TRUNCATE, "a=1;tex_dump=1;tex_dump_dir=%s", acp);
+            texc_set_append(set, sizeof set, g ? LGAME_LOC : LGAME_SB);
+            if (!strchr(acp, ';') && strcmp(set, want) != 0) {
+                _snprintf_s(why, sizeof why, _TRUNCATE, "%s: Kette '%.160s'", g ? "LoC" : "SB", set);
+                break;
+            }
+        }
+        if (!texc_armed(g ? LGAME_LOC : LGAME_SB)) { /* Trockenlauf laesst den Merker stehen */
+            _snprintf_s(why, sizeof why, _TRUNCATE, "%s: Merker nach Kette weg", g ? "LoC" : "SB");
+            break;
+        }
+        texc_started(g ? LGAME_LOC : LGAME_SB);
+        ui_gettext(ctl(ID_TEXC_ARM), t, sizeof t);
+        if (texc_armed(g ? LGAME_LOC : LGAME_SB) || strcmp(t, LT("gui.texc_btn_on")) != 0) {
+            _snprintf_s(why, sizeof why, _TRUNCATE, "%s: nach dem Start nicht aus ('%s')", g ? "LoC" : "SB", t);
+            break;
+        }
+        on_command(ID_TEXC_ARM, BN_CLICKED); /* an + wieder aus per Knopf */
+        on_command(ID_TEXC_ARM, BN_CLICKED);
+        if (texc_armed(g ? LGAME_LOC : LGAME_SB)) {
+            _snprintf_s(why, sizeof why, _TRUNCATE, "%s: Knopf schaltet nicht aus", g ? "LoC" : "SB");
+            break;
+        }
+    }
+    if (!why[0]) { /* Texte EN/DE vorhanden, Hinweis auf Texture Studio ohne Link */
+        const char *tx = LT("gui.texc_txt");
+        if (!strstr(tx, "Texture Studio") || strstr(tx, "http") || strstr(tx, "github")) {
+            _snprintf_s(why, sizeof why, _TRUNCATE, "Text '%.80s'", tx);
+        }
+    }
+    texc_started(LGAME_SB);
+    texc_started(LGAME_LOC);
+    loctab_set_game(keep_game);
+    strcpy_s(g_ucfg_test, sizeof g_ucfg_test, keep_ucfg);
+    show_page(keep_page);
+    DeleteFileA(cfg);
+    RemoveDirectoryA(base);
+    if (!why[0]) {
+        GT_OK("74k W582 TEX-DUMP-REAL (Tools > Collect textures in SB und LoC, Merker je Spiel nur naechster Start, Kette "
+              "tex_dump=1;tex_dump_dir=<absolut>\\texture_dump, aus nach Start, ohne Merker nichts, Knopf-Lage je Spiel, "
+              "Text ohne Link)");
+    } else {
+        GT_FAIL("74k W582 TEX-DUMP-REAL", "%s", why);
     }
 }

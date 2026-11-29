@@ -100,6 +100,7 @@ void lcfg_defaults(launcher_settings_t *s)
 #else
     strcpy_s(s->lang, sizeof s->lang, "de"); /* W142: private Erstsprache */
 #endif
+    s->loc_menu_glow = 1;     /* W588: wie Client hcfg (W581), fehlt in der Datei = 1 */
     s->rt_scale = 0;          /* W148; Steuer 6.11.: Spieler-Standard = Auto (fest), dynamisch nur auf Wunsch */
     s->rt_scale_dyn = 0; /* Steuer 6.11.: wie hcfg (V_C25p: Wechsel erzeugt Spitzen) */
     {   /* W131: Shader-Optionen = Original (wie hcfg.c) */
@@ -272,10 +273,23 @@ int lcfg_gfx_diff(const launcher_settings_t *s, int p, lgp_mask_t lock,
             n++;
         }
     }
+    if (lcfg_gfx_loc() && !(lock & LGP_MASK_MGLOW) && lcfg_mglow_want(p) >= 0 &&
+        (s->loc_menu_glow ? 1 : 0) != lcfg_mglow_want(p)) { /* W588: Menue-Leuchten (nur LoC, Zusatzbit) */
+        m |= LGP_MASK_MGLOW;
+        n++;
+    }
     if (mask) {
         *mask = m;
     }
     return n;
+}
+
+/* W588 LOC-MENU-GLOW-UI: Enhanced/Vivid = Menue-Leuchten an; Original (und die in LoC nicht waehlbaren Spalten)
+ * ohne Cockpit-Nachbearbeitung -> Wert ohne Wirkung. */
+typedef char lgk_mglow_chk[(LGK_MGLOW < 64) ? 1 : -1];
+int lcfg_mglow_want(int preset)
+{
+    return (preset == LGP_ENHANCED || preset == LGP_VIVID) ? 1 : -1;
 }
 
 /* W465 LOC-ENHANCED: aktives Spiel (Standard SB; Oberflaeche: Bindung an g_game) */
@@ -359,6 +373,9 @@ void lcfg_gfx_apply(launcher_settings_t *s, int preset)
         return; /* Benutzerdefiniert: Einzelwerte bleiben */
     }
     s->gfx_custom = 0; /* W476: Preset gewaehlt -> keine ausdrueckliche Custom-Wahl mehr */
+    if (lcfg_gfx_loc()) { /* W588: LoC - Enhanced/Vivid Menue-Leuchten an, Original aus (dort ohne Wirkung) */
+        s->loc_menu_glow = lcfg_mglow_want(preset) > 0 ? 1 : 0;
+    }
     for (k = 0; k < LGK_N; k++) {
         int v;
         if (gfx_row(k) < 0) { /* W296: nicht im Preset (-1 ist jetzt ein Wert: interp_fps auto) */
@@ -676,6 +693,8 @@ static void set_key(launcher_settings_t *s, const char *k, const char *v)
         s->gfx_preset_rev = atoi(v);
     } else if (strcmp(k, LCFG_KEY_GFX_CUSTOM) == 0) { /* W476 */
         s->gfx_custom = atoi(v) ? 1 : 0;
+    } else if (strcmp(k, "loc_menu_glow") == 0) { /* W588 (Client W581: atoi != 0) */
+        s->loc_menu_glow = atoi(v) ? 1 : 0;
     } else if (strcmp(k, "vr_enable") == 0) { /* W134 */
         s->vr_enable = atoi(v) ? 1 : 0;
     } else if (strcmp(k, "vr_preview") == 0) {
@@ -922,6 +941,7 @@ static const char *kManaged[][2] = {
     { "shade_shadow", "render" },   { "shadow_soft", "render" },
     { "shadow_sun", "render" }, /* W471-Preset-Schluessel; W476: fehlte hier -> LoC-Enhanced nach Neustart Custom */
     { "hud_label_avoid", "render" }, /* W153 */
+    { "loc_menu_glow", "render" }, /* W588: Menue-Leuchten (Client W581, wirkt nur in LoC; SB-Datei harmlos wie shadow_sun) */
     /* W173 LAUNCHER-P4: Effekte gehoeren zum Grafik-Preset (vorher nur ESC) */
     { "fx_soft", "render" },        { "fx_embers", "render" },
     { "fx_light", "render" },       { "fx_light_cockpit", "render" },
@@ -1080,6 +1100,8 @@ static void key_value(const launcher_settings_t *s, const char *k,
             v = SB_GP_REV;
         } else if (strcmp(k, LCFG_KEY_GFX_CUSTOM) == 0) { /* W476 */
             v = s->gfx_custom ? 1 : 0;
+        } else if (strcmp(k, "loc_menu_glow") == 0) { /* W588 */
+            v = s->loc_menu_glow ? 1 : 0;
         } else if (strcmp(k, "window_mode") == 0) {
             v = s->window_mode;
         } else if (strcmp(k, "fs_hz") == 0) {

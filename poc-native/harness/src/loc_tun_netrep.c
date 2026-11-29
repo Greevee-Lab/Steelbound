@@ -47,6 +47,7 @@ typedef struct tnetrep {
     unsigned rb0, ds0;
     unsigned gh0[5], sh0, sho0, shc0; /* W519: Stand der Stillstandszaehler bei Matchbeginn */
     unsigned lgh0[5], lsh0, lsho0, lshc0; /* W519: ... bei Lobbybeginn */
+    unsigned ls0[5];                  /* W577: Stand der Lockstep-Zaehler bei Matchbeginn */
     uint32_t cid[TUN_MAX_LINKS];
     unsigned hist[TUN_MAX_LINKS][NR_PC], loss_sum[TUN_MAX_LINKS], loss_n[TUN_MAX_LINKS];
     /* W521 NETPATHS (#118/#119): Wegwechsel, direkte IPv6-Wege und Gruende getrennter Verbindungen im Match */
@@ -236,6 +237,17 @@ static void nr_report(loctun *t, const char *kind, const char *end, const char *
             static const char *const k_nm[6] = {"", "ls_auto", "ls_off", "ls_fb", "rb", "rb_end"};
             o += _snprintf_s(b + o, sizeof b - o, _TRUNCATE, ",\"nm\":\"%s\"", k_nm[gi.nm]);
         }
+        if (have && gi.nm >= 1 && gi.nm <= 3) { /* W577: Lockstep - Aufholen (Phasen, s), Pufferwechsel rauf/runter, Beinahe-Rauswuerfe */
+            unsigned d[5];
+            d[0] = gi.ls_cu_n - r->ls0[0];
+            d[1] = ((gi.ls_cu_f - r->ls0[1]) + 10u) / 20u; /* Bilder (50 ms) -> s */
+            d[2] = gi.ls_up - r->ls0[2];
+            d[3] = gi.ls_dn - r->ls0[3];
+            d[4] = gi.ls_near - r->ls0[4];
+            for (i = 0; i < 5; i++)
+                if (d[i] > 10000u) d[i] = 10000u;
+            o += _snprintf_s(b + o, sizeof b - o, _TRUNCATE, ",\"ls\":[%u,%u,%u,%u,%u]", d[0], d[1], d[2], d[3], d[4]);
+        }
         o += _snprintf_s(b + o, sizeof b - o, _TRUNCATE, ",\"path\":\"%s\"",
                          r->path_mask == 3 ? "mixed" : r->path_mask == 2 ? "relay" : r->path_mask == 1 ? "direct" : "none");
         if ((r->path_mask & 2) && r->relay_i >= 0 && r->relay_i < t->nrelays) nr_clean(t->relays[r->relay_i].name, rel, 24, 1);
@@ -392,6 +404,11 @@ static void nr_match_begin(loctun *t, const loctun_game_info *gi, double now)
     r->sh0 = gi->st_holds;
     r->sho0 = gi->st_ok;
     r->shc0 = gi->st_cap;
+    r->ls0[0] = gi->ls_cu_n; /* W577 */
+    r->ls0[1] = gi->ls_cu_f;
+    r->ls0[2] = gi->ls_up;
+    r->ls0[3] = gi->ls_dn;
+    r->ls0[4] = gi->ls_near;
     r->np = gi->npeers >= 0 ? gi->npeers + 1 : n + 1;
     r->up_max = up;
     r->peer_lost = 0;
@@ -591,6 +608,15 @@ int loctun_netrep_test(loctun *t, int op, int a, int b, int c, const char *s, ch
         break;
     case 8: /* W519: Luecke der Laengenklasse a (0..4) um b erhoehen */
         if (a >= 0 && a < 5) r->test_gi.st_gh[a] += (unsigned)b;
+        break;
+    case 23: /* W577: Netzmodus a (1..5), Aufhol-Phasen + b, Bilder im Aufholen + c, Pufferwechsel rauf/runter/Beinahe +1/+0/+0
+              * je Aufruf mit s == "up", "dn" bzw. "near" */
+        r->test_gi.nm = a;
+        r->test_gi.ls_cu_n += (unsigned)b;
+        r->test_gi.ls_cu_f += (unsigned)c;
+        if (s && strcmp(s, "up") == 0) r->test_gi.ls_up++;
+        if (s && strcmp(s, "dn") == 0) r->test_gi.ls_dn++;
+        if (s && strcmp(s, "near") == 0) r->test_gi.ls_near++;
         break;
     case 9: /* W519: gehalten/fortgesetzt/Obergrenze um a/b/c erhoehen */
         r->test_gi.st_holds += (unsigned)a;

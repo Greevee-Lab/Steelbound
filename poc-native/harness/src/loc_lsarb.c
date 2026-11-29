@@ -22,6 +22,12 @@ void lsarb_cfg_default(lsarb_cfg *c)
     c->hold0 = 100;
     c->hold_max = 1200;
     c->need_add_ms = 50;
+    c->add_eps = 1;
+    c->eps_win = 600;
+    c->low_hold = 0;
+    c->bf_all = 0;
+    c->ep_gap = 1;
+    c->ep_span = 0;
 }
 
 static int cl(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -36,6 +42,9 @@ int lsarb_cfg_parse(lsarb_cfg *c, const char *s)
         {"fast_win", offsetof(lsarb_cfg, fast_win), 4, 250},  {"fast_rmin", offsetof(lsarb_cfg, fast_rmin), 2, 100},
         {"fast_cd", offsetof(lsarb_cfg, fast_cd), 1, 1000},   {"hold0", offsetof(lsarb_cfg, hold0), 0, 10000},
         {"hold_max", offsetof(lsarb_cfg, hold_max), 0, 100000}, {"need_add_ms", offsetof(lsarb_cfg, need_add_ms), 0, 1000},
+        {"add_eps", offsetof(lsarb_cfg, add_eps), 1, 10},     {"eps_win", offsetof(lsarb_cfg, eps_win), 20, 2400},
+        {"low_hold", offsetof(lsarb_cfg, low_hold), 0, 200},  {"bf_all", offsetof(lsarb_cfg, bf_all), 0, 1},
+        {"ep_gap", offsetof(lsarb_cfg, ep_gap), 1, 200},      {"ep_span", offsetof(lsarb_cfg, ep_span), 0, 600},
     };
     int bad = 0;
     if (!s) return 0;
@@ -193,6 +202,98 @@ static void win(const lsarb_st *st, int w, int *rmin, int *stalls)
     *stalls = s;
 }
 
+/* W577: getrennte Stau-Phasen (Beginn einer Folge von Ticks mit Stau-Bildern) in den letzten w Ticks */
+static int win_eps(const lsarb_st *st, uint32_t now, int w)
+{
+    uint32_t k, n = st->ep_n < 8u ? st->ep_n : 8u;
+    int eps = 0;
+    for (k = 0; k < n; k++)
+        if (now - st->ep_t[(st->ep_n - 1u - k) % 8u] <= (uint32_t)w) eps++;
+    return eps;
+}
+
+void lsarb_cu_reset(lsarb_cu *cu)
+{
+    memset(cu, 0, sizeof *cu);
+    cu->steps = 1;
+}
+
+int lsarb_cu_step(lsarb_cu *cu, int pace, uint32_t frame, int want)
+{
+    if (pace < 101) pace = 101;
+    if (pace > 200) pace = 200;
+    if (!cu->have || frame != cu->frame) { /* erster Aufruf in einem neuen Bild */
+        cu->have = 1;
+        cu->frame = frame;
+        if (want) {
+            cu->want_frames++;
+            cu->off = 0;
+            if (!cu->on) {
+                cu->on = 1;
+                cu->ph_n++;
+                cu->ph_cur = 0;
+                /* erster Zusatzschritt einer Phase sofort (wie das Original): ein Tick Rueckstand wird sofort aufgeholt,
+                 * sonst warten die anderen auf uns (Labor Z_NS58: 3x so viele Stau-Bilder); erst laengeres Aufholen
+                 * verteilt das Tempo */
+                if (cu->acc < 200 - pace) cu->acc = 200 - pace;
+            }
+            cu->ph_cur++;
+            cu->ph_frames++;
+            if (cu->ph_cur > cu->ph_max) cu->ph_max = cu->ph_cur;
+            {
+                int pe = pace; /* W577: lange Phase -> Tempo steigt bis 200 */
+                if (cu->ph_cur > LSARB_CU_ESC) pe += 25 * (int)((cu->ph_cur - LSARB_CU_ESC) / LSARB_CU_ESC_STEP + 1u);
+                if (pe > 200) pe = 200;
+                cu->pace_eff = pe;
+                cu->acc += pe - 100;
+            }
+            if (cu->acc >= 100) {
+                cu->acc -= 100;
+                cu->steps = 2;
+                cu->xsteps++;
+            } else {
+                cu->steps = 1;
+            }
+        } else {
+            if (cu->on && ++cu->off >= LSARB_CU_GAP) cu->on = 0;
+            cu->steps = 1;
+        }
+    }
+    if (pace >= 200) return want ? 2 : 1; /* Original: je Aufruf (0x1D0D4 setzt 1, 0x1D232 setzt 2) */
+    return cu->steps;
+}
+
+void lsarb_bu_step(lsarb_bu *b, int L)
+{
+    if (!b->have) {
+        b->have = 1;
+        b->stable = L;
+        b->cnt = 0;
+        return;
+    }
+    if (L == b->stable) {
+        b->cnt = 0;
+        return;
+    }
+    if (b->cnt == 0 || L != b->cand) {
+        b->cand = L;
+        b->cnt = 1;
+    } else {
+        b->cnt++;
+    }
+    if (b->cnt >= LSARB_BU_HOLD) {
+        if (L > b->stable) {
+            b->up++;
+            b->up_t += (uint32_t)(L - b->stable);
+        } else {
+            b->dn++;
+            b->dn_t += (uint32_t)(b->stable - L);
+        }
+        b->stable = L;
+        b->cnt = 0;
+    }
+}
+
 void lsarb_tk_step(const lsarb_cfg *c, lsarb_st *st, lsarb_ovars *ov, const lsarb_in *in, lsarb_out *o)
 {
     uint32_t sd;
@@ -211,6 +312,14 @@ void lsarb_tk_step(const lsarb_cfg *c, lsarb_st *st, lsarb_ovars *ov, const lsar
     if (r < 0) return; /* allein: nichts zu regeln */
     st->hr[st->hn % LSARB_HIST] = (uint8_t)cl(r, 0, 255);
     st->hs[st->hn % LSARB_HIST] = (uint8_t)cl((int)(sd > 255u ? 255u : sd), 0, 255);
+    if (sd) { /* W577: neue Stau-Phase, wenn der letzte Stau-Tick mehr als ep_gap Ticks zurueckliegt */
+        if (!st->in_ep || in->tick - st->ep_last > (uint32_t)c->ep_gap) {
+            st->ep_t[st->ep_n++ % 8u] = in->tick;
+            st->ep_first = in->tick;
+        }
+        st->ep_last = in->tick;
+        st->in_ep = 1;
+    }
     st->hn++;
     if (st->cd > 0) st->cd--;
     if (st->hold > c->hold0 && in->tick - st->last_add > (uint32_t)(4 * st->hold)) { /* Sperrzeit klingt ab */
@@ -221,18 +330,42 @@ void lsarb_tk_step(const lsarb_cfg *c, lsarb_st *st, lsarb_ovars *ov, const lsar
     if (st->cd > 0) return;
     floor = st->need > c->lmin ? st->need : c->lmin;
     win(st, c->add_win, &rmin, &stalls);
+    /* W577 (loc_ls_calm): einzelne kurze Stau-Phase - nicht anheben. Waehrend bzw. direkt nach dieser Phase (bis ep_gap
+     * Ticks nach dem letzten Stau-Tick) gilt auch ein Absacken unter die Untergrenze als Teil der Spitze (Lauf X_NSP: der
+     * Vorlauf las nach dem Aussetzer 2 statt 3 und umging die Regel); bleibt er danach darunter, hebt der Regler an */
+    if (c->add_eps > 1 && st->in_ep && in->tick - st->ep_last <= (uint32_t)c->ep_gap &&
+        (stalls >= c->add_stalls || L < floor) && L < floor + c->add_max && L < c->lmax &&
+        win_eps(st, in->tick, c->eps_win) < c->add_eps &&
+        (c->ep_span <= 0 || in->tick - st->ep_first <= (uint32_t)c->ep_span)) {
+        int k;
+        st->n_calm++;
+        for (k = 0; k < LSARB_HIST; k++) st->hs[k] = 0; /* diese Phase zaehlt nicht mehr (Phasen merkt ep_t) */
+        stalls = 0;
+        if (L < floor) return;
+    }
+    if (L < floor) { /* W577: Unterschreitung muss low_hold Ticks anhalten (kurzes Absacken nach einem Stau) */
+        st->low_n++;
+    } else {
+        st->low_n = 0;
+    }
+    if (L < floor && st->low_n <= c->low_hold && !(stalls >= c->add_stalls && L < floor + c->add_max)) {
+        if (st->low_n == 1) st->n_low_held++;
+        return;
+    }
     if (L < c->lmax && ((stalls >= c->add_stalls && L < floor + c->add_max) || L < floor)) {
         uint32_t k;
         o->flags_or |= LSARB_F_EXTRA;
         st->cd = L + c->add_cd;
-        if (stalls >= c->add_stalls) {
-            st->n_add++;
-            if (st->last_drop && in->tick - st->last_drop < (uint32_t)(2 * st->hold)) {
-                st->hold *= 2; /* Hin und Her: Rahmen-weg laenger sperren */
-                if (st->hold > c->hold_max) st->hold = c->hold_max;
-            }
-        } else {
-            st->n_add_rtt++;
+        if (stalls >= c->add_stalls) st->n_add++;
+        else st->n_add_rtt++;
+        /* Hin und Her: Rahmen-weg laenger sperren. Alt nur nach Stau-Zusatzrahmen; W577 bf_all: auch nach einem
+         * Zusatzrahmen wegen der Untergrenze (sonst pendelte L nach jedem Stau 4 -> 5 -> 4, Lauf V200) */
+        if ((stalls >= c->add_stalls || c->bf_all) && st->last_drop &&
+            in->tick - st->last_drop < (uint32_t)(c->bf_all && 2 * st->hold < LSARB_BF_WIN ? LSARB_BF_WIN : 2 * st->hold)) {
+            st->hold *= 2;
+            if (st->hold > c->hold_max) st->hold = c->hold_max;
+            st->n_bf++;
+            if (c->bf_all) st->last_drop = 0; /* ein Hin und Her = eine Verdopplung (bis zum naechsten Runter) */
         }
         st->last_add = in->tick;
         for (k = 0; k < LSARB_HIST; k++) st->hs[k] = 0; /* derselbe Stau zaehlt nicht zweimal */

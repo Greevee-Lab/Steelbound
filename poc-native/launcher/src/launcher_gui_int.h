@@ -688,6 +688,10 @@ static const char kCxFixture[] =
 #define ID_LNET_MENUBG 2819 /* W518b MENUBG: Schalter "Menu background layer" (loc_menu_bg, Standard an) */
 #define ID_LNET_MENUOV 2820 /* W541 MENU-WIDGET: Schalter "Main menu overview" (loc_menu_overview, Standard an) */
 #define ID_LNET_CHATBAR 2816 /* W508 CHATBAR: Schalter "Chat in den Seitenbalken" (loc_chat_pos, Standard an = auto) */
+#define ID_LNET_TAB2 2821   /* W577 NET-JITTER: Reiter "Lockstep" der Netzwerk-Karte (Segment) */
+#define ID_LNET_LSCU 2822   /* W577: Schalter "Smooth catch-up" (loc_ls_catchup: an = Standard 125, aus = 200 = Original x2) */
+#define ID_LNET_LSCALM 2823 /* W577: Schalter "Calm buffer" (loc_ls_calm, Standard an) */
+#define ID_LNET_LSHOLD 2824 /* W577: Schalter "Ride out short dropouts" (loc_stall_hold: an = Standard 60 s, aus = 0) */
 /* W496 (launcher_gui_netrep.c) */
 extern int g_nrq_cfg, g_nrq_dismiss, g_nrq_open, g_nrq_asked_now;
 int nrq_should_ask(int cfg, int dismiss, int steel, int upd_ask);
@@ -1148,6 +1152,7 @@ extern const int kMonFx[4][2];
 extern int g_monfx_glitch;
 extern int g_monfx_grain;
 void gfx_sync_ui(void);
+int mglow_free(void); /* W588: "Menu glow" bedienbar (LoC und Preset mit Cockpit-Leuchten) */
 void ui_from_settings(const launcher_settings_t *s);
 void ui_to_settings(launcher_settings_t *s);
 void update_summary(void);
@@ -1228,6 +1233,8 @@ int gearz_dialog_modal(HWND owner, lctrl_bind_t *b);
 #define ID_OVLSCHEME 3557
 /* W573 LAUNCHER-TIDY: Packs-Seite bei Texturen = Original: Hinweisband mit Knopf "Use texture packs" */
 #define ID_PK_USEHD 3559
+/* W588 LOC-MENU-GLOW-UI: Grafik > Effekte "Menu glow" (loc_menu_glow, nur LoC; frei nur mit Cockpit-Leuchten im Preset) */
+#define ID_GFX_MGLOW 3566
 #define PK_BAND_H 36  /* Hoehe des Hinweisbands */
 #define PK_BAND_S 44  /* Versatz der Karten darunter (Band + Abstand) */
 int packs_inactive(void);       /* 1 = Grafik > Texturen = Original (Packs verwaltbar, aber ohne Wirkung) */
@@ -1238,6 +1245,19 @@ void paint_iface(void);
 void paint_tools(void);
 #define IF_CARD_H 156 /* Karte "Overlays" (oben, volle Breite) */
 #define TL_CARD_H 112 /* Hoehe einer Werkzeug-Karte */
+/* W582 TEX-DUMP-REAL: Tools-Karte "Collect textures" (beide Spiele, launcher_gui_iface.c) */
+#define ID_TEXC_ARM 3561  /* naechste Sitzung sammeln / nicht sammeln */
+#define ID_TEXC_OPEN 3562 /* Ordner oeffnen */
+#define TEXC_CARD_H 132
+void texc_dir(char *out, size_t cap);
+int texc_armed(int game);
+int texc_set_append(char *set, size_t cap, int game);
+void texc_started(int game);
+void texc_arm(int game, int on);
+void texc_layout(void);
+void texc_relabel(void);
+void texc_paint(int y);
+int texc_command(int id, int code);
 void insig_dialog_modal(HWND owner);
 void insig_hdd_dir(wchar_t *out, size_t cap);
 void insig_gui_selftest(int *pass, int *fail);
@@ -1357,6 +1377,7 @@ extern int g_loc_chatbar; /* W508 */
 extern int g_loc_menubg; /* W518b MENUBG */
 extern int g_loc_menuov; /* W541 MENU-WIDGET */
 extern int g_loc_hostmig, g_loc_autohost; /* W520 */
+extern int g_loc_ls_cu, g_loc_ls_calm, g_loc_ls_hold; /* W577 NET-JITTER: Lockstep-Schalter */
 extern int g_loc_arcade;
 extern int g_loc_lan;        /* W454 LOC-LAN-MODE: 1 = Multiplayer nur im LAN (ohne steelnet) */
 extern char g_loc_lan_room[17];
@@ -1698,8 +1719,10 @@ __declspec(noinline) void locsblook_gui_selftest(int *pass, int *fail); /* W459 
 __declspec(noinline) void w465_gui_selftest(int *pass, int *fail); /* W465 */
 __declspec(noinline) void w476_gui_selftest(int *pass, int *fail); /* W476 */
 __declspec(noinline) void w478_gui_selftest(int *pass, int *fail); /* W478 */
+__declspec(noinline) void w588_gui_selftest(int *pass, int *fail); /* W588 LOC-MENU-GLOW-UI */
 __declspec(noinline) void w486_gui_selftest(int *pass, int *fail); /* W486 */
 __declspec(noinline) void w556_lpk_gui_selftest(int *pass, int *fail); /* W556 LTX: LoC-Packs (launcher_gui_test_lpk.c) */
+__declspec(noinline) void w582_texc_gui_selftest(int *pass, int *fail); /* W582: Tools > Collect textures (launcher_gui_test_lpk.c) */
 __declspec(noinline) void loc169_gui_selftest(int *pass, int *fail);
 __declspec(noinline) void fpsmon_gui_selftest(int *pass, int *fail);
 void porig_gui_selftest(int *pass, int *fail);

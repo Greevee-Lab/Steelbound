@@ -265,6 +265,7 @@ const ip_cx_t *ip_cx_imm(void)
     ip_cx_imm_v.c1 = g_rq_ctx1;
     ip_cx_imm_v.cb0 = ip_cb0;
     ip_cx_imm_v.cb1 = ip_cb1;
+    ip_cx_imm_v.cbl = ip_cbl; /* W583 */
     ip_cx_imm_v.deferred = 0;
     return &ip_cx_imm_v;
 }
@@ -321,6 +322,8 @@ static int ip_rt_start(void)
         HLOG_W("INTERP rt: Konstantenpuffer fehlgeschlagen -> Wiedergabe im Spiel-Thread");
         return 0;
     }
+    bd.ByteWidth = IP_BL_NC * 16u; /* W583: Bloom-Konstanten im Zwischenbild; fehlt der Puffer, bleibt der Tick-Schritt */
+    if (FAILED(ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &ip_rt_cx.cbl))) { ip_rt_cx.cbl = NULL; }
     ip_rt_cx.deferred = 1;
     (void)sb_ta_sampler(0, 0); /* Cache vorwaermen: der Render-Thread liest ihn nur */
     ip_rt_ev = CreateEventA(NULL, FALSE, FALSE, NULL);
@@ -1007,6 +1010,16 @@ static void pd_stat_log(LONGLONG now)
             HLOG_I("LOCINTERP zft569: %.1fs Tick-Paare mit Folgern=%u | exakt -> folgt Gruppe=%u interp_pass -> folgt=%u mehrdeutig=%u",
                    secs, st_w569_grp, st_w569_fol, st_w569_pass, st_w569_amb);
             st_w569_grp = st_w569_fol = st_w569_pass = st_w569_amb = 0;
+        }
+        { /* W583 LOC-HIFPS-FX #157: eigene Zeile, nur wenn Enhanced-Bloom-Draws aufgezeichnet wurden */
+            extern unsigned g_bl583_rec, g_bl583_full;
+            extern LONG g_bl583_rep, g_bl583_miss;
+            LONG rep = InterlockedExchange(&g_bl583_rep, 0), miss = InterlockedExchange(&g_bl583_miss, 0);
+            if (g_bl583_rec || rep || miss) {
+                HLOG_I("LOCINTERP bloom583: %.1fs Bloom-Draws aufgezeichnet=%u im Zwischenbild mit Bruchteil=%ld ohne Puffer=%ld "
+                       "Tabelle voll=%u Schalter=%d", secs, g_bl583_rec, (long)rep, (long)miss, g_bl583_full, g_cfg.loc_bloom_frac);
+            }
+            g_bl583_rec = g_bl583_full = 0;
         }
         if (g_cfg.loc_tree_fix && st_w561_ticks) { /* W561 TREES-SKY: eigene Zeile (nur Zaehler), Pixel bei Fensterhoehe */
             double tk = (double)st_w561_ticks;

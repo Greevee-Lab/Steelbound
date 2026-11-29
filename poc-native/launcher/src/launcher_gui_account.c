@@ -2240,14 +2240,18 @@ int loctab_command(int id, int code)
     case ID_LNET_CHATBAR: /* W508: Chat in den Seitenbalken */
     case ID_LNET_HOSTMIG: /* W520 */
     case ID_LNET_AUTOHOST:
+    case ID_LNET_LSCU:   /* W577: Lockstep-Schalter */
+    case ID_LNET_LSCALM:
+    case ID_LNET_LSHOLD:
         if (code == BN_CLICKED) {
             lnet_toggle(id);
         }
         return 1;
     case ID_LNET_TAB0: /* W473: Reiter der Netzwerk-Karte */
     case ID_LNET_TAB1:
+    case ID_LNET_TAB2: /* W577: Reiter Lockstep */
         if (code == BN_CLICKED) {
-            lnet_tab_pick(id == ID_LNET_TAB1);
+            lnet_tab_pick(id == ID_LNET_TAB2 ? 2 : id == ID_LNET_TAB1 ? 1 : 0);
         }
         return 1;
     case ID_LNET_MODE: /* W440 */
@@ -2653,6 +2657,7 @@ int loctab_apply_state(const char *name)
     g_loc_chatbar = 1; /* W508 */
     g_loc_hostmig = 1; /* W520 */
     g_loc_autohost = 0;
+    g_loc_ls_cu = g_loc_ls_calm = g_loc_ls_hold = 1; /* W577 */
     g_loc_menubg = 1; /* W518b */
     g_loc_menuov = 1; /* W541 */
     g_loc_arcade = 0; /* W440 */
@@ -2675,6 +2680,8 @@ int loctab_apply_state(const char *name)
     g_loc_mlobby = g_loc_mteam = 1;
     g_lnet_tab = strcmp(name, "loc_net_chat") == 0 || strcmp(name, "loc_net_chatoff") == 0 ||
                  strcmp(name, "loc_net_lanchat") == 0;
+    if (strcmp(name, "loc_net_ls") == 0) g_lnet_tab = 2; /* W577: Reiter Lockstep */
+    g_loc_ls_cu = g_loc_ls_calm = g_loc_ls_hold = 1;      /* W577: Shots immer mit Standard */
     g_loc_lan = strncmp(name, "loc_net_lan", 11) == 0;
     if (g_loc_lan) {
         strcpy_s(g_loc_lan_room, sizeof g_loc_lan_room, "Party");
@@ -2696,11 +2703,11 @@ int loctab_apply_state(const char *name)
     g_locfix_path[0] = '\0';
     /* W326: loc_wide = Erweitert mit "16:9 (Spielmodus)" (Warnzeile), sonst 4:3 */
     g_loc.loc_widescreen = strcmp(name, "loc_wide") == 0 || strcmp(name, "loc_pg") == 0 || strcmp(name, "loc_169") == 0 ||
-                           strcmp(name, "loc_enh") == 0 /* W465 */ || strcmp(name, "loc_vivid") == 0 /* W478 */
+                           strncmp(name, "loc_enh", 7) == 0 /* W465, W588 */ || strcmp(name, "loc_vivid") == 0 /* W478 */
                                ? LGAME_WIDE_169 : LGAME_WIDE_43; /* W414: loc_169 = LoC-Standard */
     g_loc.loc_sblook = 0; /* W459: Shots nie mit SB look (W465: Schalter entfernt, nie die Datei) */
     if (strcmp(name, "loc_ok") == 0 || strcmp(name, "loc_start") == 0 || strcmp(name, "loc_exp") == 0 ||
-        strcmp(name, "loc_enh") == 0 || /* W465 */
+        strncmp(name, "loc_enh", 7) == 0 || /* W465; W588 loc_enh_mglow0 */
         strcmp(name, "loc_vivid") == 0 || /* W478 */
         strcmp(name, "loc_pg") == 0 || /* W402 */
         strcmp(name, "loc_169") == 0 || /* W414 */

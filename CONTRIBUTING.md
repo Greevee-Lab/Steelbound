@@ -1,21 +1,17 @@
 # Contributing to Steelbound
 
-> **Draft for legal review.** This text (especially the rights agreement
-> below) is a draft. It will be reviewed by counsel before the first
-> contribution from a third party is accepted. Nothing here is legal advice.
-
-Thank you for considering a contribution. Because this project keeps a
-single license for its own code (PolyForm Noncommercial 1.0.0, see
-`LICENSE`) and the author reserves later commercial licensing, every
-contribution needs a rights agreement.
+Thank you for considering a contribution. Steelbound is free software under
+the **GNU General Public License, version 3 or (at your option) any later version** (SPDX: `GPL-3.0-or-later`, see `LICENSE`).
+Contributions are accepted under the same license ("inbound = outbound"):
+no separate rights agreement, no copyright transfer. Nothing here is legal
+advice.
 
 ## Reporting bugs and ideas
 
-Bug reports and ideas are welcome from everyone and need no rights
-agreement. Use the in-game feedback (**F11** with screenshot, **F9** with a
-5-second clip, or **Esc → Feedback**) or open an issue with one of the
-templates (*Bug report*, *Idea*). See “Reporting bugs” and “Known issues”
-in the [README](README.md).
+Bug reports and ideas are welcome from everyone. Use the in-game feedback
+(**F11** with screenshot, **F9** with a 5-second clip, or **Esc → Feedback**)
+or open an issue with one of the templates (*Bug report*, *Idea*). See
+“Reporting bugs” and “Known issues” in the [README](README.md).
 
 ### Labels (suggested set for maintainers)
 
@@ -49,48 +45,33 @@ Maintainers then sort issues with these labels:
   own copy, but never add game material to pull requests. In issues, the
   only exception is the screenshot or short clip from the in-game feedback
   package that shows the problem.
-- **No GPL- or foreign-licensed content:** no code, tables or text copied
-  from GPL-licensed projects or from any source whose license is unclear or
-  incompatible. Re-derive facts independently and say which independent
-  source you used.
+- **No incompatible code:** only code you wrote yourself, or code under a
+  license that is compatible with the GPL version 3 (for example MIT, BSD,
+  Apache-2.0, LGPL/GPL version 3). No code, tables or text copied from
+  projects licensed GPL-2.0-only, or from any source whose license is
+  unclear. Re-derive facts independently and say which independent source
+  you used.
 - **No secrets:** no credentials, tokens, webhook URLs, machine paths or
   personal data.
 
 Pull requests that contain any of the above will be closed without review.
 
-## Contributor rights agreement (draft, pending legal review)
+## Developer Certificate of Origin
 
-By submitting a contribution (pull request, patch or file) to this project
-you agree to the following:
+Every commit in a pull request needs a sign-off line. With it you confirm
+the [Developer Certificate of Origin 1.1](https://developercertificate.org/):
+the contribution is your own work (or you have the right to submit it), and
+you license it under the project's license.
 
-1. **Grant of rights.** You grant the project author a worldwide,
-   perpetual, irrevocable, royalty-free, transferable right to use your
-   contribution in this project, including the right to **relicense it under
-   other licenses, including commercial ones**, and to sublicense it.
-2. **Own authorship.** You confirm that the contribution is your own
-   original work (or that you have all rights needed to submit it on these
-   terms), that it contains no game content and no GPL- or foreign-licensed
-   content as described above, and that it does not violate anyone else's
-   rights.
-3. **No obligation.** The author is not obliged to accept, keep or use your
-   contribution.
+```
+Signed-off-by: Your Name <you@example.com>
+```
 
-## How to agree
+(`git commit -s` adds it. Replace the name and address with your own; the
+address above is only a format example, not a real contact.)
 
-For every pull request, either:
-
-- tick the agreement checkbox in the pull-request template (“I agree to the
-  contributor rights agreement in CONTRIBUTING.md”), or
-- add a sign-off line to each commit message:
-
-  ```
-  Signed-off-by: Your Name <you@example.com>
-  ```
-
-  (Replace the name and address with your own; the address above is only a
-  format example, not a real contact.)
-
-Pull requests without one of the two cannot be merged.
+Pull requests without a sign-off cannot be merged. Every pull request from
+someone outside the team is reviewed by a maintainer before it is merged.
 
 ## Practical notes
 
@@ -100,5 +81,5 @@ Pull requests without one of the two cannot be merged.
   available, and must not regress the 120 FPS budget.
 - User-visible text goes through language keys (English default); log lines
   stay untranslated English.
-- Be aware this project has no network access by design: contributions must
-  not add downloads, updates, telemetry or any network use.
+- Online features stay opt-in: contributions must not add downloads,
+  self-updates, telemetry or new network use.

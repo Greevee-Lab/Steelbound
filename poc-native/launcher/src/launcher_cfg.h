@@ -111,6 +111,7 @@ typedef struct {
     int watermark_media;      /* [overlay] watermark_media: 1 = Wasserzeichen auch im Video-Export */
     int photo_cine_self;      /* W445 [photo] photo_cine_self: Reichweite eigene VT-Teile im Cinematic-Foto (Zehntel, 0 = aus) */
     int gfx_custom;           /* W476 [render] launcher_gfx_custom: 1 = Grafik-Preset "Custom" ausdruecklich gewaehlt (nur Launcher) */
+    int loc_menu_glow;        /* W588 [render] loc_menu_glow (Client W581): 1 = Enhanced-Leuchten auch auf LoC-Menues (Standard), 0 = nur in der Mission */
 } launcher_settings_t;
 /* W445 PHOTO-CINE-SELF: Standard und Raster wie der Client (hcfg.c, sb_photo.h SB_CSELF_*): 0 = aus, sonst LO..HI in STEP */
 #define LCFG_CSELF_DEF 40
@@ -185,6 +186,14 @@ enum { LGP_ORIGINAL = 0, LGP_SUBTLE = 1, LGP_STRONG = 2, LGP_PERFORMANCE = 3, LG
 #define LGK_EDGES (LGK_HD + 8) /* edge_fade_strength */
 #define LGK_N (LGK_HD + 9)
 typedef unsigned long long lgp_mask_t; /* Bit k = Schluessel k */
+/* W588 LOC-MENU-GLOW-UI: "Menu glow" (loc_menu_glow) gehoert in Line of Contact zur Preset-Erkennung, ist aber kein
+ * Tabellen-Schluessel (sb_gfxpreset.h) - darum ein Zusatzbit hinter LGK_N (keine der LGK_N-Schleifen sieht es).
+ * Enhanced und Enhanced Vivid verlangen 1, in Original ist der Wert ohne Wirkung (zaehlt nicht). Auswahl eines
+ * Presets in LoC setzt 1 (Enhanced/Vivid) bzw. 0 (Original). In Steel Battalion zaehlt/aendert sich nichts. */
+#define LGK_MGLOW LGK_N
+#define LGP_MASK_MGLOW ((lgp_mask_t)1 << LGK_MGLOW)
+/* Sollwert von loc_menu_glow im Preset p fuer LoC: 1/0, -1 = egal (ohne Wirkung) */
+int lcfg_mglow_want(int preset);
 const char *lcfg_gfx_key(int k);              /* cfg-Name ("" = keiner) */
 int lcfg_gfx_owned(int k);                    /* 1 = gehoert zum Preset */
 int lcfg_gfx_value(const launcher_settings_t *s, int k); /* wirksam (HD: remaster && hd_textures) */

@@ -556,18 +556,18 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
                         _snprintf_s(why44, sizeof why44, _TRUNCATE, "Alias '%s'", al[i].n);
                     }
                 }
-                for (n = 0; n < nav_order_n(); n++) { /* W572/W573: SB 8 Punkte */
+                for (n = 0; n < nav_order_n(); n++) { /* W572/W573: SB 8 Punkte; W582: 9 (+ Tools) */
                     seen[cur] = 1;
                     cur = nav_next(cur, 1);
                 }
                 for (n = 0; n < P_N; n++) { /* W397: Test tools nicht mehr im Zyklus (unter dem Zahnrad); W572: Multiplayer nur LoC */
-                    ok44 = ok44 && seen[n] == (n != P_ALPHA && n != P_LMP && n != P_TOOLS); /* W573: Tools nur LoC */
+                    ok44 = ok44 && seen[n] == (n != P_ALPHA && n != P_LMP); /* W573: Tools nur LoC; W582: Tools in beiden Spielen */
                 }
                 ok44 = ok44 && cur == P_PLAY && nav_next(P_PLAY, -1) == P_ADV && nav_next(P_ALPHA, 1) == P_PLAY &&
                        gui_page_from_name("settings") == P_LSET && strcmp(gui_page_key(P_LSET), "settings") == 0;
                 for (p = 0; p < P_N && ok44; p++) {
                     int vis = 0;
-                    if ((p == P_LMP || p == P_TOOLS) && g_game != LGAME_LOC) {
+                    if (p == P_LMP && g_game != LGAME_LOC) { /* W582: Tools in beiden Spielen */
                         continue; /* W572: Multiplayer nur LoC (Fall 74i prueft die LoC-Leiste); W573: Tools ebenso */
                     }
                     for (i = 0; i < g_ui_n; i++) {
@@ -618,7 +618,7 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
                     HWND h0, h;
                     int want = 0, got = 0, steps, last = -1, order_ok = 1;
                     char ord[600] = "";
-                    if ((p == P_LMP || p == P_TOOLS) && g_game != LGAME_LOC) {
+                    if (p == P_LMP && g_game != LGAME_LOC) { /* W582: Tools in beiden Spielen */
                         continue; /* W572: Multiplayer nur LoC (SB landet auf Packs, schon geprueft); W573: Tools ebenso */
                     }
                     show_page(p);
@@ -2052,8 +2052,10 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
             w465_gui_selftest(pass, fail); /* W465 LOC-ENHANCED (Fall 74e) */
             w476_gui_selftest(pass, fail); /* W476 LAUNCHER-CUSTOM-PRESET (Fall 74f) */
             w478_gui_selftest(pass, fail); /* W478 LOC-ENHANCED-VIVID (Fall 74g) */
+            w588_gui_selftest(pass, fail); /* W588 LOC-MENU-GLOW-UI (Fall 74m) */
             w486_gui_selftest(pass, fail); /* W486 SB-GFX-OPTIONS (Fall 74h, #98) */
             w556_lpk_gui_selftest(pass, fail); /* W556 LTX: LoC-Packs (Fall 74i) */
+            w582_texc_gui_selftest(pass, fail); /* W582 TEX-DUMP-REAL: Collect textures (Fall 74k) */
             w496_gui_selftest(pass, fail); /* W496 NET-TELEMETRY (Fall 77g) */
             w522_gui_selftest(pass, fail); /* W522 CRASH-TELEMETRY (Fall 77h) */
             acc_gui_selftest(pass, fail); /* W328 STEELNET-ACCOUNT (Fall 75/76) */

@@ -1,16 +1,18 @@
 # Third-party components
 
-Our own code is source-available under the PolyForm Noncommercial License
-1.0.0 (see `LICENSE`). The components below are **not** our code: they keep
-their own licenses. Nothing here is legal advice.
+My own code is free software under the GNU GPL v3 or later (SPDX:
+`GPL-3.0-or-later`, see `LICENSE`). The components below are **not** my code: they
+keep their own licenses, all of them compatible with the GPL version 3.
+Nothing here is legal advice.
 
 ## Own artwork (not third-party)
 
 The launcher background image (`poc-native/launcher/res/bg_nutzer.png`,
 built from `bg_nutzer.webp` via `res/convert_bg.py`; in the binary
 release it is the file `res/launcher_bg.png` next to `sb_launcher.exe`) is
-the project owner's own work and is licensed like the project's own assets. It is
-listed here only for attribution; it is not a third-party component.
+the project owner's own work and is part of Steelbound under the same license
+(GPL-3.0-or-later). It is listed here only for attribution; it is not a third-party
+component.
 
 ## Shipped with the release
 
@@ -56,7 +58,7 @@ SOFTWARE.
 | XbSymbolDatabase | MIT | recognition results only (function names/addresses); no code taken, its files are not in the export |
 | Cxbx-Reloaded | GPL-2.0 | read-only reference during development; no copied code, tables or patterns in our code (see the license audit in the private repo). The kernel ordinal table (`ordinal_table.inc`) was re-derived clean-room from our own analysis of the user's disc and non-GPL sources |
 | IMA-ADPCM step table, FNV-1a hash, SHA-256 | public standard / public-domain algorithm / own implementation per FIPS 180-4 | small standard algorithms implemented in our own code |
-| MSVC runtime | user's Visual Studio license | NOT shipped |
+| MSVC runtime | Microsoft Visual C++ runtime (part of the compiler) | statically linked into `sb_launcher.exe` and `sb_account.exe`, used from the system by `sb_emu.dll`; no runtime DLL is shipped. Covered by the system library exception of the GPL version 3 (section 1) |
 
 ## Acknowledgements
 

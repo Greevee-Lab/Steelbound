@@ -24,6 +24,7 @@
 #include "sb_edition.h" /* W116 EDITIONS */
 #include "sb_userdata.h" /* W150 USER-DATA */
 #include "sb_gamever.h" /* W231 US-LAUNCHER: Selbsttest */
+#include "sb_pack.h" /* W582: --pack-check */
 #include "launcher_update.h" /* W250 UPDATE-CHECK */
 #include "launcher_alpha.h" /* W272 ALPHA-TEST: Teststart Mission + VT */
 #include "launcher_games.h" /* W276 LOC-LAUNCH */
@@ -149,6 +150,7 @@ static void cli_usage(void)
 #endif
            "  --check                 effektive Einstellungen + Validierung\n"
            "  --check-image PFAD      Spiel-Abbild pruefen (Version, lesbar)\n"
+           "  --pack-check PFAD [--game sb|loc]  Texturpaket pruefen (Exit 0 gruen, 1 gelb, 2 rot)\n"
            "  --userdata              Datenorte (Modus, Pfade) + Selbsttest\n"
            "  --write-user-cfg        user.cfg schreiben (startet nicht)\n"
            "  --start                 user.cfg schreiben + Client starten\n"
@@ -4803,6 +4805,46 @@ static int cli_write_user_profile(const char *client_override, const char *rest,
     return 0;
 }
 
+/* W582 TEX-DUMP-REAL: --pack-check <datei|ordner> [--game sb|loc] - dieselbe Pruefung wie die Packs-Seite
+ * (sb_pack_check_fit, harness/src/sb_packscan.c) fuer externe Werkzeuge (Texture Studio). --game prueft V2 gegen eine
+ * bekannte Fassung des Spiels (SB: Europe, LoC: Media-Patch), ohne --game keine Spielpruefung. Ausgabe erste Zeile
+ * "<green|yellow|red> <pfad>", dann reason/detail. Exit 0 = gruen, 1 = gelb, 2 = rot, 64 = Aufruf falsch. Nur Lesen. */
+static int cli_pack_check(const char *path_u8, const char *game)
+{
+    static const char *const kV[3] = { "red", "yellow", "green" };
+    char acp[1100], reason[64] = "", detail[400] = "", made[32] = "";
+    const char *xbe = NULL;
+    int st, fit = 0;
+    if (!path_u8 || !path_u8[0]) {
+        printf("usage: sb_launcher --pack-check <pack.sbpack|folder> [--game sb|loc]\n");
+        return 64;
+    }
+    if (game && game[0]) {
+        if (_stricmp(game, "sb") == 0) {
+            xbe = sb_gamever_family_sha(0);
+        } else if (_stricmp(game, "loc") == 0) {
+            xbe = SB_GAMEVER_LOC_SHA;
+        } else {
+            printf("usage: --game sb|loc\n");
+            return 64;
+        }
+    }
+    u8_to_acp(path_u8, acp, sizeof acp);
+    st = sb_pack_check_fit(acp, xbe, reason, sizeof reason, detail, sizeof detail, &fit, made, sizeof made);
+    if (st < 0 || st > 2) {
+        st = 0;
+    }
+    printf("%s %s\n", kV[st], path_u8);
+    if (reason[0]) {
+        printf("reason: %s %s\n", reason, detail);
+    }
+    printf("game: %s\n", !xbe ? "not checked" : fit == SB_PACK_FIT_NO ? "does not fit"
+                                                 : fit == SB_PACK_FIT_FAMILY ? "fits (family)"
+                                                 : fit == SB_PACK_FIT_EXACT ? "fits (exact version)"
+                                                 : fit == SB_PACK_FIT_OTHER ? "fits (other known version)" : "unknown");
+    return st == 2 ? 0 : st == 1 ? 1 : 2;
+}
+
 static int cli_check(const char *client_override, const char *profile)
 {
     launcher_settings_t s;
@@ -5497,6 +5539,9 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR cmd, int show)
         cli_console();
         rc = lcfg_image_check(cli_value(argc, argv, "--check-image"), m, sizeof m);
         printf("%s\n", m);
+    } else if (cli_flag(argc, argv, "--pack-check")) { /* W582: Paketpruefung fuer externe Werkzeuge (Exit 0/1/2) */
+        cli_console();
+        rc = cli_pack_check(cli_value(argc, argv, "--pack-check"), cli_value(argc, argv, "--game"));
 #if defined(SB_TEST_HOOKS) && SB_TEST_HOOKS
     } else if (cli_value(argc, argv, "--loc169-migrate")) { /* W414: Test-Haken (Entwickler-Build) - Einmal-Umstellung */
         int r414;

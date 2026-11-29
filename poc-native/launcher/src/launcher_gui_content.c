@@ -1085,7 +1085,7 @@ static const char *packs_reason_text(const char *code)
         { "size_mismatch", "gui.pkv_dds" }, { "dds_not_stored", "gui.pkv_dds" },
         { "dup_hash", "gui.pkv_dup" },
         { "size_not_factor", "gui.pkv_minor" }, { "mips_mismatch", "gui.pkv_minor" },
-        { "unknown_category", "gui.pkv_minor" },
+        { "unknown_category", "gui.pkv_minor" }, { "fmt_dxt3_bc3", "gui.pkv_minor" }, /* W582 */
         { "unknown_param", "gui.pkv_fx" }, { "params_ignored", "gui.pkv_fx" },
         { "param_range", "gui.pkv_fx" }, { "params_bad_value", "gui.pkv_fx" },
         { "params_not_int", "gui.pkv_fx" },
@@ -2449,9 +2449,7 @@ void show_page(int p)
     if (p == P_LMP && g_game != LGAME_LOC) { /* W572: Multiplayer nur LoC; SB an derselben Stelle wie bisher Packs */
         p = P_PACKS;
     }
-    if (p == P_TOOLS && g_game != LGAME_LOC) { /* W573: Tools vorerst nur LoC (Abzeichen-Editor); SB: Erweitert */
-        p = P_ADV;
-    }
+    texc_layout(); /* W582: Tools gibt es jetzt in beiden Spielen (Collect textures); Lage der Knoepfe je Spiel */
     if (p == P_ALPHA && !g_alpha_tools) { /* W272: Seite ausgeblendet */
         p = P_ADV;
     }
@@ -2535,7 +2533,8 @@ void show_page(int p)
  * Begruendung: erst das Bild (Anzeige, Grafik, Packs = was die Texturen-Auswahl auf Grafik schaltet), dann das, was
  * man im Spiel sieht und bedient (Interface = Einblendungen, Steuerung, Ton), danach Online (nur LoC), Werkzeuge
  * ausserhalb des Spiels und zuletzt Erweitert. Beide Leisten gleich bis Ton & Extras. */
-static const int kNavSb[NAV_ORDER_N] = { P_PLAY, P_DISPLAY, P_GFX, P_PACKS, P_IFACE, P_CTRL, P_AUDIO, P_ADV, -1, -1 };
+static const int kNavSb[NAV_ORDER_N] = { P_PLAY, P_DISPLAY, P_GFX, P_PACKS, P_IFACE, P_CTRL, P_AUDIO, P_TOOLS, P_ADV,
+                                         -1 }; /* W582: + Tools (Collect textures) */
 static const int kNavLoc[NAV_ORDER_N] = { P_PLAY, P_DISPLAY, P_GFX, P_PACKS, P_IFACE, P_CTRL, P_AUDIO, P_LNET,
                                           P_TOOLS, P_ADV };
 const int *nav_order(void)
@@ -2545,7 +2544,7 @@ const int *nav_order(void)
 
 int nav_order_n(void)
 {
-    return g_game == LGAME_LOC ? NAV_ORDER_N : NAV_ORDER_N - 2; /* W573: LoC 10, SB 8 */
+    return g_game == LGAME_LOC ? NAV_ORDER_N : NAV_ORDER_N - 1; /* W573: LoC 10; W582: SB 9 (+ Tools) */
 }
 
 /* W171: Strg+Tab / Strg+Umschalt+Tab = naechste/vorige Seite (zyklisch, W397: in der Reihenfolge der Leiste;
@@ -2743,6 +2742,7 @@ void ui_apply_language(void)
     ui_settext(ctl(ID_PH_BROWSE), LT("gui.btn_browse")); /* W195 */
     ui_settext(ctl(ID_PH_OPEN), LT("gui.extras_open"));
     ui_settext(ctl(ID_LOC_INSIG), LT("gui.tool_open")); /* W554; W573: Knopf der Werkzeug-Karte */
+    texc_relabel(); /* W582 */
     ui_settext(ctl(ID_PK_USEHD), LT("gui.pk_use")); /* W573 */
     {
         HWND c = ctl(ID_PH_RES); /* W290: Fenster, 4K, 8K, x2, x4, x8 */

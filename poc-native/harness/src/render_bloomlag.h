@@ -61,4 +61,25 @@ static float bloomlag_comp(float a, int k)
     return a > 0.0f ? bloomlag_alpha(a, k) / a : 1.0f;
 }
 
+/* W583 LOC-HIFPS-FX (#157): Bloom im Zwischenbild zur Phase t (0 < t < 1) zwischen Tick N-1 und N. Die Wiedergabe
+ * startet mit dem Bloom-Stand nach Tick N-1 und zeichnet Abklingen + additiven Draw von Tick N mit dem Glow des
+ * Zwischenbilds. Mit dem vollen Tick-Schritt (k) behaelt jedes Zwischenbild nur (1-a')·B(N-1), der Rest kommt sofort
+ * aus dem Glow zur Phase t; erst am Tickwechsel springt der Verlauf auf B(N). Mit Enhanced (k = 4) sind das 72 % des
+ * Bloom, die nur im Spieltakt weiterruecken (Saegezahn 0,72 Tick im Alter des Bloom, sichtbar als ruckelnder,
+ * nachlaufender Schein um Gebaeude und am Himmel). Zeitrichtig ist der Bruchteil des Schritts: k_t = k * t,
+ *     a'(t) = 1 - (1 - a)^(k t)   (Abkling-Quad, PS-Konstante sfx2.x = k t)
+ *     c(t)  = a'(t) / a            (additiver Draw, sfx2.y)
+ * t -> 1 ergibt genau den Tick-Schritt (B(N)), t -> 0 den Stand B(N-1): stetig ueber den Tickwechsel. Gleichgewicht
+ * G / a' * c = G / a bleibt fuer jedes t. Rueckgabe 0 = nichts aendern (t ausserhalb, a/k ungueltig). */
+static int bloomlag_frac(float a, float k, float t, float *kt_out, float *c_out)
+{
+    float kt, al;
+    if (!(a > 0.0f && a < 1.0f) || !(k >= 1.0f) || !(t > 0.0f && t < 1.0f)) { return 0; }
+    kt = k * t;
+    al = 1.0f - powf(1.0f - a, kt);
+    *kt_out = kt;
+    *c_out = al / a;
+    return 1;
+}
+
 #endif

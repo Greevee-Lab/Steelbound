@@ -1024,6 +1024,7 @@ void tips_build(void)
             if (u->parent != g_hwnd ||
                 !(u->kind == K_ICON || (u->id >= ID_GP0 && u->id < ID_GP0 + LGP_CUSTOM) ||
                   u->id == ID_CHIDE || u->id == ID_REM_LABEL || /* W291: Erklaerung als Tooltip statt Textzeile */
+                  u->id == ID_GFX_MGLOW || /* W588: Menue-Leuchten erklaert */
                   u->id == ID_MONQ || /* W539 MONITOR-Q: Experimental + Wirkung je Spiel */
                   u->id == ID_GPUPREF || /* W551: Grafikchip erklaert */
                   u->id == ID_START_MENU || u->id == ID_LOC_START_MENU || /* W555b/c: LoC-Pfeil mit Solo practice (Testmodus) erklaert */
@@ -1182,6 +1183,15 @@ void ui_apply_rules(void)
         if (!ruled && ctl(id) && (IsWindowEnabled(ctl(id)) != FALSE) != en) {
             EnableWindow(ctl(id), en ? TRUE : FALSE);
             InvalidateRect(ctl(id), NULL, FALSE);
+        }
+    }
+    { /* W588 LOC-MENU-GLOW-UI: Menue-Leuchten nur, wenn das Preset Cockpit-Leuchten setzt (Client shfx_cockpit_on) */
+        HWND mg = ctl(ID_GFX_MGLOW);
+        int en = mglow_free();
+        if (mg && (IsWindowEnabled(mg) != FALSE) != en) {
+            EnableWindow(mg, en ? TRUE : FALSE);
+            InvalidateRect(mg, NULL, FALSE);
+            redraw_rect(COL2, CY0, COLW, 520); /* Hinweiszeile "nur mit Enhanced" */
         }
     }
     { /* W445 PHOTO-CINE-SELF: Reichweite eigene VT-Teile nur bei Ansicht Cinematic (SB; LoC: Cinematic = Aussenwelt) */
@@ -1481,6 +1491,7 @@ int do_start_ex(int dry, int vr, const char *extra)
         strcat_s(set_args, sizeof set_args, ";");
         strcat_s(set_args, sizeof set_args, extra);
     }
+    texc_set_append(set_args, sizeof set_args, LGAME_SB); /* W582: Collect textures, nur dieser Start */
     strcpy_s(g_start_args, sizeof g_start_args, set_args); /* W171: Trockenlauf-Ausgabe */
     if (dry) {
         set_status_k(LT("gui.msg_dry"),
@@ -1497,6 +1508,7 @@ int do_start_ex(int dry, int vr, const char *extra)
             ui_msgbox(g_hwnd, err, LT("gui.btn_start"), MB_ICONERROR | MB_OK);
             return 1;
         }
+        texc_started(LGAME_SB); /* W582: gesammelt wird nur in dieser Sitzung */
         if (g_client_proc) { /* W231: aelteren Start nicht mehr beobachten */
             CloseHandle((HANDLE)g_client_proc);
         }
@@ -1783,6 +1795,8 @@ void xtip_text(int id, char *out, size_t cap)
     } else if (id == ID_MONQ) { /* W539 MONITOR-Q */
         _snprintf_s(out, cap, _TRUNCATE, "%s\n%s", LT("gui.exp_tip"),
                     LT(g_game == LGAME_LOC ? "gui.monq_tip_loc" : "gui.monq_tip"));
+    } else if (id == ID_GFX_MGLOW) { /* W588 */
+        strncpy_s(out, cap, LT("gui.mglow_txt"), _TRUNCATE);
     } else if (id == ID_GPUPREF) { /* W551 */
         _snprintf_s(out, cap, _TRUNCATE, "%s\n%s", LT("gui.gpu_txt"), LT("gui.gpu_tip"));
     } else if (id == ID_START_MENU || id == ID_LOC_START_MENU) { /* W555b/c: nur LoC (SB: kein Tooltip am Pfeil) */
@@ -2187,6 +2201,10 @@ void build_controls(void)
     combo_add(c, LT("gui.off"));
     combo_add(c, LT("gui.on"));
     ComboBox_SetCurSel(c, 0);
+    c = mk(w, K_COMBO, ID_GFX_MGLOW, P_GFX, COL2 + 120, CY0 + 188, COLW - 138, 30, "", 0); /* W588 (Lage: lay_gfx_apply) */
+    combo_add(c, LT("gui.off"));
+    combo_add(c, LT("gui.on"));
+    ComboBox_SetCurSel(c, 1);
     c = mk(w, K_COMBO, ID_GFX_FX, P_GFX, COL2 + 120, CY0 + 152, COLW - 138, 30, "", 0);
     combo_add(c, LT("gui.gfx_fx_orig"));
     combo_add(c, LT("gui.gfx_fx_subtle"));
@@ -2363,6 +2381,10 @@ void build_controls(void)
     }
     /* W573: Seite Tools (nur LoC) - Werkzeug-Karten untereinander; erste Karte Abzeichen-Editor (W554), Knopf "Open..." */
     mk(w, K_ACCENT, ID_LOC_INSIG, P_TOOLS, CX0 + CW - 18 - 140, CY0 + 40, 140, 32, LT("gui.tool_open"), 0);
+    /* W582 TEX-DUMP-REAL: Karte "Collect textures" (beide Spiele); y setzt texc_layout je Spiel */
+    mk(w, K_BTN, ID_TEXC_ARM, P_TOOLS, CX0 + CW - 18 - 180, CY0 + 40, 180, 30,
+       LT(texc_armed(g_game) ? "gui.texc_btn_off" : "gui.texc_btn_on"), 0);
+    mk(w, K_BTN, ID_TEXC_OPEN, P_TOOLS, CX0 + CW - 18 - 180, CY0 + 78, 180, 30, LT("gui.texc_open"), 0);
     /* --- W195 PHOTO-MODE: Extras (Fotoordner, Aufnahme-Aufloesung, Format); W303: EXY tiefer --- */
     mk(w, K_EDIT, ID_PH_DIR, P_AUDIO, CX0 + 18, CY0 + 208 + EXY, CW - 36 - 250, 30, "", 0);
     mk(w, K_BTN, ID_PH_BROWSE, P_AUDIO, CX0 + CW - 18 - 242, CY0 + 208 + EXY, 112, 30, LT("gui.btn_browse"), 0);

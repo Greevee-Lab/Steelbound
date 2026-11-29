@@ -12,6 +12,7 @@
 #include "sb_state.h" /* W232: sb_in_mission */
 #include "sb_rauto.h" /* W254 REPLAY-LAUNCHER */
 #include "sb_mauto.h" /* W272 ALPHA-TEST */
+#include "sb_quick.h" /* W590 SB-QUICKSTART */
 #include "sb_cchain.h" /* W303 CAMPAIGN-CHAIN */
 #include "render_vexp.h" /* W255 VIDEO-EXPORT */
 
@@ -590,6 +591,7 @@ u32 __stdcall hook_D3DDevice_Swap(u32 flags)
     watch_dr_tick(g_frames); /* WATCHDR (W41): ent:-Reload bei Tabellenwechsel (nur bei watch=...) */
     replay_steps_tick(); /* A4: zustandsgesteuerte Eingaben */
     sb_rauto_tick(); /* W254 REPLAY-LAUNCHER: Replay-Start (nur mit replay_autoplay) */
+    sb_quick_tick(); /* W590 SB-QUICKSTART: ESC-Auswahl Return to main menu / Quick start (nur nach Auswahl) */
     sb_mauto_tick(); /* W272 ALPHA-TEST: Teststart (nur mit mission_autostart) */
     sb_cchain_tick(); /* W303 CAMPAIGN-CHAIN: Kampagnen-Kette (nur mit campaign_chain) */
     sb_vexp_swap(); /* W255 VIDEO-EXPORT: Aufnahme/Ende (nur mit video_export) */

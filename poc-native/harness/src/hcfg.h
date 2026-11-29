@@ -237,10 +237,16 @@ typedef struct {
     int loc_hud_predict;    /* W394 LOC-HUD-VIEW: HUD-Marken mit Weltbezug (Zielmarken, Lock-On-Rahmen, Kompass, Radar) zur vorgezeichneten eigenen Kamera zeichnen (nur Anzeige): 0 aus, 1 an (Standard) */
     int loc_view_perframe;  /* W394: Sicht/Fadenkreuz je Bild aus Maus bzw. Hebel vorzeichnen (nur Anzeige, Simulation tastet weiter je Tick ab): 0 aus, 1 an */
     int loc_vpf_repeat;     /* W505 ISSUE-106: mit Eingabeprofil (keine Legacy-Belegung) Vorschau-Rahmen = letzter eigener Satz, damit die Sicht je Bild weiterlaeuft statt in Tick-Stufen: 0 aus (alt), 1 an (Standard) */
+    int loc_menu_glow;      /* W581 LOC-MENU-BLOOM: 1 = Cockpit-Nachbearbeitung (Leuchten/Abstrahlung/Licht/Farbe/FXAA, ohne Blitzlicht/SSAO) auch auf LoC-Menues, wenn das Preset sie setzt (Enhanced; Standard); 0 = nur in der Cockpit-Mission */
     int loc_nv_bloom;       /* W542 ISSUE-100: 1 = Enhanced-Bloom (bloom_strength/bloom_threshold) nur in der normalen LoC-Monitor-Komposition, Nachtsicht-Komposition mit Original-Bloom (Standard); 0 = alt */
     int loc_trs_delay;      /* W561 TEST (nur mit loc_trs_diag Bit 128): beim ersten Baum-Draw je Spielbild N ms warten (1..200), Wettlauf-Probe; 0 = aus */
     unsigned loc_trs_tex;   /* W561 DIAG: Textur (Xbox-Adresse) fuer loc_trs_diag Bit 16 (Aufrufer) bzw. Bit 32 (Matrix je Tick), z. B. 0x744100C = Baeume Mission 01 */
     int loc_zft_diag;       /* W569 LOC-ZFIGHT DIAG (#150): Bit 1 = Zeilen LOCZFT (ZEnable-Rohwerte, Tiefenformat Geraet/RT), Bit 2 = Mehrlagen-Paare im Tick-Bild (LOCZFT pair/sum, D24-Abstand, Near/Far), Bit 4 = Paare gleicher Tick-N-Matrix im Zwischenbild (LOCZFT rep/inst, repsum/instsum) und Stichprobe der Folger (LOCZFT folger), Bit 16 = Folger im Zwischenbild nicht zeichnen (wo liegen sie?), Bit 32 = loc_zft_fix nur in geraden Ticks (Vorher/Nachher in einem Lauf), 0 = aus */
+    int loc_hifps_diag;     /* W583 DIAG: Bit 2 = Zeile LOCHIFPS kamera (Listen ohne eigene Kamera K zwischen Listen mit K, Grund; braucht loc_wlag_diag=1 oder Versatz), 0 = aus */
+    int loc_bloom_frac;     /* W583 LOC-HIFPS-FX FIX (#157): 1 = W507-Bloom-Draws (nur Enhanced-Bloom, loc_bloom_fast > 1) im Zwischenbild zur Phase t mit dem Bruchteil k*t des Abkling-Schritts statt dem ganzen Schritt (Bloom stetig statt 20-Hz-Saegezahn); 0 = alt; TEST 2 = nur Ticks mit ungerader Nummer (Vorher/Nachher in einem Lauf). Nur LoC, nur Zwischenbilder */
+    int interp_audit;       /* W594 INTERP-ALL DIAG: 1 = Zwischenbild-Audit (je Tick mit Zwischenbildern: Kategorie x Eingabe x Status, INTERPAUDIT-Zeilen), 2 = zusaetzlich je Takt-/Halte-Stelle eine Beispielzeile, 3 = dazu Konstanten-Partner-Diagnose */
+    int interp_clerp;       /* W594 INTERP-ALL FIX: 1 = Spiel-Shader-Konstanten (VS b3/PS b4) im Zwischenbild zur Phase t (registerweise, Ganzzahl/Sprung gehalten), 0 = aus Tick N (alt); TEST 2 = nur Ticks mit ungerader Nummer */
+    int interp_alerp;       /* W594 INTERP-ALL FIX: 1 = Vertexfarbe/Texturkoordinaten des IM-Pfads im Zwischenbild zur Phase t (gleiche Geometrie, Wrap > 0,5 gehalten), 0 = aus Tick N (alt); TEST 2 = nur ungerade Ticks */
     int loc_zft_fix;        /* W569 LOC-ZFIGHT FIX (#150): 1 = exakte Welt-Draws (nomatch/rawchg/reject) folgen im Zwischenbild dem gelerpten Draw mit derselben Tick-N-Matrix (Matrix N-1 eindeutig), dazu die von interp_pass exakt gemachten Durchgaenge; 0 = alt. Nur LoC, nur Zwischenbilder */
     int loc_trs_diag;       /* W561 TREES-SKY DIAG: Bit 1 = Zeile LOCTRS cam je bewertetem Tick-Paar (Kamera der Welt, hoechstens 600), Bit 2 = nur waehrend pf_ring-Bildfolgen, Bit 4 = Zeile LOCTRS baum je Tick-Paar (Baum-Kandidaten, Weg Vortick->Tick N, groesster Ausreisser LOCTRS baum-top), Bit 64 = Zeile LOCTRS slot (beide Matrix-Puffer der vier Objektlisten, hoechstens 20 je 10 s), Bit 128 = Zeile LOCTRS race (Wettlauf-Probe je 200 Spielbilder, braucht loc_trs_tex), Bit 8 = Zeile LOCTRS bew je sichtbar bewegtem Kandidaten bei stehender Kamera (hoechstens 40 je 10-s-Fenster der Zeile baum561); 0 = aus. Zeile LOCINTERP baum561 (10 s) laeuft immer mit loc_tree_fix */
     int loc_vpf_test_profile; /* W505 TEST (nur mit Testfolge): Vorschau wie mit Eingabeprofil (Legacy-Akku-Vorschau aus), Vergleich alt/neu mit Legacy-Testfolgen */
@@ -854,6 +860,7 @@ typedef struct {
     int hd_manual;     /* W113: 1 = textures/manual/<hash>.dds (Text-Rekonstruktion) hat Vorrang vor x2/x4/Auswahl (ausser Wahl "orig"); 0 = ignorieren */
     int tex_dump;      /* DIAG(REM-FRAME,W103): 1 = jede neue Textur als PNG + index.json nach <remaster_dir>/dump */
     char remaster_dir[512]; /* leer = auto (<Repo-Wurzel mit poc-native>/remaster) */
+    char tex_dump_dir[512]; /* W582 TEX-DUMP-REAL: Zielordner fuer tex_dump (<ordner>/dump bzw. <ordner>/loc/dump); leer = <remaster_dir> wie bisher */
     int pack_loader;     /* W140 PACK-FORMAT: 1 = Ersatz-Texturen aus .sbpack-Paketen (sb_pack.c), 0 = Ordner-Lader (Rueckfall). W148: Standard = 1 (ohne packs.json: Original) */
     char pack_list[512]; /* W140: packs.json (leer = keine Pakete; relativ = zu remaster_dir). W148: Standard = "packs/packs.json" */
     int pack_fx;         /* W151 EFFECT-PACK: 1 = Effekt-Parameter aktiver Effect-Packs lesen und auf die cfg-Werte legen (Paket gewinnt), 0 = aus */
@@ -863,6 +870,7 @@ typedef struct {
     int overlay_scheme;         /* W564b: Farbschema 0 = Default, 1 PRF, 2 HSD, 3 RB, 4 JAR, 5 Auto (LoC: Menuefarbe des Spiels) */
     int overlay_skin;           /* W564 OVERLAY-SKIN: 0 = Steelbound (Standard), 1 = Steel Battalion (Spielstil), 2 = Chromatic (gruen); F2/F3/Netzpanel bleiben immer gleich */
     char overlay_test[1024];    /* TEST(W118): Skript "<bild>:<aktion>,..." -> PostMessage an das eigene Fenster (leer = aus) */
+    char overlay_test_child[400]; /* TEST(W590): overlay_test fuer das Kind nach einem Client-Neustart (leer = Kind ohne Skript wie bisher) */
     char input_hold_test[64];   /* TEST(W423): ab Bild 0 gehaltene synthetische Eingabe: "esc" | "pause" (Tastatur, Wiederholmeldungen ans eigene Fenster) bzw. "pad:<hex>" (Test-Pad, input_test_hook); leer = aus */
     char overlay_save_path[512]; /* "Als Standard speichern": Ziel (leer = user.cfg neben sb_native.cfg bzw. SB_USER_CFG) */
     /* W188 GAME-MENU (sb_overlay.c, sb_pause.c, sb_feedback.c) */
@@ -1019,6 +1027,10 @@ typedef struct {
 
     /* W519 STALLHOLD (#122), nur LoC online (Treffpunkt + eigener Transport) */
     int loc_stall_hold;         /* FIX: Stillstand im Spielstrom eines Mitspielers bis zu N s halten, solange der Transport nur einen Stau sieht (kein Abgang gemeldet), statt ihn nach der Original-Grenze (~10 s) zu entfernen; 0 = aus (Original), Standard 60, Bereich 15..120 */
+
+    /* W577 NET-JITTER (#155), nur LoC-Lockstep mit loc_ls_arbiter=1 */
+    int loc_ls_catchup;         /* FIX: Tempo beim Aufholen in Prozent (Original @0x1D232 = 200 = zwei Schritte je Bild); 110..200, Standard 125 (jedes vierte Bild ein Zusatzschritt); nur lokales Tempo, Simulation unveraendert */
+    int loc_ls_calm;            /* FIX: 1 = Stau-Zusatzrahmen erst ab zwei getrennten Stau-Phasen in 30 s (eine einzelne Spitze hebt den Puffer nicht mehr an und laesst ihn nicht schwingen, wiederkehrende Spitzen und Verlust wie bisher); 0 = alt (eine Phase mit >= 3 Stau-Bildern reicht) */
 } hcfg_t;
 
 extern hcfg_t g_cfg;

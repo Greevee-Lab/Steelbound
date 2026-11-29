@@ -2,6 +2,7 @@
  * W463 RCORE: aus render_interp.c ausgegliedert (reines Verschieben); gemeinsamer Zustand in
  * render_interp_int.h, Modulkarte docs/RENDER_ARCH.md. */
 #include "render_interp_int.h"
+#include "render_bloomlag.h" /* W583: Bloom-Bruchteil im Zwischenbild */
 
 /* Tick B in die Schatten wiedergeben (Anfangsstand aus A bzw. B);
  * 0<t<1 und gueltiges Paar -> Welt-Draws mit flag=1 lerpen. */
@@ -1116,6 +1117,37 @@ static int ip_hm_prep(const ip_list_t *B, const ip_list_t *A, float t, const flo
 
 static int ip_la_prep0(const ip_list_t *B, const ip_list_t *A, int lerp_ok, float t, int dbg, int vr, float M[LA_NM][16],
                        li_ret_t *rr);
+
+/* W583 LOC-HIFPS-FX (#157): W507-Bloom-Draw im Zwischenbild mit dem Bruchteil des Abkling-Schritts (render_bloomlag.h,
+ * bloomlag_frac). Bindet eine Kopie der aufgezeichneten PS-Konstanten mit sfx2.x = k t (Abklingen) bzw. sfx2.y = c(t)
+ * (additiv). 1 = gebunden, 0 = Draw unveraendert (kein Bloom-Draw, Puffer fehlt, t ausserhalb). Nur Konstanten des
+ * Bloom-Ziels, Spielzustand und Tick-Bilder unberuehrt. */
+LONG g_bl583_rep, g_bl583_miss; /* Zaehler LOCINTERP bloom583 */
+static int ip_bl_bind(const ip_cx_t *x, const ip_list_t *B, unsigned i, float t)
+{
+    unsigned j;
+    float kt = 0.0f, c = 0.0f;
+    D3D11_MAPPED_SUBRESOURCE m;
+    UINT first = 0, num = IP_BL_NC;
+    for (j = 0; j < B->nbl && B->bl[j].op != i; j++) {}
+    if (j == B->nbl) { return 0; }
+    if (!bloomlag_frac(B->bl[j].a, B->bl[j].k, t, &kt, &c)) { return 0; }
+    if (!x->cbl || !x->c1 ||
+        FAILED(ID3D11DeviceContext_Map(x->c, (ID3D11Resource *)x->cbl, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+        InterlockedIncrement(&g_bl583_miss);
+        return 0;
+    }
+    {
+        float *p = (float *)m.pData;
+        memcpy(p, B->bl[j].pc, sizeof B->bl[j].pc);
+        if (B->bl[j].cls == BLOOMLAG_DECAY) { p[26u * 4u + 0u] = kt; } /* sfx2.x: a'(t) = 1 - (1 - a)^(k t) im PS */
+        else { p[26u * 4u + 1u] = c; }                                 /* sfx2.y: RGB * c(t) */
+    }
+    ID3D11DeviceContext_Unmap(x->c, (ID3D11Resource *)x->cbl, 0);
+    ID3D11DeviceContext1_PSSetConstantBuffers1(x->c1, 4, 1, (ID3D11Buffer *const *)&x->cbl, &first, &num);
+    InterlockedIncrement(&g_bl583_rep);
+    return 1;
+}
 /* Rueckgabe Bitmaske: 1 = Kamera-Korrektur M[0] (o->law 1), 2 = Fadenkreuz-Verschiebung M[1] (o->law 2),
  * 4 << j = Marken des VT j (W394). */
 /* DIAG(W569 LOC-ZFIGHT, loc_zft_diag Bit 4): Mehrlagen-Paare im Zwischenbild. Zwei Welt-Draws mit Tiefe, gleichem
@@ -1388,6 +1420,7 @@ void ip_replay_ex(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, 
     unsigned ctopo = 0xFFFFFFFFu;
     int mode = -1; /* 0 exakt-VS, 1 interp-VS */
     int rq_dirty = 0; /* RENDER-QA: letzter Draw war ein Shading-Draw */
+    int clp = 0; /* W594: Konstanten-Phase t vorbereitet */
     ID3D11SamplerState *csmp = (ID3D11SamplerState *)1; /* FIX(TEXADDR,W84): gebundener s0 (1 = unbekannt) */
     int lerp_ok = (A != NULL && t > 0.0f && t < 1.0f && A->ready && B->pair_ok &&
                    B->prevser == A->serial);
@@ -1483,6 +1516,11 @@ void ip_replay_ex(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, 
         rofs = ip_ring[x->deferred ? 1 : 0].ofs;
     }
     rc.ring = (unsigned)ring;
+    { /* W594 INTERP-ALL: Audit (DIAG) und Konstanten-Phase t (nur echte Zwischenbilder) */
+        const int ia_ok = lerp_ok && !dbg && !vrp && !ip_pl_on && !ip_ph.on;
+        if (g_cfg.interp_audit && ia_ok) { ia_audit_replay(B, A, lerp_ok, t); }
+        clp = ia_ok && g_cfg.interp_clerp ? ia_clerp_prep(x, B, A, lerp_ok, t) : 0;
+    }
     ID3D11DeviceContext_PSSetShader(x->c, g_im_ps, NULL, 0);
     if (!ring) { ID3D11DeviceContext_PSSetConstantBuffers(x->c, 0, 1, &x->cb0); }
     for (i = 0; i < B->nops; i++) {
@@ -1820,6 +1858,11 @@ void ip_replay_ex(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, 
             ID3D11DeviceContext_PSSetShader(x->c, (dbg == 2 && ip_id_ps) ? ip_id_ps : r->ps, NULL, 0); /* DIAG(W251) */
             ID3D11DeviceContext1_VSSetConstantBuffers1(x->c1, 3, 1, &rcb, &r->vfirst, &r->vnum);
             ID3D11DeviceContext1_PSSetConstantBuffers1(x->c1, 4, 1, &rcb, &r->pfirst, &r->pnum);
+            if (clp && lerp && !vrbb) { (void)ia_clerp_bind(x, B, i); } /* W594 INTERP-ALL: Fenster zur Phase t */
+            if (B->nbl && lerp_ok && g_cfg.loc_bloom_frac && g_sba_loc && !dbg && !vrbb && !ip_pl_on && !ip_ph.on &&
+                (g_cfg.loc_bloom_frac != 2 || (B->frame & 1u))) { /* W583; TEST 2 = nur Ticks mit ungerader Nummer */
+                (void)ip_bl_bind(x, B, i, t);
+            }
             ID3D11DeviceContext_PSSetShaderResources(x->c, 0, 4, sv);
             ID3D11DeviceContext_PSSetSamplers(x->c, 0, 4, (ID3D11SamplerState *const *)r->smp);
             { /* PERF(PERF-M2,W174) ip_vb_gpu Bit 2: Stream 2/Roh-Eingaenge aus der GPU-Kopie (gleicher Versatz) */
@@ -1903,7 +1946,7 @@ void ip_replay_ex(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, 
             ID3D11Buffer *vbs[2];
             UINT strides[2], offs[2];
             if (ring) { ip_ring_bind(x, rofs[2u * i + 1u], 1, rcur, &rc); } /* PERF(PERF-M2,W174) */
-            else if (var != 4u) { ip_cb_write(x, x->cb1, IP_LAM(o, IP_AMVP(o, a)), 0, t, 1); rc.nmap++; } /* W376 */
+            else if (var != 4u) { ip_cb_write_a(x, x->cb1, IP_LAM(o, IP_AMVP(o, a)), t, (dbg || vrbb) ? 0.0f : ia_alerp_a(B, o, a)); rc.nmap++; } /* W376; W594 Farbe/UV */
             if (mode != 1) {
                 ID3D11Buffer *cbs2[2];
                 ID3D11DeviceContext_IASetInputLayout(x->c, ip_lay2);

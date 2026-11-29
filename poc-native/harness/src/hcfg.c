@@ -263,6 +263,7 @@ void hcfg_defaults(void)
     g_cfg.loc_view_perframe = 1; /* W394 LOC-VIEW-PERFRAME (Nachweis W394 C3/C4, Standard an) */
     g_cfg.loc_vpf_repeat = 1;    /* W505 ISSUE-106: mit Eingabeprofil Zusatz-Schritt mit dem letzten Satz (sonst Sicht in Tick-Stufen) */
     g_cfg.loc_nv_bloom = 1;      /* W542 ISSUE-100: Nachtsicht in Enhanced mit Original-Bloom */
+    g_cfg.loc_menu_glow = 1;     /* W581 LOC-MENU-BLOOM: Enhanced-Leuchten auch auf Menues (Original setzt keins) */
     g_cfg.toggle_dev_hold = 1;   /* W552 ISSUE-127: Geraete-Kippschalter ueber Fokusverlust halten */
     g_cfg.chat_kbd_only = 1;     /* W558 SBC-TOGGLES: Chatzeile pausiert nur die Tastatur */
     g_cfg.sbc_gap_hold = 2000;   /* W558 SBC-TOGGLES: Report-Aussetzer des Original-Controllers ueberbruecken (ms) */
@@ -284,6 +285,10 @@ void hcfg_defaults(void)
     g_cfg.loc_shadow_border = 1; /* W512 ISSUE-109: Schattenvergleich ausserhalb der Karte mit der Randfarbe (NV2A BORDER) */
     g_cfg.loc_shadow_dedupe = 1; /* W553 GROUND-FLICKER: kein eingefrorener Schattenpuffer einer frueheren Szene */    g_cfg.loc_shadow_dup_test = 0; /* W553 TEST */
     g_cfg.loc_shadow_eyeclip = 1; /* W553 GROUND-FLICKER: Schattenpass-Draws an der Augenebene homogen (kein Falten ueber den Puffer) */
+    g_cfg.loc_bloom_frac = 1; /* W583 LOC-HIFPS-FX (#157): Enhanced-Bloom im Zwischenbild mit dem Bruchteil des Abkling-Schritts */
+    g_cfg.interp_audit = 0; /* W594 INTERP-ALL DIAG */
+    g_cfg.interp_clerp = 1; /* W594 INTERP-ALL: Shader-Konstanten zur Phase t */
+    g_cfg.interp_alerp = 1; /* W594 INTERP-ALL: IM-Farbe/UV zur Phase t */
     g_cfg.loc_zft_fix = 1; /* W569 LOC-ZFIGHT (#150): Teile gleicher Tick-N-Matrix im Zwischenbild gleich zeichnen */
     g_cfg.loc_menu_bg = 1; /* W518b MENUBG: bildfuellende Menue-Hintergrundebene sichtbar (0 = wie vor W518 unsichtbar) */
     g_cfg.loc_ui2d_xform = 1; /* W546 (#137) FIX: LoC-Menue im 720er-Raum wie die Xbox (0 = Rohposition, bis 0.6.4) */
@@ -292,6 +297,8 @@ void hcfg_defaults(void)
     g_cfg.loc_audio_fpos = 1; /* FIX(ISSUE145,W568): Mischer-Abspielkopf in double (nur LoC) */
     g_cfg.loc_ui2d = 1; /* W518 ISSUE-111: LoC-UI-Programme (oPos = v0*cS+cO) immer 2D (gezoomte Einsatzkarte) */
     g_cfg.loc_stall_hold = 60; /* W519 STALLHOLD (#122): Stillstand im Spielstrom bis 60 s halten (Nachweis W519) */
+    g_cfg.loc_ls_catchup = 125; /* W577 NET-JITTER (#155): Aufholen mit x1,25 statt x2 (nur lokales Tempo, Nachweis W577) */
+    g_cfg.loc_ls_calm = 1; /* W577 NET-JITTER (#155): Stau-Zusatzrahmen erst ab zwei Stau-Phasen in 30 s (Nachweis W577) */
     g_cfg.loc_ret_mark = 1; /* W444 LOC-RETICLE-MARK (#78): Fadenkreuz-Teile ueber Form-Identitaet erkennen (Nachweis W444) */
     g_cfg.loc_sky_fix = 1; /* W435 LOC-SKY-LAG-REG (#74): Himmel auch mit der Sicht-Korrektur je Bild (Nachweis W435) */
     g_cfg.loc_sndloop_fix = 1; /* W413 LOC-SOUND-LOOP (#65): Ton nach dem Neurechnen mit der korrigierten Zeitlinie abgleichen */
@@ -529,11 +536,13 @@ void hcfg_defaults(void)
     g_cfg.hd_manual = 1; /* W113 REM-TEXT: wirkt nur mit remaster=1 + hd_textures=1 */
     g_cfg.tex_dump = 0;
     g_cfg.remaster_dir[0] = '\0';
+    g_cfg.tex_dump_dir[0] = '\0'; /* W582: leer = remaster_dir */
     g_cfg.pack_loader = 1; /* W148 PACK-LAUNCHER: Standard = Paket-Lader (ohne packs.json: Original) */
     strcpy_s(g_cfg.pack_list, sizeof g_cfg.pack_list, "packs/packs.json"); /* W148: relativ zu remaster_dir */
     g_cfg.pack_fx = 1; /* W151 EFFECT-PACK: Effect-Pack-Parameter anwenden */
     g_cfg.overlay = 1;                  /* W118: ESC-Overlay an (geschlossen zeichnet es nichts) */
     g_cfg.overlay_test[0] = '\0';       /* W118: Test-Hook aus */
+    g_cfg.overlay_test_child[0] = '\0'; /* TEST(W590) */
     g_cfg.overlay_save_path[0] = '\0';  /* W118: leer = user.cfg */
     g_cfg.game_menu = 1;                /* W188: ESC = Spielmenue */
     g_cfg.pause_net = 1;                /* W357 LOC-PAUSE-NET */
@@ -946,6 +955,7 @@ static int set_key_overlay(const char *k, const char *v)
         strncpy_s(g_cfg.feedback_repo, sizeof g_cfg.feedback_repo, v, _TRUNCATE);
     }
     else if (strcmp(k, "overlay_test") == 0) { strcpy_s(g_cfg.overlay_test, sizeof g_cfg.overlay_test, v); }
+    else if (strcmp(k, "overlay_test_child") == 0) { strcpy_s(g_cfg.overlay_test_child, sizeof g_cfg.overlay_test_child, v); } /* TEST(W590) */
     else if (strcmp(k, "overlay_save_path") == 0) {
         strcpy_s(g_cfg.overlay_save_path, sizeof g_cfg.overlay_save_path, v);
     }
@@ -1349,6 +1359,22 @@ static int set_key_w568(const char *k, const char *v)
     return 1;
 }
 
+/* W581 LOC-MENU-BLOOM: eigene Schluessel (C1026) */
+static int set_key_w581(const char *k, const char *v)
+{
+    if (strcmp(k, "loc_menu_glow") == 0) { g_cfg.loc_menu_glow = atoi(v) ? 1 : 0; }
+    else { return 0; }
+    return 1;
+}
+
+/* W582 TEX-DUMP-REAL: eigene Schluessel (C1026) */
+static int set_key_w582(const char *k, const char *v)
+{
+    if (strcmp(k, "tex_dump_dir") == 0) { strcpy_s(g_cfg.tex_dump_dir, sizeof g_cfg.tex_dump_dir, v); } /* DIAG */
+    else { return 0; }
+    return 1;
+}
+
 /* W564 OVERLAY-SKIN: eigene Schluessel (C1026) */
 static int set_key_w564(const char *k, const char *v)
 {
@@ -1378,6 +1404,18 @@ static int set_key_w519(const char *k, const char *v)
     if (strcmp(k, "loc_stall_hold") == 0) { /* FIX: 0 = aus, sonst 15..120 s */
         int n = atoi(v);
         g_cfg.loc_stall_hold = n <= 0 ? 0 : n < 15 ? 15 : n > 120 ? 120 : n;
+    } else { return 0; }
+    return 1;
+}
+
+/* W577 NET-JITTER (#155): eigene Schluessel (C1026) */
+static int set_key_w577(const char *k, const char *v)
+{
+    if (strcmp(k, "loc_ls_catchup") == 0) { /* FIX: Prozent 110..200 (200 = Original x2) */
+        int n = atoi(v);
+        g_cfg.loc_ls_catchup = n < 110 ? 110 : n > 200 ? 200 : n;
+    } else if (strcmp(k, "loc_ls_calm") == 0) { /* FIX */
+        g_cfg.loc_ls_calm = atoi(v) ? 1 : 0;
     } else { return 0; }
     return 1;
 }
@@ -1585,6 +1623,25 @@ static int set_key_w561(const char *k, const char *v)
     return 1;
 }
 
+/* W583 LOC-HIFPS-FX (#156/#157): eigene Schluessel (C1026). */
+static int set_key_w583(const char *k, const char *v)
+{
+    if (strcmp(k, "loc_bloom_frac") == 0) { int f = atoi(v); g_cfg.loc_bloom_frac = f < 0 ? 0 : f > 2 ? 2 : f; } /* FIX, 2 = TEST */
+    else if (strcmp(k, "loc_hifps_diag") == 0) { g_cfg.loc_hifps_diag = atoi(v); } /* DIAG */
+    else { return 0; }
+    return 1;
+}
+
+/* W594 INTERP-ALL: eigene Schluessel (C1026). */
+static int set_key_w594(const char *k, const char *v)
+{
+    if (strcmp(k, "interp_audit") == 0) { g_cfg.interp_audit = atoi(v); } /* DIAG */
+    else if (strcmp(k, "interp_clerp") == 0) { int f = atoi(v); g_cfg.interp_clerp = f < 0 ? 0 : f > 2 ? 2 : f; } /* FIX, 2 = TEST */
+    else if (strcmp(k, "interp_alerp") == 0) { int f = atoi(v); g_cfg.interp_alerp = f < 0 ? 0 : f > 2 ? 2 : f; } /* FIX, 2 = TEST */
+    else { return 0; }
+    return 1;
+}
+
 /* W569 LOC-ZFIGHT (#150): eigene Schluessel (C1026). */
 static int set_key_w569(const char *k, const char *v)
 {
@@ -1656,6 +1713,12 @@ static void set_key(const char *k, const char *v)
     if (set_key_w569(k, v)) { /* W569 LOC-ZFIGHT */
         return;
     }
+    if (set_key_w583(k, v)) { /* W583 LOC-HIFPS-FX */
+        return;
+    }
+    if (set_key_w594(k, v)) { /* W594 INTERP-ALL */
+        return;
+    }
     if (set_key_w468(k, v)) {
         return;
     }
@@ -1668,7 +1731,10 @@ static void set_key(const char *k, const char *v)
     if (set_key_w520(k, v) || set_key_w523(k, v) || set_key_w540(k, v) || set_key_w550(k, v) || set_key_w562(k, v)) {
         return;
     }
-    if (set_key_w564(k, v) || set_key_w568(k, v)) { /* W564, W568 */
+    if (set_key_w564(k, v) || set_key_w568(k, v) || set_key_w581(k, v) || set_key_w577(k, v)) { /* W564, W568, W581, W577 */
+        return;
+    }
+    if (set_key_w582(k, v)) { /* W582 TEX-DUMP-REAL */
         return;
     }
     if (set_key_w433(k, v) || set_key_w434(k, v)) {

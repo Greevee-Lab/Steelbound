@@ -287,6 +287,8 @@ void shfx_rq_consts(float *sx, const int srvk[4], int tgt, int is3d, int fog_ps,
 void shfx_rq_consts_rep(float *sx, const unsigned xp[4], int tgt, int is3d, int fog_ps, int st0rt, unsigned nstages,
                         unsigned lbc);
 unsigned shfx_loc_bloom_class(int tgt); /* W507 LOC-BLOOM-LAG: Spielpfad (aktueller Blend-Zustand) */
+unsigned shfx_loc_bloom_last(float *a, float *k); /* W583: letzter beschleunigter Bloom-Draw (Klasse, a, k), 0 = keiner */
+void sb_interp_bl_note(const float *pblk, unsigned cls, float a, float k); /* W583: PS-Konstanten des Bloom-Draws */
 void sb_monq_apply(void);       /* W539 MONITOR-Q: Presets einmal beim Geraet anlegen (render_monq.c) */
 unsigned sb_monq_loc_aniso(void); /* W539: LoC-Welt anisotrop (0 = Original) */
 void sb_shfx_post(ID3D11RenderTargetView *rtv, ID3D11Resource *res);

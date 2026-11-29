@@ -18,6 +18,7 @@
 #include "loc_guard.h"
 #include "loc_rollback.h" /* W353: loc_rb_diag */
 #include "loc_rbn.h"      /* W562: RBN_WHY_* fuer den Netzmodus im Netzbericht */
+#include "loc_lsarb_game.h" /* W577: Lockstep-Zaehler fuer den Netzbericht */
 #include "sb_pausenet.h" /* W357 */
 #include "loc_assist.h" /* W440 LOC-LOBBY-MODES */
 #include "sb_profile.h" /* W440: g_sba_loc */
@@ -81,6 +82,15 @@ static int ln_game_info(loctun_game_info *o)
         o->st_holds = (unsigned)hs.holds;
         o->st_ok = (unsigned)hs.held_ok;
         o->st_cap = (unsigned)hs.held_cap;
+    }
+    {
+        unsigned ls[5]; /* W577: Lockstep-Zaehler (Aufholen, Pufferwechsel, Beinahe-Rauswuerfe) */
+        loc_lsarb_counters(ls);
+        o->ls_cu_n = ls[0];
+        o->ls_cu_f = ls[1];
+        o->ls_up = ls[2];
+        o->ls_dn = ls[3];
+        o->ls_near = ls[4];
     }
     return 1;
 }

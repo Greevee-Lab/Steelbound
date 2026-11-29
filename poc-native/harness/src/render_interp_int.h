@@ -17,6 +17,7 @@
 #include "render_interp_bb.h" /* W347 GHOST: Billboard-Paarung per Kamera */
 #include "render_interp_eye.h" /* W448 LOC-CHAFF-LOOK: Netze hinter der Kamera exakt */
 #include "render_interp_shref.h" /* W361 LOC-INTERP-CRASH: Listen halten ihre Schatten-Views */
+#include "render_interp_audit.h" /* W594 INTERP-ALL: Audit + Konstanten-Phase t */
 #include "sb_profile.h" /* W323 LOC-INTERP: g_sba_loc */
 #include "loc_render.h" /* W323 LOC-INTERP: Missions-Weiche und 20-Hz-Takt */
 #include "loc_aim.h" /* W376 LOC-LOCAL-AIM */
@@ -50,6 +51,11 @@
 #define IP_OPS_MAX 65536u
 #define IP_SH_MAX 64
 #define IP_REFS_MAX 64
+#define IP_BL_MAX 8   /* W583: Bloom-Draws je Tick mit Konstanten-Kopie (Hauptbild + Kamera je Abklingen/additiv) */
+#define IP_BL_NC 32u  /* W583: PS-Konstanten je Shading-Draw (rq_consts pn = 32 float4) */
+/* W594 INTERP-ALL: CPU-Spiegel der Shader-Konstanten bzw. Farb-/UV-Hash nur bei Bedarf */
+#define IA_MIRROR_ON() (g_cfg.interp_audit || g_cfg.interp_clerp)
+#define IA_AHASH_ON() (g_cfg.interp_audit || g_cfg.interp_alerp)
 /* Zuordnungs-Ergebnis je Draw (ip_op_t.why) */
 #define IP_W_NONE 0
 #define IP_W_STATIC 1   /* Welt, unveraendert -> exakt */
@@ -130,6 +136,7 @@ typedef struct {
                         * 6 Himmel (Weltkoordinaten, eigene Tiefe) mit K (loc_wlag_fix) */
     unsigned char lsk; /* W435 LOC-SKY-LAG-REG: 1 = Himmel (Weltkoordinaten, eigene Tiefe) am Swap erkannt (li_aim_attach) */
     unsigned char z569; /* W569 LOC-ZFIGHT: 1 = folgt im Zwischenbild dem gelerpten Draw derselben Tick-N-Matrix (loc_zft_fix) */
+    unsigned ah;       /* W594 INTERP-ALL: Hash Vertexfarbe/Texturkoordinaten (Stichprobe wie sb_interp_hash), 0 = nicht erfasst */
 } ip_op_t;
 /* W317 INTERP-PAIR: Matrix N-1 eines gelerpten Draws (rzm: eigene Matrix, sonst die des Partners a) */
 #define IP_AMVP(o, a) ((o)->rzm ? (o)->mva : (a)->mvp)
@@ -214,6 +221,21 @@ typedef struct {
     unsigned hm_n;    /* markierte Draws (Zaehler) */
     unsigned hm_ncmp; /* Kompass-Draws */
     unsigned hm_nrad; /* Radar-Draws */
+    /* W583 LOC-HIFPS-FX: W507-Bloom-Draws dieses Ticks (Abklingen/additiv in 14^2 bzw. 9^2) mit ihren PS-Konstanten
+     * (b4-Fenster, 32 float4); das Zwischenbild bindet eine Kopie mit dem Bruchteil des Schritts (render_bloomlag.h). */
+    unsigned nbl;
+    struct { unsigned op; unsigned char cls; float a, k; float pc[IP_BL_NC * 4]; } bl[IP_BL_MAX];
+    /* W594 INTERP-ALL: CPU-Spiegel des Konstanten-Tick-Puffers rqc (gleiche Positionen; Audit und Konstanten-Phase t) */
+    float *rqcm;
+    unsigned rqcmcap; /* float4 */
+    int rqcm_ok;      /* 1 = Spiegel deckt den ganzen Tick ab */
+    /* W594: dieselben Fenster aus Tick N-2 (Positionen wie rqcm; am Swap gefuellt, solange N-2 noch in der Historie
+     * liegt) - unterscheidet gleichmaessigen Verlauf durch 0 von Wrap/Schalter (ia_reg_kind3) */
+    float *rqcp;
+    unsigned rqcpcap; /* float4 */
+    unsigned char *rqhp; /* je Op: 1 = Verlauf vorhanden */
+    unsigned rqhpcap;
+    int rqcp_ok;
 } ip_list_t;
 
 typedef struct {
@@ -349,6 +371,7 @@ typedef struct {
     ID3D11DeviceContext1 *c1;
     ID3D11Buffer *cb0, *cb1;
     int deferred;
+    ID3D11Buffer *cbl; /* W583: PS-Konstanten (b4) eines Bloom-Draws im Zwischenbild (DYNAMIC, IP_BL_NC float4), NULL = aus */
 } ip_cx_t;
 
 /* ---------- Wiedergabe (in Schatten-Ziele) ---------- */
@@ -603,6 +626,7 @@ extern int ip_init_done, ip_init_fail;
 extern ID3D11VertexShader *ip_vs2;
 extern ID3D11InputLayout *ip_lay2;
 extern ID3D11Buffer *ip_cb0, *ip_cb1;
+extern ID3D11Buffer *ip_cbl; /* W583 */
 extern ID3D11PixelShader *ip_dbg_ps;
 extern ID3D11PixelShader *ip_id_ps;
 extern unsigned ip_dd_lo, ip_dd_ser;
@@ -845,5 +869,24 @@ void isw_end(void);
 void isw_log(double secs);
 void li_hud_census(const ip_list_t *L);
 void li_hud_mark(ip_list_t *L, const ip_list_t *A);
+
+/* W594 INTERP-ALL (render_interp_audit.c) */
+void ia_audit_replay(const ip_list_t *B, const ip_list_t *A, int lerp_ok, float t);
+void ia_audit_swap(void);
+void ia_hist_fill(const ip_list_t *P, const ip_list_t *A, ip_list_t *B);
+/* W594 Konstanten-Partner: Shader-Gruppen je Tick (gleicher VS/PS/Fenstergroessen), mem[gofs + r] = 1 Register global */
+#define IA_NGRP 96
+typedef struct { const void *vs, *ps; unsigned vn, pn, first, n, gofs; } ia_grp_t;
+typedef struct { unsigned ser, ng, use, memcap; int ok; ia_grp_t g[IA_NGRP]; unsigned char *mem; } ia_gtab_t;
+void ia_gtab_build(ia_gtab_t *T, const ip_list_t *L);
+int ia_cpart(const ip_list_t *A, const ip_list_t *B, unsigned i, const ia_gtab_t *ta, const ia_gtab_t *tb, int *diff,
+             const ia_grp_t **pga, const ia_grp_t **pgb); /* W594: Konstanten-Partner (Mehrpass, Matrix-Spender) */
+int ia_clerp_prep(const ip_cx_t *x, const ip_list_t *B, const ip_list_t *A, int lerp_ok, float t);
+int ia_clerp_bind(const ip_cx_t *x, const ip_list_t *B, unsigned i);
+int ia_clerp_tick(const ip_list_t *B);
+int ia_alerp_tick(const ip_list_t *B);
+float ia_alerp_a(const ip_list_t *B, const ip_op_t *o, const ip_op_t *a);
+void ip_cb_write_a(const ip_cx_t *x, ID3D11Buffer *cb, const float m[16], float t, float ia);
+extern volatile LONG g_ia_cl_draws, g_ia_cl_miss;
 
 #endif /* RENDER_INTERP_INT_H */

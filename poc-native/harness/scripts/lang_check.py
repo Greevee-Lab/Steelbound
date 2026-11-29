@@ -57,6 +57,7 @@ SRC = [
     "harness/src/emu_main.c",  # W150: Startfehler (Abbild/Version)
     "harness/src/sb_rauto.c",  # W254 REPLAY-LAUNCHER (Hinweis beim Replay-Start)
     "harness/src/sb_mauto.c",  # W272 ALPHA-TEST (Hinweis beim Teststart)
+    "harness/src/sb_quick.c",  # W590 SB-QUICKSTART (Hinweis bei Fehlschlag)
     "harness/src/sb_origflag.h",  # W278 ORIG-FLAG (Gruppennamen, ovl.of_g_*)
     "harness/src/sb_origview.c",  # W278 (Einblendung, ovl.of_*)
     "launcher/src/launcher_orig.c",  # W278 (Hinweis, gui.of_*)

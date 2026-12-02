@@ -204,14 +204,48 @@ static int mw_compose(mw_panel *P, float fy, unsigned w, unsigned h)
     SelectObject(dc, fold);
     lw = (unsigned)ovs_px(fy, OVS_LP_BAR);
     if (lw > w) lw = w;
+    if (OVS_TH->authentic == 2) { /* W612 Stil "Original game": wie die Infokaesten der LoC-Menues (DETAILS): Rahmen statt
+                                   * Akzentlinie, Kopfzeile (Titel + Trennlinie darunter) als gefuellter gelber Balken */
+        lw = 0;
+        for (k = 1; k < P->ni; k++) {
+            mw_item *q = &P->it[k];
+            int j, top = q->r.top;
+            if (q->kind != 1) continue;
+            for (j = k - 1; j >= 0 && j >= k - 2; j--) {
+                mw_item *hd = &P->it[j];
+                if (hd->kind != 0 || hd->r.bottom < q->r.top - 2 || hd->r.bottom > q->r.bottom + 2) continue;
+                hd->col = OVS_TH->rgb_headtxt;
+                hd->bg = OVS_TH->rgb_headbar;
+                hd->bga = OVS_TAG_ALPHA;
+                if (hd->r.top < top) top = hd->r.top;
+            }
+            if (top < q->r.top) { /* Balken ueber die volle Breite; als Flaeche gezeichnet (kind 1, vor dem Text) */
+                q->r.top = top;
+                q->r.left = 0;
+                q->r.right = (int)w;
+                q->col = OVS_TH->rgb_headbar;
+                q->bga = 1.0f;
+                q->kind = 2;
+            }
+        }
+    }
     bar = ovs_pm_px(OVS_RGB_ACCENT, OVS_LP_BAR_ALPHA);
     panel = ovs_pm_px(OVS_RGB_PANEL, OVS_LP_ALPHA);
     for (y = 0; y < h; y++)
         for (x = 0; x < w; x++) P->pm[y * w + x] = x < lw ? bar : panel;
+    for (k = 0; k < P->ni; k++) { /* W612: Kopfbalken (kind 2) zuerst, Text der Koepfe liegt darueber */
+        const mw_item *q = &P->it[k];
+        int yy, xx;
+        unsigned px;
+        if (q->kind != 2) continue;
+        px = ovs_pm_px(q->col, OVS_TAG_ALPHA);
+        for (yy = q->r.top < 0 ? 0 : q->r.top; yy < q->r.bottom && yy < (int)h; yy++)
+            for (xx = 0; xx < (int)w; xx++) P->pm[(unsigned)yy * w + (unsigned)xx] = px;
+    }
     for (k = 0; k < P->ni; k++) {
         const mw_item *q = &P->it[k];
         int yy, x0 = q->r.left < (int)lw ? (int)lw : q->r.left, x1 = q->r.right < (int)w ? q->r.right : (int)w;
-        if (x1 <= x0) continue;
+        if (x1 <= x0 || q->kind == 2) continue;
         for (yy = q->r.top < 0 ? 0 : q->r.top; yy < q->r.bottom && yy < (int)h; yy++) {
             if (q->kind == 1) {
                 unsigned px = ovs_pm_px(mw_mix(q->col, OVS_RGB_PANEL, q->bga), OVS_LP_ALPHA);
@@ -222,6 +256,13 @@ static int mw_compose(mw_panel *P, float fy, unsigned w, unsigned h)
                             q->col, q->bg, q->bga);
             }
         }
+    }
+    if (OVS_TH->authentic == 2) { /* W612: 1-px-Rahmen in der Rahmenfarbe */
+        unsigned fp = ovs_pm_px(OVS_RGB_ACCENT, 1.0f), t = (unsigned)ovs_px(fy, OVS_BORDER), q;
+        for (q = 0; q < t && q < h; q++)
+            for (x = 0; x < w; x++) P->pm[q * w + x] = P->pm[(h - 1 - q) * w + x] = fp;
+        for (y = 0; y < h; y++)
+            for (q = 0; q < t && q < w; q++) P->pm[y * w + q] = P->pm[y * w + (w - 1 - q)] = fp;
     }
     P->w = w;
     P->h = h;
@@ -1328,9 +1369,9 @@ void lmw_draw(ID3D11RenderTargetView *rtv, int save)
             s_cp.oy = y;
         } else {
             unsigned bot = by + (unsigned)((float)bh * 408.0f / 480.0f);
-            /* W546 (#137): Menuerahmen links bei x = 24 im 640er-Menue; mit loc_ui2d_xform liegt er wie auf der Xbox bei
-             * (24 * 2,0475 + 64,8) / 2 = 57 von 720 Einheiten (vorher roh 24 von 720) */
-            s_cp.ox = bx + (unsigned)((float)bw * (g_cfg.loc_ui2d_xform ? 57.0f / 720.0f : 24.0f / 640.0f));
+            /* W546 (#137): Menuerahmen links bei x = 24 im 640er-Menue; er liegt wie auf der Xbox bei
+             * (24 * 2,0475 + 64,8) / 2 = 57 von 720 Einheiten */
+            s_cp.ox = bx + (unsigned)((float)bw * (57.0f / 720.0f));
             s_cp.oy = bot > s_cp.h ? bot - s_cp.h : 0u;
             ok = s_cp.ox + s_cp.w <= g_bb_w && s_cp.oy + s_cp.h <= g_bb_h &&
                  !ovs_layout_hits(OVS_SLOT_CAMPMAP, s_cp.ox, s_cp.oy, s_cp.w, s_cp.h);

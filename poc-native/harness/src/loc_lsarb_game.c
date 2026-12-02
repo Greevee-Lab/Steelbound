@@ -294,7 +294,13 @@ static void __cdecl la_new(u32 *flags)
     la_fill(&in);
     s_ov.lasttick = G32(LA_LASTT);
     s_ov.have_last = 1;
-    lsarb_tk_step(&s_cfg, &s_st, &s_ov, &in, &o);
+    {
+        uint32_t ns = s_st.n_solo;
+        lsarb_tk_step(&s_cfg, &s_st, &s_ov, &in, &o);
+        if (s_st.n_solo != ns) /* W643: hoechstens ein paar Zeilen je Mission */
+            HLOG_I("LOCLSARB: allein (Solo, Plaetze 1) - Rahmen weg, Vorlauf L=%d -> Ziel %d (Tick %u)", o.lead, s_cfg.lsolo,
+                   in.tick);
+    }
     G32(LA_LASTT) = s_ov.lasttick;
     GI(LA_STEPS) = lsarb_cu_step(&s_cu, s_pace, G32(LA_FRAME), o.steps == 2); /* W577: Aufhol-Tempo (200 = Original) */
     peak = G32(LA_PEAK);

@@ -58,8 +58,11 @@ typedef struct ovs_theme {
         rgb_rule, rgb_headbar, rgb_headtxt;
     float tag_alpha, lp_alpha, lp_alpha_soft, lp_bar_alpha;
     int lp_headbar; /* 1 = Kopfzeile der Panels als gefuellter Balken rgb_headbar mit Text rgb_headtxt (LoC-Menues) */
-    ovs_face_def face[8]; /* je ovs_face (OVS_FACE_N) */
+    ovs_face_def face[8]; /* je ovs_face (OVS_FACE_N); fehlt eine Rolle (name NULL), gilt OVS_FACE_MENU */
     const wchar_t *ar_l, *ar_r, *ar_d; /* Pfeile links/rechts/unten (ESC-Werte, Klappzeile); Schrift muss sie haben */
+    /* W612 SKIN-AUTHENTIC: 0 = eigener Zeichenweg, 1 = wie die Steel-Battalion-Menues, 2 = wie die Line-of-Contact-Menues
+     * (Aufbau, Abstaende, Bausteine von der Disc: overlay_authentic.c). Nur im Stil "Original game". */
+    int authentic;
 } ovs_theme_t;
 extern const ovs_theme_t *g_ovs_cur;                 /* aktiver Skin (ovs_theme_sync) */
 extern __declspec(thread) const ovs_theme_t *t_ovs_scope; /* feste Elemente: Skin fuer diesen Thread */
@@ -241,6 +244,7 @@ typedef enum {
     OVS_FACE_SEGOE,    /* Segoe UI (Chat, CJK-Ersatz ueber GDI-Font-Linking) */
     OVS_FACE_ICON,     /* Segoe Fluent Icons (Symbol-Marken im ESC-Menue) */
     OVS_FACE_MENU,     /* W564: SB-UI-Familie (ESC-Menue, Toast): Chromatic Consolas, Steelbound Bahnschrift, SB Spielschrift */
+    OVS_FACE_HELP,     /* W612: Tastenhilfe/Beschreibung im Stil "Original game" (LoC kleine Menueschrift, SB ARI16); sonst = MENU */
     OVS_FACE_N
 } ovs_face;
 /* Halter einer Schrift. Gleiche Schriften (Familie, Gewicht, Pixel) werden gemeinsam genutzt (Zaehler).
@@ -338,12 +342,16 @@ void ovs_lp_finish(unsigned *pm, const unsigned *bits, unsigned w, unsigned h, f
 /* ------------------------------------------------------------------ Spielschriften (W564, ovs_gamefont.c)
  * Nur zur Laufzeit aus den Spieldaten des Nutzers (krnl_read_d), nie im Repo/Paket. Prozess-privat registriert
  * (AddFontMemResourceEx). Rueckgabe 1 = Familie verfuegbar. */
-enum { OVS_GF_SB = 0, OVS_GF_LOC_HEAD = 1, OVS_GF_LOC_BODY = 2, OVS_GF_N };
+enum { OVS_GF_SB = 0, OVS_GF_LOC_HEAD = 1, OVS_GF_LOC_BODY = 2, OVS_GF_SB16 = 3, OVS_GF_LOC_MENU = 4, OVS_GF_LOC_SMALL = 5,
+       OVS_GF_N };
 int ovs_gamefont_ensure(int which);
 /* Familienname der Spielschrift (fuer die Skin-Tabellen) */
 #define OVS_GF_NAME_SB       L"SBG Ari26"
 #define OVS_GF_NAME_LOC_HEAD L"Reporter"
 #define OVS_GF_NAME_LOC_BODY L"DFPHSGothic-W5"
+#define OVS_GF_NAME_SB16      L"SBG Ari16"     /* W612: Media\fonts\ARI16NML.BMF (Beschreibungszeilen der SB-Menues) */
+#define OVS_GF_NAME_LOC_MENU  L"SBG LoC Menu"  /* W612: grosse Menueschrift aus dem LoC-Zeichensatz (TEXTURE.bin) */
+#define OVS_GF_NAME_LOC_SMALL L"SBG LoC Small" /* W612: kleine Schrift derselben Textur (Tastenhilfe) */
 /* Selbsttest des TTF-Bauers mit synthetischer Bitmap-Schrift (keine Spieldaten). 0 = ok. */
 int ovs_gamefont_selftest(char *msg, size_t cap);
 

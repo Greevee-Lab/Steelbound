@@ -36,6 +36,23 @@ static __inline unsigned rq_loc_mipfilter(unsigned game_mip, int mode)
     return game_mip > 2u ? 2u : game_mip;
 }
 
+/* W593 PACK-HUD-CRISP (pack_texfilt): Ersatz-Texturen aus Texturpaketen (HUD, Schrift; meist 2x/4x) werden
+ * immer linear mit Mip-Stufen gefiltert. LoC setzt fuer 2D/HUD MAG/MIN POINT bzw. MIP NONE; mit der 4x-Textur
+ * und POINT ohne Mips verkleinerte die GPU jedes Zeichen durch Texel-Auslassen -> Treppen/Flimmern ("pixelig").
+ * Filterwerte wie Xbox D3DTEXF (0 NONE, 1 POINT, 2 LINEAR, 3 ANISOTROPIC): NONE/POINT -> LINEAR (ANISO bleibt),
+ * Mips immer linear, alle Stufen erlaubt (MAXMIPLEVEL des Spiels zaehlt in Original-Stufen, die HD-Textur hat
+ * log2(Skala) Stufen mehr), LOD-Bias nie schaerfer als -0,5 (ein negativer Spiel-Bias -2 auf der HD-Textur
+ * waehlte eine 4x zu feine Stufe = wieder Flimmern). on = 0 -> unveraendert (Original-Texturen). */
+static __inline void rq_pack_texfilt(int on, unsigned *mag, unsigned *mnf, unsigned *mip, unsigned *maxmip, int *b16)
+{
+    if (!on) { return; }
+    if (*mag < 2u) { *mag = 2u; }
+    if (*mnf < 2u) { *mnf = 2u; }
+    *mip = 2u;
+    *maxmip = 0u;
+    if (*b16 < -8) { *b16 = -8; }
+}
+
 /* W363 LOC-ORIGINAL (loc_swznorm): Texel-Koordinaten (Skala 1/w, 1/h) adressiert die NV2A nur bei linearen
  * Formaten (LIN_*); swizzled Texturen sind immer normiert, auch bei vortransformierten Draws. Alte Regel
  * (SB, loc_swznorm=0): Texel-Skala auch fuer swizzled, wenn vortransformiert und UV > 1,5.

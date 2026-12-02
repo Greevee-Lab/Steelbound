@@ -19,24 +19,7 @@ static LONGLONG ip_lat_at(LONGLONG due)
     if (!ip_pace_on() || ip_lat_d <= 0) { return ip_lat; }
     if (due <= ip_lat_due) { return ip_lat_d; }
     /* L steigt: Uhr bis 20 % langsamer; L faellt: bis 2 % schneller; > 100 ms (Haenger) sofort */
-    return (LONGLONG)pace_lat_step(ip_lat_d, ip_lat, due - ip_lat_due, g_cfg.interp_pace_up > 0 ? g_cfg.interp_pace_up : 200,
-                                   g_cfg.interp_pace_dn > 0 ? g_cfg.interp_pace_dn : 20, ip_qpf.QuadPart / 10);
-}
-/* W393: Halten (naechster Tick fehlt, juengster Stand B steht exakt). Die Bilduhr dehnt sich mit: Latenz so, dass die
- * gezeigte Zeit genau bei B bleibt. Kommt der Tick, laeuft das Bild nahtlos von B weiter (vorher: Sprung um die
- * Haltezeit nach vorn) und holt die Latenz mit hoechstens interp_pace_dn wieder ab. Ueber Ziel + 100 ms (Haenger)
- * nicht weiter dehnen - dann springt die Uhr wie bisher (Snap). */
-static unsigned pc_elastic; /* DIAG */
-static void ip_lat_hold(LONGLONG due, const ip_list_t *B)
-{
-    LONGLONG need;
-    if (!g_cfg.interp_pace_hold || !ip_pace_on() || ip_lat_d <= 0 || !B) { return; }
-    need = due - B->tstate;
-    if (pace_lat_hold(ip_lat_at(due), need, ip_lat, ip_qpf.QuadPart / 10) == need) {
-        ip_lat_d = need;
-        ip_lat_due = due;
-        pc_elastic++;
-    }
+    return (LONGLONG)pace_lat_step(ip_lat_d, ip_lat, due - ip_lat_due, 200, 20, ip_qpf.QuadPart / 10); /* W393: hoechstens 20 % langsamer bzw. 2 % schneller */
 }
 /* Nach dem gezeigten Bild: Latenz fuer due uebernehmen. */
 static void ip_lat_commit(LONGLONG due)
@@ -63,7 +46,6 @@ unsigned st_ticks, st_pairs, st_presents, st_lerp, st_static, st_nomatch,
 /* POPIN (W91): Instanz-Zuordnung (gleiche Signatur + gleiche Eingangsdaten,
  * mehrere Kandidaten = mehrfach gezeichnetes Modell, z. B. Haeuser) */
 unsigned st_imulti, st_iwrong, st_iamb, st_ipass;
-unsigned st_ipass_false; /* W273: Fehltreffer der alten 16-Bit-Maske (mit interp_pass_exact verworfen) */
 double st_rec_ms, st_rep_ms, st_rep_max, st_pres_ms, st_r_ms, st_r_max, st_lat_ms;
 unsigned st_r_n, st_rep_n, st_lat_n;
 LONGLONG st_cap_q, st_t0;
@@ -267,6 +249,7 @@ const ip_cx_t *ip_cx_imm(void)
     ip_cx_imm_v.cb1 = ip_cb1;
     ip_cx_imm_v.cbl = ip_cbl; /* W583 */
     ip_cx_imm_v.deferred = 0;
+    ip_cx_imm_v.vfy = ip_vfy_on; /* W674 */
     return &ip_cx_imm_v;
 }
 
@@ -282,6 +265,7 @@ static DWORD WINAPI ip_rt_main(LPVOID p)
             if (ip_sh_rc_watch(0, j->ai >= 0 ? &g_ipl[j->ai] : NULL, &g_ipl[j->bi], "rt")) { /* W361: tote View -> nicht binden */
                 cl = NULL;
             } else {
+            ip_rt_cx.vfy = j->vfy; /* W674: Pruef-Wiedergabe reist im Auftrag */
             ip_replay_ex(&g_ipl[j->bi], j->bi, j->ai >= 0 ? &g_ipl[j->ai] : NULL, j->ai, j->t, 0, &ip_rt_cx);
             j->rc = ip_rc_ctx[1]; /* DIAG(PERF-M2,W174) */
             if (FAILED(ID3D11DeviceContext_FinishCommandList(ip_rt_cx.c, FALSE, &cl))) { cl = NULL; }
@@ -394,12 +378,13 @@ void ip_rt_drop(int li)
 static int ip_rt_match(int ai, int bi, unsigned aser, unsigned bser, float t)
 {
     return ip_rtj.ai == ai && ip_rtj.bi == bi && ip_rtj.aser == aser && ip_rtj.bser == bser &&
-           memcmp(&ip_rtj.t, &t, sizeof t) == 0;
+           memcmp(&ip_rtj.t, &t, sizeof t) == 0 && ip_rtj.vfy == ip_vfy_on;
 }
 
-static void ip_rt_post(int ai, int bi, unsigned aser, unsigned bser, float t)
+static void ip_rt_post(int ai, int bi, unsigned aser, unsigned bser, float t, int vfy)
 {
     ip_rtj.ai = ai;
+    ip_rtj.vfy = vfy;
     ip_rtj.bi = bi;
     ip_rtj.aser = aser;
     ip_rtj.bser = bser;
@@ -421,7 +406,7 @@ ID3D11CommandList *ip_rt_get(ip_list_t *A, ip_list_t *B, float t)
         st_rt_hit++;
     } else {
         ip_rt_quiesce();
-        ip_rt_post(ai, bi, aser, bser, t);
+        ip_rt_post(ai, bi, aser, bser, t, ip_vfy_on);
         ip_rt_wait();
         st_rt_miss++;
     }
@@ -429,7 +414,7 @@ ID3D11CommandList *ip_rt_get(ip_list_t *A, ip_list_t *B, float t)
     {
         ID3D11CommandList *cl = ip_rt_collect();
         if (ip_rt_nA) { /* Testtakt: naechstes Bild sofort vorbestellen (Aufzeichnung waehrend Ausfuehrung/Present) */
-            ip_rt_post(ip_list_index(ip_rt_nA), ip_list_index(ip_rt_nB), ip_rt_nA->serial, ip_rt_nB->serial, ip_rt_nt);
+            ip_rt_post(ip_list_index(ip_rt_nA), ip_list_index(ip_rt_nB), ip_rt_nA->serial, ip_rt_nB->serial, ip_rt_nt, 0);
             ip_rt_nA = NULL;
         }
         return cl;
@@ -453,7 +438,7 @@ void ip_rt_prefetch(void)
         if (ip_rtj.st == IP_RT_REQ) { return; } /* laeuft noch: nicht abbrechbar */
         ip_rt_quiesce();
     }
-    ip_rt_post(ai, bi, A->serial, B->serial, t);
+    ip_rt_post(ai, bi, A->serial, B->serial, t, 0);
 }
 
 /* Command-List im Spiel-Thread ausfuehren (Immediate-Zustand bleibt). */
@@ -474,7 +459,6 @@ void ip_show(ip_list_t *A, ip_list_t *B, float t, const char *tag)
     double ms;
     int gpm = 0; /* DIAG(GPU-COST,W146) perf_gpass: Messung dieses Bildes */
     if (B->bbref < 0) { return; }
-    if ((g_cfg.reproj_opt & 16) && A && t < 1.0f) { t = 0.001f; } /* W295 DIAG: Zwischenbild ~ Tick N-1 (Pruefmass Bewegung) */
     if (g_cfg.vr_enable && sb_vr_preview_active() && sb_vr_preview_show(A, B, t)) {
         /* W134 VR-PROTO: Desktop-Vorschau (beide Augen bzw. ein Auge aus derselben Aufzeichnung) */
         t1 = ip_now();
@@ -495,7 +479,19 @@ void ip_show(ip_list_t *A, ip_list_t *B, float t, const char *tag)
         (void)bi; (void)ai; (void)tph;
         return;
     }
-    if (t >= 1.0f || !A || (g_cfg.vr_enable && sb_vr_window_mirrors())) {
+    /* W618 Kamera-Modell: auch das gehaltene bzw. exakte Bild zeigt die angezeigte Kamera (LoC-Sicht je Bild W394/W613);
+     * die Tick-Sicherung bak[B] traegt nur die simulierte Sicht (Einzelsprung um den Vorgriff, bis 100 px, Laeufe N3/N4). */
+    ip_list_t *Ap = NULL;
+    if ((t >= 1.0f || !A) && g_sba_loc && B->la_ok && g_cfg.loc_local_aim && !g_cfg.vr_enable) {
+        int k;
+        for (k = 0; k < ip_nhist; k++) { /* Vortick von B: Startstand der Schatten wie bei der Pruef-Wiedergabe (interp_verify) */
+            ip_list_t *L = &g_ipl[ip_hist[k]];
+            if (L->ready && B->prevser && L->serial == B->prevser) { Ap = L; break; }
+        }
+    }
+    const int camrep = Ap != NULL;
+    if (camrep) { A = Ap; ai = ip_list_index(Ap); t = 1.0f; } /* exakte Wiedergabe von B (t = 1) mit Sicht-Korrektur */
+    if (!camrep && (t >= 1.0f || !A || (g_cfg.vr_enable && sb_vr_window_mirrors()))) {
         /* W183 VR-FIX3: zeigt das Fenster den VR-Spiegel, entfaellt die Mono-Wiedergabe (sb_render_blit
          * kopiert dann nicht, sondern zeigt das Augenbild) */
         img = (ID3D11Resource *)g_ish[B->bbref].bak[bi];
@@ -604,7 +600,8 @@ static int ip_gpu_behind(void)
  * aelteste zuerst); hold = juengster Tick exakt halten (naechster fehlt). */
 void ip_pair_at(LONGLONG due, ip_list_t **pA, ip_list_t **pB, float *pt, int *phold)
 {
-    LONGLONG v = due - ip_lat_at(due); /* W393: stetige Bilduhr (aus: ip_lat) */
+    LONGLONG v = due - (ip_lat_frame = ip_lat_at(due)); /* W393: stetige Bilduhr (aus: ip_lat); W618: Sicht je Bild mit derselben Latenz */
+    ip_due_frame = due; /* W618: Bildzeit gehaltener Bilder */
     ip_list_t *A = NULL, *B;
     float t = 1.0f;
     int i;
@@ -820,7 +817,7 @@ void ip_poll(void)
     if (now < ip_tnext) { return; }
     ip_in_poll = 1;
     ip_pair_at(ip_tnext, &A, &B, &t, &hold);
-    if (hold) { st_hold++; ip_lat_hold(ip_tnext, B); } /* W393: elastische Bilduhr */
+    if (hold) { st_hold++; }
     if (g_sba_loc && (hold || !A || t >= 1.0f) && B->serial == li_last_ser && li_last_t >= 1.0f) {
         /* W323 LOC-INTERP: naechster Tick noch nicht da und das juengste Bild steht schon exakt -> nicht erneut
          * praesentieren (keine Wiederhol-Presents im LoC-Profil, W320); das Fenster zeigt es ohnehin weiter. */
@@ -922,13 +919,13 @@ static void pd_stat_log(LONGLONG now)
         HLOG_I("PACE: %.1fs fps=%d bilder=%d abstand p50=%.2f p99=%.2f max=%.2fms ausserhalb1ms=%d (%.2f%%) "
                "ausgelassen=%u (%.1f/min) ruhe_ausgelassen=%u ruhe_gewartet=%u doppelt=%d gehalten=%u g_med=%.4f g_abw99=%.1f%% "
                "spruenge=%d L=%.1fms L_ziel=%.1fms L_wechsel=%u (max %.1fms) sperre>1ms=%u (max %.2fms) phase_max=%.0f%% uhr=%d vorlauf_frei=%d "
-               "vblank=%.2fHz gekoppelt=%d vb_bilder0/1/2+=%ld/%ld/%ld tick_glatt=%u (abw>1/8 %u) tick_neu=%u gedehnt=%u",
+               "vblank=%.2fHz gekoppelt=%d vb_bilder0/1/2+=%ld/%ld/%ld tick_glatt=%u (abw>1/8 %u) tick_neu=%u",
                secs, g_cfg.interp_fps, f.n + (f.n ? 1 : 0), f.p50, f.p99, f.mx, f.out1, f.n ? 100.0 * f.out1 / f.n : 0.0,
                sk, sk * 60.0 / secs, pd_n_rbskip, pd_n_rbwait, gg.same, pc_kept, gg.med, gg.dev99 * 100.0, gg.jump,
                (double)ip_lat_at(ip_tnext) * 1000.0 / (double)ip_qpf.QuadPart, (double)ip_lat * 1000.0 / (double)ip_qpf.QuadPart,
                pc_latchg, pc_latchg_max, pc_lockw1, pc_lockw_max, pht ? 100.0 * phm / pht : 0.0, ip_pace_on(), g_cfg.loc_pd_spec,
-               pv_per > 0 ? (double)ip_qpf.QuadPart / (double)pv_per : 0.0, pv_lock_grid(&pv_st_d, &pv_of_d), pv_n0, pv_n1, pv_n2, pc_ts_s, pc_ts_big, pc_ts_snap, pc_elastic);
-        pc_ts_s = pc_ts_big = pc_ts_snap = pc_elastic = 0;
+               pv_per > 0 ? (double)ip_qpf.QuadPart / (double)pv_per : 0.0, pv_lock_grid(&pv_st_d, &pv_of_d), pv_n0, pv_n1, pv_n2, pc_ts_s, pc_ts_big, pc_ts_snap);
+        pc_ts_s = pc_ts_big = pc_ts_snap = 0;
         InterlockedExchange(&pv_n0, 0); InterlockedExchange(&pv_n1, 0); InterlockedExchange(&pv_n2, 0);
         pc_nft = pc_ndg = 0;
         pc_kept = pc_latchg = pc_lockw1 = 0;
@@ -950,34 +947,26 @@ static void pd_stat_log(LONGLONG now)
         g_ctxw_q = 0; g_ctxw_n = 0; g_ctxw_tick_max = 0;
         pd_hold_ms = pd_hold_max = 0.0; pd_hold_n05 = 0;
     }
+    if (pd_stat_q) { /* W620 CAM-W4 R6: Bloom-Historie je Bild (SB + LoC), eigene Zeile nur mit Bloom-Draws */
+        extern unsigned g_bl_rec, g_bl_full;
+        extern LONG g_bh_impure;
+        LONG dr = InterlockedExchange(&g_bh_draws, 0), fr = InterlockedExchange(&g_bh_frames, 0);
+        LONG rs = InterlockedExchange(&g_bh_restart, 0), fl = InterlockedExchange(&g_bh_fail, 0);
+        LONG ip = InterlockedExchange(&g_bh_impure, 0);
+        if (g_bl_rec || dr || fl) {
+            HLOG_I("INTERP bloomR6: %.1fs Bloom-Draws aufgezeichnet=%u in die Historie=%ld Bilder=%ld Neubeginn=%ld Fehler=%ld "
+                   "Tabelle voll=%u Ziel_mit_Fremd-Draws=%ld", secs, g_bl_rec, (long)dr, (long)fr, (long)rs, (long)fl, g_bl_full,
+                   (long)ip);
+        }
+        g_bl_rec = g_bl_full = 0;
+    }
     if (pd_stat_q && g_sba_loc && (li_mid || li_exact)) { /* W323 LOC-INTERP */
         HLOG_I("LOCINTERP stat: %.1fs takt=%dHz interp_fps=%d ticks=%u bilder=%u zwischen=%u exakt=%u wiederholt=%u "
-               "gehalten=%u L=%.1fms r=%.1fms zustand_abw>2ms=%u (max %.1fms) kopien=%ld/%ld/%ld rawchg_matrix=%u rawchg_vertex=%u reject_geo=%u",
+               "gehalten=%u L=%.1fms r=%.1fms zustand_abw>2ms=%u (max %.1fms) kopien=%ld/%ld/%ld",
                secs, ip_tick_hz(), g_cfg.interp_fps, li_ticks, li_mid + li_exact, li_mid, li_exact, li_same, li_kept,
                (double)ip_lat * 1000.0 / (double)ip_qpf.QuadPart, ip_rbar * 1000.0 / (double)ip_qpf.QuadPart,
-               li_dev2, li_dev_max, li_cp_rec, li_cp_ok, li_cp_rep, li_rz_alt, li_rz_vl, li_rj_cam2);
+               li_dev2, li_dev_max, li_cp_rec, li_cp_ok, li_cp_rep);
         li_cp_rec = li_cp_ok = li_cp_rep = 0;
-        li_rz_alt = li_rz_vl = li_rj_cam2 = 0;
-        if (g_cfg.loc_wlag_fix) { /* W412 LOC-WORLD-LAG: eigene Zeile (LOCINTERP stat bleibt unveraendert) */
-            HLOG_I("LOCINTERP wlag: %.1fs Himmel mit vorhergesagter Kamera: Listen=%ld Draws=%ld", secs,
-                   (long)InterlockedExchange(&wl_fix_lists, 0), (long)InterlockedExchange(&wl_fix_draws, 0));
-        }
-        if (g_cfg.loc_sky_fix || (g_cfg.loc_wlag_diag & 4)) { /* W435 LOC-SKY-LAG-REG: eigene Zeile (LOCINTERP stat bleibt unveraendert) */
-            HLOG_I("LOCINTERP sky435: %.1fs Himmel mit Sicht-Korrektur: Listen=%ld Draws=%ld | Himmel unplausibel->Lerp=%ld", secs,
-                   (long)InterlockedExchange(&sk_lists, 0), (long)InterlockedExchange(&sk_draws, 0),
-                   (long)InterlockedExchange(&sk_rejlerp, 0));
-            if (g_cfg.loc_wlag_diag & 4) { /* DIAG(W435) */
-                long rep = InterlockedExchange(&sk_rep, 0), ron = InterlockedExchange(&sk_rep_on, 0);
-                long rsk = InterlockedExchange(&sk_rep_sky, 0), rskc = InterlockedExchange(&sk_rep_skyc, 0);
-                long rna = InterlockedExchange(&sk_rep_na, 0), kl = InterlockedExchange(&sk_klists, 0);
-                long kls = InterlockedExchange(&sk_klists_sky, 0), klh = InterlockedExchange(&sk_klists_has, 0);
-                HLOG_I("LOCWLAG sicht: %.1fs Wiedergaben=%ld mit Sicht-Korrektur=%ld (Winkel Mittel %.3f max %.3f Grad) | darin "
-                       "Himmel-Draws=%ld korrigiert=%ld (%.1f %%) sonstige nicht-affin=%ld | Listen mit K=%ld Himmel mit K=%ld Himmel erkannt=%ld",
-                       secs, rep, ron, ron ? sk_ang_sum / (double)ron * 57.29577951 : 0.0, sk_ang_max * 57.29577951, rsk, rskc,
-                       rsk ? 100.0 * (double)rskc / (double)rsk : 0.0, rna, kl, kls, klh);
-                sk_ang_sum = sk_ang_max = 0.0;
-            }
-        }
         if (g_cfg.loc_ret_fix) { /* W439 LOC-RETICLE-JUMP: eigene Zeile (LOCINTERP stat bleibt unveraendert) */
             HLOG_I("LOCINTERP ret439: %.1fs Fadenkreuz-Draws exakt aus Tick N, Verschiebung gegen B=%ld | Kandidaten "
                    "verworfen (Bewegung)=%ld", secs, (long)InterlockedExchange(&lr_retx, 0), (long)InterlockedExchange(&lr_rjmv, 0));
@@ -996,53 +985,28 @@ static void pd_stat_log(LONGLONG now)
                    (long)InterlockedExchange(&lr_jumps, 0), (long)lr_jumps_all, lr_err_max);
             lr_err_max = 0.0;
         }
-        if (g_cfg.loc_stat_fix) { /* W415 LOC-STATIC-LAG: eigene Zeile (LOCINTERP stat bleibt unveraendert) */
-            HLOG_I("LOCINTERP stat415: %.1fs Welt-Kamera ok=%u verworfen=%u keine=%u | Gelaende mit Welt-Kamera=%u Weltkoordinaten ohne Partner mit Welt-Kamera=%u",
-                   secs, st_w415_cam, st_w415_rej, st_w415_nocam, st_w415_rzm, st_w415_nm);
-            st_w415_cam = st_w415_rej = st_w415_nocam = st_w415_rzm = st_w415_nm = 0;
-        }
         if (g_cfg.loc_tree_fix) { /* W506 ISSUE-105: eigene Zeile (LOCINTERP stat bleibt unveraendert) */
-            HLOG_I("LOCINTERP baum506: %.1fs kleine Welt-Draws mit Welt-Kamera=%u | exakt -> mit Welt-Kamera=%u falscher Partner -> mit Welt-Kamera=%u Partner passt=%u bewegt=%u",
-                   secs, st_w506_n, st_w506_ex, st_w506_part, st_w506_keep, st_w506_mov);
-            st_w506_n = st_w506_ex = st_w506_part = st_w506_keep = st_w506_mov = 0;
-        }
-        if (g_cfg.loc_zft_fix) { /* W569 #150: eigene Zeile (LOCINTERP stat bleibt unveraendert) */
-            HLOG_I("LOCINTERP zft569: %.1fs Tick-Paare mit Folgern=%u | exakt -> folgt Gruppe=%u interp_pass -> folgt=%u mehrdeutig=%u",
-                   secs, st_w569_grp, st_w569_fol, st_w569_pass, st_w569_amb);
-            st_w569_grp = st_w569_fol = st_w569_pass = st_w569_amb = 0;
-        }
-        { /* W583 LOC-HIFPS-FX #157: eigene Zeile, nur wenn Enhanced-Bloom-Draws aufgezeichnet wurden */
-            extern unsigned g_bl583_rec, g_bl583_full;
-            extern LONG g_bl583_rep, g_bl583_miss;
-            LONG rep = InterlockedExchange(&g_bl583_rep, 0), miss = InterlockedExchange(&g_bl583_miss, 0);
-            if (g_bl583_rec || rep || miss) {
-                HLOG_I("LOCINTERP bloom583: %.1fs Bloom-Draws aufgezeichnet=%u im Zwischenbild mit Bruchteil=%ld ohne Puffer=%ld "
-                       "Tabelle voll=%u Schalter=%d", secs, g_bl583_rec, (long)rep, (long)miss, g_bl583_full, g_cfg.loc_bloom_frac);
-            }
-            g_bl583_rec = g_bl583_full = 0;
+            HLOG_I("LOCINTERP baum506: %.1fs kleine Welt-Draws mit Welt-Kamera=%u | falscher Partner -> gehalten=%u Partner passt=%u bewegt=%u",
+                   secs, st_w506_n, st_w506_part, st_w506_keep, st_w506_mov);
+            st_w506_n = st_w506_part = st_w506_keep = st_w506_mov = 0;
         }
         if (g_cfg.loc_tree_fix && st_w561_ticks) { /* W561 TREES-SKY: eigene Zeile (nur Zaehler), Pixel bei Fensterhoehe */
             double tk = (double)st_w561_ticks;
-            HLOG_I("LOCINTERP baum561: %.1fs Ticks=%u Kamera steht=%u | Baum-Draws je Tick=%.1f ruhend=%.1f gelerpt=%.1f exakt=%.1f mit Welt-Kamera=%.1f | "
-                   "bei stehender Kamera bewegt >2px gelerpt=%u mit Welt-Kamera=%u max=%.1fpx Ticks mit >=8 bewegten=%u (Hoehe %u)",
-                   secs, st_w561_ticks, st_w561_still, st_w561_n / tk, st_w561_st / tk, st_w561_lp / tk, st_w561_ex / tk, st_w561_rz / tk,
-                   st_w561_mv, st_w561_mvrz, st_w561_max, st_w561_tmany, g_cfg.height);
-            st_w561_sl = st_w561_bl = st_w561_tmany = st_w561_ticks = st_w561_still = st_w561_n = st_w561_st = st_w561_lp = st_w561_ex = st_w561_rz = st_w561_mv = st_w561_mvrz = 0;
+            HLOG_I("LOCINTERP baum561: %.1fs Ticks=%u Kamera steht=%u | Baum-Draws je Tick=%.1f ruhend=%.1f gelerpt=%.1f exakt=%.1f | "
+                   "bei stehender Kamera bewegt >2px gelerpt=%u max=%.1fpx Ticks mit >=8 bewegten=%u (Hoehe %u)",
+                   secs, st_w561_ticks, st_w561_still, st_w561_n / tk, st_w561_st / tk, st_w561_lp / tk, st_w561_ex / tk,
+                   st_w561_mv, st_w561_max, st_w561_tmany, g_cfg.height);
+            st_w561_bl = st_w561_tmany = st_w561_ticks = st_w561_still = st_w561_n = st_w561_st = st_w561_lp = st_w561_ex = st_w561_mv = 0;
             st_w561_max = 0.0;
-        }
-        if (g_cfg.loc_interp_rawrzb) { /* W410 LOC-GFX-JITTER: eigene Zeile (LOCINTERP stat bleibt unveraendert) */
-            HLOG_I("LOCINTERP rawrzb: %.1fs rawlerp->Matrix-Lerp=%u (>=1000 Vertices %u) Gelaende mit Kamera=%u Kamera passt nicht=%u bewegt=%u",
-                   secs, st_w410_rzb, st_w410_big, st_w410_rzm, st_w410_cam, st_w410_mov);
-            st_w410_rzb = st_w410_big = st_w410_cam = st_w410_mov = st_w410_rzm = 0;
         }
         if (g_cfg.loc_interp_eyeblind) { /* W448 LOC-CHAFF-LOOK: eigene Zeile */
             HLOG_I("LOCINTERP eye448: %.1fs Netze hinter der Kamera exakt statt Matrix-Lerp=%u", secs, st_w448_eye);
             st_w448_eye = 0;
         }
         if (g_cfg.interp_diag >= 1 && li_rj_n) { /* DIAG(W340) */
-            HLOG_I("LOCINTERP reject: %u (w-Wechsel %u, Sprung <0.75 %u, <1 %u, <2 %u, >=2 %u NDC; >=1000 Vertices %u), davon Kamera-Lerp %u",
-                   li_rj_n, li_rj_w, li_rj_j[0], li_rj_j[1], li_rj_j[2], li_rj_j[3], li_rj_big, li_rj_cam);
-            li_rj_n = li_rj_w = li_rj_big = li_rj_cam = 0;
+            HLOG_I("LOCINTERP reject: %u (w-Wechsel %u, Sprung <0.75 %u, <1 %u, <2 %u, >=2 %u NDC; >=1000 Vertices %u)",
+                   li_rj_n, li_rj_w, li_rj_j[0], li_rj_j[1], li_rj_j[2], li_rj_j[3], li_rj_big);
+            li_rj_n = li_rj_w = li_rj_big = 0;
             memset(li_rj_j, 0, sizeof li_rj_j);
         }
         li_mid = li_exact = li_same = li_ticks = li_dev2 = li_kept = 0;
@@ -1070,16 +1034,20 @@ static void pd_stat_log(LONGLONG now)
             li_hm_px_n = 0; li_hm_px_sum = 0.0; li_hm_px_max = 0.0;
             InterlockedExchange(&li_vpf_n[0], 0); InterlockedExchange(&li_vpf_n[1], 0);
             InterlockedExchange(&li_vpf_n[2], 0); InterlockedExchange(&li_vpf_n[3], 0);
+            /* W653: eigene Zeile (LOCHUD bleibt unveraendert), nur Zaehler */
+            HLOG_I("LOCHUD sicht: %.1fs Sicht-Leiste Listen=%ld Wiedergaben verschoben=%ld | Eichung %.3f NDC/rad (n=%d)", secs,
+                   (long)InterlockedExchange(&li_sig_lists, 0), (long)InterlockedExchange(&li_sig_rep, 0), li_sig_k, li_sig_n);
         }
         if (g_cfg.loc_local_aim) { /* W505 ISSUE-106: eigene Zeile (LOCHUD bleibt unveraendert), nur Zaehler */
             unsigned sm[3];
             double rel;
-            extern volatile LONG g_lvpf_repeat_n;
+            extern volatile LONG g_lvpf_repeat_n, g_lvpf_pmouse_n;
             li_vpf_smooth_take(sm, &rel);
             if (sm[0]) {
                 HLOG_I("LOCVPF-GLATT: %.1fs Bilder in Drehung=%u stehend=%u (%.1f %%) Sprung=%u (%.1f %%) Schritt/Soll mittel=%.2f "
-                       "| Vorschau mit Eingabeprofil (letzter Satz)=%ld Schalter=%d", secs, sm[0], sm[1], 100.0 * sm[1] / sm[0], sm[2],
-                       100.0 * sm[2] / sm[0], rel, InterlockedExchange(&g_lvpf_repeat_n, 0), g_cfg.loc_vpf_repeat);
+                       "| Vorschau mit Eingabeprofil (letzter Satz)=%ld davon Achsen jetzt (W634)=%ld | statt Basis gehalten=%ld", secs, sm[0], sm[1], 100.0 * sm[1] / sm[0], sm[2],
+                       100.0 * sm[2] / sm[0], rel, InterlockedExchange(&g_lvpf_repeat_n, 0),
+                       InterlockedExchange(&g_lvpf_pmouse_n, 0), InterlockedExchange(&li_vpf_busy, 0)); /* W613, W634 */
             }
         }
     }

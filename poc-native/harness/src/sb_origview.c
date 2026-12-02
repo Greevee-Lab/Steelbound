@@ -3,6 +3,7 @@
 #include "render_int.h"
 #include "sb_overlay.h"
 #include "overlay_style.h" /* W461 OVERLAY-CORE */
+#include "overlay_authentic.h" /* W612 SKIN-AUTHENTIC */
 #include "sb_photo.h"
 #include "sb_lang.h"
 #include "sb_pack.h"
@@ -25,16 +26,25 @@ static const ov_field_t kOvField[] = {
     { "light_cockpit", &g_cfg.light_cockpit }, { "world_focus", &g_cfg.world_focus },
     { "shade_shadow", &g_cfg.shade_shadow }, { "shadow_soft", &g_cfg.shadow_soft },
     { "shadow_sun", &g_cfg.shadow_sun }, /* W471 */
-    { "world_sharpen", &g_cfg.world_sharpen }, { "aa_mode", &g_cfg.aa_mode }, { "ssao", &g_cfg.ssao },
+    { "world_sharpen", &g_cfg.world_sharpen }, { "aa_mode", &g_cfg.aa_mode }, { "aa_msaa", &g_cfg.aa_msaa }, { "aa_ss", &g_cfg.aa_ss }, { "ssao", &g_cfg.ssao },
     { "color_sat", &g_cfg.color_sat }, { "color_temp", &g_cfg.color_temp },
     { "color_lift", &g_cfg.color_lift }, { "color_gamma", &g_cfg.color_gamma },
     { "color_gain", &g_cfg.color_gain },
     { "fx_soft", &g_cfg.fx_soft }, { "fx_embers", &g_cfg.fx_embers }, { "fx_light", &g_cfg.fx_light },
     { "fx_light_cockpit", &g_cfg.fx_light_cockpit }, { "fx_interp", &g_cfg.fx_interp },
     { "fx_wireframe", &g_cfg.fx_wireframe }, { "fx_vaporwave", &g_cfg.fx_vaporwave },
+    { "fx_retro", &g_cfg.fx_retro }, { "fx_retro_flicker", &g_cfg.fx_retro_flicker }, /* W666 */
+    { "shadow_hq", &g_cfg.shadow_hq }, { "world_rays", &g_cfg.world_rays }, { "world_hfog", &g_cfg.world_hfog },
+    { "tex_aniso", &g_cfg.tex_aniso }, { "world_ao", &g_cfg.world_ao }, { "world_detail", &g_cfg.world_detail },
+    { "fx_glow", &g_cfg.fx_glow }, { "fx_plight", &g_cfg.fx_plight }, { "fx_haze", &g_cfg.fx_haze },
+    { "monitor_glass", &g_cfg.monitor_glass }, /* W580/W589 */
+    { "view_dist", &g_cfg.view_dist }, { "view_fog", &g_cfg.view_fog }, { "sun_azim", &g_cfg.sun_azim }, /* W595 */
+    { "sun_elev", &g_cfg.sun_elev },
     { "monitor_fx", &g_cfg.monitor_fx }, { "monitor_grain", &g_cfg.monitor_grain },
     { "monitor_glitch", &g_cfg.monitor_glitch },
     { "monitor_quality", &g_cfg.monitor_quality }, /* W539 */
+    { "monitor_sharp", &g_cfg.monitor_sharp }, /* W676 */
+    { "monitor_grain_clock", &g_cfg.monitor_grain_clock }, /* W683 */
     { "hd_textures", &g_cfg.hd_textures },
     { "edge_mode", &g_cfg.edge_mode }, { "edge_fade_width", &g_cfg.edge_fade_width },
     { "edge_fade_strength", &g_cfg.edge_fade_strength },
@@ -486,7 +496,34 @@ static int to_render(float f, unsigned maxw)
     free(to_pm);
     to_pm = (unsigned *)malloc((size_t)w * h * 4u);
     if (!to_pm) { SelectObject(to_dc, fold); return 0; }
-    for (y = 0, i = 0; y < h; y++) {
+    if (OVS_TH->authentic) { /* W612 SKIN-AUTHENTIC: Meldung wie ein Spielmenue-Kasten */
+        const int au = OVS_TH->authentic;
+        const unsigned bar = au == 2 ? (unsigned)(pad + s1.cy + gap / 2) : 0u; /* LoC: Titel im gelben Balken */
+        const COLORREF ct = au == 2 ? OVS_C_HEAD_TXT : OVS_C_TITLE, cx = OVS_C_TXT, ch = OVS_C_HEAD, cl = OVS_C_LINE;
+        const float a0 = OVS_ALPHA, s = f * (540.0f / 480.0f);
+        for (y = 0, i = 0; y < h; y++) {
+            for (x = 0; x < w; x++, i++) {
+                float c1 = (float)((to_bits[i] >> 16) & 255u) / 255.0f, c2 = (float)((to_bits[i] >> 8) & 255u) / 255.0f;
+                unsigned bg = ovs_au_bg_rgb((int)x, (int)y, (int)w, (int)h, s);
+                float rr = (float)((bg >> 16) & 255u), gg = (float)((bg >> 8) & 255u), bb = (float)(bg & 255u), a = a0;
+                int edge = au == 2 ? (x < (unsigned)bd || y < (unsigned)bd || x >= w - (unsigned)bd || y >= h - (unsigned)bd)
+                                   : (x >= w - (unsigned)bd || y >= h - (unsigned)bd);
+                if (y < bar) { rr = GetRValue(ch); gg = GetGValue(ch); bb = GetBValue(ch); }
+                if (edge) {
+                    COLORREF e = au == 2 ? cl : RGB(GetRValue(cl) + 6, GetGValue(cl) + 6, GetBValue(cl) + 6);
+                    rr = GetRValue(e); gg = GetGValue(e); bb = GetBValue(e); a = 1.0f;
+                }
+                rr *= a; gg *= a; bb *= a;
+                rr = GetRValue(ct) * c1 + rr * (1.0f - c1); gg = GetGValue(ct) * c1 + gg * (1.0f - c1);
+                bb = GetBValue(ct) * c1 + bb * (1.0f - c1); a = c1 + a * (1.0f - c1);
+                rr = GetRValue(cx) * c2 + rr * (1.0f - c2); gg = GetGValue(cx) * c2 + gg * (1.0f - c2);
+                bb = GetBValue(cx) * c2 + bb * (1.0f - c2); a = c2 + a * (1.0f - c2);
+                to_pm[i] = ((unsigned)(a * 255.0f + 0.5f) << 24) | ((unsigned)(rr + 0.5f) << 16) |
+                           ((unsigned)(gg + 0.5f) << 8) | (unsigned)(bb + 0.5f);
+            }
+        }
+    }
+    for (y = 0, i = 0; !OVS_TH->authentic && y < h; y++) { /* W612: im Stil "Original game" oben gezeichnet */
         for (x = 0; x < w; x++, i++) {
             float c1 = (float)((to_bits[i] >> 16) & 255u) / 255.0f, c2 = (float)((to_bits[i] >> 8) & 255u) / 255.0f;
             int edge = x < (unsigned)bd || y < (unsigned)bd || x >= w - (unsigned)bd || y >= h - (unsigned)bd;

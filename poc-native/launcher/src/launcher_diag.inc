@@ -13,7 +13,7 @@
 #define ID_DG_PKG 1323
 #define ID_DG_REPORTS 1324
 
-#define DG_X (AL_C2)               /* Alpha Test: rechte Haelfte unter dem Teststart */
+#define DG_X (g_game == LGAME_LOC ? CX0 : AL_C2) /* Alpha Test: rechte Haelfte unter dem Teststart (W632: LoC links oben) */
 #define DG_W (CX0 + CW - AL_C2)
 #define DG_SHOT_NAME "20261115-071503-crash"
 
@@ -55,9 +55,69 @@ static void dg_init(void)
     }
 }
 
+/* W644 EXIT-WATCH: das Spiel ist ungeordnet beendet und es liegt ein (neuer) Bericht -> Karte gleich zeigen statt
+ * erst beim naechsten Launcher-Start. */
+void dg_after_exit(void)
+{
+    if (g_o.shot != 0) { return; }
+    dg_init();
+    if (g_dg_show && g_hwnd) {
+        ui_refresh_visibility();
+        redraw_all();
+    }
+}
+
+/* W632: Knoepfe der Karte Problem reports an ihre Lage je Spiel (Aufbau, Spielwechsel loctab_nav_layout) */
+void alpha_game_layout(void)
+{
+    static const int kId[2] = { ID_DG_PKG, ID_DG_REPORTS };
+    static const int kDy[2] = { 110, 146 };
+    int i;
+    for (i = 0; i < 2; i++) {
+        uictl_t *u = ui_find(kId[i]);
+        if (u && (u->y != al_dg_y() + kDy[i] || u->x != DG_X + 18)) {
+            u->y = al_dg_y() + kDy[i];
+            u->x = DG_X + 18;
+            ui_place(u);
+        }
+    }
+}
+
+/* W632 Selbsttest (Fall 74p): Test tools je Spiel - SB mit Teststart, Problem reports darunter; LoC ohne Teststart,
+ * Problem reports direkt unter dem Kopf. NULL = ok. */
+#if SB_LAUNCHER_SELFTEST
+const char *alpha_w632_check(void)
+{
+    static char why[160];
+    int g, k;
+    static const int kAl[] = { ID_AL_MIS, ID_AL_VT, ID_AL_DIFF, ID_AL_SKIP, ID_AL_START };
+    for (g = 0; g < 2; g++) {
+        uictl_t *pk = ui_find(ID_DG_PKG), *rp = ui_find(ID_DG_REPORTS);
+        loctab_set_game(g ? LGAME_LOC : LGAME_SB);
+        for (k = 0; k < (int)(sizeof kAl / sizeof kAl[0]); k++) {
+            if (ui_visible_on(ui_find(kAl[k]), P_ALPHA) != !g) {
+                _snprintf_s(why, sizeof why, _TRUNCATE, "%s: Teststart-Element %d %s", g ? "LoC" : "SB", kAl[k],
+                            g ? "sichtbar" : "unsichtbar");
+                return why;
+            }
+        }
+        if (!pk || !rp || pk->y != (g ? AL_Y1 : AL_Y2) + 110 || rp->y != (g ? AL_Y1 : AL_Y2) + 146 || pk->x != DG_X + 18 ||
+            !ui_visible_on(pk, P_ALPHA)) {
+            _snprintf_s(why, sizeof why, _TRUNCATE, "%s: Problem reports y=%d (soll %d)", g ? "LoC" : "SB", pk ? pk->y : -1,
+                        (g ? AL_Y1 : AL_Y2) + 110);
+            return why;
+        }
+    }
+    return NULL;
+}
+#endif
+
 /* ui_visible_on: Knoepfe der Karten (Update-Karte weicht der Absturz-Karte). */
 int dg_ctl_visible(int id)
 {
+    if (id >= ID_AL_MIS && id <= ID_AL_START && g_game == LGAME_LOC) {
+        return 0; /* W632: Teststart (Mission + VT) ist ein reines SB-Werkzeug - in LoC ausgeblendet */
+    }
     if (id == ID_DG_OPEN || id == ID_DG_GH || id == ID_DG_DISMISS) {
         return g_dg_show && g_game != LGAME_LOC;
     }
@@ -125,6 +185,7 @@ void dg_build_controls(HWND w)
     mk(w, K_BTN, ID_DG_DISMISS, P_PLAY, UPD_X + UPD_W - 18 - 88, UPD_Y + 96, 88, 28, LT("gui.dg_dismiss"), 0);
     mk(w, K_ACCENT, ID_DG_PKG, P_ALPHA, DG_X + 18, AL_Y2 + 110, DG_W - 36, 30, LT("gui.dg_pkg"), 0);
     mk(w, K_BTN, ID_DG_REPORTS, P_ALPHA, DG_X + 18, AL_Y2 + 146, DG_W - 36, 28, LT("gui.dg_reports"), 0);
+    alpha_game_layout(); /* W632: LoC ohne Teststart - Karte oben */
 }
 
 void dg_relabel(void)

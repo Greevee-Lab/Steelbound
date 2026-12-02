@@ -102,15 +102,9 @@ int la_path_rel(const char *a_u8, const char *b_u8);
 int la_prepare(const char *test_root_u8, const char *const *real_u8, int nreal, int dry,
                const char **err_key);
 
-/* A/B: Wert eines Client-Schluessels (user.cfg gewinnt, letzte Zeile gilt,
- * sonst sb_native.cfg, sonst dflt). */
-int la_cfg_get_int(const char *user_cfg, const char *native_cfg, const char *key, int dflt);
 /* Schluessel in user.cfg setzen (erste Zeile ersetzen, Dubletten entfernen,
  * sonst unter [render] anhaengen; andere Zeilen bleiben). 0 = ok. */
 int la_cfg_set(const char *path, const char *key, const char *val);
-/* Kennt der Client den Schluessel? Zeile "key=" in sb_native.cfg oder das
- * Literal "key\0" in sb_emu.dll (der Parser vergleicht per strcmp). */
-int la_client_knows_key(const char *client_dir, const char *key);
 
 /* CLI: nur pruefen (VT-Liste des Spiels). 0 = gueltig, 3 = ungueltig
  * (Meldung + Vorschlag auf stdout). */

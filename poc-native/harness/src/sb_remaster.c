@@ -33,6 +33,7 @@
 #include "sb_pack.h" /* W140 */
 #include "sb_texhash.h" /* W288 */
 #include "sb_atlas.h" /* W556 LOC-TEXPACK-2 */
+#include "sb_packtag.h" /* W593 PACK-HUD-CRISP */
 #include "sb_watermark.h" /* W582: sb_version_str fuer den index.json-Kopf */
 #include "hlog.h"
 #include "hcfg.h"
@@ -1425,6 +1426,7 @@ static ID3D11ShaderResourceView *hd_lookup(u64 hv, unsigned ow, unsigned oh)
             HLOG_W("REMASTER hd: %016llx (%u KB) passt nicht in hd_cache_mb", hv, bytes >> 10);
             return NULL;
         }
+        sb_packtag_set(srv); /* W593: Ersatz-Textur -> Sampler linear + Mips (pack_texfilt) */
         e->srv = srv;
         e->state = 1;
         e->w = w; e->h = h; e->mips = mips; e->bytes = bytes;
@@ -1536,6 +1538,7 @@ static ID3D11ShaderResourceView *hd_atlas(u64 hv, unsigned code, unsigned w, uns
         }
         return NULL;
     }
+    sb_packtag_set(srv); /* W593 */
     e->srv = srv;
     e->state = 1;
     e->w = outw; e->h = outh; e->mips = outmips; e->bytes = bytes;
@@ -1783,6 +1786,7 @@ void sb_rem_init(ID3D11Device *dev)
 }
 
 int sb_rem_active(void) { return g_dump_on || g_hd_on; }
+int sb_rem_srv_is_pack(ID3D11ShaderResourceView *s) { return g_hd_on && s && sb_packtag_get(s); } /* W593 */
 int sb_rpf_wanted(void) { return !g_cfg.replay_label || !g_cfg.replay_logo; } /* W290 */
 
 /* W118 REM-OVERLAY: vorhandene Paket-Stufen (1 = textures/x2, 2 = textures/x4). */

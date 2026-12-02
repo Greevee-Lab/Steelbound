@@ -30,6 +30,10 @@ int loc_audio_stop_orphan(unsigned serial);
 int loc_audio_cue_info(unsigned serial, int *cue, int *loops, unsigned *src, char *name, int cap);
 int loc_audio_stop_serial(unsigned serial, int only_loops);
 int loc_audio_loops_active(char *buf, int cap);
+/* W612 SKIN-AUTHENTIC: Welle (erste Spur) des Cues name aus einer geladenen Sound-/Speicher-Wave-Bank des Spiels kopieren
+ * (Menuetoene SNK_00n fuer den Overlay-Stil "Original game"). wfx = WAVEFORMATEX (20 B), *data per malloc (Aufrufer gibt
+ * frei), *db100 = Cue-Pegel. 0 = ok, -1 = Bank/Cue (noch) nicht da. */
+int loc_audio_ui_wave(const char *name, unsigned char wfx[20], unsigned char **data, unsigned *len, int *db100);
 
 #ifdef __cplusplus
 }

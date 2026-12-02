@@ -7,6 +7,19 @@
 void ui_settext(HWND h, const char *u8)
 {
     wchar_t *w = u8_wdup(u8);
+    const uictl_t *u = h ? ui_by_hwnd(h) : NULL;
+    /* W641 LAUNCHER-SPEED: eigene Knoepfe/Texte zeichnen sich bei WM_SETTEXT sofort neu (mitten im Wechsel, vor dem
+     * fertigen Seitenbild). Gleicher Text -> nur zum Neuzeichnen vormerken (Bild wie vorher, ohne Zwischenzeichnen).
+     * Eingabefelder immer setzen (EN_CHANGE wie bisher). */
+    if (u && u->kind != K_EDIT && u->kind != K_MEMO && u->kind != K_COMBO && u->kind != K_COMBOEDIT) {
+        wchar_t cur[1024];
+        int n = GetWindowTextLengthW(h);
+        if (n < 1024 && GetWindowTextW(h, cur, 1024) == n && wcscmp(cur, w ? w : L"") == 0) {
+            InvalidateRect(h, NULL, FALSE);
+            free(w);
+            return;
+        }
+    }
     SetWindowTextW(h, w ? w : L"");
     free(w);
 }
@@ -78,13 +91,26 @@ void ui_set_checked(int id, int on)
 }
 
 /* Nachrichtenfenster nur im Normalbetrieb (Test-/Shot-Modi: Text auf
- * die Konsole, Antwort = Standard, nie ein Fenster). */
+ * die Konsole, Antwort = Standard bzw. g_dlg_auto, nie ein Fenster).
+ * W632: im Normalbetrieb der eigene Launcher-Dialog (launcher_gui_msg.c); MessageBox nur ohne Launcher-Rahmen. */
 int ui_msgbox(HWND owner, const char *text, const char *title,
                      UINT flags)
 {
     if (g_o.shot != 0) {
         printf("[%s] %s\n", title, text);
+        g_dlg_count++;
+        g_dlg_last_flags = flags;
+        strncpy_s(g_dlg_last_title, sizeof g_dlg_last_title, title ? title : "", _TRUNCATE);
+        if (g_dlg_auto) {
+            return g_dlg_auto;
+        }
         return (flags & MB_YESNO) ? IDNO : IDOK;
+    }
+    {
+        int r = sbdlg_modal(owner, text, title, flags);
+        if (r > 0) {
+            return r;
+        }
     }
     {
         wchar_t *wt = u8_wdup(text), *wc = u8_wdup(title);
@@ -634,6 +660,55 @@ int bg_load_file(const wchar_t *path)
 }
 
 /* Hintergrundbild einmal laden (Standardpfad). 1 = ok. */
+/* W650 PACK-MGR: Bild aus dem Speicher (Vorschaubilder von images.gamebanana.com: JPG/PNG/WebP, soweit WIC sie kennt)
+ * -> 32bpp BGR (malloc, Aufrufer gibt frei) oder NULL. Groesse gedeckelt (maxdim), nur im Fenster-Thread. */
+uint32_t *img_decode_mem(const void *p, size_t n, int *w_out, int *h_out, int maxdim)
+{
+    IWICStream *st = NULL;
+    IWICBitmapDecoder *dec = NULL;
+    IWICBitmapFrameDecode *fr = NULL;
+    IWICFormatConverter *cvt = NULL;
+    UINT w = 0, h = 0;
+    uint32_t *img = NULL;
+    *w_out = *h_out = 0;
+    if (!p || n == 0 || n > 8u * 1024u * 1024u || !wic_init()) {
+        return NULL;
+    }
+    if (SUCCEEDED(IWICImagingFactory_CreateStream(g_wic, &st)) &&
+        SUCCEEDED(IWICStream_InitializeFromMemory(st, (BYTE *)p, (DWORD)n)) &&
+        SUCCEEDED(IWICImagingFactory_CreateDecoderFromStream(g_wic, (IStream *)st, NULL,
+                                                             WICDecodeMetadataCacheOnDemand, &dec)) &&
+        SUCCEEDED(IWICBitmapDecoder_GetFrame(dec, 0, &fr)) &&
+        SUCCEEDED(IWICImagingFactory_CreateFormatConverter(g_wic, &cvt)) &&
+        SUCCEEDED(IWICFormatConverter_Initialize(cvt, (IWICBitmapSource *)fr, &kFmt32BGR, WICBitmapDitherTypeNone,
+                                                 NULL, 0.0, WICBitmapPaletteTypeCustom)) &&
+        SUCCEEDED(IWICFormatConverter_GetSize(cvt, &w, &h)) && w > 0 && h > 0 && (int)w <= maxdim &&
+        (int)h <= maxdim) {
+        img = (uint32_t *)malloc((size_t)w * h * 4);
+        if (img && FAILED(IWICFormatConverter_CopyPixels(cvt, NULL, w * 4, w * h * 4, (BYTE *)img))) {
+            free(img);
+            img = NULL;
+        }
+        if (img) {
+            *w_out = (int)w;
+            *h_out = (int)h;
+        }
+    }
+    if (cvt) {
+        IWICFormatConverter_Release(cvt);
+    }
+    if (fr) {
+        IWICBitmapFrameDecode_Release(fr);
+    }
+    if (dec) {
+        IWICBitmapDecoder_Release(dec);
+    }
+    if (st) {
+        IWICStream_Release(st);
+    }
+    return img;
+}
+
 int bg_load(void)
 {
     static int tried;
@@ -872,9 +947,17 @@ int ui_cfg_save_bg(const char *client_dir, int bg)
     fprintf(f, "# Launcher-Oberflaeche (W82), nicht vom Client gelesen\n"
                "bg_image=%d\n"
                "diag_open=%d\n"
-               "test_tools=%d\n" /* W272/W301: Seite Test tools (0 = aus; alte cfg: alpha_tools) */
-               "show_advanced=%d\n", /* W291: Feinregler auf Anzeige/Grafik */
-            bg ? 1 : 0, g_diag_open ? 1 : 0, g_alpha_tools ? 1 : 0, g_show_adv ? 1 : 0);
+               "test_tools=%d\n", /* W272/W301: Seite Test tools (0 = aus; alte cfg: alpha_tools) */
+            bg ? 1 : 0, g_diag_open ? 1 : 0, g_alpha_tools ? 1 : 0); /* W635: show_advanced entfaellt (Schalter weg) */
+    if (g_log_window) { /* W639: Log-Fenster beim Spielstart (Standard aus = Zeile fehlt, Datei wie bisher) */
+        fprintf(f, "log_window=1\n");
+    }
+    if (!g_start_sound) { /* W648: Startsound (Standard an = Zeile fehlt) */
+        fprintf(f, "start_sound=0\n");
+    }
+    if (!g_motion_on) { /* W665: Animationen (Standard an = Zeile fehlt) */
+        fprintf(f, "animations=0\n");
+    }
     if (g_loctp_mode_cfg >= 0) { /* W351: Testpartner-Ablauf */
         fprintf(f, "loctp_mode=%d\n", g_loctp_mode_cfg);
     }
@@ -941,6 +1024,7 @@ static LRESULT CALLBACK hover_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp,
 }
 
 void ui_place(uictl_t *u);
+static int ui_place_rect_simple(const uictl_t *u, RECT *o);
 
 HWND mk(HWND parent, int kind, int id, int page, int x, int y, int w,
                int h, const char *text, DWORD extra)
@@ -950,6 +1034,7 @@ HWND mk(HWND parent, int kind, int id, int page, int x, int y, int w,
     DWORD st = WS_CHILD | extra;
     HWND hw;
     wchar_t *wt;
+    RECT r0;
     if (g_ui_n >= UI_MAX) {
         static int warned;
         if (!warned++) {
@@ -1006,7 +1091,23 @@ HWND mk(HWND parent, int kind, int id, int page, int x, int y, int w,
         break;
     }
     wt = u8_wdup(text ? text : "");
-    hw = CreateWindowExW(0, cls, wt, st, 0, 0, 10, 10, parent,
+    { /* W641: einfache Elemente gleich am Ziel anlegen (ui_place muss sie dann nicht mehr verschieben) */
+        uictl_t t;
+        memset(&t, 0, sizeof t);
+        t.parent = parent;
+        t.id = id;
+        t.kind = kind;
+        t.x = x;
+        t.y = y;
+        t.w = w;
+        t.h_ = h;
+        /* Memo nicht: Edit-Steuerelemente rechnen ihr Textfeld beim Groessenwechsel nach der Schrift (W641: am Ziel
+         * angelegt stand der Text der Tastenuebersicht 1 Pixel versetzt) */
+        if (kind == K_MEMO || !ui_place_rect_simple(&t, &r0)) {
+            SetRect(&r0, 0, 0, 10, 10);
+        }
+    }
+    hw = CreateWindowExW(0, cls, wt, st, r0.left, r0.top, r0.right - r0.left, r0.bottom - r0.top, parent,
                          (HMENU)(INT_PTR)id, GetModuleHandleW(NULL), NULL);
     free(wt);
     if (!hw) {
@@ -1071,7 +1172,7 @@ void ui_px_rect(const uictl_t *u, RECT *r)
     int o[4], sh;
     if (!lay_b() || u->parent != g_hwnd) {
         r->left = SX(u->x);
-        r->top = SX(u->y);
+        r->top = SX(u->y + u->cut); /* W665: oben abgeschnitten beim Aus-/Einfahren (sonst 0) */
         r->right = SX(u->x + u->w);
         r->bottom = SX(u->y + u->h_);
         return;
@@ -1086,6 +1187,99 @@ void ui_px_rect(const uictl_t *u, RECT *r)
     sh = u->kind == K_MEMO || u->kind == K_LIST || u->kind == K_PKLIST ||
          (u->kind == K_STATIC && o[3] >= 48);
     lay_px(o[0], o[1], o[2], o[3], 1, sh, r);
+    if (u->cut > 0) { /* W665 */
+        r->top += SX(u->cut);
+        if (r->top > r->bottom) {
+            r->top = r->bottom;
+        }
+    }
+}
+
+/* W629 (Nutzer 30.11.): Auswahllisten einheitlich hoch. CB_SETDROPPEDWIDTH (Liste breiter als das Feld) setzt bei
+ * Common Controls 6 die Hoehe des Auswahlfelds auf die Schrifthoehe zurueck - diese Listen waren sichtbar niedriger
+ * (Maus/Zielhilfe/Stick, Overlay-Stil, Bildschirm ...). Nach dem Aufbau alle Listen des Hauptfensters neu setzen. */
+void combo_heights_fix(void)
+{
+    int i;
+    for (i = 0; i < g_ui_n; i++) {
+        uictl_t *u = &g_ui[i];
+        if ((u->kind == K_COMBO || u->kind == K_COMBOEDIT) && u->h && u->parent == g_hwnd) {
+            ui_place(u);
+        }
+    }
+}
+
+/* W629: Hoehe des Auswahlfelds in Pixeln (Selbsttest: alle gleich) */
+int combo_field_h(HWND c)
+{
+    RECT r;
+    if (!c || !GetWindowRect(c, &r)) {
+        return -1;
+    }
+    {
+        COMBOBOXINFO ci;
+        memset(&ci, 0, sizeof ci);
+        ci.cbSize = sizeof ci;
+        if (GetComboBoxInfo(c, &ci)) {
+            return ci.rcItem.bottom - ci.rcItem.top;
+        }
+    }
+    return r.bottom - r.top;
+}
+
+/* W641 LAUNCHER-SPEED: Jeder Fenster-Aufruf kostet (auf dem Nutzer-PC gemessen ~0,1-1,3 ms je SetWindowPos/WM_SETFONT,
+ * auch ohne Aenderung). Spiel-/Seitenwechsel und Aufbau setzten Hunderte Elemente unveraendert neu. Ab hier: nur, was
+ * sich aendert - Ergebnis gleich (gleiches Rechteck, gleiche Schrift, gleiche Zeilenhoehen). */
+static int ui_rect_is(HWND h, int x, int y, int w, int hh)
+{
+    RECT r;
+    if (!GetWindowRect(h, &r)) {
+        return 0;
+    }
+    MapWindowPoints(NULL, GetParent(h), (POINT *)&r, 2);
+    return r.left == x && r.top == y && r.right - r.left == w && (hh < 0 || r.bottom - r.top == hh);
+}
+
+/* W687 NAV-GHOST (Nutzer 2.12.: zweites, oben abgeschnittenes "Tools" ueber "Advanced"): ein verschobenes Element
+ * zeichnet an der neuen Lage neu (SWP_NOCOPYBITS), Windows kopiert nicht den alten Fensterinhalt mit. Die Elemente haben
+ * kein WS_CLIPSIBLINGS (W82-Aufbau) und die owner-drawn Punkte nehmen ihren Grund aus g_bb an ihrer Lage - der alte
+ * Inhalt ist an der neuen Lage nie gueltig. Beim Nachruecken der Leiste (W665: je Bild, Punkte nacheinander) blieben die
+ * Hauptpunkte ohne Neuzeichnen mit altem Grund stehen, und weil ein schon verschobener Punkt kurz den naechsten
+ * ueberlappt, konnte ein Ausschnitt des Nachbarn in der Kopie stecken (Nutzerbild). Gilt fuer jede Verschiebung eines
+ * Elements (UI_MOVE_FLAGS: ui_place, ui_move_xy, Fussleiste), unveraenderte Lagen kosten nichts. Selbsttest 75g. */
+static void ui_setpos(HWND h, int x, int y, int w, int hh)
+{
+    if (!ui_rect_is(h, x, y, w, hh)) {
+        SetWindowPos(h, NULL, x, y, w, hh, UI_MOVE_FLAGS);
+    }
+}
+
+static HFONT ui_font_of(const uictl_t *u)
+{
+    if (u->kind == K_MEMO || (u->kind == K_STATIC && u->parent != g_hwnd)) {
+        return g_f[F_SMALL];
+    }
+    return g_f[F_BODY];
+}
+
+/* W641: Rechteck, das ui_place fuer einfache Elemente setzt (ohne Schriftmessung): 1 = bekannt (Knoepfe, Texte,
+ * Listen, Symbole, Regler, Memo), 0 = Edit/Combobox (Hoehe aus Schrift bzw. Liste, ui_place rechnet selbst). */
+static int ui_place_rect_simple(const uictl_t *u, RECT *o)
+{
+    RECT pr;
+    if (u->kind == K_EDIT || u->kind == K_COMBO || u->kind == K_COMBOEDIT) {
+        return 0;
+    }
+    ui_px_rect(u, &pr);
+    if (u->kind == K_MEMO) {
+        o->left = pr.left + SX(8);
+        o->top = pr.top + SX(6);
+        o->right = o->left + (pr.right - pr.left) - SX(10);
+        o->bottom = o->top + (pr.bottom - pr.top) - SX(12);
+    } else {
+        *o = pr;
+    }
+    return 1;
 }
 
 /* Pixel-Rechteck eines Elements (Rahmen; Edits liegen innen). */
@@ -1093,19 +1287,40 @@ void ui_place(uictl_t *u)
 {
     RECT pr;
     int x, y, w, h;
+    HFONT f = ui_font_of(u);
+    int newfont;
     ui_px_rect(u, &pr);
     x = pr.left;
     y = pr.top;
     w = pr.right - pr.left;
     h = pr.bottom - pr.top;
-    HFONT f = g_f[F_BODY];
-    if (u->kind == K_MEMO) {
-        f = g_f[F_SMALL];
+    newfont = (HFONT)SendMessageW(u->h, WM_GETFONT, 0, 0) != f; /* W641: gleiche Schrift nicht erneut setzen */
+    if (u->kind == K_COMBO || u->kind == K_COMBOEDIT) {
+        RECT q0;
+        uictl_t t0 = *u;
+        int fh, ih = SX(24);
+        /* W629: Feldhoehe aus der logischen Hoehe an fester Lage (sonst je nach y +-1 Pixel Rundung) */
+        t0.y = 0;
+        ui_px_rect(&t0, &q0);
+        fh = (q0.bottom - q0.top) - SX(6);
+        /* W641: unveraendert (Schrift, Lage/Breite, Listenhoehe, beide Zeilenhoehen) -> nichts tun; sonst die ganze
+         * bisherige Folge (Schrift, Rechteck inkl. Liste, Zeilenhoehen), damit der Zustand genau wie vorher entsteht
+         * (z. B. nach CB_SETDROPPEDWIDTH, das die Feldhoehe zuruecksetzt, W629). */
+        if (!newfont && u->ph == SX(320) && ui_rect_is(u->h, x, y, w, -1) &&
+            (int)SendMessageW(u->h, CB_GETITEMHEIGHT, (WPARAM)-1, 0) == fh &&
+            (int)SendMessageW(u->h, CB_GETITEMHEIGHT, 0, 0) == ih) {
+            return;
+        }
+        SendMessageW(u->h, WM_SETFONT, (WPARAM)f, FALSE);
+        SetWindowPos(u->h, NULL, x, y, w, SX(320), UI_MOVE_FLAGS);
+        u->ph = SX(320);
+        SendMessageW(u->h, CB_SETITEMHEIGHT, (WPARAM)-1, fh);
+        SendMessageW(u->h, CB_SETITEMHEIGHT, 0, ih);
+        return;
     }
-    if (u->kind == K_STATIC && u->parent != g_hwnd) {
-        f = g_f[F_SMALL];
+    if (newfont) {
+        SendMessageW(u->h, WM_SETFONT, (WPARAM)f, FALSE);
     }
-    SendMessageW(u->h, WM_SETFONT, (WPARAM)f, FALSE);
     if (u->kind == K_EDIT) {
         /* Text vertikal mittig: Edit innen, Rahmen zeichnet compose(). */
         TEXTMETRICW tm;
@@ -1116,60 +1331,69 @@ void ui_place(uictl_t *u)
         SelectObject(dc, o);
         ReleaseDC(u->h, dc);
         th = tm.tmHeight + 2;
-        SetWindowPos(u->h, NULL, x + SX(9), y + (h - th) / 2, w - SX(18), th,
-                     SWP_NOZORDER | SWP_NOACTIVATE);
-    } else if (u->kind == K_MEMO) {
-        SetWindowPos(u->h, NULL, x + SX(8), y + SX(6), w - SX(10), h - SX(12),
-                     SWP_NOZORDER | SWP_NOACTIVATE);
-    } else if (u->kind == K_COMBO || u->kind == K_COMBOEDIT) {
-        SetWindowPos(u->h, NULL, x, y, w, SX(320),
-                     SWP_NOZORDER | SWP_NOACTIVATE);
-        SendMessageW(u->h, CB_SETITEMHEIGHT, (WPARAM)-1, h - SX(6));
-        SendMessageW(u->h, CB_SETITEMHEIGHT, 0, SX(24));
-    } else if (u->kind == K_PKLIST) { /* W172: Zeilenhoehe folgt der DPI */
-        SetWindowPos(u->h, NULL, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-        SendMessageW(u->h, LB_SETITEMHEIGHT, 0, SX(PK_ROW_H));
+        ui_setpos(u->h, x + SX(9), y + (h - th) / 2, w - SX(18), th);
     } else {
-        SetWindowPos(u->h, NULL, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        RECT q;
+        ui_place_rect_simple(u, &q);
+        ui_setpos(u->h, q.left, q.top, q.right - q.left, q.bottom - q.top);
+        if (u->kind == K_PKLIST) { /* W172: Zeilenhoehe folgt der DPI; W650: Community-Liste hoeher (Vorschaubild) */
+            int rh = SX(u->id == ID_GB_LIST ? GB_ROW_H : PK_ROW_H);
+            if ((int)SendMessageW(u->h, LB_GETITEMHEIGHT, 0, 0) != rh) {
+                SendMessageW(u->h, LB_SETITEMHEIGHT, 0, rh);
+            }
+        }
     }
 }
 
-/* W291 ESC-REWORK: Feinregler (nur mit "Erweiterte Einstellungen zeigen"),
- * gleiche Einteilung wie die Feinregler unter "Erweitert" im ESC-Menue.
- * W296 PRESET-ORIG: Verlaufsbreite/Abdunklung (ID_EDGE_W/S) gehoeren wieder zur
- * Breitbild-Zeile und stehen sichtbar, sobald "Fade out" gewaehlt ist
- * (edge_fade_shown), mit "Erweitert" wie bisher immer. */
-static int lay_adv_ctl(int id)
-{
-    return id == ID_GFX_SOFT || id == ID_REM_LABEL || id == ID_CPERSP || id == ID_CPANINI || id == ID_CWIDTH;
-}
+/* W296 PRESET-ORIG: Verlaufsbreite/Abdunklung (ID_EDGE_W/S) gehoeren zur Breitbild-Zeile und stehen sichtbar, sobald
+ * "Fade out" gewaehlt ist. W635 LAUNCHER-CLEAN2: Schalter "Show advanced settings" (W291) entfernt - Cockpit-Kamera,
+ * Panini und Breite stehen immer auf Display > Advanced (Karte Cockpit-Ansicht, nur SB), Weiche Schatten und
+ * Zieletikett ohnehin auf Graphics > Advanced. */
 
 /* W296: Verlaufszeile der Karte Breitbild sichtbar? (Fade out = Index 2 = edge_mode 2) */
 static int edge_fade_shown(void)
 {
     HWND c = ctl(ID_EDGE);
-    return g_show_adv || (c && ComboBox_GetCurSel(c) == 2);
+    return c && ComboBox_GetCurSel(c) == 2;
 }
 
-/* W296: Lage der Vorschau auf der Karte Breitbild (Entwurfseinheiten ab CY0):
- * mit Erweitert unter Cockpit-Kamera/Panini/Breite, sonst unter der
- * Verlaufszeile (+ Regelzeile R11/R12) bzw. direkt unter der Rand-Auswahl. */
+/* W635: Elemente der Karte Cockpit-Ansicht (Display > Advanced) */
+static int disp_cam_ctl(int id)
+{
+    return id == ID_CPERSP || id == ID_CPANINI || id == ID_CWIDTH;
+}
+
+/* W635 LAUNCHER-CLEAN2: Elemente ganzer Karten, die es in Line of Contact nicht gibt (W402-Sperre, Client-Code: LoC-Profil
+ * ohne SB-Hooks) - bei LoC ausgeblendet statt grau: Cockpit-Ansicht (Display > Advanced), VR (Display), Cockpit &
+ * Monitor (Graphics > Advanced: Monitor-Effekt, Cockpit, Kolben; das Zieletikett blendet W588 aus). */
+int loc_void_ctl(int id)
+{
+    return disp_cam_ctl(id) || id == ID_VR || id == ID_VRPRESET || id == ID_VRRES || id == ID_MONFX || id == ID_CHIDE ||
+           id == ID_XEXP_HUD; /* W664: klare Bildroehre (5. Vorschaubild) gibt es auch in LoC */
+}
+
+/* W296: Lage der Vorschau auf der Karte Breitbild (Entwurfseinheiten ab CY0): unter der Verlaufszeile (+ Regelzeile
+ * R11/R12) bzw. direkt unter der Rand-Auswahl. */
 int disp_preview_y(void)
 {
-    return g_show_adv ? 308 : edge_fade_shown() ? 194 : 150;
+    return edge_fade_shown() ? 194 : 150;
 }
 
-/* W291: Kartenlage der Seite Grafik (rechte Spalte rueckt ohne Feinregler zusammen) */
-typedef struct { int cm_y, cm_h, wl_y, wl_h, wl_rr, fx_y, fx_h; } lay_gfx_t;
+/* W291: Kartenlage der Seite Grafik. W626 GFX-SIMPLE: Reiter Erweitert zeigt immer alle Optionen (kein Schalter
+ * "Erweiterte Einstellungen" mehr auf dieser Seite): links Cockpit & Monitor, Welt & Licht, Sichtweite; rechts Effekte
+ * und Grafikchip. */
+typedef struct { int cm_y, cm_h, wl_y, wl_h, wl_rr, vw_y, fx_y, fx_h, gp_y; } lay_gfx_t;
 static void lay_gfx(lay_gfx_t *l)
 {
-    l->cm_y = CY0;
-    l->cm_h = g_show_adv && g_game != LGAME_LOC ? 160 : 124; /* Monitor-Effekt, Cockpit, [Zieletikett] (W588: nicht LoC) */
-    l->wl_y = l->cm_y + l->cm_h + 12;
-    l->wl_rr = g_show_adv ? 152 : 116;          /* Begruendungszeile unter den Zeilen */
-    l->wl_h = l->wl_rr + 24;                    /* Weltbeleuchtung, Schatten, [Weiche Schatten] */
-    l->fx_y = l->wl_y + l->wl_h + 12;
-    l->fx_h = g_game == LGAME_LOC ? 168 : 132;  /* Effekte, Kantenglaettung, [Menue-Leuchten W588, nur LoC], Begruendung */
+    l->cm_y = GFX_Y0;
+    l->cm_h = g_game != LGAME_LOC ? 160 : 0; /* Monitor-Effekt, Cockpit, Zieletikett; W635: Karte gibt es in LoC nicht */
+    l->wl_y = g_game != LGAME_LOC ? l->cm_y + l->cm_h + 8 : GFX_Y0;
+    l->wl_rr = 152;                           /* Begruendungszeile unter den Zeilen */
+    l->wl_h = l->wl_rr + 24;                  /* Weltbeleuchtung, Schatten, Weiche Schatten */
+    l->vw_y = l->wl_y + l->wl_h + 8;          /* W595 Sichtweite */
+    l->fx_y = GFX_Y0;
+    l->fx_h = g_game == LGAME_LOC ? 204 : 168; /* Effekte, Kantenglaettung, MSAA + interne Aufloesung, [Menue-Leuchten] */
+    l->gp_y = l->fx_y + l->fx_h + 8;          /* W551 Grafikchip */
 }
 
 
@@ -1183,26 +1407,22 @@ static void ui_move_xy(int id, int x, int y)
     u->x = x;
     u->y = y;
     ui_px_rect(u, &q);
-    SetWindowPos(u->h, NULL, q.left, q.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(u->h, NULL, q.left, q.top, 0, 0, SWP_NOSIZE | UI_MOVE_FLAGS);
 }
 
-/* W465 LOC-ENHANCED: Preset-Optionsfelder ohne Luecken - nur die im aktiven Spiel sichtbaren (SB: Original,
- * Performance, Klare Sicht; LoC: Original, Enhanced, Vivid W478) und Benutzerdefiniert, Zeilenabstand 50 (Feld 48 hoch).
- * Zuruecksetzen steht rechts in der Zeile Benutzerdefiniert. */
-#define GP_ROW_H 50
+/* W626 GFX-SIMPLE: vier Presets (Original, Enhanced, Remastered, Custom) in beiden Spielen - feste Lage.
+ * W627 GFX-NAV: Original/Enhanced/Remastered je unter ihrer Bildkachel (drei Spalten), Custom als Zeile darunter
+ * (Zuruecksetzen rechts). */
 void gfx_preset_layout(void)
 {
-    int i, row = 0;
-    for (i = 0; i <= LGP_CUSTOM; i++) {
-        if (i < LGP_CUSTOM && !lcfg_gfx_visible(i)) {
-            continue;
-        }
-        ui_move_xy(ID_GP0 + i, CX0 + 18, CY0 + 42 + row * GP_ROW_H);
-        if (i == LGP_CUSTOM) {
-            ui_move_xy(ID_GP_RESET, CX0 + COLW - 18 - 84, CY0 + 42 + row * GP_ROW_H + 4);
-        }
-        row++;
+    int i;
+    for (i = 0; i < LGP_CUSTOM; i++) {
+        ui_move_xy(ID_GPV0 + i, CX0 + 18 + i * (GPV_W + 16), GPV_Y);
+        ui_move_xy(ID_GP0 + i, CX0 + 18 + i * (GPV_W + 16), GP_Y0);
     }
+    ui_move_xy(ID_GP0 + LGP_CUSTOM, CX0 + 18, GP_CUSTOM_Y);
+    ui_move_xy(ID_GP_RESET, CX0 + 18 + GP_GRID_W - 84, GP_CUSTOM_Y + 4); /* W629: rechte Rasterkante */
+    ui_move_xy(ID_GFX_VIVID, CX0 + 18 + 12, GP_VIVID_Y + (GP_VIVID_H - 28) / 2);
 }
 
 /* W291: Steuerelemente der Grafik-Seite an die aktuelle Kartenlage setzen */
@@ -1210,24 +1430,125 @@ void lay_gfx_apply(void)
 {
     lay_gfx_t l;
     lay_gfx(&l);
-    gfx_preset_layout(); /* W465 */
-    ui_move_xy(ID_MONFX, COL2 + 120, l.cm_y + 44);
-    ui_move_xy(ID_CHIDE, COL2 + 120, l.cm_y + 80); /* W319: Auswahl statt Schalter */
-    ui_move_xy(ID_REM_LABEL, COL2 + 18, l.cm_y + 116);
-    ui_move_xy(ID_XEXP_HUD, COL2 + COLW - 18 - XI_W, l.cm_y + 12);
-    ui_move_xy(ID_GFX_LIGHT, COL2 + 120, l.wl_y + 44);
-    ui_move_xy(ID_GFX_SHADOW, COL2 + 120, l.wl_y + 80);
-    ui_move_xy(ID_GFX_SOFT, COL2 + 120, l.wl_y + 116);
-    ui_move_xy(ID_XEXP_WORLD, COL2 + COLW - 18 - XI_W, l.wl_y + 12);
+    gfx_preset_layout();
+    ui_move_xy(ID_MONFX, CX0 + 120, l.cm_y + 44);
+    ui_move_xy(ID_CHIDE, CX0 + 120, l.cm_y + 80); /* W319: Auswahl statt Schalter */
+    ui_move_xy(ID_REM_LABEL, CX0 + 18, l.cm_y + 116);
+    ui_move_xy(ID_XEXP_HUD, CX0 + COLW - 18 - XI_W, l.cm_y + 12);
+    ui_move_xy(ID_GFX_LIGHT, CX0 + 120, l.wl_y + 44);
+    ui_move_xy(ID_GFX_SHADOW, CX0 + 120, l.wl_y + 80);
+    ui_move_xy(ID_GFX_SOFT, CX0 + 120, l.wl_y + 116);
+    ui_move_xy(ID_XEXP_WORLD, CX0 + COLW - 18 - XI_W, l.wl_y + 12);
+    ui_move_xy(ID_GFX_VIEW, CX0 + 120, l.vw_y + 44); /* W595 */
     ui_move_xy(ID_GFX_FX, COL2 + 120, l.fx_y + 44);
     ui_move_xy(ID_AAMODE, COL2 + 120, l.fx_y + 80);
-    ui_move_xy(ID_GFX_MGLOW, COL2 + 120, l.fx_y + 116); /* W588 */
+    ui_move_xy(ID_AAMSAA, COL2 + 62, l.fx_y + 116); /* W592: Zeile MSAA + interne Aufloesung */
+    ui_move_xy(ID_AASS, COL2 + 212, l.fx_y + 116);
+    ui_move_xy(ID_GFX_MGLOW, COL2 + 120, l.fx_y + 152); /* W588 */
     ui_move_xy(ID_XEXP_IMAGE, COL2 + COLW - 18 - XI_W, l.fx_y + 12);
+    ui_move_xy(ID_GPUPREF, COL2 + 120, l.gp_y + 44); /* W551 */
+    lay_disp_apply(); /* W632: Karte Breitbild der Seite Anzeige haengt ebenfalls vom Spiel ab */
+}
+
+/* W632 LAUNCHER-POLISH: Karte Breitbild (Seite Anzeige). Bei LoC steht oben die Zeile Bildformat (ID_LOC_WIDE, vorher
+ * LoC > Erweitert), die Zeilen darunter ruecken um DISP_LOC_DY; SB unveraendert. Laeuft mit lay_gfx_apply (Aufbau,
+ * Spielwechsel loctab_nav_layout). */
+void lay_disp_apply(void)
+{
+    int dy = g_game == LGAME_LOC ? DISP_LOC_DY : 0;
+    ui_move_xy(ID_EDGE, COL2 + 120, CY0 + dy + 100);
+    ui_move_xy(ID_EDGE_W, COL2 + 120, CY0 + dy + 136);
+    ui_move_xy(ID_EDGE_S, COL2 + 120 + EDGE_W1 + 8, CY0 + dy + 136);
+    ui_move_xy(ID_CPERSP, DISP_FT_X, DISP_CAM_Y + 40); /* W635: Display > Advanced, Karte Cockpit-Ansicht */
+    ui_move_xy(ID_CPANINI, DISP_FT_X, DISP_CAM_Y + 74);
+    ui_move_xy(ID_CWIDTH, DISP_FT_X, DISP_CAM_Y + 108);
+}
+
+/* W632 (Selbsttest Layout): Elemente der Karte Breitbild an ihrer Zeile fuer das aktuelle Spiel. NULL = ok. */
+const char *disp_layout_check(void)
+{
+    static char why[160];
+    static const struct { int id, row; } kR[] = {
+        { ID_EDGE, 100 }, { ID_EDGE_W, 136 }, { ID_EDGE_S, 136 },
+    };
+    static const struct { int id, row; } kC[] = { /* W635: Karte Cockpit-Ansicht auf Display > Advanced */
+        { ID_CPERSP, 40 }, { ID_CPANINI, 74 }, { ID_CWIDTH, 108 },
+    };
+    int i, dy = g_game == LGAME_LOC ? DISP_LOC_DY : 0;
+    for (i = 0; i < (int)(sizeof kR / sizeof kR[0]); i++) {
+        const uictl_t *u = ui_find(kR[i].id);
+        if (u && u->y != CY0 + dy + kR[i].row) {
+            _snprintf_s(why, sizeof why, _TRUNCATE, "Element %d y=%d statt %d", kR[i].id, u->y, CY0 + dy + kR[i].row);
+            return why;
+        }
+    }
+    for (i = 0; i < (int)(sizeof kC / sizeof kC[0]); i++) {
+        const uictl_t *u = ui_find(kC[i].id);
+        if (u && (u->y != DISP_CAM_Y + kC[i].row || u->x != DISP_FT_X || disp_tab_of(kC[i].id) != 1)) {
+            _snprintf_s(why, sizeof why, _TRUNCATE, "Cockpit-Zeile %d bei %d/%d statt %d/%d (Teil %d)", kC[i].id, u->x, u->y,
+                        DISP_FT_X, DISP_CAM_Y + kC[i].row, disp_tab_of(kC[i].id));
+            return why;
+        }
+    }
+    return NULL;
+}
+
+/* W629 (Selbsttest Layout): Lage der Elemente von Graphics > Advanced passt zu den Karten des aktuellen Spiels
+ * (lay_gfx). NULL = ok, sonst Beschreibung. */
+const char *gfx_adv_layout_check(void)
+{
+    static char why[160];
+    static const struct { int id, card, row; } kR[] = { /* card 0 Cockpit, 1 Welt, 2 Sichtweite, 3 Effekte, 4 Grafikchip */
+        { ID_MONFX, 0, 44 }, { ID_CHIDE, 0, 80 }, { ID_GFX_LIGHT, 1, 44 }, { ID_GFX_SHADOW, 1, 80 }, { ID_GFX_SOFT, 1, 116 },
+        { ID_GFX_VIEW, 2, 44 }, { ID_GFX_FX, 3, 44 }, { ID_AAMODE, 3, 80 }, { ID_AAMSAA, 3, 116 }, { ID_GPUPREF, 4, 44 },
+        { ID_XEXP_HUD, 0, 12 }, { ID_XEXP_WORLD, 1, 12 }, { ID_XEXP_IMAGE, 3, 12 },
+    };
+    lay_gfx_t l;
+    int i;
+    lay_gfx(&l);
+    for (i = 0; i < (int)(sizeof kR / sizeof kR[0]); i++) {
+        const uictl_t *u = ui_find(kR[i].id);
+        int y0 = kR[i].card == 0 ? l.cm_y : kR[i].card == 1 ? l.wl_y : kR[i].card == 2 ? l.vw_y : kR[i].card == 3 ? l.fx_y : l.gp_y;
+        if (u && u->y != y0 + kR[i].row) {
+            _snprintf_s(why, sizeof why, _TRUNCATE, "Element %d y=%d statt %d (Karte %d)", kR[i].id, u->y, y0 + kR[i].row,
+                        kR[i].card);
+            return why;
+        }
+    }
+    return NULL;
+}
+
+/* W632: Teil der Seite Anzeige je Element: 1 = Display > Advanced (Feinabstimmung; W635: + Cockpit-Ansicht), sonst 0 */
+int disp_tab_of(int id)
+{
+    return id == ID_VSYNC || id == ID_FPS || id == ID_PACING || disp_cam_ctl(id) ? 1 : 0;
+}
+
+/* W626: Reiter der Seite Grafik je Steuerelement (0 Voreinstellung, 1 Erweitert, 2 Monitorbild, -1 beide/keiner) */
+static int gfx_tab_of(int id)
+{
+    if ((id >= ID_GP0 && id <= ID_GP0 + LGP_CUSTOM) || id == ID_GP_RESET || id == ID_GFX_VIVID ||
+        (id >= ID_GPV0 && id < ID_GPV0 + LGP_CUSTOM)) { /* W627: Kacheln statt Aufloesung/Bildrate */
+        return 0;
+    }
+    if (id == ID_MONQ_SHARP || id == ID_GCLOCK || (id >= ID_MONQ_PV0 && id < ID_MONQ_PV0 + MONQ_PV_N) ||
+        (id >= ID_MONQ_R0 && id < ID_MONQ_R0 + MONQ_PV_N)) { /* + W676; W683: Optionsfelder, Grain timing */
+        return 2;
+    }
+    if (id == ID_GPUPREF || id == ID_AAMODE || id == ID_AAMSAA || id == ID_AASS || id == ID_GFX_VIEW || id == ID_MONFX ||
+        id == ID_GFX_LIGHT || id == ID_GFX_SHADOW || id == ID_GFX_SOFT || id == ID_GFX_MGLOW || id == ID_GFX_FX ||
+        id == ID_REM_LABEL || id == ID_CHIDE || id == ID_XEXP_IMAGE || id == ID_XEXP_WORLD || id == ID_XEXP_HUD) {
+        return 1;
+    }
+    return -1;
 }
 
 int ui_visible_on(const uictl_t *u, int page)
 {
     if (!u) { /* W201: edition-specific controls need not exist. */
+        return 0;
+    }
+    if (g_game == LGAME_LOC && loc_void_ctl(u->id)) { /* W635: in LoC wirkungslose Karten ausgeblendet statt grau */
         return 0;
     }
     { /* W496 NET-TELEMETRY: Dialog "anonyme Netzwerkstatistik" offen = nur seine Knoepfe */
@@ -1236,10 +1557,22 @@ int ui_visible_on(const uictl_t *u, int page)
             return nv;
         }
     }
+    if (g_game == LGAME_LOC && page == P_LNET && lnet_tab_hidden(u->id)) {
+        return 0; /* W629: Element einer anderen Multiplayer-Unterseite (vor allen anderen Regeln) */
+    }
     { /* W556 LTX: LoC-Packs auf dem Platz der Seite Grafik (statt der Grafik-Elemente) */
         int pv = lpk_visible(u, page);
         if (pv >= 0) {
             return pv;
+        }
+    }
+    { /* W650 PACK-MGR: Reiter der Seite Packs (Installed / Community) */
+        int gv = gbc_visible(u, page);
+        if (gv >= 0) {
+            return gv;
+        }
+        if (u->page == P_PACKS && page == P_PACKS && g_pk_tab != 0) {
+            return 0; /* Elemente von Installed (inkl. Band-Knopf) */
         }
     }
     { /* W470 LAUNCHER-HUB: Spiel-Navigation nur im Spielbereich, Reiter je Bereich */
@@ -1260,19 +1593,38 @@ int ui_visible_on(const uictl_t *u, int page)
             return ov;
         }
     }
+    { /* W601: Seite Music (Band-Knopf nur SB) */
+        int mv = music_visible(u, page);
+        if (mv >= 0) {
+            return mv;
+        }
+    }
+    { /* W666: Seite Extras und ihr Navigationspunkt nur SB */
+        int ev = extras_visible(u, page);
+        if (ev >= 0) {
+            return ev;
+        }
+    }
     { /* W276: Bereich Line of Contact (LoC-Seite statt SB-Spielen, ohne Packs/Erweitert) */
         int lv = loctab_visible(u, page);
         if (lv >= 0) {
             return lv;
         }
     }
-    /* W173 LAUNCHER-P4: "Zuruecksetzen" nur bei Benutzerdefiniert. Die
-     * Texturen-Auswahl bleibt immer sichtbar (ohne Pack: Hinweis R30). */
+    /* W626 GFX-SIMPLE: Reiter der Seite Grafik */
+    if (u->page == P_GFX && gfx_tab_of(u->id) >= 0 && gfx_tab_of(u->id) != g_gfx_tab) {
+        return 0;
+    }
+    /* W632: Teil der Seite Anzeige (Display / Advanced) */
+    if (u->page == P_DISPLAY && disp_tab_of(u->id) != g_disp_tab) {
+        return 0;
+    }
+    /* W173 LAUNCHER-P4: "Zuruecksetzen" nur bei Benutzerdefiniert. */
     if (u->id == ID_GP_RESET && !ui_checked(ID_GP0 + LGP_CUSTOM)) {
         return 0;
     }
-    if (u->id >= ID_GP0 && u->id < ID_GP0 + LGP_CUSTOM && !lcfg_gfx_visible(u->id - ID_GP0)) {
-        return 0; /* W465 LOC-ENHANCED: Preset im aktiven Spiel nicht waehlbar */
+    if (u->id == ID_GFX_TEX) { /* W626: Texturen nur noch auf der Seite Packs (Band, ID_PK_USEHD); Kombi = Traeger */
+        return 0;
     }
     /* W172/P5: Texturstufe nur noch auf der Seite Packs (Texturdetail);
      * die alte Kombi bleibt unsichtbar als Traeger fuer hd_scale. */
@@ -1284,23 +1636,15 @@ int ui_visible_on(const uictl_t *u, int page)
     if ((u->id == ID_GFX_MGLOW && g_game != LGAME_LOC) || (u->id == ID_REM_LABEL && g_game == LGAME_LOC)) {
         return 0;
     }
-    if (u->id == ID_PK_USEHD) { /* W573: Knopf im Hinweisband der Packs-Seite */
-        return page == P_PACKS && packs_inactive();
-    }
-    /* W291 ESC-REWORK: Schalter nur auf Anzeige und Grafik; Feinregler nur mit "Erweitert" */
-    if (u->id == ID_SHOWADV) {
-        return page == P_DISPLAY || page == P_GFX;
-    }
-    if (!g_show_adv && lay_adv_ctl(u->id)) {
-        return 0;
+    if (u->id == ID_PK_USEHD) { /* W573: Knopf im Band der Packs-Seite; W626: immer (Texturen Original <-> Packs) */
+        return page == P_PACKS;
     }
     if ((u->id == ID_EDGE_W || u->id == ID_EDGE_S) && !edge_fade_shown()) { /* W296 PRESET-ORIG */
         return 0;
     }
     /* W172/P6: Spielen zeigt entweder die Einrichtungskarte (Disc-Abbild)
      * oder die Bereitschaft mit Sprunglinks. */
-    if (u->id == ID_IMAGE || u->id == ID_IMAGE_B || u->id == ID_IMAGE_C ||
-        u->id == ID_PLAY_FOLDER) {
+    if (u->id == ID_IMAGE || u->id == ID_IMAGE_B || u->id == ID_IMAGE_C) { /* W635: ohne ID_PLAY_FOLDER */
         if (!play_setup_shown()) {
             return 0;
         }
@@ -1339,7 +1683,7 @@ int ui_visible_on(const uictl_t *u, int page)
         return 0;
     }
     /* W171: Live-Ton liegt in der eingeklappten Diagnose (Erweitert) */
-    if (u->id == ID_LIVE && !g_diag_open) {
+    if ((u->id == ID_LIVE || u->id == ID_LOGWIN) && !g_diag_open) { /* W639: + Log-Fenster */
         return 0;
     }
     /* W171: Rueckgaengig nur, solange ein automatisches Umschalten offen ist */
@@ -1619,13 +1963,76 @@ int g_imgfix_rc;
 char g_imgfix_msg[600];
 int g_imgfix_ed; /* W231: Fassung der Fixture (LCFG_ED_*) */
 
+/* W641 LAUNCHER-SPEED: Ergebnis der letzten Abbildpruefung. ui_from_settings (Start, jeder Spielwechsel, Profil laden)
+ * oeffnete das Abbild jedes Mal neu, las die default.xbe (MB) und rechnete SHA-256 - im UI-Thread. Unveraenderte Datei
+ * (gleicher Pfad, gleiche Groesse, gleiche Zeitstempel, gleiche Datei-ID) und gleiche Sprache (Meldung) = gleiches
+ * Ergebnis. Nur fuer Dateien (Ordner-Modus pruefte die default.xbe darin: nie gemerkt). "Pruefen" prueft immer neu. */
+static struct {
+    int have, rc;
+    char path[1024], lang[8], msg[600];
+    BY_HANDLE_FILE_INFORMATION fi;
+} g_imgc;
+
+static int img_file_id(const char *path, BY_HANDLE_FILE_INFORMATION *fi)
+{
+    wchar_t w[1100];
+    HANDLE h;
+    int ok;
+    if (!path || !path[0] || !u8_to_w(path, w, 1100)) {
+        return 0;
+    }
+    h = CreateFileW(w, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+    ok = GetFileInformationByHandle(h, fi) && !(fi->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
+    CloseHandle(h);
+    return ok;
+}
+
+static int img_check_fresh(const char *path, char *msg, size_t cap)
+{
+    BY_HANDLE_FILE_INFORMATION fi;
+    int rc = lcfg_image_check(path, msg, cap), fok = img_file_id(path, &fi);
+    g_imgc.have = 0;
+    if (fok && strlen(path) < sizeof g_imgc.path && strlen(msg) < sizeof g_imgc.msg) {
+        g_imgc.fi = fi;
+        g_imgc.rc = rc;
+        strcpy_s(g_imgc.path, sizeof g_imgc.path, path);
+        strcpy_s(g_imgc.msg, sizeof g_imgc.msg, msg);
+        strncpy_s(g_imgc.lang, sizeof g_imgc.lang, sb_lang_code(), _TRUNCATE);
+        g_imgc.have = 1;
+    }
+    return rc;
+}
+
 int img_check(const char *path, char *msg, size_t cap)
 {
     if (g_imgfix_path[0] && path && strcmp(path, g_imgfix_path) == 0) {
         strcpy_s(msg, cap, g_imgfix_msg);
         return g_imgfix_rc;
     }
-    return lcfg_image_check(path, msg, cap);
+    return img_check_fresh(path, msg, cap);
+}
+
+/* W641: wie img_check, aber eine unveraenderte Datei nicht erneut lesen (siehe g_imgc) */
+int img_check_cached(const char *path, char *msg, size_t cap)
+{
+    BY_HANDLE_FILE_INFORMATION fi;
+    if (g_imgfix_path[0] && path && strcmp(path, g_imgfix_path) == 0) {
+        return img_check(path, msg, cap);
+    }
+    if (g_imgc.have && path && strcmp(path, g_imgc.path) == 0 && strcmp(sb_lang_code(), g_imgc.lang) == 0 &&
+        img_file_id(path, &fi) && fi.nFileSizeHigh == g_imgc.fi.nFileSizeHigh &&
+        fi.nFileSizeLow == g_imgc.fi.nFileSizeLow && fi.nFileIndexHigh == g_imgc.fi.nFileIndexHigh &&
+        fi.nFileIndexLow == g_imgc.fi.nFileIndexLow && fi.dwVolumeSerialNumber == g_imgc.fi.dwVolumeSerialNumber &&
+        CompareFileTime(&fi.ftLastWriteTime, &g_imgc.fi.ftLastWriteTime) == 0 &&
+        CompareFileTime(&fi.ftCreationTime, &g_imgc.fi.ftCreationTime) == 0) {
+        strcpy_s(msg, cap, g_imgc.msg);
+        return g_imgc.rc;
+    }
+    return img_check_fresh(path, msg, cap);
 }
 
 void imgfix_set(const char *path, int rc, const char *msg)
@@ -1674,11 +2081,7 @@ void play_setup_rows(psrow_t *rw)
     rw[PSR_DISC].x = CX0 + 18; rw[PSR_DISC].y = CY0 + 360;
     rw[PSR_DISC].w = CW - 36; rw[PSR_DISC].h = 30;
     rw[PSR_DISC].col = C_FAINT;
-    rw[PSR_FOLDERQ].text = LT("gui.play_folder_q");
-    rw[PSR_FOLDERQ].font = F_SMALL;
-    rw[PSR_FOLDERQ].x = CX0 + 18; rw[PSR_FOLDERQ].y = CY0 + 400;
-    rw[PSR_FOLDERQ].w = CW - 36 - 240; rw[PSR_FOLDERQ].h = 24; /* W227: Knopf 230 */
-    rw[PSR_FOLDERQ].single = 1; rw[PSR_FOLDERQ].col = C_DIM;
+    /* W635: Zeile "Have an extracted game folder instead?" + Sprungknopf entfallen */
 }
 
 /* W250 UPDATE-CHECK: Karte rechts neben den Startknoepfen (frei auf jeder
@@ -1747,7 +2150,7 @@ static void paint_play_b(void)
         psrow_t rw[PSR_N];
         int k;
         play_setup_rows(rw);
-        card(CX0, CY0 + 216, CW, 232, LT("gui.play_setup"));
+        card(CX0, CY0 + 216, CW, PLAY_SETUP_H, LT("gui.play_setup"));
         for (k = 0; k < PSR_N; k++) {
             if (!rw[k].text) {
                 continue;
@@ -1817,7 +2220,7 @@ static void paint_play(void)
         psrow_t rw[PSR_N];
         int k;
         play_setup_rows(rw);
-        card(CX0, CY0 + 216, CW, 232, LT("gui.play_setup"));
+        card(CX0, CY0 + 216, CW, PLAY_SETUP_H, LT("gui.play_setup"));
         for (k = 0; k < PSR_N; k++) {
             if (!rw[k].text) {
                 continue;
@@ -1901,9 +2304,21 @@ static void paint_display(void)
      * links eine Karte "Anzeige" (Bildschirm, Bildrate, Render-Skalierung) und
      * VR, rechts "Breitbild"; Verlauf und Cockpit-Ansicht nur mit "Erweitert"
      * (wie das ESC-Menue). */
-    int adv = g_show_adv, py = disp_preview_y(); /* W296: Verlauf bei "Fade out" auch ohne Erweitert */
+    int py = disp_preview_y(); /* W296: Verlauf bei "Fade out" */
+    int dy = g_game == LGAME_LOC ? DISP_LOC_DY : 0; /* W632: LoC - Zeile Bildformat oben in der Karte Breitbild */
+    if (g_disp_tab == 1) { /* W632: Display > Advanced (vorher Karte auf Erweitert) */
+        paint_adv_shared();
+        if (g_game != LGAME_LOC) { /* W635: Cockpit-Ansicht (vorher nur mit "Show advanced settings" auf Display) */
+            card(CX0, DISP_CAM_Y, CW, DISP_CAM_H, LT("gui.disp_cam_card"));
+            label1(F_SMALL, LT("gui.cpersp"), CX0 + 18, DISP_CAM_Y + 40, DISP_FT_LBL_W, 30, C_DIM);
+            label1(F_SMALL, LT("gui.cpanini"), CX0 + 18, DISP_CAM_Y + 74, DISP_FT_LBL_W, 30, C_DIM); /* W227 */
+            label1(F_SMALL, LT("gui.cwidth"), CX0 + 18, DISP_CAM_Y + 108, DISP_FT_LBL_W, 30, C_DIM); /* W235 */
+            paint_reason_alert(34, CX0 + 18, DISP_CAM_Y + 144, CW - 36, 16); /* R34 nur als Sperre (VR) */
+        }
+        return;
+    }
     /* W546 (#138): Zeile "Bildschirm" unter dem Anzeigemodus; W539: Zeile "Monitor-Bild"; Zeilen 32 px, VR-Karte endet vor LAY_ADV_Y */
-    card(CX0, CY0, COLW, 340, LT("gui.grp_display"));
+    card(CX0, CY0, COLW, 308, LT("gui.grp_display")); /* W626: Zeile Monitor-Bild -> Grafik, Karte 32 kuerzer */
     label1(F_SMALL, LT("gui.gfx_winmode"), CX0 + 18, CY0 + 44, 100, 30, C_DIM);
     label1(F_SMALL, LT("gui.disp_screen"), CX0 + 18, CY0 + 76, 100, 30, C_DIM);
     label1(F_SMALL, LT("gui.disp_hz"), CX0 + 18, CY0 + 108, 100, 30, C_DIM);
@@ -1912,36 +2327,40 @@ static void paint_display(void)
     label1(F_BODY, U8_TIMES, CX0 + 215, CY0 + 172, 14, 30, C_DIM);
     label1(F_SMALL, LT("gui.gfx_ipfps"), CX0 + 18, CY0 + 204, 100, 30, C_DIM);
     label1(F_SMALL, LT("gui.rs_label"), CX0 + 18, CY0 + 236, 100, 30, C_DIM);
-    label1(F_SMALL, LT("gui.monq_label"), CX0 + 18, CY0 + 268, 100, 30, C_DIM); /* W539 MONITOR-Q */
-    if (!paint_reason_alert(10, CX0 + 18, CY0 + 300, COLW - 36, 30)) {
-        paint_reason_alert(9, CX0 + 18, CY0 + 300, COLW - 36, 30);
+    if (!paint_reason_alert(10, CX0 + 18, CY0 + 268, COLW - 36, 30)) {
+        paint_reason_alert(9, CX0 + 18, CY0 + 268, COLW - 36, 30);
     }
 
-    card(CX0, CY0 + 350, COLW, 118, LT("gui.disp_vr"));
-    label1(F_SMALL, LT("gui.gfx_vr"), CX0 + 18, CY0 + 394, 100, 30, C_DIM);
-    label1(F_SMALL, LT("gui.vr_perf"), CX0 + 18, CY0 + 428, 100, 30, C_DIM); /* W183 */
+    if (g_game != LGAME_LOC) { /* W635: VR-Karte nur SB - in LoC wirkungslos (W402 gui.loc_lock_vr), ausgeblendet */
+        card(CX0, CY0 + 318, COLW, 118, LT("gui.disp_vr"));
+        label1(F_SMALL, LT("gui.gfx_vr"), CX0 + 18, CY0 + 362, 100, 30, C_DIM);
+        label1(F_SMALL, LT("gui.vr_perf"), CX0 + 18, CY0 + 396, 100, 30, C_DIM); /* W183 */
+    }
 
-    card(COL2, CY0, COLW, 488, LT("gui.disp_wide"));
+    card(COL2, CY0, COLW, DISP_WIDE_H, LT("gui.disp_wide"));
     /* W278/W287: Breitbild/Cockpit-Ansicht experimentell = Symbol ID_XEXP_DISP */
     /* R13: festes Bildformat (S3.10) als Info, kein Schalter */
-    label(F_SMALL, g_game == LGAME_LOC ? LT(pergame_box_169() ? "gui.loc_disp_wide_169" : "gui.loc_disp_wide_43")
-                                       : g_rr[13].text, COL2 + 18, CY0 + 42, COLW - 36, 52, C_DIM); /* W402 */
-    label1(F_SMALL, LT("gui.gfx_edge"), COL2 + 18, CY0 + 100, 100, 30, C_DIM);
-    if (adv || edge_fade_shown()) { /* W296 PRESET-ORIG: Verlaufszeile gehoert zu "Fade out" */
-        label1(F_SMALL, LT("gui.gfx_edgefade"), COL2 + 18, CY0 + 136, 100, 30, C_DIM);
-        if (!paint_reason(11, COL2 + 120, CY0 + 168, COLW - 138, 16)) {
-            paint_reason(12, COL2 + 120, CY0 + 168, COLW - 138, 16);
+    if (g_game == LGAME_LOC) { /* W632: Bildformat (vorher LoC > Erweitert) als erste Zeile, Kurztext je Modus */
+        int v = loctab_wide_val();
+        label1(F_SMALL, LT("gui.loc_wide_title"), COL2 + 18, CY0 + 44, 100, 30, C_DIM);
+        label(F_TINY, LT(v == LGAME_WIDE_720P ? "gui.loc_pf_720" : v == LGAME_WIDE_169 ? "gui.loc_pf_169" : "gui.loc_pf_43"),
+              COL2 + 18, CY0 + 80, COLW - 36, 48, lgame_wide_experimental(v) ? C_WARN : C_DIM);
+    } else {
+        label(F_SMALL, g_rr[13].text, COL2 + 18, CY0 + 42, COLW - 36, 52, C_DIM); /* W402 */
+    }
+    label1(F_SMALL, LT("gui.gfx_edge"), COL2 + 18, CY0 + dy + 100, 100, 30, C_DIM);
+    if (edge_fade_shown()) { /* W296 PRESET-ORIG: Verlaufszeile gehoert zu "Fade out" */
+        label1(F_SMALL, LT("gui.gfx_edgefade"), COL2 + 18, CY0 + dy + 136, 100, 30, C_DIM);
+        if (!paint_reason(11, COL2 + 120, CY0 + dy + 168, COLW - 138, 16)) {
+            paint_reason(12, COL2 + 120, CY0 + dy + 168, COLW - 138, 16);
         }
     }
-    if (adv) {
-        /* W191 UW-PERSP: Cockpit-Perspektive; R34 nur als Sperre (VR) */
-        label1(F_SMALL, LT("gui.cpersp"), COL2 + 18, CY0 + 186, 100, 30, C_DIM);
-        label1(F_SMALL, LT("gui.cpanini"), COL2 + 18, CY0 + 220, 100, 30, C_DIM); /* W227 */
-        label1(F_SMALL, LT("gui.cwidth"), COL2 + 18, CY0 + 254, 100, 30, C_DIM); /* W235 */
-        paint_reason_alert(34, COL2 + 18, CY0 + 286, COLW - 36, 16);
+    /* W635: Cockpit-Kamera/Panini/Breite stehen auf Display > Advanced (Karte Cockpit-Ansicht) */
+    paint_preview(COL2 + 18, CY0 + dy + py, COLW - 36, 104);
+    { /* W632: bei LoC endet der Text an der Karte (mit "Erweitert" zwei Zeilen) */
+        int iy = py + dy + 110, ih = DISP_WIDE_H - 8 - iy;
+        label(F_SMALL, g_aspect_info, COL2 + 18, CY0 + iy, COLW - 36, ih < 64 ? ih : 64, C_TEXT);
     }
-    paint_preview(COL2 + 18, CY0 + py, COLW - 36, 104);
-    label(F_SMALL, g_aspect_info, COL2 + 18, CY0 + py + 110, COLW - 36, 64, C_TEXT);
 }
 
 /* W171: Seite Grafik (Voreinstellungen, Bild, Remaster, HUD). */
@@ -1969,66 +2388,92 @@ static void paint_gfx(void)
             fxbits = 1;
         }
     }
-    /* W291 ESC-REWORK: Karten mit den Gruppennamen des ESC-Menues in dessen
-     * Reihenfolge: links Voreinstellung + Texturen, rechts Cockpit & Monitor,
-     * Welt & Licht, Effekte. Feinregler nur mit "Erweiterte Einstellungen". */
-    card(CX0, CY0, COLW, 304, LT("gui.gfx_preset_card"));
-    label1(F_SMALL, LT("gui.gpu_label"), CX0 + 18, GPU_ROW_Y, 100, 30, C_DIM); /* W551: Grafikchip */
-    if (g_rr[20].active) { /* Muster D an der Voreinstellung */
-        L_text(F_TINY, g_rr[20].text2, CX0 + 18, CY0 + 284, COLW - 36, 18, C_ACCENT_HI,
+    if (g_gfx_tab == 0) { /* W626 GFX-SIMPLE: Voreinstellung - Presets + Vivid. W627 GFX-NAV: drei Bildkacheln (eigenes
+                           * Testbild), Custom und Vivid darunter; Aufloesung/Bildrate nur auf der Seite Anzeige */
+        card(CX0, GFX_Y0, CW, GFX_PRESET_CARD_H, LT("gui.gfx_preset_card"));
+        L_text(F_TINY, LT("gui.gfx_pv_demo"), CX0 + 18, GFX_Y0 + 38, CW - 36, 18, C_FAINT,
                DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
-    } else { /* W551: Hinweis Grafikchip (sonst nur Tooltip) */
-        L_text(F_TINY, LT("gui.gpu_txt"), CX0 + 18, CY0 + 284, COLW - 36, 18, C_DIM,
-               DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
-    }
-
-    card(CX0, LAY_TEX_Y, COLW, 124, LT("gui.gfx_tex"));
-    gfx_label("gui.gfx_tex", CX0, LAY_TEX_Y + 44, (dm & ((lgp_mask_t)1 << LGK_HD)) != 0);
-    { /* Texturen-Zeile (Konzept 4.3). W573: nur "Original | Packs" (beide Spiele gleich); Stufe und Reihenfolge stehen
-       * auf der Seite Packs ("Packs ->" im Kartenkopf), hier ein kurzer Hinweis je Zustand */
-        char t[240];
-        if (!lcfg_gfx_value(&g_gfx, LGK_HD)) {
-            strncpy_s(t, sizeof t, LT("gui.gfx_tex_orig"), _TRUNCATE);
-        } else if (g_rr[30].active) {
-            strcpy_s(t, sizeof t, g_rr[30].text);
-        } else { /* W539: LoC-Stufe = hd_scale (Packs-Seite), SB = Texturdetail der Packs-Liste */
-            _snprintf_s(t, sizeof t, _TRUNCATE, LT("gui.gfx_tex_on"),
-                        g_game == LGAME_LOC ? LT(g_cur.hd_scale == 2 ? "gui.pk_x2" : "gui.pk_x4") : packs_level_word(),
-                        g_tex_src);
+        /* W629: Vivid-Leiste im Kachelraster (gleiche Kanten wie die Kacheln), Erklaerung rechts neben dem Schalter */
+        L_fill(CX0 + 18, GP_VIVID_Y, GP_GRID_W, GP_VIVID_H, RGB(255, 255, 255), 10, 8);
+        L_ring(CX0 + 18, GP_VIVID_Y, GP_GRID_W, GP_VIVID_H, RGB(255, 255, 255), 28, 8);
+        {
+            int tx = CX0 + 18 + 12 + GP_VIVID_TW + 12, tw = GP_GRID_W - (tx - CX0 - 18) - 12;
+            if (g_rr[20].active) { /* Muster D an der Voreinstellung */
+                L_text(F_TINY, g_rr[20].text2, tx, GP_VIVID_Y, tw, GP_VIVID_H, C_ACCENT_HI,
+                       DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+            } else {
+                L_text(F_SMALL, LT(LGP_COL(p == LGP_CUSTOM ? lcfg_gfx_base(&g_gfx, lock) : p) == LGP_ORIGINAL ?
+                                   "gui.gfx_vivid_orig" : "gui.gfx_vivid_txt"),
+                       tx, GP_VIVID_Y, tw, GP_VIVID_H, C_DIM, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+            }
         }
-        label(F_TINY, t, CX0 + 18, LAY_TEX_Y + 80, COLW - 36, 34, C_DIM);
+        return;
     }
-    label(F_SMALL, LT("gui.gfx_esc_hint"), CX0 + 4, LAY_TEX_Y + 130, COLW - 8, 20, C_FAINT);
+    if (g_gfx_tab == 2) { /* W626: Reiter Monitorbild. W683 (Nutzer 2.12.): ohne Auswahlliste - Kacheln mit Optionsfeld
+                           * (Controls), im 6. Feld die Erklaerung der Stufen, darunter die Leiste Sharp | Grain timing */
+        const int gx = CX0 + 18, hx = MONQ_PV_X(MONQ_PV_N), hy = MONQ_PV_Y(MONQ_PV_N);
+        card(CX0, GFX_Y0, CW, MONQ_CARD_H, LT("gui.monq_label"));
+        if (dm & LGP_MASK_MONQ) { /* weicht vom gewaehlten Preset ab (Marke wie gfx_label) */
+            L_fill(CX0 + 6, GFX_Y0 + 38 + 6, 6, 6, C_ACCENT_HI, 255, 3);
+        }
+        L_text(F_TINY, LT("gui.gfx_monq_demo"), gx, GFX_Y0 + 38, CW - 36, 18, C_FAINT, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+        L_text(F_TINY, LT(g_game == LGAME_LOC ? "gui.gfx_monq_txt_loc" : "gui.gfx_monq_txt"), hx + 4, hy, MONQ_PV_W - 8,
+               MONQ_PV_H + 4 + MONQ_R_H, C_DIM, DT_LEFT | DT_WORDBREAK);
+        L_fill(gx, MONQ_BAR_Y, GP_GRID_W, MONQ_BAR_H, RGB(255, 255, 255), 10, 8); /* Leiste wie Vivid */
+        L_ring(gx, MONQ_BAR_Y, GP_GRID_W, MONQ_BAR_H, RGB(255, 255, 255), 28, 8);
+        L_text(F_SMALL, LT("gui.grain_clock"), GCLOCK_LBL_X, MONQ_BAR_Y, GCLOCK_LBL_W, MONQ_BAR_H, C_DIM,
+               DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+        /* Erklaerungen unter den Haelften (Sharp grau: Stufe ist schon scharf) */
+        L_text(F_TINY, LT(IsWindowEnabled(ctl(ID_MONQ_SHARP)) ? "gui.monq_sharp_txt" : "gui.monq_sharp_fixed"), gx + 4,
+               MONQ_HINT_Y, MONQ_BAR_HALF - 16, MONQ_HINT_H, C_DIM, DT_LEFT | DT_WORDBREAK);
+        L_text(F_TINY, LT("gui.grain_clock_txt"), gx + MONQ_BAR_HALF + 8, MONQ_HINT_Y, GP_GRID_W - MONQ_BAR_HALF - 12, MONQ_HINT_H,
+               C_DIM, DT_LEFT | DT_WORDBREAK);
+        return;
+    }
+    /* Reiter Erweitert: alle bisherigen Grafikoptionen (Karten mit den Gruppennamen des ESC-Menues) */
+    if (g_game != LGAME_LOC) { /* W635: Cockpit & Monitor nur SB (in LoC beide Zeilen wirkungslos, W402) */
+        card(CX0, l.cm_y, COLW, l.cm_h, LT("gui.grp_cockpit"));
+        /* W287: Symbol ID_XEXP_HUD */
+        gfx_label("gui.gfx_monitor", CX0, l.cm_y + 44, (dm & ((lgp_mask_t)1 << LGK_MFX)) != 0); /* W252 */
+        gfx_label("gui.gfx_cview", CX0, l.cm_y + 80, ctl(ID_CHIDE) && ComboBox_GetCurSel(ctl(ID_CHIDE)) > 0); /* W319 */
+    }
 
-    card(COL2, l.cm_y, COLW, l.cm_h, LT("gui.grp_cockpit"));
-    /* W287: Symbol ID_XEXP_HUD */
-    gfx_label("gui.gfx_monitor", COL2, l.cm_y + 44, (dm & ((lgp_mask_t)1 << LGK_MFX)) != 0); /* W252 */
-    gfx_label("gui.gfx_cview", COL2, l.cm_y + 80, ctl(ID_CHIDE) && ComboBox_GetCurSel(ctl(ID_CHIDE)) > 0); /* W319 */
-
-    card(COL2, l.wl_y, COLW, l.wl_h, LT("gui.grp_world"));
+    card(CX0, l.wl_y, COLW, l.wl_h, LT("gui.grp_world"));
     /* W287: Symbol ID_XEXP_WORLD */
-    gfx_label("gui.gfx_light", COL2, l.wl_y + 44, (dm & ((lgp_mask_t)1 << LSHX_SHADING)) != 0);
-    gfx_label("gui.gfx_shadow", COL2, l.wl_y + 80, (dm & ((lgp_mask_t)1 << LSHX_SHADOW)) != 0);
-    if (g_show_adv) {
-        gfx_label("gui.gfx_soft", COL2, l.wl_y + 116, (dm & ((lgp_mask_t)1 << LSHX_SOFT)) != 0);
+    gfx_label("gui.gfx_light", CX0, l.wl_y + 44, (dm & ((lgp_mask_t)1 << LSHX_SHADING)) != 0);
+    gfx_label("gui.gfx_shadow", CX0, l.wl_y + 80, (dm & ((lgp_mask_t)1 << LSHX_SHADOW)) != 0);
+    gfx_label("gui.gfx_soft", CX0, l.wl_y + 116, (dm & ((lgp_mask_t)1 << LSHX_SOFT)) != 0);
+    if (!paint_reason(15, CX0 + 18, l.wl_y + l.wl_rr, COLW - 36, 16)) {
+        paint_reason(16, CX0 + 18, l.wl_y + l.wl_rr, COLW - 36, 16);
     }
-    if (!paint_reason(15, COL2 + 18, l.wl_y + l.wl_rr, COLW - 36, 16) && g_show_adv) {
-        paint_reason(16, COL2 + 18, l.wl_y + l.wl_rr, COLW - 36, 16);
-    }
+
+    card(CX0, l.vw_y, COLW, 84, LT("gui.gfx_view_card")); /* W595 VIEW-DIST */
+    gfx_label("gui.gfx_view", CX0, l.vw_y + 44, (dm & LGP_MASK_VIEW) != 0);
 
     card(COL2, l.fx_y, COLW, l.fx_h, LT("gui.gfx_fx"));
     /* W287: Symbol ID_XEXP_IMAGE */
     gfx_label("gui.gfx_fx", COL2, l.fx_y + 44, fxbits);
     gfx_label("gui.gfx_aa", COL2, l.fx_y + 80, (dm & ((lgp_mask_t)1 << LSHX_AA)) != 0);
+    { /* W592 EDGE-AA: MSAA und interne Aufloesung in einer Zeile (Punkt = weicht vom Preset ab) */
+        int y = l.fx_y + 116;
+        if (dm & LGP_MASK_AAMS) { L_fill(COL2 + 6, y + 12, 6, 6, C_ACCENT_HI, 255, 3); }
+        label1(F_SMALL, LT("gui.gfx_msaa"), COL2 + 18, y, 44, 30, C_DIM);
+        if (dm & LGP_MASK_AASS) { L_fill(COL2 + 128, y + 12, 6, 6, C_ACCENT_HI, 255, 3); }
+        label(F_TINY, LT("gui.gfx_aass"), COL2 + 136, y + 3, 72, 28, C_DIM); /* zweizeilig: Internal / resolution */
+    }
     if (g_game == LGAME_LOC) { /* W588: Menue-Leuchten; grau -> Hinweis in der Begruendungszeile */
-        gfx_label("gui.gfx_mglow", COL2, l.fx_y + 116, (dm & LGP_MASK_MGLOW) != 0);
-        if (!paint_reason(20, COL2 + 18, l.fx_y + 148, COLW - 36, 16) && !mglow_free()) {
-            L_text(F_TINY, LT("gui.mglow_only"), COL2 + 18, l.fx_y + 148, COLW - 36, 16, C_DIM,
+        gfx_label("gui.gfx_mglow", COL2, l.fx_y + 152, (dm & LGP_MASK_MGLOW) != 0);
+        if (!paint_reason(20, COL2 + 18, l.fx_y + 184, COLW - 36, 16) && !mglow_free()) {
+            L_text(F_TINY, LT("gui.mglow_only"), COL2 + 18, l.fx_y + 184, COLW - 36, 16, C_DIM,
                    DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
     } else {
-        paint_reason(20, COL2 + 18, l.fx_y + 112, COLW - 36, 16);
+        paint_reason(20, COL2 + 18, l.fx_y + 148, COLW - 36, 16);
     }
+
+    card(COL2, l.gp_y, COLW, 104, LT("gui.gpu_card")); /* W551 Grafikchip */
+    label1(F_SMALL, LT("gui.gpu_label"), COL2 + 18, l.gp_y + 44, 100, 30, C_DIM);
+    L_text(F_TINY, LT("gui.gpu_txt"), COL2 + 18, l.gp_y + 80, COLW - 36, 18, C_DIM, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
 }
 
 /* W195 PHOTO-MODE: Standard-Fotoordner (wie der Client: <Nutzerdaten>\Screenshots, legacy <Client>\out\Screenshots) */
@@ -2084,20 +2529,27 @@ static void paint_audio(void)
 {
     /* W290: Ton und Spieltempo nebeneinander, darunter die groessere Karte "Fotos & Screenshots" */
     /* W303 AUDIO-VOLUME: Karte "Ton & Lautstaerke" (158 hoch): Schalter + Ausgabe, darunter 2x2 Regler */
-    card(CX0, CY0, COLW, 140 + EXY, LT("gui.audio_card"));
+    /* W629: ohne Karte Extras (50-Hz-Tempo ausgeblendet) ueber die volle Breite, die vier Regler in einer Reihe */
+    card(CX0, CY0, PAL50_UI ? COLW : CW, 140 + EXY, LT("gui.audio_card"));
     /* W356: rechts neben "Ton an" der Schalter "Kopfhoerer" (statt des Hinweises zum Ausgabegeraet) */
     {
         int k;
         for (k = 0; k < 4; k++) { /* Gesamt | Musik / Effekte | Sprache/Funk */
-            label1(F_SMALL, LT(kVolKey[k]), CX0 + 18 + (k & 1) * 152, CY0 + 82 + (k >> 1) * 36, k & 1 ? 74 : 66, 30,
-                   C_DIM);
+            if (PAL50_UI) {
+                label1(F_SMALL, LT(kVolKey[k]), CX0 + 18 + (k & 1) * 152, CY0 + 82 + (k >> 1) * 36, k & 1 ? 74 : 66, 30,
+                       C_DIM);
+            } else {
+                label1(F_SMALL, LT(kVolKey[k]), AUD_VOL_X(k), AUD_VOL_Y, AUD_VOL_LW, 30, C_DIM);
+            }
         }
     }
-    /* W234 PAL50: Karte "Extras - Spieltempo" (Schalter + kurze Erklaerung). W573: nur noch das Spieltempo - Overlay-Stil
-     * steht auf Interface, der Abzeichen-Editor auf Tools; LoC zeigt unter dem gesperrten Schalter den Grund. */
-    card(COL2, CY0, COLW, 140 + EXY, LT("gui.pal50_card"));
-    label(F_TINY, LT(g_game == LGAME_LOC ? "gui.loc_lock_tick" : "gui.pal50_txt"), COL2 + 18, CY0 + 84, COLW - 36,
-          60, C_DIM); /* W402 */
+    if (PAL50_UI) {
+        /* W234 PAL50: Karte "Extras - Spieltempo" (Schalter + kurze Erklaerung). W573: nur noch das Spieltempo -
+         * Overlay-Stil steht auf Interface, der Abzeichen-Editor auf Tools; LoC zeigt den Grund. */
+        card(COL2, CY0, COLW, 140 + EXY, LT("gui.pal50_card"));
+        label(F_TINY, LT(g_game == LGAME_LOC ? "gui.loc_lock_tick" : "gui.pal50_txt"), COL2 + 18, CY0 + 84, COLW - 36,
+              60, C_DIM); /* W402 */
+    }
     /* W195 PHOTO-MODE / W290 QUICK-SHOT: Karte "Fotos & Screenshots" (eine Konfiguration fuer Fotomodus und
      * Schnell-Screenshot: Ordner, Ansicht, Groesse, Format, Bildformat der Aussenwelt; Replays & Video-Export) */
     card(CX0, CY0 + 152 + EXY, CW, 344 - EXY, LT("gui.extras_card"));
@@ -2427,10 +2879,12 @@ void adv_saves_transfer(int exporting)
  * (W293: auch im Bereich LoC sichtbar). */
 void paint_adv_shared(void)
 {
-    card(COL2, CY0, COLW, 148, LT("gui.adv_finetune")); /* W468: 124 -> 148 (Zeile Bildtakt) */
-    label1(F_SMALL, LT("gui.adv_vsync"), COL2 + 18, CY0 + 40, 150, 30, C_DIM);
-    label1(F_SMALL, LT("gui.adv_fpslimit"), COL2 + 18, CY0 + 74, 150, 30, C_DIM);
-    label1(F_SMALL, LT("gui.adv_pacing"), COL2 + 18, CY0 + 108, 150, 30, C_DIM); /* W468 */
+    /* W632 LAUNCHER-POLISH: Seite Display > Advanced (vorher rechte Spalte von Erweitert, Auswahl 152 breit schnitt
+     * "Monitor sync (recommended)" ab), Karte ueber die ganze Breite, Auswahl DISP_FT_CW */
+    card(CX0, CY0, CW, 148, LT("gui.adv_finetune")); /* W468: 124 -> 148 (Zeile Bildtakt) */
+    label1(F_SMALL, LT("gui.adv_vsync"), CX0 + 18, CY0 + 40, DISP_FT_LBL_W, 30, C_DIM);
+    label1(F_SMALL, LT("gui.adv_fpslimit"), CX0 + 18, CY0 + 74, DISP_FT_LBL_W, 30, C_DIM);
+    label1(F_SMALL, LT("gui.adv_pacing"), CX0 + 18, CY0 + 108, DISP_FT_LBL_W, 30, C_DIM); /* W468 */
     /* W397: Karte "Launcher" (Hintergrund, Versionspruefung) liegt jetzt auf den Launcher-Einstellungen */
 }
 
@@ -2480,10 +2934,10 @@ static void paint_adv(void)
         label1(F_TINY, g_prof_info, CX0 + 18, CY0 + 479, COLW - 36, 12, C_DIM);
     }
 
-    paint_adv_shared();
+    /* W632: Feinabstimmung steht jetzt auf Display > Advanced; Diagnose und Spielablauf ruecken nach oben */
 
     /* W546 (#136): Spiel-Optionen unter der Diagnose (Diagnose-Karte 88 px kuerzer, aufgeklappt passt sie) */
-    card(COL2, ADV_PLAY_Y, COLW, CY0 + 496 - ADV_PLAY_Y, LT("gui.adv_gameplay"));
+    card(COL2, ADV_PLAY_Y, COLW, ADV_PLAY_H, LT("gui.adv_gameplay"));
     card(COL2, ADV_DIAG_Y, COLW, ADV_PLAY_Y - 12 - ADV_DIAG_Y, LT("gui.adv_diag"));
     /* W190 SAVE-LOCK: Schalter "Spielstaende schuetzen (Testhilfe)" oben in der
      * Karte (immer sichtbar), Erklaerung darunter (eingeklappt). */
@@ -2509,7 +2963,15 @@ static void paint_adv(void)
 }
 
 void paint_packs(void); /* W148: unten definiert (Packs-Engine) */
+static void compose_body(void);
 static void compose(void)
+{
+    LPERF_T0(t0); /* W641: Messzaehler (Test-Launcher) */
+    compose_body();
+    LPERF_ADD(compose_n, compose_t, t0);
+}
+
+static void compose_body(void)
 {
     int W = SX(lay_tw()), H = SX(lay_th()), i; /* W281 */
     if (!g_base.px || g_base.w != W || g_base.h != H) {
@@ -2525,7 +2987,7 @@ static void compose(void)
     case P_PLAY: if (g_game == LGAME_LOC) { paint_loc_play(); } else { paint_play(); } break; /* W276 */
     case P_DISPLAY: paint_display(); break;
     case P_GFX: paint_gfx(); break;
-    case P_PACKS: paint_packs(); break; /* W572: beide Spiele (LoC: loc/packs.json) */
+    case P_PACKS: if (g_pk_tab == 1) { paint_gbc(); } else { paint_packs(); } break; /* W572: beide Spiele; W650: Community */
     case P_LMP: paint_lnet(); break; /* W392: LoC Netzwerk (W397 Multiplayer, W572 eigene Seite) */
     case P_CTRL: paint_ctrl(); break;
     case P_AUDIO: paint_audio(); break;
@@ -2533,6 +2995,8 @@ static void compose(void)
     case P_ALPHA: paint_alpha(); break; /* W272 */
     case P_IFACE: paint_iface(); break; /* W573: Overlay-Stil, Farbschema, Vorschau */
     case P_TOOLS: paint_tools(); break; /* W573: Werkzeug-Karten (nur LoC) */
+    case P_MUSIC: paint_music(); break; /* W601: eigene Musik auf der BOOM BOX */
+    case P_EXTRAS: paint_extras(); break; /* W666: Looks (nur SB) */
     case P_LSET: paint_lset(); break; /* W397 */
     case P_NETI: paint_neti(); break; /* W470: steelnet > Info */
     }
@@ -2607,8 +3071,57 @@ static void compose(void)
     }
 }
 
+/* W641 LAUNCHER-SPEED: Neuzeichnen sammeln. Ein Spiel- oder Seitenwechsel setzte das ganze Bild bis zu sechsmal
+ * zusammen und zeichnete das Fenster mittendrin komplett (Regeln, Packs, Statuszeile, Seite). Zwischen
+ * ui_batch_begin/ui_batch_end merken sich redraw_all/redraw_rect nur, was zu tun ist; am Ende einmal zusammensetzen
+ * und zeichnen (redraw_all) bzw. zusammensetzen (redraw_rect: Flaechen sind schon ungueltig). Das Endbild ist dasselbe
+ * (gleicher Endzustand, gleiche Zeichnung). Kommt waehrenddessen doch ein Zeichnen (z. B. eine Meldung mit eigener
+ * Nachrichtenschleife), setzt ui_batch_paint vorher den aktuellen Stand zusammen - nie ein veraltetes Bild. */
+static int g_bat, g_bat_full, g_bat_dirty, g_bat_composed, g_bat_inval;
+
+void ui_batch_begin(void)
+{
+    g_bat++;
+}
+
+void ui_batch_end(void)
+{
+    if (g_bat <= 0 || --g_bat > 0) {
+        return;
+    }
+    g_bat_inval = 0;
+    if (g_bat_full) {
+        g_bat_full = g_bat_dirty = 0;
+        redraw_all();
+    } else if (g_bat_dirty) {
+        g_bat_dirty = 0;
+        if (!g_bat_composed) {
+            compose();
+        }
+    }
+    g_bat_composed = 0;
+}
+
+void ui_batch_paint(void)
+{
+    if (g_bat > 0 && (g_bat_full || g_bat_dirty) && !g_bat_composed) {
+        compose();
+        g_bat_composed = 1;
+    }
+    g_bat_inval = 0; /* gezeichnet: ein spaeteres redraw_all muss wieder ungueltig machen */
+}
+
 void redraw_all(void)
 {
+    if (g_bat > 0) { /* W641: am Ende des Wechsels einmal zusammensetzen und zeichnen */
+        g_bat_full = 1;
+        g_bat_composed = 0;
+        if (g_hwnd && !g_bat_inval) { /* ungueltig schon jetzt: zeichnet zwischendurch etwas (Dialog), stimmt das Bild */
+            g_bat_inval = 1;
+            RedrawWindow(g_hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN);
+        }
+        return;
+    }
     compose();
     if (g_hwnd) {
         RedrawWindow(g_hwnd, NULL, NULL,
@@ -2620,7 +3133,12 @@ void redraw_all(void)
 void redraw_rect(int x, int y, int w, int h)
 {
     RECT r;
-    compose();
+    if (g_bat > 0) { /* W641: Flaeche jetzt ungueltig, zusammensetzen am Ende des Wechsels */
+        g_bat_dirty = 1;
+        g_bat_composed = 0;
+    } else {
+        compose();
+    }
     lay_px(x, y, w, h, 1, 1, &r); /* W281 */
     if (g_hwnd) {
         InvalidateRect(g_hwnd, &r, FALSE);
@@ -2701,13 +3219,16 @@ static void xicon_paint(canvas_t *c, int x, int y, int w, int h, int warn, int b
 
 /* Gruppen, die auf einer Seite eingestellt werden (Warn-Symbol in der
  * Navigation). Effect Packs: Packs; Breitbild/Cockpit-Ansicht: Anzeige;
- * Rest (Licht, Nachbearbeitung, Effekte, Monitor, HD, Cockpit, HUD): Grafik. */
+ * Rest (Licht, Nachbearbeitung, Effekte, Monitor, HD, Cockpit, HUD): Grafik.
+ * W666: Wireframe/Vaporwave/PS2/Game Boy (Gruppe Effekte) stehen auf Extras; Grafik zeigt die Effekte-Gruppe dann nur,
+ * wenn ein anderer Effekt-Schluessel abweicht. */
 unsigned xwarn_page_mask(int page)
 {
-    unsigned wide = 1u << SB_OFG_WIDE, packs = 1u << SB_OFG_PACKS;
+    unsigned wide = 1u << SB_OFG_WIDE, packs = 1u << SB_OFG_PACKS, fx = 1u << SB_OFG_FX;
     switch (page) {
     case P_DISPLAY: return g_orig_mask & wide;
-    case P_GFX: return g_orig_mask & ~(wide | packs);
+    case P_GFX: return g_orig_mask & ~(wide | packs | ((g_orig_ext & 2) ? fx : 0u));
+    case P_EXTRAS: return g_game == LGAME_LOC ? 0 : ((g_orig_ext & 1) ? (g_orig_mask & fx) : 0u);
     case P_PACKS: return g_game == LGAME_LOC ? 0 : (g_orig_mask & packs);
     default: return 0;
     }
@@ -2767,12 +3288,23 @@ void draw_item(const DRAWITEMSTRUCT *d)
     int focus = (d->itemState & ODS_FOCUS) && !(d->itemState & ODS_NOFOCUSRECT);
     int dis = (d->itemState & ODS_DISABLED) != 0;
     wchar_t txt[256];
-    int n;
+    int n, cut_px = 0;
     if (d->CtlType == ODT_LISTBOX) { /* W172: Packs-Liste */
+        if (u && u->id == ID_GB_LIST) { /* W650: Liste Community (GameBanana) */
+            gbc_draw_row(d);
+            return;
+        }
         packs_draw_row(d);
         return;
     }
     memset(&c, 0, sizeof c);
+    if (u && u->cut > 0) { /* W665: Unterpunkt faehrt aus/ein - voll zeichnen, nur den unteren (sichtbaren) Teil zeigen */
+        int hf = SX(u->y + u->h_) - SX(u->y);
+        if (hf > h) {
+            cut_px = hf - h;
+            h = hf;
+        }
+    }
     if (!u || !cv_make(&c, w, h)) {
         return;
     }
@@ -2782,6 +3314,7 @@ void draw_item(const DRAWITEMSTRUCT *d)
         POINT p = { 0, 0 };
         int y;
         MapWindowPoints(d->hwndItem, g_hwnd, &p, 1);
+        p.y -= cut_px;
         for (y = 0; y < h; y++) {
             int sy = p.y + y;
             if (sy < 0 || sy >= g_bb.h || p.x < 0 || p.x + w > g_bb.w) {
@@ -2799,10 +3332,24 @@ void draw_item(const DRAWITEMSTRUCT *d)
     case K_NAV: {
         int hp = hub_tab_page(u->id); /* W470: Reiter der Bereiche Optionen/steelnet (sonst -1) */
         int sel = hp >= 0 ? hp == g_page : u->id - ID_NAV0 == g_page;
-        if (u->id == ID_NAVSUB_MATCH || u->id == ID_NAVSUB_ACC) { /* W399: Unterpunkt von Multiplayer */
-            int ssel = (u->id == ID_NAVSUB_ACC) == (acc_sub_active() != 0);
+        if (u->id == ID_NAVSUB_MATCH || u->id == ID_NAVSUB_ACC || u->id == ID_NAVSUB_NET || u->id == ID_NAVSUB_LOBBY ||
+            (u->id >= ID_NAVSUB_GFX0 && u->id < ID_NAVSUB_GFX0 + GFX_NTAB) ||
+            (u->id >= ID_NAVSUB_DISP0 && u->id < ID_NAVSUB_DISP0 + DISP_NTAB) ||
+            (u->id >= ID_NAVSUB_PK0 && u->id < ID_NAVSUB_PK0 + PK_NTAB)) { /* W399: Unterpunkt von Multiplayer;
+                                                                                * W627: von Graphics, W632: von Display,
+                                                                                * W650: von Packs */
+            int ms = mp_sub_cur(); /* W629 */
+            int ssel = u->id >= ID_NAVSUB_PK0 ? u->id - ID_NAVSUB_PK0 == g_pk_tab
+                       : u->id >= ID_NAVSUB_DISP0 ? u->id - ID_NAVSUB_DISP0 == g_disp_tab
+                       : u->id >= ID_NAVSUB_GFX0 ? u->id - ID_NAVSUB_GFX0 == g_gfx_tab
+                       : u->id == ID_NAVSUB_ACC ? ms == MPS_ACC : u->id == ID_NAVSUB_NET ? ms == MPS_NET
+                       : u->id == ID_NAVSUB_LOBBY ? ms == MPS_LOBBY : ms == MPS_MATCH;
             int gx = SX(g_has_icons ? 25 : 12); /* Fuehrungslinie unter dem Symbol des Elternpunkts */
+            int glow = motion_nav_glow(motion_nav_group(u->id)); /* W665: leuchtet beim Ausfahren kurz amber */
             cv_fill(&c, gx, 0, SX(1), h, RGB(255, 255, 255), 40, 0);
+            if (glow > 0) {
+                cv_fill(&c, gx - SX(1), 0, SX(3) < 3 ? 3 : SX(3), h, C_ACCENT, glow * 3 / 4, 0);
+            }
             if (ssel) {
                 cv_fill(&c, gx + SX(14), 0, w - gx - SX(14), h, RGB(255, 255, 255), 14, SX(5));
                 cv_fill(&c, gx - SX(1), SX(7), SX(3), h - SX(14), C_ACCENT, 255, SX(1));
@@ -2842,6 +3389,25 @@ void draw_item(const DRAWITEMSTRUCT *d)
         break;
     }
     case K_ICON: /* W287 */
+        if (u->id >= ID_MONQ_PV0 && u->id < ID_MONQ_PV0 + MONQ_PV_N) { /* W626: Vorschau Monitorbild */
+            monq_preview_set_sharp(ui_checked(ID_MONQ_SHARP)); /* W676 */
+            monq_preview_paint(&c, w, h, u->id - ID_MONQ_PV0, monq_sel() == u->id - ID_MONQ_PV0, /* W683: Optionsfelder */
+                               !IsWindowEnabled(ctl(ID_MONQ_R0 + u->id - ID_MONQ_PV0)));
+            break;
+        }
+        if (u->id >= ID_GPV0 && u->id < ID_GPV0 + LGP_CUSTOM) { /* W627: Preset-Kachel (Vivid wirkt sofort) */
+            int pi = u->id - ID_GPV0, sel = ui_checked(ID_GP0 + pi) ? 1 : 0;
+            if (!sel && ui_checked(ID_GP0 + LGP_CUSTOM)) { /* Custom: Basis schmal markiert */
+                lgp_mask_t lock = gfx_lock_now();
+                sel = LGP_COL(lcfg_gfx_base(&g_gfx, lock)) == pi ? 2 : 0;
+            }
+            gfx_preview_paint(&c, w, h, pi, sel, !IsWindowEnabled(ctl(ID_GP0 + pi)), ui_checked(ID_GFX_VIVID));
+            break;
+        }
+        if (u->id >= ID_EXT_PV0 && u->id < ID_EXT_PV0 + EXT_PV_N) { /* W666: Vorschau Look (W681: Testszene) */
+            ext_preview_paint(&c, w, h, u->id - ID_EXT_PV0, ext_look_sel() == u->id - ID_EXT_PV0);
+            break;
+        }
         xicon_paint(&c, 0, 0, w, h, u->id == ID_XWARN_SB || u->id == ID_XWARN_LOC, 1);
         break;
     case K_TBMIN:
@@ -2999,7 +3565,7 @@ void draw_item(const DRAWITEMSTRUCT *d)
     }
     }
     GdiFlush();
-    BitBlt(d->hDC, d->rcItem.left, d->rcItem.top, w, h, c.dc, 0, 0, SRCCOPY);
+    BitBlt(d->hDC, d->rcItem.left, d->rcItem.top, w, h - cut_px, c.dc, 0, cut_px, SRCCOPY);
     cv_free(&c);
 }
 

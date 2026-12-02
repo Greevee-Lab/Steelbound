@@ -14,7 +14,7 @@ Steps (everything below --out, which must be outside the source tree):
                  the launcher (poc-native/launcher), -A Win32, SB_EDITION=community,
                  SB_LOC_PLAY=ON, SB_VERSION=<version>. Also a test-only launcher with
                  the built-in self test (-DSB_LAUNCHER_SELFTEST=ON); it is never shipped.
-  2. stage/<name>/  package folder: sb_launcher.exe, sb_ldr.exe, sb_emu.dll,
+  2. stage/<name>/  package folder: Steelbound.exe, sb_ldr.exe, sb_emu.dll,
                  sb_native.cfg, profiles/, lang/ (incl. en.lang), res/launcher_bg.png, res/help.css, docs/, README.md,
                  LICENSE, THIRD_PARTY.md, VERSION.txt.
   3. checks:     only the expected files (allow list), no debug or run leftovers, PE
@@ -48,7 +48,7 @@ ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 
 # Package content: target -> (base, source path relative to base); base: build_h | build_l | src
 FILES = [
-    ("sb_launcher.exe", "build_l", "Release/sb_launcher.exe"),
+    ("Steelbound.exe", "build_l", "Release/Steelbound.exe"),
     # W543/W547: no sb_account.exe unless built with -DSB_ACCOUNT_HELPER=ON (OPTIONAL_FILES), same as make_alpha.py
     ("sb_ldr.exe", "build_h", "Release/sb_ldr.exe"),
     ("sb_emu.dll", "build_h", "Release/sb_emu.dll"),
@@ -77,7 +77,7 @@ BAD_NAMES = {"user.cfg", "portable.txt", "packs.json", ".env"}
 # The only image in the package: the launcher background (own artwork, required).
 ALLOWED_MEDIA = {"res/launcher_bg.png"}
 # Shipped binaries (hash lines in the log, signing scope).
-BINARIES = ("sb_launcher.exe", "sb_ldr.exe", "sb_emu.dll")
+BINARIES = ("Steelbound.exe", "sb_ldr.exe", "sb_emu.dll")
 
 
 def pe_files(stage):
@@ -90,9 +90,9 @@ DEBUGINFO_VALUES = ("full", "off", "name", "noref")
 # Symbols for crash reports (same set as make_alpha.PDB_FILES), written to <out>/symbols/, never packaged.
 # W543/W547: PE files (exe/dll) are listed in the manifest with their SHA-256 only, not copied (keep_pdbs).
 SYMBOL_FILES = (("harness", "sb_emu.pdb"), ("harness", "sb_emu.dll"), ("harness", "sb_ldr.exe"),
-                ("harness", "sb_ldr.pdb"), ("launcher", "sb_launcher.exe"), ("launcher", "sb_launcher.pdb"),
+                ("harness", "sb_ldr.pdb"), ("launcher", "Steelbound.exe"), ("launcher", "Steelbound.pdb"),
                 ("launcher", "sb_account.exe"), ("launcher", "sb_account.pdb"),
-                ("harness", "sb_emu.map"), ("launcher", "sb_launcher.map"), ("launcher", "sb_account.map"))
+                ("harness", "sb_emu.map"), ("launcher", "Steelbound.map"), ("launcher", "sb_account.map"))
 COMPONENTS = (("harness", "harness", []), ("launcher", "launcher", []),
               ("launcher_selftest", "launcher", ["-DSB_LAUNCHER_SELFTEST=ON"]))
 SEMVER_RE = r"\d{1,9}\.\d{1,9}\.\d{1,9}(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z\-]+)*)?(?:\+[0-9A-Za-z.\-]+)?"
@@ -443,7 +443,7 @@ def first_start(zpath, fdir, name, selftest_exe, strict_ui):
         z.extractall(fdir)
     app = os.path.join(fdir, name)
     open(os.path.join(app, "portable.txt"), "w").close()
-    exe = os.path.join(app, "sb_launcher.exe")
+    exe = os.path.join(app, "Steelbound.exe")
     env = clean_env()
     ok = True
 
@@ -469,13 +469,14 @@ def first_start(zpath, fdir, name, selftest_exe, strict_ui):
     if selftest_exe and os.path.isfile(selftest_exe):
         tapp = os.path.join(fdir, "selftest_app")
         shutil.copytree(app, tapp)
-        shutil.copy2(selftest_exe, os.path.join(tapp, "sb_launcher.exe"))
+        shutil.copy2(selftest_exe, os.path.join(tapp, "Steelbound.exe"))
         # The self test writes fixed folder names below %TEMP%: give it its own, so parallel
         # runs on the same PC (or leftovers) cannot interfere.
         ttmp = os.path.join(fdir, "selftest_tmp")
         os.makedirs(ttmp, exist_ok=True)
-        rc, out = call(["--selftest"], exe_path=os.path.join(tapp, "sb_launcher.exe"), cwd=tapp,
-                       extra_env={"TEMP": ttmp, "TMP": ttmp})
+        # The self-test takes about 560 s under load (258 cases, many GUI cases): 600 s was too tight.
+        rc, out = call(["--selftest"], exe_path=os.path.join(tapp, "Steelbound.exe"), cwd=tapp,
+                       extra_env={"TEMP": ttmp, "TMP": ttmp}, timeout=1800)
         shutil.rmtree(tapp, ignore_errors=True)
         shutil.rmtree(ttmp, ignore_errors=True)
         m = re.search(r"selftest: (\d+) PASS, (\d+) FAIL", out)
@@ -605,7 +606,7 @@ def main(argv=None):
             log("  " + r)
     if not a.no_first_start:
         ok, lines = first_start(zpath, os.path.join(out, "firststart"), name,
-                                os.path.join(bdir, "launcher_selftest", "Release", "sb_launcher.exe"),
+                                os.path.join(bdir, "launcher_selftest", "Release", "Steelbound.exe"),
                                 a.strict_ui)
         for ln in lines:
             log("first start " + ln)

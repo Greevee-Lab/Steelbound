@@ -19,8 +19,8 @@ and movies appear on a canvas in front of you.
   what the monitor shows while you play in VR: Side by side (both
   eyes), One eye (left), One eye (right), or Headset only (no preview).
   The preview follows your head.
-- VR on/off applies after restart. Save it with **Save as default**
-  (ESC menu) to keep it.
+- VR on/off applies after restart; changes in the ESC menu are saved
+  automatically when you leave the settings.
 
 ## Recenter
 

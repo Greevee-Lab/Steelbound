@@ -65,8 +65,8 @@ static u32 s_ime_res_n, s_ime_dup_n, s_ime_comp_n, s_ime_key_n; /* Zaehler (nur 
 static wchar_t s_ime_test_comp[64], s_ime_test_res[64]; /* TEST (Schritte J/R): Ersatz fuer ImmGetCompositionString */
 static char s_self[LCH_NAME_MAX + 1];       /* eigener Pilotname beim Dienst (unter s_cs, vom Chat-Thread) */
 static u32 s_tab_auto, s_tab_key;           /* Tab-Wechsel automatisch / per Taste (Zaehler) */
-/* Belegung der Aktion "chat": erst mit geladenem Profil (Standard default_full: Enter). Ohne Profil (Legacy, Enter =
- * START) keine Chat-Taste - wie der Launcher die Legacy-Belegung zeigt (keyboard_default ohne chat-Zeile). */
+/* Belegung der Aktion "chat": erst mit geladenem Profil (Standard default_full: Enter; keyboard_default: Enter = START,
+ * daher keine Chat-Taste). */
 static volatile LONG s_vk[4], s_mod[4];
 #define CHAT_MSG_TEST_OPEN (WM_APP + 0x437) /* TEST (loc_chat_test, Schritt O): Zeile oeffnen wie die Chat-Taste */
 static HWND volatile s_hwnd;
@@ -596,7 +596,7 @@ static void steps_run(chat_seq *q, int which, u32 since)
             PostMessageW(w, WM_KEYDOWN, VK_TAB, 1);
         } else if (s->act == 'O') {
             if (s_vk[0] && !s_mod[0]) PostMessageW(w, WM_KEYDOWN, (WPARAM)s_vk[0], 1); /* belegte Taste (Profil) */
-            else PostMessageW(w, CHAT_MSG_TEST_OPEN, 0, 0);                          /* Legacy: ohne Chat-Taste */
+            else PostMessageW(w, CHAT_MSG_TEST_OPEN, 0, 0);                          /* Profil ohne Chat-Taste */
         } else if (s->act == 'E') {
             PostMessageW(w, WM_KEYDOWN, VK_RETURN, 1);
         } else if (s->act == 'X') {
@@ -1093,14 +1093,20 @@ static int chat_render(int nrows, float f, unsigned W, unsigned maxh)
     s_nbg = 0;
     /* Flaechen: Fenster, Trennlinie unter der Reiterleiste, dann Reiter (spaetere gewinnen) */
     if (body_h) bg_add(0, tab_h, (int)w, (int)h, OVS_RGB_PANEL, s_typ_r ? OVS_LP_ALPHA : OVS_LP_ALPHA_SOFT); /* W467: Deckung wie alle LoC-Panels */
-    if (body_h) bg_add(0, tab_h, SC(f * (OVS_REF_UI / OVS_REF_LOC), OVS_LP_BAR), (int)h, CHAT_ACC, OVS_LP_BAR_ALPHA); /* W467: Akzentlinie links wie Infopanel/Widget */
+    if (body_h && OVS_TH->authentic == 2) { /* W612 Stil "Original game": 1-px-Rahmen wie die LoC-Menues statt Akzentlinie */
+        int t1 = SC(f * (OVS_REF_UI / OVS_REF_LOC), OVS_BORDER);
+        bg_add(0, tab_h, t1, (int)h, CHAT_ACC, 1.0f);
+        bg_add((int)w - t1, tab_h, (int)w, (int)h, CHAT_ACC, 1.0f);
+        bg_add(0, (int)h - t1, (int)w, (int)h, CHAT_ACC, 1.0f);
+    } else if (body_h) bg_add(0, tab_h, SC(f * (OVS_REF_UI / OVS_REF_LOC), OVS_LP_BAR), (int)h, CHAT_ACC, OVS_LP_BAR_ALPHA); /* W467: Akzentlinie links wie Infopanel/Widget */
     bg_add(0, tab_h - ln, body_h ? (int)w : tabs_w, tab_h, CHAT_ACC, 0.45f);
     x = 0;
     for (t = 0; t < TAB_N; t++) {
         const chat_tabv *v = &s_tv[t];
         COLORREF tc;
         if (!tw[t]) continue; /* W474: Reiter nicht verfuegbar */
-        if (v->act) {
+        if (v->act) { /* W612: im Stil "Original game" Zeilenfeld-Blau mit heller Schrift (dunkle Schrift kann dieser Weg
+                       * nicht: die Deckung kommt aus der Textfarbe) */
             bg_add(x, 0, x + tw[t], tab_h - ul, CHAT_TAB_ACT, 0.94f);
             bg_add(x, tab_h - ul, x + tw[t], tab_h, CHAT_ACC, 1.0f); /* Unterstrich */
             tc = OVS_CREF(OVS_RGB_TAB_SEL);

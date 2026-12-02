@@ -325,6 +325,7 @@ struct loctun {
     /* W520 HOSTMIG: Host der Lobby (client_id aus lobby_state), Lobby-Eigenschaften, offenes Ereignis fuer das Spiel */
     uint32_t hm_host, hm_sugg;
     int hm_mig, hm_auto, hm_have, hm_gone_sent, hm_hand_sent, hm_nmem;
+    int hm_started;     /* W655: Lobby laut lobby_state gestartet (Match laeuft bzw. danach) */
     loctun_hostmig_ev hm_ev;
     /* W540 HOSTMIG-MEM: Regeln des Hosts aus lobby_state (rules: fa fb ma mb tm ms cf op, pt = Spielzeit), Zaehler je
      * gueltigem Eingang; Code-Lobby als Host: zuletzt gemeldete Regeln (lobby_update) */

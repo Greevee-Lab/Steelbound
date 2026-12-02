@@ -58,6 +58,40 @@ void ld_sysinfo(char *out, size_t cap);
  * das naechste Paket als devices.txt; NULL = keine Datei. */
 void ld_pkg_set_devices(const char *txt);
 
+/* W644 EXIT-WATCH (GitHub #178): Der Launcher beobachtet das gestartete Spiel (1 s) und haelt fest, wie es
+ * endete. Endet es ungeordnet, ohne dass der Client selbst einen Bericht geschrieben hat (harter Abbruch:
+ * __fastfail/CRT, von aussen beendet, von Windows als "reagiert nicht" geschlossen, ...), legt der Launcher einen
+ * Bericht <crash>\<zeit>-crash an (status fatal, info.txt mit Exitcode + Bedeutung + Fensterzustand,
+ * log_tail.txt ohne Eingabe-Zeilen, bereinigt). Hat der Client in dieser Sitzung selbst einen Bericht
+ * geschrieben, bekommt dieser nur exit.txt. Nichts wird hochgeladen. */
+typedef struct {
+    unsigned long code; /* Exitcode des Spielprozesses */
+    int game;           /* 0 = Steel Battalion, 1 = Line of Contact */
+    unsigned run_s;     /* Laufzeit in s */
+    int win_seen;       /* Spielfenster gefunden */
+    unsigned hung_s;    /* laengste ununterbrochene Zeit "reagiert nicht" (IsHungAppWindow, je s geprueft) */
+    int hung_end;       /* letzte Pruefung vor dem Ende: reagiert nicht */
+    int iconic_end;     /* letzte Pruefung vor dem Ende: minimiert */
+} ld_exit_t;
+typedef struct {
+    void *proc;               /* Prozess-Handle (gehoert dem Aufrufer) */
+    unsigned long pid;
+    unsigned long long t0;    /* GetTickCount64 beim Start */
+    char since[64];           /* neuester Bericht beim Start ("" = keiner) */
+    void *hwnd;               /* Spielfenster (Klasse SB_NATIVE, gleicher Prozess) */
+    unsigned long long hung_t0; /* Beginn "reagiert nicht" (0 = reagiert) */
+    ld_exit_t x;
+} ld_watch_t;
+/* Bedeutung eines Exitcodes (EN); NULL = geordnetes Ende bzw. Startfehler mit eigener Meldung (0, 2, 5, 8). */
+const char *ld_exit_meaning(unsigned long code);
+/* Start beobachten (crash_dir UTF-8, darf leer sein). */
+void ld_watch_begin(ld_watch_t *w, void *proc, const char *crash_dir);
+/* Jede Sekunde, solange der Prozess laeuft: Fenster suchen, "reagiert nicht"/minimiert festhalten. */
+void ld_watch_tick(ld_watch_t *w);
+/* Prozess beendet: Bericht schreiben, falls noetig. Rueckgabe 0 = nichts (geordnet), 1 = neuer Bericht
+ * (name = Ordnername), 2 = exit.txt im Bericht des Clients (name), -1 = Fehler. */
+int ld_exit_report(const char *client_dir, const char *crash_dir, const char *logs_dir, const char *data_dir,
+                   const char *since, const ld_exit_t *x, char *name, size_t cap);
 /* Selbsttests (reine Logik, Temp-Ordner): Erkennung + einmalig, Paket-Inhalt,
  * Bereinigung (Testpfade mit Benutzername), Eingabe-Zeilen, URL. */
 void ld_selftest(int *pass, int *fail);

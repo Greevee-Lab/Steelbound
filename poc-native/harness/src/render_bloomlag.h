@@ -38,6 +38,13 @@ static unsigned bloomlag_class(int loc, unsigned w, unsigned h, unsigned on, uns
     return 0u;
 }
 
+/* W620 R6: SB-Bloom (W112): Hauptmonitor 20^2 / FRONT VIEW 6^2, ein Draw SRCALPHA/INVSRCALPHA mit dem Alpha aus dem PS
+ * (B = a X + (1 - a) B) - die Historie laeuft ueber den Alpha-Exponenten wie das LoC-Abkling-Quad. */
+static unsigned bloomlag_class_sb(unsigned w, unsigned h, unsigned on, unsigned src, unsigned dst)
+{
+    return (w && h && w <= 32u && h <= 32u && on && src == 5u && dst == 6u) ? BLOOMLAG_DECAY : 0u;
+}
+
 /* Wirksamer Faktor k: 0/1 = aus; nur mit Enhanced-Bloom (Original-Bloom bleibt bitgleich). */
 static int bloomlag_k(int loc, int fast, int bloom_pct, int bloom_thr)
 {
@@ -61,25 +68,39 @@ static float bloomlag_comp(float a, int k)
     return a > 0.0f ? bloomlag_alpha(a, k) / a : 1.0f;
 }
 
-/* W583 LOC-HIFPS-FX (#157): Bloom im Zwischenbild zur Phase t (0 < t < 1) zwischen Tick N-1 und N. Die Wiedergabe
- * startet mit dem Bloom-Stand nach Tick N-1 und zeichnet Abklingen + additiven Draw von Tick N mit dem Glow des
- * Zwischenbilds. Mit dem vollen Tick-Schritt (k) behaelt jedes Zwischenbild nur (1-a')·B(N-1), der Rest kommt sofort
- * aus dem Glow zur Phase t; erst am Tickwechsel springt der Verlauf auf B(N). Mit Enhanced (k = 4) sind das 72 % des
- * Bloom, die nur im Spieltakt weiterruecken (Saegezahn 0,72 Tick im Alter des Bloom, sichtbar als ruckelnder,
- * nachlaufender Schein um Gebaeude und am Himmel). Zeitrichtig ist der Bruchteil des Schritts: k_t = k * t,
- *     a'(t) = 1 - (1 - a)^(k t)   (Abkling-Quad, PS-Konstante sfx2.x = k t)
- *     c(t)  = a'(t) / a            (additiver Draw, sfx2.y)
- * t -> 1 ergibt genau den Tick-Schritt (B(N)), t -> 0 den Stand B(N-1): stetig ueber den Tickwechsel. Gleichgewicht
- * G / a' * c = G / a bleibt fuer jedes t. Rueckgabe 0 = nichts aendern (t ausserhalb, a/k ungueltig). */
-static int bloomlag_frac(float a, float k, float t, float *kt_out, float *c_out)
+/* W620 CAM-W4 R6 (#157, KONZEPT_KAMERA_MODELL §4.2): Bildraum-Historie je gezeigtem Bild statt je Spieltakt.
+ * Ein laufendes Mittel B = B (1 - a) + G (LoC: Abkling-Quad + additiv; SB: ein Lerp-Draw B = a X + (1 - a) B mit a aus
+ * dem PS) macht im Spiel einen Schritt je Tick. Zwischenbilder fuehren es selbst weiter: je Bild ein Schritt ueber die
+ * seit dem letzten gezeigten Bild vergangene Zeit s (in Ticks), mit dem Glow dieses Bilds:
+ *     a'(s) = 1 - (1 - a)^(k s)   (Alpha-Exponent im PS: sfx2.x = k s)
+ *     c(s)  = a'(s) / a            (additiver Draw: RGB * c, sfx2.y)
+ * Gleichgewicht G / a fuer jedes s (gleiche Helligkeit), Zeitkonstante in Sekunden wie im Spiel (k = W507-Faktor).
+ * Ohne Zwischenbilder (20/30 FPS) laeuft nur der Spielpfad: bitgleich. Die Historie liegt in 16 Bit (8-Bit-Ziele
+ * blieben bei kleinen Schritten haengen: Abklingen < 0,5/255 je Bild; UNORM klemmt wie das Spielziel auf 0..1), das
+ * Bild bekommt je Bild eine Kopie. */
+#define BLOOMLAG_SPAN_MAX 2.0f /* mehr als 2 Ticks seit dem letzten Bild (Pause, Schnitt, Ruckler): neu aus dem Tick */
+
+/* a'(ks) fuer ks >= 0 Abklingschritte, *c_out = a'/a; a ausserhalb (0, 1): 0 (nichts abklingen). */
+static float bloomlag_step(float a, float ks, float *c_out)
 {
-    float kt, al;
-    if (!(a > 0.0f && a < 1.0f) || !(k >= 1.0f) || !(t > 0.0f && t < 1.0f)) { return 0; }
-    kt = k * t;
-    al = 1.0f - powf(1.0f - a, kt);
-    *kt_out = kt;
+    float al;
+    if (!(a > 0.0f && a < 1.0f) || !(ks > 0.0f)) { *c_out = 0.0f; return 0.0f; }
+    al = 1.0f - powf(1.0f - a, ks);
     *c_out = al / a;
-    return 1;
+    return al;
+}
+
+/* Zeit seit dem letzten gezeigten Bild in Ticks: Liste ser0 zur Phase t0 -> Liste ser zur Phase t (Liste N zur Phase t
+ * = Zeit N - 1 + t, Serien zaehlen je Tick um 1). < 0 = neu beginnen (andere Folge, Luecke, zu lang); 0 = gleiches Bild
+ * noch einmal (Historie bleibt). */
+static float bloomlag_span(unsigned ser0, float t0, unsigned ser, float t)
+{
+    float d;
+    if (ser == ser0) { d = t - t0; }
+    else if (ser == ser0 + 1u) { d = 1.0f - t0 + t; }
+    else { return -1.0f; }
+    if (d < 0.0f) { d = 0.0f; }
+    return d > BLOOMLAG_SPAN_MAX ? -1.0f : d;
 }
 
 #endif

@@ -10,6 +10,7 @@
 #include "sb_profile.h"
 #include "loc_aim.h"
 #include "loc_hud_math.h"
+#include "loc_pad.h" /* W634: loc_pad_menu_arrows (wie hook_key_down_loc) */
 
 #include <stdio.h>
 #include <string.h>
@@ -22,8 +23,8 @@ typedef struct {
     imap_snap_t snap;  /* Snapshot des Polls (Schalter/Gatter; Zeiger werden nicht benutzt) */
     uint8_t leg[4];    /* Block am Ende der Abbildung: aiming_x, aiming_y, sight_x, sight_y */
     uint8_t fin[4];    /* endgueltiger Block (nach sbc_merge) */
-    int legacy;
-    int keys_live;     /* echte Tasten aus Fenster-Nachrichten (kein Replay, input_source=1) */
+    const imap_profile_t *prof; /* W634: Profil des Polls (NULL = nicht geladen) */
+    int map0[4];       /* W634: Achsen der reinen Profil-Abbildung (aiming_x/y 0..255, sight_x/y) */
 } lvpf_pub_t;
 
 static volatile LONG s_seq;      /* gerade = stabil, ungerade = Poll im Gang */
@@ -43,9 +44,21 @@ void loc_vpf_begin(void)
     if (!lvpf_on()) return;
     if ((s_seq & 1) == 0) InterlockedIncrement(&s_seq);
     s_have_mapped = 0;
+    s_pub.prof = NULL;
 }
 
-void loc_vpf_mapped(const void *st, const void *snap, const void *blk, int legacy)
+void loc_vpf_profile(const void *prof, const void *blk)
+{
+    const sbc_in_t *b = (const sbc_in_t *)blk;
+    if (!lvpf_on() || (s_seq & 1) == 0) return;
+    s_pub.prof = (const imap_profile_t *)prof;
+    s_pub.map0[0] = b->aiming_x;
+    s_pub.map0[1] = b->aiming_y;
+    s_pub.map0[2] = b->sight_x;
+    s_pub.map0[3] = b->sight_y;
+}
+
+void loc_vpf_mapped(const void *st, const void *snap, const void *blk)
 {
     const sbc_in_t *b = (const sbc_in_t *)blk;
     if (!lvpf_on() || (s_seq & 1) == 0) return;
@@ -55,8 +68,6 @@ void loc_vpf_mapped(const void *st, const void *snap, const void *blk, int legac
     s_pub.leg[1] = b->aiming_y;
     s_pub.leg[2] = (uint8_t)b->sight_x;
     s_pub.leg[3] = (uint8_t)b->sight_y;
-    s_pub.legacy = legacy;
-    s_pub.keys_live = !s_pub.snap.replay_active && g_cfg.input_source == 1;
     s_have_mapped = 1;
 }
 
@@ -105,14 +116,22 @@ int loc_vpf_conv_aim(int v)
     return lh_conv_aim(v);
 }
 
+/* W634: Tastenabfrage der Profil-Vorschau - wie hook_key_down_loc (hooks_input.c), aber ohne Nebenwirkung (key_peek) */
+static int lvpf_key_peek(int vk, void *ctx)
+{
+    (void)ctx;
+    if ((vk == VK_UP || vk == VK_DOWN) && loc_pad_menu_arrows()) return 0;
+    return key_peek(vk);
+}
+
 volatile LONG g_lvpf_repeat_n; /* W505: Vorschauen mit Eingabeprofil (letzter Satz wiederholt), Zeile LOCVPF-GLATT */
+volatile LONG g_lvpf_pmouse_n; /* W634: davon mit Achsen aus der Vorschau der Abbildung (jetziger Eingabestand) */
 int loc_vpf_preview(const uint8_t base[14], uint8_t out[14], uint32_t *poll)
 {
     static lvpf_pub_t p; /* nur Render-Thread (loc_aim/ip_la_prep halten die Reihenfolge) */
     static SRWLOCK lk = SRWLOCK_INIT;
-    imap_state_t st2;
     LONG q1, q2;
-    int k, dx = 0, dy = 0, ok = 0, ax, ay, sx, sy, have[4];
+    int k, dx = 0, dy = 0, ok = 0, have[4];
     memcpy(out, base, 14);
     if (!lvpf_on()) return 0;
     AcquireSRWLockExclusive(&lk); /* Wiedergaben koennen aus zwei Threads kommen (Swap/Takt) */
@@ -131,55 +150,52 @@ int loc_vpf_preview(const uint8_t base[14], uint8_t out[14], uint32_t *poll)
         ReleaseSRWLockExclusive(&lk);
         return 0;
     }
-    if (!p.legacy || (g_cfg.loc_vpf_test_profile && (g_cfg.loc_replay_tick[0] || g_cfg.loc_steps[0]))) {
-        /* W505 ISSUE-106: Eingabeprofil - letzter eigener Satz als naechster (sonst Sicht in Tick-Stufen) */
+    *poll = p.poll;
+    /* Achsen, die der letzte Poll aus der Belegung bekam und die danach unveraendert blieben */
+    for (k = 0; k < 4; k++) have[k] = p.leg[k] == p.fin[k];
+    {
+        /* W505 ISSUE-106: letzter eigener Satz als naechster (sonst Sicht in Tick-Stufen). W634: Achsen Zielhebel/Sicht
+         * aus der Vorschau der Profil-Abbildung mit dem jetzigen Eingabestand (Maus-Akku + noch nicht abgeholte Deltas,
+         * Tasten, Pad) - neue Eingabe erscheint im naechsten Bild statt erst nach dem naechsten Poll (bis zu ein Tick +
+         * Ruhepunkt). Auf den wiederholten Satz kommt nur die Aenderung gegen die reine Abbildung des letzten Polls
+         * (Zusatzwirkungen wie Zielhilfe bleiben erhalten), nur auf Achsen, die danach unveraendert blieben
+         * (Original-Controller/sbc_merge gewinnt). W636: einziger Weg (die Legacy-Vorschau ist entfernt). */
+        int mh[4] = {0, 0, 0, 0}, nv[4];
+        uint8_t m0[4];
+        unsigned mm = 0;
+        if (p.prof && !(g_cfg.input_focus_only && !imouse_has_focus()) && !(g_cfg.overlay && sb_ovl_open())) {
+            imap_snap_t sn = p.snap;
+            short tlx, tly;
+            unsigned short tbt;
+            sn.key = lvpf_key_peek;
+            sn.ctx = NULL;
+            sn.raw_dx = dx;
+            sn.raw_dy = dy;
+            if (imouse_test_pad(&tlx, &tly, &tbt)) { /* W271 Test-Hook wie im Poll */
+                memset(&sn.pad, 0, sizeof sn.pad);
+                sn.pad.lx = tlx;
+                sn.pad.ly = tly;
+                sn.pad.buttons = tbt;
+            } else if (sn.pad_present) {
+                imap_pad_state_t ps;
+                if (imap_pad_peek(&ps)) sn.pad = ps;
+            }
+            imap_profile_axes_preview(p.prof, &p.st, &sn, nv);
+            for (k = 0; k < 4; k++) {
+                m0[k] = (uint8_t)p.map0[k];
+                if (have[k] && nv[k] != p.map0[k]) mm |= 1u << k;
+            }
+        }
+        for (k = 0; k < 4; k++) mh[k] = (mm >> k) & 1u;
         ReleaseSRWLockExclusive(&lk);
-        if (!g_cfg.loc_vpf_repeat) return 0;
-        *poll = p.poll;
         lh_frame_repeat(base, out);
+        if (mm) {
+            lh_frame(base, m0, nv[0], nv[1], nv[2], nv[3], mh, out); /* wiederholter Satz + Aenderung der Achsen */
+            InterlockedIncrement(&g_lvpf_pmouse_n);
+        }
         InterlockedIncrement(&g_lvpf_repeat_n);
         return 2; /* Wiederholung: gilt bis zur naechsten Vorhersage (nicht nur bis zum naechsten Poll) */
     }
-    *poll = p.poll;
-    imap_mouse_preview(&p.st, &p.snap, dx, dy, &st2);
-    /* Achsen, die der letzte Poll aus der Legacy-Belegung bekam und die danach unveraendert blieben */
-    for (k = 0; k < 4; k++) have[k] = p.leg[k] == p.fin[k];
-    ax = p.fin[0]; ay = p.fin[1]; sx = (int8_t)p.fin[2]; sy = (int8_t)p.fin[3];
-    if (p.keys_live && !(g_cfg.input_focus_only && !imouse_has_focus()) && !(g_cfg.overlay && sb_ovl_open()) &&
-        !(loc_chat_typing() && !g_cfg.chat_kbd_only)) { /* W437 (alt): offene Chatzeile wie offenes Menue */
-        /* Spielerbetrieb: Pfeiltasten jetzt (wie imap_legacy_apply), Maus auf dem Rest. W558: beim Tippen nur die
-         * Tastatur pausiert (Pfeile/Shift zaehlen nicht), die Maus wirkt weiter. */
-        int kb = !loc_chat_typing();
-        int L = kb && imsg_key_peek(VK_LEFT), R = kb && imsg_key_peek(VK_RIGHT), U = kb && imsg_key_peek(VK_UP),
-            D = kb && imsg_key_peek(VK_DOWN);
-        int sh = kb && imsg_key_peek(VK_SHIFT);
-        int arx = L || R, ary = U || D;
-        sx = L ? -127 : (R ? 127 : 0);
-        sy = U ? -127 : (D ? 127 : 0);
-        ax = (!sh && arx) ? (L ? 0x00 : 0xFF) : 0x7F;
-        ay = (!sh && ary) ? (U ? 0x00 : 0xFF) : 0x7F;
-        if (p.snap.mouse_aim) {
-            if (p.snap.mouse_sight) {
-                if (!arx) sx = (int8_t)st2.m_sx;
-                if (!ary) sy = (int8_t)st2.m_sy;
-            } else {
-                if (!arx) ax = st2.m_ax;
-                if (!ary) ay = st2.m_ay;
-            }
-        }
-    } else if (p.snap.mouse_aim) {
-        /* Testfolge bzw. Tasten nicht live: nur Achsen, die im letzten Poll aus der Maus kamen */
-        if (p.snap.mouse_sight) {
-            if (have[2] && (int8_t)p.leg[2] == (int8_t)p.st.m_sx) sx = (int8_t)st2.m_sx;
-            if (have[3] && (int8_t)p.leg[3] == (int8_t)p.st.m_sy) sy = (int8_t)st2.m_sy;
-        } else {
-            if (have[0] && (p.st.m_aim_src & 1u) && p.leg[0] == (uint8_t)p.st.m_ax) ax = st2.m_ax;
-            if (have[1] && (p.st.m_aim_src & 2u) && p.leg[1] == (uint8_t)p.st.m_ay) ay = st2.m_ay;
-        }
-    }
-    lh_frame(base, p.fin, ax, ay, sx, sy, have, out); /* Satz = Satz des Polls + Aenderung der Achsen */
-    ReleaseSRWLockExclusive(&lk);
-    return 1;
 }
 
 /* ---- TEST: Mausschritte zu zufaelliger Phase (Messung Eingabe-zu-Bild) ---- */
@@ -233,11 +249,6 @@ static DWORD WINAPI lvpf_test_thread(void *arg)
             lvpf_wait_until(t0 + step * n);
         }
     }
-}
-
-int loc_vpf_test_off(void)
-{
-    return g_cfg.loc_vpf_test_alt && s_t_id > 0 && ((s_t_id - 1) >> 2 & 1) == 0;
 }
 
 void loc_vpf_test_drive(void)

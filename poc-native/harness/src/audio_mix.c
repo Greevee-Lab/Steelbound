@@ -6,7 +6,12 @@
 #include "sb_pause.h" /* W188 GAME-MENU: g_sb_paused */
 #include "render_vexp.h" /* W255 VIDEO-EXPORT */
 #include "audio_vol.h" /* W303 AUDIO-VOLUME */
+#include "audio_lat.h" /* W630 AUDIO-ALTTAB */
 #include <share.h> /* _SH_DENYNO (W102) */
+
+/* W633 ESC-SIMPLE: 1 = Spieler hat im ESC-Menue "Ton" ausgeschaltet (Start mit Ton): alle Stimmen stumm, cfg audio=0
+ * gilt ab dem naechsten Start ganz. Schreibt nur sb_overlay.c (Render-Thread), liest der Mischer je Stimme. */
+volatile long g_au_user_mute;
 
 /* ---------- WAV-Writer (kill-sicher: Header pro Chunk neu) ---------- */
 static void au_wav_write_header(void)
@@ -278,6 +283,109 @@ au32 audio_output_latency_ms(void)
 static int16_t *g_ringx; /* W356 Surround: C, LFE, BL, BR je Ring-Frame (gleiche Indizes) */
 static volatile LONG g_wa_ch, g_wa_mask; /* W356: Kanalzahl/-maske des WASAPI-Geraets (0 = keins) */
 
+/* ---------- W630 AUDIO-ALTTAB (GitHub #174): Latenz der Live-Ausgabe halten ----------
+ * Befund: Der Ring verwarf erst bei 4 s Inhalt, eine Rueckregelung gab es nicht. Alles, was einmal zu viel
+ * darin lag, blieb dauerhaft als Verzoegerung: (a) Uhrendrift QPC-Mischer gegen Geraeteuhr, (b) Aufholschwall
+ * des Mischers nach einem Rueckstand. (b) entsteht nach Alt+Tab: Windows 11 vergroebert Sleep bei minimiertem
+ * oder verdecktem Fenster trotz timeBeginPeriod(1) auf ~15,6 ms (gemessen: Sleep(1) 1,5 -> 15,4 ms ~2 s nach dem
+ * Minimieren). Der Mischer (5-ms-Bloecke, W205) schafft dann nur ~1/3 Echtzeit, sein Rueckstand waechst; bei
+ * Rueckkehr holt er ihn im Schwall nach (Sleep(1) wieder 1 ms) und der Ring behielt ihn als Verzoegerung.
+ * Fix (audio_lat_ctl=1, Standard; 0 = alt): Mischer und Ausgabe-Thread warten auf einem hochaufloesenden
+ * Zeitgeber (nicht vergroebert), der Mischer holt hoechstens 200 ms Rueckstand nach (darueber springt seine
+ * Zeit), und der Ausgabe-Thread haelt den Fuellstand per audio_lat.c (Drift-Regelung + Ruecksetzen mit
+ * 2-ms-Aus-/Einblendung). Gilt fuer jeden Live-Pfad (SB und LoC teilen Mischer und Ausgabe). */
+static au_lat_t g_lat; /* Regler (nur Ausgabe-Thread) */
+static volatile LONG g_lat_on;                /* Regler aktiv (Geraet/Null-Ausgabe laeuft) */
+static volatile LONG g_lat_q_us, g_lat_ring_us, g_lat_tgt_us, g_lat_ppm; /* letzter Stand fuer Log/F11 */
+static volatile LONG g_lat_trims, g_lat_drop_ms;
+static volatile LONG g_mix_lag_us, g_mix_lag_max_us, g_mix_resyncs, g_mix_skip_ms; /* Mischer-Rueckstand */
+static volatile LONG g_bgsim_bg; /* TEST: 1 = simulierte Hintergrundphase (audio_test_bgsim) */
+static volatile LONG g_au_focus_n0, g_au_focus_n1; /* WM_ACTIVATEAPP 0/1 gesehen */
+
+/* Live-Ring-Pfad aktiv: WASAPI (audio_live=1) oder Null-Ausgabe (Test, audio_null_out=1, ohne Ton). */
+static int au_live_ring(void)
+{
+    return g_cfg.audio_live == 1 || (g_cfg.audio_null_out && g_cfg.audio_live != 2);
+}
+
+static double au_qpc_us(void)
+{
+    static LONGLONG f;
+    LARGE_INTEGER q;
+    if (!f) {
+        LARGE_INTEGER x;
+        QueryPerformanceFrequency(&x);
+        f = x.QuadPart ? x.QuadPart : 1;
+    }
+    QueryPerformanceCounter(&q);
+    return (double)q.QuadPart * 1e6 / (double)f;
+}
+
+/* Warten der Live-Ausgabe. hr = 1: hochaufloesender Zeitgeber (CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, von der
+ * Windows-11-Vergroeberung nicht betroffen), sonst Sleep wie bisher. TEST audio_test_bgsim: in der simulierten
+ * Hintergrundphase endet ein Sleep-Warten erst auf dem naechsten 15,625-ms-Raster (wie gemessen), der Zeitgeber
+ * nur mit audio_test_bgsim_hr=1. */
+#define AU_BG_TICK_US 15625.0
+static void au_wait_us(HANDLE *tm, double us, int hr)
+{
+    if (us <= 0.0)
+        return;
+    if (InterlockedCompareExchange(&g_bgsim_bg, 0, 0) && (!hr || g_cfg.audio_test_bgsim_hr)) {
+        double now = au_qpc_us();
+        us = ceil((now + us) / AU_BG_TICK_US) * AU_BG_TICK_US - now;
+        hr = 1; /* Raster genau treffen */
+    }
+    if (hr) {
+        if (!*tm) {
+            *tm = CreateWaitableTimerExW(NULL, NULL, 0x00000002u /* HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
+            if (!*tm)
+                *tm = CreateWaitableTimerExW(NULL, NULL, 0, TIMER_ALL_ACCESS);
+            if (!*tm)
+                *tm = INVALID_HANDLE_VALUE;
+        }
+        if (*tm != INVALID_HANDLE_VALUE) {
+            LARGE_INTEGER due;
+            due.QuadPart = -(LONGLONG)(us * 10.0);
+            if (due.QuadPart > -1)
+                due.QuadPart = -1;
+            if (SetWaitableTimer(*tm, &due, 0, NULL, NULL, FALSE)) {
+                WaitForSingleObject(*tm, 1000);
+                return;
+            }
+        }
+    }
+    Sleep((DWORD)((us + 999.0) / 1000.0));
+}
+
+/* TEST audio_test_bgsim: Phasen abwechselnd Vordergrund/Hintergrund (je audio_test_bgsim s, ab Mischerstart);
+ * beim Wechsel WM_ACTIVATEAPP an das eigene (verborgene) Fenster posten - kein Fokuswechsel, keine Eingabe. */
+HWND sb_render_hwnd(void); /* d3d11_render.c */
+static void au_bgsim_tick(void)
+{
+    static double t0;
+    static int last_ph;
+    static unsigned cyc;
+    double now;
+    int ph;
+    if (g_cfg.audio_test_bgsim <= 0)
+        return;
+    now = au_qpc_us();
+    if (t0 == 0.0)
+        t0 = now;
+    ph = (int)((uint64_t)((now - t0) / ((double)g_cfg.audio_test_bgsim * 1e6)) & 1u);
+    if (ph != last_ph) {
+        HWND h = sb_render_hwnd();
+        last_ph = ph;
+        if (ph)
+            cyc++;
+        InterlockedExchange(&g_bgsim_bg, ph);
+        if (h)
+            PostMessageA(h, WM_ACTIVATEAPP, ph ? FALSE : TRUE, 0);
+        HLOG_I("AUDIO-BGSIM (W630): %s, Zyklus %u (WM_ACTIVATEAPP %d %s)", ph ? "Hintergrund" : "Vordergrund", cyc,
+               ph ? 0 : 1, h ? "gepostet" : "ohne Fenster");
+    }
+}
+
 static void ring_init(void)
 {
     if (!g_ring_init) {
@@ -375,6 +483,24 @@ static uint64_t ring_consumed(void)
     uint64_t n;
     EnterCriticalSection(&g_ring_cs);
     n = g_ring_total - g_ring_n;
+    LeaveCriticalSection(&g_ring_cs);
+    return n;
+}
+
+/* W630: die aeltesten n Frames verwerfen (mindestens keep bleiben stehen), Rueckgabe verworfen. Zaehlt als
+ * gelesen (ring_consumed bleibt die Position im Mischstrom). */
+static LONG ring_drop(LONG n, LONG keep)
+{
+    if (!g_ring_init || !g_ring || n <= 0)
+        return 0;
+    EnterCriticalSection(&g_ring_cs);
+    if (n > g_ring_n - keep)
+        n = g_ring_n - keep;
+    if (n > 0) {
+        g_ring_rd = (LONG)(((int64_t)g_ring_rd + n) % RING_FRAMES);
+        g_ring_n -= n;
+    } else
+        n = 0;
     LeaveCriticalSection(&g_ring_cs);
     return n;
 }
@@ -557,6 +683,8 @@ static DWORD WINAPI au_wa_thread(LPVOID p)
     LARGE_INTEGER diag_freq;
     int coinited = 0;
     static au32 wano; /* Drossel fuer "kein Geraet" */
+    static HANDLE wa_tm; /* W630: Wartezeitgeber dieses Threads */
+    static float nul_buf[4096 * 2]; /* W630 TEST: Ziel der Null-Ausgabe (Stereo float) */
     (void)p;
     QueryPerformanceFrequency(&diag_freq);
     if (g_cfg.audio_low_latency)
@@ -597,7 +725,29 @@ static DWORD WINAPI au_wa_thread(LPVOID p)
         int16_t curx[4] = { 0, 0, 0, 0 }, nxtx[4] = { 0, 0, 0, 0 }; /* W356 Surround */
         DWORD chmask = 0;
         int primed = 0;
+        /* W630: Null-Ausgabe (TEST), Regelung, Aus-/Einblenden beim Ruecksetzen */
+        const int nul = g_cfg.audio_null_out != 0;
+        double nul_t0 = 0.0, lat_last = 0.0, lat_diag_next = 0.0, step_eff = 1.0;
+        unsigned nul_under = 0;
+        int lat_init = 0, fade_dir = 0;
+        UINT32 fade_pos = 0, fade_len = 96;
+        LONG pend_drop = 0;
 
+        if (nul) { /* W630 TEST: simuliertes Geraet 48 kHz Stereo float, Uhr = QPC * (1 + audio_null_ppm) */
+            rate = 48000;
+            ch = 2;
+            bits = 32;
+            isfloat = 1;
+            bufFrames = g_cfg.audio_low_latency ? rate / 50u : rate / 5u;
+            strcpy_s(name, sizeof name, "null (test)");
+            if (!g_cfg.audio_low_latency) {
+                nul_t0 = au_qpc_us();
+                started = 1;
+            }
+            InterlockedExchange(&g_wa_ch, 2);
+            HLOG_I("audio: Null-Ausgabe (W630 TEST, ohne Ton): %u Hz, Puffer %u Frames, Uhr %+d ppm", rate, bufFrames,
+                   g_cfg.audio_null_ppm);
+        } else
         { /* A7B: Header-Fenster fuers Setup (COM validiert Image-Header) */
             int htok = au_hdr_to_loader();
             __try {
@@ -728,7 +878,7 @@ static DWORD WINAPI au_wa_thread(LPVOID p)
             }
         }
         step = (double)MIXRATE / (double)rate;
-        if ((g_cfg.audio_sync_diag || g_cfg.audio_bink_delay) && SUCCEEDED(cli->lpVtbl->GetService(
+        if (!nul && (g_cfg.audio_sync_diag || g_cfg.audio_bink_delay) && SUCCEEDED(cli->lpVtbl->GetService(
                 cli, &kIID_AudioClock, (void **)&clock)))
             clock->lpVtbl->GetFrequency(clock, &clock_freq);
         InterlockedExchange(&g_wa_ready, 1);
@@ -736,6 +886,20 @@ static DWORD WINAPI au_wa_thread(LPVOID p)
         for (;;) {
             UINT32 pad = 0, avail, f;
             BYTE *dst = NULL;
+            if (nul) { /* W630 TEST: Fuellstand des simulierten Geraets aus seiner Uhr */
+                hr = S_OK;
+                pad = 0;
+                if (started) {
+                    double spd = (double)rate * (1.0 + g_cfg.audio_null_ppm * 1e-6);
+                    double played = (au_qpc_us() - nul_t0) * 1e-6 * spd;
+                    if (played > (double)submitted) { /* leer gelaufen: Geraeteuhr wartet auf Daten */
+                        nul_t0 += (played - (double)submitted) / spd * 1e6;
+                        played = (double)submitted;
+                        nul_under++;
+                    }
+                    pad = (UINT32)(submitted - (UINT64)played);
+                }
+            } else
             hr = cli->lpVtbl->GetCurrentPadding(cli, &pad);
             if (hr == AUDCLNT_E_DEVICE_INVALIDATED)
                 break;
@@ -780,7 +944,8 @@ static DWORD WINAPI au_wa_thread(LPVOID p)
                 }
                 if (g_cfg.audio_sync_diag && tick >= next_diag) {
                     REFERENCE_TIME latency = 0;
-                    cli->lpVtbl->GetStreamLatency(cli, &latency);
+                    if (cli)
+                        cli->lpVtbl->GetStreamLatency(cli, &latency);
                     HLOG_I("AVSYNC device: pad_ms=%.3f ring_ms=%.3f stream_ms=%.3f under=%u",
                            1000.0 * pad / rate, 1000.0 * ring_count() / MIXRATE,
                            (double)latency / 10000.0, g_stat_wa_under);
@@ -797,10 +962,66 @@ static DWORD WINAPI au_wa_thread(LPVOID p)
                     next_diag = tick + 1000;
                 }
             }
+            step_eff = step;
+            { /* W630: Gesamt-Fuellstand (Ring + Geraetepuffer, Mischer-Frames) messen und regeln */
+                double now_us = au_qpc_us();
+                LONG rn = ring_count();
+                double q = (double)rn + (double)pad * MIXRATE / rate;
+                if (!lat_init) {
+                    UINT32 dev_t = g_cfg.audio_low_latency ? rate * 30u / 1000u : bufFrames;
+                    if (dev_t > bufFrames)
+                        dev_t = bufFrames;
+                    au_lat_init(&g_lat,
+                                (double)dev_t * MIXRATE / rate + (g_cfg.audio_low_latency ? MIXRATE / 200.0 : (double)MIXCHUNK),
+                                MIXRATE * (g_cfg.audio_low_latency ? 0.040 : 0.060), MIXRATE);
+                    InterlockedExchange(&g_lat_tgt_us, (LONG)(g_lat.target * 1e6 / MIXRATE));
+                    InterlockedExchange(&g_lat_on, 1);
+                    lat_init = 1;
+                    lat_last = now_us;
+                    fade_len = rate / 500u; /* 2 ms */
+                    HLOG_I("AUDIO-LAT (W630): audio_lat_ctl=%d Ziel %.1f ms (Geraet %.1f ms), Ruecksetzen ab +%.0f ms",
+                           g_cfg.audio_lat_ctl, g_lat.target * 1000.0 / MIXRATE, 1000.0 * dev_t / rate,
+                           g_lat.band * 1000.0 / MIXRATE);
+                }
+                if (g_cfg.audio_lat_ctl && started) {
+                    UINT32 drop = au_lat_step(&g_lat, q, (double)rn, (now_us - lat_last) * 1e-6);
+                    if (drop && !fade_dir) {
+                        pend_drop = (LONG)drop;
+                        fade_dir = -1;
+                        fade_pos = 0;
+                        if (g_lat.trims <= 50u || g_lat.trims % 100u == 0u)
+                            HLOG_I("AUDIO-LAT (W630): Ruecksetzen %u: %.1f ms ueberzaehlig verworfen (Fuellstand %.1f ms, "
+                                   "Ziel %.1f ms, Mischer-Rueckstand %.1f ms)",
+                                   g_lat.trims, drop * 1000.0 / MIXRATE, q * 1000.0 / MIXRATE,
+                                   g_lat.target * 1000.0 / MIXRATE, InterlockedCompareExchange(&g_mix_lag_us, 0, 0) / 1000.0);
+                    }
+                    step_eff = step * g_lat.ratio;
+                } else if (q > g_lat.max_q)
+                    g_lat.max_q = q;
+                lat_last = now_us;
+                InterlockedExchange(&g_lat_q_us, (LONG)(q * 1e6 / MIXRATE));
+                InterlockedExchange(&g_lat_ring_us, (LONG)(rn * 1e6 / MIXRATE));
+                InterlockedExchange(&g_lat_ppm, (LONG)au_lat_ppm(&g_lat));
+                InterlockedExchange(&g_lat_trims, (LONG)g_lat.trims);
+                if (nul && started)
+                    InterlockedExchange(&g_output_latency_ms, (LONG)(q * 1000.0 / MIXRATE + 0.5));
+                if (g_cfg.audio_lat_diag && now_us >= lat_diag_next) {
+                    LONG lag = InterlockedExchange(&g_mix_lag_max_us, 0);
+                    HLOG_I("AUDIOLAT t=%.1f q_ms=%.2f ring_ms=%.2f pad_ms=%.2f lag_ms=%.2f total_ms=%.2f ppm=%.0f trims=%u "
+                           "drop_ms=%ld resync=%ld under=%u dev_under=%u bg=%ld",
+                           now_us * 1e-6, q * 1000.0 / MIXRATE, rn * 1000.0 / MIXRATE, 1000.0 * pad / rate, lag / 1000.0,
+                           q * 1000.0 / MIXRATE + lag / 1000.0, au_lat_ppm(&g_lat), g_lat.trims,
+                           InterlockedCompareExchange(&g_lat_drop_ms, 0, 0), InterlockedCompareExchange(&g_mix_resyncs, 0, 0),
+                           g_stat_wa_under, nul_under, InterlockedCompareExchange(&g_bgsim_bg, 0, 0));
+                    lat_diag_next = now_us + 1e6;
+                }
+            }
             if (g_cfg.audio_low_latency) {
                 UINT32 target = rate * 30u / 1000u;
                 LONG source = ring_count() - 2;
-                UINT32 ready = source > 0 ? (UINT32)((uint64_t)source * rate / MIXRATE) : 0;
+                UINT32 ready = source <= 0 ? 0
+                    : g_cfg.audio_lat_ctl ? (UINT32)((double)source / step_eff)
+                                          : (UINT32)((uint64_t)source * rate / MIXRATE);
                 UINT32 room = pad < target ? target - pad : 0;
                 if (avail > room) avail = room;
                 if (avail > ready) avail = ready;
@@ -811,11 +1032,15 @@ static DWORD WINAPI au_wa_thread(LPVOID p)
                 }
             }
             if (!avail) {
-                Sleep(g_cfg.audio_low_latency ? 1 : 8);
+                au_wait_us(&wa_tm, g_cfg.audio_low_latency ? 1000.0 : 8000.0, g_cfg.audio_lat_ctl);
                 continue;
             }
             if (avail > 4096)
                 avail = 4096;
+            if (nul) {
+                dst = (BYTE *)nul_buf;
+                hr = S_OK;
+            } else
             hr = rc->lpVtbl->GetBuffer(rc, avail, &dst);
             if (hr == AUDCLNT_E_DEVICE_INVALIDATED)
                 break;
@@ -843,7 +1068,25 @@ static DWORD WINAPI au_wa_thread(LPVOID p)
                 float fr = (cur[1] + (nxt[1] - cur[1]) * (float)frac) / 32768.0f;
                 /* Diagnostic 2 exercises the actual device queue silently;
                  * capture and all sample/cursor accounting stay unchanged. */
+                float fg = 1.0f;
                 if (g_cfg.audio_sync_diag == 2) fl = fr = 0.0f;
+                if (fade_dir) { /* W630: Ruecksetzen - 2 ms aus, Ueberzaehliges verwerfen, 2 ms ein */
+                    fg = fade_dir < 0 ? 1.0f - (float)fade_pos / (float)fade_len : (float)fade_pos / (float)fade_len;
+                    if (++fade_pos >= fade_len) {
+                        fade_pos = 0;
+                        if (fade_dir < 0) {
+                            LONG d = ring_drop(pend_drop, 64);
+                            static LONG drop_frames;
+                            drop_frames += d;
+                            InterlockedExchange(&g_lat_drop_ms, (LONG)((int64_t)drop_frames * 1000 / MIXRATE));
+                            pend_drop = 0;
+                            fade_dir = 1;
+                        } else
+                            fade_dir = 0;
+                    }
+                    fl *= fg;
+                    fr *= fg;
+                }
                 if (surr) {
                     float f6[6];
                     int c;
@@ -851,11 +1094,11 @@ static DWORD WINAPI au_wa_thread(LPVOID p)
                     f6[1] = fr;
                     for (c = 0; c < 4; c++)
                         f6[2 + c] = g_cfg.audio_sync_diag == 2 ? 0.0f
-                                                                : (curx[c] + (nxtx[c] - curx[c]) * (float)frac) / 32768.0f;
+                                                                : fg * (curx[c] + (nxtx[c] - curx[c]) * (float)frac) / 32768.0f;
                     wa_put_frame6(&dst, f6, ch, bits, isfloat);
                 } else
                 wa_put_frame(&dst, fl, fr, ch, bits, isfloat);
-                frac += step;
+                frac += step_eff;
                 while (frac >= 1.0) {
                     int16_t s[2], sx[4];
                     frac -= 1.0;
@@ -873,21 +1116,28 @@ static DWORD WINAPI au_wa_thread(LPVOID p)
                 }
             }
             }
-            hr = rc->lpVtbl->ReleaseBuffer(rc, avail, 0);
+            hr = nul ? S_OK : rc->lpVtbl->ReleaseBuffer(rc, avail, 0);
             if (SUCCEEDED(hr)) submitted += avail;
             if (hr == AUDCLNT_E_DEVICE_INVALIDATED)
                 break;
             if (!started && SUCCEEDED(hr)) {
                 /* Start only after the first real chunk has been submitted.
                  * No initial device-clock gap and no discarded source audio. */
-                if (FAILED(cli->lpVtbl->Start(cli))) break;
+                if (nul)
+                    nul_t0 = au_qpc_us();
+                else if (FAILED(cli->lpVtbl->Start(cli))) break;
                 started = 1;
             }
-            Sleep(g_cfg.audio_low_latency ? 1 : 5);
+            au_wait_us(&wa_tm, g_cfg.audio_low_latency ? 1000.0 : 5000.0, g_cfg.audio_lat_ctl);
         }
         InterlockedExchange(&g_wa_ready, 0);
         InterlockedExchange(&g_wa_ch, 0); /* W356 */
         InterlockedExchange(&g_output_latency_ms, 0);
+        InterlockedExchange(&g_lat_on, 0); /* W630: neues Geraet -> neues Ziel */
+        if (nul) { /* W630 TEST: Null-Ausgabe endet nie regulaer */
+            Sleep(2000);
+            continue;
+        }
         cli->lpVtbl->Stop(cli);
         if (clock) clock->lpVtbl->Release(clock);
         rc->lpVtbl->Release(rc);
@@ -914,6 +1164,56 @@ static void au_ensure_wasapi(void)
     else if (hlog_throttle(&wfail))
         HLOG_W("audio: WASAPI-Thread nicht erstellbar (GLE=%lu), still weiter",
                GetLastError());
+}
+
+/* W630: Fensterwechsel (WM_ACTIVATEAPP, render_winmode.c) - nur Diagnose, die Regelung braucht keinen Sonderfall. */
+void audio_focus_event(int active)
+{
+    LONG n = InterlockedIncrement(active ? &g_au_focus_n1 : &g_au_focus_n0);
+    if (!au_live_ring())
+        return;
+    if (n <= 20 || n % 50 == 0)
+        HLOG_I("AUDIO-LAT (W630): Fenster %s (%ld.), Fuellstand %.1f ms (Ziel %.1f ms), Mischer-Rueckstand %.1f ms, "
+               "Ruecksetzen bisher %ld",
+               active ? "aktiv" : "inaktiv", n, InterlockedCompareExchange(&g_lat_q_us, 0, 0) / 1000.0,
+               InterlockedCompareExchange(&g_lat_tgt_us, 0, 0) / 1000.0,
+               InterlockedCompareExchange(&g_mix_lag_us, 0, 0) / 1000.0, InterlockedCompareExchange(&g_lat_trims, 0, 0));
+}
+
+/* W630: F11 info.txt "audio:" und Log-Zeile (nur Zahlen/Zustaende). */
+int audio_lat_diag_line(char *o, int cap)
+{
+    const char *out = g_cfg.audio_live == 2 ? "winmm"
+        : au_live_ring() ? (g_cfg.audio_null_out && g_cfg.audio_live != 1 ? "null (test)"
+                            : InterlockedCompareExchange(&g_wa_ch, 0, 0) > 0 ? "wasapi" : "wasapi (no device)")
+                         : "off";
+    if (!o || cap < 2)
+        return 0;
+    if (!au_live_ring() || !InterlockedCompareExchange(&g_lat_on, 0, 0)) {
+        _snprintf_s(o, (size_t)cap, _TRUNCATE, "output=%s (no live queue) latency_control=%s", out,
+                    g_cfg.audio_lat_ctl ? "on" : "off");
+        return 1;
+    }
+    _snprintf_s(o, (size_t)cap, _TRUNCATE,
+                "output=%s latency_ms=%lu queue_ms=%.1f target_ms=%.1f max_queue_ms=%.1f ring_ms=%.1f drift_ppm=%+ld "
+                "resets=%ld dropped_ms=%ld mixer_lag_ms=%.1f mixer_resyncs=%ld skipped_ms=%ld underruns=%lu "
+                "focus_changes=%ld/%ld latency_control=%s",
+                out, (unsigned long)audio_output_latency_ms(), InterlockedCompareExchange(&g_lat_q_us, 0, 0) / 1000.0,
+                InterlockedCompareExchange(&g_lat_tgt_us, 0, 0) / 1000.0, g_lat.max_q * 1000.0 / MIXRATE,
+                InterlockedCompareExchange(&g_lat_ring_us, 0, 0) / 1000.0, InterlockedCompareExchange(&g_lat_ppm, 0, 0),
+                InterlockedCompareExchange(&g_lat_trims, 0, 0), InterlockedCompareExchange(&g_lat_drop_ms, 0, 0),
+                InterlockedCompareExchange(&g_mix_lag_us, 0, 0) / 1000.0, InterlockedCompareExchange(&g_mix_resyncs, 0, 0),
+                InterlockedCompareExchange(&g_mix_skip_ms, 0, 0), (unsigned long)g_stat_wa_under,
+                InterlockedCompareExchange(&g_au_focus_n0, 0, 0), InterlockedCompareExchange(&g_au_focus_n1, 0, 0),
+                g_cfg.audio_lat_ctl ? "on" : "off");
+    return 1;
+}
+
+static void audio_lat_log(void)
+{
+    char ln[512];
+    if (au_live_ring() && audio_lat_diag_line(ln, (int)sizeof ln))
+        HLOG_I("AUDIO-LAT (W630): %s", ln);
 }
 
 /* ---------- Mixer ---------- */
@@ -1028,7 +1328,7 @@ void au_complete_due(audio_voice_t *v, int all, au32 st)
     }
 }
 
-/* W568 LOC-SHEEPDOG-BUZZ (#145, loc_audio_fpos, nur LoC): Abspielkopf eines Puffers in double statt float. Die Daten
+/* W568 LOC-SHEEPDOG-BUZZ (#145, nur LoC): Abspielkopf eines Puffers in double statt float. Die Daten
  * liegen bereits in 44,1 kHz vor (Sheepdog-Motor E07: 147168 Frames); ab 2^17 Frames hat float nur 1/64 Frame
  * Aufloesung, der Schritt (Tonhoehe) wird je Zweierpotenz-Bereich anders gerundet: Leerlauf 0,588 -> 0,594 (+20 Cent)
  * im letzten Schleifenteil, alle 4,8 s ein Tonhoehensprung; RPC-Tonhoehe nur in 1/64-Stufen (bis 46 Cent). Gleiche
@@ -1042,9 +1342,9 @@ static int au_fetch_data_d(audio_voice_t *v, float g, float *l, float *r, float 
     float smpfr;
     if (v->step_mul != 1.0f && v->step_mul > 0.0f)
         step *= v->step_mul;
-    if (g_cfg.audio_loop_fix && !v->looping)
+    if (!v->looping)
         lo_end = v->datalen;
-    if (g_cfg.audio_loop_fix && lo_end > v->datalen)
+    if (lo_end > v->datalen)
         lo_end = v->datalen;
     if (step <= 0.0)
         step = 1.0;
@@ -1076,7 +1376,7 @@ static int au_fetch_data_d(audio_voice_t *v, float g, float *l, float *r, float 
         *hx = 1;
     }
     fpos += step;
-    if (v->loop_len && (v->looping || !g_cfg.audio_oneshot_fix) && (au32)fpos >= v->loop_start + v->loop_len)
+    if (v->loop_len && v->looping && (au32)fpos >= v->loop_start + v->loop_len)
         fpos = (double)v->loop_start + fmod(fpos - (double)v->loop_start, (double)v->loop_len);
     v->playhead = (au32)fpos;
     v->play_frac = (float)(fpos - (double)v->playhead);
@@ -1098,7 +1398,7 @@ static void au_render_voice(audio_voice_t *v, au32 n, int bink_start_ready)
     int eon = 0;
     float dg = 1.0f, da = 1.0f, sg[4] = { 0.0f, 0.0f, 0.0f, 0.0f }; /* W356 Direktpfad, Surround-Ecken */
     int hrtf = 0, quad = 0;
-    int dpos = g_sba_loc && g_cfg.loc_audio_fpos; /* W568 (#145): Abspielkopf in double, nur LoC */
+    int dpos = g_sba_loc; /* W568 (#145): Abspielkopf in double, nur LoC */
     au32 nr = 0; /* W356: gerenderte Frames (HRTF-Block) */
     /* W102 (audio_filter): DLS2-Tiefpass; Koeffizient fuer 2x MIXRATE */
     int flt = g_cfg.audio_filter && v->flt_mode == 1 && v->flt_n;
@@ -1145,7 +1445,8 @@ static void au_render_voice(audio_voice_t *v, au32 n, int bink_start_ready)
         g = 0.0f; /* W343 DIAG(PITCH) Solo: nur Stimmen mit wechselndem Pitch (Motor) hoerbar, Ablauf unveraendert */
     { /* W303 AUDIO-VOLUME: Nutzerlautstaerke (Kategorie x Gesamt), laufend aus g_cfg (ESC wirkt
        * sofort). Alle Regler 100 = Original: keine Rechnung, keine Multiplikation (bitgleich). */
-        int vm = g_cfg.volume_master, vmu = g_cfg.volume_music, vs = g_cfg.volume_sfx, vv = g_cfg.volume_voice;
+        int vm = g_au_user_mute ? 0 : g_cfg.volume_master, vmu = g_cfg.volume_music, vs = g_cfg.volume_sfx,
+            vv = g_cfg.volume_voice; /* W633: ESC "Ton" aus = stumm wie Gesamt 0 (Standard 0: unveraendert) */
         if (!avol_all100(vm, vmu, vs, vv)) {
             /* Bink-Filmton = nur Gesamt; Streams mono = Sprache, sonst Musik (die 6-kanaligen
              * 3D-Streams 0x1071F8 landen damit auch bei Musik - bekannte Unschaerfe); Rest Effekte */
@@ -1191,7 +1492,7 @@ static void au_render_voice(audio_voice_t *v, au32 n, int bink_start_ready)
                 l *= k;
                 r *= k;
             }
-        } else if (v->data && v->datalen && dpos) { /* W568: LoC-Abspielkopf in double (loc_audio_fpos) */
+        } else if (v->data && v->datalen && dpos) { /* W568: LoC-Abspielkopf in double */
             if (au_fetch_data_d(v, g, &l, &r, xs, &hx) != 1)
                 break;
             have = 1;
@@ -1206,9 +1507,9 @@ static void au_render_voice(audio_voice_t *v, au32 n, int bink_start_ready)
                 step *= v->step_mul; /* W348: Doppler x EF-Pitch */
             float fpos = (float)v->playhead + v->play_frac;
             au32 lo_end = v->loop_len ? v->loop_start + v->loop_len : v->datalen;
-            if (g_cfg.audio_loop_fix && !v->looping)
+            if (!v->looping)
                 lo_end = v->datalen; /* W89: Einmal-Ton bis Datenende */
-            if (g_cfg.audio_loop_fix && lo_end > v->datalen)
+            if (lo_end > v->datalen)
                 lo_end = v->datalen; /* W89: sonst haengt er still in PLAYING */
             au32 smp0, smp1;
             float smpfr;
@@ -1243,13 +1544,13 @@ static void au_render_voice(audio_voice_t *v, au32 n, int bink_start_ready)
                     hx = 1;
                 }
                 fpos += step;
-                /* W95 (audio_oneshot_fix): Loop-Wrap nur bei Schleife. Das
+                /* W95: Loop-Wrap nur bei Schleife. Das
                  * Spiel setzt die Loop-Region bei JEDEM Ton auf die volle
                  * Laenge (0x107C71) und spielt Einmal-Toene mit Play(0). Der
                  * Wrap hier sprang vor dem Ende-Check (lo_end) zurueck ->
                  * kein Einmal-Ton erreichte je das Datenende (W95_d1:
                  * ends=0, 45-64 Stimmen dauerhaft aktiv, Pool voll). */
-                if (v->loop_len && (v->looping || !g_cfg.audio_oneshot_fix) &&
+                if (v->loop_len && v->looping &&
                     (au32)fpos >= v->loop_start + v->loop_len)
                     fpos = (float)v->loop_start + fmodf(fpos - (float)v->loop_start, (float)v->loop_len);
                 v->playhead = (au32)fpos;
@@ -1586,16 +1887,37 @@ extern volatile LONGLONG g_aul_wait_q, g_aul_wait_max_q, g_aul_hold_q, g_aul_hol
 extern volatile LONG g_aul_wait_n, g_aul_hold_n, g_aul_yield_n;
 extern volatile LONGLONG g_aul_sb_q, g_aul_sb_max_q;
 extern volatile LONG g_aul_sb_n;
+/* W633 ESC-SIMPLE: Lautstaerke und "Ton aus" aus dem ESC-Menue wirken im naechsten Mischblock (Stimmen lesen g_cfg
+ * bzw. g_au_user_mute laufend). Je Aenderung eine Logzeile mit Mischblock und Mitschnitt-Position (audio.wav-Bytes),
+ * damit sich "wirkt live" am Mitschnitt belegen laesst. Keine Aenderung = keine Zeile. */
+static void au_vol_watch(au32 mix_n)
+{
+    static int last[5] = { -1, -1, -1, -1, -1 };
+    int now[5];
+    now[0] = g_cfg.volume_master;
+    now[1] = g_cfg.volume_music;
+    now[2] = g_cfg.volume_sfx;
+    now[3] = g_cfg.volume_voice;
+    now[4] = g_au_user_mute ? 1 : 0;
+    if (memcmp(now, last, sizeof now) == 0)
+        return;
+    if (last[0] >= 0)
+        HLOG_I("AUDIO-VOL: live gesamt=%d musik=%d effekte=%d sprache=%d stumm=%d (Mischblock %llu, audio.wav %lu Bytes)",
+               now[0], now[1], now[2], now[3], now[4], (unsigned long long)(g_mixed_total / (mix_n ? mix_n : 1u)),
+               (unsigned long)g_wav_bytes);
+    memcpy(last, now, sizeof now);
+}
+
 static DWORD WINAPI au_mix_thread(LPVOID p)
 {
     LARGE_INTEGER qpf, last, now;
     /* Audio block granularity only: game ticks and all guest clocks stay
      * unchanged. 220 samples are paced at their exact 44100 Hz duration. */
-    const au32 mix_n = (g_cfg.audio_live == 1 && g_cfg.audio_low_latency)
+    const au32 mix_n = (au_live_ring() && g_cfg.audio_low_latency)
         ? MIXRATE / 200u : MIXCHUNK;
     const au32 lock_window = (10u * MIXRATE + mix_n - 1u) / mix_n;
     (void)p;
-    if (g_cfg.audio_live == 1 && g_cfg.audio_low_latency) {
+    if (au_live_ring() && g_cfg.audio_low_latency) {
         ULONGLONG deadline = GetTickCount64() + 2000;
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
         /* Prepare the endpoint before starting the mixer clock. Otherwise
@@ -1660,7 +1982,13 @@ static DWORD WINAPI au_mix_thread(LPVOID p)
         }
         if (au_was_paused) {
             /* W188 GAME-MENU: Pause - Stille ausgeben, keine Stimme rueckt vor (Positionen, Notifies und
-             * Stream-Pakete stehen), die Live-Ausgabe bleibt versorgt. */
+             * Stream-Pakete stehen), die Live-Ausgabe bleibt versorgt.
+             * W612 SKIN-AUTHENTIC: nur die Menuetoene des Overlays (interne Stimmen 9010..9015, audio_ui_play-Slots
+             * 10..15) laufen weiter - das ESC-Menue haelt das Spiel an, seine Toene sollen trotzdem klingen. */
+            audio_voice_t *v;
+            for (v = g_voices; v; v = v->next)
+                if (v->id >= 9010u && v->id < 9016u)
+                    au_render_voice(v, mix_n, 1);
         } else if (g_cfg.audio_mix_yield) {
             /* PERF(PERF-TICK,W168): jede Stimme genau einmal je Durchgang (mix_pass); wartet ein anderer
              * Thread auf au_lock, nach der laufenden Stimme abgeben und danach die Liste von vorn durchgehen
@@ -1824,7 +2152,7 @@ static DWORD WINAPI au_mix_thread(LPVOID p)
             v = (int)(s * 32767.0f);
             g_outbuf[i] = (int16_t)v;
         }
-        if (g_cfg.audio_live == 1) { /* A7B: WASAPI (neu, Default) */
+        if (au_live_ring()) { /* A7B: WASAPI (neu, Default) */
             if (g_mixx)
                 ring_write6(g_out6, mix_n); /* W356 Surround */
             else
@@ -1842,10 +2170,12 @@ static DWORD WINAPI au_mix_thread(LPVOID p)
                 au_wav_write_header();
             }
         }
+        au_vol_watch(mix_n); /* W633 */
         g_mixed_total += mix_n;
         g_stat_out += mix_n * 2u;
         if ((g_mixed_total % (MIXRATE * 60u)) < mix_n) { /* alle ~60 s */
             audio_log_stats();
+            audio_lat_log(); /* W630 */
             HLOG_I("AUDIO pegel (W348): audio_limiter=%d begrenzt=%.3f%% absenkung_mittel=%.2f dB (je begrenztem Frame %.2f, max %.1f) hart_geclippt=%.4f%%", g_cfg.audio_limiter,
                    g_stat_out ? 200.0 * (double)g_stat_lim / (double)g_stat_out : 0.0,
                    g_stat_out ? 2.0 * g_stat_lim_db / (double)g_stat_out : 0.0, g_stat_lim ? g_stat_lim_db / (double)g_stat_lim : 0.0,
@@ -1864,12 +2194,37 @@ static DWORD WINAPI au_mix_thread(LPVOID p)
         }
         /* Pace the selected audio block at the unchanged sample rate. */
         QueryPerformanceCounter(&now);
+        au_bgsim_tick(); /* W630 TEST (audio_test_bgsim) */
         {
+            static HANDLE mix_tm; /* W630: Wartezeitgeber des Mischers */
             LONGLONG want =
                 last.QuadPart + qpf.QuadPart * mix_n / MIXRATE;
             LONGLONG diff = want - now.QuadPart;
             LONG ms =
                 (LONG)(diff * 1000 / (qpf.QuadPart ? qpf.QuadPart : 1));
+            if (au_live_ring()) { /* W630: Rueckstand des Mischers gegen die Echtzeit (Diagnose) */
+                LONG lag = diff < 0 ? (LONG)(-diff * 1000000 / (qpf.QuadPart ? qpf.QuadPart : 1)) : 0;
+                InterlockedExchange(&g_mix_lag_us, lag);
+                if (lag > InterlockedCompareExchange(&g_mix_lag_max_us, 0, 0))
+                    InterlockedExchange(&g_mix_lag_max_us, lag);
+            }
+            if (g_cfg.audio_lat_ctl && au_live_ring()) {
+                /* W630: mehr als 200 ms Rueckstand nicht im Schwall nachholen - die Mischer-Zeit springt (der
+                 * Ausgabe-Thread haette den Schwall ohnehin als Verzoegerung im Ring); Warten auf dem
+                 * hochaufloesenden Zeitgeber (Windows 11 vergroebert Sleep bei minimiertem Fenster). */
+                if (-diff > qpf.QuadPart / 5) {
+                    InterlockedIncrement(&g_mix_resyncs);
+                    InterlockedExchangeAdd(&g_mix_skip_ms, (LONG)(-diff * 1000 / (qpf.QuadPart ? qpf.QuadPart : 1)));
+                    want = now.QuadPart;
+                    diff = 0;
+                }
+                last.QuadPart = want;
+                if (diff > 0)
+                    au_wait_us(&mix_tm, (double)diff * 1e6 / (double)(qpf.QuadPart ? qpf.QuadPart : 1), 1);
+                else if (g_cfg.audio_test_bgsim_hr && InterlockedCompareExchange(&g_bgsim_bg, 0, 0))
+                    au_wait_us(&mix_tm, 1000.0, 1); /* TEST: Mischer kommt nicht nach (wie alt) -> Rueckstand, Schwall, Regelung */
+                continue;
+            }
             last.QuadPart = want;
             if (ms < 1)
                 ms = 1;
@@ -1878,7 +2233,7 @@ static DWORD WINAPI au_mix_thread(LPVOID p)
             /* WinMM-Flusskontrolle: nicht schneller als Abspiel */
             if (g_wo_ok == 1 && g_wo_queued >= WO_NBUF)
                 ms = 15;
-            Sleep((DWORD)ms);
+            au_wait_us(&mix_tm, ms * 1000.0, 0); /* = Sleep(ms); W630 TEST: im simulierten Hintergrund grob */
         }
     }
     return 0;

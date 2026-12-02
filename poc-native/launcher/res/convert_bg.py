@@ -8,7 +8,7 @@ Ziel:    res/bg_nutzer.png   (8-bit-Graustufen-PNG, gleiche Groesse;
          byte-identisch reproduzierbar: convert_bg.py aus dem WebP)
 
 Der Launcher laedt das PNG seit W535 AVVT als Datei res/launcher_bg.png neben
-sb_launcher.exe (Build: CMake-POST_BUILD, Release: make_alpha.py; vorher
+Steelbound.exe (Build: CMake-POST_BUILD, Release: make_alpha.py; vorher
 Ressource IDR_BG) und dekodiert es zur Laufzeit per WIC (Windows-Bordmittel, kein WebP-Codec
 noetig). Ausbleichen/Abdunkeln und Zuschnitt (fuellen ohne Strecken) macht
 der Launcher selbst (launcher_gui.c: bg_scaled), das PNG bleibt unveraendert
@@ -33,7 +33,7 @@ def main(argv):
     if im.size != (1672, 941):
         print("Hinweis: unerwartete Groesse", im.size)
     # W535 AVVT: wieder normal komprimiert (optimize, byte-identisch zum LFS-PNG 08df9bad...). Das PNG liegt
-    # seit W535 nicht mehr als Ressource in sb_launcher.exe, sondern als Datei res/launcher_bg.png neben der EXE
+    # seit W535 nicht mehr als Ressource in Steelbound.exe, sondern als Datei res/launcher_bg.png neben der EXE
     # (CMake-POST_BUILD, make_alpha.py). W534 hatte es unkomprimiert eingebettet (.rsrc-Entropie 7,99 -> 2,04).
     im.convert("L").save(dst, optimize=True)
     print("ok:", dst, os.path.getsize(dst), "Bytes", im.size)

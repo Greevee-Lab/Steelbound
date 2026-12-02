@@ -11,7 +11,7 @@ extern "C" {
 
 /* --- Eingabe-Profile (*.ini im Client-Ordner profiles/) --------------- */
 /* Namen ohne Endung, alphabetisch. Rueckgabe = Anzahl (0 = keine).
- * Fehlt der Ordner, ist das kein Fehler (nur Legacy). */
+ * Fehlt der Ordner, ist das kein Fehler (Client: eingebautes keyboard_default). */
 int lctrl_input_profiles(const char *client_dir, char names[][64], int max);
 /* Pfad profiles/<name>.ini im Client-Ordner. 0 = ok, 1 = ungueltig. */
 int lctrl_input_profile_path(const char *client_dir, const char *name,
@@ -113,6 +113,7 @@ int lctrl_pad_first(lctrl_pad_t *out);
 const char *lctrl_pad_button_name(unsigned bit);
 /* Live-Zeile: Sticks -1..+1, Trigger 0..1, Tasten. */
 void lctrl_pad_format(const lctrl_pad_t *p, char *out, size_t cap);
+void lctrl_pad_format_keys(const lctrl_pad_t *p, char *out, size_t cap); /* W632: nur Tasten, ohne Rohwerte */
 /* Neu gedrueckte Taste (Flanke prev -> cur, Trigger ab 50 %).
  * 1 = gefunden (Name in name, z. B. "A", "DU", "LT"), 0 = nichts. */
 int lctrl_pad_new_press(const lctrl_pad_t *prev, const lctrl_pad_t *cur,

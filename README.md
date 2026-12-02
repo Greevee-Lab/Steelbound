@@ -36,7 +36,7 @@ Thank you! ☕
 1. **Download** the latest `Steelbound-*-win32.zip` from the
    [Releases](../../releases) page and
    unpack it into a new, empty folder.
-2. **Start `sb_launcher.exe`** and, on the **Play** page under **Set up your
+2. **Start `Steelbound.exe`** and, on the **Play** page under **Set up your
    game**, choose **your own disc image** of Steel Battalion as `.iso` or
    `.xiso` (Europe/PAL; USA/NTSC-U is experimental), then press **Check**.
 3. **Play:** press **LAUNCH GAME**.
@@ -72,7 +72,7 @@ is made for modest hardware – it runs fine on an 11-year-old laptop.
 ### Windows may warn on first start
 
 Windows Defender SmartScreen may show **“Windows protected your PC”** the
-first time you start `sb_launcher.exe`. Click **More info → Run anyway**.
+first time you start `Steelbound.exe`. Click **More info → Run anyway**.
 The reason: Steelbound is an unsigned hobby project, and new unsigned
 programs get this warning until they are known to Windows. Code signing is
 planned. Only download Steelbound from the official
@@ -191,7 +191,7 @@ are welcome in the existing issue:
   ▶ <a href="https://youtu.be/Iln350iJGcc"><b>Watch Steelbound in action on YouTube</b></a>
 </p>
 
-- A **launcher** (`sb_launcher.exe`): pick your own game copy, configure
+- A **launcher** (`Steelbound.exe`): pick your own game copy, configure
   settings, manage texture and effect packs, then play. Online account
   functions (steelnet account, Discord sign-in) only run when you use them.
 - A **client** (`sb_ldr.exe` + `sb_emu.dll`): runs the game natively with
@@ -263,7 +263,7 @@ cmake --build poc-native/launcher/build-community --config Release
 
 ## Self-tests
 
-- `sb_launcher.exe --selftest` (for the validation tests, point the test at
+- `Steelbound.exe --selftest` (for the validation tests, point the test at
   your own copy: `SB_TEST_XBE=<…>/default.xbe`, `SB_TEST_MEDIA=<…>`)
 - `input_selftest.exe`, `render_selftest.exe`
 

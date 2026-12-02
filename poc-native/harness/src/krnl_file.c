@@ -11,6 +11,8 @@
 #include "sb_diagcore.h"  /* W434: Ordner mit Platzhaltern */
 #include "sb_lang.h"      /* W434: Meldung (de/en) */
 #include "sb_origview.h"  /* W434: Einblendung */
+#include "music_box.h"    /* W601 BOOMBOX-OWN */
+#include "sb_stage.h"     /* W579 SB-ATMOS: stage_dir */
 #include <aclapi.h>       /* W434: Selbsttest (Ordner sperren) */
 #include <sddl.h>
 #include <ctype.h>
@@ -32,7 +34,7 @@ static iso_vfs_t *g_iso;
  * auf diesen Thread (Dolby-Logo), die Soundbaenke liest das Spiel danach aus Z:.
  * Ist <hdd_root_loc>\ZCACHE nicht beschreibbar, oeffnet das Spiel also tausendfach
  * je Sekunde D:\...\bank.xsb (Log "FILE open ...bank.xsb -> xh=0x113") und haengt.
- * Hier: Schreibtest beim Start, Ersatzordner (loc_zcache_alt), Erkennung der
+ * Hier: Schreibtest beim Start, Ersatzordner, Erkennung der
  * Schleife mit einer klaren Zeile, Drosselung gleicher Oeffnungen im Log,
  * Zustand fuer den F11-Bericht. Alles nur im LoC-Profil (g_zc_pre leer bei SB). */
 static char g_zc_pre[640];          /* "<hdd_root>\ZCACHE\" (Backslashes), leer = nicht LoC */
@@ -137,11 +139,6 @@ static void zc_switch(const char *why)
     char d[640];
     DWORD e = 0;
     int k;
-    if (!g_cfg.loc_zcache_alt) {
-        HLOG_W("LOCZC: kein Ersatzordner fuer Z: (loc_zcache_alt=0, %s)", why);
-        InterlockedExchange(&g_zc_state, 3);
-        return;
-    }
     if (g_zc_state >= 2) return;
     for (k = 0; k < 2; k++) {
         if (zc_alt_dir(k, d, sizeof d) && zc_probe(d, &e)) {
@@ -674,7 +671,7 @@ void krnl_loc_save_check(void)
     ls_norm(orig);
     ls_strip(orig);
     ls_show_path(orig, g_ls_oshow, sizeof g_ls_oshow);
-    if (g_cfg.loc_save_alt && !ls_alt_dir(alt, sizeof alt, 0) && !ls_probe_drive(orig, &e)) {
+    if (!ls_alt_dir(alt, sizeof alt, 0) && !ls_probe_drive(orig, &e)) {
         ls_alt_dir(alt, sizeof alt, 1); /* erst bei Bedarf anlegen */
     }
     st = ls_resolve(orig, alt, act, sizeof act, &e, &ae, &mig, &sticky);
@@ -697,8 +694,7 @@ void krnl_loc_save_check(void)
         ls_toast(0, ls_reason(e));
     } else {
         HLOG_E("LOCSAVE: save folder '%s' is not writable (%s, Win32 %lu) and %s - pilots and settings will NOT be kept",
-               g_ls_oshow, ls_reason(e), (unsigned long)e,
-               !g_cfg.loc_save_alt ? "the fallback is off (loc_save_alt=0)" : "no fallback folder is writable either");
+               g_ls_oshow, ls_reason(e), (unsigned long)e, "no fallback folder is writable either");
         ls_toast(1, ls_reason(e));
         g_ls_toast_t = GetTickCount64();
     }
@@ -1045,6 +1041,33 @@ int krnl_read_d(const char *rel, unsigned char **buf, unsigned *len)
     return 0;
 }
 
+/* W612 SKIN-AUTHENTIC: Ausschnitt einer D:-Datei lesen (Abbild oder Ordner), z. B. eine Textur aus der 220 MB grossen
+ * LoC-media\bin\TEXTURE.bin. Nur lesend; buf vom Aufrufer, *got = gelesene Bytes (am Dateiende weniger). 0 = ok. */
+int krnl_read_d_range(const char *rel, unsigned long long off, void *buf, unsigned len, unsigned *got)
+{
+    char host[1024];
+    HANDLE h;
+    LARGE_INTEGER li;
+    DWORD g = 0;
+    if (!rel || !buf || !got) return -1;
+    *got = 0;
+    if (g_iso) {
+        uint32_t gg = 0;
+        int node = iso_vfs_lookup(g_iso, rel, NULL);
+        if (node < 0 || iso_vfs_read(g_iso, node, (uint64_t)off, buf, len, &gg) != 0) return -1;
+        *got = gg;
+        return 0;
+    }
+    _snprintf_s(host, sizeof host, _TRUNCATE, "%s\\%s", g_cfg.media_root, rel);
+    h = CreateFileA(host, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    li.QuadPart = (LONGLONG)off;
+    if (!SetFilePointerEx(h, li, NULL, FILE_BEGIN) || !ReadFile(h, buf, len, &g, NULL)) { CloseHandle(h); return -1; }
+    CloseHandle(h);
+    *got = g;
+    return 0;
+}
+
 /* W150: D:-Datei aus dem Abbild oeffnen. Log-Zeilen wie im Ordner-Modus
  * (FILE open '<pfad>' -> xh / -> FEHLER <win32>), damit Meilensteine und
  * logdiff gleich bleiben. */
@@ -1387,7 +1410,7 @@ static int sd_rel_path(u32 root, const char *name, size_t nbytes, char *out, siz
     char rel[512];
     size_t n, pn;
     char *s;
-    if (!g_cfg.save_delete_fix || !root) {
+    if (!root) {
         return 0;
     }
     re = ht_get(root);
@@ -1459,6 +1482,17 @@ static u32 open_by_attrs(u32 pAttr, u32 access, u32 share, u32 disp, u32 options
         if (xb_path_to_host_ex(as->buffer, as->length, host, sizeof host, drel,
                                sizeof drel, &is_d) != 0) {
             return X_STATUS_OBJECT_NAME_INVALID;
+        }
+        if (g_cfg.boombox_own && !(access & 0x40000000u)) { /* W601 BOOMBOX-OWN: Kassetten (SB) / ST.DB (LoC), nur lesend */
+            char mb[1024];
+            if (music_box_redirect(host, is_d, drel, mb, sizeof mb)) {
+                strcpy_s(host, sizeof host, mb);
+                goto resolved;
+            }
+        }
+        if (is_d && !(access & VFS_WRITE_MASK) && disp == X_FILE_OPEN && !(options & X_FILE_DIRECTORY_FILE) &&
+            sb_stage_redirect(drel, host, sizeof host)) { /* W579 SB-ATMOS: Stage-Datei aus stage_dir (Standard aus) */
+            goto resolved;
         }
         if (is_d && g_iso) { /* W150 ISO-DIRECT */
             return vfs_open(host, drel, access, disp, options, out_xh);
@@ -1949,7 +1983,7 @@ u32 __stdcall hle_NtClose(u32 xh)
             e->stale = NULL;
             e->stale_len = 0;
         }
-        if (e->delete_on_close && e->path[0] && !e->vfs && g_cfg.save_delete_fix) {
+        if (e->delete_on_close && e->path[0] && !e->vfs) {
             krnl_delete_on_close(xh, e);
         } else if (e->delete_on_close && e->path[0]) {
             DeleteFileA(e->path);
@@ -1982,6 +2016,13 @@ u32 __stdcall hle_NtQueryFullAttributesFile(u32 pAttr, u32 pInfo)
             xb_path_to_host_ex(as->buffer, as->length, host, sizeof host, drel,
                                sizeof drel, &is_d) != 0) {
             return X_STATUS_OBJECT_NAME_INVALID;
+        }
+        if (g_cfg.boombox_own) { /* W601 BOOMBOX-OWN: Attribute der umgelenkten Datei */
+            char mb[1024];
+            if (music_box_redirect(host, is_d, drel, mb, sizeof mb)) {
+                strcpy_s(host, sizeof host, mb);
+                is_d = 0;
+            }
         }
         if (is_d && g_iso) { /* W150 ISO-DIRECT */
             iso_vfs_stat_t vs;
@@ -2752,7 +2793,7 @@ u32 __stdcall hle_NtQuerySymbolicLinkObject(u32 xh, u32 pTarget, u32 pRetLen)
 int krnl_seek_skip(u32 xh, uint64_t off)
 {
     ht_entry_t *e;
-    if (!g_cfg.seek_cache || off >= 0x100000000ull)
+    if (off >= 0x100000000ull)
         return 0;
     e = ht_get(xh);
     if (!e || e->kind != HT_FILE || !e->seek_valid)
@@ -2763,8 +2804,6 @@ int krnl_seek_skip(u32 xh, uint64_t off)
 void krnl_seek_note(u32 xh, uint64_t off)
 {
     ht_entry_t *e;
-    if (!g_cfg.seek_cache)
-        return;
     e = ht_get(xh);
     if (!e || e->kind != HT_FILE)
         return;
@@ -2780,7 +2819,7 @@ void krnl_seek_add(u32 xh, uint64_t n)
 {
     ht_entry_t *e;
     uint64_t np;
-    if (!g_cfg.seek_cache || n == 0)
+    if (n == 0)
         return;
     e = ht_get(xh);
     if (!e || e->kind != HT_FILE || !e->seek_valid)
@@ -2796,8 +2835,6 @@ void krnl_seek_add(u32 xh, uint64_t n)
 void krnl_seek_invalidate(u32 xh)
 {
     ht_entry_t *e;
-    if (!g_cfg.seek_cache)
-        return;
     e = ht_get(xh);
     if (e && e->kind == HT_FILE)
         e->seek_valid = 0;
@@ -3245,7 +3282,6 @@ int krnl_savedelete_selftest(void)
 {
     char id1[64], id2[64], h1[700], h2[700], p[800];
     u32 n = 0, fail = 0, st, xh = 0, other = 0;
-    int fix = g_cfg.save_delete_fix;
     unsigned char del = 1;
     xb_io_status_block io;
 #define SD_CHECK(cond, what) do { n++; if (!(cond)) { fail++; HLOG_E("SAVEDELETE-SELFTEST: FEHLER %s", what); } } while (0)
@@ -3316,7 +3352,7 @@ int krnl_savedelete_selftest(void)
     sd_rmtree(h1);
     sd_rmtree(h2);
 #undef SD_CHECK
-    HLOG_I("SAVEDELETE-SELFTEST: %s (%u/%u Pruefungen, save_delete_fix=%d)", fail ? "FEHLER" : "ok", n - fail, n, fix);
+    HLOG_I("SAVEDELETE-SELFTEST: %s (%u/%u Pruefungen)", fail ? "FEHLER" : "ok", n - fail, n);
     return (int)fail;
 }
 
@@ -3403,7 +3439,7 @@ int krnl_loc_save_selftest(void)
     LS_CHECK(GetFileAttributesA(p) == INVALID_FILE_ATTRIBUTES && GetFileAttributesA(q) == INVALID_FILE_ATTRIBUTES,
              "beschreibbar: Ersatzordner unberuehrt");
     st = ls_resolve(o1, "", out, sizeof out, &e, &ae, &mig, &sticky);
-    LS_CHECK(st == 1 && sd_same(out, o1), "beschreibbar ohne Ersatzordner (loc_save_alt=0) gleich");
+    LS_CHECK(st == 1 && sd_same(out, o1), "beschreibbar ohne Ersatzordner gleich");
 
     /* 2. nicht beschreibbar (Verweigern-Eintrag), vorhandener Pilot -> Ersatzordner mit Uebernahme */
     _snprintf_s(p, sizeof p, _TRUNCATE, "%s\\TDATA\\%s\\SYSTEMLINK\\LINKUSER", o2, XB_TITLE_ID_STR);
@@ -3439,7 +3475,7 @@ int krnl_loc_save_selftest(void)
     LS_CHECK(strstr(ls_reason(ERROR_ACCESS_DENIED), "Controlled Folder Access") != NULL && ls_reason(e)[0],
              "Grund im Klartext");
     st = ls_resolve(o4, "", out, sizeof out, &e, &ae, &mig, &sticky);
-    LS_CHECK(st == 3 && sd_same(out, o4), "ohne Ersatzordner (loc_save_alt=0): nicht beschreibbar");
+    LS_CHECK(st == 3 && sd_same(out, o4), "ohne Ersatzordner: nicht beschreibbar");
     /* leerer gesperrter Ordner (TDATA nicht anlegbar): Grund = Zugriff verweigert, nicht "fehlt" */
     _snprintf_s(p, sizeof p, _TRUNCATE, "%s\\ro3_LOC", base);
     xb_mkdir_p(p);

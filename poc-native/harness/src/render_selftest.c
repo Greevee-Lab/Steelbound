@@ -27,21 +27,28 @@
 #include "sb_edition.h"
 #include "sb_texhash.h" /* W288 PACK-ZERO-TEX */
 #include "sb_atlas.h" /* W556 LOC-TEXPACK-2 */
-#include "render_interp_bb.h" /* W347 GHOST */
-#include "render_interp_camfit.h" /* W349 LOC-FRAMES-2 */
 #include "render_interp_tree.h" /* W506 ISSUE-105 */
-#include "render_interp_zft.h" /* W569 LOC-ZFIGHT */
+#include "render_interp_cam.h" /* W618 Kamera-Modell */
 #include "loc_aim_law.h" /* W376 LOC-LOCAL-AIM */
 #include "loc_smooth_math.h" /* W385 LOC-SMOOTH */
 #include "render_pace.h" /* W393 LOC-PACING */
 #include "loc_hud_math.h" /* W394 LOC-HUD-VIEW */
+#include "loc_ls_il.h" /* W613 LS-INSTANT-LOOK */
 #include "loc_ret_mark.h" /* W444 LOC-RETICLE-MARK */
 #include "loc_aimassist.h" /* W442 LOC-AIMASSIST */
 #include "render_loclook.h" /* W358 LOC-LOOK */
+#include "sb_packtag.h" /* W593 PACK-HUD-CRISP */
+#include "render_monq_crt.h" /* W646 MONQ-CLEAR */
+#include "render_retro_core.h" /* W666 SB-EXTRAS */
+#include "sb_cfgline.h" /* W664 MONQ-CLEAR2 */
+#include "sb_monq_sharp.h" /* W676 MONQ-SHARP */
 #include "render_line_src.h" /* W352 ISSUE-EMP line_scale */
+#include "render_fbclip.h" /* W657 ISSUE191 rhw_fbclip */
 #include "render_interp_shref.h" /* W361 LOC-INTERP-CRASH */
 #include "render_interp_eye.h" /* W448 LOC-CHAFF-LOOK */
+#include "render_interp_grain.h" /* W678 MONFX-GRAIN */
 #include "render_sblook.h" /* W459 LOC-FX-LIGHT */
+#include "render_sbfx.h" /* W580 SB-FX */
 #include "render_bloomlag.h" /* W507 LOC-BLOOM-LAG */
 #include "render_interp_audit.h" /* W594 INTERP-ALL */
 #include "loc_postscene.h" /* W509 DEBRIEF-BLOOM */
@@ -52,6 +59,12 @@
 #include "sb_tex_budget.h" /* W383 LOC-GH-DATA (#60) */
 #include "sb_ovl_loclock.h" /* W416 LOC-ESC-MENU */
 #include "ovs_ttf.h" /* W564 OVERLAY-SKIN */
+#include "ovs_gameart.h" /* W612 SKIN-AUTHENTIC */
+#include "sb_gfxpreset.h" /* W615 PRESET-MODERN, W626 GFX-SIMPLE */
+#include "sb_origflag.h"  /* W615 */
+#include "sb_stage_name.h" /* W579 SB-ATMOS */
+#include "sb_view_calc.h" /* W595 VIEW-DIST */
+#include "render_scopy_rule.h" /* W642 RAIN-DROPS */
 #if SB_EDITION_COMMUNITY
 #include "render_selftest_xbe.h"
 /* Gleiche Formen wie in render_selftest_data.h, aber mit Lade-Puffern
@@ -1002,11 +1015,8 @@ static void test_atlas(void)
     g_fail += fail;
 }
 
-/* ---- W347 GHOST: Billboard-Paarung per Kamera (render_interp_bb.h) ----
- * Baeume als je Tick zur Kamera ausgerichtete Quads (Sichtraum-Vertices, Matrix = Projektion, wie im Spiel:
- * Matrix gleich, Eingangsdaten neu). Kamera dreht 3 Grad je Tick (schneller Schwenk) und faehrt 0,3 m vor;
- * Tick N in umgekehrter Reihenfolge. Soll: jeder Baum findet genau sich selbst, auch neben einem 2 m entfernten
- * Nachbarn; ein bewegter Baum (5 m versetzt) findet keinen; stehende Kamera: Fehler ~0. */
+/* ---- Billboard-Hilfen (Selbsttests TREE506, CAMHOLD): Baeume als je Tick zur Kamera ausgerichtete Quads (Sichtraum-
+ * Vertices, Matrix = Projektion, wie im Spiel: Matrix gleich, Eingangsdaten neu). */
 static void bb_mul(double r[16], const double a[16], const double b[16])
 {
     int i, j, k;
@@ -1057,62 +1067,636 @@ static void bb_tree(float pr[4][4], const double V[16], double x, double z)
         pr[q][0] = (float)(c[0] + ex[q][0]); pr[q][1] = (float)(c[1] + ex[q][1]); pr[q][2] = (float)c[2]; pr[q][3] = 1.0f;
     }
 }
-static int bb_pick(float pa[][4][4], int na, const float P[16], const float pb[4][4], const double D[16], double *ecb)
+/* W618 Kamera-Modell (render_interp_cam.h): Zwischenbild aus EINER angezeigten Kamera. Kamera dreht 3 Grad je Tick und
+ * faehrt 0,5 m vor (Billboard-Kamera wie TREE506). Soll:
+ *  (a) R2 = R1 fuer ruhende Objekte: mvp_N * D und lerp(mvp_N-1 * E, mvp_N * D, t) zeigen jeden Punkt dort, wo K ihn sieht;
+ *  (b) R1 fuer ein bewegtes Objekt = Objektweg in der Welt, mit K projiziert (kein Kamera-Anteil im Objektweg);
+ *  (c) R2 fuer ein bewegtes Objekt ohne Partner = Tick-N-Pose mit K (keine Tick-N-Kamera);
+ *  (d) t = 1: D = Einheit (Tick-Bild bitgleich), t = 0: E = Einheit;
+ *  (e) R3 Himmel (Spalten x, y, w = Kamera, eigene Tiefe) bei reiner Drehung: Bildlage mit K;
+ *  (f) Plausibilitaet: normaler Schritt ok, Schnitt (180 Grad) und kaputte Kamera -> Rueckfall. */
+static void ch_cam(double VP[16], double x, double z, double deg)
 {
-    int k, best = -1;
-    double eb = 1e30;
-    for (k = 0; k < na; k++) {
-        double ec, ev;
-        ipbb_err((const float (*)[4])pa[k], P, pb, P, D, &ec, &ev);
-        if (ipbb_ok(ec, ev) && ec < eb) { eb = ec; best = k; }
-    }
-    if (ecb) { *ecb = eb; }
-    return best;
+    static const double P[16] = { 1.2, 0, 0, 0,  0, 1.6, 0, 0,  0, 0, 1.0005, 1,  0, 0, -0.5, 0 };
+    double V[16];
+    bb_view(V, x, z, deg);
+    icm_mul(VP, V, P);
 }
-static void test_bbcam(void)
+static void ch_clip(const double p[4], const double M[16], double c[4])
 {
-    static const double trees[7][2] = { { -20, 60 }, { -18, 61 }, { 0, 80 }, { 15, 50 }, { 30, 120 }, { -40, 90 }, { 4, 15 } };
-    enum { NT = 7 };
-    float P[16] = { 0 }, pa[NT][4][4], pb[4][4];
-    double VA[16], VB[16], PA[16], PB[16], Pd[16] = { 0 }, IA[16], D[16], ec;
-    int n = 0, fail = 0, k, r;
-    double n0 = 1.0, f0 = 1000.0, ys = 1.0 / tan(30.0 * 3.14159265358979 / 180.0);
-    Pd[0] = ys; Pd[5] = ys; Pd[10] = f0 / (f0 - n0); Pd[11] = 1.0; Pd[14] = -n0 * f0 / (f0 - n0);
-    for (k = 0; k < 16; k++) { P[k] = (float)Pd[k]; }
-    /* (a) Schwenk 3 Grad + 0,3 m Fahrt, Tick N in umgekehrter Reihenfolge */
-    bb_view(VA, 0.0, 0.0, 0.0);
-    bb_view(VB, 0.0, 0.3, 3.0);
-    bb_mul(PA, VA, Pd); bb_mul(PB, VB, Pd);
-    if (!bb_inv(IA, PA)) { fail++; }
-    bb_mul(D, IA, PB); /* D = M_A^-1 * M_B der Welt-Geometrie (Kamera des Ziels) */
-    for (k = 0; k < NT; k++) { bb_tree(pa[k], VA, trees[k][0], trees[k][1]); }
-    for (k = NT - 1; k >= 0; k--) {
-        bb_tree(pb, VB, trees[k][0], trees[k][1]);
-        r = bb_pick(pa, NT, P, (const float (*)[4])pb, D, &ec);
-        n++; if (r != k) { fail++; printf("BBCAM Schwenk: Baum %d -> %d (ec=%.5f)\n", k, r, ec); }
+    int j;
+    for (j = 0; j < 4; j++) { c[j] = p[0] * M[j] + p[1] * M[4 + j] + p[2] * M[8 + j] + p[3] * M[12 + j]; }
+}
+static double ch_ndc_err(const double a[4], const double b[4])
+{
+    if (a[3] <= 1e-9 || b[3] <= 1e-9) { return 1e9; }
+    return fmax(fabs(a[0] / a[3] - b[0] / b[3]), fabs(a[1] / a[3] - b[1] / b[3]));
+}
+static void ch_trans(double W[16], double x, double y, double z)
+{
+    memset(W, 0, 16 * sizeof W[0]);
+    W[0] = W[5] = W[10] = W[15] = 1.0;
+    W[12] = x; W[13] = y; W[14] = z;
+}
+static void test_camhold(void)
+{
+    double VPa[16], VPb[16], K[16], D[16], E[16], Wa[16], Wb[16], Ma[16], Mb[16], M0[16], M1[16], X[16], Y[16];
+    static const double pts[3][4] = { { 0.5, 0.2, 0.1, 1 }, { -1.0, 0.0, 0.7, 1 }, { 0.3, -0.4, -0.6, 1 } };
+    const double ts[3] = { 1.0 / 6.0, 0.5, 5.0 / 6.0 };
+    int n = 0, fail = 0, q, k, j;
+    double emax = 0.0;
+    ch_cam(VPa, 0.0, 0.0, 0.0);
+    ch_cam(VPb, 0.0, 0.5, 3.0);
+    ch_trans(Wa, 1.0, 0.0, 12.0);
+    for (k = 0; k < 3; k++) {
+        double t = ts[k];
+        n++; if (!icm_disp(VPa, VPb, t, K, D, E)) { fail++; continue; }
+        /* (a) ruhendes Objekt W */
+        icm_mul(Ma, Wa, VPa); icm_mul(Mb, Wa, VPb);
+        icm_mul(M0, Mb, D); icm_mul(M1, Ma, E);
+        for (q = 0; q < 3; q++) {
+            double w[4], c0[4], c1[4], cr[4], cl[4];
+            ch_clip(pts[q], Wa, w);
+            ch_clip(w, K, cr);
+            ch_clip(pts[q], M0, c0);
+            ch_clip(pts[q], M1, c1);
+            for (j = 0; j < 4; j++) { cl[j] = c1[j] + t * (c0[j] - c1[j]); }
+            emax = fmax(emax, fmax(ch_ndc_err(c0, cr), ch_ndc_err(cl, cr)));
+        }
+        n++; if (emax > 1e-6) { fail++; printf("CAMHOLD ruhend t=%.2f: %.2e\n", t, emax); }
+        /* (b) bewegtes Objekt mit Partner: Wa -> Wb (2 m seitlich) */
+        ch_trans(Wb, 3.0, 0.0, 12.0);
+        icm_mul(Mb, Wb, VPb);
+        icm_mul(M0, Mb, D); icm_mul(M1, Ma, E);
+        emax = 0.0;
+        for (q = 0; q < 3; q++) {
+            double wa[4], wb[4], wt[4], cr[4], c0[4], c1[4], cl[4];
+            ch_clip(pts[q], Wa, wa); ch_clip(pts[q], Wb, wb);
+            for (j = 0; j < 4; j++) { wt[j] = wa[j] + t * (wb[j] - wa[j]); }
+            ch_clip(wt, K, cr);
+            ch_clip(pts[q], M0, c0); ch_clip(pts[q], M1, c1);
+            for (j = 0; j < 4; j++) { cl[j] = c1[j] + t * (c0[j] - c1[j]); }
+            emax = fmax(emax, ch_ndc_err(cl, cr));
+        }
+        n++; if (emax > 1e-6) { fail++; printf("CAMHOLD bewegt t=%.2f: %.2e\n", t, emax); }
+        /* (c) bewegtes Objekt ohne Partner: Tick-N-Pose mit K */
+        emax = 0.0;
+        for (q = 0; q < 3; q++) {
+            double wb[4], cr[4], c0[4];
+            ch_clip(pts[q], Wb, wb); ch_clip(wb, K, cr);
+            ch_clip(pts[q], M0, c0);
+            emax = fmax(emax, ch_ndc_err(c0, cr));
+        }
+        n++; if (emax > 1e-6) { fail++; printf("CAMHOLD gehalten t=%.2f: %.2e\n", t, emax); }
     }
-    /* (b) bewegter Baum (5 m versetzt): kein Partner */
-    bb_tree(pb, VB, trees[0][0] - 5.0, trees[0][1]);
-    r = bb_pick(pa, NT, P, (const float (*)[4])pb, D, &ec);
-    n++; if (r >= 0) { fail++; printf("BBCAM bewegt: Partner %d (ec=%.5f)\n", r, ec); }
-    /* (c) Reihenfolge-Partner (anderer Baum) wird abgelehnt: Baum 2 gegen Kandidat 3 allein */
-    bb_tree(pb, VB, trees[2][0], trees[2][1]);
-    r = bb_pick(&pa[3], 1, P, (const float (*)[4])pb, D, &ec);
-    n++; if (r >= 0) { fail++; printf("BBCAM fremd: angenommen (ec=%.5f)\n", ec); }
-    /* (d) stehende Kamera: D = I, Fehler ~0 */
-    for (k = 0; k < 16; k++) { D[k] = (k % 5) == 0 ? 1.0 : 0.0; }
-    for (k = 0; k < NT; k++) {
-        r = bb_pick(pa, NT, P, (const float (*)[4])pa[k], D, &ec);
-        n++; if (r != k || ec > 1e-6) { fail++; printf("BBCAM still: Baum %d -> %d (ec=%.6f)\n", k, r, ec); }
+    /* (d) Raender */
+    icm_disp(VPa, VPb, 1.0, K, D, E);
+    for (k = 0, emax = 0.0; k < 16; k++) { emax = fmax(emax, fabs(D[k] - ((k % 5) == 0 ? 1.0 : 0.0))); }
+    n++; if (emax > 1e-9) { fail++; printf("CAMHOLD t=1: D != I (%.2e)\n", emax); }
+    icm_disp(VPa, VPb, 0.0, K, D, E);
+    for (k = 0, emax = 0.0; k < 16; k++) { emax = fmax(emax, fabs(E[k] - ((k % 5) == 0 ? 1.0 : 0.0))); }
+    n++; if (emax > 1e-9) { fail++; printf("CAMHOLD t=0: E != I (%.2e)\n", emax); }
+    /* (e) Himmel bei reiner Drehung: mvp_sky = VP mit eigener Tiefenspalte, R2 = mvp_sky * D zeigt x, y, w wie K */
+    ch_cam(VPa, 0.0, 0.0, 0.0);
+    ch_cam(VPb, 0.0, 0.0, 4.0);
+    icm_disp(VPa, VPb, 0.5, K, D, E);
+    memcpy(X, VPb, sizeof X);
+    for (k = 0; k < 4; k++) { X[k * 4 + 2] = 0.999 * X[k * 4 + 3]; } /* Tiefe ans Ende gelegt */
+    icm_mul(Y, X, D);
+    for (k = 0, emax = 0.0; k < 4; k++) {
+        emax = fmax(emax, fabs(Y[k * 4 + 0] - K[k * 4 + 0]) + fabs(Y[k * 4 + 1] - K[k * 4 + 1]) + fabs(Y[k * 4 + 3] - K[k * 4 + 3]));
     }
-    /* (e) sehr schneller Schwenk 8 Grad je Tick (240 Grad/s): naher Baum (15 m) bleibt eindeutig */
-    bb_view(VB, 0.0, 0.0, 8.0);
-    bb_mul(PB, VB, Pd);
-    bb_mul(D, IA, PB);
-    bb_tree(pb, VB, trees[6][0], trees[6][1]);
-    r = bb_pick(pa, NT, P, (const float (*)[4])pb, D, &ec);
-    n++; if (r != 6) { fail++; printf("BBCAM schnell: Baum 6 -> %d (ec=%.5f)\n", r, ec); }
-    printf("BBCAM (W347): %d Faelle (Schwenk/Reihenfolge, bewegt, fremd, still, schnell): %d Fehler\n", n, fail);
+    n++; if (emax > 1e-6) { fail++; printf("CAMHOLD Himmel: %.2e\n", emax); }
+    /* (g) W659 (#201): LoC-Himmel = Weltebene in endlicher Hoehe (Spiel: Quad (-2e6, sky_h, -2e6)..(Karte + 2e6), mvp =
+     * Weltkamera mit eigener Tiefenspalte, Wolken-UV fest an den Ecken). Drehen UND Fahren: R3 = K * Q (icm_sky_mat) zeigt
+     * jeden Ebenenpunkt (weit voraus und seitlich) dort, wo K ihn sieht, Tiefe bleibt am Ende; R2 = mvp_N * D liegt beim
+     * Fahren daneben (Tiefenspalte mischt in x/y) - die Testszene muss das zeigen, sonst prueft (g) nichts. */
+    ch_cam(VPa, 0.0, 0.0, 0.0);
+    ch_cam(VPb, 0.3, 0.5, 3.0);
+    for (k = 0; k < 3; k++) {
+        static const double sp[4][4] = { { 0.0, 40.0, 300.0, 1 }, { -250.0, 40.0, 400.0, 1 }, { 180.0, 40.0, 90.0, 1 }, { 5.0, 40.0, 2000.0, 1 } };
+        float mf[16], sm[16];
+        double Ms[16], e2 = 0.0, ez = 0.0;
+        icm_disp(VPa, VPb, ts[k], K, D, E);
+        memcpy(X, VPb, sizeof X);
+        for (j = 0; j < 4; j++) { X[j * 4 + 2] = 0.999 * X[j * 4 + 3]; }
+        for (j = 0; j < 16; j++) { mf[j] = (float)X[j]; }
+        n++; if (!icm_sky_mat(sm, mf, VPb, K, NULL)) { fail++; printf("CAMHOLD Himmelsebene: VP nicht invertierbar\n"); continue; }
+        for (j = 0; j < 16; j++) { Ms[j] = (double)sm[j]; }
+        icm_mul(Y, X, D);
+        for (q = 0, emax = 0.0; q < 4; q++) {
+            double cr[4], c0[4], c2[4];
+            ch_clip(sp[q], K, cr); ch_clip(sp[q], Ms, c0); ch_clip(sp[q], Y, c2);
+            emax = fmax(emax, ch_ndc_err(c0, cr));
+            e2 = fmax(e2, ch_ndc_err(c2, cr));
+            ez = fmax(ez, fabs(c0[2] / c0[3] - 0.999));
+        }
+        n++; if (emax > 1e-5 || ez > 1e-5) { fail++; printf("CAMHOLD Himmelsebene t=%.2f: Lage %.2e Tiefe %.2e\n", ts[k], emax, ez); }
+        n++; if (e2 < 1e-4) { fail++; printf("CAMHOLD Himmelsebene t=%.2f: R2-Gegenprobe ohne Abweichung (%.2e)\n", ts[k], e2); }
+    }
+    /* (f) Plausibilitaet */
+    ch_cam(VPa, 0.0, 0.0, 0.0);
+    ch_cam(VPb, 0.0, 0.5, 3.0);
+    n++; if (!icm_plausible(VPa, VPb)) { fail++; printf("CAMHOLD normaler Schritt unplausibel\n"); }
+    ch_cam(VPb, 0.0, 0.0, 180.0);
+    n++; if (icm_plausible(VPa, VPb)) { fail++; printf("CAMHOLD Schnitt plausibel\n"); }
+    /* W643 (#187): Ausweichschritt (3 Einheiten seitwaerts = 6 Nahebenen, Nahprobe z 0,9 liegt 5 vor dem Auge) und schnelle
+     * Fahrt (2,5 vor) sind kein Schnitt; Teleport (200 seitwaerts) und Schwenk 40 Grad bleiben unplausibel */
+    ch_cam(VPb, 3.0, 0.0, 0.0);
+    n++; if (!icm_plausible(VPa, VPb) || icm_plausible_z(VPa, VPb, 0.9)) { fail++; printf("CAMHOLD Ausweichschritt unplausibel\n"); }
+    ch_cam(VPb, 0.0, 2.5, 0.0);
+    n++; if (!icm_plausible(VPa, VPb)) { fail++; printf("CAMHOLD schnelle Fahrt unplausibel\n"); }
+    ch_cam(VPb, 200.0, 0.0, 0.0);
+    n++; if (icm_plausible(VPa, VPb)) { fail++; printf("CAMHOLD Teleport plausibel\n"); }
+    ch_cam(VPb, 0.0, 0.0, 40.0);
+    n++; if (icm_plausible(VPa, VPb)) { fail++; printf("CAMHOLD Schwenk 40 Grad plausibel\n"); }
+    memset(Y, 0, sizeof Y);
+    n++; if (icm_plausible(VPa, Y) || icm_disp(VPa, Y, 0.5, K, D, E)) { fail++; printf("CAMHOLD Nullkamera angenommen\n"); }
+    printf("CAMHOLD (W618): %d Faelle (ruhend R1=R2, bewegt R1, gehalten R2, t=0/1, Himmel R3, Plausibilitaet): %d Fehler\n", n, fail);
+    g_fail += fail;
+}
+
+/* W628 (#172): am Auge feste Draws (icm_cam_rest). Kamera faehrt 0,9 m je Tick (63 km/h bei 20 Hz) und dreht 2 Grad. Soll:
+ * am Auge fest (mvp unveraendert, Bezugspunkte auch hinter dem Auge) -> 1; in der Welt ruhend, in der Welt bewegt und bei
+ * stehender Kamera -> 0. Gegenprobe: im Weltraum gehalten (mvp_N * D zur Phase t = 1/2) laege ein solcher Punkt weit daneben. */
+static void test_kfix(void)
+{
+    double VPa[16], VPb[16], Ai[16], D[16], K[16], Dk[16], E[16], W[16], Ma[16], Mb[16];
+    static const double pts[4][4] = { { 0.4, -0.6, 1.5, 1 }, { -0.5, -0.8, 0.9, 1 }, { 0.2, -0.7, -0.3, 1 }, { -0.3, -0.5, 2.5, 1 } };
+    float c0[4][4], c1[4][4];
+    double cc[4], ck[4], emax = 0.0;
+    int n = 0, fail = 0, q, k, cs;
+    ch_cam(VPa, 0.0, 0.0, 0.0);
+    ch_cam(VPb, 0.0, 0.9, 2.0);
+    icm_inv(Ai, VPa); icm_mul(D, Ai, VPb);
+    for (cs = 0; cs < 4; cs++) { /* 0 am Auge fest, 1 Welt ruhend, 2 Welt bewegt, 3 Kamera steht */
+        ch_trans(W, 0.0, 0.0, cs == 0 ? 0.9 : 5.0);
+        if (cs == 0) { icm_mul(Mb, W, VPb); memcpy(Ma, Mb, sizeof Ma); }
+        else { icm_mul(Ma, W, VPa); ch_trans(W, cs == 2 ? 0.4 : 0.0, 0.0, 5.0 + (cs == 2 ? 0.3 : 0.0)); icm_mul(Mb, W, cs == 3 ? VPa : VPb); }
+        for (q = 0; q < 4; q++) {
+            ch_clip(pts[q], Ma, cc); for (k = 0; k < 4; k++) { c0[q][k] = (float)cc[k]; }
+            ch_clip(pts[q], Mb, cc); for (k = 0; k < 4; k++) { c1[q][k] = (float)cc[k]; }
+        }
+        n++;
+        for (k = 0; k < 16; k++) { Dk[k] = cs == 3 ? ((k % 5) == 0 ? 1.0 : 0.0) : D[k]; } /* Kamera steht: Schritt = Einheit */
+        if (icm_cam_rest((const float (*)[4])c0, (const float (*)[4])c1, Dk) != (cs == 0)) { fail++; printf("KFIX Fall %d falsch erkannt\n", cs); }
+    }
+    /* Gegenprobe: am Auge fester Punkt vor dem Auge, R2 im Weltraum (mvp_N * D_t) gegen R2 im Kameraraum (mvp_N) */
+    n++; if (!icm_disp(VPa, VPb, 0.5, K, Dk, E)) { fail++; }
+    ch_trans(W, 0.0, 0.0, 0.9); icm_mul(Mb, W, VPb);
+    icm_mul(Ma, Mb, Dk);
+    ch_clip(pts[0], Mb, cc); ch_clip(pts[0], Ma, ck);
+    emax = ch_ndc_err(cc, ck);
+    n++; if (emax < 0.05) { fail++; printf("KFIX Gegenprobe zu klein (%.3f NDC)\n", emax); }
+    printf("KFIX (W628): %d Faelle (am Auge fest / Welt ruhend / bewegt / Kamera steht; Gegenprobe Weltraum-Halten %.2f NDC): %d Fehler\n",
+           n, emax, fail);
+    g_fail += fail;
+}
+
+/* W656 (#192): Tiefengenauigkeit der Zeichenmatrix im Zwischenbild (icm_draw_mat). LoC-nahe Kamera (Near 50, Far 360 000,
+ * Auge bei Weltkoordinaten ~3e4), Kamera dreht 1 Grad und faehrt 20 je Tick, Sicht-Korrektur C 3 Grad (Instant look). Spiel-
+ * matrix mvp = W * VP_N in float wie vom Spiel. Soll: (a) ohne Abbildung bzw. mit X = Einheit bitgleich mvp; (b) Tiefe z/w
+ * der Zeichenmatrix weicht von der exakten Kette mvp * D * C (double) im Mittel <= 0,6 und p99 <= 1,6 D24-Schritte ab, in
+ * 1 000 bis 120 000 Einheiten Entfernung gleich; (c) Gegenprobe: die alte float-Kette (mvp * D in float, dann * C in float) rauscht mindestens
+ * 1,8-mal so stark. */
+static unsigned zp_rng = 12345u;
+static double zp_rand(double a, double b) { zp_rng = zp_rng * 1664525u + 1013904223u; return a + (b - a) * (double)(zp_rng >> 8) / 16777216.0; }
+static void zp_f32(float r[16], const float a[16], const double b[16])
+{
+    float bf[16];
+    int i, j;
+    for (i = 0; i < 16; i++) { bf[i] = (float)b[i]; }
+    for (i = 0; i < 4; i++) {
+        for (j = 0; j < 4; j++) {
+            r[i * 4 + j] = a[i * 4 + 0] * bf[j] + a[i * 4 + 1] * bf[4 + j] + a[i * 4 + 2] * bf[8 + j] + a[i * 4 + 3] * bf[12 + j];
+        }
+    }
+}
+static double zp_zw(const double v[4], const double *M, const float *Mf)
+{
+    double z = 0.0, w = 0.0;
+    int k;
+    for (k = 0; k < 4; k++) { z += v[k] * (M ? M[k * 4 + 2] : Mf[k * 4 + 2]); w += v[k] * (M ? M[k * 4 + 3] : Mf[k * 4 + 3]); }
+    return z / w;
+}
+static void test_zprec656(void)
+{
+    static const double up[3] = { 0.0, 1.0, 0.0 };
+    static const double dist[4] = { 1000.0, 10000.0, 60000.0, 120000.0 };
+    const double n0 = 50.0, f0 = 360000.0;
+    double P[16] = { 0 }, Va[16], Vb[16], VPa[16], VPb[16], K[16], D[16], E[16], C[16], W[16], Wy[16], T[16], X[16], ex[16];
+    float mvp[16], out[16], old[16], t1[16];
+    double s_new = 0.0, s_old = 0.0, h_new[64], h_old[64];
+    int n = 0, fail = 0, k, d, r, q, cnt = 0;
+    memset(h_new, 0, sizeof h_new); memset(h_old, 0, sizeof h_old);
+    P[0] = 1.0 / 1.7778; P[5] = 1.0; P[10] = f0 / (f0 - n0); P[11] = 1.0; P[14] = -n0 * f0 / (f0 - n0);
+    /* (a) bitgleich ohne Abbildung bzw. mit X = Einheit */
+    for (k = 0; k < 16; k++) { mvp[k] = (float)zp_rand(-3e4, 3e4); X[k] = (k % 5 == 0) ? 1.0 : 0.0; }
+    icm_draw_mat(out, mvp, NULL, NULL);
+    n++; if (memcmp(out, mvp, sizeof out) != 0) { fail++; printf("ZPREC ohne Abbildung nicht bitgleich\n"); }
+    icm_draw_mat(out, mvp, X, NULL);
+    n++; if (memcmp(out, mvp, sizeof out) != 0) { fail++; printf("ZPREC X = Einheit nicht bitgleich\n"); }
+    /* (b)/(c) Rauschen je Entfernung */
+    for (d = 0; d < 4; d++) {
+        double dn = 0.0, dsum = 0.0;
+        for (r = 0; r < 40; r++) {
+            const double yaw = zp_rand(-3.0, 3.0), ex0 = 31234.5 + zp_rand(-50, 50), ez0 = 40321.75 + zp_rand(-50, 50);
+            const double t = zp_rand(0.1, 0.9);
+            bb_view(Va, ex0, ez0, yaw * 57.29578);
+            bb_view(Vb, ex0 + 20.0 * sin(yaw), ez0 + 20.0 * cos(yaw), yaw * 57.29578 + 1.0);
+            icm_mul(VPa, Va, P); icm_mul(VPb, Vb, P);
+            if (!icm_disp(VPa, VPb, t, K, D, E) || !la_cam_corr(C, K, up, 0.05, 0.02)) { fail++; continue; }
+            /* Objekt in Entfernung dist[d] vor der Kamera N, gedreht */
+            memset(Wy, 0, sizeof Wy);
+            Wy[0] = cos(yaw + 0.3); Wy[2] = -sin(yaw + 0.3); Wy[5] = 1.0; Wy[8] = sin(yaw + 0.3); Wy[10] = cos(yaw + 0.3); Wy[15] = 1.0;
+            { /* Blickrichtung der Kamera N = Spalte z der Sicht-Matrix (Zeilenvektoren), dazu 5 % seitlich */
+                const double ux = ex0 + 20.0 * sin(yaw), uz = ez0 + 20.0 * cos(yaw);
+                ch_trans(T, ux + dist[d] * (Vb[2] + 0.05 * Vb[0]), zp_rand(-20, 60), uz + dist[d] * (Vb[10] + 0.05 * Vb[8]));
+            }
+            icm_mul(W, Wy, T);
+            icm_mul(ex, W, VPb);
+            for (k = 0; k < 16; k++) { mvp[k] = (float)ex[k]; }
+            for (k = 0; k < 16; k++) { ex[k] = (double)mvp[k]; }
+            icm_mul(ex, ex, D); icm_mul(ex, ex, C);  /* exakte Kette aus der Spielmatrix */
+            icm_draw_mat(out, mvp, D, C);
+            zp_f32(t1, mvp, D); zp_f32(old, t1, C);
+            for (q = 0; q < 32; q++) {
+                const double v[4] = { zp_rand(-300, 300), zp_rand(-50, 300), zp_rand(-300, 300), 1.0 };
+                const double ze = zp_zw(v, ex, NULL);
+                double a, b;
+                if (!(ze > 0.0 && ze < 1.0)) { continue; }
+                a = fabs(zp_zw(v, NULL, out) - ze) * 16777215.0;
+                b = fabs(zp_zw(v, NULL, old) - ze) * 16777215.0;
+                s_new += a; s_old += b; dsum += a; dn += 1.0; cnt++;
+                h_new[a * 8.0 < 63.0 ? (int)(a * 8.0) : 63] += 1.0;
+                h_old[b * 8.0 < 63.0 ? (int)(b * 8.0) : 63] += 1.0;
+            }
+        }
+        n++; if (dn < 100.0 || dsum / dn > 0.6) { fail++; printf("ZPREC d=%.0f: Mittel %.2f D24 (n=%.0f)\n", dist[d], dn > 0 ? dsum / dn : -1.0, dn); }
+    }
+    {
+        double c = 0.0, p99n = 0.0, p99o = 0.0;
+        for (k = 0; k < 64; k++) { c += h_new[k]; if (c > 0.99 * cnt) { p99n = (k + 1) / 8.0; break; } }
+        for (k = 0, c = 0.0; k < 64; k++) { c += h_old[k]; if (c > 0.99 * cnt) { p99o = (k + 1) / 8.0; break; } }
+        n++; if (p99n > 1.6) { fail++; printf("ZPREC p99 eine Rundung %.2f D24 > 1,6\n", p99n); }
+        n++; if (cnt == 0 || s_old < 1.8 * s_new) { fail++; printf("ZPREC Gegenprobe: float-Kette nicht deutlich schlechter (%.3f / %.3f)\n", s_old, s_new); }
+        printf("ZPREC656 (W656): %d Faelle (bitgleich ohne Abbildung; Tiefe eine Rundung Mittel %.2f p99 %.2f D24, float-Kette Mittel %.2f p99 %.2f): %d Fehler\n",
+               n, cnt ? s_new / cnt : 0.0, p99n, cnt ? s_old / cnt : 0.0, p99o, fail);
+    }
+    g_fail += fail;
+}
+
+/* W653: Sicht-Leiste (lh_scale_step): Eichung nur aus reiner Waagerecht-Verschiebung proportional zum Sicht-Schritt,
+ * bestaetigt nach 6 gleichen Messungen; ruhende Zuege, Mischbewegung, Ausreisser und fremde Teilfenster aendern eine
+ * bestaetigte Eichung nicht. Lage im Zwischenbild = Tick-N-Inhalt + k * (gezeigt - simuliert N) = Leiste beim gezeigten
+ * Winkel; vorher (exakt aus Tick N) lag sie um k * (gezeigt - N) daneben. */
+static void test_sigscale(void)
+{
+    const double k = 2.9;
+    lh_scale_t s;
+    double d[4], err_new = 0.0, err_old = 0.0;
+    int n = 0, fail = 0, i, q, r;
+    memset(&s, 0, sizeof s);
+    for (q = 0; q < 4; q++) { d[q] = 0.0; }
+    n++; if (lh_scale_step(&s, d, 0.0, 0.05, 0, 6) != 0 || s.n != 0) { fail++; printf("SIGSCALE: ruhender Zug geeicht\n"); }
+    for (q = 0; q < 4; q++) { d[q] = k * 0.05 + (q == 2 ? 0.01 : 0.0); }
+    n++; if (lh_scale_step(&s, d, 0.0, 0.05, 0, 6) != 0) { fail++; printf("SIGSCALE: Mischbewegung geeicht\n"); }
+    for (i = 0; i < 6; i++) {
+        const double da = 0.02 + 0.01 * i;
+        for (q = 0; q < 4; q++) { d[q] = k * da; }
+        r = lh_scale_step(&s, d, 0.0, da, i > 0, 6);
+        n++; if (r != (i == 0 ? 2 : 1)) { fail++; printf("SIGSCALE: Schritt %d Rueckgabe %d\n", i, r); }
+    }
+    n++; if (s.n < 6 || fabs(s.k - k) > 1e-6) { fail++; printf("SIGSCALE: Eichung %.4f (n=%d)\n", s.k, s.n); }
+    for (q = 0; q < 4; q++) { d[q] = 0.5 * k * 0.05; }
+    n++; if (lh_scale_step(&s, d, 0.0, 0.05, 1, 6) != 3 || fabs(s.k - k) > 1e-6) { fail++; printf("SIGSCALE: Ausreisser uebernommen\n"); }
+    for (q = 0; q < 4; q++) { d[q] = -1.3 * 0.05; }
+    n++; if (lh_scale_step(&s, d, 0.0, 0.05, 0, 6) != 3 || fabs(s.k - k) > 1e-6) { fail++; printf("SIGSCALE: fremdes Teilfenster uebernommen\n"); }
+    for (i = 1; i < 6; i++) { /* Leiste x(a) = x0 + k a; Tick N bei aN = 0,1, gezeigt aN + Vorgriff - (1 - t) Schritt */
+        const double aN = 0.1, step = 0.07, t = i / 6.0, shown = aN + 0.12 - (1.0 - t) * step;
+        const double want = 0.3 + k * shown, drawn_new = (0.3 + k * aN) + k * (shown - aN), drawn_old = 0.3 + k * aN;
+        err_new = fmax(err_new, fabs(drawn_new - want)); err_old = fmax(err_old, fabs(drawn_old - want));
+    }
+    n++; if (err_new > 1e-9) { fail++; printf("SIGSCALE: Lage neu %.4f daneben\n", err_new); }
+    n++; if (err_old < 0.1) { fail++; printf("SIGSCALE: Gegenprobe alt zu klein %.4f\n", err_old); }
+    printf("SIGSCALE (W653): %d Faelle (Eichung, ruhend/Misch/Ausreisser/fremd, Lage gezeigt; Gegenprobe exakt Tick N %.3f NDC): %d Fehler\n",
+           n, err_old, fail);
+    g_fail += fail;
+}
+
+/* W653 (#198/#195): Partner-Paar im ruhenden Bezugsraum (icm_pair_rel, ip_pair_rest). Eigener Waffenarm, der mit der Kamera
+ * faehrt (Kamera 0,9 vor, 2 Grad gedreht) und sich zugleich gegen sie dreht (Zielen 4 Grad): Bezuege an der Augenebene -
+ * der Bildweg (NDC wie ip_plausible) verwirft das Paar, der Weg im Kameraraum ist klein -> R1. R1 trifft die Mitte, R2 im
+ * Weltraum (vorher) liegt um den Kamera-Schritt daneben (Saegezahn). Welt ruhend/bewegt -> Weltraum klein. Fremde Instanz
+ * (gleiches Netz 3 Einheiten daneben) und Teleport -> in beiden Raeumen gross, verworfen. */
+static void ch_roty(double R[16], double deg, double px, double pz)
+{
+    double t = deg * 3.14159265358979 / 180.0, c = cos(t), s = sin(t), A[16], B[16], C[16];
+    ch_trans(A, -px, 0.0, -pz);
+    memset(B, 0, sizeof B); B[0] = c; B[2] = s; B[5] = 1.0; B[8] = -s; B[10] = c; B[15] = 1.0;
+    icm_mul(C, A, B);
+    ch_trans(A, px, 0.0, pz);
+    icm_mul(R, C, A);
+}
+static void test_pairrest(void)
+{
+    static const double P[16] = { 1.2, 0, 0, 0,  0, 1.6, 0, 0,  0, 0, 1.0005, 1,  0, 0, -0.5, 0 };
+    /* Arm: Schulter neben/hinter dem Auge bis Rohrende vorn (Kameraraum, Einheiten ~ m) */
+    static const double pts[4][4] = { { 0.6, -0.5, -0.3, 1 }, { 0.55, -0.45, 0.02, 1 }, { 0.45, -0.42, 1.2, 1 }, { 0.3, -0.4, 2.5, 1 } };
+    double VPa[16], VPb[16], Ai[16], D[16], K[16], Dt[16], E[16], Va[16], Vai[16], Vb[16], Vbi[16], W[16], Wa[16], Wb[16];
+    double Ma[16], Mb[16], X[16], Y[16], M1[16], M2[16], cc[4], ck[4], ct[4];
+    float c0[4][4], c1[4][4];
+    double rel, e_r1 = 0.0, e_r2 = 0.0;
+    int n = 0, fail = 0, q, k, cs, fr;
+    ch_cam(VPa, 0.0, 0.0, 0.0);
+    ch_cam(VPb, 0.0, 0.9, 2.0);
+    icm_inv(Ai, VPa); icm_mul(D, Ai, VPb);
+    bb_view(Va, 0.0, 0.0, 0.0); icm_inv(Vai, Va);
+    bb_view(Vb, 0.0, 0.9, 2.0); icm_inv(Vbi, Vb);
+    for (cs = 0; cs < 5; cs++) { /* 0 Arm am Auge + Zielen, 1 Welt ruhend, 2 Welt bewegt, 3 fremde Instanz, 4 Teleport */
+        if (cs == 0) { /* Kameraraum: Arm um die Schulter gedreht; Welt = Kameraraum * V^-1 */
+            ch_roty(X, 0.0, 0.6, 0.0); icm_mul(Wa, X, Vai);
+            ch_roty(X, 4.0, 0.6, 0.0); icm_mul(Wb, X, Vbi);
+        } else {
+            ch_trans(Wa, 0.5, 0.0, 4.0);
+            ch_trans(Wb, cs == 2 ? 0.8 : cs == 3 ? 3.5 : cs == 4 ? 40.0 : 0.5, 0.0, cs == 2 ? 4.3 : cs == 4 ? -30.0 : 4.0);
+        }
+        icm_mul(Ma, Wa, VPa); icm_mul(Mb, Wb, VPb);
+        for (q = 0; q < 4; q++) {
+            ch_clip(pts[q], Ma, cc); for (k = 0; k < 4; k++) { c0[q][k] = (float)cc[k]; }
+            ch_clip(pts[q], Mb, cc); for (k = 0; k < 4; k++) { c1[q][k] = (float)cc[k]; }
+        }
+        rel = icm_pair_rel((const float (*)[4])c0, (const float (*)[4])c1, D, &fr);
+        n++;
+        if ((rel <= 0.2) != (cs <= 2)) { fail++; printf("PAIRREST Fall %d: Weg %.3f falsch eingestuft\n", cs, rel); }
+        n++;
+        if (cs <= 2 && fr != (cs == 0)) { fail++; printf("PAIRREST Fall %d: Bezugsraum %d falsch\n", cs, fr); }
+        if (cs == 0) { n++; if (icm_ndc_step_ok((const float (*)[4])c0, (const float (*)[4])c1, 0.5f)) { fail++; printf("PAIRREST: Bildweg verwirft den Arm nicht\n"); } }
+    }
+    /* Arm zur Phase t = 0,5: wahre Lage (Kameraraum halb gedreht, Kamera K) gegen R1 und R2 im Weltraum (mvp_N * D_t) */
+    n++; if (!icm_disp(VPa, VPb, 0.5, K, Dt, E)) { fail++; }
+    ch_roty(X, 0.0, 0.6, 0.0); icm_mul(Wa, X, Vai); icm_mul(Ma, Wa, VPa);
+    ch_roty(X, 4.0, 0.6, 0.0); icm_mul(Wb, X, Vbi); icm_mul(Mb, Wb, VPb);
+    icm_mul(M1, Mb, Dt); icm_mul(M2, Ma, E); /* R1: lerp(mvp_N-1 * E, mvp_N * D) */
+    for (k = 0; k < 16; k++) { Y[k] = 0.5 * (M1[k] + M2[k]); }
+    for (k = 0; k < 16; k++) { W[k] = 0.5 * (Wa[k] + Wb[k]); }
+    icm_mul(X, W, K); /* Soll: Objekt-Lerp in der Welt, Kamera K */
+    ch_clip(pts[2], X, ct); ch_clip(pts[2], Y, cc); ch_clip(pts[2], M1, ck); /* Rohrmitte 1,2 vor dem Auge */
+    e_r1 = ch_ndc_err(ct, cc); e_r2 = ch_ndc_err(ct, ck);
+    n++; if (e_r1 > 1e-4) { fail++; printf("PAIRREST: R1 neben dem Soll (%.4f NDC)\n", e_r1); }
+    n++; if (e_r2 < 0.05) { fail++; printf("PAIRREST: Gegenprobe R2 zu klein (%.4f NDC)\n", e_r2); }
+    printf("PAIRREST (W653): %d Faelle (Arm am Auge + Zielen / Welt ruhend / bewegt / fremde Instanz / Teleport; Rohrmitte t=0,5: R1 %.4f, "
+           "R2 im Weltraum %.3f NDC): %d Fehler\n", n, e_r1, e_r2, fail);
+    g_fail += fail;
+}
+
+/* W674 CAM-CONSOLIDATE: jede Schwelle des Kamera-Modells (render_interp_cam.h, KONZEPT_KAMERA_MODELL Abschnitt 22) beidseitig an
+ * ihrer Grenze - knapp innen gilt die Regel, knapp aussen nicht. Konstruktion: 4 Bezugspunkte c1 = (0, 0, 0, 1) in Tick N, der
+ * Vortick c0 um ex in Clip-x verschoben (Weg im Kameraraum ex je Punkt), Kamera-Schritt D = Clip-Verschiebung x += a * w (ein in
+ * der Welt ruhender Punkt laege bei c0 * D): ec = 4 |ex|, ew = 4 |ex + a|, sc = 4, Restweg im Bild |ex + a| NDC. */
+static void cr_pts(float c0[4][4], float c1[4][4], double ex, double w0)
+{
+    int q;
+    for (q = 0; q < 4; q++) {
+        c1[q][0] = 0.0f; c1[q][1] = 0.0f; c1[q][2] = 0.0f; c1[q][3] = 1.0f;
+        c0[q][0] = (float)(ex * w0); c0[q][1] = 0.0f; c0[q][2] = 0.0f; c0[q][3] = (float)w0;
+    }
+}
+static void cr_shift(double D[16], double ax, double ay)
+{
+    int k;
+    for (k = 0; k < 16; k++) { D[k] = (k % 5 == 0) ? 1.0 : 0.0; }
+    D[12] = ax; D[13] = ay; /* Zeilenvektor: x' = x + ax * w */
+}
+static void test_camrules(void)
+{
+    float c0[4][4], c1[4][4], mvp[16];
+    double D[16], Di[16], VPa[16], VPb[16], VPi[16], d;
+    icm_rest_t r;
+    int n = 0, fail = 0, fr, k;
+#define CR(cond, msg) do { n++; if (!(cond)) { fail++; printf("CAMRULES %s\n", msg); } } while (0)
+    /* ICM_MAXJUMP: Kamera-Schritt der Listen (Fernpunkte) knapp unter / ueber 0,5 NDC; Punkte hinter der Kamera; NaN */
+    cr_shift(VPa, 0.0, 0.0);
+    cr_shift(D, 0.49, 0.0); icm_inv(VPb, D);
+    CR(icm_plausible(VPa, VPb), "MAXJUMP 0,49 NDC verworfen");
+    cr_shift(D, 0.51, 0.0); icm_inv(VPb, D);
+    CR(!icm_plausible(VPa, VPb), "MAXJUMP 0,51 NDC angenommen");
+    cr_shift(D, 0.0, -0.51); icm_inv(VPb, D);
+    CR(!icm_plausible(VPa, VPb), "MAXJUMP 0,51 NDC senkrecht angenommen");
+    cr_shift(D, 0.0, 0.0); D[15] = -1.0; icm_inv(VPb, D);
+    CR(!icm_plausible(VPa, VPb), "MAXJUMP Probepunkte hinter der Kamera angenommen");
+    cr_shift(D, 0.3, 0.0);
+    CR(fabs(icm_probe_dev(D, NULL, ICM_PROBE_Z) - 0.3) < 1e-12, "probe_dev Verschiebung");
+    D[12] = (double)NAN;
+    CR(icm_probe_dev(D, NULL, ICM_PROBE_Z) >= 1e9, "probe_dev NaN nicht verworfen");
+    /* ICM_KFIX_CAM / ICM_KFIX_RATIO / ICM_KFIX_MOVE (am Auge fest) */
+    cr_shift(D, 0.1, 0.0);
+    cr_pts(c0, c1, 0.0049, 1.0); icm_rest((const float (*)[4])c0, (const float (*)[4])c1, D, &r);
+    CR(icm_rest_kfix(&r), "KFIX_CAM 0,49 % nicht am Auge fest");
+    cr_pts(c0, c1, 0.0051, 1.0); icm_rest((const float (*)[4])c0, (const float (*)[4])c1, D, &r);
+    CR(!icm_rest_kfix(&r), "KFIX_CAM 0,51 % am Auge fest");
+    cr_shift(D, 0.0125, 0.0); /* ec 0,016, ew 0,066: ec < 1/4 ew */
+    cr_pts(c0, c1, 0.004, 1.0); icm_rest((const float (*)[4])c0, (const float (*)[4])c1, D, &r);
+    CR(icm_rest_kfix(&r), "KFIX_RATIO knapp innen verworfen");
+    cr_shift(D, 0.0115, 0.0); /* ew 0,062: ec >= 1/4 ew */
+    icm_rest((const float (*)[4])c0, (const float (*)[4])c1, D, &r);
+    CR(!icm_rest_kfix(&r), "KFIX_RATIO knapp aussen angenommen");
+    cr_pts(c0, c1, 0.0, 1.0);
+    cr_shift(D, 0.0021, 0.0); icm_rest((const float (*)[4])c0, (const float (*)[4])c1, D, &r);
+    CR(icm_rest_kfix(&r), "KFIX_MOVE Kamera bewegt 0,21 % nicht erkannt");
+    cr_shift(D, 0.0019, 0.0); icm_rest((const float (*)[4])c0, (const float (*)[4])c1, D, &r);
+    CR(!icm_rest_kfix(&r), "KFIX_MOVE Kamera steht (0,19 %) als am Auge fest");
+    CR(icm_cam_rest((const float (*)[4])c0, (const float (*)[4])c1, D) == icm_rest_kfix(&r), "icm_cam_rest != Regel");
+    /* ICM_PAIR_REL: Weg im ruhigeren Bezugsraum 0,199 / 0,201; Bezugsraum Kamera bzw. Welt */
+    cr_shift(D, 1.0, 0.0);
+    cr_pts(c0, c1, 0.199, 1.0); icm_rest((const float (*)[4])c0, (const float (*)[4])c1, D, &r);
+    CR(icm_rest_pair(&r, &fr) <= ICM_PAIR_REL && fr == 1, "PAIR_REL 0,199 (Kameraraum) verworfen");
+    cr_pts(c0, c1, 0.201, 1.0); icm_rest((const float (*)[4])c0, (const float (*)[4])c1, D, &r);
+    CR(icm_rest_pair(&r, &fr) > ICM_PAIR_REL, "PAIR_REL 0,201 angenommen");
+    cr_shift(D, -0.5, 0.0); /* Welt ruhiger: ew = 4 |0,6 - 0,5| */
+    cr_pts(c0, c1, 0.6, 1.0); icm_rest((const float (*)[4])c0, (const float (*)[4])c1, D, &r);
+    d = icm_rest_pair(&r, &fr);
+    CR(fabs(d - 0.1) < 1e-6 && fr == 0, "PAIR_REL Bezugsraum Welt");
+    CR(fabs(icm_pair_rel((const float (*)[4])c0, (const float (*)[4])c1, D, NULL) - d) < 1e-12, "icm_pair_rel != Regel");
+    /* ICM_RAW_NDC (gleiche Weltpunkte) und ICM_JUMP_NDC (Sprung-Zaehler); Augenebene */
+    cr_shift(D, 0.0, 0.0);
+    cr_pts(c0, c1, 0.019, 1.0); icm_rest((const float (*)[4])c0, (const float (*)[4])c1, D, &r);
+    CR(icm_rest_same_points(&r), "RAW_NDC 0,019 nicht dieselben Weltpunkte");
+    cr_pts(c0, c1, 0.021, 1.0); icm_rest((const float (*)[4])c0, (const float (*)[4])c1, D, &r);
+    CR(!icm_rest_same_points(&r), "RAW_NDC 0,021 als dieselben Weltpunkte");
+    cr_pts(c0, c1, 0.0, -1.0); icm_rest((const float (*)[4])c0, (const float (*)[4])c1, D, &r);
+    CR(!r.w_ok && !icm_rest_same_points(&r), "RAW_NDC w-Wechsel nicht verworfen");
+    cr_pts(c0, c1, 0.009, 1.0); icm_rest((const float (*)[4])c0, (const float (*)[4])c1, D, &r);
+    CR(!(r.ndc_wv > ICM_JUMP_NDC), "JUMP_NDC 0,009 als Sprung");
+    cr_pts(c0, c1, 0.011, 1.0); icm_rest((const float (*)[4])c0, (const float (*)[4])c1, D, &r);
+    CR(r.ndc_wv > ICM_JUMP_NDC, "JUMP_NDC 0,011 kein Sprung");
+    for (k = 0; k < 4; k++) { c1[k][0] = 1.5f; c0[k][0] = 1.511f; } /* ausserhalb des Bilds: kein sichtbarer Sprung */
+    icm_rest((const float (*)[4])c0, (const float (*)[4])c1, D, &r);
+    CR(r.ndc_w > ICM_JUMP_NDC && !(r.ndc_wv > ICM_JUMP_NDC), "JUMP_NDC ausserhalb des Bilds gezaehlt");
+    /* Bildweg (interp_maxjump, Standard 0,5; Vertex-Lerp/2D 0,3 * maxjump) */
+    cr_pts(c0, c1, 0.49, 1.0);
+    CR(icm_ndc_step_ok((const float (*)[4])c0, (const float (*)[4])c1, 0.5f), "Bildweg 0,49 verworfen");
+    cr_pts(c0, c1, 0.51, 1.0);
+    CR(!icm_ndc_step_ok((const float (*)[4])c0, (const float (*)[4])c1, 0.5f), "Bildweg 0,51 angenommen");
+    cr_pts(c0, c1, 0.149, 1.0);
+    CR(icm_ndc_step_ok((const float (*)[4])c0, (const float (*)[4])c1, 0.5f * 0.3f), "Bildweg 0,149 (0,3 x) verworfen");
+    cr_pts(c0, c1, 0.151, 1.0);
+    CR(!icm_ndc_step_ok((const float (*)[4])c0, (const float (*)[4])c1, 0.5f * 0.3f), "Bildweg 0,151 (0,3 x) angenommen");
+    cr_pts(c0, c1, 0.0, 1.0); c0[2][3] = -1.0f;
+    CR(!icm_ndc_step_ok((const float (*)[4])c0, (const float (*)[4])c1, 0.5f), "Bildweg w-Wechsel angenommen");
+    cr_pts(c0, c1, 0.0, -1.0); for (k = 0; k < 4; k++) { c1[k][3] = -1.0f; }
+    CR(icm_ndc_step_ok((const float (*)[4])c0, (const float (*)[4])c1, 0.5f), "Bildweg alle hinter dem Auge verworfen");
+    /* W675 (#180) R2 nur, was vor dem Auge bleibt (icm_hold_reveals/icm_eye_reveal). Clip = (x, y, 1, w) mit w = Sichttiefe;
+     * Kamera des Vorticks steht s = 1,3 hinter Tick N (Fahrt): Di addiert s zur Sichttiefe (Zeile z -> Spalte w). */
+    for (k = 0; k < 16; k++) { Di[k] = (k % 5 == 0) ? 1.0 : 0.0; }
+    Di[2 * 4 + 3] = 1.3;
+    for (k = 0; k < 4; k++) { c1[k][0] = 0.1f * (float)k; c1[k][1] = 0.0f; c1[k][2] = 1.0f; c1[k][3] = -0.5f; }
+    CR(icm_hold_reveals((const float (*)[4])c1, NULL, Di), "AUGE hinter dem Auge (0,5), Fahrt 1,3: nicht aufgedeckt");
+    for (k = 0; k < 4; k++) { c1[k][3] = -2.0f; }
+    CR(!icm_hold_reveals((const float (*)[4])c1, NULL, Di), "AUGE weit hinter dem Auge (2,0) als aufgedeckt");
+    c1[2][3] = -1.29f;
+    CR(icm_hold_reveals((const float (*)[4])c1, NULL, Di), "AUGE ein Bezug 1,29 hinter dem Auge nicht aufgedeckt");
+    c1[2][3] = -1.31f;
+    CR(!icm_hold_reveals((const float (*)[4])c1, NULL, Di), "AUGE ein Bezug 1,31 hinter dem Auge aufgedeckt");
+    for (k = 0; k < 4; k++) { c1[k][3] = -0.5f; c0[k][0] = c1[k][0]; c0[k][1] = 0.0f; c0[k][2] = 1.0f; c0[k][3] = 0.8f; }
+    CR(!icm_hold_reveals((const float (*)[4])c1, (const float (*)[4])c0, Di), "AUGE Partner im Vortick vor dem Auge: aufgedeckt");
+    for (k = 0; k < 4; k++) { c1[k][3] = 5.0f; }
+    CR(!icm_hold_reveals((const float (*)[4])c1, NULL, Di), "AUGE vor dem Auge als aufgedeckt");
+    for (k = 0; k < 4; k++) { c1[k][3] = -0.5f; }
+    Di[2 * 4 + 3] = 0.0;
+    CR(!icm_hold_reveals((const float (*)[4])c1, NULL, Di), "AUGE Kamera steht: aufgedeckt");
+    /* Schnitt-Erkennung (W91): > 4 unplausible Spruenge und > 1/4 der zuordenbaren */
+    CR(!icm_cut(4u, 0u) && icm_cut(5u, 0u), "Schnitt: Mindestzahl 5");
+    CR(icm_cut(5u, 14u) && !icm_cut(5u, 15u), "Schnitt: Anteil 1/4");
+    /* ICM_AFFINE_TOL (Weltbezug) und ICM_VIEW_TOL (Himmel R3) */
+    ch_cam(VPb, 0.0, 0.5, 3.0); icm_inv(VPi, VPb);
+    for (k = 0; k < 16; k++) { Di[k] = (k % 5 == 0) ? 1.0 : 0.0; }
+    Di[3] = 0.0199; icm_mul(D, Di, VPb); for (k = 0; k < 16; k++) { mvp[k] = (float)D[k]; }
+    CR(icm_cam_rel(mvp, VPb, VPi) == 1, "AFFINE 0,0199 ohne Weltbezug");
+    Di[3] = 0.0201; icm_mul(D, Di, VPb); for (k = 0; k < 16; k++) { mvp[k] = (float)D[k]; }
+    CR(icm_cam_rel(mvp, VPb, VPi) != 1, "AFFINE 0,0201 mit Weltbezug");
+    for (k = 0; k < 16; k++) { mvp[k] = (float)VPb[k]; }
+    for (k = 0; k < 4; k++) { mvp[k * 4 + 2] = (float)(0.999 * VPb[k * 4 + 3]); }
+    mvp[12] = (float)(VPb[12] + 0.5e-4 * (1.0 + fabs(VPb[12])));
+    CR(icm_cam_rel(mvp, VPb, VPi) == 2, "VIEW_TOL 0,5e-4 kein Himmel");
+    mvp[12] = (float)(VPb[12] + 2e-4 * (1.0 + fabs(VPb[12])));
+    CR(!icm_same_view(mvp, VPb), "VIEW_TOL 2e-4 als Himmel");
+#undef CR
+    printf("CAMRULES (W674): %d Faelle (Schwellen beidseitig: MAXJUMP, KFIX x3, PAIR_REL, RAW_NDC, JUMP_NDC, Bildweg, Schnitt, AFFINE, "
+           "VIEW_TOL; W675 AUGE: R2 bleibt hinter dem Auge): %d Fehler\n", n, fail);
+    g_fail += fail;
+}
+
+/* W623 (#170): eine Schattenzeit je Zwischenbild. Kamera und Lichtkamera bewegen sich je Tick (Licht folgt dem Spieler),
+ * S = Clip -> Schatten-Texel. Tiefenpass mit L_N (Werfer: Objekt-Lerp, icm_disp(L_N-1, L_N, 1)), Empfaenger-Texgen
+ * lerp(P * T_N, T_N, t) mit P = icm_tg_prev. Soll: fuer jeden Punkt eines Objekts trifft die Texgen genau die Stelle, an
+ * die der Tiefenpass denselben Punkt zeichnet (ruhend und bewegt, alle t); ruhend ist die Texgen genau T_N. Gegenprobe:
+ * die bisherige registerweise Texgen lerp(T_N-1, T_N) gegen einen Tiefenpass mit L_N weicht ab (der Test misst etwas). */
+static void test_shtg(void)
+{
+    static const double S[16] = { 900, 0, 0, 0,  0, -900, 0, 0,  0, 0, 511.9375, 0,  900, 900, 0, 1 };
+    static const double pts[3][4] = { { 0.5, 0.2, 0.1, 1 }, { -1.0, 0.0, 0.7, 1 }, { 0.3, -0.4, -0.6, 1 } };
+    const double ts[3] = { 0.25, 0.5, 0.75 };
+    double VPa[16], VPb[16], La[16], Lb[16], E1[16], Ai[16], K[16], xD[16], xE[16], Wa[16], Wb[16];
+    double ma[16], mb[16], la[16], lb[16], Tn[16], Ta[16], P[16], Tp[16], LS[16];
+    int n = 0, fail = 0, mv, k, q, j;
+    double emax, eold = 0.0;
+    ch_cam(VPa, 0.0, 0.0, 0.0);
+    ch_cam(VPb, 0.0, 0.5, 3.0);
+    /* Lichtkamera: orthografisch von oben, Mitte folgt dem Spieler (0,5 m je Tick, auf Texel gerastet ist hier egal) */
+    memset(La, 0, sizeof La);
+    La[0] = 0.01; La[6] = 0.01; La[9] = 0.001; La[15] = 1.0; La[14] = 0.5;
+    memcpy(Lb, La, sizeof Lb);
+    Lb[13] = -0.005; /* verschoben */
+    icm_inv(Ai, VPa); icm_mul(E1, Ai, VPb);
+    n++; if (!icm_disp(La, Lb, 1.0, K, xD, xE)) { fail++; }
+    for (mv = 0; mv < 2; mv++) {
+        ch_trans(Wa, 1.0, 0.0, 12.0);
+        ch_trans(Wb, mv ? 3.0 : 1.0, 0.0, 12.0);
+        icm_mul(ma, Wa, VPa); icm_mul(mb, Wb, VPb);   /* Kamera-mvp der Listen */
+        icm_mul(la, Wa, La); icm_mul(lb, Wb, Lb);     /* Tiefenpass-mvp der Listen */
+        icm_mul(LS, Lb, S); icm_mul(Tn, Wb, LS);      /* T_N */
+        icm_mul(LS, La, S); icm_mul(Ta, Wa, LS);      /* T_N-1 (bisher registerweise) */
+        n++; if (!icm_tg_prev(P, mb, ma, E1)) { fail++; continue; }
+        icm_mul(Tp, P, Tn);
+        emax = 0.0;
+        for (k = 0; k < 16; k++) { emax = fmax(emax, fabs(Tp[k] - Tn[k]) / (1.0 + fabs(Tn[k]))); }
+        if (!mv) { n++; if (emax > 1e-9) { fail++; printf("SHTG ruhend: P*T_N != T_N (%.2e)\n", emax); } }
+        for (k = 0; k < 3; k++) {
+            const double t = ts[k];
+            double m0[16], m1[16];
+            icm_mul(m0, lb, xD); icm_mul(m1, la, xE); /* Werfer im Tiefenpass (R1 mit L_N) */
+            emax = 0.0;
+            for (q = 0; q < 3; q++) {
+                double c0[4], c1[4], cl[4], s[4], g0[4], g1[4], g[4], go[4], ga[4];
+                ch_clip(pts[q], m0, c0); ch_clip(pts[q], m1, c1);
+                for (j = 0; j < 4; j++) { cl[j] = c1[j] + t * (c0[j] - c1[j]); }
+                ch_clip(cl, S, s);                         /* Texel, an den der Tiefenpass den Punkt zeichnet */
+                ch_clip(pts[q], Tp, g1); ch_clip(pts[q], Tn, g0);
+                for (j = 0; j < 4; j++) { g[j] = g1[j] + t * (g0[j] - g1[j]); } /* neue Texgen */
+                emax = fmax(emax, fmax(fabs(g[0] / g[3] - s[0] / s[3]), fabs(g[1] / g[3] - s[1] / s[3])));
+                ch_clip(pts[q], Ta, ga);
+                for (j = 0; j < 4; j++) { go[j] = ga[j] + t * (g0[j] - ga[j]); } /* bisherige Texgen */
+                eold = fmax(eold, fmax(fabs(go[0] / go[3] - s[0] / s[3]), fabs(go[1] / go[3] - s[1] / s[3])));
+            }
+            n++; if (emax > 1e-4) { fail++; printf("SHTG %s t=%.2f: Texgen != Tiefenpass (%.2e Texel)\n", mv ? "bewegt" : "ruhend", t, emax); }
+        }
+    }
+    n++; if (eold < 0.5) { fail++; printf("SHTG Gegenprobe: alte Texgen weicht nur %.2e Texel ab\n", eold); }
+    printf("SHTG (W623): %d Faelle (Texgen = Tiefenpass mit L_N, ruhend und bewegt, t=1/4..3/4; Gegenprobe alt %.1f Texel): %d Fehler\n",
+           n, eold, fail);
+    g_fail += fail;
+}
+
+/* W654 SHADOW-FLIP: vorab projizierter Tiefenpass (LoC). Die Werfer kommen als Vertices im Lichtraum v = p * L (eine
+ * gemeinsame Bildraum-Matrix, Paarung ueber gleiche Rohdaten), die Lichtkamera folgt dem Spieler und dreht mit der Sicht.
+ * Empfaenger lesen mit T_N = p * L_N * S. Soll: Werfer aus Tick N treffen fuer alle t genau die Texgen (Tiefe eingeschlossen);
+ * die Regel icm_caster_lerp erkennt neue Vertexdaten (Tick N) bzw. gleiche (Objekt-Lerp ueber die Matrix, W623).
+ * Gegenprobe: der bisherige Vertex-Lerp lerp(v_N-1, v_N, t) weicht in Lage und Tiefe ab (Fassade kippt). */
+static void test_shp2(void)
+{
+    static const double S[16] = { 900, 0, 0, 0,  0, -900, 0, 0,  0, 0, 1, 0,  900, 900, 0, 1 };
+    static const double pts[3][4] = { { 40.0, 12.0, 3.0, 1 }, { -25.0, 30.0, 8.0, 1 }, { 10.0, -18.0, 1.0, 1 } };
+    const double ts[3] = { 0.25, 0.5, 0.75 };
+    double La[16], Lb[16], R[16], T[16], Tn[16];
+    unsigned ha = 2166136261u, hb = 2166136261u, hs = 2166136261u;
+    int n = 0, fail = 0, k, q, j;
+    double enew = 0.0, eold = 0.0, zold = 0.0;
+    /* Lichtkamera orthografisch, schraeg; Tick N: 0,5 m weiter und 0,5 Grad mit der Sicht gedreht */
+    memset(La, 0, sizeof La);
+    La[0] = 0.01; La[5] = 0.006; La[6] = 0.008; La[9] = -0.008; La[10] = 0.006; La[15] = 1.0; La[14] = 0.5;
+    memset(R, 0, sizeof R);
+    R[0] = R[10] = cos(0.5 * 3.14159265358979 / 180.0); R[8] = sin(0.5 * 3.14159265358979 / 180.0); R[2] = -R[8];
+    R[5] = R[15] = 1.0;
+    ch_trans(T, 0.5, 0.0, 0.0);
+    { double tmp[16]; icm_mul(tmp, T, R); icm_mul(Lb, tmp, La); }
+    icm_mul(Tn, Lb, S);
+    for (q = 0; q < 3; q++) {
+        double va[4], vb[4], g[4];
+        unsigned w;
+        ch_clip(pts[q], La, va); ch_clip(pts[q], Lb, vb); ch_clip(pts[q], Tn, g);
+        for (j = 0; j < 3; j++) {
+            float fa = (float)va[j], fb = (float)vb[j], fs = (float)pts[q][j];
+            memcpy(&w, &fa, 4); ha = (ha ^ w) * 16777619u;
+            memcpy(&w, &fb, 4); hb = (hb ^ w) * 16777619u;
+            memcpy(&w, &fs, 4); hs = (hs ^ w) * 16777619u;
+        }
+        for (k = 0; k < 3; k++) {
+            const double t = ts[k];
+            double vl[4], sn[4], so[4];
+            for (j = 0; j < 4; j++) { vl[j] = va[j] + t * (vb[j] - va[j]); }
+            ch_clip(vb, S, sn); ch_clip(vl, S, so); /* Texel, an den der Tiefenpass zeichnet: Tick N bzw. Vertex-Lerp */
+            enew = fmax(enew, fmax(fmax(fabs(sn[0] - g[0]), fabs(sn[1] - g[1])), 1800.0 * fabs(sn[2] - g[2])));
+            eold = fmax(eold, fmax(fabs(so[0] - g[0]), fabs(so[1] - g[1])));
+            zold = fmax(zold, fabs(so[2] - g[2]));
+        }
+    }
+    n++; if (icm_caster_lerp(ha, hb)) { fail++; printf("SHP2: neue Vertexdaten (Lichtkamera in den Daten) nicht erkannt\n"); }
+    n++; if (!icm_caster_lerp(hs, hs)) { fail++; printf("SHP2: gleiche Vertexdaten (Matrix-Werfer) nicht als Objekt-Lerp erkannt\n"); }
+    n++; if (enew > 1e-6) { fail++; printf("SHP2: Werfer aus Tick N != Texgen T_N (%.2e Texel)\n", enew); }
+    n++; if (eold < 1.0 || zold < 1e-3) { fail++; printf("SHP2 Gegenprobe Vertex-Lerp zu klein: %.2f Texel, Tiefe %.2e\n", eold, zold); }
+    printf("SHP2 (W654): %d Faelle (Werfer Tick N = Texgen T_N %.1e Texel; Gegenprobe Vertex-Lerp %.1f Texel, Tiefe %.4f): %d Fehler\n",
+           n, enew, eold, zold, fail);
     g_fail += fail;
 }
 
@@ -1168,144 +1752,6 @@ static void test_tree506(void)
         }
     }
     printf("TREE506 (W506): %d Faelle (richtig, falsch, bewegt, still, hinten): %d Fehler\n", n, fail);
-    g_fail += fail;
-}
-
-/* W569 LOC-ZFIGHT (#150): Gruppen gleicher Tick-N-Matrix im Zwischenbild (render_interp_zft.h). */
-static void test_zft569(void)
-{
-    static float M[4][16], N0[3][16];
-    static int tgt[2], dsv[2];
-    izf_op_t op[12];
-    int lead[12];
-    izf_slot_t tab[64];
-    unsigned np = 0, na = 0, nf;
-    int k, fail = 0, n = 0;
-    for (k = 0; k < 4; k++) { M[k][0] = 1.0f + (float)k; M[k][5] = 1.0f; M[k][10] = 1.0f; M[k][11] = 1.0f; M[k][14] = -1.0f; }
-    for (k = 0; k < 3; k++) { memcpy(N0[k], M[0], sizeof N0[k]); N0[k][12] = 0.01f * (float)(k + 1); }
-    memset(op, 0, sizeof op);
-    for (k = 0; k < 12; k++) { op[k].rtv = &tgt[0]; op[k].dsv = &dsv[0]; op[k].mvp = M[0]; op[k].kind = IZF_NONE; }
-    /* Gruppe M0: zwei gelerpte (gleiche Matrix N-1), ein exakter, ein interp_pass-exakter -> beide folgen Leiter 0 */
-    op[0].kind = IZF_LERP; op[0].m0 = N0[0];
-    op[1].kind = IZF_LERP; op[1].m0 = N0[0];
-    op[2].kind = IZF_EXACT;
-    op[3].kind = IZF_PASS;
-    /* Gruppe M1: gelerpte mit verschiedener Matrix N-1 -> mehrdeutig, exakter bleibt */
-    op[4].mvp = M[1]; op[4].kind = IZF_LERP; op[4].m0 = N0[1];
-    op[5].mvp = M[1]; op[5].kind = IZF_LERP; op[5].m0 = N0[2];
-    op[6].mvp = M[1]; op[6].kind = IZF_EXACT;
-    /* Gruppe M2: kein gelerpter Teil -> exakter bleibt; interp_pass-exakter ohne neuen Folger bleibt */
-    op[7].mvp = M[2]; op[7].kind = IZF_EXACT;
-    op[8].mvp = M[3]; op[8].kind = IZF_LERP; op[8].m0 = N0[0];
-    op[9].mvp = M[3]; op[9].kind = IZF_PASS;
-    /* gleiche Matrix, anderes Ziel bzw. andere Kamera-Korrektur -> keine Gruppe */
-    op[10].rtv = &tgt[1]; op[10].kind = IZF_EXACT;
-    op[11].law = 1u; op[11].kind = IZF_EXACT;
-    nf = izf_follow(op, 12u, lead, tab, 64u, &np, &na);
-    n++; if (nf != 1u || lead[2] != 0) { fail++; printf("ZFT569 Folger: nf=%u lead[2]=%d\n", nf, lead[2]); }
-    n++; if (np != 1u || lead[3] != 0) { fail++; printf("ZFT569 interp_pass: np=%u lead[3]=%d\n", np, lead[3]); }
-    n++; if (na != 1u || lead[6] != -1) { fail++; printf("ZFT569 mehrdeutig: na=%u lead[6]=%d\n", na, lead[6]); }
-    n++; if (lead[7] != -1 || lead[9] != -1) { fail++; printf("ZFT569 ohne Leiter: lead[7]=%d lead[9]=%d\n", lead[7], lead[9]); }
-    n++; if (lead[10] != -1 || lead[11] != -1) { fail++; printf("ZFT569 Ziel/Korrektur: lead[10]=%d lead[11]=%d\n", lead[10], lead[11]); }
-    n++; if (lead[0] != -1 || lead[1] != -1 || lead[4] != -1 || lead[8] != -1) { fail++; printf("ZFT569 Leiter selbst als Folger\n"); }
-    /* volle Tabelle: Gruppen ueber hb/2 werden nicht erfasst (kein Haengen) */
-    {
-        static float Mx[40][16];
-        izf_op_t ox[40];
-        int lx[40];
-        izf_slot_t tx[8];
-        unsigned a = 0, b = 0;
-        memset(ox, 0, sizeof ox);
-        for (k = 0; k < 40; k++) {
-            memcpy(Mx[k], M[0], sizeof Mx[k]); Mx[k][13] = (float)k;
-            ox[k].rtv = &tgt[0]; ox[k].dsv = &dsv[0]; ox[k].mvp = Mx[k / 2]; ox[k].kind = (k & 1) ? IZF_EXACT : IZF_LERP;
-            ox[k].m0 = (k & 1) ? NULL : N0[0];
-        }
-        nf = izf_follow(ox, 40u, lx, tx, 8u, &a, &b);
-        n++; if (nf != 4u) { fail++; printf("ZFT569 volle Tabelle: nf=%u (erwartet 4)\n", nf); }
-    }
-    printf("ZFT569 (W569): %d Faelle (Folger, interp_pass, mehrdeutig, ohne Leiter, Ziel/Korrektur, Leiter, volle Tabelle): %d Fehler\n",
-           n, fail);
-    g_fail += fail;
-}
-
-/* W349 LOC-FRAMES-2: Kamera-Pruefung der Zwischenbild-Zuordnung (render_interp_camfit.h). Kamera dreht sich um
- * die Hochachse (Gierwinkel), Projektion 90 Grad, Zeilenvektoren wie im Spiel (clip = p * M). */
-static void cf_mat(float m[16], double yaw, double tx)
-{
-    double c = cos(yaw), s = sin(yaw), f = 1.0, zn = 1.0, zf = 1000.0;
-    double V[16] = { c, 0, -s, 0,  0, 1, 0, 0,  s, 0, c, 0,  -tx * c, 0, tx * s, 1 };
-    double P[16] = { f, 0, 0, 0,  0, f, 0, 0,  0, 0, zf / (zf - zn), 1,  0, 0, -zn * zf / (zf - zn), 0 };
-    int r, k, j;
-    for (r = 0; r < 4; r++) {
-        for (k = 0; k < 4; k++) {
-            double a = 0.0;
-            for (j = 0; j < 4; j++) { a += V[r * 4 + j] * P[j * 4 + k]; }
-            m[r * 4 + k] = (float)a;
-        }
-    }
-}
-static int cf_inv(double out[16], const float m[16]) /* Gauss-Jordan wie zc_dmat */
-{
-    double a[4][8];
-    int i, j, k;
-    for (i = 0; i < 4; i++) { for (j = 0; j < 4; j++) { a[i][j] = m[i * 4 + j]; a[i][j + 4] = (i == j); } }
-    for (i = 0; i < 4; i++) {
-        int pv = i;
-        double d;
-        for (k = i + 1; k < 4; k++) { if (fabs(a[k][i]) > fabs(a[pv][i])) { pv = k; } }
-        if (fabs(a[pv][i]) < 1e-12) { return 0; }
-        for (j = 0; j < 8; j++) { double t = a[i][j]; a[i][j] = a[pv][j]; a[pv][j] = t; }
-        d = a[i][i];
-        for (j = 0; j < 8; j++) { a[i][j] /= d; }
-        for (k = 0; k < 4; k++) { if (k != i) { double f = a[k][i]; for (j = 0; j < 8; j++) { a[k][j] -= f * a[i][j]; } } }
-    }
-    for (i = 0; i < 4; i++) { for (j = 0; j < 4; j++) { out[i * 4 + j] = a[i][j + 4]; } }
-    return 1;
-}
-static void test_camfit(void)
-{
-    float MA[16], MB[16], pa[4][4], pb[4][4], pc[4][4];
-    double Ai[16], D[1][16];
-    int fail = 0, n = 0, q, r, k;
-    cf_mat(MA, 0.0, 0.0);
-    cf_mat(MB, 0.15, 0.3); /* 20-Hz-Tick bei schneller Drehung: ~8,6 Grad + Versatz */
-    cf_inv(Ai, MA);
-    for (r = 0; r < 4; r++) {
-        for (k = 0; k < 4; k++) {
-            double a = 0.0;
-            for (q = 0; q < 4; q++) { a += Ai[r * 4 + q] * MB[q * 4 + k]; }
-            D[0][r * 4 + k] = a;
-        }
-    }
-    /* (a) ruhender Gelaendestreifen: gleiche Vertices, Matrix A/B -> ~0 */
-    for (q = 0; q < 4; q++) { pa[q][0] = -20.0f + 13.0f * q; pa[q][1] = -3.0f; pa[q][2] = 40.0f + 5.0f * q; pa[q][3] = 1.0f; }
-    n++; if (!(ipcf_camfit(pa, MA, pa, MB, D, 1) < 1e-4)) { fail++; }
-    /* (b) Billboard (Wolken-Sprite, 6 Vertices -> 4 Bezugs-Vertices) neu zur Kamera gedreht: klein (< 0,25) */
-    for (q = 0; q < 4; q++) {
-        double ang = 0.15 * 0.5, cx = 30.0, cz = 300.0, ox = (q & 1) ? 12.0 : -12.0, oy = (q & 2) ? 8.0 : -8.0;
-        pa[q][0] = (float)(cx + ox); pa[q][1] = (float)(40.0 + oy); pa[q][2] = (float)cz; pa[q][3] = 1.0f;
-        pb[q][0] = (float)(cx + ox * cos(ang)); pb[q][1] = (float)(40.0 + oy); pb[q][2] = (float)(cz + ox * sin(ang)); pb[q][3] = 1.0f;
-    }
-    n++; if (!(ipcf_camfit(pa, MA, pb, MB, D, 1) < 0.25)) { fail++; }
-    /* (c) falscher Partner (anderer Sprite 60 Einheiten daneben): gross */
-    for (q = 0; q < 4; q++) { pc[q][0] = pa[q][0] + 60.0f; pc[q][1] = pa[q][1]; pc[q][2] = pa[q][2]; pc[q][3] = 1.0f; }
-    n++; if (!(ipcf_camfit(pc, MA, pb, MB, D, 1) > 0.25)) { fail++; }
-    /* (d) Streifen hinter der Kamera (w < 0), ruhend: klein; (e) w-Seitenwechsel: unbrauchbar */
-    for (q = 0; q < 4; q++) { pa[q][0] = -5.0f + 3.0f * q; pa[q][1] = -2.0f; pa[q][2] = -30.0f - 4.0f * q; pa[q][3] = 1.0f; }
-    n++; if (!(ipcf_camfit(pa, MA, pa, MB, D, 1) < 1e-4)) { fail++; }
-    pb[0][0] = 0.0f; pb[0][1] = 0.0f; pb[0][2] = 10.0f; pb[0][3] = 1.0f;
-    for (q = 1; q < 4; q++) { memcpy(pb[q], pa[q], sizeof pb[q]); }
-    n++; if (!(ipcf_camfit(pa, MA, pb, MB, D, 1) >= 1e9)) { fail++; }
-    /* (f) Matrix-Lerp-Test (Tick-N-Vertices mit M_A): ruhendes Gitter knapp ueber der Matrix-Schwelle (Rundung) */
-    {
-        float MB2[16];
-        memcpy(MB2, MB, sizeof MB2);
-        MB2[12] *= 1.003f; MB2[14] *= 1.003f;
-        for (q = 0; q < 4; q++) { pa[q][0] = -200.0f + 130.0f * q; pa[q][1] = -3.0f; pa[q][2] = 400.0f + 50.0f * q; pa[q][3] = 1.0f; }
-        n++; if (!(ipcf_camfit(pa, MA, pa, MB2, D, 1) < 0.05)) { fail++; }
-    }
-    printf("CAMFIT (W349): %d Faelle (ruhend, Billboard, Fehlpartner, hinter der Kamera, w-Wechsel, Rundung): %d Fehler\n", n, fail);
     g_fail += fail;
 }
 
@@ -1653,6 +2099,44 @@ static double ls_d3(const double a[3], const double b[3])
 {
     return fabs(a[0] - b[0]) + fabs(a[1] - b[1]) + fabs(a[2] - b[2]);
 }
+/* W645 RB-GFX: (a) Sicht-Korrektur C um die Kamera des Bilds K(t) = lerp(VP_N-1, VP_N, t): angezeigt = gedrehte K(t) - vorher um
+ * die Kamera der Liste N gebildet (Fehler ~ Vorgriff x Kameraschritt, Sprung am Tickwechsel); (b) ortsfest-Regel der VT-Zuordnung
+ * (ls_vt_moved, ls_w_same). */
+/* Rest von C um K(t) = Matrix-Lerp K gegen exakte Zwischenkamera (Gier/Nick gelerpt), ~0,004 NDC bei 4 Grad je Tick. */
+static void test_rbgfx(void)
+{
+    static const double up[3] = {0.0, 1.0, 0.0}, e[3] = {3.0, 1.8, -7.0};
+    double VPa[16], VPb[16], K[16], C[16], Want[16], enew = 0.0, eold = 0.0;
+    const double ya = 0.40, yb = 0.40 + 0.07, pa = 0.05, pb = 0.05 + 0.06, dy = 0.17, dp = 0.15; /* ~4 Grad je Tick, ~10 Grad Vorgriff */
+    int n = 0, fail = 0, k, q;
+    la_camera(VPa, e, ya, pa); la_camera(VPb, e, yb, pb);
+    for (q = 1; q < 6; q++) {
+        const double t = q / 6.0;
+        for (k = 0; k < 16; k++) { K[k] = VPa[k] + t * (VPb[k] - VPa[k]); }
+        la_camera(Want, e, ya + t * (yb - ya) + dy, pa + t * (pb - pa) + dp);
+        n++; if (!la_cam_corr(C, K, up, dy, dp)) { fail++; continue; }
+        { const double er = la_img_err(K, C, Want); if (er > enew) { enew = er; } }
+        if (la_cam_corr(C, VPb, up, dy, dp)) { const double er = la_img_err(K, C, Want); if (er > eold) { eold = er; } }
+    }
+    n++; if (enew > 6e-3) { fail++; printf("RBGFX C um K(t): Fehler %.4f NDC\n", enew); }
+    n++; if (eold < 4.0 * enew || eold < 2e-3) { fail++; printf("RBGFX Gegenprobe (C um Liste N) zu klein: %.4f NDC\n", eold); }
+    {
+        const float p0[3] = {1000.0f, 50.0f, -2000.0f}, p1[3] = {1000.5f, 50.0f, -2000.0f}, p2[3] = {1003.0f, 50.0f, -2000.0f};
+        float w0[12], w1[12];
+        for (k = 0; k < 12; k++) { w0[k] = (k < 9) ? ((k % 4 == 0) ? 1.0f : 0.0f) : 1000.0f * (float)k; w1[k] = w0[k]; }
+        n++; if (ls_vt_moved(p0, 0.3f, p0, 0.3f)) { fail++; }
+        n++; if (ls_vt_moved(p0, 0.3f, p1, 0.3f)) { fail++; }          /* 0,5 Einheiten: Rauschen */
+        n++; if (!ls_vt_moved(p0, 0.3f, p2, 0.3f)) { fail++; }         /* 3 Einheiten gefahren */
+        n++; if (!ls_vt_moved(p0, 0.3f, p0, 0.3015f)) { fail++; }      /* gedreht */
+        n++; if (!ls_w_same(w0, w1)) { fail++; }
+        w1[10] += 1.5f; n++; if (!ls_w_same(w0, w1)) { fail++; }      /* Lage im Rauschen */
+        w1[10] += 2.0f; n++; if (ls_w_same(w0, w1)) { fail++; }       /* bewegt */
+        w1[10] = w0[10]; w1[2] += 0.01f; n++; if (ls_w_same(w0, w1)) { fail++; } /* gedreht */
+    }
+    printf("RBGFX (W645): %d Faelle (C um K(t) %.5f NDC, Gegenprobe um Liste N %.4f NDC; ortsfest-Regel): %d Fehler\n", n, enew, eold, fail);
+    g_fail += fail;
+}
+
 static void test_locsmooth(void)
 {
     int n = 0, fail = 0, k, i;
@@ -2507,8 +2991,609 @@ static void test_locmenu(void)
     g_fail += fail;
 }
 
+/* ---------- W579 SB-ATMOS: Stage-Dateien fuer stage_dir erkennen (sb_stage_name.h) ---------- */
+static void test_stagename(void)
+{
+    static const struct { const char *drel; int kind; const char *fn; } t[] = {
+        { "media\\stgdata\\stgdat05.stg", 1, "stgdat05.stg" },
+        { "Media\\StgData\\STGDAT23.STG", 1, "STGDAT23.STG" },
+        { "media/StgData/std2_05.stg", 2, "std2_05.stg" },
+        { "media\\StgData\\std05.stg", 2, "std05.stg" },
+        { "StgData\\STGDAT00.STG", 1, "STGDAT00.STG" },
+        { "media\\bin\\stgdat05.stg", 0, "" },          /* falscher Ordner */
+        { "media\\stgdatax\\stgdat05.stg", 0, "" },     /* Ordnername nur Praefix */
+        { "media\\stgdata\\tex05.bin", 0, "" },
+        { "media\\stgdata\\stgdat05.stg.bak", 0, "" },
+        { "media\\stgdata\\", 0, "" },
+        { "stgdat05.stg", 0, "" },                     /* ohne Ordner */
+        { "media\\stgdata\\st-dat05.stg", 0, "" },      /* Zeichen ausserhalb [A-Za-z0-9_.] */
+        { "media\\stgdata\\stgdat05..stg\\x", 0, "" },
+    };
+    int fail = 0, k;
+    for (k = 0; k < (int)(sizeof t / sizeof t[0]); k++) {
+        char fn[40];
+        int kind = -1, r = sb_stage_name_ok(t[k].drel, fn, sizeof fn, &kind);
+        if (r != (t[k].kind != 0) || kind != t[k].kind || (r && strcmp(fn, t[k].fn) != 0)) {
+            printf("STAGENAME FAIL '%s': r=%d kind=%d fn='%s'\n", t[k].drel, r, kind, r ? fn : "");
+            fail++;
+        }
+    }
+    {
+        char sm[8];
+        int kind = 0;
+        if (sb_stage_name_ok("media\\stgdata\\stgdat05.stg", sm, sizeof sm, &kind)) { fail++; } /* Puffer zu klein */
+        if (sb_stage_name_ok(NULL, sm, sizeof sm, &kind)) { fail++; }
+    }
+    printf("STAGENAME (W579, stage_dir-Erkennung): %d Faelle, %d Fehler\n", (int)(sizeof t / sizeof t[0]) + 2, fail);
+    g_fail += fail;
+}
+
+/* ---------- W642 RAIN-DROPS: Selbst-Sampling-Kopie mit Nachkopie der Rechtecke (render_scopy_rule.h) ----------
+ * Nachbau eines LoC-Bildes (BERICHT_M2 "W642") auf einem 64x64-RT mit Inhalts-Version je Pixel: Welt ins RT,
+ * Wasserflecken der Waschanlage (FUN_000282E0: 9 Lagen x 4 Flecken, Lage fuer Lage, jede Lage liest das RT unter
+ * sich), 6 Regentropfen (FUN_00027570), Monitor-Pass (Vollbild, liest alles), danach HUD (fremder Draw).
+ * Pruefung: jeder Leser sieht in seinem Abtastbereich genau den aktuellen RT-Inhalt (wie die Xbox), und die Zahl der
+ * Kopien bleibt klein (Nachkopie je Lage statt je Draw). Mit der alten Regel (seq = 0) sieht der Monitor-Pass den
+ * Stand von vor allen Linsen - das Fehlerbild aus #181. */
+#define SCQ_N 64
+typedef struct { unsigned rt[SCQ_N][SCQ_N], cp[SCQ_N][SCQ_N], wgen, cgen, ver, nfull, npart; int have; scopy_box_t dbox; } scq_rt_t;
+static void scq_copy(scq_rt_t *r, const scopy_box_t *b)
+{
+    int x, y;
+    for (y = b->y0; y < b->y1; y++) { for (x = b->x0; x < b->x1; x++) { r->cp[y][x] = r->rt[y][x]; } }
+}
+/* Leser mit Abtastbereich reg: 1 = sieht im Bereich den aktuellen RT-Inhalt */
+static int scq_read(scq_rt_t *r, const scopy_box_t *reg)
+{
+    int x, y, act = scopy_read_action(r->wgen, r->cgen, r->have, &r->dbox, reg);
+    if (act == SCOPY_FULL) {
+        scopy_box_t all = { 0, 0, SCQ_N, SCQ_N };
+        scq_copy(r, &all); r->have = 1; scopy_did_copy(r->wgen, &r->cgen, &r->dbox); r->nfull++;
+    } else if (act == SCOPY_PART) {
+        scq_copy(r, &r->dbox); scopy_box_clear(&r->dbox); r->npart++;
+    }
+    for (y = reg->y0; y < reg->y1; y++) { for (x = reg->x0; x < reg->x1; x++) { if (r->cp[y][x] != r->rt[y][x]) { return 0; } } }
+    return 1;
+}
+static void scq_write(scq_rt_t *r, const scopy_box_t *b, int selfread, int seq)
+{
+    int x, y;
+    r->ver++;
+    for (y = b->y0; y < b->y1; y++) { for (x = b->x0; x < b->x1; x++) { r->rt[y][x] = r->ver; } }
+    scopy_on_write(&r->wgen, &r->dbox, selfread, b, SCQ_N, SCQ_N, seq);
+}
+/* ein Bild; Rueckgabe: Zahl der Leser, die einen veralteten Stand sahen; *pass_ok = Monitor-Pass sah alles */
+static int scq_frame(scq_rt_t *r, int seq, int *pass_ok)
+{
+    static const int fx[4] = { 6, 40, 10, 42 }, fy[4] = { 6, 8, 38, 40 }; /* Flecken bis 20 Pixel, im RT */
+    scopy_box_t all = { 0, 0, SCQ_N, SCQ_N };
+    int bad = 0, l, k;
+    scq_write(r, &all, 0, seq); /* Welt */
+    for (l = 0; l < 9; l++) {
+        for (k = 0; k < 4; k++) { /* Fleck k, Lage l: Radius 10 - l, liest seine Umgebung */
+            scopy_box_t f = { fx[k], fy[k], fx[k] + 20 - 2 * l, fy[k] + 20 - 2 * l };
+            bad += !scq_read(r, &f);
+            scq_write(r, &f, 1, seq);
+        }
+    }
+    for (k = 0; k < 6; k++) { /* Regentropfen */
+        scopy_box_t d = { 4 + 9 * k, 30, 9 + 9 * k, 35 };
+        bad += !scq_read(r, &d);
+        scq_write(r, &d, 1, seq);
+    }
+    *pass_ok = scq_read(r, &all); /* Monitor-Pass */
+    scq_write(r, &all, 1, seq);
+    scq_write(r, &all, 0, seq); /* HUD */
+    return bad;
+}
+static void test_selfcopyseq(void)
+{
+    static scq_rt_t r;
+    int fail = 0, pass = 0, bad;
+    memset(&r, 0, sizeof r);
+    bad = scq_frame(&r, 1, &pass);
+    if (bad) { printf("SELFCOPYSEQ FAIL %d Linsen-Leser sahen einen veralteten Stand\n", bad); fail++; }
+    if (!pass) { printf("SELFCOPYSEQ FAIL Monitor-Pass sieht die Linsen nicht\n"); fail++; }
+    if (r.nfull != 1u) { printf("SELFCOPYSEQ FAIL %u volle Kopien je Bild statt 1\n", r.nfull); fail++; }
+    if (r.npart < 9u || r.npart > 24u) { printf("SELFCOPYSEQ FAIL %u Nachkopien je Bild (erwartet 1..2 je Lage, 9..24)\n", r.npart); fail++; }
+    bad = scq_frame(&r, 1, &pass); /* zweites Bild: Welt veraltet die Kopie */
+    if (bad || !pass || r.nfull != 2u) { printf("SELFCOPYSEQ FAIL zweites Bild (veraltet %d, Pass %d, voll %u)\n", bad, pass, r.nfull); fail++; }
+    memset(&r, 0, sizeof r); /* alte Regel: Fehlerbild #181 nachgebildet */
+    bad = scq_frame(&r, 0, &pass);
+    if (pass || !bad || r.npart) { printf("SELFCOPYSEQ FAIL alte Regel nicht nachgebildet (Pass %d, veraltet %d)\n", pass, bad); fail++; }
+    { /* Leser ohne Ueberschneidung mit dem gesammelten Rechteck: keine Nachkopie */
+        scopy_box_t d = { 0, 0, 8, 8 }, q = { 20, 20, 30, 30 };
+        scopy_box_t dirty = { 0, 0, 0, 0 };
+        unsigned w = 0;
+        scopy_on_write(&w, &dirty, 1, &d, SCQ_N, SCQ_N, 1);
+        if (scopy_read_action(w, 1u, 1, &dirty, &q) != SCOPY_REUSE || scopy_read_action(w, 1u, 1, &dirty, NULL) != SCOPY_PART) {
+            printf("SELFCOPYSEQ FAIL Bereichspruefung\n"); fail++;
+        }
+    }
+    printf("SELFCOPYSEQ (W642, Regentropfen/Waschanlage: Kopie-Leser sehen vorige Linsen): 7 Pruefungen, %d Fehler\n", fail);
+    g_fail += fail;
+}
+
+/* ---------- W595 VIEW-DIST: Sichtweite, Nebel-Ende, Himmelskuppel-Schnitt, Sonne (sb_view_calc.h) ---------- */
+static int vc_near(float a, float b, float eps) { float d = a - b; return d < eps && d > -eps; }
+static void test_viewcalc(void)
+{
+    sbv_view_t b = { 230.0f, 184.0f, 52.0f, 40.0f, 460.0f, 40.0f, 460.0f }, o;
+    float az = 0.0f, el = 0.0f, s;
+    int fail = 0, n = 0;
+    /* Original: unveraendert (bitgleich) */
+    sbv_targets(100, 0, &b, &o);
+    n++; if (memcmp(&o, &b, sizeof o) != 0) { printf("VIEWCALC FAIL 100 %% nicht unveraendert\n"); fail++; }
+    /* 113 %: Fernebene 259,9, FRONT VIEW 207,9, Zellen ceil((259,9+30)/5) = 58, Nebel x1,13 */
+    sbv_targets(113, 0, &b, &o);
+    n++; if (!vc_near(o.far_main, 259.9f, 0.01f) || !vc_near(o.far_sub, 207.92f, 0.01f) || o.cell != 58.0f) { printf("VIEWCALC FAIL 113 far %.2f/%.2f cell %.0f\n", o.far_main, o.far_sub, o.cell); fail++; }
+    n++; if (!vc_near(o.fs, 45.2f, 0.01f) || !vc_near(o.fe, 519.8f, 0.01f) || !vc_near(o.fes, 519.8f, 0.01f)) { printf("VIEWCALC FAIL 113 Nebel %.1f/%.1f\n", o.fs, o.fe); fail++; }
+    /* 130 %: Zellen auf 63 gekappt (Karte 128x128) */
+    sbv_targets(130, 0, &b, &o);
+    n++; if (!vc_near(o.far_main, 299.0f, 0.01f) || o.cell != 63.0f) { printf("VIEWCALC FAIL 130 far %.2f cell %.0f\n", o.far_main, o.cell); fail++; }
+    /* Nebel fest 100 %: Ende = Fernebene, Start im Verhaeltnis der Datei (40/460) */
+    sbv_targets(130, 100, &b, &o);
+    n++; if (!vc_near(o.fe, 299.0f, 0.01f) || !vc_near(o.fs, 40.0f * 299.0f / 460.0f, 0.01f) || !vc_near(o.fes, 239.2f, 0.01f)) { printf("VIEWCALC FAIL Nebel fest %.1f/%.1f sub %.1f\n", o.fs, o.fe, o.fes); fail++; }
+    /* Nebel fest bei 100 % Sichtweite: Fernebene bleibt, nur Nebel */
+    sbv_targets(100, 60, &b, &o);
+    n++; if (o.far_main != 230.0f || o.cell != 52.0f || !vc_near(o.fe, 138.0f, 0.01f)) { printf("VIEWCALC FAIL Nebel 60 %% far %.1f fe %.1f\n", o.far_main, o.fe); fail++; }
+    /* negativer Nebel-Start (LoC-artig) bleibt im Verhaeltnis */
+    { sbv_view_t c = b; c.fs = -70.0f; c.fe = 401.0f; sbv_targets(113, 0, &c, &o);
+      n++; if (!vc_near(o.fs, -79.1f, 0.01f)) { printf("VIEWCALC FAIL neg. Start %.2f\n", o.fs); fail++; } }
+    /* Klemmen */
+    n++; if (sbv_clamp_pct(90, SBV_MAX_SB) != 100 || sbv_clamp_pct(500, SBV_MAX_SB) != SBV_MAX_SB || sbv_clamp_pct(140, SBV_MAX_LOC) != 140) { fail++; }
+    n++; if (sbv_clamp_fog(-5) != 0 || sbv_clamp_fog(10) != 30 || sbv_clamp_fog(250) != 200 || sbv_clamp_fog(80) != 80) { printf("VIEWCALC FAIL Nebel-Klemme\n"); fail++; }
+    /* Himmelskuppel: z/w der neuen Projektion x s = 1 genau an der Original-Fernebene */
+    s = sbv_zclip_scale(230.0f, 299.0f);
+    { float A1 = 299.0f / (299.0f - SBV_NEAR), zw = A1 * (1.0f - SBV_NEAR / 230.0f) * s;
+      n++; if (!vc_near(zw, 1.0f, 2e-6f) || !(s > 1.0f)) { printf("VIEWCALC FAIL zclip s=%.7f z/w=%.7f\n", s, zw); fail++; } }
+    n++; if (sbv_zclip_scale(230.0f, 230.0f) != 1.0f || sbv_zclip_scale(0.0f, 300.0f) != 1.0f) { fail++; }
+    /* Sonne: Versatz in Grad, Elevation mit Vorzeichen geklemmt, 0/100 unveraendert */
+    sbv_sun(-2.44159f, 0.43f, 0, 100, &az, &el);
+    n++; if (az != -2.44159f || el != 0.43f) { printf("VIEWCALC FAIL Sonne Original\n"); fail++; }
+    sbv_sun(-2.44159f, 0.43f, 90, 50, &az, &el);
+    n++; if (!vc_near(az, -2.44159f + 1.5707963f, 1e-5f) || !vc_near(el, 0.215f, 1e-5f)) { printf("VIEWCALC FAIL Sonne +90/50 %.4f/%.4f\n", az, el); fail++; }
+    sbv_sun(3.0f, 1.2f, 90, 150, &az, &el);
+    n++; if (!(az < 0.0f) || !vc_near(el, 1.55f, 1e-6f)) { printf("VIEWCALC FAIL Sonne Wrap/Klemme %.4f/%.4f\n", az, el); fail++; }
+    sbv_sun(0.5f, -0.4f, 0, 50, &az, &el);
+    n++; if (!vc_near(el, -0.2f, 1e-6f)) { printf("VIEWCALC FAIL Sonne Vorzeichen %.4f\n", el); fail++; }
+    /* W614: ueber 130 % Zellen ueber 63 (Kartenversatz), 150 % = 345u -> ceil(375/5) = 75; 135 % -> 69 */
+    sbv_targets(150, 0, &b, &o);
+    n++; if (!vc_near(o.far_main, 345.0f, 0.01f) || !vc_near(o.far_sub, 276.0f, 0.01f) || o.cell != 75.0f) { printf("VIEWCALC FAIL 150 far %.2f cell %.0f\n", o.far_main, o.cell); fail++; }
+    sbv_targets(135, 0, &b, &o);
+    n++; if (o.cell != 69.0f) { printf("VIEWCALC FAIL 135 cell %.0f\n", o.cell); fail++; }
+    n++; if (sbv_clamp_pct(160, SBV_MAX_SB) != 150) { printf("VIEWCALC FAIL Maximum SB\n"); fail++; }
+    /* W614 Kartenversatz: Original-Faecher (52 Zellen) brauchen keinen Versatz; 75 Zellen passen in jeder Richtung,
+     * auch mit FRONT VIEW entgegen der Hauptkamera; ohne Versatz ragt der Fach ueber die Karte. */
+    {
+        sbv_fans_t f = { 0.0f, 0.0f, 0.5235988f, 0.5235988f, 0.5235988f, 52.0f, 40.0f, 30.0f, 10.0f };
+        int dx = 9, dy = 9, k, okall = 1, worst = 0;
+        double bb[4];
+        n++; if (!sbv_map_shift(&f, &dx, &dy, bb) || bb[3] > 116.01 || bb[1] - bb[0] > 104.01) { printf("VIEWCALC FAIL Faecher Original bb %.1f..%.1f/%.1f..%.1f\n", bb[0], bb[1], bb[2], bb[3]); fail++; }
+        f.r_main = 75.0f;
+        for (k = 0; k < 72; k++) {
+            int j;
+            for (j = 0; j < 4; j++) {
+                f.yaw = (float)k * 0.0872665f;
+                f.yaw_sub = f.yaw + (float)j * 1.5707963f;
+                if (!sbv_map_shift(&f, &dx, &dy, bb)) { okall = 0; }
+                if (abs(dx) + abs(dy) > worst) { worst = abs(dx) + abs(dy); }
+            }
+        }
+        n++; if (!okall || worst < 20) { printf("VIEWCALC FAIL Versatz 75 Zellen passt=%d groesster=%d\n", okall, worst); fail++; }
+        /* Blick nach +y (yaw 0): Bogen bis 64 + 75 = 139 > 126 -> Versatz in +y, x bleibt mittig */
+        f.yaw = 0.0f; f.yaw_sub = 0.0f;
+        sbv_map_shift(&f, &dx, &dy, bb);
+        n++; if (!(dy > 10) || dx != 0 || bb[3] - dy > SBV_MAP_HI || bb[2] - dy < SBV_MAP_LO) { printf("VIEWCALC FAIL Versatz yaw0 %d/%d\n", dx, dy); fail++; }
+    }
+    printf("VIEWCALC (W595/W614, Sichtweite/Nebel/Himmel/Sonne/Kartenversatz): %d Faelle, %d Fehler\n", n, fail);
+    g_fail += fail;
+}
+
 /* ---------- W416 LOC-ESC-MENU: ESC-Zeilen ohne Wirkung in LoC (sb_ovl_loclock.h) ----------
  * LoC-Profil -> gesperrt mit Grund (gleiche Gruende wie Launcher kLocLock), SB-Profil -> nichts gesperrt. */
+/* W626 GFX-SIMPLE: Tabellen sb_gfxpreset.h - drei Presets + Vivid-Bit in beiden Spielen. Migration auf Tabellenebene:
+ * die Werte der alten Presets (bis W625) muessen genau einem neuen Code entsprechen (Enhanced Vivid -> Enhanced + Vivid,
+ * SB-Modern -> Remastered, LoC-Modern -> Remastered + Vivid). Zusatzwerte: Original = Original-Wert aus sb_origflag.h,
+ * MSAA je Spalte, alle Codes paarweise verschieden (eindeutige Erkennung). */
+static int gp_full_val(int r, int c, int g)
+{
+    return r < SB_GP_NKEY ? sb_gp_val(r, c, g) : r < SB_GP_NKEY + SB_GP_NEXT ? sb_gp_ext_val(r - SB_GP_NKEY, c, g)
+                                                                           : sb_gp_msaa(c, g);
+}
+
+/* W631 ESC-PRESET-FREEZE (shade_prewarm): der Vorab-Weg erzeugt die Quelle jedes bekannten Programms in der neuen
+ * Schatten-Variante selbst und legt sie unter dem Cache-Namen (Hash der Quelle) ab - das traegt nur, wenn rqp_hlsl
+ * je (Programm, shadow_hq) dieselbe Quelle liefert, beide Varianten sich unterscheiden (sonst kein Neuerzeugen
+ * noetig) und die PCSS-Variante fuer jedes Spiel-PS kompiliert. */
+static void test_prewarm(void)
+{
+    extern int g_rqp_shadow_hq;
+    static char a[65536], b[65536];
+    unsigned i, n = 0, nf = 0;
+    int hq0 = g_rqp_shadow_hq;
+    for (i = 0; i < sizeof st_ps / sizeof st_ps[0]; i++) {
+        rqp_info_t info;
+        ID3DBlob *bl;
+        int ok1, ok2;
+        g_rqp_shadow_hq = 1;
+        ok1 = rqp_hlsl(st_ps[i].d, 0xF, a, sizeof a, &info);
+        ok2 = rqp_hlsl(st_ps[i].d, 0xF, b, sizeof b, &info);
+        n++; if (!ok1 || !ok2 || strcmp(a, b) != 0) { printf("PREWARM FAIL ps=0x%X hq=1 nicht gleich\n", st_ps[i].handle); nf++; }
+        bl = ok1 ? compile(a, "ps_4_0") : NULL;
+        n++; if (!bl) { printf("PREWARM FAIL ps=0x%X hq=1 kompiliert nicht\n", st_ps[i].handle); nf++; }
+        else { bl->lpVtbl->Release(bl); }
+        g_rqp_shadow_hq = 0;
+        ok2 = rqp_hlsl(st_ps[i].d, 0xF, b, sizeof b, &info);
+        n++; if (!ok2 || ((info.texmode[0] | info.texmode[1] | info.texmode[2] | info.texmode[3]) && strcmp(a, b) == 0)) {
+            printf("PREWARM FAIL ps=0x%X hq=0/1 gleich\n", st_ps[i].handle); nf++;
+        }
+    }
+    g_rqp_shadow_hq = hq0;
+    printf("PREWARM (W631, Quelle je Schatten-Variante): %u Faelle, %u Fehler\n", n, nf);
+    g_fail += (int)nf;
+}
+
+/* W646 MONQ-CLEAR: klare Bildroehre - (1) Regeln (render_monq_crt.h: nur Monitor-RT Haupt/FRONT VIEW -> Backbuffer,
+ * Stufe 4, SB und LoC (W664), ohne VR, sfx2.x/y frei), (2) erzeugte Quelle: Spiel-PS mit 2D-Stufe 0 enthaelt rq_crt4/rq_crtm,
+ * (3) GPU: Modulate AB80510 (V0*T0) mit Bit in ein 6x4-Ziel - jedes Pixel = Textur * Muster (monq_crt_gain), Mittel
+ * je Kanal ueber 6x2 Pixel unveraendert, ohne Bit unveraendert; (4) Verkleinerung 4:1 (24 Texel auf 6 Pixel, Muster
+ * 1,0,0,0): mit Bit Mittel des Fussabdrucks 0,25 * Muster, ohne Bit der bilineare Punkt zwischen zwei 0-Texeln = 0. */
+static const char *kCrtVS = /* wie kPsVS, aber t0.x laeuft ueber die Zielbreite 0..1 (Ableitungen fuer den Fussabdruck) */
+    "struct VSOUT { float4 pos : SV_Position; float4 col : COLOR0; float2 uv : TEXCOORD0;\n"
+    "  float4 spec : COLOR1; float4 t0 : TEXCOORD1; float4 t1 : TEXCOORD2;\n"
+    "  float4 t2 : TEXCOORD3; float4 t3 : TEXCOORD4; float fog : TEXCOORD5; };\n"
+    "VSOUT main(float4 p : POSITION0) { VSOUT o; o.pos = p; o.col = float4(1, 1, 1, 1); o.spec = float4(0, 0, 0, 0);\n"
+    "  o.t0 = float4(p.x * 0.5 + 0.5, 0.5, 0, 1); o.uv = o.t0.xy; o.t1 = o.t0; o.t2 = o.t0; o.t3 = o.t0; o.fog = 1.0; return o; }\n";
+
+/* W676 MONQ-SHARP: Schalter "Sharp monitor image" (sb_monq_sharp.h). (1) Wirksame Fokus-Unschaerfe = 0 bei Schalter an
+ * in jeder Stufe 0..4 und fuer jeden Reglerwert; Schalter aus = genau der bisherige Wert (Stufen 0/1 der Regler, 2..4
+ * die Vorgabe 0 von sb_monq_apply) - bitgleich zum Stand vor W676. (2) Grau-Regel: nur 2..4 nehmen die Unschaerfe selbst
+ * heraus. (3) Tabellen: Experimental (Gruppe Monitor, Original 0, wirkt sofort), nicht Teil der Presets (SB/LoC). */
+static void test_monq_sharp(void)
+{
+    static const int kf[] = { 0, 10, 50, 100, 150, 200 };
+    int q, f, sh, n = 0, fail = 0, i, of = 0;
+    for (q = 0; q <= 4; q++) {
+        for (f = 0; f < (int)(sizeof kf / sizeof kf[0]); f++) {
+            for (sh = 0; sh < 2; sh++) {
+                int st = sb_monq_stage_focus(q, kf[f]), eff = sb_monq_focus_eff(st, sh);
+                int want = sh ? 0 : (q >= 2 ? 0 : kf[f]);
+                n++;
+                if (eff != want) { printf("MONQSHARP FAIL Stufe %d Regler %d Schalter %d: %d (soll %d)\n", q, kf[f], sh, eff, want); fail++; }
+            }
+        }
+        n++;
+        if (sb_monq_focus_fixed(q) != (q >= 2)) { printf("MONQSHARP FAIL Grau-Regel Stufe %d\n", q); fail++; }
+    }
+    for (i = 0; i < SB_OF_NKEY; i++) {
+        if (strcmp(kSbOrigFlag[i].key, "monitor_sharp") != 0) { continue; }
+        of++;
+        n++;
+        if (kSbOrigFlag[i].orig != 0 || kSbOrigFlag[i].grp != SB_OFG_MONITOR || !kSbOrigFlag[i].det || !kSbOrigFlag[i].live) {
+            printf("MONQSHARP FAIL Original-Tabelle\n"); fail++;
+        }
+    }
+    n++; if (of != 1) { printf("MONQSHARP FAIL monitor_sharp %d mal in kSbOrigFlag\n", of); fail++; }
+    for (i = 0; i < SB_GP_NKEY; i++) { n++; if (strcmp(kSbGfxPreset[i].key, "monitor_sharp") == 0) { printf("MONQSHARP FAIL im Preset\n"); fail++; } }
+    for (i = 0; i < (int)(sizeof kSbGpExt / sizeof kSbGpExt[0]); i++) {
+        n++; if (strcmp(kSbGpExt[i].key, "monitor_sharp") == 0) { printf("MONQSHARP FAIL in Preset-Zusatzzeilen\n"); fail++; }
+    }
+    printf("MONQSHARP (W676, Sharp monitor image: Fokus 0 bei Schalter an in Stufen 0..4, aus = unveraendert, Grau-Regel, "
+           "Experimental, kein Preset): %d Pruefungen, %d Fehler\n", n, fail);
+    g_fail += fail;
+}
+
+/* W664 MONQ-CLEAR2: Zeilenregel der cfg-Schreiber (sb_cfgline.h) - erste Zeile eines Schluessels ersetzen, jede
+ * weitere verwerfen, fremde/aehnliche Zeilen unveraendert. Vorher blieb die zweite monitor_quality-Zeile stehen und
+ * gewann beim Lesen (letzte Zeile gilt). */
+static void test_cfgline(void)
+{
+    static const char *const keys[] = { "monitor_quality", "world_focus" };
+    static const struct { const char *line; int idx, act; } kl[] = {
+        { "[render]", -1, 0 }, { "monitor_quality=4", 0, 1 }, { "monitor_glass=0", -1, 0 },
+        { "  monitor_quality = 1", 0, 2 }, { "monitor_quality_x=3", -1, 0 }, { "world_focus=100", 1, 1 },
+        { "# monitor_quality=2", -1, 0 }, { "monitor_quality=1", 0, 2 }, { "world_focus", -1, 0 }, { "", -1, 0 },
+    };
+    int done[2] = { 0, 0 }, fail = 0, n = 0, k, act;
+    for (k = 0; k < (int)(sizeof kl / sizeof kl[0]); k++) {
+        int i = sb_cfg_line_act(kl[k].line, keys, 2, done, &act);
+        n++; if (i != kl[k].idx || act != kl[k].act) { printf("CFGLINE FAIL Zeile %d '%s': %d/%d\n", k, kl[k].line, i, act); fail++; }
+    }
+    n++; if (sb_cfg_line_is_key(NULL, "a") || sb_cfg_line_is_key("a=1", "") || !sb_cfg_line_is_key("\ta\t=1", "a")) {
+        printf("CFGLINE FAIL Randfaelle\n"); fail++;
+    }
+    printf("CFGLINE (W664, cfg-Schreiber: erste Zeile ersetzen, Dubletten verwerfen): %d Pruefungen, %d Fehler\n", n, fail);
+    g_fail += fail;
+}
+
+static void test_monq_crt(void)
+{
+    static const struct { int tgt, act, vr, srv, kind; unsigned fl; int want; } kc[] = { /* W664: beide Spiele gleich */
+        { -1, 4, 0, 1, 0, 0u, 1 }, { -1, 4, 0, 1, 1, 1u, 1 }, { -1, 4, 0, 1, 0, 0x801u, 1 }, { -1, 4, 0, 1, 0, 0x2u, 1 },
+        { 0, 4, 0, 1, 0, 0u, 0 }, { -1, 3, 0, 1, 0, 0u, 0 }, { -1, 1, 0, 1, 0, 0u, 0 },
+        { -1, 4, 1, 1, 0, 0u, 0 }, { -1, 4, 0, 0, 0, 0u, 0 }, { -1, 4, 0, 1, 2, 0u, 0 }, { -1, 4, 0, 1, -1, 0u, 0 },
+        { -1, 4, 0, 1, 0, 0x200u, 0 }, { -1, 4, 0, 1, 0, 0x10000u, 0 }, { -1, 4, 0, 1, 0, 0x20000u, 0 },
+    };
+    /* W664 LoC-Monitor-Komposition: loc, tgt, Slot Stufe 0, kind, Stufe 1, Stufe 3 */
+    static const struct { int loc, tgt, s0, kind, srv1, srv3, want; } kl[] = {
+        { 1, 3, 3, 0, 1, 1, 1 }, { 1, 5, 5, 1, 1, 1, 1 }, { 0, 3, 3, 0, 1, 1, 0 }, { 1, -1, 3, 0, 1, 1, 0 },
+        { 1, 3, 4, 0, 1, 1, 0 }, { 1, 3, 3, 2, 1, 1, 0 }, { 1, 3, 3, -1, 1, 1, 0 }, { 1, 3, 3, 0, 0, 1, 0 }, { 1, 3, 3, 0, 1, 0, 0 },
+        { 1, 3, -1, 0, 1, 1, 0 },
+    };
+    static char src[65536];
+    const unsigned *d = find_ps(0xAB80510);
+    rqp_info_t gpi;
+    int fail = 0, n = 0, k, i, ncall = 0;
+    for (k = 0; k < (int)(sizeof kc / sizeof kc[0]); k++) {
+        n++;
+        if (monq_crt_want(kc[k].tgt, kc[k].act, 4, kc[k].vr, kc[k].srv, kc[k].kind, kc[k].fl) != kc[k].want) {
+            printf("MONQCLEAR FAIL Regel %d\n", k); fail++;
+        }
+    }
+    for (k = 0; k < (int)(sizeof kl / sizeof kl[0]); k++) {
+        n++;
+        if (monq_loc_comp(kl[k].loc, kl[k].tgt, kl[k].s0, kl[k].kind, kl[k].srv1, kl[k].srv3) != kl[k].want) {
+            printf("MONQCLEAR FAIL LoC-Komposition %d\n", k); fail++;
+        }
+    }
+    n++; if (monq_grain_cap(1, 4) != 100 || monq_grain_cap(2, 4) != 50 || monq_grain_cap(3, 4) != 100 || monq_grain_cap(4, 4) != 30) {
+        printf("MONQCLEAR FAIL Korn-Obergrenzen\n"); fail++;
+    }
+    for (i = 0; i < (int)(sizeof st_ps / sizeof st_ps[0]); i++) { /* Quelle: rq_crt4/rq_crtm nur an 2D-Stufe 0, Muster nach rq_sfx */
+        rqp_info_t info;
+        const char *c4, *cs, *cm;
+        int t0, t3;
+        if (!rqp_hlsl(st_ps[i].d, 0xF, src, sizeof src, &info)) { continue; }
+        t0 = info.texmode[0] == 1u || info.texmode[0] == 2u;
+        t3 = info.texmode[3] == 1u || info.texmode[3] == 2u;
+        c4 = strstr(src, "T0.rgb = rq_crt4(tx0, sm0, uv0);");
+        cs = strstr(src, "T0.rgb = rq_sfx(tx0");
+        cm = strstr(src, "T0.rgb = rq_crtm(T0.rgb, i.pos.xy);");
+        if (t0 != (c4 != NULL) || t0 != (cm != NULL) || (t0 && (!cs || !(c4 < cs && cs < cm)))) {
+            printf("MONQCLEAR FAIL Quelle ps=0x%X texmode0=%u (Reihenfolge Verkleinern/Schaerfen/Muster)\n", st_ps[i].handle,
+                   info.texmode[0]);
+            fail++;
+        }
+        if (t3 != (strstr(src, "T3.rgb = rq_grain(tx3, sm3, T3.rgb);") != NULL)) { /* W664: LoC-Korn nur an 2D-Stufe 3 */
+            printf("MONQCLEAR FAIL Quelle ps=0x%X texmode3=%u (Korn)\n", st_ps[i].handle, info.texmode[3]); fail++;
+        }
+        if (c4) { ncall++; }
+    }
+    n++; if (!ncall) { printf("MONQCLEAR FAIL kein Spiel-PS mit rq_crt4\n"); fail++; }
+    if (d && rqp_hlsl(d, 0xF, src, sizeof src, &gpi)) { /* GPU */
+        enum { W = 6, H = 4 };
+        ID3DBlob *vsb = compile(kCrtVS, "vs_4_0"), *psb = compile(src, "ps_4_0");
+        ID3D11VertexShader *vs = NULL;
+        ID3D11PixelShader *ps = NULL;
+        ID3D11InputLayout *lay = NULL;
+        ID3D11Texture2D *rt = NULL, *stg = NULL, *tt = NULL;
+        ID3D11RenderTargetView *rtv = NULL;
+        ID3D11ShaderResourceView *srv = NULL, *nul4[4] = { NULL, NULL, NULL, NULL };
+        ID3D11SamplerState *smp = NULL;
+        ID3D11Buffer *bp = NULL, *vb = NULL;
+        D3D11_INPUT_ELEMENT_DESC el;
+        D3D11_TEXTURE2D_DESC td;
+        D3D11_SAMPLER_DESC sd;
+        D3D11_VIEWPORT vp;
+        D3D11_SUBRESOURCE_DATA sr;
+        float pcb[(8 + 8 + 3 + 4 + 1 + 4) * 4], tex[4 * W * 4];
+        /* grosses Dreieck ueber das ganze Ziel (im Uhrzeigersinn auf dem Bildschirm = Vorderseite im Standard-Zustand) */
+        float pos[3][4] = { { -1, -1, 0.5f, 1 }, { -1, 3, 0.5f, 1 }, { 3, -1, 0.5f, 1 } };
+        UINT st = 16, off = 0;
+        int pass, x, y;
+        if (!vsb || !psb) {
+            printf("MONQCLEAR FAIL kompiliert nicht\n"); fail++; n++;
+        } else {
+            ID3D11Device_CreateVertexShader(g_d, vsb->lpVtbl->GetBufferPointer(vsb), vsb->lpVtbl->GetBufferSize(vsb), NULL, &vs);
+            ID3D11Device_CreatePixelShader(g_d, psb->lpVtbl->GetBufferPointer(psb), psb->lpVtbl->GetBufferSize(psb), NULL, &ps);
+            memset(&el, 0, sizeof el);
+            el.SemanticName = "POSITION"; el.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+            ID3D11Device_CreateInputLayout(g_d, &el, 1, vsb->lpVtbl->GetBufferPointer(vsb), vsb->lpVtbl->GetBufferSize(vsb), &lay);
+            memset(&td, 0, sizeof td);
+            td.Width = W; td.Height = H; td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+            td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_RENDER_TARGET;
+            ID3D11Device_CreateTexture2D(g_d, &td, NULL, &rt);
+            if (rt) { ID3D11Device_CreateRenderTargetView(g_d, (ID3D11Resource *)rt, NULL, &rtv); }
+            td.Usage = D3D11_USAGE_STAGING; td.BindFlags = 0; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            ID3D11Device_CreateTexture2D(g_d, &td, NULL, &stg);
+            memset(&sd, 0, sizeof sd);
+            sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+            sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+            sd.MaxLOD = D3D11_FLOAT32_MAX;
+            ID3D11Device_CreateSamplerState(g_d, &sd, &smp);
+            vb = mkbuf(D3D11_BIND_VERTEX_BUFFER, pos, sizeof pos);
+        }
+        for (pass = 0; pass < 5 && rtv && stg && ps && vs && lay && smp && vb; pass++) {
+            /* pass 0: Bit an, Textur konstant 0,5; 1: Bit aus; 2: Bit an, 4*W Texel Muster 1,0,0,0 (4:1 verkleinert);
+             * 3: wie 2 ohne Bit; 4 (W664): wie 0 + Schaerfen des Welt-RTs (Bit 2, Staerke 1) - das Muster kommt nach dem
+             * Schaerfen, eine flache Textur bleibt also 0,5 * Muster (sonst haette das Schaerfen das Muster verstaerkt) */
+            D3D11_MAPPED_SUBRESOURCE m;
+            float sum[3] = { 0, 0, 0 };
+            int tw = (pass == 2 || pass == 3) ? 4 * W : 1, crt = pass == 0 || pass == 2 || pass == 4;
+            union { unsigned u; float f; } fl;
+            for (i = 0; i < tw * 4; i++) {
+                float v = (pass == 2 || pass == 3) ? ((i / 4) % 4 == 0 ? 1.0f : 0.0f) : 0.5f;
+                tex[i] = (i & 3) == 3 ? 1.0f : v;
+            }
+            memset(&td, 0, sizeof td);
+            td.Width = (UINT)tw; td.Height = 1; td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+            td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            sr.pSysMem = tex; sr.SysMemPitch = (UINT)tw * 16u; sr.SysMemSlicePitch = 0;
+            tt = NULL; srv = NULL;
+            ID3D11Device_CreateTexture2D(g_d, &td, &sr, &tt);
+            if (tt) { ID3D11Device_CreateShaderResourceView(g_d, (ID3D11Resource *)tt, NULL, &srv); ID3D11Texture2D_Release(tt); }
+            /* PS-Konstanten wie run_ps: tsc[k] = (1, 1, 1, 0) (Textur da, normierte UVs), sfx0.x Bit, sfx2.x/y Staerken */
+            memset(pcb, 0, sizeof pcb);
+            for (i = 0; i < 4; i++) { pcb[76 + i * 4] = 1; pcb[76 + i * 4 + 1] = 1; pcb[76 + i * 4 + 2] = 1; }
+            fl.u = (crt ? MONQ_CRT_BIT : 0u) | (pass == 4 ? 2u : 0u);
+            pcb[96] = fl.f;                    /* sfx0.x */
+            pcb[98] = pass == 4 ? 1.0f : 0.0f; /* sfx0.z Schaerfe (W664) */
+            pcb[100] = 1.0f; pcb[101] = 1.0f;  /* sfx1.x/y Kontrast/Gamma neutral */
+            pcb[104] = MONQ_CRT_SCAN;          /* sfx2.x */
+            pcb[105] = MONQ_CRT_MASK;          /* sfx2.y */
+            pcb[108] = 1.0f;                   /* sfx3.x (Fokus 1 = neutral) */
+            bp = mkbuf(D3D11_BIND_CONSTANT_BUFFER, pcb, sizeof pcb);
+            {
+                ID3D11SamplerState *sm4[4] = { smp, smp, smp, smp };
+                ID3D11ShaderResourceView *s4[4] = { srv, srv, srv, srv };
+                ID3D11DeviceContext_PSSetSamplers(g_c, 0, 4, sm4);
+                ID3D11DeviceContext_PSSetShaderResources(g_c, 0, 4, s4);
+            }
+            ID3D11DeviceContext_IASetInputLayout(g_c, lay);
+            ID3D11DeviceContext_IASetVertexBuffers(g_c, 0, 1, &vb, &st, &off);
+            ID3D11DeviceContext_IASetPrimitiveTopology(g_c, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ID3D11DeviceContext_VSSetShader(g_c, vs, NULL, 0);
+            ID3D11DeviceContext_PSSetShader(g_c, ps, NULL, 0);
+            ID3D11DeviceContext_PSSetConstantBuffers(g_c, 4, 1, &bp);
+            ID3D11DeviceContext_OMSetRenderTargets(g_c, 1, &rtv, NULL);
+            vp.TopLeftX = 0; vp.TopLeftY = 0; vp.Width = W; vp.Height = H; vp.MinDepth = 0; vp.MaxDepth = 1;
+            ID3D11DeviceContext_RSSetViewports(g_c, 1, &vp);
+            ID3D11DeviceContext_RSSetState(g_c, NULL);
+            ID3D11DeviceContext_OMSetBlendState(g_c, NULL, NULL, 0xFFFFFFFFu);
+            ID3D11DeviceContext_OMSetDepthStencilState(g_c, NULL, 0);
+            {
+                float z[4] = { -9, -9, -9, -9 }; /* nicht gezeichnet = -9 */
+                ID3D11DeviceContext_ClearRenderTargetView(g_c, rtv, z);
+            }
+            ID3D11DeviceContext_Draw(g_c, 3, 0);
+            ID3D11DeviceContext_CopyResource(g_c, (ID3D11Resource *)stg, (ID3D11Resource *)rt);
+            if (SUCCEEDED(ID3D11DeviceContext_Map(g_c, (ID3D11Resource *)stg, 0, D3D11_MAP_READ, 0, &m))) {
+                for (y = 0; y < H; y++) {
+                    const float *row = (const float *)((const char *)m.pData + (size_t)y * m.RowPitch);
+                    for (x = 0; x < W; x++) {
+                        int c;
+                        for (c = 0; c < 3; c++) {
+                            float got = row[x * 4 + c], base = (pass < 2 || pass == 4) ? 0.5f : pass == 2 ? 0.25f : 0.0f;
+                            float want = crt ? base * monq_crt_gain(x, y, c, MONQ_CRT_SCAN, MONQ_CRT_MASK) : base;
+                            if (y < 2) { sum[c] += got; }
+                            {
+                                n++;
+                                if (fabsf(got - want) > ((pass < 2 || pass == 4) ? 1e-4f : 0.01f)) {
+                                    printf("MONQCLEAR FAIL GPU pass %d px (%d,%d) k%d got %.4f want %.4f\n", pass, x, y, c, got, want);
+                                    fail++;
+                                }
+                            }
+                        }
+                    }
+                }
+                ID3D11DeviceContext_Unmap(g_c, (ID3D11Resource *)stg, 0);
+                for (i = 0; i < 3 && pass == 0; i++) {
+                    n++;
+                    if (fabsf(sum[i] / (float)(W * 2) - 0.5f) > 1e-4f) {
+                        printf("MONQCLEAR FAIL Helligkeit k%d Mittel %.4f\n", i, sum[i] / (float)(W * 2)); fail++;
+                    }
+                }
+            }
+            ID3D11DeviceContext_PSSetShaderResources(g_c, 0, 4, nul4);
+            if (srv) { ID3D11ShaderResourceView_Release(srv); }
+            if (bp) { ID3D11Buffer_Release(bp); }
+        }
+        if (vsb) { vsb->lpVtbl->Release(vsb); }
+        if (psb) { psb->lpVtbl->Release(psb); }
+        if (vb) { ID3D11Buffer_Release(vb); }
+        if (smp) { ID3D11SamplerState_Release(smp); }
+        if (rtv) { ID3D11RenderTargetView_Release(rtv); }
+        if (rt) { ID3D11Texture2D_Release(rt); }
+        if (stg) { ID3D11Texture2D_Release(stg); }
+        if (lay) { ID3D11InputLayout_Release(lay); }
+        if (vs) { ID3D11VertexShader_Release(vs); }
+        if (ps) { ID3D11PixelShader_Release(ps); }
+    } else {
+        printf("MONQCLEAR FAIL PS AB80510 fehlt\n"); fail++; n++;
+    }
+    printf("MONQCLEAR (W646/W664, klare Bildroehre SB+LoC: Regeln, LoC-Komposition, Quelle, GPU-Muster/Helligkeit/Schaerfen): %d Pruefungen, %d Fehler\n", n, fail);
+    g_fail += fail;
+}
+
+static void test_gpsimple(void)
+{
+    int fail = 0, n = 0, r, q, g, i, j;
+    /* alte Spalte "Enhanced Vivid" (W478/W599, bis W625; Reihenfolge = kSbGfxPreset) */
+    static const int kOldVivid[SB_GP_NKEY] = { 1, 100, 110, 100, 40, 150, 100, 70, 80, 100, 0, 20, 100, 100, 100, 1, 0, 110,
+                                               6, 0, 100, 105, 1, 1, 140, 0, 0, 0, 150, 0, 1, 1, 8, 100 };
+    /* alte Spalte "Enhanced" (W471, bis W625) */
+    static const int kOldEnh[SB_GP_NKEY] = { 1, 100, 100, 100, 40, 130, 100, 70, 80, 100, 0, 20, 100, 100, 100, 1, 0, 95,
+                                             0, 0, 100, 100, 1, 1, 115, 0, 0, 0, 150, 0, 1, 1, 8, 100 };
+    static const struct { const char *k; int v; } sbw[] = { /* SB-Modern (W615, Bewertung 29.11.) */
+        { "world_sharpen", 0 }, { "world_focus", 100 }, { "bloom_strength", 100 }, { "ssao", 60 }, { "color_sat", 100 },
+        { "color_gain", 100 }, { "world_contrast", 100 }, { "shade_shadow", 1 }, { "shadow_soft", 1 }, { "aa_mode", 0 },
+        { "fx_embers", 80 }, { "fx_light", 60 }, { "fx_light_cockpit", 60 }, { "fx_interp", 1 }, { "edge_mode", 1 },
+    };
+    static const struct { const char *k; int v; } sbx[] = {
+        { "aa_ss", 150 }, { "tex_aniso", 4 }, { "world_ao", 100 }, { "fx_glow", 100 }, { "fx_plight", 100 }, { "shadow_hq", 1 },
+        { "world_detail", 0 }, { "monitor_glass", 0 }, { "fx_haze", 0 }, { "view_dist", 150 }, { "view_fog", 0 },
+        { "monitor_quality", 1 },
+    };
+    n++; if (SB_GP_NCODE != 5 || !sb_gp_code_ok(0) || !sb_gp_code_ok(1) || !sb_gp_code_ok(2) || !sb_gp_code_ok(1 | SB_GP_V) ||
+            !sb_gp_code_ok(2 | SB_GP_V) || sb_gp_code_ok(SB_GP_V) || sb_gp_code_ok(3) || sb_gp_code_ok(7) || sb_gp_code_ok(-1)) {
+        printf("GPSIMPLE FAIL Codes\n"); fail++;
+    }
+    for (q = 0; q < SB_GP_NCODE; q++) { n++; if (!sb_gp_code_ok(kSbGpCode[q])) { printf("GPSIMPLE FAIL kSbGpCode[%d]\n", q); fail++; } }
+    for (g = 0; g < 2; g++) {
+        n++; if (sb_gp_msaa(0, g) != 0 || sb_gp_msaa(1, g) != 4 || sb_gp_msaa(2, g) != 4 || sb_gp_msaa(2 | SB_GP_V, g) != 4 ||
+                sb_gp_msaa(SB_GP_V, g) != 0) { printf("GPSIMPLE FAIL msaa %d\n", g); fail++; }
+        n++; if (sb_gp_mglow(0) != -1 || sb_gp_mglow(1) != 1 || sb_gp_mglow(2 | SB_GP_V) != 1) { printf("GPSIMPLE FAIL mglow\n"); fail++; }
+    }
+    for (r = 0; r < SB_GP_NKEY; r++) {
+        int vv = sb_gp_vivid_val(r);
+        /* Migration Enhanced Vivid -> Enhanced + Vivid, Enhanced bleibt (LoC; beide Werte bitgleich) */
+        n++; if (sb_gp_val(r, 1 | SB_GP_V, 1) != kOldVivid[r]) { printf("GPSIMPLE FAIL alt Vivid %s\n", kSbGfxPreset[r].key); fail++; }
+        n++; if (sb_gp_val(r, 1, 1) != kOldEnh[r]) { printf("GPSIMPLE FAIL alt Enhanced %s\n", kSbGfxPreset[r].key); fail++; }
+        n++; if (sb_gp_enh_old(r, 2) != kOldVivid[r]) { printf("GPSIMPLE FAIL Rev2 %s\n", kSbGfxPreset[r].key); fail++; }
+        /* LoC-Remastered = Enhanced-Basis (+ Vivid = altes LoC-Modern) */
+        n++; if (sb_gp_val(r, 2, 1) != sb_gp_val(r, 1, 1) || sb_gp_val(r, 2 | SB_GP_V, 1) != kOldVivid[r]) {
+            printf("GPSIMPLE FAIL LoC Remastered %s\n", kSbGfxPreset[r].key); fail++;
+        }
+        /* Vivid aendert nur seine sechs Zeilen und nie Original */
+        for (g = 0; g < 2; g++) {
+            for (q = 1; q <= 2; q++) {
+                int want = vv != SB_GP_FREE ? vv : sb_gp_val(r, q, g);
+                n++; if (sb_gp_val(r, q | SB_GP_V, g) != want) { printf("GPSIMPLE FAIL Vivid %s Spalte %d\n", kSbGfxPreset[r].key, q); fail++; }
+            }
+        }
+    }
+    for (q = 0; q < (int)(sizeof sbw / sizeof sbw[0]); q++) { /* Migration SB-Modern -> Remastered */
+        r = sb_gp_find(sbw[q].k);
+        n++; if (r < 0 || sb_gp_val(r, SB_GP_REMASTERED, 0) != sbw[q].v) { printf("GPSIMPLE FAIL SB-Remastered %s\n", sbw[q].k); fail++; }
+    }
+    for (q = 0; q < (int)(sizeof sbx / sizeof sbx[0]); q++) {
+        r = sb_gp_ext_find(sbx[q].k);
+        n++; if (r < 0 || sb_gp_ext_val(r, SB_GP_REMASTERED, 0) != sbx[q].v) { printf("GPSIMPLE FAIL SB-Zusatz %s\n", sbx[q].k); fail++; }
+    }
+    for (r = 0; r < SB_GP_NEXT; r++) {
+        int of = sb_of_find(kSbGpExt[r].key);
+        n++; if (of < 0) { printf("GPSIMPLE FAIL %s nicht in sb_origflag.h\n", kSbGpExt[r].key); fail++; continue; }
+        for (g = 0; g < 2; g++) {
+            for (q = 0; q < SB_GP_REMASTERED; q++) {
+                int v = sb_gp_ext_val(r, q, g);
+                if (v == SB_GP_FREE) { continue; }
+                n++; if (v != sb_of_orig(of, g)) { printf("GPSIMPLE FAIL %s Spalte %d (%s) != Original %d\n", kSbGpExt[r].key, q, g ? "LoC" : "SB", sb_of_orig(of, g)); fail++; }
+            }
+        }
+    }
+    n++; if (sb_gp_ext_val(SB_GP_EXT_VIEW, 2 | SB_GP_V, 1) != 150 || sb_gp_ext_val(SB_GP_EXT_VIEW, 1 | SB_GP_V, 1) != 100 ||
+            sb_gp_ext_val(SB_GP_EXT_AASS, 2, 1) != 100 || sb_gp_ext_val(-1, 0, 0) != SB_GP_FREE ||
+            sb_gp_ext_val(0, SB_GP_V, 0) != SB_GP_FREE || sb_gp_ext_find("no_such_key") != -1 || sb_gp_find("interp_fps") != -1 ||
+            sb_gp_find("hd_textures") != -1 || sb_gp_find("rt_scale") != -1 || sb_gp_find("fs_interp_match") != -1) {
+        printf("GPSIMPLE FAIL Zusatz/Freie\n"); fail++;
+    }
+    for (g = 0; g < 2; g++) { /* eindeutige Erkennung: alle Codes paarweise verschieden */
+        for (i = 0; i < SB_GP_NCODE; i++) {
+            for (j = i + 1; j < SB_GP_NCODE; j++) {
+                int d = 0;
+                for (r = 0; r <= SB_GP_NKEY + SB_GP_NEXT; r++) {
+                    int a = gp_full_val(r, kSbGpCode[i], g), b = gp_full_val(r, kSbGpCode[j], g);
+                    d += a != SB_GP_FREE && b != SB_GP_FREE && a != b;
+                }
+                n++; if (!d) { printf("GPSIMPLE FAIL Codes %d/%d gleich (%s)\n", kSbGpCode[i], kSbGpCode[j], g ? "LoC" : "SB"); fail++; }
+            }
+        }
+    }
+    printf("GPSIMPLE (W626): %d Faelle: %d Fehler\n", n, fail);
+    g_fail += fail;
+}
+
 static void test_ovlloclock(void)
 {
     static const char *const lock[][2] = {
@@ -2543,11 +3628,17 @@ static void test_ovlloclock(void)
             n++; if (sb_ovl_loc_lock(freek[k], 1, w) || sb_ovl_loc_lock(freek[k], 0, w)) { printf("OVLLOCK FAIL frei %s\n", freek[k] ? freek[k] : "(null)"); fail++; }
         }
     }
-    for (k = 0; k < 3; k++) { /* Raender: nur LoC mit 16:9 fest (Launcher pergame_box_169) */
-        n++; if (sb_ovl_loc_lock(edge[k], 1, 0) || sb_ovl_loc_lock(edge[k], 0, 1)) { fail++; }
-        r = sb_ovl_loc_lock(edge[k], 1, 1);
-        n++; if (!r || strcmp(r, "ovl.ll_edge") != 0 || strcmp(sb_ovl_loc_lock_tag(r), "ovl.ll_tag169") != 0) { fail++; }
+    for (k = 0; k < 3; k++) { /* W629: Raender auch bei LoC 16:9 bedienbar (wie Launcher W627); Presets/Zuruecksetzen
+                               * lassen sie dort stehen (sb_ovl_loc_keep169), sonst nicht */
+        for (w = 0; w < 2; w++) {
+            n++; if (sb_ovl_loc_lock(edge[k], 1, w) || sb_ovl_loc_lock(edge[k], 0, w)) { printf("OVLLOCK FAIL W629 %s gesperrt (16:9=%d)\n", edge[k], w); fail++; }
+        }
+        n++; if (!sb_ovl_loc_keep169(edge[k], 1, 1) || sb_ovl_loc_keep169(edge[k], 1, 0) || sb_ovl_loc_keep169(edge[k], 0, 1)) {
+            printf("OVLLOCK FAIL W629 keep169 %s\n", edge[k]); fail++;
+        }
     }
+    n++; if (sb_ovl_loc_keep169("aa_mode", 1, 1) || sb_ovl_loc_keep169(NULL, 1, 1)) { printf("OVLLOCK FAIL W629 keep169 fremd\n"); fail++; }
+    n++; if (strcmp(sb_ovl_loc_lock_tag("ovl.ll_edge"), "ovl.ll_tag169") != 0) { fail++; } /* Tag-Weg bleibt (unbenutzt) */
     n++; if (sb_ovl_loc_lock_tag(NULL) != NULL) { fail++; }
     { /* W440 LOC-LOBBY-MODES: Zielhilfe/Automatik in LoC bedienbar, mit Hinweis "nur Arcade"; SB ohne Hinweis */
         static const char *const ak[] = { "aim_assist", "auto_gear" };
@@ -2560,8 +3651,14 @@ static void test_ovlloclock(void)
             n++; if (sb_ovl_loc_hint(ak[k], 0)) { printf("OVLLOCK FAIL W440 %s Hinweis in SB\n", ak[k]); fail++; }
         }
         n++; if (sb_ovl_loc_hint("slide_assist", 1) || sb_ovl_loc_hint("toggle_assist", 1) || sb_ovl_loc_hint(NULL, 1)) { fail++; }
+        /* W595: Sichtweite in LoC frei mit Arcade-Hinweis, Nebel-Ende/Sonne nur SB */
+        n++; if (sb_ovl_loc_lock("view_dist", 1, 0) || sb_ovl_loc_lock("view_dist", 1, 1)) { printf("OVLLOCK FAIL W595 view_dist gesperrt\n"); fail++; }
+        n++; { const char *h = sb_ovl_loc_hint("view_dist", 1); if (!h || strcmp(h, "ovl.ll_viewarcade") != 0 || sb_ovl_loc_hint("view_dist", 0)) { printf("OVLLOCK FAIL W595 view_dist Hinweis\n"); fail++; } }
+        { static const char *const sk[] = { "view_fog", "sun_azim", "sun_elev" }; int q;
+          for (q = 0; q < 3; q++) { const char *r = sb_ovl_loc_lock(sk[q], 1, 0);
+            n++; if (!r || strcmp(r, "ovl.ll_modern") != 0 || sb_ovl_loc_lock(sk[q], 0, 0)) { printf("OVLLOCK FAIL W595 %s\n", sk[q]); fail++; } } }
     }
-    printf("OVLLOCK (W416): %d Faelle (LoC gesperrt mit Grund, SB frei, wirksame Zeilen frei, Raender nur bei 16:9): %d Fehler\n",
+    printf("OVLLOCK (W416): %d Faelle (LoC gesperrt mit Grund, SB frei, wirksame Zeilen frei, W629 Raender auch bei 16:9 frei, Preset laesst sie): %d Fehler\n",
            n, fail);
     g_fail += fail;
 }
@@ -2613,6 +3710,70 @@ static void test_loclook(void)
     g_fail += fail;
 }
 
+/* ---------- W593 PACK-HUD-CRISP: Pack-Ersatz linear + Mips (render_loclook.h), SRV-Marke (sb_packtag.h) ---------- */
+static void test_packcrisp(void)
+{
+    int fail = 0, n = 0;
+    unsigned mag, mnf, mip, mx;
+    int b;
+    /* Schalter aus / Original-Textur: alles wie das Spiel (POINT, MIP NONE, MAXMIPLEVEL 2, Bias -2) */
+    mag = 1u; mnf = 1u; mip = 0u; mx = 2u; b = -32;
+    rq_pack_texfilt(0, &mag, &mnf, &mip, &mx, &b);
+    n++; if (mag != 1u || mnf != 1u || mip != 0u || mx != 2u || b != -32) { fail++; }
+    /* Pack: POINT/NONE -> LINEAR, Mips linear, alle Stufen, Bias auf -0,5 begrenzt */
+    rq_pack_texfilt(1, &mag, &mnf, &mip, &mx, &b);
+    n++; if (mag != 2u || mnf != 2u || mip != 2u || mx != 0u || b != -8) { fail++; }
+    mag = 0u; mnf = 0u; mip = 1u; mx = 0u; b = 0;          /* NONE -> LINEAR, MIP POINT -> LINEAR, Bias 0 bleibt */
+    rq_pack_texfilt(1, &mag, &mnf, &mip, &mx, &b);
+    n++; if (mag != 2u || mnf != 2u || mip != 2u || b != 0) { fail++; }
+    mag = 3u; mnf = 3u; mip = 2u; mx = 0u; b = 16;          /* ANISO bleibt, positiver Spiel-Bias (weicher) bleibt */
+    rq_pack_texfilt(1, &mag, &mnf, &mip, &mx, &b);
+    n++; if (mag != 3u || mnf != 3u || mip != 2u || b != 16) { fail++; }
+    mag = 2u; mnf = 2u; mip = 2u; mx = 0u; b = -5;          /* leicht negativer Bias (-0,31) bleibt */
+    rq_pack_texfilt(1, &mag, &mnf, &mip, &mx, &b);
+    n++; if (b != -5) { fail++; }
+    /* SRV-Marke: BC3-Textur (8-Bit-Alpha, HUD-Empfehlung) mit Mips; markierte View erkannt, zweite View derselben
+     * Textur und NULL nicht; Marke ueberlebt AddRef/Release. */
+    n++; if (sb_packtag_get(NULL) || sb_packtag_set(NULL)) { fail++; }
+    if (g_d) {
+        static unsigned char blk[16 * 4 * 4 + 16 * 2 * 2 + 16]; /* 16x16, 8x8, 4x4 ... (BC3: 16 B je 4x4-Block) */
+        D3D11_TEXTURE2D_DESC td;
+        D3D11_SUBRESOURCE_DATA sr[3];
+        ID3D11Texture2D *t = NULL;
+        ID3D11ShaderResourceView *a = NULL, *c = NULL;
+        unsigned i;
+        for (i = 0; i < sizeof blk; i += 16u) { /* Alpha-Rampe 0..255 (8-Bit-Endpunkte), Farbe weiss */
+            blk[i + 0] = 255; blk[i + 1] = 0; memset(blk + i + 2, 0x49, 6);
+            blk[i + 8] = 0xFF; blk[i + 9] = 0xFF; blk[i + 10] = 0xFF; blk[i + 11] = 0xFF; memset(blk + i + 12, 0, 4);
+        }
+        memset(&td, 0, sizeof td);
+        td.Width = 16; td.Height = 16; td.MipLevels = 3; td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_BC3_UNORM; td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        sr[0].pSysMem = blk;           sr[0].SysMemPitch = 4u * 16u; sr[0].SysMemSlicePitch = 256u;
+        sr[1].pSysMem = blk + 256;     sr[1].SysMemPitch = 2u * 16u; sr[1].SysMemSlicePitch = 64u;
+        sr[2].pSysMem = blk + 320;     sr[2].SysMemPitch = 16u;      sr[2].SysMemSlicePitch = 16u;
+        n++;
+        if (FAILED(ID3D11Device_CreateTexture2D(g_d, &td, sr, &t)) || !t ||
+            FAILED(ID3D11Device_CreateShaderResourceView(g_d, (ID3D11Resource *)t, NULL, &a)) || !a ||
+            FAILED(ID3D11Device_CreateShaderResourceView(g_d, (ID3D11Resource *)t, NULL, &c)) || !c) {
+            fail++;
+        } else {
+            n++; if (sb_packtag_get(a) || sb_packtag_get(c)) { fail++; }   /* frisch: keine Marke (Original) */
+            n++; if (!sb_packtag_set(a) || !sb_packtag_get(a)) { fail++; }
+            n++; if (sb_packtag_get(c)) { fail++; }                         /* Marke gilt je View */
+            ID3D11ShaderResourceView_AddRef(a);
+            ID3D11ShaderResourceView_Release(a);
+            n++; if (!sb_packtag_get(a)) { fail++; }
+        }
+        if (a) { ID3D11ShaderResourceView_Release(a); }
+        if (c) { ID3D11ShaderResourceView_Release(c); }
+        if (t) { ID3D11Texture2D_Release(t); }
+    }
+    printf("PACKCRISP (W593): %d Faelle (Pack-Ersatz linear+Mips, Bias-Grenze, Original unveraendert, SRV-Marke, BC3 mit Mips): %d Fehler\n", n, fail);
+    g_fail += fail;
+}
+
 /* ---------- W448 LOC-CHAFF-LOOK: Netze hinter der Kamera im Zwischenbild exakt (render_interp_eye.h) ---------- */
 static void eye448_refs(float p[4][4], float z0, float z1, float z2, float z3)
 {
@@ -2628,6 +3789,14 @@ static void test_ovsttf(void)
     int rc = ovs_ttf_selftest(msg, sizeof msg);
     printf("  ovs_ttf: %s\n", msg);
     if (rc) { printf("FAIL ovs_ttf (%d)\n", rc); g_fail++; }
+}
+/* W612 SKIN-AUTHENTIC: Bausteine der Disc (DXT, BIN0/XPR0, Zeichensatz-Schrift, WAV, Menueton-Arten) synthetisch */
+static void test_ovsgameart(void)
+{
+    char msg[160];
+    int rc = ovs_gameart_selftest(msg, sizeof msg);
+    printf("  ovs_gameart: %s\n", msg);
+    if (rc) { printf("FAIL ovs_gameart (%d)\n", rc); g_fail++; }
 }
 
 static void test_eye448(void)
@@ -2697,6 +3866,226 @@ static void test_visqz(void)
 }
 
 /* ---------- W459 LOC-FX-LIGHT: SB look (Experimental) - Bloom-Pfad des Spiels (render_sblook.h) ---------- */
+/* W580 SB-FX: Kontaktschatten (render_sbfx.h sbfx_ao) auf WARP gegen eine synthetische Tiefe 128x128:
+ * Boden (1/w linear im Bild, w 40 oben .. 5 unten), davor eine frontale Wand (Spalten 40..87, oberhalb Zeile 64,
+ * Tiefe = Boden an der Kontaktlinie), Himmel (z = 1) links oben. Erwartung: flacher Boden und Wandmitte ohne
+ * Selbstverdeckung (>= 0,97), Boden direkt unter der Wand verdunkelt (<= 0,9), Himmel 1, Staerke 0 = 1. */
+static void test_sbfx(void)
+{
+    static const char kCS[] =
+        SBFX_HLSL_AO
+        "Texture2D<float> dep : register(t0);\n"
+        "cbuffer C : register(b0) { float4 fxp; float4 fxq; int4 pts[8]; };\n"
+        "RWStructuredBuffer<float> ob : register(u0);\n"
+        "[numthreads(1, 1, 1)] void main(uint3 id : SV_DispatchThreadID) {\n"
+        "  ob[id.x] = sbfx_ao(dep, float2(pts[id.x].xy) + 0.5, id.x == 7u ? float4(fxp.xyz, 0.0) : fxp, fxq); }\n";
+    const float A = 1.000435f, B = -0.109993f; /* Projektion aus W133 (FXR soft A/B) */
+    static float z[128 * 128];
+    struct { float fxp[4], fxq[4]; int pts[8][4]; } cb;
+    static const int pt[8][2] = { { 64, 110 }, { 10, 100 }, { 64, 66 }, { 50, 66 }, { 64, 30 }, { 4, 4 }, { 100, 90 }, { 64, 66 } };
+    float res[8];
+    int x, y, k, fail = 0;
+    ID3DBlob *b = compile(kCS, "cs_5_0");
+    ID3D11ComputeShader *cs = NULL;
+    ID3D11Texture2D *t = NULL, *ob = NULL, *st = NULL;
+    ID3D11ShaderResourceView *srv = NULL;
+    ID3D11UnorderedAccessView *uav = NULL;
+    ID3D11Buffer *cbb = NULL;
+    D3D11_TEXTURE2D_DESC td;
+    D3D11_SUBRESOURCE_DATA sd;
+    D3D11_BUFFER_DESC bd;
+    D3D11_UNORDERED_ACCESS_VIEW_DESC ud;
+    D3D11_MAPPED_SUBRESOURCE m;
+    printf("== SBFX (W580 Kontaktschatten, WARP)\n");
+    if (!b) { g_fail++; return; }
+    ID3D11Device_CreateComputeShader(g_d, b->lpVtbl->GetBufferPointer(b), b->lpVtbl->GetBufferSize(b), NULL, &cs);
+    b->lpVtbl->Release(b);
+    for (y = 0; y < 128; y++) {
+        float iw = 1.0f / 40.0f + (1.0f / 5.0f - 1.0f / 40.0f) * (float)y / 127.0f; /* Boden */
+        float iwc = 1.0f / 40.0f + (1.0f / 5.0f - 1.0f / 40.0f) * 64.0f / 127.0f;   /* Kontaktlinie */
+        for (x = 0; x < 128; x++) {
+            float w = 1.0f / iw, zz;
+            if (y < 64 && x >= 40 && x < 88) { w = 1.0f / iwc; } /* Wand */
+            zz = A + B / w;
+            if (y < 16 && x < 16) { zz = 1.0f; } /* Himmel */
+            z[y * 128 + x] = zz;
+        }
+    }
+    memset(&td, 0, sizeof td);
+    td.Width = 128; td.Height = 128; td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_R32_FLOAT;
+    td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    sd.pSysMem = z; sd.SysMemPitch = 128 * 4; sd.SysMemSlicePitch = 0;
+    ID3D11Device_CreateTexture2D(g_d, &td, &sd, &t);
+    if (t) { ID3D11Device_CreateShaderResourceView(g_d, (ID3D11Resource *)t, NULL, &srv); }
+    memset(&bd, 0, sizeof bd);
+    bd.ByteWidth = 8 * 4; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED; bd.StructureByteStride = 4;
+    ID3D11Device_CreateBuffer(g_d, &bd, NULL, (ID3D11Buffer **)&ob);
+    bd.Usage = D3D11_USAGE_STAGING; bd.BindFlags = 0; bd.MiscFlags = 0; bd.StructureByteStride = 0;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ID3D11Device_CreateBuffer(g_d, &bd, NULL, (ID3D11Buffer **)&st);
+    memset(&ud, 0, sizeof ud);
+    ud.Format = DXGI_FORMAT_UNKNOWN; ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER; ud.Buffer.NumElements = 8;
+    if (ob) { ID3D11Device_CreateUnorderedAccessView(g_d, (ID3D11Resource *)ob, &ud, &uav); }
+    memset(&cb, 0, sizeof cb);
+    cb.fxp[0] = A; cb.fxp[1] = B; cb.fxp[2] = 1.6f; cb.fxp[3] = 1.0f;
+    cb.fxq[0] = 110.0f; cb.fxq[1] = 1.0f; cb.fxq[2] = 0.0f; cb.fxq[3] = 160.0f;
+    for (k = 0; k < 8; k++) { cb.pts[k][0] = pt[k][0]; cb.pts[k][1] = pt[k][1]; }
+    cbb = mkbuf(D3D11_BIND_CONSTANT_BUFFER, &cb, sizeof cb);
+    if (!cs || !srv || !uav || !st || !cbb) { printf("FAIL: SBFX Ressourcen\n"); g_fail++; return; }
+    ID3D11DeviceContext_CSSetShader(g_c, cs, NULL, 0);
+    ID3D11DeviceContext_CSSetShaderResources(g_c, 0, 1, &srv);
+    ID3D11DeviceContext_CSSetUnorderedAccessViews(g_c, 0, 1, &uav, NULL);
+    ID3D11DeviceContext_CSSetConstantBuffers(g_c, 0, 1, &cbb);
+    ID3D11DeviceContext_Dispatch(g_c, 8, 1, 1);
+    ID3D11DeviceContext_CopyResource(g_c, (ID3D11Resource *)st, (ID3D11Resource *)ob);
+    memset(res, 0, sizeof res);
+    if (SUCCEEDED(ID3D11DeviceContext_Map(g_c, (ID3D11Resource *)st, 0, D3D11_MAP_READ, 0, &m))) {
+        memcpy(res, m.pData, sizeof res);
+        ID3D11DeviceContext_Unmap(g_c, (ID3D11Resource *)st, 0);
+    }
+    if (!(res[0] >= 0.97f)) { fail++; }  /* Boden nah, flach */
+    if (!(res[1] >= 0.97f)) { fail++; }  /* Boden fern der Wand */
+    if (!(res[2] <= 0.90f)) { fail++; }  /* Boden direkt unter der Wand (Kontaktschatten) */
+    if (!(res[3] <= 0.95f)) { fail++; }  /* dito, naeher an der Wandecke */
+    if (!(res[4] >= 0.97f)) { fail++; }  /* Wandmitte (frontale Ebene) */
+    if (!(res[5] == 1.0f)) { fail++; }   /* Himmel */
+    if (!(res[6] >= 0.97f)) { fail++; }  /* Boden rechts unten */
+    if (!(res[7] == 1.0f)) { fail++; }   /* Staerke 0 */
+    printf("%s SBFX: ao boden=%.3f/%.3f/%.3f kontakt=%.3f/%.3f wand=%.3f himmel=%.3f staerke0=%.3f\n",
+           fail ? "FAIL" : "OK  ", res[0], res[1], res[6], res[2], res[3], res[4], res[5], res[7]);
+    g_fail += fail;
+    ID3D11DeviceContext_CSSetShader(g_c, NULL, NULL, 0);
+    { ID3D11UnorderedAccessView *nu = NULL; ID3D11ShaderResourceView *ns = NULL;
+      ID3D11DeviceContext_CSSetUnorderedAccessViews(g_c, 0, 1, &nu, NULL);
+      ID3D11DeviceContext_CSSetShaderResources(g_c, 0, 1, &ns); }
+    ID3D11Buffer_Release(cbb); ID3D11UnorderedAccessView_Release(uav); ID3D11ShaderResourceView_Release(srv);
+    ID3D11Texture2D_Release(t); ID3D11Buffer_Release((ID3D11Buffer *)ob); ID3D11Buffer_Release((ID3D11Buffer *)st);
+    ID3D11ComputeShader_Release(cs);
+}
+
+/* W589 SB-FX2: Bildraum-Paesse (render_sbfx.h SBFX_HLSL_FX2) auf WARP gegen dieselbe synthetische Tiefe wie test_sbfx
+ * (Boden 1/w linear, Wand Spalten 40..87 oberhalb Zeile 64, Himmel links oben). Erwartung: Punktlicht hellt den Boden
+ * nahe der Lichtquelle auf (> 0,4), nicht die Wand ausserhalb des Radius und nicht den Himmel (0); Hoehennebel zwischen
+ * 0 und 0,85, Wandoberkante (ueber der Kamera) weniger als naher Boden (unter der Kamera); Strahlen am Himmel (> 0,3),
+ * weit weg ohne Himmel auf dem Weg 0; Glas: Mitte ohne, Ecke mit Abdunklung; Flimmern nur vor der Szene (Maske). */
+static void test_sbfx2(void)
+{
+    static const char kCS[] =
+        SBFX_HLSL_AO SBFX_HLSL_FX2
+        "Texture2D<float> dep : register(t0);\n"
+        "cbuffer C : register(b0) { float4 fxp; float4 fxq; float4 lt; float4 hz; };\n"
+        "RWStructuredBuffer<float> ob : register(u0);\n"
+        "[numthreads(1, 1, 1)] void main(uint3 id : SV_DispatchThreadID) {\n"
+        "  float4 fp = float4(fxp.xy, 110.0, 1.0); float r = -1.0; float3 up = float3(0.0, -1.0, 0.0);\n"
+        "  if (id.x == 0u) { r = sbfx_plight(dep, float2(64.5, 100.5), fp, 110.0, lt.xy, lt.z, lt.w, float3(1.0, 1.0, 1.0)).r; }\n"
+        "  if (id.x == 1u) { r = sbfx_plight(dep, float2(64.5, 30.5), fp, 110.0, lt.xy, lt.z, lt.w, float3(1.0, 1.0, 1.0)).r; }\n"
+        "  if (id.x == 2u) { r = sbfx_plight(dep, float2(4.5, 4.5), fp, 110.0, lt.xy, lt.z, lt.w, float3(1.0, 1.0, 1.0)).r; }\n"
+        "  if (id.x == 3u) { r = sbfx_hfog(dep, float2(64.5, 120.5), fp, fxq, up); }\n"
+        "  if (id.x == 4u) { r = sbfx_hfog(dep, float2(64.5, 20.5), fp, fxq, up); }\n"
+        "  if (id.x == 5u) { r = sbfx_hfog(dep, float2(4.5, 4.5), fp, fxq, up); }\n"
+        "  if (id.x == 6u) { r = sbfx_rays(dep, float2(20.5, 20.5), float2(8.0, 8.0), 100.0); }\n"
+        "  if (id.x == 7u) { r = sbfx_rays(dep, float2(100.5, 110.5), float2(8.0, 8.0), 100.0); }\n"
+        "  if (id.x == 8u) { r = sbfx_glass(float2(64.0, 64.0), float4(0.0, 0.0, 128.0, 128.0), 1.0).a; }\n"
+        "  if (id.x == 9u) { r = sbfx_glass(float2(1.0, 1.0), float4(0.0, 0.0, 128.0, 128.0), 1.0).a; }\n"
+        "  if (id.x == 10u) { r = sbfx_haze(dep, float2(64.5, 100.5), float2(0.5, 0.6), hz.x, fp, 0.3, 2.0).z; }\n"
+        "  if (id.x == 11u) { r = sbfx_haze(dep, float2(64.5, 100.5), float2(0.5, 0.6), hz.y, fp, 0.3, 2.0).z; }\n"
+        "  ob[id.x] = r; }\n";
+    const float A = 1.000435f, B = -0.109993f;
+    static float z[128 * 128];
+    struct { float fxp[4], fxq[4], lt[4], hz[4]; } cb;
+    float res[12], fe = 40.0f;
+    int x, y, fail = 0;
+    ID3DBlob *b = compile(kCS, "cs_5_0");
+    ID3D11ComputeShader *cs = NULL;
+    ID3D11Texture2D *t = NULL, *ob = NULL, *st = NULL;
+    ID3D11ShaderResourceView *srv = NULL;
+    ID3D11UnorderedAccessView *uav = NULL;
+    ID3D11Buffer *cbb = NULL;
+    D3D11_TEXTURE2D_DESC td;
+    D3D11_SUBRESOURCE_DATA sd;
+    D3D11_BUFFER_DESC bd;
+    D3D11_UNORDERED_ACCESS_VIEW_DESC ud;
+    D3D11_MAPPED_SUBRESOURCE m;
+    printf("== SBFX2 (W589 Punktlicht, Hoehennebel, Strahlen, Glas, Flimmern, WARP)\n");
+    if (!b) { g_fail++; return; }
+    ID3D11Device_CreateComputeShader(g_d, b->lpVtbl->GetBufferPointer(b), b->lpVtbl->GetBufferSize(b), NULL, &cs);
+    b->lpVtbl->Release(b);
+    for (y = 0; y < 128; y++) {
+        float iw = 1.0f / 40.0f + (1.0f / 5.0f - 1.0f / 40.0f) * (float)y / 127.0f;
+        float iwc = 1.0f / 40.0f + (1.0f / 5.0f - 1.0f / 40.0f) * 64.0f / 127.0f;
+        for (x = 0; x < 128; x++) {
+            float w = 1.0f / iw, zz;
+            if (y < 64 && x >= 40 && x < 88) { w = 1.0f / iwc; }
+            zz = A + B / w;
+            if (y < 16 && x < 16) { zz = 1.0f; }
+            z[y * 128 + x] = zz;
+        }
+    }
+    memset(&td, 0, sizeof td);
+    td.Width = 128; td.Height = 128; td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_R32_FLOAT;
+    td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    sd.pSysMem = z; sd.SysMemPitch = 128 * 4; sd.SysMemSlicePitch = 0;
+    ID3D11Device_CreateTexture2D(g_d, &td, &sd, &t);
+    if (t) { ID3D11Device_CreateShaderResourceView(g_d, (ID3D11Resource *)t, NULL, &srv); }
+    memset(&bd, 0, sizeof bd);
+    bd.ByteWidth = 12 * 4; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED; bd.StructureByteStride = 4;
+    ID3D11Device_CreateBuffer(g_d, &bd, NULL, (ID3D11Buffer **)&ob);
+    bd.Usage = D3D11_USAGE_STAGING; bd.BindFlags = 0; bd.MiscFlags = 0; bd.StructureByteStride = 0;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ID3D11Device_CreateBuffer(g_d, &bd, NULL, (ID3D11Buffer **)&st);
+    memset(&ud, 0, sizeof ud);
+    ud.Format = DXGI_FORMAT_UNKNOWN; ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER; ud.Buffer.NumElements = 12;
+    if (ob) { ID3D11Device_CreateUnorderedAccessView(g_d, (ID3D11Resource *)ob, &ud, &uav); }
+    memset(&cb, 0, sizeof cb);
+    cb.fxp[0] = A; cb.fxp[1] = B;
+    /* Hoehennebel wie fx_hfog_draw: H = 3 % der Nebel-Ende-Entfernung, h0 = -H/2, Horizont-Dichte */
+    cb.fxq[1] = fe * 0.03f; cb.fxq[2] = -cb.fxq[1] * 0.5f; cb.fxq[3] = fe;
+    cb.fxq[0] = 0.6f / (fe * expf(cb.fxq[2] / cb.fxq[1]));
+    { /* Licht knapp vor dem Boden bei Zeile 96, Radius 4 */
+        float iwl = 1.0f / 40.0f + (1.0f / 5.0f - 1.0f / 40.0f) * 96.0f / 127.0f;
+        cb.lt[0] = 64.5f; cb.lt[1] = 96.5f; cb.lt[2] = A + B / (0.97f / iwl); cb.lt[3] = 4.0f;
+    }
+    cb.hz[0] = A + B / 5.0f; cb.hz[1] = A + B / 20.0f; /* Flimmerquelle vor (w 5) bzw. hinter (w 20) dem Boden (w ~6,1) */
+    cbb = mkbuf(D3D11_BIND_CONSTANT_BUFFER, &cb, sizeof cb);
+    if (!cs || !srv || !uav || !st || !cbb) { printf("FAIL: SBFX2 Ressourcen\n"); g_fail++; return; }
+    ID3D11DeviceContext_CSSetShader(g_c, cs, NULL, 0);
+    ID3D11DeviceContext_CSSetShaderResources(g_c, 0, 1, &srv);
+    ID3D11DeviceContext_CSSetUnorderedAccessViews(g_c, 0, 1, &uav, NULL);
+    ID3D11DeviceContext_CSSetConstantBuffers(g_c, 0, 1, &cbb);
+    ID3D11DeviceContext_Dispatch(g_c, 12, 1, 1);
+    ID3D11DeviceContext_CopyResource(g_c, (ID3D11Resource *)st, (ID3D11Resource *)ob);
+    memset(res, 0, sizeof res);
+    if (SUCCEEDED(ID3D11DeviceContext_Map(g_c, (ID3D11Resource *)st, 0, D3D11_MAP_READ, 0, &m))) {
+        memcpy(res, m.pData, sizeof res);
+        ID3D11DeviceContext_Unmap(g_c, (ID3D11Resource *)st, 0);
+    }
+    if (!(res[0] > 0.4f)) { fail++; }                       /* Boden nahe am Licht */
+    if (!(res[1] == 0.0f)) { fail++; }                      /* Wand ausserhalb des Radius */
+    if (!(res[2] == 0.0f)) { fail++; }                      /* Himmel */
+    if (!(res[3] > 0.0f && res[3] <= 0.85f)) { fail++; }    /* Nebel naher Boden */
+    if (!(res[4] >= 0.0f && res[4] < res[3])) { fail++; }   /* Wandoberkante weniger als naher Boden */
+    if (!(res[5] >= 0.0f && res[5] <= 0.85f)) { fail++; }   /* Himmel begrenzt */
+    if (!(res[6] > 0.3f)) { fail++; }                       /* Strahlen nahe am Himmel */
+    if (!(res[7] == 0.0f)) { fail++; }                      /* ohne Himmel auf dem Weg */
+    if (!(res[8] < 0.01f)) { fail++; }                      /* Glas Mitte */
+    if (!(res[9] > 0.3f)) { fail++; }                       /* Glas Ecke */
+    if (!(res[10] > 0.4f)) { fail++; }                      /* Flimmern vor der Szene */
+    if (!(res[11] == 0.0f)) { fail++; }                     /* Quelle hinter der Szene */
+    printf("%s SBFX2: licht boden=%.3f wand=%.3f himmel=%.3f nebel nah=%.3f wand=%.3f himmel=%.3f strahlen=%.3f/%.3f "
+           "glas=%.3f/%.3f flimmern=%.3f/%.3f\n", fail ? "FAIL" : "OK  ", res[0], res[1], res[2], res[3], res[4], res[5],
+           res[6], res[7], res[8], res[9], res[10], res[11]);
+    g_fail += fail;
+    ID3D11DeviceContext_CSSetShader(g_c, NULL, NULL, 0);
+    { ID3D11UnorderedAccessView *nu = NULL; ID3D11ShaderResourceView *ns = NULL;
+      ID3D11DeviceContext_CSSetUnorderedAccessViews(g_c, 0, 1, &nu, NULL);
+      ID3D11DeviceContext_CSSetShaderResources(g_c, 0, 1, &ns); }
+    ID3D11Buffer_Release(cbb); ID3D11UnorderedAccessView_Release(uav); ID3D11ShaderResourceView_Release(srv);
+    ID3D11Texture2D_Release(t); ID3D11Buffer_Release((ID3D11Buffer *)ob); ID3D11Buffer_Release((ID3D11Buffer *)st);
+    ID3D11ComputeShader_Release(cs);
+}
+
 static void test_sblook(void)
 {
     unsigned char m[8], c[8];
@@ -2819,50 +4208,185 @@ static void test_bloomlag(void)
     g_fail += fail;
 }
 
-/* ---------- W583 LOC-HIFPS-FX (#157): Bloom im Zwischenbild (bloomlag_frac) ----------
- * Wiedergabe zur Phase t: B(t) = B(N-1) * (1 - a'(t)) + G * c(t). Pruefung: Grenzen (t -> 1 = Tick-Schritt, t -> 0 =
- * Stand N-1, stetig), Gleichgewicht fuer jedes t, ungueltige Eingaben, und das Alter des Bloom-Inhalts gegen die
- * Geometrie (Kamera schwenkt gleichmaessig): mit dem ganzen Schritt Saegezahn ueber den Tick, mit dem Bruchteil
- * nahezu konstant (Spanne < 0,1 Tick). */
-static void test_bloomfrac(void)
+/* ---------- W620 CAM-W4 R6: Bloom-Historie je gezeigtem Bild (render_bloomlag.h) ----------
+ * Schritt ueber die Zeit seit dem letzten Bild, je Bild = Tick-Schritt nach einem Tick, Gleichgewicht, Zeitkonstante; F4-Modell
+ * (Saegezahn des alten Bruchteil-Wegs W583 gegen gleichmaessige Schritte R6). Ersetzt BLOOMFRAC. */
+/* Laufendes Mittel je gezeigtem Bild: Schritt s (Ticks), Glow g, a/k wie im Spiel; float (Historie R16F). */
+static float bh_step(float b, float g, float a, float k, float s)
 {
-    int fail = 0, n = 0, s;
-    float a = bloomlag_a(20u), kt = 0.0f, c = 0.0f, k = 4.0f;
-    /* Grenzen und Ablehnung */
-    n++; if (bloomlag_frac(a, k, 0.0f, &kt, &c) || bloomlag_frac(a, k, 1.0f, &kt, &c)) { fail++; }   /* Tick-Bilder: Original */
-    n++; if (bloomlag_frac(0.0f, k, 0.5f, &kt, &c) || bloomlag_frac(1.0f, k, 0.5f, &kt, &c)) { fail++; }
-    n++; if (bloomlag_frac(a, 0.5f, 0.5f, &kt, &c)) { fail++; }
-    n++; if (!bloomlag_frac(a, k, 0.999f, &kt, &c) || fabsf(c - bloomlag_comp(a, 4)) > 2e-3f * bloomlag_comp(a, 4)) { fail++; } /* t -> 1 */
-    n++; if (!bloomlag_frac(a, k, 0.001f, &kt, &c) || c > 0.01f) { fail++; }                       /* t -> 0: kaum Neues */
-    n++; if (!bloomlag_frac(a, k, 0.5f, &kt, &c) || fabsf(kt - 2.0f) > 1e-6f) { fail++; }           /* PS: sfx2.x = k t */
-    /* Gleichgewicht fuer jedes t: B = G/a bleibt G/a */
-    for (s = 1; s < 6; s++) {
-        float t = (float)s / 6.0f, al, b = 0.3f, g = b * a;
-        (void)bloomlag_frac(a, k, t, &kt, &c);
-        al = 1.0f - powf(1.0f - a, kt);
-        n++; if (fabsf(b * (1.0f - al) + g * c - b) > 1e-5f) { fail++; printf("  BLOOMFRAC Gleichgewicht t=%.3f\n", t); }
+    float c, al = bloomlag_step(a, k * s, &c);
+    return b * (1.0f - al) + g * c;
+}
+
+/* W625 (#169) Langzeitmodell der R6-Kette wie auf der GPU: H (16 Bit UNORM) je Bild mit dem Glow des Bilds, G (8 Bit,
+ * Spielziel) und E (16 Bit) je Tick mit dem Spiel-Schritt, gezeigt S = H + (G - E) (8 Bit); Referenz B = Spiel (8 Bit je
+ * Tick). Je Blend-Draw Ablage gerundet und auf 0..1 geklemmt. LoC: Abkling-Quad, dann additiv. */
+static float bhl_q(float v, float m)
+{
+    if (v < 0.0f) { v = 0.0f; }
+    if (v > 1.0f) { v = 1.0f; }
+    return floorf(v * m + 0.5f) / m;
+}
+static float bhl_tick(float b, float g, float a, float k, float m) /* ein Spiel-Schritt (W507 k) */
+{
+    float c, al = bloomlag_step(a, k, &c);
+    b = bhl_q(b * (1.0f - al), m);
+    return bhl_q(b + g * c, m);
+}
+/* Glow zur Zeit x (Ticks): Art 0 konstant, 1 langsam wandernd (Drehen), 2 Sprung Boden <-> Himmel alle 150 Ticks,
+ * 3 hell (Saettigung), 4 dunkel (8-Bit-Hysterese). */
+static float bhl_glow(int art, float a, double x)
+{
+    switch (art) {
+    case 0: return 0.20f * a;
+    case 1: return (0.18f + 0.12f * (float)sin(x * 0.05) + 0.04f * (float)sin(x * 0.71)) * a;
+    case 2: return (((int)(x / 150.0)) & 1 ? 0.28f : 0.06f) * a;
+    case 3: return 1.6f * a;
+    default: return 0.012f * a;
     }
-    /* Alter des Bloom-Inhalts (Ticks) relativ zur Zeit des Zwischenbilds N-1+t, Gleichgewicht der Ticks: B(N-1) hat
-     * mittleres Alter m = (1-a')/a'. Ganzer Schritt: (1-a')(m+t); Bruchteil: (1-a'(t))(m+t). */
-    {
-        float ak = bloomlag_alpha(a, 4), m = (1.0f - ak) / ak, full_lo = 1e9f, full_hi = -1e9f, fr_lo = 1e9f, fr_hi = -1e9f;
-        for (s = 1; s < 6; s++) {
-            float t = (float)s / 6.0f, af, full, fr;
-            (void)bloomlag_frac(a, k, t, &kt, &c);
-            af = 1.0f - powf(1.0f - a, kt);
-            full = (1.0f - ak) * (m + t); fr = (1.0f - af) * (m + t);
-            if (full < full_lo) { full_lo = full; } if (full > full_hi) { full_hi = full; }
-            if (fr < fr_lo) { fr_lo = fr; } if (fr > fr_hi) { fr_hi = fr; }
+}
+static int bhl_nodecay; /* Gegenprobe: H ohne Abkling-Schritt (Aufschaukeln muss auffallen) */
+/* Lauf ueber nt Ticks mit K Bildern je Tick (jit: Bildzeiten ungleich, drop: jedes drop-te Bild geht verloren - die
+ * Aufzeichnung war verworfen, die CPU-Seite rechnet weiter); Rueckgabe: Mittel S und B je Haelfte (8-Bit-Stufen). */
+static void bhl_run(int art, float a, float k, int K, int nt, int jit, int drop, double ms[2], double mb[2])
+{
+    float H, G, E, B, ts[8];
+    int N, j, fr = 0, ns[2] = { 0, 0 }, nb[2] = { 0, 0 };
+    ms[0] = ms[1] = mb[0] = mb[1] = 0.0;
+    H = E = B = G = bhl_q(bhl_glow(art, a, 0.0) / a, 255.0f);
+    for (N = 1; N <= nt; N++) {
+        int half = N > nt / 2, ticked = 0;
+        B = bhl_tick(B, bhl_glow(art, a, (double)N), a, k, 255.0f);
+        mb[half] += B; nb[half]++;
+        ts[0] = 0.0f; /* letztes Bild des Vorticks bei t = 1 */
+        for (j = 1; j <= K; j++) {
+            ts[j] = (float)j / (float)K;
+            if (jit && j < K) { ts[j] += (float)(((N * 7 + j * 13) % 5) - 2) * 0.02f; } /* +-0,04 Tick Bildtakt */
         }
-        /* Tick-Bild (t = 0 bzw. 1): Alter m in beiden Faellen */
-        if (m < full_lo) { full_lo = m; } if (m > full_hi) { full_hi = m; }
-        if (m < fr_lo) { fr_lo = m; } if (m > fr_hi) { fr_hi = m; }
-        n++; if (full_hi - full_lo < 0.5f) { fail++; }   /* vorher: Saegezahn ~0,7 Tick */
-        n++; if (fr_hi - fr_lo > 0.1f) { fail++; }       /* nachher: nahezu konstant */
-        printf("BLOOMFRAC Alter des Bloom gegen die Geometrie (Ticks, k=4, a=20/255): ganzer Schritt %.2f..%.2f, Bruchteil %.2f..%.2f\n",
-               full_lo, full_hi, fr_lo, fr_hi);
+        for (j = 1; j <= K; j++) {
+            float t = ts[j], s = ts[j] - ts[j - 1], c, al, g;
+            fr++;
+            if (drop && fr % drop == 0) { ticked = 1; continue; } /* Aufzeichnung verworfen: kein GPU-Schritt (H verliert die
+                                                                 * Zeit, im ersten Bild des Ticks auch G/E den Tick) */
+            g = bhl_glow(art, a, (double)(N - 1) + t);
+            al = bloomlag_step(a, k * s, &c);
+            if (!bhl_nodecay) { H = bhl_q(H * (1.0f - al), 65535.0f); }
+            H = bhl_q(H + g * c, 65535.0f);
+            if (!ticked) { G = bhl_tick(G, g, a, k, 255.0f); E = bhl_tick(E, g, a, k, 65535.0f); ticked = 1; }
+            ms[half] += bhl_q(H + G - E, 255.0f); ns[half]++;
+        }
     }
-    printf("BLOOMFRAC (W583): %d Faelle (Grenzen t=0/1, Gleichgewicht je t, Alter Saegezahn vs. stetig): %d Fehler\n", n, fail);
+    for (j = 0; j < 2; j++) { ms[j] = ms[j] * 255.0 / (ns[j] ? ns[j] : 1); mb[j] = mb[j] * 255.0 / (nb[j] ? nb[j] : 1); }
+}
+static void bh_long(int *pn, int *pf)
+{
+    static const int kK[3] = { 6, 3, 2 }; /* 120 / 60 / 40 FPS */
+    const float a = bloomlag_a(20u);
+    int art, ik, iK, v, n = 0, fail = 0;
+    for (art = 0; art < 5; art++) {
+        for (ik = 0; ik < 2; ik++) {
+            for (iK = 0; iK < 3; iK++) {
+                for (v = 0; v < 3; v++) { /* 0 gleichmaessig, 1 Bildtakt-Jitter, 2 verworfene Aufzeichnungen */
+                    double ms[2], mb[2], d0, d1, tol;
+                    const int K = kK[iK], nt = 10000 / K + 300;
+                    bhl_run(art, a, ik ? 4.0f : 1.0f, K, nt, v == 1, v == 2 ? 7 : 0, ms, mb);
+                    d0 = ms[0] - mb[0]; d1 = ms[1] - mb[1];
+                    tol = 0.02 * mb[1] + 1.0; /* 2 % + 1 Stufe (8-Bit-Hysterese des Spiels und der Nachbildung) */
+                    n++;
+                    if (fabs(d1) > tol || fabs(d1 - d0) > 0.5 + 0.01 * mb[1]) {
+                        fail++;
+                        printf("  BLOOMHIST lang art=%d k=%d K=%d v=%d: gezeigt %.2f/%.2f, Spiel %.2f/%.2f\n", art, ik ? 4 : 1,
+                               K, v, ms[0], ms[1], mb[0], mb[1]);
+                    }
+                }
+            }
+        }
+    }
+    { /* Gegenprobe: ohne Abklingen in H laeuft das gezeigte Bloom weg (Pruefung erkennt Aufschaukeln) */
+        double ms[2], mb[2];
+        bhl_nodecay = 1;
+        bhl_run(1, a, 1.0f, 6, 2000, 0, 0, ms, mb);
+        bhl_nodecay = 0;
+        n++; if (!(ms[1] - mb[1] > 0.02 * mb[1] + 1.0)) { fail++; printf("  BLOOMHIST Gegenprobe ohne Abklingen nicht erkannt: %.2f vs %.2f\n", ms[1], mb[1]); }
+    }
+    *pn += n; *pf += fail;
+}
+
+static void test_bloomhist(void)
+{
+    int fail = 0, n = 0, f, K;
+    const float a = bloomlag_a(20u);
+    float c;
+    /* Regeln */
+    n++; if (bloomlag_step(a, 0.0f, &c) != 0.0f || c != 0.0f) { fail++; }                 /* kein Schritt */
+    n++; if (fabsf(bloomlag_step(a, 1.0f, &c) - a) > 1e-6f || fabsf(c - 1.0f) > 1e-5f) { fail++; } /* ein Tick = Spiel */
+    n++; if (fabsf(bloomlag_step(a, 4.0f, &c) - bloomlag_alpha(a, 4)) > 1e-6f) { fail++; } /* W507 k = 4 */
+    n++; if (bloomlag_step(0.0f, 1.0f, &c) != 0.0f || bloomlag_step(1.0f, 1.0f, &c) != 0.0f) { fail++; }
+    n++; if (fabsf(bloomlag_span(10u, 0.5f, 10u, 0.75f) - 0.25f) > 1e-6f) { fail++; }     /* gleiche Liste */
+    n++; if (fabsf(bloomlag_span(10u, 0.84f, 11u, 0.01f) - 0.17f) > 1e-5f) { fail++; }    /* Tickwechsel */
+    n++; if (bloomlag_span(10u, 0.5f, 10u, 0.5f) != 0.0f) { fail++; }                     /* dasselbe Bild */
+    n++; if (bloomlag_span(10u, 0.5f, 10u, 0.3f) != 0.0f) { fail++; }                     /* rueckwaerts: halten */
+    n++; if (bloomlag_span(10u, 0.5f, 12u, 0.5f) >= 0.0f || bloomlag_span(10u, 0.5f, 9u, 0.5f) >= 0.0f) { fail++; } /* Luecke */
+    n++; if (bloomlag_class_sb(20, 20, 1, 5, 6) != BLOOMLAG_DECAY || bloomlag_class_sb(6, 6, 1, 5, 6) != BLOOMLAG_DECAY) { fail++; }
+    n++; if (bloomlag_class_sb(64, 64, 1, 5, 6) || bloomlag_class_sb(20, 20, 0, 5, 6) || bloomlag_class_sb(20, 20, 1, 2, 2)) { fail++; }
+    /* Je Bild K Schritte (120 FPS: LoC K = 6, SB K = 4; 60 FPS: 3/2): nach einem Tick genau der Tick-Schritt, gleiches
+     * Gleichgewicht, gleiche Zeitkonstante (90 %-Zeit in Ticks gleich +- 1 Bild), fuer k = 1 und 4. */
+    for (K = 2; K <= 6; K++) {
+        int ik;
+        for (ik = 0; ik < 2; ik++) {
+            const float k = ik ? 4.0f : 1.0f, g = 0.02f;
+            float bt = 0.0f, bf = 0.0f, tick = 0.0f, fr = 0.0f, eq = g / a;
+            int t90 = -1, f90 = -1;
+            for (f = 1; f <= 200 * K; f++) {
+                bf = bh_step(bf, g, a, k, 1.0f / (float)K);
+                if (f % K == 0) {
+                    bt = bh_step(bt, g, a, k, 1.0f);
+                    if (t90 < 0 && bt >= 0.9f * eq) { t90 = f; }
+                    if (f == K) { tick = bt; fr = bf; }
+                }
+                if (f90 < 0 && bf >= 0.9f * eq) { f90 = f; }
+            }
+            n++; if (fabsf(fr - tick) > 0.03f * tick) { fail++; printf("  BLOOMHIST K=%d k=%.0f ein Tick: %.5f vs %.5f\n", K, k, fr, tick); }
+            n++; if (fabsf(bf - eq) > 1e-3f * eq || fabsf(bt - eq) > 1e-3f * eq) { fail++; printf("  BLOOMHIST K=%d Gleichgewicht\n", K); }
+            n++; if (t90 < 0 || f90 < 0 || f90 > t90 || f90 < t90 - K) { fail++; printf("  BLOOMHIST K=%d k=%.0f 90%%: Bild %d, Tick %d\n", K, k, f90, t90); }
+        }
+    }
+    /* F4-Modell: Glow folgt der angezeigten Kamera (je Bild), der Spielstand B(N) der Spielkamera (einen Bruchteil
+     * zurueck). Tick-Weg (W583: ab B(N-1) mit dem Bruchteil, am Tickwechsel Spielstand) -> Saegezahn; je Bild (R6)
+     * -> gleichmaessige Schritte. Mass wie cam_check sky: |dB| Tickwechsel / Zwischenschritt. */
+    {
+        const int KK = 6;
+        const float k = 4.0f;
+        float g[1300], game = 0.0f, hist = 0.0f, prev583 = 0.0f, prevR6 = 0.0f;
+        double st583[2] = { 0, 0 }, stR6[2] = { 0, 0 };
+        int nn[2] = { 0, 0 }, N;
+        for (f = 0; f < 1300; f++) { g[f] = 0.02f + 0.015f * sinf((float)f * 0.08f); } /* Drehen: Glow wandert */
+        for (N = 1; N < 200; N++) {
+            int j;
+            float bN1 = game;
+            game = bh_step(game, g[N * KK - 13 > 0 ? N * KK - 13 : 0], a, k, 1.0f); /* Spielkamera 2 Ticks hinter der angezeigten */
+            for (j = 0; j < KK; j++) {
+                float t = (float)j / (float)KK + 0.01f, kt, cf, b583, bR6;
+                int fi = (N - 1) * KK + j, tw = (j == 0);
+                kt = k * t; (void)bloomlag_step(a, kt, &cf); /* W583: Bruchteil ab B(N-1) */
+                b583 = bN1 * powf(1.0f - a, kt) + g[fi] * cf;
+                hist = bh_step(hist, g[fi], a, k, 1.0f / (float)KK);
+                bR6 = hist;
+                if (N > 20) {
+                    st583[tw] += fabs(b583 - prev583); stR6[tw] += fabs(bR6 - prevR6); nn[tw]++;
+                }
+                prev583 = b583; prevR6 = bR6;
+            }
+        }
+        {
+            double r583 = (st583[1] / nn[1]) / (st583[0] / nn[0]), rR6 = (stR6[1] / nn[1]) / (stR6[0] / nn[0]);
+            printf("  BLOOMHIST Modell F4 (k=4, 6 Bilder/Tick): Tick/Zw W583 %.2f, R6 %.2f\n", r583, rR6);
+            n++; if (!(r583 > 1.3)) { fail++; }
+            n++; if (!(rR6 < 1.1)) { fail++; }
+        }
+    }
+    bh_long(&n, &fail); /* W625 (#169): Langzeit/Drift mit 8-Bit-Nachbildung */
+    printf("BLOOMHIST (W620 R6): %d Faelle (Schritt/Spanne/SB-Klasse, je Bild = Tick-Schritt, Gleichgewicht, Zeitkonstante, F4-Modell, Langzeit 8 Bit): %d Fehler\n", n, fail);
     g_fail += fail;
 }
 
@@ -2895,36 +4419,6 @@ static void test_interpaudit(void)
     for (k = 0; k < 4; k++) { n++; if (fabsf(o[k] - (a[k] + 0.25f * (b[k] - a[k]))) > 1e-6f) { fail++; } }
     ia_reg_phase(o, w1, w2, 0.5f);
     n++; if (memcmp(o, w2, 16) != 0) { fail++; printf("  INTERPAUDIT Wrap gehalten\n"); }
-    { /* Verlauf N-2 (ia_reg_kind3): gleichmaessig durch 0 -> interpolierbar; Wrap, Schalter aus der Ruhe, ohne Verlauf -> halten */
-        const float zp[4] = { 1.0f, 0.0f, 0.0f, 30.0f }, za[4] = { 1.0f, 0.0f, 0.0f, 10.0f }, zb[4] = { 1.0f, 0.0f, 0.0f, -10.0f };
-        const float wp0[4] = { 0.85f, 0.0f, 0.0f, 0.0f };
-        const float acc[4] = { 1.0f, 0.0f, 0.0f, 40.0f }; /* beschleunigt: Schritt -30 dann -20 */
-        float zo[4];
-        unsigned nl = 0, nh = 0;
-        n++; if (ia_reg_kind(za, zb) != IA_R_JUMP) { fail++; printf("  INTERPAUDIT Null-Durchgang ohne Verlauf\n"); }
-        n++; if (ia_reg_kind3(zp, za, zb) != IA_R_HLERP) { fail++; printf("  INTERPAUDIT Null-Durchgang mit Verlauf\n"); }
-        n++; if (ia_reg_kind3(acc, za, zb) != IA_R_HLERP) { fail++; printf("  INTERPAUDIT Null-Durchgang beschleunigt\n"); }
-        n++; if (ia_reg_kind3(NULL, za, zb) != IA_R_JUMP) { fail++; printf("  INTERPAUDIT ohne Verlauf\n"); }
-        n++; if (ia_reg_kind3(wp0, w1, w2) != IA_R_JUMP) { fail++; printf("  INTERPAUDIT Wrap mit Verlauf\n"); }
-        n++; if (ia_reg_kind3(s1, s1, s2) != IA_R_JUMP) { fail++; printf("  INTERPAUDIT Schalter aus Ruhe\n"); }
-        n++; if (ia_reg_kind3(zp, a, b) != IA_R_LERP) { fail++; printf("  INTERPAUDIT klein mit Verlauf\n"); }
-        n++; if (ia_reg_kind3(zp, i1, i2) != IA_R_INT) { fail++; printf("  INTERPAUDIT Ganzzahl mit Verlauf\n"); }
-        ia_win_phase3(zo, zp, za, zb, 1u, 0.25f, -1, &nl, &nh);
-        n++; if (nl != 1u || nh != 0u || fabsf(zo[3] - 5.0f) > 1e-5f) { fail++; printf("  INTERPAUDIT Fenster mit Verlauf %.4f\n", (double)zo[3]); }
-        ia_win_phase3(zo, wp0, w1, w2, 1u, 0.25f, -1, &nl, &nh);
-        n++; if (nl != 0u || nh != 1u || memcmp(zo, w2, 16) != 0) { fail++; printf("  INTERPAUDIT Fenster Wrap mit Verlauf\n"); }
-    }
-    { /* Shader-Gruppe (ia_glob_upd): Register 0 global (Kamera, in allen Draws gleich), 1 draw-eigen (Lage des Stuecks) */
-        const float g0[8] = { 1.0f, 2.0f, 3.0f, 4.0f, 10.0f, 0.0f, 0.0f, 1.0f };
-        const float g1[8] = { 1.0f, 2.0f, 3.0f, 4.0f, 20.0f, 0.0f, 0.0f, 1.0f };
-        const float g2[8] = { 1.0f, 2.0f, 3.0f, 4.0f, 30.0f, 0.0f, 0.0f, 1.0f };
-        unsigned char gm[2] = { 1, 1 };
-        ia_glob_upd(gm, g1, g0, 2u);
-        ia_glob_upd(gm, g2, g0, 2u);
-        n++; if (gm[0] != 1 || gm[1] != 0) { fail++; printf("  INTERPAUDIT Gruppe global=%u eigen=%u\n", gm[0], gm[1]); }
-        ia_glob_upd(gm, g0, g0, 2u);
-        n++; if (gm[0] != 1 || gm[1] != 0) { fail++; printf("  INTERPAUDIT Gruppe bleibt\n"); }
-    }
     { /* Fenster 32 Register: 0..3 Kamera (Drehung 2 Grad je Tick + Verschiebung), 23 Flags (immer N), 24 Wrap, Rest gleich */
         float wa[32 * 4], wb[32 * 4], wo[32 * 4];
         unsigned nl = 0, nh = 0, r;
@@ -3035,7 +4529,6 @@ static const char *kLsPsSh =
     "  float4 spec : COLOR1; float4 t0 : TEXCOORD1; float4 t1 : TEXCOORD2;\n"
     "  float4 t2 : TEXCOORD3; float4 t3 : TEXCOORD4; float fog : TEXCOORD5; };\n"
     "float4 main(PSIN i) : SV_Target { return i.col * i.fog; }\n";
-
 /* Linie (logische Pixel x0,y0 -> x1,y1, Clip-w = w) zeichnen, leuchtende Pixel zaehlen */
 static int ls_count(ID3D11VertexShader *vs, ID3D11PixelShader *ps, ID3D11GeometryShader *gs, ID3D11InputLayout *lay,
                     ID3D11RenderTargetView *rtv, ID3D11Texture2D *rt, ID3D11Texture2D *stg,
@@ -3211,6 +4704,56 @@ static void test_linescale(void)
     }
 }
 
+/* ---------- W657 ISSUE191 rhw_fbclip: 2D-Clip am Xbox-Framebuffer (render_fbclip.h sb_fbclip_calc) ----------
+ * 2D-MVP wie sb_im_submit (ASPECT W18): Framebuffer vw x vh -> Box (bx,by,bw,bh) im BB. Faelle: Waffenmenue 0x25 in
+ * 2560x1440 (naechste Waffe bei x<0 -> Scissor = 4:3-Box 320..2240), Draw ganz im Framebuffer (kein Clip), halbe
+ * Pixel am Rand (Clip, Rechteck = Box), 4:3-Ausgabe/Testlaeufe 640x480 (kein Clip = bitgleich), Letterbox, LoC 720er
+ * Framebuffer, LoC-Vollbreite W465 (nL=-1 -> Bild fuellt den BB, kein Clip), Cockpit-Zoom 125 % (Bild groesser als die
+ * Box, auf den BB gekappt). */
+static void fbc_mvp(float *m, float vw, float vh, unsigned bbw, unsigned bbh, float bx, float by, float bw, float bh, float z)
+{
+    float nL = bx / (float)bbw * 2.0f - 1.0f, nR = (bx + bw) / (float)bbw * 2.0f - 1.0f;
+    float nT = 1.0f - by / (float)bbh * 2.0f, nB = 1.0f - (by + bh) / (float)bbh * 2.0f;
+    int i;
+    memset(m, 0, 16 * sizeof(float));
+    m[0] = (nR - nL) / vw; m[5] = (nB - nT) / vh; m[10] = 1.0f; m[12] = nL; m[13] = nT; m[15] = 1.0f;
+    for (i = 0; i < 4; i++) { m[i * 4] *= z; m[i * 4 + 1] *= z; } /* Cockpit-Zoom wie cp_pause_hook */
+}
+static void test_fbclip657(void)
+{
+    static const struct {
+        float vw, vh; unsigned bbw, bbh; float bx, by, bw, bh, z; float mnx, mxx, mny, mxy; int on; long r[4]; const char *n;
+    } k[] = {
+        {640, 480, 2560, 1440, 320, 0, 1920, 1440, 1, -120, 60, 80, 110, 1, {320, 0, 2240, 1440}, "0x25 naechste Waffe x<0 (2560x1440)"},
+        {640, 480, 2560, 1440, 320, 0, 1920, 1440, 1, 120, 300, 80, 110, 0, {0, 0, 0, 0}, "Draw im Framebuffer"},
+        {640, 480, 2560, 1440, 320, 0, 1920, 1440, 1, -0.5f, 639.5f, -0.5f, 479.5f, 1, {320, 0, 2240, 1440}, "Vollbild-Quad halber Pixel"},
+        {640, 480, 2560, 1440, 320, 0, 1920, 1440, 1, 600, 700, 10, 20, 1, {320, 0, 2240, 1440}, "rechts ueber 640"},
+        {640, 480, 640, 480, 0, 0, 640, 480, 1, -120, 60, 80, 110, 0, {0, 0, 0, 0}, "640x480 Testlauf bitgleich"},
+        {640, 480, 1920, 1440, 0, 0, 1920, 1440, 1, -120, 60, 80, 110, 0, {0, 0, 0, 0}, "4:3-Fenster bitgleich"},
+        {640, 480, 1440, 1440, 0, 180, 1440, 1080, 1, 10, 60, -40, 110, 1, {0, 180, 1440, 1260}, "Letterbox y<0"},
+        {720, 480, 2560, 1440, 320, 0, 1920, 1440, 1, -50, 60, 10, 20, 1, {320, 0, 2240, 1440}, "LoC 720er Framebuffer"},
+        {1440, 480, 2560, 1440, 0, 0, 2560, 1440, 1, -2, 1442, 0, 480, 0, {0, 0, 0, 0}, "LoC-Vollbreite W465"},
+        {640, 480, 2560, 1440, 320, 0, 1920, 1440, 1.25f, -120, 60, 80, 110, 1, {80, 0, 2480, 1440}, "Cockpit-Zoom 125% (y gekappt)"},
+    };
+    unsigned i;
+    int nf = 0;
+    printf("== W657 rhw_fbclip (ISSUE191)\n");
+    for (i = 0; i < sizeof k / sizeof k[0]; i++) {
+        float m[16];
+        long r[4] = {0, 0, 0, 0};
+        int on;
+        fbc_mvp(m, k[i].vw, k[i].vh, k[i].bbw, k[i].bbh, k[i].bx, k[i].by, k[i].bw, k[i].bh, k[i].z);
+        on = sb_fbclip_calc(m, k[i].mnx, k[i].mxx, k[i].mny, k[i].mxy, k[i].vw, k[i].vh, k[i].bbw, k[i].bbh, r);
+        if (on != k[i].on || (on && (r[0] != k[i].r[0] || r[1] != k[i].r[1] || r[2] != k[i].r[2] || r[3] != k[i].r[3]))) {
+            printf("FBCLIP FAIL %s: an=%d %ld,%ld-%ld,%ld (Soll %d %ld,%ld-%ld,%ld)\n", k[i].n, on, r[0], r[1], r[2], r[3],
+                   k[i].on, k[i].r[0], k[i].r[1], k[i].r[2], k[i].r[3]);
+            nf++;
+        }
+    }
+    printf("FBCLIP %s: %u Faelle\n", nf ? "FAIL" : "ok", (unsigned)(sizeof k / sizeof k[0]));
+    g_fail += nf;
+}
+
 /* ---------- W505 ISSUE-106: Sicht je Bild mit Eingabeprofil gleichmaessig (loc_hud_math.h lh_frame_repeat, lh_smooth) ----------
  * Messgroesse lh_smooth_t (Zeile LOCVPF-GLATT): stehende Bilder / Spruenge der gezeigten Sicht-Gier in Drehphasen.
  * (a) Messgroesse selbst: gleichmaessige Drehung -> 0 stehend/0 Sprung; Tick-Stufen (5 von 6 Bildern gleich) -> ~5/6
@@ -3292,7 +4835,248 @@ static void test_w505(void)
         memset(b, 0, sizeof b); lh_frame_repeat(a, b);
         n++; if (memcmp(a, b, 14)) { fail++; }
     }
+    {   /* (e) W621 F10 lh_cont_apply: Bahn mit Rate r springt bei Bild 30 um -0,08 rad (Umkehr: neue Rate -r/4). Gezeigt: stetig
+         * (Schritt je Bild <= Rate + 1,5 * Sprung / 6), ohne Knick am Abklingbeginn, nach einem Tick = Bahn; ohne Sprung = Bahn;
+         * Sprung >= LH_CONT_SNAP sofort; aelteres Bild aendert den Zustand nicht. */
+        lh_cont_t c;
+        double raw[4], rawp[4], v[4], pv = 0.0, pst = 0.0, maxstep = 0.0, maxd2 = 0.0, endd = 0.0, same = 0.0;
+        const double fr = 50.0 / 6.0, r = 0.01, J = -0.08;
+        int f;
+        memset(&c, 0, sizeof c);
+        for (f = 0; f < 60; f++) {
+            const double t = f * fr;
+            int j;
+            for (j = 0; j < 4; j++) {
+                raw[j] = f < 30 ? r * f : r * 30 + J - (r / 4.0) * (f - 30);
+                rawp[j] = f - 1 < 30 || f < 30 ? r * (f - 1) : r * 30 + J - (r / 4.0) * (f - 31);
+                if (f == 30) rawp[j] = r * 30 + J + (r / 4.0); /* neue Bahn zur Zeit des letzten Bildes */
+            }
+            lh_cont_apply(&c, t, raw, rawp, 50.0, v);
+            if (f < 30) same = fmax(same, fabs(v[0] - raw[0]));
+            if (f > 0) {
+                const double st = v[0] - pv;
+                maxstep = fmax(maxstep, fabs(st));
+                if (f > 1) maxd2 = fmax(maxd2, fabs(st - pst));
+                pst = st;
+            }
+            if (f >= 36) endd = fmax(endd, fabs(v[0] - raw[0]));
+            pv = v[0];
+        }
+        n++; if (same > 1e-12) { fail++; printf("W621 FAIL (e) ohne Sprung %.3g\n", same); }
+        n++; if (maxstep > r + 1.5 * fabs(J) / 6.0 + 1e-9) { fail++; printf("W621 FAIL (e) Schritt %.4f\n", maxstep); }
+        n++; if (maxd2 > 0.5 * fabs(J) + 1.25 * r) { fail++; printf("W621 FAIL (e) Knick %.4f\n", maxd2); }
+        n++; if (endd > 1e-12) { fail++; printf("W621 FAIL (e) nach einem Tick %.3g\n", endd); }
+        {   /* Sprung >= LH_CONT_SNAP: sofort */
+            double a[4] = { 0.0, 0.0, 0.0, 0.0 }, b[4] = { 0.5, 0.5, 0.5, 0.5 }, w[4];
+            memset(&c, 0, sizeof c);
+            lh_cont_apply(&c, 0.0, a, a, 50.0, w);
+            lh_cont_apply(&c, fr, b, b, 50.0, w);
+            n++; if (fabs(w[0] - 0.5) > 1e-12) { fail++; printf("W621 FAIL (e) Neustart %.3g\n", w[0]); }
+            /* kleiner Sprung, dann aelteres Bild: Versatz gelesen, Zustand unveraendert */
+            b[0] = 0.55; lh_cont_apply(&c, 2.0 * fr, b, b, 50.0, w);
+            { lh_cont_t c2 = c; double o[4];
+              lh_cont_apply(&c, 1.5 * fr, b, b, 50.0, o);
+              n++; if (memcmp(&c, &c2, sizeof c) || fabs(o[0] - (0.55 - 0.05 * lh_cont_fade(1.5 * fr, fr, 50.0))) > 1e-12) { fail++; printf("W621 FAIL (e) aelteres Bild\n"); } }
+        }
+    }
+    {   /* (f) W634 lh_cont_frame: neue Eingabe in derselben Vorhersage (same = 1). Zugabe in Bewegungsrichtung bzw. aus der
+         * Ruhe gilt im selben Bild (gezeigt = Bahn); Ruecknahme gegen die gezeigte Bewegung klingt weich ab (stetig, Versatz
+         * nach W621-Abklingen); Vorhersage-Wechsel (same = 0) wie W621. */
+        lh_cont_t c;
+        double raw[4], rawp[4], v[4], pv = 0.0, e_dir = 0.0, e_back = 0.0, jump = 0.0, e_rest = 0.0, e_w = 0.0;
+        const double fr = 50.0 / 6.0;
+        int f, j;
+        memset(&c, 0, sizeof c);
+        for (f = 0; f < 30; f++) {
+            const double t = f * fr;
+            double r = 0.001 * f + (f >= 10 ? 0.05 : 0.0) - (f >= 16 ? 0.03 : 0.0); /* Bild 10 Zugabe, Bild 16 Ruecknahme */
+            for (j = 0; j < 4; j++) { raw[j] = r; rawp[j] = 0.001 * (f - 1) + (f >= 10 ? 0.05 : 0.0) - (f >= 16 ? 0.03 : 0.0); }
+            lh_cont_frame(&c, 1, t, raw, rawp, 50.0, v);
+            if (f < 16) e_dir = fmax(e_dir, fabs(v[0] - raw[0]));
+            if (f == 16) jump = fabs(v[0] - pv);
+            if (f >= 16) e_back = fmax(e_back, fabs(v[0] - (raw[0] + 0.03 * lh_cont_fade(t, 15 * fr, 50.0))));
+            pv = v[0];
+        }
+        n++; if (e_dir > 1e-12) { fail++; printf("W634 FAIL (f) Zugabe nicht direkt %.3g\n", e_dir); }
+        n++; if (jump > 0.003 || e_back > 1e-12) { fail++; printf("W634 FAIL (f) Ruecknahme springt %.4f / %.3g\n", jump, e_back); }
+        memset(&c, 0, sizeof c); /* aus der Ruhe: Beginn gilt sofort */
+        for (f = 0; f < 12; f++) {
+            for (j = 0; j < 4; j++) { raw[j] = f >= 6 ? 0.02 : 0.0; rawp[j] = f >= 6 ? 0.02 : 0.0; }
+            lh_cont_frame(&c, 1, f * fr, raw, rawp, 50.0, v);
+            e_rest = fmax(e_rest, fabs(v[0] - raw[0]));
+        }
+        n++; if (e_rest > 1e-12) { fail++; printf("W634 FAIL (f) Beginn aus der Ruhe nicht direkt %.3g\n", e_rest); }
+        memset(&c, 0, sizeof c); /* Vorhersage-Wechsel: Sprung in den Versatz wie W621 (auch in Bewegungsrichtung) */
+        for (f = 0; f < 12; f++) {
+            for (j = 0; j < 4; j++) { raw[j] = 0.001 * f + (f >= 6 ? 0.04 : 0.0); rawp[j] = 0.001 * (f - 1) + (f >= 6 ? 0.04 : 0.0); }
+            lh_cont_frame(&c, f != 6, f * fr, raw, rawp, 50.0, v);
+            if (f >= 6) e_w = fmax(e_w, fabs(v[0] - (raw[0] - 0.04 * lh_cont_fade(f * fr, 5 * fr, 50.0))));
+        }
+        n++; if (e_w > 1e-12) { fail++; printf("W634 FAIL (f) Vorhersage-Wechsel %.3g\n", e_w); }
+    }
     printf("W505 (ISSUE-106): %d Faelle (Messgroesse Sicht je Bild, Zusatz-Schritt mit letztem Satz bei Eingabeprofil, Stetigkeit am Tick-Wechsel): %d Fehler\n", n, fail);
+    g_fail += fail;
+}
+
+/* ---------- W613 LS-INSTANT-LOOK: Vorgriff im Lockstep (loc_ls_il.h) ----------
+ * (a) Fuellstand des Rings aus Lese-/Schreibindex und Merker (leer/voll), unplausible Indizes.
+ * (b) Lockstep nachgestellt (Vorlauf L, je Tick ein Satz entnommen und einer gesendet, Sicht- und Zielhebel wechselnd):
+ *     die Vorhersage setzt sich exakt fort (keine Abweichung, kein Versatz) und landet L Ticks spaeter genau auf der
+ *     Simulation.
+ * (c) Puffer-Absenkung verwirft einen Satz: das gezeigte Bild bleibt stetig (= erwartete Fortsetzung), der Versatz baut
+ *     sich mit settle % je Tick ab; settle 0 = Sprung ohne Versatz; Versatz geklemmt; knew unbekannt = keine Pruefung. */
+static void lsil_mkset(uint8_t s[14], int t)
+{
+    memset(s, 0, 14);
+    s[12] = (uint8_t)(int8_t)((t / 7) % 2 ? 100 : -90);  /* Sicht x */
+    s[13] = (uint8_t)(int8_t)((t / 11) % 2 ? 60 : -1);   /* Sicht y */
+    s[10] = (uint8_t)(int8_t)((t / 5) % 3 * 40 - 40);    /* Zielhebel x */
+    s[11] = (uint8_t)(int8_t)((t / 9) % 2 ? 30 : -20);   /* Zielhebel y */
+    if (t % 23 == 3) s[0] |= 8u;                          /* Zoom */
+}
+static void test_lsil(void)
+{
+    int n = 0, fail = 0;
+    n++; if (lsil_ring_count(0, 0, 1) != 0) fail++;
+    n++; if (lsil_ring_count(0, 0, 2) != 128) fail++;
+    n++; if (lsil_ring_count(5, 9, 0) != 4) fail++;
+    n++; if (lsil_ring_count(120, 3, 0) != 11) fail++;
+    n++; if (lsil_ring_count(-1, 3, 0) != -1 || lsil_ring_count(0, 128, 0) != -1) fail++;
+    {   /* (b)/(c) */
+        static uint8_t sets[400][14];
+        int variant;
+        for (variant = 0; variant < 3; variant++) {
+            la_state_t sim, P, o, prevshown;
+            lsil_t z;
+            int t, L = 4, head = 0, tail, i, drop_at = variant ? 120 : -1, settle = variant == 2 ? 0 : 60;
+            double corr, maxcorr = 0.0, emax = 0.0, contmax = 0.0, simerr = 0.0, after = 0.0;
+            int ncorr = 0, have_shown = 0;
+            la_state_t hist[400];
+            memset(&sim, 0, sizeof sim);
+            sim.arate = 0.06; sim.fa0 = 0x4000u; sim.zoom = 10.0;
+            memset(&prevshown, 0, sizeof prevshown);
+            lsil_reset(&z);
+            for (t = 0; t < 400; t++) lsil_mkset(sets[t], t);
+            tail = L; /* ausstehend: sets[head .. tail) */
+            for (t = 0; t < 300; t++) {
+                la_state_t expect;
+                /* Tick: ein Satz entnommen und verrechnet, bei drop_at einer zusaetzlich verworfen; einer gesendet */
+                la_step(&sim, sets[head++]);
+                if (t == drop_at) head++;
+                tail++;
+                hist[t] = sim;
+                P = sim;
+                for (i = head; i < tail; i++) la_step(&P, sets[i]);
+                expect = prevshown;
+                if (have_shown) la_step(&expect, sets[tail - 1]); /* erwartete Fortsetzung des gezeigten Bilds */
+                lsil_tick(&z, &P, (const uint8_t(*)[14])&sets[head], tail - head, t ? 1 : -1, settle, 0, &o, &corr);
+                if (corr > 0.0) { ncorr++; if (corr > maxcorr) maxcorr = corr; }
+                if (lsil_absmax4(z.e) > emax) emax = lsil_absmax4(z.e);
+                if (have_shown && t != drop_at) { /* stetig: gezeigt = erwartet bis auf den Abbau des Versatzes */
+                    double d = fabs(la_wrap(o.ys - expect.ys));
+                    if (variant == 0 && d > contmax) contmax = d;
+                }
+                if (variant == 1 && t == drop_at) contmax = fabs(la_wrap(o.ys - expect.ys)) + fabs(la_wrap(o.ax - expect.ax));
+                if (variant == 1 && t == drop_at + 15) after = lsil_absmax4(z.e);
+                prevshown = o;
+                have_shown = 1;
+            }
+            if (variant == 0) { /* exakte Fortsetzung: nie korrigiert, Versatz 0, gezeigt = Vorhersage */
+                la_state_t sim2 = hist[200], P2;
+                P2 = sim2;
+                for (i = 201 + 0; i < 205; i++) la_step(&P2, sets[i]); /* Vorhersage bei Tick 200: Saetze 201..204 */
+                simerr = fabs(la_wrap(P2.ys - hist[204].ys)) + fabs(la_wrap(P2.ax - hist[204].ax));
+                n++; if (ncorr || emax > 0.0) { fail++; printf("LSIL FAIL (b) Abweichungen %d Versatz %.3g\n", ncorr, emax); }
+                n++; if (simerr > 1e-12) { fail++; printf("LSIL FAIL (b) Simulation trifft Vorhersage nicht: %.3g\n", simerr); }
+            } else if (variant == 1) { /* Verwerfen: eine Abweichung, Bild stetig, Abbau 0,6 je Tick */
+                n++; if (ncorr != 1 || !(maxcorr > LSIL_EPS)) { fail++; printf("LSIL FAIL (c) Abweichungen %d max %.3g\n", ncorr, maxcorr); }
+                n++; if (contmax > 1e-12) { fail++; printf("LSIL FAIL (c) Sprung am Verwerfen %.3g\n", contmax); }
+                n++; if (after > maxcorr * 0.0005 + 1e-9) { fail++; printf("LSIL FAIL (c) Versatz nach 15 Ticks %.3g (Start %.3g)\n", after, maxcorr); }
+            } else { /* settle 0: kein Versatz (Sprung) */
+                n++; if (emax != 0.0) { fail++; printf("LSIL FAIL (d) settle 0 mit Versatz %.3g\n", emax); }
+            }
+        }
+    }
+    {   /* Klemmung und unbekannte Fortsetzung */
+        lsil_t z;
+        la_state_t a, b, o;
+        uint8_t s[1][14];
+        double corr;
+        memset(&a, 0, sizeof a); a.arate = 0.06; a.fa0 = 0x4000u;
+        memset(s, 0, sizeof s);
+        lsil_reset(&z);
+        lsil_tick(&z, &a, (const uint8_t(*)[14])s, 1, -1, 60, 0, &o, &corr);
+        b = a; b.ys = 2.0; b.yt = 2.0;
+        n++; if (lsil_tick(&z, &b, (const uint8_t(*)[14])s, 1, -1, 60, 0, &o, &corr) || corr != 0.0) { fail++; printf("LSIL FAIL (e) unbekannt geprueft\n"); }
+        lsil_reset(&z);
+        lsil_tick(&z, &a, (const uint8_t(*)[14])s, 1, -1, 60, 0, &o, &corr);
+        lsil_tick(&z, &b, (const uint8_t(*)[14])s, 1, 1, 60, 0, &o, &corr);
+        n++; if (fabs(z.e[0]) > LSIL_EMAX + 1e-12 || fabs(z.e[0]) < LSIL_EMAX - 1e-12) { fail++; printf("LSIL FAIL (e) Klemmung %.3g\n", z.e[0]); }
+    }
+    {   /* (f) Tick-Pruefung und Einfrieren (Lauf M250D: Zielarm im Spiel fest, Saetze haetten ihn bewegt) */
+        lsil_t z;
+        la_state_t sim, P, o, prevshown, x;
+        uint8_t st[8][14];
+        double corr, jump = 0.0;
+        int t, k, frz = 0, ncorr = 0, mis = 0;
+        memset(&sim, 0, sizeof sim); sim.arate = 0.0524; sim.fa0 = 0x4000u; sim.zoom = 10.0;
+        memset(st, 0, sizeof st);
+        for (k = 0; k < 8; k++) st[k][10] = (uint8_t)(int8_t)-100; /* Zielhebel voll: Arm wuerde je Tick 3 Grad drehen */
+        lsil_reset(&z);
+        memset(&prevshown, 0, sizeof prevshown);
+        memset(&o, 0, sizeof o);
+        for (t = 0; t < 60; t++) {
+            la_state_t s0 = sim;           /* Spiel: Arm bleibt stehen (gesperrt), Sicht unveraendert */
+            x = sim;
+            mis = lsil_validate(&x, st[0], &s0);
+            if (t == 0 && mis != LSIL_FRZ_ARM) { fail++; printf("LSIL FAIL (f) Pruefung %d statt Arm\n", mis); }
+            frz = t >= 1 ? LSIL_FRZ_ARM : 0; /* ab Tick 1 eingefroren (wie loc_aim nach der ersten Abweichung) */
+            P = s0;
+            for (k = 0; k < 5; k++) la_step(&P, st[k]);
+            lsil_freeze_apply(&P, &s0, frz);
+            lsil_tick(&z, &P, (const uint8_t(*)[14])st, 5, t ? 1 : -1, 60, frz, &o, &corr);
+            if (corr > 0.0) ncorr++;
+            if (t >= 1) { /* Beginn des Ticks (Wiedergabe mit w = 0: + de) gegen das Ende des Vorticks (eingefroren: ohne Schritt) */
+                double j = fabs(la_wrap(o.ax + z.de[2] - prevshown.ax));
+                if (j > jump) jump = j;
+            }
+            prevshown = o;
+        }
+        n++; if (ncorr != 1) { fail++; printf("LSIL FAIL (f) Abweichungen %d (erwartet 1 beim Einfrieren)\n", ncorr); }
+        n++; if (fabs(o.ax - sim.ax) > 1e-6) { fail++; printf("LSIL FAIL (f) eingefroren nicht am simulierten Stand %.4f\n", o.ax); }
+        n++; if (jump > 0.0524 * 1.05) { fail++; /* hoechstens ein natuerlicher Arm-Schritt, der Abbau laeuft je Bild */ printf("LSIL FAIL (f) Sprung beim Einfrieren %.4f\n", jump); }
+        {   /* (h) Puffer rauf: zwei neue Saetze in einem Tick - Bild setzt um einen Schritt fort, Rest als Versatz */
+            lsil_t z2;
+            la_state_t s2, P2, o2, oprev, x1;
+            uint8_t hs[12][14];
+            int t2, k2, nn = 4, rc = 0;
+            double c2, gap = 0.0;
+            memset(&s2, 0, sizeof s2); s2.arate = 0.0524; s2.fa0 = 0x4000u; s2.zoom = 10.0;
+            memset(hs, 0, sizeof hs);
+            for (k2 = 0; k2 < 12; k2++) hs[k2][12] = 100; /* Sichthebel gehalten */
+            lsil_reset(&z2);
+            memset(&oprev, 0, sizeof oprev);
+            for (t2 = 0; t2 < 8; t2++) {
+                int kn = t2 == 0 ? -1 : (t2 == 5 ? 2 : 1);
+                if (t2 == 5) nn = 5;      /* Zusatzrahmen: Vorlauf 4 -> 5 */
+                la_step(&s2, hs[0]);      /* ein Satz verrechnet */
+                P2 = s2;
+                for (k2 = 0; k2 < nn; k2++) la_step(&P2, hs[k2]);
+                rc = lsil_tick(&z2, &P2, (const uint8_t(*)[14])hs, nn, kn, 60, 0, &o2, &c2);
+                if (t2 == 5) {
+                    x1 = oprev;
+                    la_step(&x1, hs[0]);
+                    gap = fabs(la_wrap(o2.ys + z2.de[0] - x1.ys));
+                    n++; if (!(rc & 2) || c2 != 0.0 || gap > 1e-9) { fail++; printf("LSIL FAIL (h) rc=%d corr=%.3g Luecke %.3g\n", rc, c2, gap); }
+                }
+                oprev = o2;
+            }
+        }
+        x = sim; /* (g) gleicher Zustand, Gesetz erklaert den Tick: keine Gruppe */
+        la_step(&x, st[0]);
+        n++; if (lsil_validate(&sim, st[0], &x) != 0) { fail++; printf("LSIL FAIL (g) Pruefung schlug an\n"); }
+    }
+    printf("LSIL (W613): %d Faelle (Ringfuellstand, exakte Fortsetzung, Verwerfen stetig mit Abbau, settle 0, Klemmung, Tick-Pruefung, Einfrieren stetig): %d Fehler\n", n, fail);
     g_fail += fail;
 }
 
@@ -3324,9 +5108,7 @@ static void test_lochud(void)
         lh_frame(base, fin, 0xFF, 0x00, 127, -127, have, out);
         n++; if (memcmp(base, out, 14) != 0) { fail++; }
     }
-    /* (c) Gewicht und Mischung: w 0 -> Basis, 1 -> voller Schritt, Umbruch bei +-pi */
-    n++; if (lh_weight(0.0, 49.0) != 0.0 || lh_weight(49.0, 49.0) != 1.0 || lh_weight(80.0, 49.0) != 1.0 || fabs(lh_weight(24.5, 49.0) - 0.5) > 1e-12) { fail++; }
-    n++; if (fabs(lh_weight(25.0, 0.0) - 0.5) > 1e-12) { fail++; } /* ohne Schaetzung 50 ms */
+    /* (c) Mischung: w 0 -> Basis, 1 -> voller Schritt, Umbruch bei +-pi (Gewicht aus der Bildzeit: lh_rep_weight, W505/W618) */
     {
         la_state_t p, s1;
         double o[4];
@@ -3579,6 +5361,532 @@ static void test_retmark444(void)
     g_fail += fail;
 }
 
+/* W652 LOC-HUD-DRIFT (#197): Ein fremdes HUD-Element derselben Zeichengruppe mit eigenem Teil-Typ (Nutzerfall: Sechseck
+ * mit Linien, wandert eigenstaendig) liegt im Kasten um die Formel-Mitte, waehrend das Fadenkreuz ruht oder darueber
+ * streicht. Soll: nie markiert (nie um den Vorsprung des Fadenkreuzes verschoben), das Fadenkreuz bleibt 7 von 7.
+ * Gegenprobe: Listen, in denen es die Start-Regel erfuellte, obwohl das Fadenkreuz bekannt war (vorher markiert).
+ * Waffenwechsel (neuer Teilesatz, alle Typen neu): spaetestens nach Ablauf des Gedaechtnisses wieder 7 von 7. */
+static int rm652_list(lrm_part_t *prev, int *np, lrm_mem_t *mem, int *nmem, unsigned tick, const float rc[2],
+                      const float rca[2], int set, const float hx[2], int with_hex, int *hex_marked, int *hex_seed_known)
+{
+    static const float hs[3][2] = {{0.022f, 0.0f}, {0.033f, -0.019f}, {0.011f, -0.019f}}; /* Sechseck (Form frei gewaehlt) */
+    lrm_cand_t c[LRM_MAXC];
+    unsigned char why[LRM_MAXC];
+    lrm_part_t mk[LRM_MAXP];
+    int nc = 0, i, nm = 0, nmk = 0, moved = fabs(rc[0] - rca[0]) + fabs(rc[1] - rca[1]) > 0.01;
+    int prev_src[LRM_MAXP];
+    *np = lrm_prev_add_mem(prev, prev_src, *np, mem, *nmem, tick);
+    for (i = 0; i < 7; i++) {
+        const rm_tpl_t *t = &rm_tpl[i];
+        lrm_cand_t *e = &c[nc++];
+        rm_part(&e->d, t->nv + (set ? 2u : 0u), 0x652u, rc[0] + t->ox, rc[1] + t->oy, t->s);
+        e->prev = -1;
+        e->seed = (unsigned char)(fabs(t->ox) <= 0.16f && fabs(t->oy) <= 0.12f); /* Teile bewegen sich mit der Formel */
+    }
+    if (with_hex) {
+        lrm_cand_t *e = &c[nc++];
+        float ex = hx[0] - rc[0], ey = hx[1] - rc[1];
+        rm_part(&e->d, 14u, 0x652u, hx[0], hx[1], hs);
+        e->prev = -1;
+        e->seed = (unsigned char)(fabs(ex) <= 0.16f && fabs(ey) <= 0.12f && !moved); /* ruhendes Fadenkreuz: keine Bewegungspruefung */
+        if (e->seed && *np > 0) { (*hex_seed_known)++; }
+    }
+    lrm_mark(prev, *np, c, nc, rc, why);
+    *np = 0;
+    for (i = 0; i < nc; i++) {
+        if (!why[i]) { continue; }
+        if (i == 7) { (*hex_marked)++; } else { nmk++; }
+        if (*np < LRM_MAXP) { prev[(*np)++] = c[i].d; }
+        if (nm < LRM_MAXP) { mk[nm++] = c[i].d; }
+    }
+    *nmem = lrm_mem_update(mem, *nmem, mk, nm, tick);
+    return nmk;
+}
+static void test_retmark652(void)
+{
+    enum { T = 1600, SWITCH = 1000 };
+    int n = 0, fail = 0, hex_marked = 0, hex_seed_known = 0, lost = 0, recovered_at = -1, tick;
+    lrm_part_t prev[LRM_MAXP];
+    lrm_mem_t mem[LRM_MAXP];
+    int np = 0, nmem = 0;
+    float rc[2] = {0.0f, 0.0f}, rca[2], hx[2] = {-0.6f, -0.02f};
+    for (tick = 0; tick < T; tick++) {
+        int ph = (tick / 30) % 4, set = tick >= SWITCH, nmk;
+        rca[0] = rc[0]; rca[1] = rc[1];
+        /* Fadenkreuz: ruht (Phase 0/2), streicht ueber das Sechseck (1), springt bis 0,3 NDC je Tick zurueck (3) */
+        if (ph == 1) { rc[0] += 0.02f; } else if (ph == 3) { rc[0] -= rc[0] > 0.3f ? 0.3f : rc[0] * 0.5f; }
+        if (rc[0] > 0.6f) { rc[0] = 0.6f; }
+        hx[0] += 0.004f; if (hx[0] > 0.6f) { hx[0] = -0.6f; } /* Sechseck wandert eigenstaendig durch das Fenster */
+        hx[1] = -0.02f + 0.01f * (float)(tick % 5);
+        nmk = rm652_list(prev, &np, mem, &nmem, (unsigned)tick, rc, rca, set, hx, 1, &hex_marked, &hex_seed_known);
+        if (tick >= 1 && tick < SWITCH) { n++; if (nmk != 7) { lost++; fail++; } }
+        if (set && nmk == 7 && recovered_at < 0) { recovered_at = tick - SWITCH; }
+    }
+    n++; if (hex_marked) { fail++; }                                  /* fremdes Element nie markiert */
+    n++; if (hex_seed_known < 20) { fail++; }                          /* Gegenprobe: Lage trat auf (vorher markiert) */
+    n++; if (recovered_at < 0 || recovered_at > (int)LRM_MEMT + 2) { fail++; } /* Waffenwechsel: neuer Satz wieder erkannt */
+    { /* Einzelfall: Vorlage vollstaendig, neuer Typ im Kasten (Start-Regel) = fremd; fehlendes bekanntes Teil per Start-Regel */
+        lrm_part_t tp[2];
+        lrm_cand_t c2[2];
+        unsigned char w2[2];
+        float r0[2] = {0.0f, 0.0f};
+        rm_part(&tp[0], 8u, 0x652u, 0.0f, 0.078f, rm_tpl[1].s);
+        rm_part(&tp[1], 24u, 0x652u, -0.059f, 0.039f, rm_tpl[4].s);
+        rm_part(&c2[0].d, 8u, 0x652u, 0.0f, 0.078f, rm_tpl[1].s); c2[0].seed = 1; c2[0].prev = -1;
+        rm_part(&c2[1].d, 14u, 0x652u, 0.05f, 0.0f, rm_tpl[1].s); c2[1].seed = 1; c2[1].prev = -1;
+        n++; if (lrm_mark(tp, 2, c2, 2, r0, w2) != 1 || w2[0] != LRM_FORM || w2[1]) { fail++; }
+        rm_part(&c2[1].d, 24u, 0x652u, 0.4f, 0.0f, rm_tpl[0].s); /* bekannter Typ 24, Form gewechselt, Vorlagen-24 frei */
+        n++; if (lrm_mark(tp, 2, c2, 2, r0, w2) != 2 || w2[1] != LRM_SEED) { fail++; }
+    }
+    printf("RETMARK652 (W652): %d Faelle (fremdes HUD-Element eigenen Typs im Kasten nie markiert, Fadenkreuz 7 von 7, "
+           "Waffenwechsel neu erkannt nach %d Ticks; Gegenprobe Start-Regel bei bekanntem Fadenkreuz %d Listen, markiert %d, "
+           "fehlend %d): %d Fehler\n", n, recovered_at, hex_seed_known, hex_marked, lost, fail);
+    g_fail += fail;
+}
+
+/* W678 MONFX-GRAIN (GitHub #201): Monitor-Korn je angezeigtem Bild (render_interp_grain.h).
+ * (a) Versatz-Regel: 0 im Tick-Bild (t = 0/1), ohne Korn-Stufen und im Korn-Takt Spieltakt (W683); sonst in [0, 1),
+ *     deterministisch, je Zwischenbild neu, in u und v ueber eine Texturbreite gleichverteilt (alle 128 Texelspalten
+ *     und -zeilen getroffen), u und v unabhaengig.
+ * (b) RQ-VS auf der GPU (Spiel-Programme): Korn-Felder 0 -> alle Ausgaben bitgleich zum VS ohne Korn-Block (Tick-Bild
+ *     bitgleich); gr_st/gr_d gesetzt -> nur tK.xy der gewaehlten Stufen um gr_d * w verschoben, alles andere bitgleich.
+ * (c) IM-VS-Block nur Stufe 0.
+ * W683 GRAIN-CLOCK: Korn-Takt als Einstellung (monitor_grain_clock): (d) Spieltakt gibt in keinem Bild einen Versatz
+ *     (Korn-Felder ueber ip_grain_fields alle 0, auch fuer ungueltige Stufen ausser 0), Je Bild ist Standard
+ *     (kSbOrigFlag: orig 0, Experimental, live, Gruppe Monitor); auf der GPU ist ein Zwischenbild im Spieltakt
+ *     bitgleich zum VS ohne Korn-Block (= Stand vor W678), das Tick-Bild in beiden Stufen bitgleich. */
+static void g678_draw(ID3D11VertexShader *vs, ID3D11InputLayout *lay, ID3D11Buffer *b3, ID3D11Buffer *vb0,
+                      ID3D11Buffer *vb2, UINT st2, ID3D11PixelShader *ps, unsigned gst, const float gdu[2], float got[NRT][4])
+{
+    float b0d[20];
+    ID3D11Buffer *b0;
+    UINT st0 = 40, off = 0;
+    unsigned q;
+    memset(b0d, 0, sizeof b0d);
+    b0d[0] = b0d[5] = b0d[10] = b0d[15] = 1.0f;
+    memcpy((char *)b0d + IP_GRAIN_B0_ST, &gst, 4);
+    memcpy((char *)b0d + IP_GRAIN_B0_DU, gdu, 8);
+    b0 = mkbuf(D3D11_BIND_CONSTANT_BUFFER, b0d, sizeof b0d);
+    ID3D11DeviceContext_IASetInputLayout(g_c, lay);
+    ID3D11DeviceContext_IASetVertexBuffers(g_c, 0, 1, &vb0, &st0, &off);
+    ID3D11DeviceContext_IASetVertexBuffers(g_c, 2, 1, &vb2, &st2, &off);
+    ID3D11DeviceContext_IASetPrimitiveTopology(g_c, D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+    ID3D11DeviceContext_VSSetShader(g_c, vs, NULL, 0);
+    ID3D11DeviceContext_VSSetConstantBuffers(g_c, 0, 1, &b0);
+    ID3D11DeviceContext_VSSetConstantBuffers(g_c, 3, 1, &b3);
+    ID3D11DeviceContext_PSSetShader(g_c, ps, NULL, 0);
+    ID3D11DeviceContext_OMSetRenderTargets(g_c, NRT, g_rtv, NULL);
+    setvp();
+    {
+        float z[4] = { -9, -9, -9, -9 };
+        for (q = 0; q < NRT; q++) { ID3D11DeviceContext_ClearRenderTargetView(g_c, g_rtv[q], z); }
+    }
+    ID3D11DeviceContext_Draw(g_c, 1, 0);
+    for (q = 0; q < NRT; q++) { readrt((int)q, got[q]); }
+    ID3D11Buffer_Release(b0);
+}
+
+static void test_grain678(void)
+{
+    static const int trt[4] = { 2, 3, 5, 6 }; /* Ziele von t0, t1, t2, t3 (kVsOutPS) */
+    static char src[65536], ref[65536];
+    int fail = 0, n = 0, progs = 0;
+    unsigned t, k, i, bins[2][128];
+    float mean[2] = { 0.0f, 0.0f }, cuv = 0.0f, d0[2], d1[2];
+    char line[256];
+    ID3DBlob *psb = compile(kVsOutPS, "ps_4_0");
+    ID3D11PixelShader *ps = NULL;
+    /* (a) Versatz-Regel */
+    for (k = 0; k < (unsigned)IP_GRAIN_CLOCK_N; k++) { /* W683: Tick-Bild in beiden Stufen ohne Versatz */
+        n++; if (ip_grain_d(8u, 100u, 0.0f, 3u, (int)k, d0) || d0[0] != 0.0f || d0[1] != 0.0f ||
+                 ip_grain_d(8u, 100u, 1.0f, 3u, (int)k, d1) || d1[0] != 0.0f || d1[1] != 0.0f) {
+            printf("GRAIN678 FAIL Tick-Bild t=0/1 mit Versatz (Korn-Takt %u)\n", k); fail++; }
+    }
+    n++; if (ip_grain_d(0u, 100u, 0.5f, 3u, IP_GRAIN_CLOCK_FRAME, d0) || d0[0] != 0.0f) { printf("GRAIN678 FAIL Versatz ohne Korn-Stufe\n"); fail++; }
+    { /* (d) W683 Spieltakt: kein Bild mit Versatz, Korn-Felder alle 0 (auch ungueltige Stufen 2, -1); Standard Je Bild */
+        unsigned char f[80], z[12];
+        int bad = 0, of = 0, cl;
+        static const int kCl[3] = { IP_GRAIN_CLOCK_TICK, 2, -1 };
+        memset(z, 0, sizeof z);
+        for (cl = 0; cl < 3; cl++) {
+            for (t = 0; t < 200u; t++) {
+                for (k = 0; k <= 6u; k++) {
+                    memset(f, 0xCD, sizeof f);
+                    ip_grain_fields(f, 15u, 900u + t, (float)k / 6.0f, t & 7u, kCl[cl]);
+                    if (ip_grain_d(15u, 900u + t, (float)k / 6.0f, t & 7u, kCl[cl], d0) || d0[0] != 0.0f || d0[1] != 0.0f ||
+                        memcmp(f + IP_GRAIN_B0_ST, z, 12) != 0 || f[67] != 0xCD) { bad++; }
+                }
+            }
+        }
+        n++; if (bad) { printf("GRAIN678 FAIL Spieltakt: %d Bilder mit Korn-Versatz/-Feldern\n", bad); fail++; }
+        memset(f, 0, sizeof f);
+        ip_grain_fields(f, 8u, 77u, 0.5f, 5u, IP_GRAIN_CLOCK_FRAME);
+        (void)ip_grain_d(8u, 77u, 0.5f, 5u, IP_GRAIN_CLOCK_FRAME, d0);
+        n++; if (*(unsigned *)(f + IP_GRAIN_B0_ST) != 8u || memcmp(f + IP_GRAIN_B0_DU, d0, 8) != 0) {
+            printf("GRAIN678 FAIL Je Bild: Korn-Felder (ip_grain_fields) passen nicht zu ip_grain_d\n"); fail++; }
+        for (i = 0; i < (unsigned)(sizeof kSbOrigFlag / sizeof kSbOrigFlag[0]); i++) {
+            if (strcmp(kSbOrigFlag[i].key, "monitor_grain_clock") != 0) { continue; }
+            of++;
+            n++; if (kSbOrigFlag[i].orig != IP_GRAIN_CLOCK_FRAME || !kSbOrigFlag[i].det || !kSbOrigFlag[i].live ||
+                     kSbOrigFlag[i].grp != SB_OFG_MONITOR) {
+                printf("GRAIN678 FAIL kSbOrigFlag monitor_grain_clock (orig %d det %d live %d)\n", kSbOrigFlag[i].orig,
+                       kSbOrigFlag[i].det, kSbOrigFlag[i].live); fail++; }
+        }
+        n++; if (of != 1) { printf("GRAIN678 FAIL monitor_grain_clock %d mal in kSbOrigFlag\n", of); fail++; }
+    }
+    (void)ip_grain_d(8u, 77u, 1.0f / 3.0f, 5u, IP_GRAIN_CLOCK_FRAME, d0); (void)ip_grain_d(8u, 77u, 1.0f / 3.0f, 5u, IP_GRAIN_CLOCK_FRAME, d1);
+    n++; if (memcmp(d0, d1, sizeof d0) != 0) { printf("GRAIN678 FAIL nicht deterministisch\n"); fail++; }
+    memset(bins, 0, sizeof bins);
+    {
+        unsigned same = 0, bad = 0, nb = 0, c;
+        for (t = 0; t < 2000u; t++) { /* 2000 Ticks x 5 Zwischenbilder (120 FPS bei 20 Hz) */
+            float prev[2] = { -1.0f, -1.0f };
+            for (k = 1; k < 6u; k++) {
+                float d[2];
+                if (!ip_grain_d(8u, 5000u + t, (float)k / 6.0f, 7u, IP_GRAIN_CLOCK_FRAME, d)) { bad++; continue; }
+                for (c = 0; c < 2u; c++) {
+                    if (!(d[c] >= 0.0f && d[c] < 1.0f)) { bad++; continue; }
+                    bins[c][(unsigned)(d[c] * 128.0f) & 127u]++;
+                    mean[c] += d[c];
+                }
+                if (d[0] == prev[0] || d[1] == prev[1]) { same++; }
+                prev[0] = d[0]; prev[1] = d[1];
+                cuv += (d[0] - 0.5f) * (d[1] - 0.5f);
+            }
+        }
+        mean[0] /= 10000.0f; mean[1] /= 10000.0f; cuv /= 10000.0f / 12.0f; /* Korrelation u/v (Varianz 1/12) */
+        for (c = 0; c < 2u; c++) { for (i = 0; i < 128u; i++) { if (bins[c][i] < 30u || bins[c][i] > 130u) { nb++; } } } /* erwartet je 78 */
+        n++; if (bad) { printf("GRAIN678 FAIL %u Versaetze ausserhalb [0,1)\n", bad); fail++; }
+        n++; if (same) { printf("GRAIN678 FAIL %u Zwischenbilder mit gleichem Korn wie das vorige\n", same); fail++; }
+        n++; if (nb || fabsf(mean[0] - 0.5f) > 0.02f || fabsf(mean[1] - 0.5f) > 0.02f || fabsf(cuv) > 0.05f) {
+            printf("GRAIN678 FAIL Verteilung: %u Texelspalten/-zeilen auffaellig, Mittel %.3f/%.3f, Korrelation u/v %.3f\n", nb,
+                   mean[0], mean[1], cuv); fail++; }
+        (void)ip_grain_d(8u, 5000u, 0.5f, 7u, IP_GRAIN_CLOCK_FRAME, d0); (void)ip_grain_d(8u, 5000u, 0.5f, 8u, IP_GRAIN_CLOCK_FRAME, d1);
+        n++; if (d0[0] == d1[0]) { printf("GRAIN678 FAIL zwei Korn-Draws gleich\n"); fail++; }
+    }
+    /* (c) IM-Block */
+    n++; if (!strstr(IP_GRAIN_IM_HLSL, "o.uv += gr_d") || strstr(IP_GRAIN_IM_HLSL, "t3")) { printf("GRAIN678 FAIL IM-Block\n"); fail++; }
+    /* (b) RQ-VS auf der GPU */
+    if (!psb) { g_fail++; return; }
+    ID3D11Device_CreatePixelShader(g_d, psb->lpVtbl->GetBufferPointer(psb), psb->lpVtbl->GetBufferSize(psb), NULL, &ps);
+    psb->lpVtbl->Release(psb);
+    for (t = 0; t < sizeof st_vs / sizeof st_vs[0] && progs < 4; t++) {
+        rqv_prog_t p;
+        unsigned char cof[RQV_NCONST];
+        unsigned nc = 0, nv = 0, rep;
+        ID3DBlob *vb_s = NULL, *vb_r = NULL;
+        ID3D11VertexShader *vs_s = NULL, *vs_r = NULL;
+        ID3D11InputLayout *lay = NULL;
+        D3D11_INPUT_ELEMENT_DESC el[3 + 16];
+        char *cut;
+        if (!rqv_decode(st_vs[t].w, st_vs[t].n, &p)) { continue; }
+        if (!rqv_hlsl(&p, 0, src, sizeof src, cof, &nc)) { continue; }
+        progs++;
+        n++;
+        cut = strstr(src, IP_GRAIN_RQ_HLSL);
+        if (!cut || !strstr(src, IP_GRAIN_CB_HLSL)) { printf("GRAIN678 FAIL vs=0x%X ohne Korn-Block/b0-Felder\n", st_vs[t].handle); fail++; continue; }
+        memcpy(ref, src, (size_t)(cut - src));
+        memcpy(ref + (cut - src), cut + strlen(IP_GRAIN_RQ_HLSL), strlen(cut + strlen(IP_GRAIN_RQ_HLSL)) + 1u); /* derselbe VS ohne Korn-Block (Stand vor W678) */
+        vb_s = compile(src, "vs_4_0");
+        vb_r = compile(ref, "vs_4_0");
+        if (!vb_s || !vb_r) { fail++; if (vb_s) { vb_s->lpVtbl->Release(vb_s); } if (vb_r) { vb_r->lpVtbl->Release(vb_r); } continue; }
+        ID3D11Device_CreateVertexShader(g_d, vb_s->lpVtbl->GetBufferPointer(vb_s), vb_s->lpVtbl->GetBufferSize(vb_s), NULL, &vs_s);
+        ID3D11Device_CreateVertexShader(g_d, vb_r->lpVtbl->GetBufferPointer(vb_r), vb_r->lpVtbl->GetBufferSize(vb_r), NULL, &vs_r);
+        memset(el, 0, sizeof el);
+        el[0].SemanticName = "POSITION"; el[0].Format = DXGI_FORMAT_R32G32B32A32_FLOAT; el[0].AlignedByteOffset = 0;
+        el[1].SemanticName = "COLOR"; el[1].Format = DXGI_FORMAT_R32G32B32A32_FLOAT; el[1].AlignedByteOffset = 16;
+        el[2].SemanticName = "TEXCOORD"; el[2].Format = DXGI_FORMAT_R32G32_FLOAT; el[2].AlignedByteOffset = 32;
+        for (k = 0; k < 16u; k++) {
+            if (p.vinmask & (1u << k)) {
+                D3D11_INPUT_ELEMENT_DESC *e = &el[3 + nv];
+                e->SemanticName = "ATTR"; e->SemanticIndex = nv; e->Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+                e->InputSlot = 2; e->AlignedByteOffset = nv * 16u; nv++;
+            }
+        }
+        if (FAILED(ID3D11Device_CreateInputLayout(g_d, el, 3 + nv, vb_s->lpVtbl->GetBufferPointer(vb_s),
+                                                  vb_s->lpVtbl->GetBufferSize(vb_s), &lay))) {
+            printf("GRAIN678 FAIL vs=0x%X Layout\n", st_vs[t].handle); fail++;
+        }
+        vb_s->lpVtbl->Release(vb_s); vb_r->lpVtbl->Release(vb_r);
+        for (rep = 0; lay && vs_s && vs_r && rep < 4u; rep++) {
+            float vcb[(192 + 2) * 4], xs[16 * 4], s0[10] = { 0, 0, 0.5f, 1, 0.3f, 0.6f, 0.9f, 1, 0.25f, 0.75f };
+            float gr[NRT][4], gs[NRT][4], g8[NRT][4], gf[NRT][4], gt[NRT][4];
+            unsigned char ft[80]; /* W683: Korn-Felder eines Zwischenbilds (t = 0,5) im Spieltakt ueber den Schreibweg */
+            unsigned gtst;
+            float gtdu[2];
+            const float du[2] = { 0.375f + 0.0625f * (float)rep, 0.8125f - 0.125f * (float)rep }, dz[2] = { 0.0f, 0.0f };
+            ID3D11Buffer *b3, *vb0, *vb2;
+            unsigned q, ok = 1;
+            memset(vcb, 0, sizeof vcb);
+            for (k = 0; k < nc; k++) { vcb[k * 4] = frand(-1, 1); vcb[k * 4 + 1] = frand(-1, 1); vcb[k * 4 + 2] = frand(0.1f, 2); vcb[k * 4 + 3] = frand(0, 1); }
+            vcb[nc * 4 + 0] = 1.0f; vcb[nc * 4 + 1] = 1.0f; vcb[nc * 4 + 2] = 1.0f;
+            vcb[nc * 4 + 4] = 1.0f; vcb[nc * 4 + 5] = 1.0f; vcb[nc * 4 + 6] = 1.0f;
+            for (k = 0; k < 16u * 4u; k++) { xs[k] = frand(-1, 1); }
+            xs[3] = 1.0f;
+            b3 = mkbuf(D3D11_BIND_CONSTANT_BUFFER, vcb, (nc + 2u) * 16u);
+            vb0 = mkbuf(D3D11_BIND_VERTEX_BUFFER, s0, sizeof s0);
+            vb2 = mkbuf(D3D11_BIND_VERTEX_BUFFER, xs, nv ? nv * 16u : 16u);
+            g678_draw(vs_r, lay, b3, vb0, vb2, nv ? nv * 16u : 16u, ps, 0u, dz, gr);    /* VS ohne Korn-Block */
+            g678_draw(vs_s, lay, b3, vb0, vb2, nv ? nv * 16u : 16u, ps, 0u, dz, gs);    /* Tick-Bild: Felder 0 */
+            g678_draw(vs_s, lay, b3, vb0, vb2, nv ? nv * 16u : 16u, ps, 8u, du, g8);    /* LoC: nur Stufe 3 */
+            g678_draw(vs_s, lay, b3, vb0, vb2, nv ? nv * 16u : 16u, ps, 15u, du, gf);   /* alle Stufen */
+            ip_grain_fields(ft, 15u, 4321u + rep, 0.5f, rep, IP_GRAIN_CLOCK_TICK);
+            memcpy(&gtst, ft + IP_GRAIN_B0_ST, 4); memcpy(gtdu, ft + IP_GRAIN_B0_DU, 8);
+            g678_draw(vs_s, lay, b3, vb0, vb2, nv ? nv * 16u : 16u, ps, gtst, gtdu, gt); /* W683: Zwischenbild im Spieltakt */
+            if (memcmp(gr, gs, sizeof gr) != 0) { ok = 0; printf("GRAIN678 FAIL vs=0x%X rep=%u Tick-Bild nicht bitgleich\n", st_vs[t].handle, rep); }
+            if (memcmp(gr, gt, sizeof gr) != 0) {
+                ok = 0; printf("GRAIN678 FAIL vs=0x%X rep=%u Spieltakt-Zwischenbild nicht bitgleich zum VS ohne Korn\n", st_vs[t].handle, rep); }
+            for (q = 0; q < NRT; q++) {
+                for (k = 0; k < 4u; k++) {
+                    int st = -1, j;
+                    for (j = 0; j < 4; j++) { if (trt[j] == (int)q) { st = j; } }
+                    if (st >= 0 && k < 2u) {
+                        const float w8 = gr[q][k] + (st == 3 ? du[k] * gr[q][3] : 0.0f), wf = gr[q][k] + du[k] * gr[q][3];
+                        if ((st == 3 ? fabsf(g8[q][k] - w8) > 1e-5f * (1.0f + fabsf(w8)) : memcmp(&g8[q][k], &gr[q][k], 4) != 0) ||
+                            fabsf(gf[q][k] - wf) > 1e-5f * (1.0f + fabsf(wf))) {
+                            ok = 0;
+                            printf("GRAIN678 FAIL vs=0x%X rep=%u t%d.%c %g/%g erwartet %g/%g (w %g)\n", st_vs[t].handle, rep, st,
+                                   "xy"[k], g8[q][k], gf[q][k], w8, wf, gr[q][3]);
+                        }
+                    } else if (memcmp(&g8[q][k], &gr[q][k], 4) != 0 || memcmp(&gf[q][k], &gr[q][k], 4) != 0) {
+                        ok = 0;
+                        printf("GRAIN678 FAIL vs=0x%X rep=%u Ziel %u.%u veraendert\n", st_vs[t].handle, rep, q, k);
+                    }
+                }
+            }
+            if (!ok) { fail++; }
+            ID3D11Buffer_Release(b3); ID3D11Buffer_Release(vb0); ID3D11Buffer_Release(vb2);
+        }
+        if (lay) { ID3D11InputLayout_Release(lay); }
+        if (vs_s) { ID3D11VertexShader_Release(vs_s); }
+        if (vs_r) { ID3D11VertexShader_Release(vs_r); }
+    }
+    ID3D11PixelShader_Release(ps);
+    n++; if (progs < 2) { printf("GRAIN678 FAIL nur %d Spiel-Programme geprueft\n", progs); fail++; }
+    snprintf(line, sizeof line, "GRAIN678: %d/%d ok (Regel Je Bild + Spieltakt W683, %d Spiel-VS: Tick-Bild und "
+             "Spieltakt-Zwischenbild bitgleich, Versatz nur tK.xy)%s",
+             n - fail, n, progs, fail ? " FAIL" : "");
+    st_log(line);
+    g_fail += fail;
+}
+
+/* W666 SB-EXTRAS: Retro-Look (render_retro_core.h): Mip-Grenze, Raster, GPU-Pass PS2 (RGB565-Gitter, Zellen
+ * einheitlich, Naehe zur Zellmitte, Halbbild nur jede zweite Zellzeile) und Game Boy (Zellen einheitlich,
+ * ausserhalb der Box schwarz). W673: Texturgrenze je Look (PS2 256, GB 128); Game Boy gegen die CPU-Referenz
+ * sb_retro_gb_map (sb_retro_gb.h: 8 Stufen, Kontur, Gruenstich, Restfarbe, 15 Bit) statt 4 DMG-Farben. */
+static const float kBayer4[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } }; /* = kB im Pass */
+
+/* W673: Zellmittel wie cell() im GB-Pass bei Zellgroesse 4 (Abtastungen Mitte +-1, am Rand geklemmt) */
+static void retro_gb_cell(const unsigned char *src, int w, int h, int cx, int cy, float s[3])
+{
+    int k, ch;
+    s[0] = s[1] = s[2] = 0.0f;
+    for (k = 0; k < 4; k++) {
+        int x = cx + ((k & 1) ? 1 : -1), y = cy + ((k >> 1) ? 1 : -1);
+        x = x < 0 ? 0 : x > w - 1 ? w - 1 : x;
+        y = y < 0 ? 0 : y > h - 1 ? h - 1 : y;
+        for (ch = 0; ch < 3; ch++) { s[ch] += (float)src[(y * w + x) * 4 + ch] / 255.0f * 0.25f; }
+    }
+}
+
+static void test_retro666(void)
+{
+    static const struct { unsigned w, h, lv, want; } km[] = { /* GB-Grenze 128 */
+        { 1024, 512, 11, 3 }, { 128, 128, 8, 0 }, { 256, 256, 1, 0 }, { 512, 512, 2, 1 }, { 64, 1024, 11, 3 },
+        { 129, 64, 8, 1 }, { 1, 1, 1, 0 }, { 4096, 4096, 13, 5 },
+    };
+    static const struct { unsigned w, h, lv, want; } kp[] = { /* W673 PS2-Grenze 256 */
+        { 1024, 512, 11, 2 }, { 256, 256, 9, 0 }, { 512, 256, 10, 1 }, { 257, 64, 9, 1 }, { 2048, 2048, 2, 1 },
+    };
+    enum { W = 96, H = 72 };
+    int fail = 0, n = 0, k, x, y, pass;
+    sb_retro_grid_t g;
+    unsigned char src[W * H * 4];
+    for (k = 0; k < (int)(sizeof km / sizeof km[0]); k++) {
+        unsigned r = sb_retro_mip_skip(km[k].w, km[k].h, km[k].lv, sb_retro_tex_cap(SB_RETRO_GB));
+        n++;
+        if (r != km[k].want) { printf("RETRO666 FAIL Mip %ux%u/%u -> %u (erwartet %u)\n", km[k].w, km[k].h, km[k].lv, r, km[k].want); fail++; }
+    }
+    for (k = 0; k < (int)(sizeof kp / sizeof kp[0]); k++) {
+        unsigned r = sb_retro_mip_skip(kp[k].w, kp[k].h, kp[k].lv, sb_retro_tex_cap(SB_RETRO_PS2));
+        n++;
+        if (r != kp[k].want) { printf("RETRO666 FAIL Mip PS2 %ux%u/%u -> %u (erwartet %u)\n", kp[k].w, kp[k].h, kp[k].lv, r, kp[k].want); fail++; }
+    }
+    { /* W673 GB-Abbildung (CPU): Grauverlauf -> 7..8 Stufen, aufsteigend, Gruenstich; Restfarbe; Kontur */
+        static const float red[3] = { 0.8f, 0.15f, 0.1f }, blue[3] = { 0.1f, 0.2f, 0.85f }, dk[3] = { 0.2f, 0.2f, 0.2f };
+        float o[3], orr[3], ob[3], od[3], oe[3], prev = -1.0f, last[3] = { -1.0f, -1.0f, -1.0f };
+        int v, nlev = 0, nmono = 0, ntint = 0;
+        for (v = 0; v < 256; v++) {
+            float sg[3];
+            sg[0] = sg[1] = sg[2] = (float)v / 255.0f;
+            sb_retro_gb_map(sg, -1.0f, 0.5f, o);
+            if (o[0] != last[0] || o[1] != last[1] || o[2] != last[2]) { nlev++; memcpy(last, o, sizeof last); }
+            if (o[1] < prev) { nmono++; }
+            prev = o[1];
+            if (o[1] > 0.1f && o[1] < 0.9f && (o[1] <= o[0] || o[1] <= o[2])) { ntint++; } /* Mitten: Gruen vorn */
+        }
+        sb_retro_gb_map(red, -1.0f, 0.5f, orr);
+        sb_retro_gb_map(blue, -1.0f, 0.5f, ob);
+        sb_retro_gb_map(dk, -1.0f, 0.5f, od);
+        sb_retro_gb_map(dk, sb_retro_gb_lum(red) + 0.5f, 0.5f, oe); /* deutlich hellerer Nachbar -> Kontur */
+        n += 6;
+        if (sb_retro_tex_cap(SB_RETRO_PS2) != 256u || sb_retro_tex_cap(SB_RETRO_GB) != 128u) {
+            printf("RETRO666 FAIL Texturgrenze PS2 %u GB %u\n", sb_retro_tex_cap(SB_RETRO_PS2), sb_retro_tex_cap(SB_RETRO_GB)); fail++;
+        }
+        if (nlev < 7 || nlev > (int)SB_RETRO_GB_LEVELS) { printf("RETRO666 FAIL GB %d Grau-Stufen\n", nlev); fail++; }
+        if (nmono) { printf("RETRO666 FAIL GB Grauverlauf nicht aufsteigend (%d)\n", nmono); fail++; }
+        if (ntint) { printf("RETRO666 FAIL GB %d Grauwerte ohne Gruenstich\n", ntint); fail++; }
+        if (orr[0] <= orr[1] || ob[2] <= ob[0]) {
+            printf("RETRO666 FAIL GB Restfarbe rot %.2f/%.2f blau %.2f/%.2f\n", orr[0], orr[1], ob[2], ob[0]); fail++;
+        }
+        if (oe[1] >= od[1]) { printf("RETRO666 FAIL GB Kontur %.3f !< %.3f\n", oe[1], od[1]); fail++; }
+    }
+    sb_retro_grid(SB_RETRO_PS2, 560.0f, 0.0f, 1080.0f, &g); /* 2560x1080, 4:3-Box 1440x1080 */
+    n++;
+    if (fabsf(g.x0 - 560.0f) > 1e-4f || fabsf(g.cw - 2.25f) > 1e-4f || fabsf(g.ch - 1080.0f / 448.0f) > 1e-4f) {
+        printf("RETRO666 FAIL Raster PS2 %.3f %.3f %.3f\n", g.x0, g.cw, g.ch); fail++;
+    }
+    sb_retro_grid(SB_RETRO_GB, 0.0f, 0.0f, 1080.0f, &g);
+    n++;
+    if (fabsf(g.cw - 4.5f) > 1e-4f || fabsf(g.ch - 4.5f) > 1e-4f) { printf("RETRO666 FAIL Raster GB %.3f %.3f\n", g.cw, g.ch); fail++; }
+    sb_retro_grid(SB_RETRO_PS2, 0.0f, 0.0f, 240.0f, &g); /* kleines Fenster: Zellen nie unter 1 px */
+    n++;
+    if (g.cw != 1.0f || g.ch != 1.0f) { printf("RETRO666 FAIL Raster Mindestzelle %.3f %.3f\n", g.cw, g.ch); fail++; }
+    for (y = 0; y < H; y++) { /* Testbild: Verlaeufe + Muster, keine Spieldaten */
+        for (x = 0; x < W; x++) {
+            unsigned char *p = &src[(y * W + x) * 4];
+            p[0] = (unsigned char)(x * 255 / (W - 1));
+            p[1] = (unsigned char)(y * 255 / (H - 1));
+            p[2] = (unsigned char)(((x / 5 + y / 7) & 1) ? 230 : 20);
+            p[3] = 255;
+        }
+    }
+    {
+        ID3DBlob *vsb = compile(kSbRetroVS, "vs_4_0"), *psb = compile(kSbRetroPS, "ps_4_0");
+        ID3D11VertexShader *vs = NULL;
+        ID3D11PixelShader *ps = NULL;
+        ID3D11Texture2D *rt = NULL, *stg = NULL, *tt = NULL;
+        ID3D11RenderTargetView *rtv = NULL;
+        ID3D11ShaderResourceView *srv = NULL, *nul = NULL;
+        ID3D11Buffer *cb = NULL;
+        D3D11_TEXTURE2D_DESC td;
+        D3D11_SUBRESOURCE_DATA sr;
+        D3D11_VIEWPORT vp;
+        static unsigned char out[3][W * H * 4];
+        n++;
+        if (!vsb || !psb) { printf("RETRO666 FAIL kompiliert nicht\n"); fail++; }
+        else {
+            ID3D11Device_CreateVertexShader(g_d, vsb->lpVtbl->GetBufferPointer(vsb), vsb->lpVtbl->GetBufferSize(vsb), NULL, &vs);
+            ID3D11Device_CreatePixelShader(g_d, psb->lpVtbl->GetBufferPointer(psb), psb->lpVtbl->GetBufferSize(psb), NULL, &ps);
+        }
+        memset(&td, 0, sizeof td);
+        td.Width = W; td.Height = H; td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        sr.pSysMem = src; sr.SysMemPitch = W * 4; sr.SysMemSlicePitch = 0;
+        ID3D11Device_CreateTexture2D(g_d, &td, &sr, &tt);
+        if (tt) { ID3D11Device_CreateShaderResourceView(g_d, (ID3D11Resource *)tt, NULL, &srv); }
+        td.BindFlags = D3D11_BIND_RENDER_TARGET;
+        ID3D11Device_CreateTexture2D(g_d, &td, NULL, &rt);
+        if (rt) { ID3D11Device_CreateRenderTargetView(g_d, (ID3D11Resource *)rt, NULL, &rtv); }
+        td.Usage = D3D11_USAGE_STAGING; td.BindFlags = 0; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ID3D11Device_CreateTexture2D(g_d, &td, NULL, &stg);
+        for (pass = 0; pass < 3 && vs && ps && srv && rtv && stg; pass++) {
+            /* 0: PS2 Zelle 3x3 ohne Flimmern, 1: PS2 mit Halbbild 0, 2: GB Zelle 4x4, Box x 0..84 */
+            float c[12] = { 0.0f, 0.0f, 3.0f, 3.0f, 1.0f, -1.0f, (float)W, (float)H, 0.0f, 0.0f, (float)W, (float)H };
+            D3D11_MAPPED_SUBRESOURCE m;
+            if (pass == 1) { c[5] = 0.0f; }
+            if (pass == 2) { c[2] = c[3] = 4.0f; c[4] = 2.0f; c[10] = 84.0f; }
+            cb = mkbuf(D3D11_BIND_CONSTANT_BUFFER, c, sizeof c);
+            vp.TopLeftX = vp.TopLeftY = 0.0f; vp.Width = (float)W; vp.Height = (float)H; vp.MinDepth = 0.0f; vp.MaxDepth = 1.0f;
+            ID3D11DeviceContext_OMSetRenderTargets(g_c, 1, &rtv, NULL);
+            ID3D11DeviceContext_RSSetViewports(g_c, 1, &vp);
+            ID3D11DeviceContext_IASetInputLayout(g_c, NULL);
+            ID3D11DeviceContext_IASetPrimitiveTopology(g_c, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ID3D11DeviceContext_VSSetShader(g_c, vs, NULL, 0);
+            ID3D11DeviceContext_PSSetShader(g_c, ps, NULL, 0);
+            ID3D11DeviceContext_PSSetShaderResources(g_c, 0, 1, &srv);
+            ID3D11DeviceContext_PSSetConstantBuffers(g_c, 0, 1, &cb);
+            ID3D11DeviceContext_Draw(g_c, 3, 0);
+            ID3D11DeviceContext_PSSetShaderResources(g_c, 0, 1, &nul);
+            ID3D11DeviceContext_CopyResource(g_c, (ID3D11Resource *)stg, (ID3D11Resource *)rt);
+            if (SUCCEEDED(ID3D11DeviceContext_Map(g_c, (ID3D11Resource *)stg, 0, D3D11_MAP_READ, 0, &m))) {
+                for (y = 0; y < H; y++) { memcpy(&out[pass][y * W * 4], (const unsigned char *)m.pData + y * m.RowPitch, W * 4); }
+                ID3D11DeviceContext_Unmap(g_c, (ID3D11Resource *)stg, 0);
+            }
+            if (cb) { ID3D11Buffer_Release(cb); cb = NULL; }
+        }
+        if (vs && ps && srv && rtv && stg) {
+            int nlat = 0, ncell = 0, nnear = 0, nfl = 0, npal = 0, nbar = 0, ngbc = 0, nref = 0, ncellgb = 0, ncol = 0;
+            unsigned char cols[64][3];
+            for (y = 0; y < H; y++) {
+                for (x = 0; x < W; x++) {
+                    const unsigned char *o = &out[0][(y * W + x) * 4], *o1 = &out[1][(y * W + x) * 4];
+                    const unsigned char *oc = &out[0][(((y / 3) * 3) * W + (x / 3) * 3) * 4];
+                    const unsigned char *s = &src[(((y / 3) * 3 + 1) * W + (x / 3) * 3 + 1) * 4];
+                    const unsigned char *gq = &out[2][(y * W + x) * 4], *gc = &out[2][(((y / 4) * 4) * W + (x / 4) * 4) * 4];
+                    int ch, q, hit;
+                    for (ch = 0; ch < 3; ch++) { /* RGB565-Gitter: 8-Bit-Wert = round(k * 255 / L) */
+                        int L = ch == 1 ? 63 : 31, kk = (o[ch] * L + 127) / 255;
+                        if (o[ch] != (unsigned char)((kk * 255 + L / 2) / L)) { nlat++; }
+                        if (o[ch] != oc[ch]) { ncell++; }
+                        if (abs((int)o[ch] - (int)s[ch]) > (ch == 1 ? 5 : 9)) { nnear++; }
+                        /* Halbbild: gerade Zellzeilen 0,9-fach, ungerade unveraendert */
+                        if ((y / 3) % 2 == 0 ? abs((int)o1[ch] - (int)(o[ch] * 0.9f + 0.5f)) > 1 : o1[ch] != o[ch]) { nfl++; }
+                        if (gq[ch] != gc[ch]) { ngbc++; }
+                    }
+                    if (x >= 84) { nbar += gq[0] || gq[1] || gq[2]; continue; }
+                    if (x % 4 || y % 4) { continue; }
+                    { /* W673: Zelle gegen die CPU-Referenz (Zellmitte c*4+2, Abtastungen +-1, Nachbarn +-4) */
+                        static const int kN[4][2] = { { 4, 0 }, { -4, 0 }, { 0, 4 }, { 0, -4 } };
+                        float sc[3], sn[3], e[3], lnb = 0.0f, lq;
+                        int cx = x + 2, cy = y + 2, bad = 0;
+                        retro_gb_cell(src, W, H, cx, cy, sc);
+                        for (q = 0; q < 4; q++) {
+                            retro_gb_cell(src, W, H, cx + kN[q][0], cy + kN[q][1], sn);
+                            lq = sb_retro_gb_lum(sn);
+                            if (lq > lnb) { lnb = lq; }
+                        }
+                        sb_retro_gb_map(sc, lnb, (kBayer4[(y / 4) % 4][(x / 4) % 4] + 0.5f) / 16.0f, e);
+                        for (ch = 0; ch < 3; ch++) {
+                            int ev = (int)(e[ch] * 255.0f + 0.5f), kk = (gq[ch] * 31 + 127) / 255;
+                            bad |= abs((int)gq[ch] - ev) > 1;
+                            if (gq[ch] != (unsigned char)((kk * 255 + 15) / 31)) { npal++; } /* 15-Bit-Raster */
+                        }
+                        nref += bad;
+                        ncellgb++;
+                        for (hit = 0; hit < ncol && memcmp(cols[hit], gq, 3); hit++) {}
+                        if (hit == ncol && ncol < 64) { memcpy(cols[ncol++], gq, 3); }
+                    }
+                }
+            }
+            n += 7;
+            if (nlat) { printf("RETRO666 FAIL PS2 %d Werte ausserhalb RGB565\n", nlat); fail++; }
+            if (ncell) { printf("RETRO666 FAIL PS2 %d Werte nicht zelleinheitlich\n", ncell); fail++; }
+            if (nnear) { printf("RETRO666 FAIL PS2 %d Werte weit von der Zellmitte\n", nnear); fail++; }
+            if (nfl) { printf("RETRO666 FAIL PS2-Halbbild %d Werte falsch\n", nfl); fail++; }
+            if (npal) { printf("RETRO666 FAIL GB %d Werte ausserhalb 15 Bit\n", npal); fail++; }
+            /* Rundungsgrenzen (floor) GPU/CPU: hoechstens 2 % der Zellen abweichend; Testbild zeigt >= 8 Farben */
+            if (nref * 50 > ncellgb || ncol < 8) { printf("RETRO666 FAIL GB %d/%d Zellen != Referenz, %d Farben\n", nref, ncellgb, ncol); fail++; }
+            if (nbar || ngbc) { printf("RETRO666 FAIL GB Balken %d / Zellen %d\n", nbar, ngbc); fail++; }
+            printf("RETRO666 GB: %d/%d Zellen abweichend von der CPU-Referenz, %d Farben\n", nref, ncellgb, ncol);
+        } else {
+            printf("RETRO666 FAIL GPU-Ressourcen\n"); fail++; n++;
+        }
+        if (vsb) { vsb->lpVtbl->Release(vsb); }
+        if (psb) { psb->lpVtbl->Release(psb); }
+        if (vs) { ID3D11VertexShader_Release(vs); }
+        if (ps) { ID3D11PixelShader_Release(ps); }
+        if (srv) { ID3D11ShaderResourceView_Release(srv); }
+        if (tt) { ID3D11Texture2D_Release(tt); }
+        if (rtv) { ID3D11RenderTargetView_Release(rtv); }
+        if (rt) { ID3D11Texture2D_Release(rt); }
+        if (stg) { ID3D11Texture2D_Release(stg); }
+    }
+    printf("RETRO666 (W666, Retro-Look: Mip-Grenze, Raster, PS2 RGB565/Zellen/Halbbild, GB-Referenz/15 Bit/Balken): %d Pruefungen, %d Fehler\n",
+           n, fail);
+    g_fail += fail;
+}
+
 int main(int argc, char **argv)
 {
     HMODULE dc;
@@ -3620,10 +5928,16 @@ int main(int argc, char **argv)
     test_cpersp();
     test_texzero();
     test_atlas();
-    test_bbcam();
+    test_camhold(); /* W618 Kamera-Modell */
+    test_shtg(); /* W623 eine Schattenzeit je Zwischenbild */
+    test_shp2(); /* W654 vorab projizierter Tiefenpass: Werfer Tick N */
+    test_kfix(); /* W628 am Auge feste Draws */
+    test_zprec656(); /* W656 Tiefengenauigkeit der Zeichenmatrix */
+    test_pairrest(); /* W653 Partner-Paar im ruhenden Bezugsraum (eigener Waffenarm) */
+    test_camrules(); /* W674 jede Schwelle des Kamera-Modells beidseitig */
+    test_sigscale(); /* W653 Sicht-Leiste: Eichung und Lage aus der gezeigten Sicht */
+    test_rbgfx(); /* W645 Rollback-Darstellung: C um K(t), ortsfest-Regel */
     test_tree506(); /* W506 ISSUE-105 */
-    test_zft569(); /* W569 LOC-ZFIGHT */
-    test_camfit();
     test_locaim();
     test_locaa(); /* W442 */
     test_sky435(); /* W435 */
@@ -3633,13 +5947,19 @@ int main(int argc, char **argv)
     test_pacing(); /* W393 */
     test_lochud(); /* W394 */
     test_w505(); /* W505 ISSUE-106 */
+    test_fbclip657(); /* W657 ISSUE191 */
+    test_lsil(); /* W613 LS-INSTANT-LOOK */
     test_ret439(); /* W439 */
     test_retmark444(); /* W444 */
+    test_retmark652(); /* W652 */
     test_loclook();
+    test_packcrisp(); /* W593 */
     test_eye448(); /* W448 */
     test_sblook(); /* W459 */
+    test_sbfx(); /* W580 */
+    test_sbfx2(); /* W589 */
     test_bloomlag(); /* W507 */
-    test_bloomfrac(); /* W583 */
+    test_bloomhist(); /* W620 R6 */
     test_interpaudit(); /* W594 */
     test_vsh_zadd(); /* W563 */
     test_postscene(); /* W509 */
@@ -3651,6 +5971,17 @@ int main(int argc, char **argv)
     test_locmenu();
     test_ovlloclock(); /* W416 */
     test_ovsttf(); /* W564 */
+    test_ovsgameart(); /* W612 */
+    test_stagename(); /* W579 */
+    test_viewcalc(); /* W595 */
+    test_selfcopyseq(); /* W642 */
+    test_gpsimple(); /* W626 (vorher W615 GPMODERN) */
+    test_prewarm(); /* W631 */
+    test_monq_crt(); /* W646 */
+    test_retro666(); /* W666 */
+    test_grain678(); /* W678 MONFX-GRAIN */
+    test_cfgline(); /* W664 */
+    test_monq_sharp(); /* W676 */
     printf("== ERGEBNIS: %d Fehler\n", g_fail);
     return g_fail ? 1 : 0;
 }

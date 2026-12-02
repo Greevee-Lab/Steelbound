@@ -329,6 +329,20 @@ static void t_match(void)
     check(loclive_kind(a, 1) == 1, "Art: ohne 0x13/0x1A -> Match");
     w482_int(&a[1], 0x13, 10);
     check(loclive_kind(a, 2) == 2, "Art: mit 0x13 -> Chatraum");
+    { /* W655 HOSTMIG-CAMP: live_create traegt host_migration nur mit dem Schalter; zu kleiner Puffer -> -1 */
+        static const uint32_t sl[4] = {1, 9, 0, 0};
+        char cj[256];
+        int k = loclive_create_json(1, sl, "[[1,0]]", 1, cj, (int)sizeof cj);
+        check(k > 0 && strcmp(cj, "{\"t\":\"live_create\",\"lv\":1,\"kind\":\"match\",\"slots\":[1,9,0,0],\"attrs\":[[1,0]],"
+                                  "\"host_migration\":true}") == 0,
+              "W655: live_create mit host_migration (Schalter an)");
+        k = loclive_create_json(2, sl, "[]", 0, cj, (int)sizeof cj);
+        check(k > 0 && strcmp(cj, "{\"t\":\"live_create\",\"lv\":1,\"kind\":\"chat\",\"slots\":[1,9,0,0],\"attrs\":[]}") == 0,
+              "W655: live_create ohne host_migration (Schalter aus, wie bisher)");
+        check(loclive_create_json(1, sl, "[[1,0]]", 1, cj, 40) == -1 && cj[0] == 0 &&
+                  loclive_create_json(1, NULL, "[]", 1, cj, (int)sizeof cj) == -1,
+              "W655: live_create zu lang bzw. ohne Plaetze -> -1, leer");
+    }
     /* Suchergebnis + Parse */
     memset(&s, 0, sizeof s);
     memcpy(s.sid, sid, 8);

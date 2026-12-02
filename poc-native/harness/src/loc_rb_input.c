@@ -170,7 +170,7 @@ long long s_rbi_lt_last;         /* DIAG langer Tick: Zeit des letzten Ruhepunkt
 u32 s_rbi_lt_n, s_rbi_lt_max, s_rbi_lt_logged;
 static const char *const k_rbn_why[RBN_WHY_N] = {"-", "eigener Schalter aus", "Mitspieler ohne Rollback",
                                                  "kein Rollback-Host", "Mitspieler meldet Lockstep", "Frist abgelaufen",
-                                                 "Host entschied Lockstep", "Auto: Ping unter der Schwelle"};
+                                                 "Host entschied Lockstep", "Auto: Lockstep"};
 /* W370: Kurzform fuer F11-Paket/Status (englisch, stabil) und Sprachschluessel der Einblendung */
 const char *const k_rbn_why_slug[RBN_WHY_N] = {"none", "self_off", "peer_no_rollback", "no_rollback_host",
                                                       "peer_lockstep", "timeout", "host_lockstep", "auto_lockstep"};
@@ -761,7 +761,7 @@ volatile LONG s_auto_prof;                  /* Profil der laufenden Mission (RBN
 volatile LONG s_auto_rtt, s_auto_var;       /* Messwerte beim Missionsbeginn (ms) */
 volatile LONG s_auto_mode = -1;             /* Wunsch zur Laufzeit: 0 Auto, 1 Rollback, 2 Lockstep (-1 = cfg) */
 static const char *const k_auto_prof[3] = {"fest (Rollback)", "auto -> direkt", "auto -> rollback"};
-int s_auto_ls_rtt = RBN_AUTO_LS_RTT_DEFAULT;                 /* W562: Auto -> Lockstep bis zu dieser groessten RTT (loc_auto_ls_rtt, 0 = aus); W570: 500 */
+int s_auto_ls_rtt = RBN_AUTO_LS_RTT_DEFAULT;                 /* W562: Auto -> Lockstep bis zu dieser groessten RTT (loc_auto_ls_rtt, 0 = aus); W643: -1 = immer */
 
 /* Regler-Einstellungen fuer das Profil der laufenden Mission */
 static void auto_rbl_cfg(int prof, rbl_cfg_t *c)
@@ -894,8 +894,8 @@ static void rbi_fallback_ls(int why)
     if (why == RBN_WHY_AUTO_LS) {
         s_rbi_last_host_why = 0;
         HLOG_I("LOCRBI: Mission %u im Original-Lockstep (%s)", s_rbi_missions, k_rbn_why[why]);
-        HLOG_I("LOCRBI-AUTO: Mission %u: Auto -> Lockstep (groesste RTT %ld ms <= %d ms, Schwankung %ld ms), Mitspieler "
-               "erwartet %d: %s", s_rbi_missions, (long)s_auto_rtt, s_auto_ls_rtt, (long)s_auto_var, s_rbi_npeers, pd);
+        HLOG_I("LOCRBI-AUTO: Mission %u: Auto -> Lockstep (groesste RTT %ld ms, Grenze %d ms (-1 = keine), Schwankung %ld ms), "
+               "Mitspieler erwartet %d: %s", s_rbi_missions, (long)s_auto_rtt, s_auto_ls_rtt, (long)s_auto_var, s_rbi_npeers, pd);
         return;
     }
     s_rbi_last_host_why = why == RBN_WHY_HOST_LS ? (u32)hw : 0u;
@@ -1481,7 +1481,9 @@ void rbi_install(void)
             InterlockedExchange(&s_auto_prof, -1);
             HLOG_I("LOCRBI-AUTO: Netzmodus %s (Grenzen direkt: RTT <= %d ms, Schwankung <= %d ms)",
                    g_cfg.loc_net_auto ? "Auto" : "Rollback (fest)", s_auto_drtt, s_auto_djit);
-            if (g_cfg.loc_net_auto)
+            if (g_cfg.loc_net_auto && rbn_auto_ls_rtt(s_rbn) < 0)
+                HLOG_I("LOCRBI-AUTO: Auto = Lockstep bei jedem Ping (alle Auto -> Lockstep, ein festes Rollback mit Auto -> Rollback, ein festes Lockstep -> Lockstep)");
+            else if (g_cfg.loc_net_auto)
                 HLOG_I("LOCRBI-AUTO: W562 Auto waehlt Lockstep bis zur groessten RTT %d ms (loc_auto_ls_rtt%s), darueber Rollback",
                        rbn_auto_ls_rtt(s_rbn), rbn_auto_ls_rtt(s_rbn) ? "" : "=0: aus, Verhalten W447");
         }

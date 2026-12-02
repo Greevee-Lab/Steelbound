@@ -21,11 +21,12 @@ Your reports decide what gets fixed first. See also
 - Your own disc image of **Steel Battalion (Europe, PAL)** – or the USA
   (NTSC-U) release, which is experimental – as `.iso` or `.xiso`. No game data is included in this package.
 
-There are no hard minimum specs. On an older or weaker PC choose the
-graphics preset **Performance** (see below).
+There are no hard minimum specs. On an older or weaker PC keep the
+graphics preset **Original** and lower the frame rate or resolution next
+to it (see below).
 
 **Windows warning on first start:** Windows Defender SmartScreen may show
-*“Windows protected your PC”* for `sb_launcher.exe`. Click **More info →
+*“Windows protected your PC”* for `Steelbound.exe`. Click **More info →
 Run anyway**. Steelbound is an unsigned hobby project; code signing is
 planned. Only use the archive from the official Releases page.
 
@@ -33,7 +34,7 @@ planned. Only use the archive from the official Releases page.
 
 | File / folder | Purpose |
 |---|---|
-| `sb_launcher.exe` | Launcher – start here (also handles the online account, Discord sign-in and online status) |
+| `Steelbound.exe` | Launcher – start here (also handles the online account, Discord sign-in and online status) |
 | `sb_ldr.exe`, `sb_emu.dll` | Game runtime (started by the launcher) |
 | `sb_native.cfg` | Default settings (read-only; your changes go to `user.cfg`) |
 | `profiles/` | Default control layouts (keyboard, Xbox pad) |
@@ -47,10 +48,10 @@ planned. Only use the archive from the official Releases page.
 
 1. Unpack the archive into a new, empty folder.
 2. Optional, recommended for testing: create an empty file named
-   `portable.txt` next to `sb_launcher.exe`. Saves, settings, logs and
+   `portable.txt` next to `Steelbound.exe`. Saves, settings, logs and
    crash reports then stay in that folder, which makes them easy to find
    and to delete.
-3. Start `sb_launcher.exe`. On a fresh install the **Play** page shows
+3. Start `Steelbound.exe`. On a fresh install the **Play** page shows
    **Set up your game**: choose your disc image and press **Check**.
 4. Press **LAUNCH GAME**.
 
@@ -85,9 +86,8 @@ Please tell me what you tried, even if everything worked.
 5. **Display modes:** window, borderless and exclusive fullscreen; 60
    and 120 FPS; your monitor's aspect ratio (4:3 menus, wider missions,
    never stretched).
-6. **Graphics presets:** Original (monitor refresh rate), Performance,
-   Remastered subtle, Remastered strong – look and frame rate (press
-   **F2** in game).
+6. **Graphics presets:** Original, Enhanced, Remastered (+ Vivid) – look
+   and frame rate (press **F2** in game).
 7. **Controls:** keyboard/mouse, an XInput gamepad, and – if you have
    one – the original Steel Battalion controller (see
    [Controls](CONTROLS.md)).
@@ -280,7 +280,7 @@ only), monitor effect, free camera, size (window, 4K, 8K, ×2–×8) and format;
 **F12** or **Take photo** saves the picture. "Without cockpit" is the game's own
 full-screen view: same picture as the cockpit monitor, with the monitor effect
 and the HUD. The settings are shared with the quick screenshot and are also on
-the launcher page **Audio & extras** (card *Photos & screenshots*), which shows
+the launcher page **Audio** (card *Photos & screenshots*), which shows
 the default folder. Not available in VR yet.
 
 ## Pause and in-game menu
@@ -288,8 +288,8 @@ the default folder. Not available in VR yet.
 - **Pause** stops and continues the game (assignable on the **Controls**
   page, action *Pause*).
 - **Esc** opens the game menu and pauses the game while it is open
-  (setting *ESC menu pauses*). **Save as default** keeps changed settings
-  for the next start.
+  (setting *ESC menu pauses*). Settings you change there are saved
+  automatically when you leave them and show up in the launcher.
 
 ## Cockpit perspective (wide monitors)
 
@@ -299,8 +299,7 @@ mission view uses the full width on wide and ultrawide monitors (Hor+,
 never stretched). **Cockpit** on the launcher page **Display**
 (card *Aspect ratio*) moves the cockpit camera back and zooms in, so more
 of the cockpit monitors stays visible. **Original** is the unchanged view.
-In game the same setting is **Cockpit: camera back** under
-**Esc › Settings**. It has no effect in VR.
+It has no effect in VR.
 
 ## Original look vs. experimental options
 
@@ -313,12 +312,12 @@ the artefact also shows in the original look. **Start original once** on
 the **Play** page starts one game without experimental options and packs
 (see [Graphics and packs](GRAPHICS_AND_PACKS.md)).
 
-## Performance preset
+## Older or weaker PCs
 
-**Performance** on the launcher page **Graphics** (also in
-**Esc › Settings**) is meant for older or weaker PCs: original look,
-60 FPS and native world resolution. Resolution changes apply after a
-restart. Check the result with **F2**.
+Keep **Original** on the launcher page **Graphics** and set **Frame rate**
+(for example 60) and **Resolution** right next to it – the preset stays
+Original. Render scaling is on the **Display** page; resolution changes
+apply after a restart. Check the result with **F2**.
 
 ## Known issues
 

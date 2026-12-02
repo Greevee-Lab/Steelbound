@@ -6,6 +6,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include "launcher_cfg.h"
+#include "sb_view_calc.h" /* W595: SBV_MAX_SB / SBV_MAX_LOC */
 #include "launcher_u8.h"
 #include "sb_lang.h"
 #include "sb_edition.h"
@@ -15,12 +16,82 @@
 #include "sb_userdata.h" /* W150 USER-DATA */
 #include "sb_gfxpreset.h" /* W173 LAUNCHER-P4: Preset-Werte (wie Client) */
 #include "sb_fpsrate.h" /* W223 FPS-RATES: gueltige Bildraten */
-/* W478: Launcher-Presets = Tabellenspalten, Custom direkt dahinter */
-typedef char lgp_custom_chk[(LGP_CUSTOM == SB_GP_NPRE && LGP_ENHANCED == SB_GP_ENHANCED && LGP_VIVID == SB_GP_VIVID) ? 1 : -1];
+#include "sb_cfgline.h" /* W664: Zeilenregel der cfg-Schreiber (Dubletten verwerfen) */
+/* W626: Launcher-Presets = Tabellenspalten, Custom direkt dahinter, Vivid = Bit SB_GP_V */
+typedef char lgp_custom_chk[(LGP_CUSTOM == SB_GP_NPRE && LGP_ENHANCED == SB_GP_ENHANCED && LGP_REMASTERED == SB_GP_REMASTERED &&
+                             LGP_VIVID == SB_GP_V && LGK_N == LSHX_N + LFX_N + 1 + SB_GP_NEDGE) ? 1 : -1];
+/* W615 PRESET-MODERN: Zusatzzeilen (kSbGpExt) - aa_ss, view_dist, monitor_quality haben eigene Felder, der Rest gx[] */
+typedef char lgx_size_chk[(SB_GP_NEXT <= (int)(sizeof ((launcher_settings_t *)0)->gx / sizeof(int)) &&
+                           LGK_GX < 64) ? 1 : -1];
+static int lcfg_gx_row(int r)
+{
+    return r >= 0 && r < SB_GP_NEXT && r != SB_GP_EXT_AASS && r != SB_GP_EXT_VIEW && r != SB_GP_EXT_MONQ;
+}
+
+/* Grenzen wie Client hcfg.c (set_key_w580/W589/W595) */
+static int lcfg_gx_clamp(int r, int x)
+{
+    const char *k = kSbGpExt[r].key;
+    if (strcmp(k, "tex_aniso") == 0) { return x <= 1 ? 0 : x >= 16 ? 16 : x >= 8 ? 8 : x >= 4 ? 4 : 2; }
+    if (strcmp(k, "shadow_hq") == 0) { return x <= 0 ? 0 : 1; }
+    if (strcmp(k, "monitor_glass") == 0) { return x < 0 ? 0 : x > 100 ? 100 : x; }
+    if (strcmp(k, "view_fog") == 0) { return x <= 0 ? 0 : x < 30 ? 30 : x > 200 ? 200 : x; }
+    if (strcmp(k, "sun_azim") == 0) { return x < -180 ? -180 : x > 180 ? 180 : x; }
+    if (strcmp(k, "sun_elev") == 0) { return x < 50 ? 50 : x > 150 ? 150 : x; }
+    return x < 0 ? 0 : x > 200 ? 200 : x; /* world_ao, fx_glow, fx_plight, world_rays, world_hfog, fx_haze, world_detail */
+}
+
+/* Speichern: Modern-Schluessel auf dem Standard (Spalte Original) muessen nicht neu in die Datei */
+static int lcfg_gx_skip(const launcher_settings_t *s, const char *k)
+{
+    int r = sb_gp_ext_find(k);
+    return lcfg_gx_row(r) && s->gx[r] == kSbGpExt[r].v[0];
+}
+
+int *lcfg_gfx_ext_field(launcher_settings_t *s, int r)
+{
+    if (r == SB_GP_EXT_AASS) { return &s->aa_ss; }
+    if (r == SB_GP_EXT_VIEW) { return &s->view_dist; }
+    if (r == SB_GP_EXT_MONQ) { return &s->monitor_quality; }
+    return lcfg_gx_row(r) ? &s->gx[r] : NULL;
+}
+
+int lcfg_gfx_ext_value(const launcher_settings_t *s, int r)
+{
+    if (r == SB_GP_EXT_AASS) { return lcfg_aa_ss_clamp(s->aa_ss); }
+    if (r == SB_GP_EXT_VIEW) { return lcfg_view_clamp(s->view_dist); }
+    if (r == SB_GP_EXT_MONQ) { return s->monitor_quality; }
+    return lcfg_gx_row(r) ? s->gx[r] : 0;
+}
+
+int lcfg_gfx_ext_diff(const launcher_settings_t *s, int p, lgp_mask_t lock, lgp_mask_t *mask, int *gx_n)
+{
+    int r, n = 0, g = 0;
+    lgp_mask_t m = 0;
+    for (r = 0; r < SB_GP_NEXT; r++) {
+        int want = sb_gp_ext_val(r, p, lcfg_gfx_loc());
+        lgp_mask_t bit = r == SB_GP_EXT_AASS ? LGP_MASK_AASS : r == SB_GP_EXT_VIEW ? LGP_MASK_VIEW :
+                         r == SB_GP_EXT_MONQ ? LGP_MASK_MONQ : LGP_MASK_GX;
+        if (want == SB_GP_FREE || (lock & bit)) { continue; }
+        if (lcfg_gfx_ext_value(s, r) != want) {
+            m |= bit;
+            n++;
+            if (bit == LGP_MASK_GX) { g++; }
+        }
+    }
+    if (mask) { *mask = m; }
+    if (gx_n) { *gx_n = g; }
+    return n;
+}
 
 #ifndef SB_HARNESS_DIR_DEFAULT
 #define SB_HARNESS_DIR_DEFAULT ""
 #endif
+
+const char *lcfg_profile_migrate(const char *v)
+{
+    return (!v || !v[0] || _stricmp(v, "(Legacy)") == 0) ? LCFG_PROFILE_DEFAULT : v;
+}
 
 void lcfg_defaults(launcher_settings_t *s)
 {
@@ -42,7 +113,7 @@ void lcfg_defaults(launcher_settings_t *s)
     s->overlay_skin = 0; /* W564: Steelbound */
     s->overlay_scheme = 0; /* W564b: Default */
     s->aspect_mode = 1; /* W47: Pillarbox + Hor+, nie strecken (S3.10) */
-    s->input_profile[0] = '\0'; /* W78: leer = Legacy-Tastatur */
+    strcpy_s(s->input_profile, sizeof s->input_profile, LCFG_PROFILE_DEFAULT); /* W636: Standardprofil */
     s->sbc_usb = 0;             /* W78: USB-Controller aus */
     s->sbc_mouse_off = 1;       /* W128: Maus-Achsen aus bei aktivem Controller */
     s->aim_assist = 0;          /* W236 AIM-ASSIST: Standard Original */
@@ -89,6 +160,8 @@ void lcfg_defaults(launcher_settings_t *s)
     memset(s->fx, 0, sizeof s->fx); /* W173: Effekte = Original (wie hcfg) */
     s->monitor_grain = 100;     /* W105: Original */
     s->monitor_quality = 0;     /* W539: Original */
+    s->monitor_sharp = 0;       /* W676: wie die Stufe (Original) */
+    s->monitor_grain_clock = 0; /* W683: je Bild (Standard) */
     s->monitor_glitch = 100;    /* W105: Original */
     s->monitor_fx = 1;          /* W252: Original (wie hcfg) */
     s->vr_enable = 0;           /* W134 VR-PROTO: Standard aus */
@@ -101,6 +174,15 @@ void lcfg_defaults(launcher_settings_t *s)
     strcpy_s(s->lang, sizeof s->lang, "de"); /* W142: private Erstsprache */
 #endif
     s->loc_menu_glow = 1;     /* W588: wie Client hcfg (W581), fehlt in der Datei = 1 */
+    s->aa_msaa = 0;           /* W592: Original = aus */
+    s->aa_ss = 100;
+    s->view_dist = 100;       /* W595: Sichtweite Original */
+    {   /* W615: Modern-Schluessel = Original (wie hcfg) */
+        int r;
+        for (r = 0; r < SB_GP_NEXT; r++) {
+            if (lcfg_gx_row(r)) { s->gx[r] = kSbGpExt[r].v[0]; }
+        }
+    }
     s->rt_scale = 0;          /* W148; Steuer 6.11.: Spieler-Standard = Auto (fest), dynamisch nur auf Wunsch */
     s->rt_scale_dyn = 0; /* Steuer 6.11.: wie hcfg (V_C25p: Wechsel erzeugt Spitzen) */
     {   /* W131: Shader-Optionen = Original (wie hcfg.c) */
@@ -188,15 +270,11 @@ const char *lcfg_gfx_key(int k)
 {
     if (k >= 0 && k < LSHX_N) { return kShxKey[k]; }
     if (k >= LGK_FX0 && k < LGK_FX0 + LFX_N) { return kFxKey[k - LGK_FX0]; }
-    if (k == LGK_FPS) { return "interp_fps"; }
-    if (k == LGK_RT) { return "rt_scale"; }
-    if (k == LGK_DYN) { return "rt_scale_dyn"; }
-    if (k == LGK_MATCH) { return "fs_interp_match"; }
     if (k == LGK_MFX) { return "monitor_fx"; } /* W252 */
     if (k == LGK_EDGE) { return "edge_mode"; } /* W266 */
     if (k == LGK_EDGEW) { return "edge_fade_width"; }
     if (k == LGK_EDGES) { return "edge_fade_strength"; }
-    return k == LGK_HD ? "hd_textures" : "";
+    return "";
 }
 
 int lcfg_gfx_owned(int k)
@@ -223,29 +301,24 @@ int lcfg_gfx_value(const launcher_settings_t *s, int k)
     if (k >= 0 && k < LSHX_N) { return s->shx[k]; }
     if (k == LGK_FX0 + LFX_INTERP) { return s->fx[LFX_INTERP] != 0; }
     if (k >= LGK_FX0 && k < LGK_FX0 + LFX_N) { return s->fx[k - LGK_FX0]; }
-    if (k == LGK_FPS) { return s->interp_fps; }
-    if (k == LGK_RT) { return s->rt_scale; }
-    if (k == LGK_DYN) { return s->rt_scale_dyn; }
-    if (k == LGK_MATCH) { return s->fs_interp_match; }
     if (k == LGK_MFX) { return s->monitor_fx; } /* W252 */
     if (k == LGK_EDGE) { return s->edge_mode; } /* W266 */
     if (k == LGK_EDGEW) { return s->edge_fade_width; }
     if (k == LGK_EDGES) { return s->edge_fade_strength; }
-    if (k == LGK_HD) { return (s->remaster && s->hd_textures) ? 1 : 0; }
     return 0;
 }
 
-int lcfg_gfx_preset_value_loc(int preset, int k, int loc)
+int lcfg_gfx_preset_value_loc(int c, int k, int loc)
 {
     int r = gfx_row(k);
-    if (r < 0 || preset < 0 || preset >= SB_GP_NPRE) { return -1; }
-    if (k == LGK_FX0 + LFX_INTERP) { return kSbGfxPreset[r].v[preset] != 0; }
-    return sb_gp_val(r, preset, loc); /* W471: LoC-Original mit den Schatten des Spiels */
+    if (r < 0 || !sb_gp_code_ok(c)) { return -1; }
+    if (k == LGK_FX0 + LFX_INTERP) { return sb_gp_val(r, c, loc) != 0; }
+    return sb_gp_val(r, c, loc); /* W471: LoC-Original mit den Schatten des Spiels; W626: Vivid-Bit */
 }
 
-int lcfg_gfx_preset_value(int preset, int k)
+int lcfg_gfx_preset_value(int c, int k)
 {
-    return lcfg_gfx_preset_value_loc(preset, k, lcfg_gfx_loc());
+    return lcfg_gfx_preset_value_loc(c, k, lcfg_gfx_loc());
 }
 
 void lcfg_gfx_lock_key(lgp_mask_t *m, const char *key)
@@ -259,24 +332,37 @@ void lcfg_gfx_lock_key(lgp_mask_t *m, const char *key)
     }
 }
 
-int lcfg_gfx_diff(const launcher_settings_t *s, int p, lgp_mask_t lock,
+int lcfg_gfx_diff(const launcher_settings_t *s, int c, lgp_mask_t lock,
                   lgp_mask_t *mask)
 {
     int k, n = 0;
     lgp_mask_t m = 0;
+    if (!sb_gp_code_ok(c)) {
+        if (mask) { *mask = ~(lgp_mask_t)0; }
+        return 1 << 20;
+    }
     for (k = 0; k < LGK_N; k++) {
         if (!lcfg_gfx_owned(k) || (lock & ((lgp_mask_t)1 << k))) {
             continue;
         }
-        if (lcfg_gfx_value(s, k) != lcfg_gfx_preset_value(p, k)) {
+        if (lcfg_gfx_value(s, k) != lcfg_gfx_preset_value(c, k)) {
             m |= (lgp_mask_t)1 << k;
             n++;
         }
     }
-    if (lcfg_gfx_loc() && !(lock & LGP_MASK_MGLOW) && lcfg_mglow_want(p) >= 0 &&
-        (s->loc_menu_glow ? 1 : 0) != lcfg_mglow_want(p)) { /* W588: Menue-Leuchten (nur LoC, Zusatzbit) */
+    if (lcfg_gfx_loc() && !(lock & LGP_MASK_MGLOW) && lcfg_mglow_want(c) >= 0 &&
+        (s->loc_menu_glow ? 1 : 0) != lcfg_mglow_want(c)) { /* W588: Menue-Leuchten (nur LoC, Zusatzbit) */
         m |= LGP_MASK_MGLOW;
         n++;
+    }
+    if (!(lock & LGP_MASK_AAMS) && lcfg_aa_msaa_clamp(s->aa_msaa) != sb_gp_msaa(c, lcfg_gfx_loc())) { /* W592/W599 */
+        m |= LGP_MASK_AAMS;
+        n++;
+    }
+    { /* W592/W615: Zusatzwerte je Preset (interne Aufloesung, Remastered-Schluessel, Sichtweite, Monitorbild) */
+        lgp_mask_t em = 0;
+        n += lcfg_gfx_ext_diff(s, c, lock, &em, NULL);
+        m |= em;
     }
     if (mask) {
         *mask = m;
@@ -284,12 +370,80 @@ int lcfg_gfx_diff(const launcher_settings_t *s, int p, lgp_mask_t lock,
     return n;
 }
 
-/* W588 LOC-MENU-GLOW-UI: Enhanced/Vivid = Menue-Leuchten an; Original (und die in LoC nicht waehlbaren Spalten)
- * ohne Cockpit-Nachbearbeitung -> Wert ohne Wirkung. */
-typedef char lgk_mglow_chk[(LGK_MGLOW < 64) ? 1 : -1];
-int lcfg_mglow_want(int preset)
+/* W588 LOC-MENU-GLOW-UI: Enhanced/Remastered = Menue-Leuchten an; Original ohne Cockpit-Nachbearbeitung -> ohne Wirkung. */
+typedef char lgk_mglow_chk[(LGK_AASS < 64) ? 1 : -1];
+int lcfg_aa_msaa_clamp(int v)
 {
-    return (preset == LGP_ENHANCED || preset == LGP_VIVID) ? 1 : -1;
+    return v < 2 ? 0 : v < 4 ? 2 : v < 8 ? 4 : 8;
+}
+
+int lcfg_aa_ss_clamp(int v)
+{
+    return v < 125 ? 100 : v < 175 ? 150 : 200;
+}
+
+/* W595 VIEW-DIST: Grenzwerte aus derselben Quelle wie der Client (sb_view_calc.h) */
+int lcfg_view_max(void)
+{
+    return lcfg_gfx_loc() ? SBV_MAX_LOC : SBV_MAX_SB;
+}
+
+int lcfg_view_clamp(int v)
+{
+    int m = lcfg_view_max();
+    v = v < 100 ? 100 : v > m ? m : v;
+    v = 100 + ((v - 100 + 2) / 5) * 5;
+    return v > m ? m : v;
+}
+
+int lcfg_aa_mode_ok(int v)
+{
+    return (v >= 0 && v <= 4) || v == 6;
+}
+
+static const int kAaMode[LCFG_AA_N] = { 0, 1, 2, 3, 4, 6 };
+static const int kAaMsaa[LCFG_MSAA_N] = { 0, 2, 4, 8 };
+static const int kAaSs[LCFG_AASS_N] = { 100, 150, 200 };
+
+int lcfg_aa_mode_index(int v)
+{
+    int i;
+    for (i = 0; i < LCFG_AA_N; i++) {
+        if (kAaMode[i] == v) { return i; }
+    }
+    return 0;
+}
+
+int lcfg_aa_mode_value(int idx)
+{
+    return (idx >= 0 && idx < LCFG_AA_N) ? kAaMode[idx] : 0;
+}
+
+int lcfg_aa_msaa_index(int v)
+{
+    v = lcfg_aa_msaa_clamp(v);
+    return v == 0 ? 0 : v == 2 ? 1 : v == 4 ? 2 : 3;
+}
+
+int lcfg_aa_msaa_value(int idx)
+{
+    return (idx >= 0 && idx < LCFG_MSAA_N) ? kAaMsaa[idx] : 0;
+}
+
+int lcfg_aa_ss_index(int v)
+{
+    v = lcfg_aa_ss_clamp(v);
+    return v == 100 ? 0 : v == 150 ? 1 : 2;
+}
+
+int lcfg_aa_ss_value(int idx)
+{
+    return (idx >= 0 && idx < LCFG_AASS_N) ? kAaSs[idx] : 100;
+}
+
+int lcfg_mglow_want(int c)
+{
+    return sb_gp_mglow(c);
 }
 
 /* W465 LOC-ENHANCED: aktives Spiel (Standard SB; Oberflaeche: Bindung an g_game) */
@@ -314,11 +468,6 @@ int lcfg_gfx_loc(void)
     return g_gp_game ? *g_gp_game == g_gp_game_loc : g_gp_loc_fixed;
 }
 
-int lcfg_gfx_visible(int preset)
-{
-    return preset >= 0 && preset < SB_GP_NPRE && sb_gp_visible(preset, lcfg_gfx_loc());
-}
-
 int lcfg_gfx_preset(const launcher_settings_t *s, lgp_mask_t lock)
 {
     return s->gfx_custom ? LGP_CUSTOM : lcfg_gfx_match(s, lock); /* W476: ausdruecklich gewaehltes Custom */
@@ -326,10 +475,10 @@ int lcfg_gfx_preset(const launcher_settings_t *s, lgp_mask_t lock)
 
 int lcfg_gfx_match(const launcher_settings_t *s, lgp_mask_t lock)
 {
-    int p;
-    for (p = 0; p < SB_GP_NPRE; p++) {
-        if (lcfg_gfx_visible(p) && lcfg_gfx_diff(s, p, lock, NULL) == 0) {
-            return p;
+    int i;
+    for (i = 0; i < SB_GP_NCODE; i++) { /* W626: alle Codes (Vivid ueber die Werte), gleiche Reihenfolge wie der Client */
+        if (lcfg_gfx_diff(s, kSbGpCode[i], lock, NULL) == 0) {
+            return kSbGpCode[i];
         }
     }
     return LGP_CUSTOM;
@@ -337,19 +486,37 @@ int lcfg_gfx_match(const launcher_settings_t *s, lgp_mask_t lock)
 
 int lcfg_gfx_base(const launcher_settings_t *s, lgp_mask_t lock)
 {
-    int p, best = 0, bn = 1 << 30;
-    for (p = 0; p < SB_GP_NPRE; p++) {
-        int n;
-        if (!lcfg_gfx_visible(p)) {
-            continue;
-        }
-        n = lcfg_gfx_diff(s, p, lock, NULL);
+    int i, best = LGP_ORIGINAL, bn = 1 << 30;
+    for (i = 0; i < SB_GP_NCODE; i++) { /* bei Gleichstand der erste Code (LoC Remastered mit anderer Sichtweite -> Enhanced) */
+        int n = lcfg_gfx_diff(s, kSbGpCode[i], lock, NULL);
         if (n < bn) {
             bn = n;
-            best = p;
+            best = kSbGpCode[i];
         }
     }
     return best;
+}
+
+int lcfg_gfx_vivid(const launcher_settings_t *s, lgp_mask_t lock)
+{
+    int c = lcfg_gfx_match(s, lock);
+    if (c == LGP_CUSTOM) { c = lcfg_gfx_base(s, lock); }
+    return (c & LGP_VIVID) != 0;
+}
+
+int lcfg_gfx_vivid_set(launcher_settings_t *s, int on, lgp_mask_t lock)
+{
+    int c = lcfg_gfx_match(s, lock), k;
+    if (c == LGP_CUSTOM) { c = lcfg_gfx_base(s, lock); }
+    if (sb_gp_col(c) == LGP_ORIGINAL) { return 0; } /* Vivid gibt es nicht bei Original */
+    c = on ? (c | LGP_VIVID) : (c & ~LGP_VIVID);
+    for (k = 0; k < LSHX_N; k++) {
+        int r = gfx_row(k);
+        if (r >= 0 && sb_gp_vivid_val(r) != SB_GP_FREE && !(lock & ((lgp_mask_t)1 << k))) {
+            s->shx[k] = lcfg_gfx_preset_value(c, k);
+        }
+    }
+    return 1;
 }
 
 void lcfg_gfx_normalize(launcher_settings_t *s)
@@ -366,36 +533,38 @@ void lcfg_gfx_normalize(launcher_settings_t *s)
     s->postfx = 0;
 }
 
-void lcfg_gfx_apply(launcher_settings_t *s, int preset)
+void lcfg_gfx_apply(launcher_settings_t *s, int c)
 {
     int k;
-    if (preset < 0 || preset >= SB_GP_NPRE) {
+    if (!sb_gp_code_ok(c)) {
         return; /* Benutzerdefiniert: Einzelwerte bleiben */
     }
     s->gfx_custom = 0; /* W476: Preset gewaehlt -> keine ausdrueckliche Custom-Wahl mehr */
-    if (lcfg_gfx_loc()) { /* W588: LoC - Enhanced/Vivid Menue-Leuchten an, Original aus (dort ohne Wirkung) */
-        s->loc_menu_glow = lcfg_mglow_want(preset) > 0 ? 1 : 0;
+    s->aa_msaa = sb_gp_msaa(c, lcfg_gfx_loc()); /* W592/W599: MSAA des Presets */
+    {   /* W615: Zusatzwerte (aa_ss; Remastered: SB 150 % + Remastered-Schluessel, LoC Sichtweite 150 %); freie bleiben */
+        int r;
+        for (r = 0; r < SB_GP_NEXT; r++) {
+            int v = sb_gp_ext_val(r, c, lcfg_gfx_loc()), *f = lcfg_gfx_ext_field(s, r);
+            if (v != SB_GP_FREE && f) { *f = v; }
+        }
+    }
+    if (lcfg_gfx_loc()) { /* W588: LoC - Enhanced/Remastered Menue-Leuchten an, Original aus (dort ohne Wirkung) */
+        s->loc_menu_glow = lcfg_mglow_want(c) > 0 ? 1 : 0;
     }
     for (k = 0; k < LGK_N; k++) {
         int v;
-        if (gfx_row(k) < 0) { /* W296: nicht im Preset (-1 ist jetzt ein Wert: interp_fps auto) */
+        if (gfx_row(k) < 0) {
             continue;
         }
-        v = lcfg_gfx_preset_value(preset, k);
+        v = lcfg_gfx_preset_value(c, k);
         if (k < LSHX_N) {
             s->shx[k] = v;
         } else if (k < LGK_FX0 + LFX_N) {
             s->fx[k - LGK_FX0] = v;
-        } else if (k == LGK_FPS) { s->interp_fps = v;
-        } else if (k == LGK_RT) { s->rt_scale = v;
-        } else if (k == LGK_DYN) { s->rt_scale_dyn = v;
-        } else if (k == LGK_MATCH) { s->fs_interp_match = v;
         } else if (k == LGK_MFX) { s->monitor_fx = v; /* W252 */
         } else if (k == LGK_EDGE) { s->edge_mode = v; /* W266 */
         } else if (k == LGK_EDGEW) { s->edge_fade_width = v;
         } else if (k == LGK_EDGES) { s->edge_fade_strength = v;
-        } else {
-            s->remaster = s->hd_textures = v;
         }
     }
     lcfg_gfx_normalize(s);
@@ -410,7 +579,7 @@ void lcfg_gfx_migrate(launcher_settings_t *s)
         }
     }
     if (s->remaster && s->fx_enhanced && !any) {
-        lcfg_fx_apply_level(s, LGP_SUBTLE);
+        lcfg_fx_apply_level(s, LGP_REMASTERED); /* W626: bis dahin "dezent" (Spalte entfallen) */
     }
 }
 
@@ -432,22 +601,10 @@ int lcfg_gfx_migrate_fps(launcher_settings_t *s)
     return done;
 }
 
-int lcfg_gfx_migrate_remaster(launcher_settings_t *s)
-{
-    if (s->gfx_custom) {
-        return 0; /* W476: ausdruecklich gewaehltes Custom bleibt unveraendert */
-    }
-    if (lcfg_gfx_diff(s, LGP_SUBTLE, 0, NULL) == 0 || lcfg_gfx_diff(s, LGP_STRONG, 0, NULL) == 0) {
-        lcfg_gfx_apply(s, LGP_ORIGINAL);
-        return 1;
-    }
-    return 0;
-}
-
 void lcfg_gfx_apply_loc_look(launcher_settings_t *s)
 {
     int k, any = 0;
-    for (k = 0; k < LGK_HD; k++) {
+    for (k = 0; k < LGK_NOPT; k++) {
         int v;
         if (gfx_row(k) < 0) {
             continue; /* LSHX_LABEL (hud_label_avoid) gehoert nicht zum Preset */
@@ -467,10 +624,15 @@ void lcfg_gfx_apply_loc_look(launcher_settings_t *s)
     s->fx_enhanced = any;
 }
 
+int lcfg_fx_levels(void)
+{
+    return lcfg_gfx_loc() ? 2 : 3; /* W626: LoC-Remastered hat die Effekte von Enhanced */
+}
+
 int lcfg_fx_level(const launcher_settings_t *s, lgp_mask_t lock)
 {
     int p, k;
-    for (p = 0; p <= LGP_STRONG; p++) {
+    for (p = 0; p < lcfg_fx_levels(); p++) {
         for (k = LGK_FX0; k < LGK_FX0 + LFX_N; k++) {
             if (!(lock & ((lgp_mask_t)1 << k)) &&
                 lcfg_gfx_value(s, k) != lcfg_gfx_preset_value(p, k)) {
@@ -484,86 +646,10 @@ int lcfg_fx_level(const launcher_settings_t *s, lgp_mask_t lock)
     return LGP_CUSTOM;
 }
 
-/* W466 LOC-ENHANCED-2: Effekt-Stufen je Spiel. LoC zeigt "Original" (Spalte 0) und "Enhanced" (Spalte
- * SB_GP_ENHANCED) statt Original/Dezent/Stark (W465: Enhanced stand dort als "Benutzerdefiniert", weil
- * fx_light_cockpit=150 keiner SB-Stufe entspricht). Rueckgabe = Index der Auswahlliste bzw. LGP_CUSTOM. */
-/* W478 LOC-ENHANCED-VIVID: Shader-Schluessel, in denen Vivid von Enhanced abweicht (Farbe/Kontrast/Bloom/Sonne,
- * aus der Tabelle). Die Effekte (fx_*) beider sind gleich; "Vivid" in der Effekt-Liste = Enhanced-Effekte mit
- * diesen Vivid-Werten. Alle (ungesperrten) Schluessel auf Spalte col? */
-static int fx_vivid_key(int k)
-{
-    int r = gfx_row(k);
-    return k < LSHX_N && r >= 0 && kSbGfxPreset[r].v[SB_GP_VIVID] != kSbGfxPreset[r].v[SB_GP_ENHANCED];
-}
-
-static int fx_vivid_is(const launcher_settings_t *s, lgp_mask_t lock, int col)
-{
-    int k;
-    for (k = 0; k < LSHX_N; k++) {
-        if (fx_vivid_key(k) && !(lock & ((lgp_mask_t)1 << k)) && s->shx[k] != lcfg_gfx_preset_value(col, k)) {
-            return 0;
-        }
-    }
-    return 1;
-}
-
-static void fx_vivid_set(launcher_settings_t *s, int col)
-{
-    int k;
-    for (k = 0; k < LSHX_N; k++) {
-        if (fx_vivid_key(k)) {
-            s->shx[k] = lcfg_gfx_preset_value(col, k);
-        }
-    }
-}
-
-int lcfg_fx_level_game(const launcher_settings_t *s, lgp_mask_t lock, int loc)
-{
-    static const int kLocCol[2] = { LGP_ORIGINAL, SB_GP_ENHANCED };
-    int i, k;
-    if (!loc) {
-        return lcfg_fx_level(s, lock);
-    }
-    for (i = 0; i < 2; i++) {
-        for (k = LGK_FX0; k < LGK_FX0 + LFX_N; k++) {
-            if (!(lock & ((lgp_mask_t)1 << k)) &&
-                lcfg_gfx_value(s, k) != lcfg_gfx_preset_value(kLocCol[i], k)) {
-                break;
-            }
-        }
-        if (k == LGK_FX0 + LFX_N) {
-            return (i == 1 && fx_vivid_is(s, lock, SB_GP_VIVID)) ? 2 : i; /* W478: Enhanced-Effekte + Vivid-Farbe */
-        }
-    }
-    return LGP_CUSTOM;
-}
-
-/* W466: Auswahl sel der Effekt-Liste anwenden (LoC 0/1/2 = Original/Enhanced/Vivid, SB 0..2); sonst nichts.
- * W478: Vivid setzt zu den Effekten die Vivid-Farbwerte; Enhanced stellt sie zurueck, wenn sie Vivid waren. */
-void lcfg_fx_apply_sel(launcher_settings_t *s, int sel, int loc)
-{
-    int k;
-    if (!loc) {
-        lcfg_fx_apply_level(s, sel);
-        return;
-    }
-    if (sel < 0 || sel > 2) {
-        return;
-    }
-    for (k = LGK_FX0; k < LGK_FX0 + LFX_N; k++) {
-        s->fx[k - LGK_FX0] = lcfg_gfx_preset_value(sel == 2 ? SB_GP_VIVID : sel ? SB_GP_ENHANCED : LGP_ORIGINAL, k);
-    }
-    if (sel == 2) {
-        fx_vivid_set(s, SB_GP_VIVID);
-    } else if (sel == 1 && fx_vivid_is(s, 0, SB_GP_VIVID)) {
-        fx_vivid_set(s, SB_GP_ENHANCED);
-    }
-}
-
 void lcfg_fx_apply_level(launcher_settings_t *s, int level)
 {
     int k;
-    if (level < 0 || level > LGP_STRONG) {
+    if (level < 0 || level >= SB_GP_NPRE) {
         return;
     }
     for (k = LGK_FX0; k < LGK_FX0 + LFX_N; k++) {
@@ -579,6 +665,13 @@ static void set_key(launcher_settings_t *s, const char *k, const char *v)
      * (Absturz beim Start); ein gekuerzter Pfad waere ein anderer Pfad. */
     if (is_path_key(k) && strcmp(k, "photo_dir") != 0 && strlen(v) >= sizeof s->xbe_path) {
         return;
+    }
+    { /* W615 PRESET-MODERN: Modern-Schluessel ohne eigenes Feld (gx[], Grenzen wie Client hcfg.c) */
+        int r = sb_gp_ext_find(k);
+        if (r >= 0 && lcfg_gx_row(r)) {
+            s->gx[r] = lcfg_gx_clamp(r, atoi(v));
+            return;
+        }
     }
     if (strcmp(k, "xbe_path") == 0) {
         strcpy_s(s->xbe_path, sizeof s->xbe_path, v);
@@ -620,8 +713,8 @@ static void set_key(launcher_settings_t *s, const char *k, const char *v)
         else { s->volume_voice = vol; }
     } else if (strcmp(k, "aspect_mode") == 0) {
         s->aspect_mode = atoi(v);
-    } else if (strcmp(k, "input_profile") == 0) {
-        strncpy_s(s->input_profile, sizeof s->input_profile, v,
+    } else if (strcmp(k, "input_profile") == 0) { /* W636: leer bzw. "(Legacy)" (feste Belegung entfernt) -> default_full */
+        strncpy_s(s->input_profile, sizeof s->input_profile, lcfg_profile_migrate(v),
                     sizeof s->input_profile - 1); /* kuerzt statt Fehler */
     } else if (strcmp(k, "sbc_usb") == 0) {
         s->sbc_usb = atoi(v);
@@ -649,6 +742,11 @@ static void set_key(launcher_settings_t *s, const char *k, const char *v)
         s->fx_wireframe = atoi(v) ? 1 : 0;
     } else if (strcmp(k, "fx_vaporwave") == 0) { /* W278 */
         s->fx_vaporwave = atoi(v) ? 1 : 0;
+    } else if (strcmp(k, "fx_retro") == 0) { /* W666: 0/1/2 wie hcfg (ausserhalb -> 0) */
+        s->fx_retro = atoi(v);
+        if (s->fx_retro < 0 || s->fx_retro > 2) s->fx_retro = 0;
+    } else if (strcmp(k, "fx_retro_flicker") == 0) { /* W666 */
+        s->fx_retro_flicker = atoi(v) ? 1 : 0;
     } else if (strcmp(k, "stick_aim") == 0) { /* W271: position|relative (wie hcfg) */
         s->stick_aim = (_stricmp(v, "relative") == 0 || _stricmp(v, "rate") == 0 ||
                         _stricmp(v, "relativ") == 0 || atoi(v) == 1) ? 1 : 0;
@@ -695,6 +793,12 @@ static void set_key(launcher_settings_t *s, const char *k, const char *v)
         s->gfx_custom = atoi(v) ? 1 : 0;
     } else if (strcmp(k, "loc_menu_glow") == 0) { /* W588 (Client W581: atoi != 0) */
         s->loc_menu_glow = atoi(v) ? 1 : 0;
+    } else if (strcmp(k, "aa_msaa") == 0) { /* W592: auf die Stufen 0/2/4/8 */
+        s->aa_msaa = lcfg_aa_msaa_clamp(atoi(v));
+    } else if (strcmp(k, "aa_ss") == 0) { /* W592: auf 100/150/200 */
+        s->aa_ss = lcfg_aa_ss_clamp(atoi(v));
+    } else if (strcmp(k, "view_dist") == 0) { /* W595 */
+        s->view_dist = lcfg_view_clamp(atoi(v));
     } else if (strcmp(k, "vr_enable") == 0) { /* W134 */
         s->vr_enable = atoi(v) ? 1 : 0;
     } else if (strcmp(k, "vr_preview") == 0) {
@@ -764,9 +868,13 @@ static void set_key(launcher_settings_t *s, const char *k, const char *v)
         s->ultrawide = atoi(v) ? 1 : 0;
     } else if (strcmp(k, "postfx") == 0) {
         s->postfx = atoi(v) ? 1 : 0;
-    } else if (strcmp(k, "monitor_quality") == 0) { /* W539 MONITOR-Q */
+    } else if (strcmp(k, "monitor_quality") == 0) { /* W539 MONITOR-Q; W646: 4 = klare Bildroehre (SB) */
         s->monitor_quality = atoi(v);
-        if (s->monitor_quality < 0 || s->monitor_quality > 3) { s->monitor_quality = 0; }
+        if (s->monitor_quality < 0 || s->monitor_quality >= LCFG_MONQ_N_SB) { s->monitor_quality = 0; }
+    } else if (strcmp(k, "monitor_sharp") == 0) { /* W676 MONQ-SHARP */
+        s->monitor_sharp = atoi(v) ? 1 : 0;
+    } else if (strcmp(k, "monitor_grain_clock") == 0) { /* W683 GRAIN-CLOCK: begrenzt wie hcfg.c (HK_C 0..1) */
+        s->monitor_grain_clock = atoi(v) < 0 ? 0 : atoi(v) > 1 ? 1 : atoi(v);
     } else if (strcmp(k, "monitor_grain") == 0) {
         s->monitor_grain = atoi(v);
     } else if (strcmp(k, "monitor_glitch") == 0) {
@@ -782,10 +890,19 @@ static void set_key(launcher_settings_t *s, const char *k, const char *v)
         s->rt_scale_dyn = atoi(v) ? 1 : 0;
     } else {
         int i; /* W131: Shader-Keys */
+        if (strcmp(k, "boombox_own") == 0 || strcmp(k, "boombox_radio") == 0) { /* W601 BOOMBOX-OWN (Client: atoi != 0) */
+            *(k[8] == 'o' ? &s->boombox_own : &s->boombox_radio) = atoi(v) ? 1 : 0;
+            return;
+        }
         for (i = 0; i < LSHX_N; i++) {
             if (strcmp(k, kShxKey[i]) == 0) {
                 s->shx[i] = (i == LSHX_TONE && _stricmp(v, "reinhard") == 0) ? 1
                             : (i == LSHX_TONE && _stricmp(v, "aces") == 0) ? 2 : atoi(v);
+                if (i == LSHX_AA) { /* W592: Worte wie hcfg; gueltig 0..4 und 6, sonst Original */
+                    if (_stricmp(v, "fxaa") == 0) { s->shx[i] = 1; }
+                    else if (_stricmp(v, "smaa") == 0) { s->shx[i] = 4; }
+                    if (!lcfg_aa_mode_ok(s->shx[i])) { s->shx[i] = 0; }
+                }
                 return;
             }
         }
@@ -885,6 +1002,7 @@ static const char *kManaged[][2] = {
     { "fps_limit", "display" },     { "audio", "audio" },
     { "audio_live", "audio" },      { "aspect_mode", "render" },
     { "volume_master", "audio" },   { "volume_music", "audio" }, /* W303 AUDIO-VOLUME */
+    { "boombox_own", "audio" },     { "boombox_radio", "audio" }, /* W601 BOOMBOX-OWN (Experimental, Standard 0) */
     { "volume_sfx", "audio" },      { "volume_voice", "audio" },
     { "audio_hrtf", "audio" }, /* W356 */
     { "overlay_skin", "overlay" }, /* W564 */
@@ -920,11 +1038,14 @@ static const char *kManaged[][2] = {
     { "cockpit_hide", "render" }, /* W268 */
     { "monitor_view", "render" }, /* W319 */
     { "fx_wireframe", "render" },   { "fx_vaporwave", "render" }, /* W278: Hinweis/Zuruecksetzen */
+    { "fx_retro", "render" },       { "fx_retro_flicker", "render" }, /* W666 SB-EXTRAS */
     { "remaster", "remaster" },     { "hd_textures", "remaster" }, /* W103 */
     { "hd_scale", "remaster" },     { "fx_enhanced", "remaster" },
     { "ultrawide", "remaster" },    { "postfx", "remaster" },
     { "monitor_grain", "render" },  { "monitor_glitch", "render" },
     { "monitor_quality", "render" }, /* W539 */
+    { "monitor_sharp", "render" }, /* W676: nicht Teil der Presets */
+    { "monitor_grain_clock", "render" }, /* W683: nicht Teil der Presets */
     { "monitor_fx", "render" }, /* W252: gehoert zum Grafik-Preset */
     /* W131 SHADER-OPT2 (Reihenfolge = kShxKey) */
     { "shading", "render" },        { "world_fog", "render" },
@@ -941,6 +1062,15 @@ static const char *kManaged[][2] = {
     { "shade_shadow", "render" },   { "shadow_soft", "render" },
     { "shadow_sun", "render" }, /* W471-Preset-Schluessel; W476: fehlte hier -> LoC-Enhanced nach Neustart Custom */
     { "hud_label_avoid", "render" }, /* W153 */
+    { "aa_msaa", "render" },        { "aa_ss", "render" }, /* W592 EDGE-AA */
+    { "view_dist", "render" }, /* W595 VIEW-DIST (W615: im Preset Modern; Experimental) */
+    /* W615 PRESET-MODERN: Modern-Schluessel (W580/W589/W595, Reihenfolge kSbGpExt; fehlen sie in der Datei und
+     * stehen auf dem Standard, schreibt save_user sie nicht dazu - lcfg_gx_skip) */
+    { "tex_aniso", "render" },      { "world_ao", "render" },       { "fx_glow", "render" },
+    { "fx_plight", "render" },      { "shadow_hq", "render" },      { "world_rays", "render" },
+    { "world_hfog", "render" },     { "fx_haze", "render" },        { "world_detail", "render" },
+    { "monitor_glass", "render" },  { "view_fog", "render" },       { "sun_azim", "render" },
+    { "sun_elev", "render" },
     { "loc_menu_glow", "render" }, /* W588: Menue-Leuchten (Client W581, wirkt nur in LoC; SB-Datei harmlos wie shadow_sun) */
     /* W173 LAUNCHER-P4: Effekte gehoeren zum Grafik-Preset (vorher nur ESC) */
     { "fx_soft", "render" },        { "fx_embers", "render" },
@@ -1072,6 +1202,10 @@ static void key_value(const launcher_settings_t *s, const char *k,
             v = s->fx_wireframe ? 1 : 0;
         } else if (strcmp(k, "fx_vaporwave") == 0) {
             v = s->fx_vaporwave ? 1 : 0;
+        } else if (strcmp(k, "fx_retro") == 0) { /* W666 */
+            v = (s->fx_retro >= 0 && s->fx_retro <= 2) ? s->fx_retro : 0;
+        } else if (strcmp(k, "fx_retro_flicker") == 0) {
+            v = s->fx_retro_flicker ? 1 : 0;
         } else if (strcmp(k, "stick_aim_sens") == 0) { /* W271 */
             v = (s->stick_aim_sens >= 1 && s->stick_aim_sens <= 16) ? s->stick_aim_sens : 4;
         } else if (strcmp(k, "game_tick") == 0) { /* W234 PAL50 */
@@ -1102,6 +1236,12 @@ static void key_value(const launcher_settings_t *s, const char *k,
             v = s->gfx_custom ? 1 : 0;
         } else if (strcmp(k, "loc_menu_glow") == 0) { /* W588 */
             v = s->loc_menu_glow ? 1 : 0;
+        } else if (strcmp(k, "aa_msaa") == 0) { /* W592 */
+            v = lcfg_aa_msaa_clamp(s->aa_msaa);
+        } else if (strcmp(k, "aa_ss") == 0) {
+            v = lcfg_aa_ss_clamp(s->aa_ss);
+        } else if (strcmp(k, "view_dist") == 0) { /* W595 */
+            v = lcfg_view_clamp(s->view_dist);
         } else if (strcmp(k, "window_mode") == 0) {
             v = s->window_mode;
         } else if (strcmp(k, "fs_hz") == 0) {
@@ -1136,6 +1276,10 @@ static void key_value(const launcher_settings_t *s, const char *k,
             v = s->postfx;
         } else if (strcmp(k, "monitor_quality") == 0) { /* W539 */
             v = s->monitor_quality;
+        } else if (strcmp(k, "monitor_sharp") == 0) { /* W676 */
+            v = s->monitor_sharp;
+        } else if (strcmp(k, "monitor_grain_clock") == 0) { /* W683 */
+            v = s->monitor_grain_clock;
         } else if (strcmp(k, "monitor_grain") == 0) {
             v = s->monitor_grain;
         } else if (strcmp(k, "monitor_glitch") == 0) {
@@ -1162,6 +1306,11 @@ static void key_value(const launcher_settings_t *s, const char *k,
             v = s->vr_rt_scale;
         } else {
             int i; /* W131: Shader-Keys */
+            if (strcmp(k, "boombox_own") == 0) { /* W601 BOOMBOX-OWN */
+                v = s->boombox_own ? 1 : 0;
+            } else if (strcmp(k, "boombox_radio") == 0) {
+                v = s->boombox_radio ? 1 : 0;
+            }
             for (i = 0; i < LSHX_N; i++) {
                 if (strcmp(k, kShxKey[i]) == 0) {
                     v = s->shx[i];
@@ -1174,22 +1323,17 @@ static void key_value(const launcher_settings_t *s, const char *k,
                     break;
                 }
             }
+            i = sb_gp_ext_find(k); /* W615: Modern-Schluessel (gx[]) */
+            if (i >= 0 && lcfg_gx_row(i)) { v = s->gx[i]; }
         }
         _snprintf_s(out, cap, _TRUNCATE, "%d", v);
     }
 }
 
-/* Passt Zeile (ohne \r\n) auf "key ="? */
+/* Passt Zeile (ohne \r\n) auf "key ="? W664: dieselbe Regel wie der Spiel-Schreiber (sb_cfgline.h) */
 static int line_is_key(const char *line, const char *key)
 {
-    size_t n;
-    line += strspn(line, " \t");
-    n = strlen(key);
-    if (strncmp(line, key, n) != 0) {
-        return 0;
-    }
-    line += n + strspn(line + n, " \t");
-    return *line == '=';
+    return sb_cfg_line_is_key(line, key);
 }
 
 /* W332 SEC: Laenge nach _snprintf_s(..., _TRUNCATE) fortschreiben; gekuerzt (-1) = Puffer voll (cap - 1),
@@ -1234,8 +1378,8 @@ int lcfg_save_user_ex(const char *path, const launcher_settings_t *s, int flags)
         fputs("# user.cfg - vom Launcher geschrieben, ueberschreibt sb_native.cfg\n",
               f);
         for (i = 0; i < KMANAGED_N; i++) {
-            if ((flags & LCFG_SAVE_NO_PATHS) && key_is_sb_path(kManaged[i][0])) {
-                continue;
+            if (((flags & LCFG_SAVE_NO_PATHS) && key_is_sb_path(kManaged[i][0])) || lcfg_gx_skip(s, kManaged[i][0])) {
+                continue; /* W615: Modern-Schluessel auf Standard weglassen */
             }
             if (!sec || strcmp(sec, kManaged[i][1]) != 0) {
                 sec = kManaged[i][1];
@@ -1264,7 +1408,7 @@ int lcfg_save_user_ex(const char *path, const launcher_settings_t *s, int flags)
         return -1;
     }
     out_text[0] = '\0'; /* W332 SEC: leere alte Datei -> strstr unten las sonst uninitialisiert hinter den Puffer */
-    /* Alte Zeilen uebernehmen, verwaltete Keys ersetzen (erstes Treffen). */
+    /* Alte Zeilen uebernehmen, verwaltete Keys ersetzen (erstes Treffen; W664: weitere Treffen fallen weg). */
     while (fgets(line, sizeof line, f)) {
         char *nl = line + strcspn(line, "\r\n");
         int replaced = 0;
@@ -1274,12 +1418,14 @@ int lcfg_save_user_ex(const char *path, const launcher_settings_t *s, int flags)
                 replaced = 1; /* W402: Zeile entfaellt */
                 break;
             }
-            if (!done[i] && line_is_key(line, kManaged[i][0])) {
-                key_value(s, kManaged[i][0], kval, sizeof kval);
-                out_len = save_add(out_len, out_cap, _snprintf_s(out_text + out_len,
-                                               out_cap - out_len, _TRUNCATE,
-                                               "%s=%s\n", kManaged[i][0], kval));
-                done[i] = 1;
+            if (line_is_key(line, kManaged[i][0])) {
+                if (!done[i]) { /* erstes Vorkommen ersetzen */
+                    key_value(s, kManaged[i][0], kval, sizeof kval);
+                    out_len = save_add(out_len, out_cap, _snprintf_s(out_text + out_len,
+                                                   out_cap - out_len, _TRUNCATE,
+                                                   "%s=%s\n", kManaged[i][0], kval));
+                    done[i] = 1;
+                } /* W664: weitere Vorkommen fallen weg - sonst gewinnt beim Lesen die alte zweite Zeile (sb_cfgline.h) */
                 replaced = 1;
                 break;
             }
@@ -1293,7 +1439,8 @@ int lcfg_save_user_ex(const char *path, const launcher_settings_t *s, int flags)
     fclose(f);
     /* Fehlende Keys ans Ende (eigene Section falls noetig). */
     for (i = 0; i < KMANAGED_N; i++) {
-        if (!done[i] && !((flags & LCFG_SAVE_NO_PATHS) && key_is_sb_path(kManaged[i][0]))) {
+        if (!done[i] && !((flags & LCFG_SAVE_NO_PATHS) && key_is_sb_path(kManaged[i][0])) &&
+            !lcfg_gx_skip(s, kManaged[i][0])) { /* W615: Modern-Schluessel auf Standard nicht neu dazuschreiben */
             char hdr[64];
             _snprintf_s(hdr, sizeof hdr, _TRUNCATE, "[%s]", kManaged[i][1]);
             if (!strstr(out_text, hdr)) {
@@ -2284,7 +2431,6 @@ int lcfg_profile_load(const char *client_dir, const char *name,
         return 1;
     }
     lcfg_gfx_migrate_fps(s); /* W296 PRESET-ORIG: altes Original 120 -> auto */
-    (void)lcfg_gfx_migrate_remaster(s); /* W465: Remastered -> Original */
     return 0;
 }
 

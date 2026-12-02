@@ -412,6 +412,19 @@ static void au_par_exec(au_par_t *t, int n)
     }
 }
 
+/* W597 LOC-COCKPIT-SND (#163/#108): Ziel-Frames nach dem Resampling (au_resample_frames, 64 Bit). Vorher lief
+ * n * MIXRATE ab n > 97391 Quell-Frames in 32 Bit ueber und der Puffer wurde gekuerzt (48 LoC-Wellen, u. a. Luke und
+ * Zuendung beim Missionsstart). Log je Fall (hoechstens 16). */
+static au32 au_want_frames(const audio_voice_t *v, au32 n, au32 rate)
+{
+    static volatile LONG logged;
+    au32 old, w = au_resample_frames(n, rate, &old);
+    if (w != old && InterlockedIncrement(&logged) <= 16)
+        HLOG_I("AUDIO v%u langer Puffer: %u Quell-Frames @%u Hz -> %u Frames (vor W597 gekuerzt auf %u)", v->id, n, rate, w,
+               old);
+    return w;
+}
+
 /* Quell-Bytes -> Stereo-float (ADPCM oder PCM) als eigener Puffer (malloc, *n Frames, Aufrufer gibt frei).
  * PERF(PERF-TICK,W168): Kern von au_decode_append, damit SetBufferData ohne FIFO-Umweg (Modulo je Sample,
  * Verdopplungs-Kopien, Rueckkopie) dieselben Werte bekommt. *got = Rueckgabewert wie bisher (ADPCM: Frames
@@ -452,7 +465,7 @@ static float *au_decode_buf(const audio_voice_t *v, const uint8_t *src, au32 nby
         *got_out = got;
         /* ADPCM-Rate fast immer 44100; Resampling bei Bedarf */
         if (v->src_rate != MIXRATE && got) {
-            au32 want = got * MIXRATE / v->src_rate + 16;
+            au32 want = au_want_frames(v, got, v->src_rate);
             float *rs = (float *)malloc((size_t)want * 2 * sizeof(float));
             if (rs && par > 1 && got >= 512u * 64u) { /* PERF(PERF-TICK,W168) audio_decode_par: Ausgabebereiche teilen */
                 au_par_t t[8];
@@ -515,7 +528,7 @@ static float *au_decode_buf(const audio_voice_t *v, const uint8_t *src, au32 nby
         float *tmp;
         if (!nsrc)
             return NULL;
-        want = nsrc * MIXRATE / (v->src_rate ? v->src_rate : MIXRATE) + 16;
+        want = au_want_frames(v, nsrc, v->src_rate ? v->src_rate : MIXRATE);
         tmp = (float *)malloc((size_t)want * 2 * sizeof(float));
         if (!tmp)
             return NULL;
@@ -714,6 +727,7 @@ static void audio_set_buffer_data_body(au32 v, au32 pdata, au32 bytes)
         float *flatx = NULL; /* W356: 5.1-Kanaele (Surround) */
         au32 flat_n = 0;
         memset(&scratch, 0, sizeof scratch);
+        scratch.id = vp->id; /* W597: nur fuers Log (au_want_frames) */
         scratch.fmt = vp->fmt;
         scratch.have_fmt = vp->have_fmt;
         scratch.src_rate = vp->src_rate ? vp->src_rate : vp->fmt.rate;
@@ -760,7 +774,7 @@ static void audio_set_buffer_data_body(au32 v, au32 pdata, au32 bytes)
         vp->datalen = 0;
         vp->play_frac = 0.0f;
         vp->freq_step = 1.0f; /* neu dekodiert @src_rate */
-        if (g_cfg.audio_setbuf_len && vp->kind == 1 && bytes > 0 &&
+        if (vp->kind == 1 && bytes > 0 &&
             bytes < 64 * 1024 * 1024 && vp->buflen != bytes) {
             /* W22: Xbox bindet SetBufferData-Speicher als Puffer (mit Groesse).
              * Bink rechnet Ringe mit dieser Groesse (53K); Lazy-64K brach den
@@ -821,10 +835,7 @@ void audio_play(au32 v, au32 flags)
     au_lock();
     if (vp->kind == 1)
         g_stat_bufplay++;
-    if (g_cfg.audio_loop_fix) /* W89: Xbox: nur DSBPLAY_LOOPING loopt */
-        vp->looping = (flags & DSBPLAY_LOOPING) ? 1 : 0;
-    else if (flags & DSBPLAY_LOOPING)
-        vp->looping = 1;
+    vp->looping = (flags & DSBPLAY_LOOPING) ? 1 : 0; /* W89: Xbox: nur DSBPLAY_LOOPING loopt */
     if (vp->data && vp->playhead >= vp->datalen && !vp->fifo_n)
         vp->playhead = 0; /* Re-Play nach Ende startet neu */
     if (!vp->playing) { /* W102: Filterzustand bei Neustart leeren */
@@ -950,8 +961,7 @@ void audio_set_pos(au32 v, au32 byteOff)
         uint64_t f;
         if (vp->fmt.tag == 105) {
             f = (uint64_t)byteOff / (36u * vp->fmt.ch) * 64;
-            if (g_cfg.audio_loop_fix) /* W89: Quell- -> Daten-Frames */
-                f = au_src_to_data_frames(vp, f);
+            f = au_src_to_data_frames(vp, f); /* W89: Quell- -> Daten-Frames */
         } else if (vp->fmt.align)
             f = (uint64_t)byteOff / vp->fmt.align * MIXRATE /
                 (vp->src_rate ? vp->src_rate : MIXRATE);
@@ -1243,7 +1253,7 @@ au32 audio_unlock(au32 v, au32 p1, au32 b1, au32 p2, au32 b2)
                 int tracked = 0; /* W83: Ring-Byte <-> FIFO-Frame bekannt */
                 uint64_t dbg_ao = 0; /* ISSUE-10 TEST */
                 au_lock();
-                if (g_cfg.audio_ring_clip && vp->kind == 1 && vp->buflen &&
+                if (vp->kind == 1 && vp->buflen &&
                     b1 == vp->lock_n1 && b2 == vp->lock_n2 &&
                     vp->lock_n1 + vp->lock_n2 > 0) {
                     au32 roff = i ? 0 : vp->lock_off;
@@ -1252,7 +1262,7 @@ au32 audio_unlock(au32 v, au32 p1, au32 b1, au32 p2, au32 b2)
                         (vp->ring_front % vp->buflen) + roff;
                     while (ao + vp->buflen <= vp->ring_front)
                         ao += vp->buflen;
-                    if (g_cfg.audio_bink_sync && g_cfg.audio_ring_overwrite &&
+                    if (g_cfg.audio_bink_sync &&
                         vp->create_ret == SBA(0x2435FCu) && vp->fmt.tag == 1 &&
                         vp->fmt.bits == 16 && vp->src_rate == MIXRATE &&
                         al == (au32)vp->fmt.ch * 2u &&
@@ -1287,8 +1297,7 @@ au32 audio_unlock(au32 v, au32 p1, au32 b1, au32 p2, au32 b2)
                         uint64_t ov = vp->ring_front - ao;
                         skip = ov > b ? b : (au32)ov;
                         skip &= (au32) ~(uint64_t)(al - 1);
-                        if (skip && g_cfg.audio_ring_overwrite &&
-                            ov <= vp->ring_contig)
+                        if (skip && ov <= vp->ring_contig)
                             au_ring_overwrite(vp, tmp, skip, ov);
                     }
                     if (skip && !vp->dbg_clip_bytes)
@@ -1350,13 +1359,13 @@ static void au_consume_packet(audio_voice_t *v, au32 pkt, const char *tag)
         return;
     if (!au_probe_read(pkt, f, sizeof f))
         return;
-    /* W34 (audio_process_async, nur Streams): Xbox-Vollzug - Daten sofort an
+    /* W34 (nur Streams): Xbox-Vollzug - Daten sofort an
      * die FIFO (nie abweisen: 3 Spiel-Slots <= MaxAttachedPackets), Status
      * PENDING, Vollzug (SUCCESS + Event) erst bei Echtzeit-Konsum durch den
      * Mixer. So findet die Spiel-Paketpumpe (0x109BF0) ruhende Slots
      * (alle PENDING -> return) statt endlos zu pumpen; der Audio-Thread
      * erreicht 0x109CC0, das die Drain-Flags +0x60 loescht. */
-    if (g_cfg.audio_process_async && v->kind == 2 && f[0] && f[1] &&
+    if (v->kind == 2 && f[0] && f[1] &&
         v->have_fmt) {
         uint8_t *tmp = (uint8_t *)malloc(f[1]);
         HANDLE hev = f[4] ? (HANDLE)krnl_event_host(f[4]) : NULL;
@@ -1433,28 +1442,12 @@ void audio_process(au32 v, au32 pInPkt, au32 pOutPkt)
 {
     audio_voice_t *vp = au_lookup(v);
     static au32 logged;
-    int spin = 0;
     /* (audio_pause_cap revertiert: t2 ruft Process nie, 93M->75M = Rauschen) */
     if (!vp)
         return;
     /* W34: Mit Async-Vollzug nimmt Process immer an (Xbox: 3 Slots <=
-     * MaxAttachedPackets; Pumpe ruht bei 3x PENDING). Die alte
-     * Sleep(10)x50-Backpressure (~0,5 s/Paket -> Audio-Thread erreicht
-     * 0x109CC0 nie -> 5,1-s-Ladepause) nur noch mit Schalter aus. */
-    if (!g_cfg.audio_process_async) {
-        /* Backpressure: Spiel nicht unbegrenzt puffern lassen (1,5 s), aber nie
-         * haengen (max ~0,5 s warten, dann trotzdem annehmen). */
-        while (spin < 50) {
-            au32 n;
-            au_lock();
-            n = vp->fifo_n;
-            au_unlock();
-            if (n < FIFO_CAP_FRAMES)
-                break;
-            Sleep(10);
-            spin++;
-        }
-    }
+     * MaxAttachedPackets; Pumpe ruht bei 3x PENDING; die alte Sleep(10)x50-
+     * Backpressure liess den Audio-Thread 0x109CC0 nie erreichen -> 5,1-s-Ladepause). */
     au_consume_packet(vp, pInPkt, "in");
     au_consume_packet(vp, pOutPkt, "out");
     au_ensure_thread();
@@ -1516,10 +1509,9 @@ static void au_apply_freq(audio_voice_t *vp, au32 hz)
     vp->src_rate = hz;
     if (vp->dec_rate) { /* A7B: Schritt relativ zur Dekodier-Rate */
         float st = (float)hz / (float)vp->dec_rate;
-        /* alt: 1/16..16. Mit XDK-Grenzen (188 Hz auf 11 025 Hz = 0,017) nur
-         * noch Schutz vor Unsinn (Raten 188..192000 -> 0,00098..1021). */
-        float lo = g_cfg.audio_freq_xdk ? (1.0f / 1024.0f) : 0.0625f;
-        float hi = g_cfg.audio_freq_xdk ? 1024.0f : 16.0f;
+        /* Mit XDK-Grenzen (188 Hz auf 11 025 Hz = 0,017) nur noch Schutz
+         * vor Unsinn (Raten 188..192000 -> 0,00098..1021). */
+        const float lo = 1.0f / 1024.0f, hi = 1024.0f;
         if (st < lo || st > hi) {
             st = st < lo ? lo : hi;
             vp->pd_clamp++;
@@ -1541,7 +1533,7 @@ void audio_set_frequency(au32 v, au32 hz)
         vp->pd_fmin = hz;
     if (hz > vp->pd_fmax)
         vp->pd_fmax = hz;
-    if (g_cfg.audio_freq_xdk) {
+    {
         /* W343 ISSUE-46: 0 = Original-Rate, sonst auf 188..191983 klemmen
          * (alt: unter 4000 Hz verworfen -> alte Tonhoehe blieb stehen). */
         if (hz == 0) {
@@ -1552,11 +1544,6 @@ void audio_set_frequency(au32 v, au32 hz)
             g_stat_freq_clamp++;
         }
         au_apply_freq(vp, hz);
-    } else if (hz >= 4000 && hz <= 192000) {
-        au_apply_freq(vp, hz);
-    } else {
-        vp->pd_drop++;
-        g_stat_freq_drop++;
     }
     au_unlock();
 }
@@ -1582,7 +1569,7 @@ void audio_set_notify(au32 v, au32 count, au32 pNotifies)
     HLOG_I("AUDIO v%u Notify: %u Positionen", vp->id, vp->nnotify);
 }
 
-/* W89 (audio_loop_fix): Quell-Samples -> Frames der dekodierten Daten. Die
+/* W89: Quell-Samples -> Frames der dekodierten Daten. Die
  * Daten liegen auf MIXRATE resampelt vor (Dekodier-Rate dec_rate), Loop-/
  * Positionsangaben des Spiels sind Quell-Bytes -> ohne Umrechnung spielte
  * ein 11025-Hz-Ton nur das erste Viertel (W89_a2: Loop 5056 von 20240). */
@@ -1607,15 +1594,13 @@ void audio_set_loop(au32 v, au32 start, au32 len)
             vp->loop_start = start / (36u * vp->fmt.ch) * 64;
             vp->loop_len = len / (36u * vp->fmt.ch) * 64;
         }
-        if (g_cfg.audio_loop_fix) {
+        {
             /* Xbox: SetLoopRegion legt nur die Region fest, geloopt wird
              * erst mit Play(DSBPLAY_LOOPING). Alt: jede Region = Schleife ->
              * das Spiel setzt sie bei JEDEM Ton (0x107C71) -> Einmal-Toene
              * (Schuesse, Treffer) loopten ewig (sfx_zuende=0, Clipping). */
             vp->loop_start = au_src_to_data_frames(vp, vp->loop_start);
             vp->loop_len = au_src_to_data_frames(vp, vp->loop_len);
-        } else {
-            vp->looping = vp->loop_len > 0;
         }
     }
     au_unlock();
@@ -1850,27 +1835,12 @@ void audio_set_pitch(au32 v, int pitch)
         vp->pd_lmax = pitch;
     vp->pd_np++;
     au_unlock();
-    if (g_cfg.audio_freq_xdk) {
-        /* W343 ISSUE-46: XDK-Pitchbereich -32768..8191 = 187,5..191983 Hz
-         * (W89-Klemme -98304..32767 lag ausserhalb, unten wurde verworfen). */
-        if (pitch < AU_XDK_PITCH_MIN)
-            pitch = AU_XDK_PITCH_MIN;
-        if (pitch > AU_XDK_PITCH_MAX)
-            pitch = AU_XDK_PITCH_MAX;
-    } else if (g_cfg.audio_pitch_range) {
-        /* W89: Das Spiel nutzt fuer 11025-Hz-Toene ~-8576..-9216 (11,3/10,1
-         * kHz); die alte Klemme -8192 (12 kHz) spielte sie bis 19 % zu hoch.
-         * Weite Klemme, die Frequenz wird unten auf 4..192 kHz begrenzt. */
-        if (pitch < -98304)
-            pitch = -98304;
-        if (pitch > 32767)
-            pitch = 32767;
-    } else {
-        if (pitch < -8192)
-            pitch = -8192;
-        if (pitch > 8192)
-            pitch = 8192;
-    }
+    /* W343 ISSUE-46: XDK-Pitchbereich -32768..8191 = 187,5..191983 Hz
+     * (W89-Klemme -98304..32767 lag ausserhalb, unten wurde verworfen). */
+    if (pitch < AU_XDK_PITCH_MIN)
+        pitch = AU_XDK_PITCH_MIN;
+    if (pitch > AU_XDK_PITCH_MAX)
+        pitch = AU_XDK_PITCH_MAX;
     f = exp((pitch / 4096.0) * log(2.0)) * 48000.0;
     if (hlog_throttle(&logged))
         HLOG_I("AUDIO v%u Pitch: %d -> %.0f Hz", vp->id, pitch, f);
@@ -1882,7 +1852,7 @@ void audio_set_pitch(au32 v, int pitch)
         if (req > vp->pd_fmax)
             vp->pd_fmax = req;
     }
-    if (g_cfg.audio_freq_xdk) {
+    {
         /* W343: direkt (gerundet, 187,5 -> 188), ohne Umweg ueber SetFrequency */
         au32 hz = (au32)(f + 0.5);
         if (hz < AU_XDK_FREQ_MIN)
@@ -1890,11 +1860,6 @@ void audio_set_pitch(au32 v, int pitch)
         if (hz > AU_XDK_FREQ_MAX)
             hz = AU_XDK_FREQ_MAX;
         au_apply_freq(vp, hz);
-    } else if (f >= 4000.0 && f <= 192000.0) {
-        au_apply_freq(vp, (au32)f); /* alt: wie audio_set_frequency(v, (au32)f) */
-    } else {
-        vp->pd_drop++;
-        g_stat_freq_drop++;
     }
     au_unlock();
 }
@@ -1923,8 +1888,8 @@ void audio_pitch_diag_log(void)
         v->pd_fmin = v->pd_fmax = 0;
         v->pd_drop = v->pd_clamp = v->pd_orig = 0;
     }
-    HLOG_I("DIAG(PITCH) summe: freq=%u verworfen=%u hz_geklemmt=%u schritt_geklemmt=%u xdk=%d",
-           g_stat_freq, g_stat_freq_drop, g_stat_freq_clamp, g_stat_step_clamp, g_cfg.audio_freq_xdk);
+    HLOG_I("DIAG(PITCH) summe: freq=%u verworfen=%u hz_geklemmt=%u schritt_geklemmt=%u",
+           g_stat_freq, g_stat_freq_drop, g_stat_freq_clamp, g_stat_step_clamp);
     au_unlock();
 }
 
@@ -2129,8 +2094,8 @@ void audio_log_stats(void)
     HLOG_I("AUDIO stats2: buf=%u str=%u bufplay=%u mixbin=%u freq=%u wa_under=%u",
            g_stat_buf, g_stat_str, g_stat_bufplay, g_stat_mixbin, g_stat_freq,
            g_stat_wa_under);
-    HLOG_I("AUDIO stats3 (W89): sfx_abgeschnitten=%u sfx_zuende=%u ithis_fix=%d",
-           g_stat_cut, g_stat_end, g_cfg.audio_ithis_fix);
+    HLOG_I("AUDIO stats3 (W89): sfx_abgeschnitten=%u sfx_zuende=%u",
+           g_stat_cut, g_stat_end);
     if (g_stat_ring_place || g_stat_ring_reset) /* ISSUE-10, nur nach Unterlauf/Reset */
         HLOG_I("AUDIO ISSUE-10: cursor_resets=%u verworfen=%llu ring_neu_beschrieben=%u",
                g_stat_ring_reset, (unsigned long long)g_stat_ring_drop, g_stat_ring_place);

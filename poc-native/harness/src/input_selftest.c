@@ -1,13 +1,12 @@
-/* input_selftest.c - Vergleichstest alt <-> neu + Gamepad-Logik (W76).
+/* input_selftest.c - Eingabeprofile + Gamepad-Logik (W76; W636: nur noch Profile).
  *
  * Bau: input_selftest.exe (s. CMakeLists, nur input_map.c + dieses File).
  *   input_selftest                 alle Pruefungen (Exit 0 = gruen)
  * Keine Umlaute in der Konsolenausgabe (Codepage-sicher).
  *
  * Teil 1: profiles/*.ini == eingebaute Profile (Datei gefunden?).
- * Teil 2: Legacy (imap_legacy_apply = shipped alter Code) vs. Profil
- *         (imap_profile_apply + keyboard_default) ueber alle Tasten,
- *         Kombinationen, Folgen und cfg-Varianten: 0 Abweichungen.
+ * Teil 2 (Vergleich Legacy <-> keyboard_default, 0 Abweichungen bis W636) entfaellt mit der
+ *         Legacy-Belegung; die frueheren Legacy-Faelle fahren keyboard_default (kb_apply).
  * Teil 3: Gamepad-Logik (xbox_pad_default) mit simulierten XInput-
  *         Zustaenden: Tabelle + Pruefung.
  * Teil 7 (W110 PEDAL-L): Slide-Step - LCtrl, Maus X1/X2, Pad BACK+LT.
@@ -53,8 +52,6 @@
 #include "input_despike.h" /* W439 */
 
 static int n_checks, n_fail;
-static long n_states;
-static long n_mismatch;
 
 #define CHECK(cond, ...) do { \
     n_checks++; \
@@ -111,220 +108,68 @@ static void fmt_blk(char *out, size_t n, const imap_block_t *b)
                 b->pedal_l, b->pedal_m, b->pedal_r, b->tuner, b->gear);
 }
 
-/* Ein Poll beidseitig fahren + vergleichen. */
-static void cmp_poll(imap_state_t *sl, imap_state_t *sp,
-                     const imap_profile_t *prof, imap_snap_t *snap,
-                     const char *tag)
+/* W636 INPUT-ONE: die feste Legacy-Belegung (imap_legacy_apply) ist entfernt. Die Faelle, die sie pruefend fuhren,
+ * fahren jetzt das Profil keyboard_default (eingebaut) - bis W636 bitgleich belegt (Teil 2 "Vergleich alt<->neu",
+ * 0 Abweichungen); Testketten nutzen es als festes Testprofil. */
+static imap_profile_t g_kb;
+static void kb_apply(imap_block_t *b, imap_state_t *st, const imap_snap_t *sn)
 {
-    imap_block_t bl, bp;
-    imap_legacy_apply(&bl, sl, snap);
-    imap_profile_apply(&bp, sp, prof, snap);
-    n_states++;
-    if (memcmp(&bl, &bp, sizeof bl) != 0) {
-        char a[160], b[160];
-        n_mismatch++;
-        if (n_mismatch <= 8) {
-            fmt_blk(a, sizeof a, &bl);
-            fmt_blk(b, sizeof b, &bp);
-            printf("DIFF %s f=%u\n  alt: %s\n  neu: %s\n", tag, snap->frame,
-                   a, b);
-        }
-    }
+    imap_profile_apply(b, st, &g_kb, sn);
 }
 
-/* Tasten-Universum der Legacy-Belegung + Virtuals + Maus-Synth. */
-static const int kCoreKeys[] = {
-    VK_RETURN, VK_SPACE, 'F', 'L', VK_TAB, 'M', 'Z', 'X', 'C', 'O',
-    'N', 'R', 'V', 'I', 'H', 'A', 'D', 'W', 'S', 'Q', 'E', 'T', 'G',
-    VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_SHIFT,
-    VK_LCONTROL, VK_RCONTROL, VK_CONTROL, /* W110: Slide-Step (nur links) */
-    VK_DELETE /* W436: Eject-Akkord Umschalt+Entf (W403) - Legacy == keyboard_default */
-};
-#define KCORE_N ((int)(sizeof kCoreKeys / sizeof kCoreKeys[0]))
-
-static int build_universe(int *out)
+/* ---- W680 INPUT-MENUSND: Menue-Navigation je Geraet ----
+ * Die Spielmenues lesen hoch/runter nur ueber den Sicht-Stick Y des SBC-Blocks (SB: Mapper-id 0x25 in 0xC7160/
+ * 0xC7350, Schwelle wie LoC 0x125F70: |Wert| > 0x40) und spielen den Cursorton im selben Zweig. Tastatur (default_full),
+ * Original-Controller (Report -> Block wie sbc_wire) und Pad (xbox_pad_default, rechter Stick) muessen dort denselben
+ * Wert liefern - dann loest jedes Geraet dieselben Spiel-Ereignisse und Toene aus. */
+static void run_w680_menu_cases(void)
 {
-    int n = 0, i;
-    for (i = 0; i < KCORE_N; i++)
-        out[n++] = kCoreKeys[i];
-    for (i = 0; i < 39; i++) out[n++] = 256 + i; /* bi-Virtuals */
-    for (i = 320; i <= 328; i++) out[n++] = i;   /* Maus-Synth (+X1/X2) */
-    return n;
-}
-
-static void run_compare(const imap_profile_t *prof)
-{
-    static const cfgvar_t vars[] = {
-        {1, 1, 0, 1, 4, 0, 0}, /* Default-cfg */
-        {0, 1, 0, 1, 4, 0, 0}, /* Toggle-Modus */
-        {1, 0, 0, 1, 4, 0, 0}, /* Maus analog aus */
-        {1, 1, 1, 1, 4, 0, 0}, /* Maus -> Sight */
-        {1, 1, 0, 0, 4, 0, 0}, /* Maustasten aus */
-        {0, 0, 1, 0, 4, 0, 0}, /* Toggle + Sight + Tasten aus */
-        {1, 1, 0, 1, 8, 1, 1}, /* sens 8 + invertiert */
-        {1, 1, 1, 1, 8, 1, 1}, /* dto. Sight */
-    };
-    int uni[128], nu, vi, i, j, k;
-    unsigned frame = 100;
-    nu = build_universe(uni);
-
-    for (vi = 0; vi < (int)(sizeof vars / sizeof vars[0]); vi++) {
-        const cfgvar_t *c = &vars[vi];
-        char tag[64];
-        _snprintf_s(tag, sizeof tag, _TRUNCATE, "v%d", vi);
-        /* A. Einzelne Tasten: down,down,down,up,down,up (Flanken!). */
-        for (i = 0; i < nu; i++) {
-            imap_state_t sl, sp;
-            imap_snap_t s;
-            static const int pat[6] = {1, 1, 1, 0, 1, 0};
-            imap_state_init(&sl);
-            imap_state_init(&sp);
-            for (k = 0; k < 6; k++) {
-                make_snap(&s, frame++, c);
-                if (pat[k]) set_keys(&uni[i], 1);
-                else set_keys(NULL, 0);
-                cmp_poll(&sl, &sp, prof, &s, tag);
-            }
-        }
-        /* B. Paare (Kern-Tasten): beide 2 Polls, dann loslassen. */
-        for (i = 0; i < KCORE_N; i++) {
-            for (j = i + 1; j < KCORE_N; j++) {
-                imap_state_t sl, sp;
-                imap_snap_t s;
-                int pair[2] = {uni[i], uni[j]};
-                imap_state_init(&sl);
-                imap_state_init(&sp);
-                make_snap(&s, frame++, c);
-                set_keys(pair, 2);
-                cmp_poll(&sl, &sp, prof, &s, tag);
-                make_snap(&s, frame++, c);
-                cmp_poll(&sl, &sp, prof, &s, tag);
-                make_snap(&s, frame++, c);
-                set_keys(NULL, 0);
-                cmp_poll(&sl, &sp, prof, &s, tag);
-            }
-        }
-        /* C. Pfeile+Shift-Tripel: alle 32 Teilmengen. */
-        {
-            static const int arr[5] = {
-                VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_SHIFT
-            };
-            for (i = 0; i < 32; i++) {
-                imap_state_t sl, sp;
-                imap_snap_t s;
-                int ks[5], n = 0;
-                for (k = 0; k < 5; k++) {
-                    if (i & (1 << k)) ks[n++] = arr[k];
-                }
-                imap_state_init(&sl);
-                imap_state_init(&sp);
-                make_snap(&s, frame++, c);
-                set_keys(ks, n);
-                cmp_poll(&sl, &sp, prof, &s, tag);
-                make_snap(&s, frame++, c);
-                cmp_poll(&sl, &sp, prof, &s, tag);
-            }
-        }
-        /* D. Gang/Tuner-Sweeps (Zustand laeuft weiter!). */
-        {
-            imap_state_t sl, sp;
-            imap_snap_t s;
-            static const int seq[] = {
-                'E', 'E', 'E', 'E', 'E', 'E', 'E', 'E',
-                'Q', 'Q', 'Q', 'Q', 'Q', 'Q', 'Q', 'Q',
-                'T', 'T', 'T', 'T', 'T', 'T', 'T', 'T',
-                'T', 'T', 'T', 'T', 'T', 'T',
-                'G', 'G', 'G', 'G', 'G', 'G', 'G', 'G',
-                'G', 'G', 'G', 'G', 'G', 'G'
-            };
-            imap_state_init(&sl);
-            imap_state_init(&sp);
-            for (i = 0; i < (int)(sizeof seq / sizeof seq[0]); i++) {
-                make_snap(&s, frame++, c);
-                set_keys(&seq[i], 1);
-                cmp_poll(&sl, &sp, prof, &s, tag);
-                make_snap(&s, frame++, c);
-                set_keys(NULL, 0);
-                cmp_poll(&sl, &sp, prof, &s, tag);
-            }
-        }
-        /* E. I/H-Folgen (Taster + Toggle). */
-        {
-            imap_state_t sl, sp;
-            imap_snap_t s;
-            static const int seq[][2] = {
-                {'I', -1}, {-1, -1}, {'I', -1}, {-1, -1},
-                {'H', -1}, {-1, -1}, {'H', -1}, {-1, -1},
-                {'I', 'H'}, {'I', 'H'}, {-1, -1}
-            };
-            imap_state_init(&sl);
-            imap_state_init(&sp);
-            for (i = 0; i < 11; i++) {
-                int ks[2], n = 0;
-                if (seq[i][0] >= 0) ks[n++] = seq[i][0];
-                if (seq[i][1] >= 0) ks[n++] = seq[i][1];
-                make_snap(&s, frame++, c);
-                set_keys(ks, n);
-                cmp_poll(&sl, &sp, prof, &s, tag);
-            }
-        }
-        /* F. Maus-Synth: Akku rauf/runter, mit Pfeil-Unterdrueckung. */
-        {
-            imap_state_t sl, sp;
-            imap_snap_t s;
-            imap_state_init(&sl);
-            imap_state_init(&sp);
-            for (k = 0; k < 40; k++) { /* +X-Anschlag */
-                int vk = 320;
-                make_snap(&s, frame++, c);
-                set_keys(&vk, 1);
-                cmp_poll(&sl, &sp, prof, &s, tag);
-            }
-            for (k = 0; k < 40; k++) { /* -X-Anschlag */
-                int vk = 321;
-                make_snap(&s, frame++, c);
-                set_keys(&vk, 1);
-                cmp_poll(&sl, &sp, prof, &s, tag);
-            }
-            for (k = 0; k < 30; k++) {
-                int vk = 322;
-                make_snap(&s, frame++, c);
-                set_keys(&vk, 1);
-                cmp_poll(&sl, &sp, prof, &s, tag);
-            }
-            for (k = 0; k < 30; k++) {
-                int vk = 323;
-                make_snap(&s, frame++, c);
-                set_keys(&vk, 1);
-                cmp_poll(&sl, &sp, prof, &s, tag);
-            }
-            { /* Pfeil schlaegt Maus (auch mit Shift auf Aiming). */
-                int ks1[2] = {320, VK_LEFT};
-                int ks2[3] = {320, VK_LEFT, VK_SHIFT};
-                int ks3[2] = {322, VK_UP};
-                make_snap(&s, frame++, c);
-                set_keys(ks1, 2);
-                cmp_poll(&sl, &sp, prof, &s, tag);
-                make_snap(&s, frame++, c);
-                set_keys(ks2, 3);
-                cmp_poll(&sl, &sp, prof, &s, tag);
-                make_snap(&s, frame++, c);
-                set_keys(ks3, 2);
-                cmp_poll(&sl, &sp, prof, &s, tag);
-            }
-            { /* Maustasten-Synth. */
-                int ks[3] = {324, 325, 326};
-                make_snap(&s, frame++, c);
-                set_keys(ks, 3);
-                cmp_poll(&sl, &sp, prof, &s, tag);
-            }
-            { /* Virtuals + echte Tasten gemischt. */
-                int ks[3] = {260, 261, 'I'};
-                make_snap(&s, frame++, c);
-                set_keys(ks, 3);
-                cmp_poll(&sl, &sp, prof, &s, tag);
-            }
-        }
+    imap_profile_t full, pad;
+    imap_block_t b;
+    imap_state_t st;
+    imap_snap_t sn;
+    cfgvar_t c = { 1, 0, 0, 0, 4, 0, 0 };
+    unsigned fr = 680000;
+    int dir;
+    printf("Teil W680: Menue-Navigation Tastatur = Original-Controller = Pad (Sicht-Stick Y)\n");
+    CHECK(imap_profile_load("default_full", &full) == 0, "W680 default_full.ini gefunden");
+    CHECK(imap_profile_load("xbox_pad_default", &pad) == 0, "W680 xbox_pad_default.ini gefunden");
+    for (dir = -1; dir <= 1; dir += 2) {
+        int kv = dir < 0 ? VK_UP : VK_DOWN;
+        int sv_kb, sv_sbc, sv_pad;
+        uint8_t raw[SBC_USB_IN_LEN], blk[24];
+        sbc_state_t ss;
+        /* Tastatur */
+        imap_state_init(&st);
+        make_snap(&sn, fr++, &c);
+        set_keys(&kv, 1);
+        imap_profile_apply(&b, &st, &full, &sn);
+        sv_kb = b.sight_y;
+        set_keys(NULL, 0);
+        /* Original-Controller: Sicht-Stick voll (Report-Byte 17 = High-Byte sight_y), Rest Ruhe */
+        memset(raw, 0, sizeof raw);
+        raw[0] = 0x00;
+        raw[1] = SBC_USB_IN_LEN;
+        raw[9] = 0x80;
+        raw[11] = 0x80;
+        raw[17] = (uint8_t)(dir < 0 ? 0x81 : 0x7F);
+        raw[25] = 8;
+        CHECK(sbc_usb_parse_report(raw, &ss) == SBC_OK && sbc_usb_state_to_block(&ss, blk) == SBC_OK,
+              "W680 SBC-Report -> Block (%s)", dir < 0 ? "hoch" : "runter");
+        sv_sbc = ((const imap_block_t *)blk)->sight_y;
+        /* Pad: rechter Stick voll (Profil invertiert Y: Stick hoch = Sicht hoch) */
+        imap_state_init(&st);
+        make_snap(&sn, fr++, &c);
+        sn.pad_present = 1;
+        sn.pad.ry = (int16_t)(dir < 0 ? 32767 : -32768);
+        imap_profile_apply(&b, &st, &pad, &sn);
+        sv_pad = b.sight_y;
+        CHECK(sv_kb == sv_sbc, "W680 %s: Tastatur sight_y=%d == Original-Controller %d", dir < 0 ? "hoch" : "runter",
+              sv_kb, sv_sbc);
+        CHECK(dir < 0 ? sv_kb < -0x40 : sv_kb > 0x40, "W680 %s: ueber der Menue-Schwelle 0x40 (%d)",
+              dir < 0 ? "hoch" : "runter", sv_kb);
+        CHECK(dir < 0 ? sv_pad < -0x40 : sv_pad > 0x40, "W680 %s: Pad sight_y=%d gleiche Richtung ueber der Schwelle",
+              dir < 0 ? "hoch" : "runter", sv_pad);
     }
 }
 
@@ -751,7 +596,7 @@ static unsigned lt_poll(imap_block_t *b, imap_state_t *st, imap_snap_t *sn, imap
     int k1[] = { '1' };
     unsigned chg;
     set_keys(key1 ? k1 : NULL, key1 ? 1 : 0);
-    imap_legacy_apply(b, st, sn);
+    kb_apply(b, st, sn);
     chg = imap_toggles_apply(b, st, sn);
     *refl = imap_loctog_step(t, v, &st->tog_latch, chg, &b->buttons[2]);
     return chg;
@@ -808,13 +653,13 @@ static void run_loctog_cases(void)
     make_snap(&sn, 1, &c);
     sn.replay_active = 0;
     set_keys(k1, 1);
-    imap_legacy_apply(&b, &st, &sn);
+    kb_apply(&b, &st, &sn);
     imap_toggles_apply(&b, &st, &sn);
     set_keys(NULL, 0);
-    imap_legacy_apply(&b, &st, &sn);
+    kb_apply(&b, &st, &sn);
     imap_toggles_apply(&b, &st, &sn);
     set_keys(k1, 1);
-    imap_legacy_apply(&b, &st, &sn);
+    kb_apply(&b, &st, &sn);
     imap_toggles_apply(&b, &st, &sn);
     CHECK(!(st.tog_latch & 1) && !(b.buttons[2] & 0x4), "Gegenprobe ohne Hilfe: zweiter Druck = AUS");
 
@@ -862,19 +707,19 @@ static void run_loctog_cases(void)
         for (k = 0; k < 5; k++) {
             keys[0] = '1' + k;
             set_keys(keys, 1);
-            imap_legacy_apply(&b, &st, &sn);
+            kb_apply(&b, &st, &sn);
             chg = imap_toggles_apply(&b, &st, &sn);
             refl = imap_loctog_step(&t, &v, &st.tog_latch, chg, &b.buttons[2]);
             CHECK(refl == (1u << k) && st.tog_latch == 0x1F && !(b.buttons[2] & (1u << (2 + k))),
                   "Schalter %d neu umgelegt", k + 1);
             set_keys(NULL, 0);
-            imap_legacy_apply(&b, &st, &sn);
+            kb_apply(&b, &st, &sn);
             imap_toggles_apply(&b, &st, &sn);
             imap_loctog_step(&t, &v, &st.tog_latch, 0, &b.buttons[2]);
         }
         for (k = 0; k < 5; k++) v.st[k] = 0;
         for (k = 0; k < 4; k++) {
-            imap_legacy_apply(&b, &st, &sn);
+            kb_apply(&b, &st, &sn);
             imap_toggles_apply(&b, &st, &sn);
             imap_loctog_step(&t, &v, &st.tog_latch, 0, &b.buttons[2]);
         }
@@ -897,15 +742,15 @@ static void run_realcases(const imap_profile_t *xbox)
     make_snap(&sn, 1, &c);
     sn.replay_active = 0;
     set_keys(k1, 1);
-    imap_legacy_apply(&b, &st, &sn);
+    kb_apply(&b, &st, &sn);
     chg = imap_toggles_apply(&b, &st, &sn);
     CHECK(chg == 1 && (b.buttons[2] & 0x4), "Taste 1 -> bi34 AN");
     set_keys(NULL, 0);
-    imap_legacy_apply(&b, &st, &sn);
+    kb_apply(&b, &st, &sn);
     chg = imap_toggles_apply(&b, &st, &sn);
     CHECK(chg == 0 && (b.buttons[2] & 0x4), "bi34 rastet nach Loslassen");
     set_keys(k15, 2);
-    imap_legacy_apply(&b, &st, &sn);
+    kb_apply(&b, &st, &sn);
     chg = imap_toggles_apply(&b, &st, &sn);
     CHECK(chg == 0x11 && !(b.buttons[2] & 0x4) && (b.buttons[2] & 0x40),
           "1+5: bi34 AUS, bi38 AN");
@@ -929,12 +774,12 @@ static void run_realcases(const imap_profile_t *xbox)
     sn.mouse_raw = 1;
     sn.raw_dx = 10;
     sn.raw_dy = -6;
-    imap_legacy_apply(&b, &st, &sn);
+    kb_apply(&b, &st, &sn);
     CHECK(b.aiming_x == 0x7F + 10 && b.aiming_y == 0x7F - 6,
           "Raw-Delta -> aim (%02X%02X)", b.aiming_x, b.aiming_y);
     sn.real_blocked = 1;
     sn.frame = 4;
-    imap_legacy_apply(&b, &st, &sn);
+    kb_apply(&b, &st, &sn);
     CHECK(b.aiming_x == 0x7F + 10 && b.aiming_y == 0x7F - 6,
           "gesperrt -> Akku unveraendert");
 
@@ -957,10 +802,10 @@ static void run_realcases(const imap_profile_t *xbox)
         for (i = 0; i < 8; i++) {
             na.frame = 10 + (unsigned)i;
             na.mouse_abs = 1;
-            imap_legacy_apply(&b, &sa, &na);
+            kb_apply(&b, &sa, &na);
             na.mouse_abs = 0;
             na.mouse_sens = 1;
-            imap_legacy_apply(&b, &sr, &na);
+            kb_apply(&b, &sr, &na);
             na.mouse_sens = 16;
         }
         CHECK(sa.m_ax == 0x7F + 2 && sa.m_ay == 0x7F - 2 &&
@@ -969,14 +814,14 @@ static void run_realcases(const imap_profile_t *xbox)
               sa.m_ax, sa.m_ay);
         CHECK(sr.m_ax == 0x7F && sr.m_ay == 0x7F,
               "relativ unveraendert: 8x1 Count (sens 1) = 0 (alt, bitgenau)");
-        CHECK(sa.m_aim_src == 3, "Legacy: Maus ist Quelle beider Achsen");
+        CHECK(sa.m_aim_src == 3, "keyboard_default: Maus ist Quelle beider Achsen");
         /* Pfeiltaste schlaegt die Maus -> Achse nicht vorsteuern. */
         {
             int kl[] = { VK_LEFT };
             set_keys(kl, 1);
             na.mouse_abs = 1;
             na.frame = 30;
-            imap_legacy_apply(&b, &sa, &na);
+            kb_apply(&b, &sa, &na);
             CHECK(sa.m_aim_src == 2 && b.aiming_x == 0x00,
                   "LEFT: aiming_x digital, nur Y von der Maus");
             set_keys(NULL, 0);
@@ -998,8 +843,7 @@ static void run_realcases(const imap_profile_t *xbox)
 }
 
 /* W110 PEDAL-L: Slide-Step (linkes Pedal) - LCtrl, Maus X1/X2,
- * Pad BACK+LT. Explizite Erwartungswerte (Teil 2 prueft zusaetzlich
- * Legacy<->Profil-Gleichheit ueber alle neuen Tasten). */
+ * Pad BACK+LT. Explizite Erwartungswerte. */
 static void run_pedal_cases(const imap_profile_t *kb,
                             const imap_profile_t *xbox)
 {
@@ -1015,13 +859,13 @@ static void run_pedal_cases(const imap_profile_t *kb,
     int kx1[] = { 327 }, kx2[] = { 328 };
 
     printf("Teil 7: W110 Pedal-L (Slide-Step)\n");
-    /* LCtrl -> pedal_l voll (Legacy + Profil). */
+    /* LCtrl -> pedal_l voll. */
     imap_state_init(&st);
     make_snap(&sn, fr++, &c);
     set_keys(kl, 1);
-    imap_legacy_apply(&b, &st, &sn);
+    kb_apply(&b, &st, &sn);
     CHECK(b.pedal_l == 0xFF && b.pedal_m == 0 && b.pedal_r == 0,
-          "Legacy LCtrl -> pedal_l 0xFF (ist %02X)", b.pedal_l);
+          "keyboard_default LCtrl -> pedal_l 0xFF (ist %02X)", b.pedal_l);
     imap_state_init(&st);
     make_snap(&sn, fr++, &c);
     set_keys(kl, 1);
@@ -1032,8 +876,8 @@ static void run_pedal_cases(const imap_profile_t *kb,
     imap_state_init(&st);
     make_snap(&sn, fr++, &c);
     set_keys(kr, 1);
-    imap_legacy_apply(&b, &st, &sn);
-    CHECK(b.pedal_l == 0, "Legacy RCtrl -> kein Slide (ist %02X)",
+    kb_apply(&b, &st, &sn);
+    CHECK(b.pedal_l == 0, "keyboard_default RCtrl -> kein Slide (ist %02X)",
           b.pedal_l);
     imap_state_init(&st);
     make_snap(&sn, fr++, &c);
@@ -1053,8 +897,8 @@ static void run_pedal_cases(const imap_profile_t *kb,
     imap_state_init(&st);
     make_snap(&sn, fr++, &c);
     set_keys(kx1, 1);
-    imap_legacy_apply(&b, &st, &sn);
-    CHECK(b.pedal_l == 0xFF, "Legacy X1 -> pedal_l 0xFF (ist %02X)",
+    kb_apply(&b, &st, &sn);
+    CHECK(b.pedal_l == 0xFF, "keyboard_default X1 -> pedal_l 0xFF (ist %02X)",
           b.pedal_l);
     imap_state_init(&st);
     make_snap(&sn, fr++, &c);
@@ -2403,18 +2247,18 @@ static void run_replayexit_cases(const imap_profile_t *kb, const imap_profile_t 
     s.frame = fr++;
     imap_profile_apply(&b, &st, &p, &s);
     CHECK((b.buttons[0] & 1u) == 0, "nomouse an: Testprofil Mausklick -> keine Hauptwaffe");
-    /* Legacy-Pfad (ohne Profil) */
+    /* keyboard_default (frueher Legacy-Pfad) */
     {
         imap_state_t lg;
         imap_state_init(&lg);
         s.bi0_nomouse = 0;
         s.frame = fr++;
-        imap_legacy_apply(&b, &lg, &s);
-        CHECK((b.buttons[0] & 1u) != 0, "Legacy nomouse aus: Mausklick -> Hauptwaffe");
+        kb_apply(&b, &lg, &s);
+        CHECK((b.buttons[0] & 1u) != 0, "keyboard_default nomouse aus: Mausklick -> Hauptwaffe");
         s.bi0_nomouse = 1;
         s.frame = fr++;
-        imap_legacy_apply(&b, &lg, &s);
-        CHECK((b.buttons[0] & 1u) == 0, "Legacy nomouse an: Mausklick -> keine Hauptwaffe");
+        kb_apply(&b, &lg, &s);
+        CHECK((b.buttons[0] & 1u) == 0, "keyboard_default nomouse an: Mausklick -> keine Hauptwaffe");
     }
     set_keys(NULL, 0);
 }
@@ -3835,8 +3679,8 @@ static void sa_poll(int path, const imap_profile_t *prof, imap_block_t *b, imap_
     make_snap(&sn, (*fr)++, c);
     sn.slide_assist = assist;
     set_keys(keys, n);
-    if (path) imap_profile_apply(b, st, prof, &sn);
-    else imap_legacy_apply(b, st, &sn);
+    (void)path; /* W636: nur noch der Profilweg */
+    imap_profile_apply(b, st, prof, &sn);
 }
 
 static void run_slide_assist_cases(const imap_profile_t *kb)
@@ -3848,8 +3692,8 @@ static void run_slide_assist_cases(const imap_profile_t *kb)
     int kla[] = { VK_LCONTROL, 'A' }, kl[] = { VK_LCONTROL }, ka[] = { 'A' }, kd[] = { 'D' }, kx1[] = { 327 };
     int path, i, ok;
     printf("Teil 27: W380 Ausweich-Hilfe (slide_assist)\n");
-    for (path = 0; path < 2; path++) {
-        const char *pn = path ? "Profil" : "Legacy";
+    for (path = 1; path < 2; path++) { /* W636: Legacy-Durchlauf (path 0) entfernt */
+        const char *pn = "Profil";
         /* Tipp 1 Poll Strg+A -> Pedal + links 8 Polls, danach los. */
         imap_state_init(&st);
         sa_poll(path, kb, &b, &st, &fr, &c, kla, 2, 8);
@@ -4384,13 +4228,13 @@ static void run_w394_preview_cases(void)
                             if (memcmp(&before, &sim, sizeof sim) != 0) nbad++; /* (b) */
                             chk = sim;
                             sn.raw_dx = pdx; sn.raw_dy = pdy;
-                            imap_legacy_apply(&b1, &chk, &sn);
+                            kb_apply(&b1, &chk, &sn);
                             if (chk.m_ax != prev.m_ax || chk.m_ay != prev.m_ay || chk.m_sx != prev.m_sx ||
                                 chk.m_sy != prev.m_sy || chk.m_fx != prev.m_fx || chk.m_fy != prev.m_fy) nbad++; /* (a) */
                         }
                         sn.raw_dx = pdx; sn.raw_dy = pdy; /* echter Poll holt alles genau einmal ab */
-                        imap_legacy_apply(&b1, &sim, &sn);
-                        imap_legacy_apply(&b2, &ref, &sn);
+                        kb_apply(&b1, &sim, &sn);
+                        kb_apply(&b2, &ref, &sn);
                         if (memcmp(&sim, &ref, sizeof sim) != 0 || memcmp(&b1, &b2, sizeof b1) != 0) nbad++; /* (c) */
                     }
                 }
@@ -4414,6 +4258,102 @@ static void run_w394_preview_cases(void)
     }
     CHECK(nbad == 0, "W394: %d Abweichungen in %d Vorschauen", nbad, nprev);
     printf("Teil 28: %d Vorschauen, %d Abweichungen\n", nprev, nbad);
+}
+
+/* Teil 38 (W634 LOC-LS-DIRECT): Vorschau der Profil-Abbildung je Bild = Achsen des naechsten Polls mit demselben
+ * Eingabestand (Maus-Deltas in Teilen, Tasten, Pad-Stick inkl. Arbitrierung, relativer Stick), ohne den Zustand zu
+ * veraendern. Profile default_full (Maus + Tasten) und xbox_pad_default (Maus + Pad + Tasten). */
+static void run_w634_profile_preview_cases(const imap_profile_t *kb, const imap_profile_t *xbox)
+{
+    static const int keyset[][2] = { {0, 0}, {VK_LEFT, 0}, {VK_RIGHT, VK_SHIFT}, {VK_UP, 0}, {VK_DOWN, VK_SHIFT} };
+    const imap_profile_t *pr[2];
+    int pi, sight, abs_m, rel, poll, part, nprev = 0, nbad = 0, nchg = 0;
+    uint32_t rnd = 777u;
+    printf("Teil 38: W634 Vorschau der Profil-Abbildung je Bild ...\n");
+    pr[0] = kb;
+    pr[1] = xbox;
+    for (pi = 0; pi < 2; pi++)
+        for (sight = 0; sight < 2; sight++)
+            for (abs_m = 0; abs_m < 2; abs_m++)
+                for (rel = 0; rel < 2; rel++) {
+                    imap_state_t sim, before;
+                    imap_snap_t sn;
+                    imap_block_t b;
+                    if (rel && pi == 0) continue; /* relativer Stick nur mit Pad-Quelle */
+                    imap_state_init(&sim);
+                    memset(&sn, 0, sizeof sn);
+                    memset(g_keys, 0, sizeof g_keys);
+                    sn.key = stub_key;
+                    sn.real_vk = w394_realvk;
+                    sn.mouse_aim = 1;
+                    sn.mouse_raw = 1;
+                    sn.mouse_live = 1;
+                    sn.mouse_abs = abs_m;
+                    sn.mouse_sight = sight;
+                    sn.mouse_sens = 4;
+                    sn.pad_axis_arb = 1;
+                    sn.pad_arb_dead = 8;
+                    sn.pad_mouse_wake = 3;
+                    sn.stick_aim = rel;
+                    sn.pad_present = pi == 1;
+                    for (poll = 0; poll < 300; poll++) {
+                        int pdx = 0, pdy = 0, nv[4], ks;
+                        imap_snap_t cur;
+                        rnd = rnd * 1664525u + 1013904223u;
+                        ks = (int)((rnd >> 8) % 5u);
+                        if ((poll % 7) != 0) ks = 0; /* meist ohne Taste (Maus/Pad gewinnt) */
+                        memset(g_keys, 0, sizeof g_keys);
+                        if (keyset[ks][0]) g_keys[keyset[ks][0]] = 1;
+                        if (keyset[ks][1]) g_keys[keyset[ks][1]] = 1;
+                        if (pi == 1) {
+                            rnd = rnd * 1664525u + 1013904223u;
+                            sn.pad.lx = (short)(((int)((rnd >> 8) % 65535u) - 32767) * ((poll / 25) & 1));
+                            rnd = rnd * 1664525u + 1013904223u;
+                            sn.pad.rx = (short)(((int)((rnd >> 8) % 65535u) - 32767) * ((poll / 40) & 1));
+                        }
+                        for (part = 0; part < 3; part++) { /* Deltas kommen in Teilen zwischen zwei Polls an */
+                            imap_state_t chk;
+                            rnd = rnd * 1664525u + 1013904223u;
+                            pdx += ((int)((rnd >> 8) % 31u) - 15) * ((poll / 13) & 1 ? 1 : 0);
+                            rnd = rnd * 1664525u + 1013904223u;
+                            pdy += (int)((rnd >> 8) % 21u) - 10;
+                            cur = sn;
+                            cur.frame = (unsigned)poll;
+                            cur.raw_dx = pdx;
+                            cur.raw_dy = pdy;
+                            before = sim;
+                            imap_profile_axes_preview(pr[pi], &sim, &cur, nv);
+                            nprev++;
+                            if (memcmp(&before, &sim, sizeof sim) != 0) nbad++; /* Zustand unberuehrt */
+                            chk = sim;
+                            {
+                                imap_snap_t c2 = cur;
+                                c2.frame = (unsigned)poll + 1u; /* der naechste Poll */
+                                imap_profile_apply(&b, &chk, pr[pi], &c2);
+                            }
+                            if (nv[0] != b.aiming_x || nv[1] != b.aiming_y || nv[2] != b.sight_x || nv[3] != b.sight_y) {
+                                if (nbad < 6)
+                                    printf("  W634 Abweichung p%d s%d a%d r%d poll %d: Vorschau %d,%d,%d,%d Poll %d,%d,%d,%d\n",
+                                           pi, sight, abs_m, rel, poll, nv[0], nv[1], nv[2], nv[3], b.aiming_x, b.aiming_y,
+                                           b.sight_x, b.sight_y);
+                                nbad++;
+                            }
+                        }
+                        sn.raw_dx = pdx;
+                        sn.raw_dy = pdy;
+                        sn.frame = (unsigned)poll + 1u;
+                        {
+                            static int last[4];
+                            imap_profile_apply(&b, &sim, pr[pi], &sn); /* echter Poll */
+                            if (last[0] != b.aiming_x || last[1] != b.aiming_y || last[2] != b.sight_x || last[3] != b.sight_y)
+                                nchg++; /* Achsen bewegt gegen den vorigen Poll */
+                            last[0] = b.aiming_x; last[1] = b.aiming_y; last[2] = b.sight_x; last[3] = b.sight_y;
+                        }
+                    }
+                }
+    CHECK(nbad == 0, "W634: %d Abweichungen in %d Profil-Vorschauen", nbad, nprev);
+    CHECK(nchg > 100, "W634: Eingaben bewegen die Achsen (%d Polls mit Aenderung)", nchg);
+    printf("Teil 38: %d Profil-Vorschauen, %d Abweichungen, %d Polls mit Aenderung\n", nprev, nbad, nchg);
 }
 
 /* Teil 30 (W403 LAUNCHER-R1-POLISH): Eject (bi3) hat in beiden Standardprofilen Umschalt+Entf (Akkord gegen
@@ -4459,31 +4399,10 @@ static void run_w403_eject_cases(const imap_profile_t *kb, const imap_profile_t 
             CHECK((b.buttons[0] & (1u << 3)) != 0, "w403: xbox BACK+Y -> Eject (btn=%04X)", b.buttons[0]);
         }
     }
-    { /* W436 LOC-EJECT (#76): Standardbelegung ohne Profil (Legacy) - der Launcher zeigt dafuer keyboard_default */
-        cfgvar_t c = { 1, 1, 0, 1, 4, 0, 0 };
-        imap_snap_t s;
-        imap_state_init(&st);
-        make_snap(&s, fr++, &c);
-        set_keys(k_sd, 3);
-        imap_legacy_apply(&b, &st, &s);
-        CHECK(b.buttons[0] == (1u << 3) && b.buttons[1] == 0 && b.buttons[2] == 0 && b.pedal_l == 0,
-              "w436: Legacy Umschalt+Entf -> nur Eject (btn=%04X %04X %04X pedal=%u)", b.buttons[0], b.buttons[1],
-              b.buttons[2], b.pedal_l);
-        make_snap(&s, fr++, &c);
-        set_keys(k_d, 1);
-        imap_legacy_apply(&b, &st, &s);
-        CHECK(!(b.buttons[0] & (1u << 3)), "w436: Legacy Entf allein -> kein Eject (btn=%04X)", b.buttons[0]);
-        make_snap(&s, fr++, &c);
-        set_keys(k_s, 2);
-        imap_legacy_apply(&b, &st, &s);
-        CHECK(b.buttons[0] == 0 && b.buttons[1] == 0 && b.buttons[2] == 0,
-              "w436: Legacy Umschalt allein -> keine Taste (btn=%04X)", b.buttons[0]);
-        set_keys(NULL, 0);
-    }
 }
 
 /* Teil 32 (W436 LOC-EJECT, GitHub #76): Eject per Kombination bis ins Rollback-Eingabewort. Kette: Umschalt+Entf
- * (Legacy, keyboard_default, default_full) bzw. Pad BACK+Y -> SBC-Block bi3 -> Eingabesatz wie FUN_0001CAE0 (LoC,
+ * (keyboard_default, default_full) bzw. Pad BACK+Y -> SBC-Block bi3 -> Eingabesatz wie FUN_0001CAE0 (LoC,
  * Ghidra nur gelesen: Knopf 0..3 -> Byte 0 Bit 0..3, Eject = 0x08) -> eigener Rahmen der Eingabeschicht (loc_rbi.c)
  * -> Paket -> Entnahme beim Mitspieler. Druck genau einen Tick (eigener Rahmen q = 6 -> Slot q - P0 + D = 4).
  * a) Paket rechtzeitig: Slot 4 traegt 0x08, kein anderer Slot. b) Paket kommt erst nach Slot 6: der Mitspieler hat
@@ -4564,7 +4483,7 @@ static void run_w436_eject_chain(const imap_profile_t *kb, const imap_profile_t 
     imap_state_t st;
     imap_snap_t s;
     imap_block_t b[4];
-    static const char *const nm[4] = { "Legacy Umschalt+Entf", "keyboard_default Umschalt+Entf",
+    static const char *const nm[4] = { "keyboard_default (direkt) Umschalt+Entf", "keyboard_default Umschalt+Entf",
                                        "default_full Umschalt+Entf", "xbox_pad_default BACK+Y" };
     char why[96];
     int i, late, rc;
@@ -4572,7 +4491,7 @@ static void run_w436_eject_chain(const imap_profile_t *kb, const imap_profile_t 
     imap_state_init(&st);
     make_snap(&s, 1, &c);
     set_keys(k_sd, 3);
-    imap_legacy_apply(&b[0], &st, &s);
+    kb_apply(&b[0], &st, &s);
     imap_state_init(&st);
     w365_apply(kb, &b[1], &st, k_sd, 3, 0, 2);
     rc = imap_profile_load("default_full", &full);
@@ -4613,7 +4532,7 @@ static void run_w396_center_cases(void)
     sn.mouse_sens = 16;
     sn.raw_dx = 40;
     sn.raw_dy = -30;
-    imap_legacy_apply(&b, &st, &sn);
+    kb_apply(&b, &st, &sn);
     CHECK(b.sight_x > 25 && b.sight_y < -25, "W396: Maus -> Sicht vor dem Zentrieren: %d,%d", b.sight_x, b.sight_y);
     st.m_ax = 0x20;
     st.m_fx = 0.5f;
@@ -4621,7 +4540,7 @@ static void run_w396_center_cases(void)
     CHECK(st.m_sx == 0 && st.m_sy == 0 && st.m_ax == 0x7F && st.m_ay == 0x7F && st.m_fx == 0.0f && st.m_fy == 0.0f,
           "W396: Mitte: s %d,%d a %d,%d", st.m_sx, st.m_sy, st.m_ax, st.m_ay);
     sn.raw_dx = sn.raw_dy = 0;
-    imap_legacy_apply(&b, &st, &sn);
+    kb_apply(&b, &st, &sn);
     CHECK(b.sight_x == 0 && b.sight_y == 0, "W396: Sicht nach dem Zentrieren in Ruhe: %d,%d", b.sight_x, b.sight_y);
 }
 
@@ -4855,10 +4774,9 @@ static void run_w438_loc_pad_cases(void)
     imap_profile_t full, kb, p;
     int rc;
     printf("Teil 33: W438 LoC-Menue-Pad aus dem Profil\n");
-    /* Legacy (kein Profil, Testketten): unveraendert Enter = START, SPACE = A, Backspace = B */
-    CHECK(w438_bits(NULL, VK_RETURN, 0) == IMAP_LPAD_START, "w438: Legacy Enter = START");
-    CHECK(w438_bits(NULL, VK_SPACE, 0) == IMAP_LPAD_A, "w438: Legacy SPACE = A");
-    CHECK(w438_bits(NULL, VK_BACK, 0) == IMAP_LPAD_B, "w438: Legacy Backspace = B");
+    /* W636: ohne Profil (nicht geladen) nichts - die feste Legacy-Belegung gibt es nicht mehr; keyboard_default unten */
+    CHECK(w438_bits(NULL, VK_RETURN, 0) == 0 && w438_bits(NULL, VK_SPACE, 0) == 0 && w438_bits(NULL, VK_BACK, 0) == 0,
+          "w438: ohne Profil kein Pad-Knopf");
     CHECK(imap_loc_pad_bits(NULL, NULL, NULL) == 0, "w438: ohne Tastenfunktion nichts");
     rc = imap_profile_load("default_full", &full);
     CHECK(rc == 0, "w438: default_full geladen (rc=%d)", rc);
@@ -4925,12 +4843,12 @@ static int w437_neutral_run(const imap_profile_t *prof, int block, unsigned *has
         memset(&ba, 0, sizeof ba);
         set_keys(keys, (int)(sizeof keys / sizeof keys[0]));
         if (prof) imap_profile_apply(&ba, &sa, prof, &s);
-        else imap_legacy_apply(&ba, &sa, &s);
+        else kb_apply(&ba, &sa, &s);
         make_snap(&e, 5000u + (unsigned)f, &cv);
         memset(&bb, 0, sizeof bb);
         set_keys(NULL, 0);
         if (prof) imap_profile_apply(&bb, &sb, prof, &e);
-        else imap_legacy_apply(&bb, &sb, &e);
+        else kb_apply(&bb, &sb, &e);
         same &= memcmp(&ba, &bb, sizeof ba) == 0;
         for (i = 0; i < sizeof ba; i++) h = (h ^ ((const uint8_t *)&ba)[i]) * 16777619u;
     }
@@ -4954,7 +4872,7 @@ static void run_w437_chat_cases(void)
         CHECK(!w437_neutral_run(&full, 0, NULL), "w437: Gegenprobe ohne Chatzeile - dieselbe Eingabe wirkt");
     }
     CHECK(w437_neutral_run(NULL, 1, NULL) && !w437_neutral_run(NULL, 0, NULL),
-          "w437: Legacy - offene Chatzeile = keine Eingabe, Gegenprobe wirkt");
+          "w437: keyboard_default - offene Chatzeile = keine Eingabe, Gegenprobe wirkt");
     rc = imap_profile_load("keyboard_default", &kb);
     CHECK(rc >= 0 && kb.chat_set == 0 && kb.chat.n == 0,
           "w437: keyboard_default (Enter = START) ohne Zeile -> keine Chat-Taste (kein Konflikt)");
@@ -5280,7 +5198,7 @@ int main(int argc, char **argv)
               "W424 fnv64");
     }
 
-    printf("input_selftest: Vergleich alt<->neu + Gamepad-Logik\n");
+    printf("input_selftest: Eingabeprofile + Gamepad-Logik\n");
 
     /* Teil 1: Datei == eingebaut (Datei muss gefunden werden). */
     rc_kb = imap_profile_load("keyboard_default", &kb_file);
@@ -5305,12 +5223,7 @@ int main(int argc, char **argv)
     CHECK(kb_in.has_pad == 0, "keyboard_default ohne Pad");
     CHECK(xbox_in.has_pad == 1, "xbox_pad_default mit Pad");
 
-    /* Teil 2: bitgenau-Vergleich (mit Datei-Profil, falls da). */
-    printf("Teil 2: Vergleich alt<->neu ...\n");
-    run_compare(rc_kb == 0 ? &kb_file : &kb_in);
-    printf("Teil 2: %ld Zustaende, %ld Abweichungen\n", n_states,
-           n_mismatch);
-    CHECK(n_mismatch == 0, "0 Abweichungen alt<->neu");
+    g_kb = kb_in; /* W636: Profil keyboard_default fuer die frueheren Legacy-Faelle */
 
     /* Teil 3: Gamepad-Logik. */
     run_padcases(rc_xbox == 0 ? &xbox_file : &xbox_in);
@@ -5318,6 +5231,7 @@ int main(int argc, char **argv)
     /* Teil 4: W79 INPUT-REAL. */
     run_realcases(rc_xbox == 0 ? &xbox_file : &xbox_in);
     run_loctog_cases(); /* Teil 4b: W451 */
+    run_w680_menu_cases(); /* W680: Menue-Navigation je Geraet */
 
     /* Teil 6: W92 INPUT-TAPS. */
     run_tapcases();
@@ -5378,6 +5292,7 @@ int main(int argc, char **argv)
     run_w439_despike_cases(); /* Teil 35: W439 */
     run_w441_loc_autogear_cases(); /* Teil 36: W441 */
     run_w457_replay_cases(rc_kb == 0 ? &kb_file : &kb_in, rc_xbox == 0 ? &xbox_file : &xbox_in); /* Teil 37: W457 */
+    run_w634_profile_preview_cases(rc_kb == 0 ? &kb_file : &kb_in, rc_xbox == 0 ? &xbox_file : &xbox_in); /* Teil 38: W634 */
 
     printf("selftest: %d checks, %d failed\n", n_checks, n_fail);
     return n_fail ? 1 : 0;

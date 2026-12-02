@@ -944,6 +944,193 @@ int ld_pkg_build(const char *client_dir, const char *packs_json, ld_pkg_t *r)
 }
 
 /* ------------------------------------------------------------------ */
+/* W644 EXIT-WATCH: Ende des Spiels ohne eigenen Bericht                */
+/* ------------------------------------------------------------------ */
+const char *ld_exit_meaning(unsigned long code)
+{
+    switch (code) {
+    case 0: case 2: case 5: case 8: return NULL; /* geordnet bzw. Startfehler mit eigener Meldung (W231) */
+    case 1: return "ended from outside (Task Manager / taskkill) or by the client's own crash handler";
+    case 3: return "fatal C runtime error (abort, invalid parameter, pure virtual call) or a game panic";
+    case 4: case 7: case 9: case 14: return "the client stopped itself after a fatal error (see log_tail.txt)";
+    case 16: return "the graphics device was lost (driver reset or GPU removed)";
+    case 39: return "Line of Contact network session ended after an exception in game code";
+    case 0xC0000005ul: return "access violation (memory error) that bypassed the crash handler";
+    case 0xC00000FDul: return "stack overflow";
+    case 0xC0000374ul: return "heap corruption detected by Windows";
+    case 0xC0000409ul:
+        return "fail-fast exit (security check, fatal C runtime error, or a driver/system component ending the "
+               "process); in-process crash handlers never see this kind of end";
+    case 0xC0000602ul: return "fail-fast exception raised by a system or driver component";
+    case 0xC0000017ul: case 0xC000012Dul: case 0xC000009Aul: return "out of memory";
+    case 0xCFFFFFFFul: return "usually: closed by Windows after the window stopped responding (\"Close the program\")";
+    case 0x40010004ul: return "terminated by a debugger";
+    default: return "unknown exit code";
+    }
+}
+
+static BOOL CALLBACK lw_find(HWND h, LPARAM lp)
+{
+    ld_watch_t *w = (ld_watch_t *)lp;
+    DWORD pid = 0;
+    wchar_t cls[32];
+    GetWindowThreadProcessId(h, &pid);
+    if (pid != w->pid || !GetClassNameW(h, cls, 32) || wcscmp(cls, L"SB_NATIVE") != 0) { return TRUE; }
+    w->hwnd = h;
+    return FALSE;
+}
+
+void ld_watch_begin(ld_watch_t *w, void *proc, const char *crash_dir)
+{
+    sb_crash_ent_t l[1];
+    memset(w, 0, sizeof *w);
+    w->proc = proc;
+    w->pid = proc ? GetProcessId((HANDLE)proc) : 0;
+    w->t0 = GetTickCount64();
+    if (crash_dir && crash_dir[0] && sb_diag_crash_list(crash_dir, l, 1) == 1) {
+        strcpy_s(w->since, sizeof w->since, l[0].name);
+    }
+}
+
+void ld_watch_tick(ld_watch_t *w)
+{
+    unsigned long long now = GetTickCount64();
+    if (!w->pid) { return; }
+    if (w->hwnd && !IsWindow((HWND)w->hwnd)) { w->hwnd = NULL; }
+    if (!w->hwnd) { EnumWindows(lw_find, (LPARAM)w); }
+    if (!w->hwnd) { return; }
+    w->x.win_seen = 1;
+    w->x.iconic_end = IsIconic((HWND)w->hwnd) ? 1 : 0;
+    if (IsHungAppWindow((HWND)w->hwnd)) { /* Windows: seit >= 5 s keine Nachrichten abgeholt */
+        unsigned s;
+        if (!w->hung_t0) { w->hung_t0 = now; }
+        s = (unsigned)((now - w->hung_t0) / 1000u) + 5u;
+        if (s > w->x.hung_s) { w->x.hung_s = s; }
+        w->x.hung_end = 1;
+    } else {
+        w->hung_t0 = 0;
+        w->x.hung_end = 0;
+    }
+}
+
+static void lx_window_line(const ld_exit_t *x, char *o, size_t cap)
+{
+    if (!x->win_seen) {
+        strcpy_s(o, cap, "window: not seen (the game ended before its window appeared, or the launcher was not watching)");
+    } else if (x->hung_end) {
+        _snprintf_s(o, cap, _TRUNCATE, "window: NOT RESPONDING at the end, for at least %u s (Windows check, every second); %s",
+                    x->hung_s, x->iconic_end ? "minimized" : "not minimized");
+    } else if (x->hung_s) {
+        _snprintf_s(o, cap, _TRUNCATE, "window: responding at the last check (1 s before the end); earlier not responding for "
+                    "up to %u s; %s", x->hung_s, x->iconic_end ? "minimized" : "not minimized");
+    } else {
+        _snprintf_s(o, cap, _TRUNCATE, "window: responding at the last check (1 s before the end), never reported as not "
+                    "responding; %s", x->iconic_end ? "minimized" : "not minimized");
+    }
+}
+
+int ld_exit_report(const char *client_dir, const char *crash_dir, const char *logs_dir, const char *data_dir,
+                   const char *since, const ld_exit_t *x, char *name, size_t cap)
+{
+    const char *m = ld_exit_meaning(x->code);
+    char wl[300], d[LD_P], p[LD_P], stamp[32], *txt;
+    sb_crash_ent_t l[1];
+    SYSTEMTIME lt;
+    roots_t rt;
+    unsigned k;
+    size_t tcap = 160 * 1024;
+    int ok;
+    if (name && cap) { name[0] = '\0'; }
+    if (!m) { return 0; }
+    if (!crash_dir || !crash_dir[0]) { return -1; }
+    lx_window_line(x, wl, sizeof wl);
+    GetLocalTime(&lt);
+    txt = (char *)malloc(tcap);
+    if (!txt) { return -1; }
+    /* Zaehlender Bericht des Clients aus dieser Sitzung (Absturz, Haenger ohne Erholung)? Dann nur das Ende
+     * nachtragen. Eine gefangene erste Chance bzw. ein erholter Haenger erklaert das Ende nicht -> eigener Bericht. */
+    if (sb_diag_crash_list(crash_dir, l, 1) == 1 && (!since || strcmp(l[0].name, since) > 0) &&
+        sb_diag_crash_counts(&l[0])) {
+        _snprintf_s(txt, tcap, _TRUNCATE,
+                    "Steelbound process end (W644, written by the launcher after the game ended)\r\n"
+                    "created: %04u-%02u-%02u %02u:%02u:%02u (local time)\r\n"
+                    "exit code: 0x%08lX (%lu) - %s\r\n%s\r\nrun time: %u s\r\n",
+                    lt.wYear, lt.wMonth, lt.wDay, lt.wHour, lt.wMinute, lt.wSecond, x->code, x->code, m, wl, x->run_s);
+        _snprintf_s(p, sizeof p, _TRUNCATE, "%s\\%s\\exit.txt", crash_dir, l[0].name);
+        ok = wr_file(p, txt, strlen(txt));
+        free(txt);
+        if (name && cap) { strcpy_s(name, cap, l[0].name); }
+        return ok ? 2 : -1;
+    }
+    _snprintf_s(stamp, sizeof stamp, _TRUNCATE, "%04u%02u%02u-%02u%02u%02u", lt.wYear, lt.wMonth, lt.wDay, lt.wHour,
+                lt.wMinute, lt.wSecond);
+    lcfg_mkdir_p(crash_dir);
+    for (k = 0; k < 100; k++) { /* wie der Client (sb_crash.c new_dir) */
+        wchar_t wd[LD_P];
+        if (k == 0) { _snprintf_s(d, sizeof d, _TRUNCATE, "%s\\%s-crash", crash_dir, stamp); }
+        else { _snprintf_s(d, sizeof d, _TRUNCATE, "%s\\%s-%03u-crash", crash_dir, stamp, k); }
+        if (!u8_to_w(d, wd, LD_P)) { k = 100; break; }
+        if (CreateDirectoryW(wd, NULL)) { break; }
+        if (GetLastError() != ERROR_ALREADY_EXISTS) { k = 100; break; }
+    }
+    if (k >= 100) { free(txt); return -1; }
+    roots_init(&rt, client_dir, data_dir);
+    _snprintf_s(txt, tcap, _TRUNCATE,
+                "Steelbound exit report (W644, written by the launcher after the game ended)\r\n"
+                "status: fatal\r\n"
+                "created: %04u-%02u-%02u %02u:%02u:%02u (local time)\r\n"
+                "reason: the game process ended unexpectedly - exit code 0x%08lX (%lu): %s\r\n"
+                "game: %s\r\n"
+                "run time: %u s\r\n"
+                "%s\r\n"
+                "client report: none - the game ended before its own crash handler could write one, or the end bypassed it\r\n"
+                "\r\n[files]\r\n"
+                "info.txt = this file; log_tail.txt = end of the client log (input lines removed); status.txt\r\n"
+                "Nothing has been uploaded. User name, computer name and paths are replaced.\r\n",
+                lt.wYear, lt.wMonth, lt.wDay, lt.wHour, lt.wMinute, lt.wSecond, x->code, x->code, m,
+                x->game ? "Line of Contact" : "Steel Battalion", x->run_s, wl);
+    sb_diag_sanitize(txt, tcap, rt.r, rt.n);
+    _snprintf_s(p, sizeof p, _TRUNCATE, "%s\\info.txt", d);
+    ok = wr_file(p, txt, strlen(txt));
+    _snprintf_s(p, sizeof p, _TRUNCATE, "%s\\status.txt", d);
+    ok = wr_file(p, "fatal", 5) && ok;
+    { /* Ende des Client-Logs (wie sb_crash.c write_tail): ohne Eingabe-Zeilen, bereinigt */
+        unsigned len = 0;
+        int cut = 0, dropped, lines = 0;
+        char *b = NULL, *s;
+        if (logs_dir && logs_dir[0]) {
+            _snprintf_s(p, sizeof p, _TRUNCATE, "%s\\sb_harness.log", logs_dir);
+            b = rd_file(p, 128u * 1024u, 64u * 1024u, &len, &cut);
+        }
+        if (b) {
+            if (cut && (s = strchr(b, '\n')) != NULL) { memmove(b, s + 1, strlen(s + 1) + 1); }
+            dropped = sb_diag_drop_input_lines(b);
+            sb_diag_sanitize(b, (size_t)len + 64u * 1024u, rt.r, rt.n);
+            for (s = b; *s; s++) { lines += *s == '\n'; }
+            _snprintf_s(txt, tcap, _TRUNCATE,
+                        "# end of the client log (%d lines; %d input lines removed; user/computer name and paths replaced)\r\n",
+                        lines, dropped);
+            _snprintf_s(p, sizeof p, _TRUNCATE, "%s\\log_tail.txt", d);
+            {
+                FILE *f = NULL;
+                if (u8_fopen_s(&f, p, "wb") == 0 && f) {
+                    fwrite(txt, 1, strlen(txt), f);
+                    fwrite(b, 1, strlen(b), f);
+                    fclose(f);
+                }
+            }
+            free(b);
+        }
+    }
+    free(txt);
+    if (name && cap) {
+        const char *bn = strrchr(d, '\\');
+        strcpy_s(name, cap, bn ? bn + 1 : d);
+    }
+    return ok ? 1 : -1;
+}
+
+/* ------------------------------------------------------------------ */
 /* Selbsttests                                                         */
 /* ------------------------------------------------------------------ */
 static int mk_crash(const char *root, const char *name, const char *status, int recovered)
@@ -1037,6 +1224,187 @@ static int mem_has(const unsigned char *b, unsigned n, const char *s)
         if (memcmp(b + i, s, l) == 0) { return 1; }
     }
     return 0;
+}
+
+/* W644: Hilfsfenster fuer den Fall "reagiert nicht" - unsichtbar (nie gezeigt, kein Fokus), Klasse wie der Client,
+ * holt nach dem Anlegen ~8 s keine Nachrichten ab. */
+static volatile LONG g_xt_ready;
+static DWORD WINAPI xt_hung_thread(LPVOID p)
+{
+    WNDCLASSW wc;
+    HWND h;
+    MSG msg;
+    (void)p;
+    memset(&wc, 0, sizeof wc);
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"SB_NATIVE";
+    RegisterClassW(&wc);
+    h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"SB_NATIVE", L"w644 test", WS_POPUP, -32000, -32000, 8, 8,
+                        NULL, NULL, wc.hInstance, NULL);
+    PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE);
+    InterlockedExchange(&g_xt_ready, h ? 1 : -1);
+    Sleep(8000); /* "haengt": keine Nachrichten */
+    if (h) {
+        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) { DispatchMessageW(&msg); }
+        DestroyWindow(h);
+    }
+    UnregisterClassW(L"SB_NATIVE", wc.hInstance);
+    return 0;
+}
+
+static int xt_has(const char *dir, const char *name, const char *file, const char *needle)
+{
+    char p[LD_P];
+    unsigned len = 0;
+    char *b;
+    int r;
+    _snprintf_s(p, sizeof p, _TRUNCATE, "%s\\%s\\%s", dir, name, file);
+    b = rd_file(p, 0, 0, &len, NULL);
+    if (!b) { return 0; }
+    r = !needle || strstr(b, needle) != NULL;
+    free(b);
+    return r;
+}
+
+/* W644 EXIT-WATCH: Bedeutung, kein Bericht bei geordnetem Ende, eigener Bericht bei hartem Abbruch (Fenster haengt,
+ * minimiert, Log-Ende ohne Eingabe-Zeilen, Pfade ersetzt), exit.txt im Bericht des Clients, erholte erste Chance
+ * erklaert nichts, echter Kindprozess mit Exitcode 0xC0000409, Fenster "reagiert nicht" live erkannt. */
+static void ld_exit_selftest(const char *root, int *pass, int *fail)
+{
+    char crash[LD_P], logs[LD_P], client[LD_P], data[LD_P], p[LD_P], nm[64] = "", why[300] = "", lg[1400];
+    sb_crash_ent_t e;
+    ld_exit_t x;
+    int ok = 1, r;
+    _snprintf_s(data, sizeof data, _TRUNCATE, "%s\\xdata", root);
+    _snprintf_s(crash, sizeof crash, _TRUNCATE, "%s\\crash", data);
+    _snprintf_s(logs, sizeof logs, _TRUNCATE, "%s\\logs", data);
+    _snprintf_s(client, sizeof client, _TRUNCATE, "%s\\xclient", root);
+    lcfg_mkdir_p(crash);
+    lcfg_mkdir_p(logs);
+    lcfg_mkdir_p(client);
+    _snprintf_s(lg, sizeof lg, _TRUNCATE,
+                "[ 1.000] [INFO ] [T0001] VERSION: test\r\n[ 2.000] [INFO ] [T0001] INPUT key 0x41 down\r\n"
+                "[ 3.000] [INFO ] [T0001] GAME: bild aus %s\\out\\x.png\r\n[ 4.000] [INFO ] [T0002] letzte Zeile\r\n", client);
+    _snprintf_s(p, sizeof p, _TRUNCATE, "%s\\sb_harness.log", logs);
+    wr_file(p, lg, strlen(lg));
+    memset(&x, 0, sizeof x);
+    if (ld_exit_meaning(0) || ld_exit_meaning(2) || ld_exit_meaning(5) || ld_exit_meaning(8) || !ld_exit_meaning(1) ||
+        !strstr(ld_exit_meaning(0xC0000409ul), "fail-fast") || !strstr(ld_exit_meaning(0xCFFFFFFFul), "stopped responding")) {
+        ok = 0;
+        strcpy_s(why, sizeof why, "Bedeutung der Exitcodes");
+    }
+    if (ok && ((r = ld_exit_report(client, crash, logs, data, "", &x, nm, sizeof nm)) != 0 ||
+               sb_diag_crash_list(crash, &e, 1) != 0)) {
+        ok = 0;
+        _snprintf_s(why, sizeof why, _TRUNCATE, "geordnetes Ende (0) schrieb etwas (r=%d)", r);
+    }
+    if (ok) { /* harter Abbruch, Fenster haengt + minimiert, kein Client-Bericht */
+        x.code = 0xC0000409ul;
+        x.game = 1;
+        x.run_s = 263;
+        x.win_seen = 1;
+        x.hung_s = 7;
+        x.hung_end = 1;
+        x.iconic_end = 1;
+        r = ld_exit_report(client, crash, logs, data, "", &x, nm, sizeof nm);
+        if (r != 1 || !sb_diag_crash_name_ok(nm) || !xt_has(crash, nm, "status.txt", "fatal") ||
+            !xt_has(crash, nm, "info.txt", "exit code 0xC0000409") || !xt_has(crash, nm, "info.txt", "NOT RESPONDING") ||
+            !xt_has(crash, nm, "info.txt", "minimized") || !xt_has(crash, nm, "info.txt", "Line of Contact") ||
+            !xt_has(crash, nm, "log_tail.txt", "letzte Zeile") || xt_has(crash, nm, "log_tail.txt", "INPUT key") ||
+            !xt_has(crash, nm, "log_tail.txt", "<client>\\out") || xt_has(crash, nm, "log_tail.txt", client)) {
+            ok = 0;
+            _snprintf_s(why, sizeof why, _TRUNCATE, "Launcher-Bericht (r=%d, '%s')", r, nm);
+        }
+        if (ok && (!ld_crash_new(crash, &e) || strcmp(e.name, nm) != 0 || !e.fatal)) {
+            ok = 0;
+            strcpy_s(why, sizeof why, "Karte erkennt den Launcher-Bericht nicht");
+        }
+    }
+    if (ok) { /* Client hat in dieser Sitzung selbst einen Absturzbericht geschrieben -> nur exit.txt */
+        char since[64];
+        strcpy_s(since, sizeof since, nm);
+        mk_crash(crash, "29991231-235958-crash", "fatal", 0);
+        x.code = 1;
+        x.hung_end = 0;
+        r = ld_exit_report(client, crash, logs, data, since, &x, nm, sizeof nm);
+        if (r != 2 || strcmp(nm, "29991231-235958-crash") != 0 ||
+            !xt_has(crash, nm, "exit.txt", "exit code: 0x00000001") || !xt_has(crash, nm, "exit.txt", "earlier not responding")) {
+            ok = 0;
+            _snprintf_s(why, sizeof why, _TRUNCATE, "exit.txt im Client-Bericht (r=%d, '%s')", r, nm);
+        }
+        if (ok) { /* gefangene erste Chance (erholt) erklaert das Ende nicht -> eigener Bericht */
+            mk_crash(crash, "29991231-235959-crash", "first-chance", 1);
+            r = ld_exit_report(client, crash, logs, data, "29991231-235958-crash", &x, nm, sizeof nm);
+            if (r != 1 || strncmp(nm, "2999", 4) == 0) {
+                ok = 0;
+                _snprintf_s(why, sizeof why, _TRUNCATE, "erholte erste Chance: r=%d '%s'", r, nm);
+            }
+        }
+    }
+    if (ok) { /* echter Kindprozess: Exitcode 0xC0000409 (wie __fastfail), unsichtbar */
+        STARTUPINFOW si;
+        PROCESS_INFORMATION pi;
+        wchar_t cmd[] = L"cmd.exe /d /c exit -1073740791";
+        ld_watch_t w;
+        DWORD code = 0;
+        memset(&si, 0, sizeof si);
+        si.cb = sizeof si;
+        if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+            ok = 0;
+            strcpy_s(why, sizeof why, "Kindprozess nicht startbar");
+        } else {
+            ld_watch_begin(&w, pi.hProcess, crash);
+            ld_watch_tick(&w);
+            WaitForSingleObject(pi.hProcess, 10000);
+            GetExitCodeProcess(pi.hProcess, &code);
+            x = w.x;
+            x.code = code;
+            r = ld_exit_report(client, crash, logs, data, w.since, &x, nm, sizeof nm);
+            if (code != 0xC0000409ul || r != 1 || !xt_has(crash, nm, "info.txt", "fail-fast") ||
+                !xt_has(crash, nm, "info.txt", "window: not seen")) {
+                ok = 0;
+                _snprintf_s(why, sizeof why, _TRUNCATE, "Kindprozess: code=0x%lX r=%d", code, r);
+            }
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+    }
+    if (ok) { /* Fenster "reagiert nicht" live (eigenes unsichtbares Fenster, Klasse SB_NATIVE) */
+        ld_watch_t w;
+        HANDLE th;
+        int i;
+        memset(&w, 0, sizeof w);
+        w.pid = GetCurrentProcessId();
+        InterlockedExchange(&g_xt_ready, 0);
+        th = CreateThread(NULL, 0, xt_hung_thread, NULL, 0, NULL);
+        for (i = 0; th && i < 200 && !g_xt_ready; i++) { Sleep(10); }
+        ld_watch_tick(&w);
+        if (g_xt_ready != 1 || !w.x.win_seen || w.x.hung_end) {
+            ok = 0;
+            _snprintf_s(why, sizeof why, _TRUNCATE, "Fenster frisch: bereit=%ld gesehen=%d haengt=%d", g_xt_ready,
+                        w.x.win_seen, w.x.hung_end);
+        }
+        for (i = 0; ok && i < 70 && !w.x.hung_end; i++) { Sleep(100); ld_watch_tick(&w); }
+        if (ok && (!w.x.hung_end || w.x.hung_s < 5)) {
+            ok = 0;
+            _snprintf_s(why, sizeof why, _TRUNCATE, "haengendes Fenster nicht erkannt (haengt=%d, %u s)", w.x.hung_end,
+                        w.x.hung_s);
+        }
+        if (th) {
+            WaitForSingleObject(th, 15000);
+            CloseHandle(th);
+        }
+    }
+    if (ok) {
+        printf("PASS W644 exit watch (no report on orderly end, launcher report on hard end with exit code, hung/minimized "
+               "window, log tail without input lines and paths, exit.txt in the client's own report, live child 0xC0000409, "
+               "live not-responding window)\n");
+        (*pass)++;
+    } else {
+        printf("FAIL W644 exit watch: %s\n", why);
+        (*fail)++;
+    }
 }
 
 void ld_selftest(int *pass, int *fail)
@@ -1268,5 +1636,6 @@ void ld_selftest(int *pass, int *fail)
         printf("FAIL W279 diagnostic package: %s\n", why);
         (*fail)++;
     }
+    ld_exit_selftest(root, pass, fail); /* W644 EXIT-WATCH */
     rm_tree(root);
 }

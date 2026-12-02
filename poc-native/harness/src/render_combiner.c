@@ -546,7 +546,7 @@ static void rq_text_upload_now(unsigned bits, unsigned pitch, unsigned w, unsign
     for (i = 0; i < (unsigned)g_rtt_n; i++) {
         if (g_rtt[i].surf && g_rtt[i].data == data && !g_rtt[i].isdepth && g_rtt[i].tex && g_rtt[i].w >= w && g_rtt[i].h >= h) { break; }
     }
-    if (g_cfg.dlg_text_rtsel && i < (unsigned)g_rtt_n) {
+    if (i < (unsigned)g_rtt_n) {
         /* FIX(DLG-TEXTOUT,W316): Ziel wie der Draw waehlen (sb_rtt_lookup, rtt_stale).
          * Nach dem Missionsende bindet FUN_0004EF50 die Textebene ueber ein NEUES
          * Surface-Objekt auf derselben Datenadresse (RTT veraltet: alter Slot stale).
@@ -581,7 +581,7 @@ static void rq_text_upload_now(unsigned bits, unsigned pitch, unsigned w, unsign
     need = (size_t)pitch * h;
     if (!dlg_tmp_grow(need)) { return; }
     tmp = g_dlg_tmp;
-    if (g_cfg.dlg_text_raster && g_sh_ok && g_sh_bits == bits && g_sh_pitch == pitch && g_sh_rows >= h && h <= DLG_SH_ROWS) {
+    if (g_sh_ok && g_sh_bits == bits && g_sh_pitch == pitch && g_sh_rows >= h && h <= DLG_SH_ROWS) {
         unsigned y;
         __try {
             for (y = 0; y < h; y++) {
@@ -591,7 +591,7 @@ static void rq_text_upload_now(unsigned bits, unsigned pitch, unsigned w, unsign
     } else {
         __try { memcpy(tmp, (const void *)(uintptr_t)bits, need); }
         __except (EXCEPTION_EXECUTE_HANDLER) { ok = 0; }
-        g_sh_ok = ok && g_cfg.dlg_text_raster && h <= DLG_SH_ROWS; g_sh_bits = bits; g_sh_pitch = pitch; g_sh_rows = h;
+        g_sh_ok = ok && h <= DLG_SH_ROWS; g_sh_bits = bits; g_sh_pitch = pitch; g_sh_rows = h;
         memset(g_sh_clr, 0, sizeof g_sh_clr);
         if (g_cfg.dlg_diag) {
             MEMORY_BASIC_INFORMATION mi;
@@ -604,7 +604,7 @@ static void rq_text_upload_now(unsigned bits, unsigned pitch, unsigned w, unsign
     }
     memset(g_sh_dirty, 0, sizeof g_sh_dirty);
     if (!ok) { g_sh_ok = 0; return; }
-    if (g_cfg.dlg_diag && g_cfg.dlg_text_raster) { /* DIAG(DLGTEXT3): Schatten gegen Vollkopie pruefen */
+    if (g_cfg.dlg_diag) { /* DIAG(DLGTEXT3): Schatten gegen Vollkopie pruefen */
         static unsigned nv, nvlog;
         if ((nv++ % 500u) == 0u) {
             unsigned char *chk = (unsigned char *)malloc(need);
@@ -621,7 +621,7 @@ static void rq_text_upload_now(unsigned bits, unsigned pitch, unsigned w, unsign
     }
     if (!rtt_unscale((int)i) || !g_rtt[i].tex) { return; } /* W88 RENDER-RES: CPU-Upload in Xbox-Pixeln -> RT 1:1 */
     {
-        /* FIX(DLGTEXT3,W85, mit dlg_text_raster=1): nur geaenderte Zeilen
+        /* FIX(DLGTEXT3,W85): nur geaenderte Zeilen
          * hochladen. Die Textebene wird nur per CPU beschrieben (W77: kein
          * Draw in diese RT), ihr D3D11-Inhalt ist also der zuletzt
          * hochgeladene Stand. Gleiche RT-Textur/Groesse und gleiche Bytes ->
@@ -633,7 +633,7 @@ static void rq_text_upload_now(unsigned bits, unsigned pitch, unsigned w, unsign
         static unsigned lw, lh, lpitch;
         unsigned y0 = 0, y1 = h;
         int same = 0;
-        if (g_cfg.dlg_text_raster) {
+        {
             if (g_dlg_gpu_clr) {
                 g_dlg_gpu_clr = 0;
                 /* W177 CLEAR-FLAGS (clear_xbflags=1): Der Xbox-Clear 0xF0 der
@@ -784,7 +784,7 @@ void rq_text_on_clear(unsigned surf, unsigned flags, unsigned color)
     static unsigned nlog;
     if (((g_cfg.clear_xbflags == 2 ? flags : sb_clear_eff(flags)) & XB_CLEAR_TARGET) && rq_txt_slot(surf, 0) >= 0) /* TEST(W177): =2 = Stand W101 (Textebene ohne Anpassung) */ { g_dlg_gpu_clr = 1; g_dlg_gpu_clr_col = color; g_dlg_gpu_clr_data = rq_u32(surf + 4u); } /* FIX(DLGTEXT3,W85); W177: wirksame Bits */
     if (dlg_scene_on()) { static unsigned nsc; if (nsc++ < 200u) { HLOG_I("DLGSCENE Clear f=%u surf=0x%X data=0x%X flags=0x%X color=0x%08X slot=%d", g_present_no, surf, rq_u32(surf + 4u), flags, color, rq_txt_slot(surf, 0)); } } /* DIAG(DLG-TEXTOUT,W316) */
-    if (!g_cfg.dlg_text_upload || !g_cfg.dlg_text_clear || !surf || !(flags & 0xF0u)) { return; }
+    if (!surf || !(flags & 0xF0u)) { return; }
     k = rq_txt_slot(surf, 0);
     if (k < 0) { return; }
     if (g_txt_clean[k] && g_txt_color[k] == color) { return; }
@@ -795,7 +795,7 @@ void rq_text_on_clear(unsigned surf, unsigned flags, unsigned color)
         if (nlog++ < 8u) { HLOG_I("DLGTEXT2 clear verworfen: surf=0x%X data=0x%X %ux%u bits=0x%X pitch=%u", surf, data, w, h, bits, pitch); }
         return;
     }
-    if (g_cfg.dlg_text_raster && h <= DLG_SH_ROWS && dlg_tmp_grow((size_t)pitch * h)) {
+    if (h <= DLG_SH_ROWS && dlg_tmp_grow((size_t)pitch * h)) {
         /* FIX(DLGTEXT3,W85): Xbox-Speicher (Write-Combine, Lesen teuer) und
          * Schatten nur in Zeilen fuellen, die nicht schon die Clear-Farbe
          * tragen (nach dem ersten Clear: nur die Textzeilen). */
@@ -895,12 +895,12 @@ unsigned __stdcall hook_txt_render(unsigned font, unsigned bits, unsigned pitch,
                                    unsigned fmt, unsigned a, unsigned b, unsigned c, unsigned d)
 {
     unsigned r, before = 0;
-    if (g_cfg.dlg_text_raster && (!bits || !pitch || !h || IsBadWritePtr((void *)(uintptr_t)bits, (size_t)pitch * h))) {
+    if (!bits || !pitch || !h || IsBadWritePtr((void *)(uintptr_t)bits, (size_t)pitch * h)) {
         static unsigned nskip; /* FIX(DLGTEXT3,W85): rep stosd 0x196033 ist aktiv -> nie in ungueltigen Speicher rastern */
         if (nskip++ < 8u) { HLOG_I("DLGTEXT3 TextOut uebersprungen: bits=0x%X pitch=%u %ux%u", bits, pitch, w, h); }
         return 0;
     }
-    if (g_cfg.dlg_text_raster && rq_txt_slot(g_dlg_surf, 0) < 0 && rq_txt_slot(g_dlg_surf, 1) >= 0) {
+    if (rq_txt_slot(g_dlg_surf, 0) < 0 && rq_txt_slot(g_dlg_surf, 1) >= 0) {
         /* FIX(DLGTEXT3,W85): erste Benutzung einer Textebene - der Spiel-Clear
          * dieses Bildes lief vor der Registrierung ins Leere (Altdaten waren
          * ein Bild lang sichtbar, W85_e_ckp up #1). Einmal loeschen wie die

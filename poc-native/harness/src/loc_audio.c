@@ -22,6 +22,7 @@
 #include "loc_audio.h"
 #include "loc_xact_fmt.h"
 #include "loc_wma.h" /* W367 LOC-WMA */
+#include "music_box.h" /* W601 BOOMBOX-OWN (TEST-Vorbelegung) */
 #include "loc_stub_va.h"
 #include "loc_audio_scope.h" /* W375 (#51) */
 void loc_api_count(int id); /* W363 loc_boot.c: Aufrufzaehler je Einstieg (audio_api_diag) */
@@ -1042,6 +1043,45 @@ static la_cue_t *la_by_serial(u32 serial)
     for (i = 0; i < LA_MAX_CUE; i++)
         if (s_cue[i].state != 0 && s_cue[i].serial == serial) return &s_cue[i];
     return NULL;
+}
+
+/* W612 SKIN-AUTHENTIC: Welle eines Cues fuer die Menuetoene des Overlays (nur Speicher-Banks, kein WMA). */
+int loc_audio_ui_wave(const char *name, unsigned char wfx[20], unsigned char **data, unsigned *len, int *db100)
+{
+    int i, rc = -1;
+    if (!name || !wfx || !data || !len) return -1;
+    *data = NULL;
+    *len = 0;
+    lk();
+    for (i = 0; i < LA_MAX_SB && rc; i++) {
+        la_sb_t *sb = &s_sb[i];
+        lxf_cue_t c;
+        lxf_wave_t w;
+        int cue, wbi;
+        if (!sb->used || (cue = lxf_xsb_find(&sb->x, name)) < 0) continue;
+        if (lxf_xsb_cue(&sb->x, cue, 0, &c) != 0 || c.ntrack < 1) continue;
+        wbi = la_sb_bank(sb, c.track[0].bank);
+        if (wbi < 0 || la_wave_get(wbi, c.track[0].wave, &w) != 0) continue;
+        if (w.codec == LXF_CODEC_WMA || !w.len || w.len > 4u * 1024u * 1024u) continue;
+        if (!s_wb[wbi].streamed && (uint64_t)w.off + w.len > (uint64_t)s_wb[wbi].b.data_off + s_wb[wbi].b.data_len) continue;
+        *data = (unsigned char *)malloc(w.len);
+        if (!*data) break;
+        if (s_wb[wbi].streamed) { /* SNK_00n liegen in der Streaming-Bank "Sinkou": wie la_voice_create aus der Datei lesen */
+            if (!la_read_at(s_wb[wbi].xh, s_wb[wbi].base + w.off, *data, w.len)) {
+                free(*data);
+                *data = NULL;
+                continue;
+            }
+        } else {
+            memcpy(*data, s_wb[wbi].mem + w.off, w.len);
+        }
+        *len = w.len;
+        lxf_wave_wfx(&w, wfx);
+        if (db100) *db100 = c.db100;
+        rc = 0;
+    }
+    ulk();
+    return rc;
 }
 
 /* W413: Auskunft zur laufenden Nummer. Rueckgabe Zustand (0 = frei/unbekannt, 1 = vorbereitet, 2 = spielt). */
@@ -2081,6 +2121,9 @@ static u32 __stdcall la_CreateWmaPlayList(u32 sb, u32 cue, u32 flags, u32 pp)
     }
     if (g_cfg.loc_wma_demo) {
         la_wma_demo_fill();
+    }
+    if (g_cfg.boombox_test > 0 && !loc_rb_resim()) {
+        music_box_loc_fill(); /* W601 TEST: Einsatz-Soundtrack mit eigenen Liedern (nur boombox_own + boombox_test) */
     }
     la_wma_log("Create", p, cue, flags);
     ulk();

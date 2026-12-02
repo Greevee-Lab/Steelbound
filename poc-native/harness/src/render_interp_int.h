@@ -9,13 +9,11 @@
 #include <share.h> /* W174: _fsopen/_SH_DENYNO */
 #include <d3d11_1.h>
 #include "render_qa.h"
-#include "render_interp_camfit.h" /* W349 LOC-FRAMES-2 */
 #include "sb_perfhud.h" /* W122 PERF-HUD */
 #include "render_fx_rem.h" /* W133 REM-FX */
 #include "vr.h" /* W134 VR-PROTO */
-#include "render_reproj.h" /* W295 WORLD-REPROJ */
-#include "render_interp_bb.h" /* W347 GHOST: Billboard-Paarung per Kamera */
 #include "render_interp_eye.h" /* W448 LOC-CHAFF-LOOK: Netze hinter der Kamera exakt */
+#include "render_interp_grain.h" /* W678 MONFX-GRAIN: Monitor-Korn je Zwischenbild */
 #include "render_interp_shref.h" /* W361 LOC-INTERP-CRASH: Listen halten ihre Schatten-Views */
 #include "render_interp_audit.h" /* W594 INTERP-ALL: Audit + Konstanten-Phase t */
 #include "sb_profile.h" /* W323 LOC-INTERP: g_sba_loc */
@@ -31,10 +29,12 @@
 #include "render_pace.h" /* W393 LOC-PACING */
 #include "loc_rollback.h" /* W439: Rollback-Zaehler (DIAG locret_rep.bin) */
 /* W394: Matrizen je Wiedergabe: 0 Kamera (W376), 1 Fadenkreuz (W376), 2 + j Marken des VT j, Kompass, Radar */
-#define LA_NM (2 + LS_MAXV + 3)
+#define LA_NM (2 + LS_MAXV + 4)
+#define IC_NX 3 /* W621: Nebenkameras je Liste (Kamera-Modell R5 Lichtkamera, R8 weitere Ziele) */
 #define LA_LAW_CMP (3 + LS_MAXV)
 #define LA_LAW_RAD (4 + LS_MAXV)
 #define LA_LAW_RETX (5 + LS_MAXV) /* W439: Fadenkreuz-Draw, der im Zwischenbild exakt aus Tick N gezeichnet wird */
+#define LA_LAW_SIG (6 + LS_MAXV)  /* W653: Sicht-Leiste (Zahlen der Sicht-Gier im eigenen Teilfenster): Inhalt Tick N, Lage aus der gezeigten Sicht */
 #define LA_IS_RET(law) ((law) == 2 || (law) == LA_LAW_RETX)
 #define LA_ON(on, law) ((law) && (((unsigned)(on) >> ((law) - 1)) & 1u))
 #include "xdk_hooks.h" /* W376: hooks_frame_count (DIAG) */
@@ -95,15 +95,12 @@ typedef struct {
     unsigned has_tex;
     unsigned vstart, nv;
     unsigned ib1, nsv;  /* W264 DRAW-OPT2: Indexpuffer-Abschnitt+1 (0 = Liste, Draw(nv)); Vertices im Tick-VB (indiziert: Quell-Vertices) */
-    int rzb;          /* FIX(W284) interp_rawzc: Lerp-Strom N-1 aus B (Tick-N-Vertices mit Matrix N-1) statt aus A */
-    int rzm;          /* W317 INTERP-PAIR: Matrix N-1 = mva statt A->ops[match].mvp (nur mit rzb; Kamera-Bewegung bzw. Matrix des Mehrpass-Leiters) */
-    float mva[16];    /* W317: Matrix N-1 bei rzm */
     float pref[4][4]; /* 4 Bezugs-Vertices (erster, 1/3, 2/3, letzter): Plausibilitaet */
     float rn[4][3];   /* POPIN (W91): deren NDC x/y + w (einmal je Draw, fuer ip_cost) */
     float prefw[4];   /* FIX(W429): echte Clip-w der Bezugs-Vertices bei P2 im RT (Strom schon durch w geteilt) */
     unsigned char p2w; /* W429: 1 = prefw gueltig (w-Nebenpuffer dieses Draws aufgezeichnet) */
-    int exj;           /* W429 DIAG: exakter Durchgang, der interp_pass ausloeste */
-    unsigned char exr; /* W429 DIAG: gelerpter Draw nachtraeglich exakt (1 = interp_pass, 2 = Ablage Liste/indiziert) */
+    int exj;           /* W429 DIAG: exakter Durchgang, der die Mehrpass-Konsistenz ausloeste */
+    unsigned char exr; /* W429 DIAG: gelerpter Draw nachtraeglich exakt (1 = Mehrpass-Konsistenz, 2 = Ablage Liste/indiziert, 3 = W654 Werfer mit neuen Vertexdaten) */
     unsigned sig, rawhash, outhash;
     int match;
     float col[4]; /* Clear */
@@ -115,6 +112,7 @@ typedef struct {
     ID3D11ShaderResourceView *rq_shsrv[4]; /* Schatten-SRVs der Stufen 1..3 */
     ID3D11SamplerState *ta_smp; /* FIX(TEXADDR,W84): s0 des alten Draws (NULL = Init-CLAMP; Cache, nicht besitzend) */
     int nolerp;             /* MONITOR-FX (W105): Korn-Wash/Stoerzeilen nie interpolieren (Zufall je Tick) */
+    unsigned char grs;      /* W678 MONFX-GRAIN: Bitmaske der Korn-Stufen (sb_grain_stages) -> eigener Versatz je Zwischenbild */
     ID3D11GeometryShader *lgs; /* FIX(ISSUE-EMP,W352) line_scale: Linien-Band wie im Tick-Bild (Cache, nicht besitzend) */
     unsigned fxk;           /* W133 REM-FX: 1 = Effekt-Draw des Spiels, 2 = eigener Zusatz-Draw (Glut/Licht) */
     float fxp[8];           /* W133 REM-FX: Parameter (b2) bei has_tex & FXR_MASK */
@@ -128,18 +126,23 @@ typedef struct {
     ID3D11RenderTargetView *cps;
     ID3D11ShaderResourceView *cpd;
     D3D11_BOX cpbox;
+    unsigned cpdx, cpdy; /* W642: Zielversatz des Ausschnitts (Nachkopie an Ort und Stelle), sonst 0 */
+    unsigned char aadir; /* W642: Selbst-Sampling-Draw direkt in T statt in den MSAA-Zwilling (aa_direct_begin) */
     int cp_es, cp_ed;
-    unsigned char law; /* W376 LOC-LOCAL-AIM: 1 = Welt-Draw (Kamera-Korrektur), 2 = Fadenkreuz-Draw (Verschiebung);
+    unsigned char law; /* W618: 1 = Welt-Draw (Weltbezug, Kamera-Modell R1-R3, ic_cam_attach); W376: 2 = Fadenkreuz-Draw (Verschiebung);
                         * W394: 3 + j = HUD-Marke des VT j (Verschiebung), LA_LAW_CMP Kompassband, LA_LAW_RAD Radar */
     unsigned char wlc; /* W412 LOC-WORLD-LAG: Klasse im Weltziel (li_smooth_apply): 1 Welt mit Kamera K, 2 eigener VT,
                         * 3 nicht affin zur Kamera, 4 anderer VT (Versatz X), 5 Welt ohne K (keine Vorhersage),
-                        * 6 Himmel (Weltkoordinaten, eigene Tiefe) mit K (loc_wlag_fix) */
-    unsigned char lsk; /* W435 LOC-SKY-LAG-REG: 1 = Himmel (Weltkoordinaten, eigene Tiefe) am Swap erkannt (li_aim_attach) */
-    unsigned char z569; /* W569 LOC-ZFIGHT: 1 = folgt im Zwischenbild dem gelerpten Draw derselben Tick-N-Matrix (loc_zft_fix) */
+                        * 6 Himmel (Weltkoordinaten, eigene Tiefe) mit K (W412) */
+    unsigned char xc;  /* W621 R5/R8: 1 + k = Draw mit Bezug zur Nebenkamera k der Liste (Lichtkamera des Schattenziels, weitere Ziele) */
+    unsigned char kfix; /* R2 im Kameraraum (ip_match, ic_mats): 1 = W628 ruht in seiner Kamera (am Auge fest), 2 = W675 Weltlage
+                         * deckte Inhalt hinter dem Auge auf (icm_hold_reveals) */
+    unsigned char eye;  /* W645: im Augen-Rahmen der Liste gezeichnet (eigener VT, von der Vorhersage-Kamera W390 ausgenommen,
+                         * li_smooth_apply) -> Kamera-Modell lerpt/haelt ihn im Kameraraum, nicht im Weltraum */
+    unsigned char lsk; /* W435: 1 = Himmel (Spalten x, y, w = Kamera, eigene Tiefe; law 1, R3) am Swap erkannt (ic_cam_attach) */
+    unsigned char jmp; /* W674 Glitch-Radar: gehalten, obwohl der Partner sich in der Welt merklich bewegt (Sprung am Tickwechsel) */
     unsigned ah;       /* W594 INTERP-ALL: Hash Vertexfarbe/Texturkoordinaten (Stichprobe wie sb_interp_hash), 0 = nicht erfasst */
 } ip_op_t;
-/* W317 INTERP-PAIR: Matrix N-1 eines gelerpten Draws (rzm: eigene Matrix, sonst die des Partners a) */
-#define IP_AMVP(o, a) ((o)->rzm ? (o)->mva : (a)->mvp)
 
 /* W209: sparse originals, allocated only for CPU-shifted P2 draws. */
 typedef struct ip_cp_s {
@@ -190,7 +193,7 @@ typedef struct {
     ID3D11Buffer *ga_vbg, *ga_rqxg;
     ID3D11ShaderResourceView *ga_srv;
     unsigned ga_vbcap, ga_rqxcap;
-    /* FIX(W237 LINE-FLICKER2) interp_hlerp: echte Clip-w je Tick-VB-Vertex (1.0 = Strom ist schon homogen) */
+    /* FIX(W237/W429): echte Clip-w je Tick-VB-Vertex (1.0 = Strom ist schon homogen) */
     float *ipw;
     unsigned ipwcap;
     int ipw_bad;      /* Luecke/Allokation fehlgeschlagen -> Tick ohne homogenen Lerp */
@@ -199,11 +202,25 @@ typedef struct {
     int wb_ok;        /* wb traegt die w dieses Ticks */
     unsigned rh[6];   /* DIAG(W273) interp_rhash Bit 2: GPU-Inhalt am Swap (vb, vbg, rqx, rqxg, rqc, wb) */
     int ddsel;        /* DIAG(W284) interp_ddfile: Tick gewaehlt -> Draw-ID-Bilder je Wiedergabe */
+    int cam_ok;       /* W618 Kamera-Modell: Weltkamera la_vp gueltig, Welt-Draws (law 1) markiert (ic_cam_attach) */
+    unsigned cam_nw;  /* W618: Welt-Draws (law 1) */
+    ID3D11RenderTargetView *cam_wt; /* W618: Weltziel */
+    unsigned cam_nx;  /* W621 R5/R8: Nebenkameras (Ziele ausser Welt und Backbuffer mit eigener haeufigster Matrix) */
+    const void *cam_xtk[IC_NX]; /* Ziel (RTV, bei reinen Tiefenpaessen die DSV) */
+    double cam_xvp[IC_NX][16];  /* Kamera dieses Ziels (Lichtkamera L bei Schattenzielen) */
+    unsigned char cam_xsh[IC_NX]; /* W623: Ziel ist ein Schattenziel (seine Tiefe wird in dieser Liste als Textur gelesen) */
+    const void *cam_shsrv[4];     /* W623: Textur-Views (Stufe 1..3), die ein Schattenziel dieser Liste lesen */
+    unsigned cam_nshsrv;
+    const void *cam_shk[4];       /* W623: Schattenziele (Schluessel wie cam_xtk) */
+    unsigned cam_nshk;
+    unsigned char cam_shk_srv[4]; /* W654: Index in cam_shsrv der Textur, die Schattenziel k liest */
+    unsigned char cam_shhold[4];  /* W654: Schattenkarte (Index wie cam_shsrv) mit Werfern aus Tick N (Vertexdaten neu, ip_match) */
+    double cam_vp[16]; /* W618: Weltkamera, mit der die Welt-Draws der Liste gezeichnet sind (la_vp, mit eigener Vorhersage-Kamera W390: K * la_vp) */
     int la_ok;        /* W376 LOC-LOCAL-AIM: Vorhersage-Delta + Weltkamera gueltig */
     float la_d[4];    /* W376: Sicht Gier/Nick, Arm x/y (vorhergesagt minus simuliert, rad) */
-    double la_vp[16]; /* W376: Weltkamera (haeufigste mvp der Welt-Draws vor der ersten BB-Kopie) */
+    double la_vp[16]; /* W376/W618: Weltkamera der Liste (haeufigste mvp der 3D-Draws im Weltziel) */
     unsigned la_seq;  /* W376: Nummer des Ruhepunkts der Vorhersage */
-    unsigned la_nsk, la_nskl, la_nna; /* W435: Himmel-Draws, davon mit Sicht-Korrektur (law 1), sonstige nicht-affine Welt-Draws mit Tiefe */
+    unsigned la_nsk; /* W435: Himmel-Draws (R3) der Liste (Zeile INTERP cam himmel/liste) */
     float la_rc[2];   /* W376: Fadenkreuz-Mitte im Weltziel (NDC) laut Simulation */
     float la_rd[2];   /* W376: vorhergesagte Verschiebung des Fadenkreuzes (NDC) */
     int la_ret;       /* W376: Fadenkreuz-Draws markiert (o->law == 2) */
@@ -221,6 +238,7 @@ typedef struct {
     unsigned hm_n;    /* markierte Draws (Zaehler) */
     unsigned hm_ncmp; /* Kompass-Draws */
     unsigned hm_nrad; /* Radar-Draws */
+    unsigned hm_nsig; /* W653: Draws der Sicht-Leiste (LA_LAW_SIG) */
     /* W583 LOC-HIFPS-FX: W507-Bloom-Draws dieses Ticks (Abklingen/additiv in 14^2 bzw. 9^2) mit ihren PS-Konstanten
      * (b4-Fenster, 32 float4); das Zwischenbild bindet eine Kopie mit dem Bruchteil des Schritts (render_bloomlag.h). */
     unsigned nbl;
@@ -229,13 +247,6 @@ typedef struct {
     float *rqcm;
     unsigned rqcmcap; /* float4 */
     int rqcm_ok;      /* 1 = Spiegel deckt den ganzen Tick ab */
-    /* W594: dieselben Fenster aus Tick N-2 (Positionen wie rqcm; am Swap gefuellt, solange N-2 noch in der Historie
-     * liegt) - unterscheidet gleichmaessigen Verlauf durch 0 von Wrap/Schalter (ia_reg_kind3) */
-    float *rqcp;
-    unsigned rqcpcap; /* float4 */
-    unsigned char *rqhp; /* je Op: 1 = Verlauf vorhanden */
-    unsigned rqhpcap;
-    int rqcp_ok;
 } ip_list_t;
 
 typedef struct {
@@ -280,8 +291,6 @@ typedef struct {
 #define IP_RQC_MAX (2048u * 1024u)
 /* DIAG(PERF-M2,W174) ip_gdiag: GPU-Zeit der Kopien am Swap (Timestamps, asynchron) */
 #define GC_N 8
-/* W265 DIAG: Pipeline-Statistik je Zwischenbild-Wiedergabe (nur Immediate) */
-#define IP_GD_Q 64
 
 /* Partnersuche ueber den ganzen Vortick (W73): Draws von A je Signatur-Eimer
  * in aufsteigender Reihenfolge verkettet. Frueher Fenster von 256 Draws ab dem
@@ -304,58 +313,14 @@ typedef struct { unsigned sig, rawhash; float rn[4][3]; } ip_ck_t;
 #define IP_COST_INF 1e9f
 
 
-/* FIX(W284 INTERP-RAWCHG) interp_rawzc: Kamerabewegungen D = M_A^-1 * M_B der (bis zu) 8 groessten
- * plausibel gelerpten Welt-Draws eines Ziels (wie interp_zcons, dort im Block). Rueckgabe: Anzahl. */
-/* PERF(W284): die 8 groessten plausibel gelerpten Welt-Draws je Ziel (rtv, dsv) in EINEM Durchlauf
- * ueber B (vorher ein Durchlauf je Ziel, ~0,2 ms je Tick); gleiche Auswahl und Reihenfolge wie dort. */
-enum { RZ_PT = 32 };
-
-/* W294 Bit 1: Kamera-Kandidaten nach Mehrheit statt Groesse. Ruhende Welt-Geometrie mit Matrix = VP
- * (Kacheln, Gelaendestreifen) teilt sich bitgenau dasselbe Matrix-Paar (M_A, M_B); in M2 faehrt die Kamera
- * mit dem Landungsboot, die groessten 3D-Draws sind Boot-Teile (D ~ I) und fahrende Mechs. Gezaehlt wird je
- * Paar (gleiche Matrizen N und N-1) unter den gelerpten Kandidaten; die 8 haeufigsten Paare je Ziel
- * (Gleichstand: groesseres n, dann Reihenfolge) liefern D. */
-enum { RZ_HB = 4096 };
-/* Raster der Vortick-Kandidaten nach vorhergesagter NDC-Lage (Schwerpunkt * D[0]) je Signatur: ohne Raster
- * prueft jeder Baum alle gleichen Baeume des Vorticks (W347_lf1: 43 ms je Tick). Neu je Vortick und Ziel. */
-enum { BBG_BITS = 12, BBG_N = 8 };
-#define BBG_CELL 0.05
-typedef struct {
-    int head[1u << BBG_BITS], *next;
-    float *px, *py; /* vorhergesagte NDC-Lage (Schwerpunkt * D0) je Vortick-Draw: billige Vorpruefung */
-    double (*pv)[5][4]; /* je Vortick-Draw: Clip der 4 Bezugs-Vertices + Schwerpunkt (ipbb_prep, einmal je Tick) */
-    unsigned cap, ser, used;
-    ID3D11RenderTargetView *rtv;
-    double D0[16];
-} bbg_t;
-
-/* ---------- W317 INTERP-PAIR: robuste Zuordnung der Welt-Draws zwischen Tick N-1 und N ----------
- * Befund W295/W294: Die Paarung nach Reihenfolge (gleiche Signatur, andere Eingangsdaten: ip_pick) bzw. nach
- * rohem Bildsprung (interp_inst) vertauscht gleichartige Instanzen (Kacheln, neu gelegte Gitter, je Tick neu
- * erzeugte Boden-Quads); ohne Partner wird exakt (Tick N) zwischen gelerpten Nachbarn gezeichnet (W251-Mischung).
- * Hier (Bit 1): Kamerabewegung D = M_A^-1*M_B je Ziel aus der Mehrheit der Matrix-Paare (W294 Bit 1); fuer jeden
- * Welt-Draw o die Lage seiner 4 Bezugs-Vertices in N-1, WENN er in der Welt ruht: c_pred = p_B*M_B*D^-1. Kosten zu
- * einem Kandidaten a (gleiche Signatur und Ziel) = groesste Abweichung c_pred <-> p_A*M_A (Clip-Raum, je |w|
- * normiert). Ruhende Objekte haben beim richtigen Partner Kosten ~0, falsche Instanzen nicht - unabhaengig von
- * der Schwenkgeschwindigkeit. Zuordnung global gierig nach Kosten (sortiert, eindeutig): <= interp_pair_thr
- * immer (ersetzt auch eine bestehende Paarung), bis interp_pair_mov nur gegenseitig beste/eindeutige Wahl und nur
- * fuer bisher exakte Draws (bewegte Objekte). Ohne neuen Partner bleibt die alte Paarung (Ergebnis von W91/W251/
- * W284/W294); bisher exakte werden mit der Kamera bewegt (Matrix N-1 = M_B*D^-1 auf die Tick-N-Vertices, rzm)
- * statt exakt. Bit 2: Durchgaenge derselben Instanz folgen ihrem ersten Durchgang (gleiche Matrix N-1).
- * Zensus (interp_pair_diag): Endstand der alten Zuordnung je Klasse x Ergebnis.
- * Deterministisch: Kandidatenmengen haengen nicht von der Hash-Reihenfolge ab, Gleichstand nach Index. */
-enum { PR_NC = 6, PR_NO = 7, PR_T = 32, PR_HB = 14, PR_CMAX = 24 }; /* PR_CMAX: Kandidaten je Draw (Deckel, Zellen mit vielen gleichartigen Draws) */
-typedef struct { ID3D11RenderTargetView *rtv; ID3D11DepthStencilView *dk; int ok, ref; unsigned nstat; double Di[16]; } pr_tg_t;
-typedef struct { float c; int o, a; } pr_pair_t;
-
-/* FIX(W429 M3-ROAD-FIX) interp_p2hom, zweite Stufe (nach der Zuordnung, vor interp_rawzc/interp_pass): exakte Welt-Draws
+/* FIX(W429 M3-ROAD-FIX) interp_p2hom, zweite Stufe (nach der Zuordnung, vor der Mehrpass-Konsistenz): exakte Welt-Draws
  * mit gleichen Eingangsdaten wie ein Vortick-Draw.
  * - reject (Partner gleicher Daten, an ip_plausible und ip_rej_relax gescheitert): Die 4 Bezugs-Vertices des grossen
  *   Bodenstuecks unter dem VT liegen oft alle ausserhalb des Bildes bzw. hinter der Kamera (M3: ~1300-3600 je 300 Ticks).
  * - nomatch mit Geometrie-Partner (gleiche Daten, Vertexzahl, Ziel; andere VS-Signatur) - so faellt der 3D-Pass des
  *   Bodenstuecks oft aus, waehrend der P2-Pass gelerpt wird (bis ~10 px Versatz). Nur ein freier Partner.
  * Ruht der Draw in der Welt, gilt fuer seine Clip-Lagen c_B ~ c_A * D mit der Kamerabewegung D = M_A^-1 * M_B des Ziels
- * (rz_cam, 3D-Matrix-Paare wie W251/W284); geprueft an allen 4 Bezugs-Vertices in x, y, w (auch hinter der Kamera; P2:
+ * (W618: Kamera-Schritt der Listenkameras, ic_tick_cam); geprueft an allen 4 Bezugs-Vertices in x, y, w (auch hinter der Kamera; P2:
  * Clip-Lage aus Bildlage und echter w). Relative Abweichung <= 0,05 -> lerpen (Vertex i <-> i mit den eigenen
  * Matrizen bzw. homogen; nomatch <= 0,02). Die Bodenstuecke weichen ~0,4 % vom Kamera-D ab (gleich fuer P2- und 3D-Pass, daher bleiben
  * W251/W284 mit 1e-3 dort exakt); falsche Instanzen, Schnitte und Spruenge liegen bei O(1). reject zaehlt weiter als
@@ -372,6 +337,7 @@ typedef struct {
     ID3D11Buffer *cb0, *cb1;
     int deferred;
     ID3D11Buffer *cbl; /* W583: PS-Konstanten (b4) eines Bloom-Draws im Zwischenbild (DYNAMIC, IP_BL_NC float4), NULL = aus */
+    int vfy;           /* W674: Pruef-Wiedergabe (interp_verify): Tick-Bild wie gezeichnet, ohne Verschiebung je Bild */
 } ip_cx_t;
 
 /* ---------- Wiedergabe (in Schatten-Ziele) ---------- */
@@ -443,27 +409,10 @@ typedef struct {
  * Seitenverhaeltnis bleibt (logische RT-Groesse und Abbildung unveraendert). */
 #define DY_N 6
 
-/* ---------- W146 GPU-COST: Zwischenbild-Cache (interp_cockpit_cache) ----------
- * Ein Zwischenbild zeichnet die komplette Aufzeichnung des Ticks neu. Zwei
- * Teile davon sind fuer alle t eines Paars (A,B) gleich:
- *  a) Ziele (Schatten-Eintraege), deren schreibende Ops in B alle exakt sind
- *     (Clears, Draws mit flag = 0 = exakt aus B, kein REM-FX) und nur feste
- *     Texturen oder selbst solche "ruhigen" Ziele lesen - typisch Sub-Monitore,
- *     Karte, Komposition. Ihr Endstand ist der gesicherte Tick-Stand bak[B]
- *     (Start = Ende von A = Start von B im Spiel). Bedingung: kein Lesen des
- *     Ziels vor seinem letzten Schreiben in B. -> Ops ueberspringen, bak[B] in
- *     den Schatten kopieren (Modus "ruhig", Bit 1 von interp_cockpit_cache).
- *  b) Der Anfang der Backbuffer-Ops (Clear, Cockpit-Gehaeuse ...), solange jede
- *     BB-Op exakt ist und nur feste Texturen/ruhige Ziele liest (Bit 2). Im
- *     ersten Zwischenbild des Paars gezeichnet und gesichert (Schatten-BB +
- *     BB-Tiefe), in den weiteren zurueckkopiert, Ops uebersprungen. Wackelt
- *     das Cockpit (flag = 1), endet der Anfang dort (kein 30-Hz-Wackeln).
- * Tick-Bilder unberuehrt (bak/Spiel-BB), Verify (t = 1), VR, Render-Thread und
- * Diagnosebild ohne Cache. interp_cockpit_cache: 0 aus, 1 = a, 2 = b, 3 = a+b. */
+/* W183: hoechstens so viele Ops analysiert die VR-Tick-Welt (vt_scan) */
 #define CC_MAXOPS 16384
 #define IP_PL_SRV0(s) (ip_pl_tex ? sb_tex_pause_map(s) : (s))
 #define IP_PL_SRV(s) ip_ph_srv(IP_PL_SRV0(s))
-#define IP_RP_ISW(o, rw, rd) ((((o)->kind == IP_DRAW || (o)->kind == IP_CLR_RTV) && (o)->sh_rtv && (o)->sh_rtv == (rw)) ||     ((rd) && !(o)->sh_rtv && (o)->kind != IP_CLR_RTV && (o)->sh_dsv == (rd)))
 #define IP_DEAD_MAX 8
 
 /* ---------- W439 LOC-RETICLE-JUMP: Messung Fadenkreuz je Wiedergabe ----------
@@ -484,12 +433,12 @@ typedef struct {
  * (cls=1) gruppieren, die im Tick-Bild N in DERSELBEN Pixelposition liegen (1/32 px, je Renderziel) und
  * aus VERSCHIEDENEN Draws stammen - gemeinsame Ecken benachbarter Kacheln. Fuer jede Gruppe wird die
  * Lage im Zwischenbild t=0,25 so gerechnet, wie die Wiedergabe sie zeichnet (flag 0: Tick N; flag 1:
- * lerp(c0, c1, t) mit c0 = Vortick-Vertex bzw. Tick-N-Vertex mit Matrix N-1 bei rzb, W224-Regel bei
+ * lerp(c0, c1, t) mit c0 = Vortick-Vertex mit Matrix N-1, W224-Regel bei
  * w-Wechsel). Streuung > 0 = Spalt/Versatz zwischen Nachbarn (Linie, Wackeln). Zusaetzlich die Streuung
  * der Vortick-Lagen bei rein gelerpten Gruppen (sprA: Partner-Vertices zeigen auf verschiedene Weltpunkte).
  * Zeilen SEAM (erste N Ticks mit Fund, mit pf_ring nur in den Bildfolgen), SEAMW (schlimmste Gruppen),
  * SEAMSUM (alle 200 Ticks, je Paar-Klasse). Nur Diagnose, Bild unveraendert. W410: KEIL/KEILSUM (alle 100 Ticks). */
-typedef struct { unsigned long long key; unsigned op; float tx, ty, ax, ay, nx, ny, ew0, ew1; unsigned k; unsigned char why, flag, rzb, rt; } sd_ent_t; /* W429: ew0/ew1 echte w N-1/N, k Vertex */
+typedef struct { unsigned long long key; unsigned op; float tx, ty, ax, ay, nx, ny, ew0, ew1; unsigned k; unsigned char why, flag, rt; } sd_ent_t; /* W429: ew0/ew1 echte w N-1/N, k Vertex */
 
 /* ---------- W361 LOC-INTERP-CRASH: verzoegerte Freigabe ----------
  * Die Ops der Zwischenbild-Listen tragen RENDER-QA-Shader/Layouts roh (rq_rec_t vs/vsl/lay/layl/ps). Ersetzt
@@ -521,6 +470,7 @@ typedef struct {
     int ai, bi;
     unsigned aser, bser;
     float t;
+    int vfy;         /* W674: Pruef-Wiedergabe (ip_cx_t.vfy) */
     ID3D11CommandList *cl;
     LONGLONG q0, q1; /* Aufzeichnung Start/Ende (QPC, Render-Thread) */
     ip_rc_t rc;      /* DIAG(PERF-M2,W174): Zaehler der Aufzeichnung */
@@ -530,7 +480,7 @@ typedef struct {
  * Timestamps im Immediate-Context um die Wiedergabe (Command-List bzw.
  * direkte Wiedergabe inkl. Startkopien), asynchron gelesen. Je Messung eine
  * Zeile in <SB_OUT_DIR>/ipgpu.csv mit den Zaehlern der Wiedergabe, alle 10 s
- * Zeile IPGPU je Variante (ip_ablate). Funktioniert mit render_thread=1. */
+ * Zeile IPGPU. Funktioniert mit render_thread=1. */
 #define GD_N 16
 typedef struct {
     ID3D11Query *dj, *t0, *t1;
@@ -571,20 +521,6 @@ extern const hlock_t *sb_ctx_hlock(void);
 #define WL_SH 8 /* Verschiebungen s = -3..+4 */
 #define WL_RING 16u
 
-/* ---------- DIAG(W415 LOC-STATIC-LAG) loc_stat_diag Bit 1 ----------
- * Nach der Zuordnung (je Tick-Paar A -> B): Bezug = das Gelaende (groesster Welt-Draw mit Tiefe im Hauptziel). Seine
- * Bildlage im Zwischenbild t ist c_B * T(t) mit T(t) = lerp(M_B^-1 * M_A', I, t) (clip-linear, wie der Interp-VS; M_A' =
- * Matrix N-1 bzw. rzm). Fuer jeden anderen Welt-Draw im selben Ziel (perspektivisch, mit Tiefe) und jeden seiner 4
- * Bezugs-Vertices: gezeigte Lage (gelerpt lerp(c_A, c_B, t) bzw. exakt c_B) gegen die Lage, an der das Gelaende
- * denselben Weltpunkt zeigt (c_B * T(t)), t = 1/6 .. 5/6 (120 FPS bei 20 Hz). Ruhende Objekte (Masten, Pfosten,
- * Gebaeude) muessen 0 px zeigen; bewegte (VTs, Geschosse) zeigen ihre eigene Bewegung. Zeile LOCSTAT alle 10 s je
- * Gruppe (Netz >= 1000, Linien/Pfosten untexturiert <= 32, Objekte) und Art (exakt, Matrix-Lerp, rzb, rzm, Vertex-Lerp):
- * Draws, max/p95 Versatz in Pixeln (Bildgroesse g_bb_w x g_bb_h). Bit 2: groesste Einzel-Draws (LOCSTAT top). Nur Zahlen. */
-#define LS15_G 4 /* W506: Gruppe 3 = Billboards (texturiert, <= 12 Vertices: Baeume) */
-#define LS15_S 5
-#define LS15_CAP 16384u
-typedef struct { float px; unsigned f, i, nv, tex, why, st, wlc, g; float x, y; } ls15_top_t;
-
 /* DIAG(LOC-IM-LOCK) imlock_diag=1: Teilzeiten des Swaps unter ctx_lock bis zur Zuordnung (lange > 1 ms summiert).
  * 0 gpu_poll, 1 snap, 2 gpu_copy, 3 w_upload, 4 aim, 5 smooth, 6 bis Freigabe */
 #define ISW_N 7
@@ -593,14 +529,11 @@ typedef struct { float px; unsigned f, i, nv, tex, why, st, wlc, g; float x, y; 
 /* ---------- Modulübergreifender Zustand (Definition im genannten Modul) ---------- */
 /* render_interp.c */
 extern volatile LONG li_cp_rec, li_cp_ok, li_cp_rep;
-extern volatile LONG wl_fix_lists, wl_fix_draws;
-extern volatile LONG sk_lists, sk_draws, sk_rep, sk_rep_on, sk_rep_sky, sk_rep_skyc, sk_rep_na, sk_klists, sk_klists_sky, sk_klists_has;
-extern volatile LONG sk_rejlerp;
-extern double sk_last_ang, sk_ang_sum, sk_ang_max;
 extern volatile LONG li_cp_seen;
 extern unsigned g_ip_skip_tot;
 extern unsigned g_ip_sigparts[3];
 extern unsigned g_ip_ib1;
+extern int g_ip_aadir; /* W642 */
 extern float (*ip_cpos[IP_LISTS])[4];
 extern const float *g_ip_tw;
 extern unsigned g_ip_tw_n, g_ip_tw_prim;
@@ -612,7 +545,6 @@ extern unsigned char *ip_cp2[IP_LISTS];
 extern unsigned ip_cwcap[IP_LISTS];
 extern unsigned st_eyex_draws, st_eyex_verts, st_eyex_ln;
 extern unsigned st_p2x_draws, st_p2x_verts, st_p2x_hit, st_jmp_verts, st_jmp_fp, st_p2x_ln;
-extern unsigned st_p2rej;
 extern unsigned st_p2hom[2];
 extern unsigned st_jf[IP_W_N], st_jb[IP_W_N], st_jfd[IP_W_N];
 extern unsigned st_wwhy[IP_W_N];
@@ -639,12 +571,6 @@ extern double st_vbg_mb;
 extern double gc_ms, gc_mx;
 extern unsigned gc_n;
 extern unsigned st_vbg_async;
-extern ID3D11GeometryShader *ip_gd_im, *ip_gd_sh;
-extern ID3D11Query *ip_gd_q[IP_GD_Q];
-extern volatile int ip_gd_qbusy[IP_GD_Q];
-extern volatile unsigned ip_gd_qi;
-extern unsigned long long st_gd_tris, st_gd_hit;
-extern unsigned st_gd_frames, st_gd_fhit, st_gd_max, st_gd_lost;
 /* render_interp_present.c */
 extern LONGLONG ip_tnext;
 extern LONGLONG ip_dt;
@@ -657,7 +583,6 @@ extern unsigned ip_shot_seq, ip_shot_left, ip_shot_next, ip_pairs_total;
 extern unsigned ip_shot_ser;
 extern unsigned st_ticks, st_pairs, st_presents, st_lerp, st_static, st_nomatch, st_rawchg, st_reject, st_2d, st_cut, st_skip, st_hold, st_late, st_nopair, st_ovf, st_verify, st_verify_bad, st_exact, st_rawlerp, st_rt2d, st_geo;
 extern unsigned st_imulti, st_iwrong, st_iamb, st_ipass;
-extern unsigned st_ipass_false;
 extern double st_rec_ms, st_rep_ms, st_rep_max, st_pres_ms, st_r_ms, st_r_max, st_lat_ms;
 extern unsigned st_r_n, st_rep_n, st_lat_n;
 extern LONGLONG st_cap_q, st_t0;
@@ -674,25 +599,10 @@ extern unsigned pc_kept, pc_latchg, pc_ph[12], pc_skip0, pc_lockw1, pc_ts_s, pc_
 /* render_interp_match.c */
 extern unsigned st_w448_eye;
 extern unsigned st_rr[4];
-extern unsigned st_zc_ticks, st_zc_tgt, st_zc_draws, st_zc_rel, st_zc_nocand, st_zc_cam, st_zc_ln;
-extern unsigned st_sk_rl, st_sk_rlcam, st_sk_rlofs, st_sk_nod, st_sk_ln;
-extern unsigned st_w410_rzb, st_w410_big, st_w410_cam, st_w410_mov, st_w410_rzm;
-extern unsigned st_bb_ok, st_bb_no, st_bb_far, st_bb_build;
-extern double st_bb_ms;
-extern unsigned st_rz_nm, st_rz_nmno, st_rz_nmcam, st_rz_n;
-extern double st_rz_ms, st_rz_max;
-extern unsigned st_rz_relw, st_rz_rel, st_rz_noofs, st_rz_cam, st_rz_nocam, st_rz_other, st_rz_ln;
-extern const char *const kPR_CLS[PR_NC];
-extern unsigned st_pz[PR_NC][PR_NO];
-extern unsigned st_pr_ticks, st_pr_set, st_pr_pair, st_pr_raw, st_pr_cam, st_pr_keep, st_pr_follow, st_pr_chg, st_pr_still, st_pr_ln, st_pr_lnd;
-extern double st_pr_ms, st_pr_max, st_pr_ms1, st_pr_ms2, st_pr_ms3;
-extern unsigned st_w415_rzm, st_w415_nm, st_w415_nocam, st_w415_cam, st_w415_rej;
-extern unsigned st_w506_ex, st_w506_part, st_w506_keep, st_w506_mov, st_w506_n; /* W506 ISSUE-105 (LOCINTERP baum506) */
-extern unsigned st_w569_fol, st_w569_pass, st_w569_amb, st_w569_grp; /* W569 #150 (LOCINTERP zft569) */
-extern unsigned st_w561_sl, st_w561_bl, st_w561_tmany, st_w561_ticks, st_w561_still, st_w561_n, st_w561_st, st_w561_lp, st_w561_ex, st_w561_rz, st_w561_mv, st_w561_mvrz; /* W561 TREES-SKY (LOCINTERP baum561) */
+extern unsigned st_w506_part, st_w506_keep, st_w506_mov, st_w506_n; /* W506 ISSUE-105 (LOCINTERP baum506) */
+extern unsigned st_w561_sl, st_w561_bl, st_w561_tmany, st_w561_ticks, st_w561_still, st_w561_n, st_w561_st, st_w561_lp, st_w561_ex, st_w561_mv; /* W561 TREES-SKY (LOCINTERP baum561) */
 extern double st_w561_max;
-extern unsigned li_rj_w, li_rj_j[4], li_rj_big, li_rj_n, li_rj_cam;
-extern unsigned li_rz_alt, li_rz_vl, li_rj_cam2;
+extern unsigned li_rj_w, li_rj_j[4], li_rj_big, li_rj_n;
 extern unsigned st_p2c[5];
 extern unsigned st_p2e[6];
 extern unsigned st_p2ok[4];
@@ -709,6 +619,7 @@ extern int ip_gs_n;
 /* render_interp_replay.c */
 extern sb_vr_pass_t *ip_vrp;
 extern int ip_pl_on;
+extern int ip_vfy_on; /* W674: naechste Wiedergabe ist die Pruef-Wiedergabe (interp_verify), Spiel-Thread -> ip_cx_t.vfy */
 extern int ip_pl_noshade;
 extern unsigned ip_pl_mfx;
 extern ID3D11Buffer *ip_pl_cbsrc;
@@ -728,6 +639,7 @@ extern ID3D11ShaderResourceView *ip_ph_shsrv[8];
 extern volatile LONG li_la_rep, li_la_on;
 extern volatile LONG li_la_lists, li_la_draws, li_la_rets;
 extern volatile LONG li_vpf_n[4];
+extern volatile LONG li_vpf_busy; /* W613 */
 void li_vpf_smooth_take(unsigned out[3], double *rel_mean); /* W505 ISSUE-106: Zaehler LOCVPF-GLATT holen und nullen */
 extern volatile LONG lr_rep, lr_ret, lr_lost, lr_exact, lr_nola, lr_jumps, lr_jumps_all;
 extern volatile LONG lr_retx;
@@ -743,15 +655,11 @@ extern volatile LONG li_hm_cand, li_hm_rej_mv, li_hm_rej_st;
 extern double li_rad_k;
 extern int li_rad_n;
 extern double li_cmp_k;
+extern double li_sig_k; extern int li_sig_n; /* W653: Sicht-Leiste NDC je rad Sicht-Gier, Zahl gleicher Eichungen */
+extern volatile LONG li_sig_lists, li_sig_rep; /* W653: Listen mit Sicht-Leiste, Wiedergaben mit Verschiebung */
 extern double li_hm_px_max, li_hm_px_sum;
 extern unsigned li_hm_px_n;
 /* render_interp_diag.c */
-extern int ip_rp_we[IP_LISTS], ip_rp_wd[IP_LISTS];
-extern unsigned ip_rp_last[IP_LISTS], ip_rp_ser[IP_LISTS];
-extern unsigned st_rp_skip[4];
-extern ID3D11RenderTargetView *ip_rp_idrtv;
-extern int ip_rp_prep;
-extern unsigned ip_rp_stop;
 extern volatile LONG st_rc_bad, st_rc_fix, st_rc_dead;
 extern ID3D11View *volatile ip_dead_v[IP_DEAD_MAX];
 extern volatile LONG ip_dead_n;
@@ -780,8 +688,6 @@ int ip_vb_ensure(ip_list_t *L);
 int ip_rq_ensure(ip_list_t *L);
 void ip_gpu_copy(ip_list_t *L);
 ID3D11Buffer *ip_vbsel(const ip_list_t *L, int g);
-void ip_gd_bind(ID3D11DeviceContext *c, ID3D11GeometryShader **cur, ID3D11GeometryShader *want);
-void ip_gd_poll(void);
 int ip_init(void);
 int sb_ip_hlerp(void);
 /* render_interp_present.c */
@@ -803,14 +709,7 @@ void ip_poll(void);
 int ip_mission(void);
 /* render_interp_match.c */
 void ip_clip(const float p[4], const float m[16], float c[4]);
-int zc_dmat(double D[16], const float MA[16], const float MB[16]);
-double zc_derr(const double X[16], const double Y[16]);
 int ip_mvp_affine(const float m[16]);
-void rz_cam_pre(const ip_list_t *A, const ip_list_t *B);
-int rz_cam(const ip_list_t *A, const ip_list_t *B, const ip_op_t *o, double D[8][16]);
-int w410_cam_inv(const ip_list_t *A, const ip_list_t *B, const ip_op_t *o, double Di[16]);
-int w415_world_cam(const ip_list_t *A, const ip_list_t *B, const ip_op_t *o, double Di[16], int *ia);
-const ip_op_t *w415_cam_ref(const ip_list_t *B, const ip_op_t *o);
 const char *pr_why(unsigned w);
 int ip_match(ip_list_t *A, ip_list_t *B, int log);
 void ip_dump(ip_list_t *B);
@@ -822,10 +721,11 @@ void ip_sh_start(ip_list_t *B, int bi, ip_list_t *A, int ai, const ip_cx_t *x);
 void ip_state_save(ip_state_t *s);
 void ip_state_restore(ip_state_t *s);
 void ip_cb_write(const ip_cx_t *x, ID3D11Buffer *cb, const float m[16], unsigned u, float f, int isf);
+void ip_cb_write_g(const ip_cx_t *x, ID3D11Buffer *cb, const float m[16], unsigned u, const ip_list_t *B, unsigned i, float t); /* W678 */
+void ip_grain_b0(unsigned char *p, const ip_list_t *B, unsigned i, float t); /* W678: Korn-Felder @68..@79 */
 int ip_ring_fill(const ip_cx_t *x, const ip_list_t *B, const ip_list_t *A, int lerp_ok, float t, ip_rc_t *rc,
                         int laOn, float laM[LA_NM][16]);
 void ip_ring_bind(const ip_cx_t *x, unsigned slot, int which, unsigned cur[3], ip_rc_t *rc);
-unsigned ip_var_pick(const ip_list_t *B, float t);
 void ip_replay(ip_list_t *B, int bi, ip_list_t *A, int ai, float t);
 void ip_gs_mark(ID3D11RenderTargetView *rtv);
 int ip_gs_begin(float t);
@@ -834,7 +734,6 @@ void ip_gs_end(unsigned nops);
 void ip_m4mul(float r[16], const float a[16], const float b[16]);
 float ip_ph_near_ref(const ip_op_t *o);
 void ip_dead_purge(void);
-void ip_la_mul(float out[16], const float m[16], const float *C);
 void ip_replay_ex(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, const ip_cx_t *x);
 /* render_interp_diag.c */
 void ip_rh_take(const ip_list_t *L, unsigned out[6]);
@@ -855,13 +754,11 @@ void ip_hist_clear(void);
 /* render_interp_photo.c */
 void ip_shots_tick(ip_list_t *B);
 int ip_m4inv(float out[16], const float m[16]);
-void ip_rp_tick(ip_list_t *A, int ai, ip_list_t *B, int bi);
 /* render_interp_loc.c */
 ID3D11RenderTargetView *la_world_rtv(const ip_list_t *L, unsigned *split);
 void li_aim_diag(const ip_list_t *L);
 void li_hud_plain(ip_list_t *L);
 void li_wlag_after(const ip_list_t *L);
-void li_stat_after(const ip_list_t *A, const ip_list_t *B);
 void li_smooth_apply(ip_list_t *L);
 void li_aim_attach(ip_list_t *L);
 void li_aim_reticle(ip_list_t *L, const ip_list_t *A);
@@ -873,18 +770,34 @@ void li_hud_mark(ip_list_t *L, const ip_list_t *A);
 /* W594 INTERP-ALL (render_interp_audit.c) */
 void ia_audit_replay(const ip_list_t *B, const ip_list_t *A, int lerp_ok, float t);
 void ia_audit_swap(void);
-void ia_hist_fill(const ip_list_t *P, const ip_list_t *A, ip_list_t *B);
-/* W594 Konstanten-Partner: Shader-Gruppen je Tick (gleicher VS/PS/Fenstergroessen), mem[gofs + r] = 1 Register global */
-#define IA_NGRP 96
-typedef struct { const void *vs, *ps; unsigned vn, pn, first, n, gofs; } ia_grp_t;
-typedef struct { unsigned ser, ng, use, memcap; int ok; ia_grp_t g[IA_NGRP]; unsigned char *mem; } ia_gtab_t;
-void ia_gtab_build(ia_gtab_t *T, const ip_list_t *L);
-int ia_cpart(const ip_list_t *A, const ip_list_t *B, unsigned i, const ia_gtab_t *ta, const ia_gtab_t *tb, int *diff,
-             const ia_grp_t **pga, const ia_grp_t **pgb); /* W594: Konstanten-Partner (Mehrpass, Matrix-Spender) */
-int ia_clerp_prep(const ip_cx_t *x, const ip_list_t *B, const ip_list_t *A, int lerp_ok, float t);
-int ia_clerp_bind(const ip_cx_t *x, const ip_list_t *B, unsigned i);
-int ia_clerp_tick(const ip_list_t *B);
-int ia_alerp_tick(const ip_list_t *B);
+int ia_clerp_prep(const ip_cx_t *x, const ip_list_t *B, const ip_list_t *A, int lerp_ok, float t, int la_on, float (*la_M)[16]);
+/* render_interp_cam.c (W617/W618 Kamera-Modell, docs/KONZEPT_KAMERA_MODELL.md) */
+extern LONGLONG ip_lat_frame, ip_due_frame;
+int wl_same_view(const float mvp[16], const double VP[16]);
+void ic_cam_attach(ip_list_t *L);
+int ic_tick_cam(const ip_list_t *X, const ip_list_t *Y, ID3D11RenderTargetView *rtv, double D[16]);
+int ic_op_step(const ip_list_t *X, const ip_list_t *Y, const ip_op_t *o, double D[16]); /* W628: Schritt der Kamera des Draws */
+int ic_shadow_srv(const ip_list_t *L, const void *srv); /* W623: Textur-View liest ein Schattenziel der Liste */
+int ic_shadow_hold(ip_list_t *B, const ip_op_t *o); /* W654: Werfer eines Schattenziels mit neuen Vertexdaten -> Tick N */
+int ic_shadow_srv_held(const ip_list_t *L, const void *srv); /* W654: liest diese Textur eine Schattenkarte aus Tick N? */
+int ic_light_prev(const ip_list_t *B, const ip_list_t *A, unsigned i, double P[16]); /* W623: Schattenmatrix mit L_N */
+void ic_prep(int ctx, const ip_list_t *B, const ip_list_t *A, int lerp_ok, float t, int real);
+/* W645: Weltkamera dieses Bilds (K(t) des Kamera-Modells, sonst Kamera der Liste B) - Bezug der Sicht-Korrektur C */
+void ic_frame_cam(int ctx, const ip_list_t *B, double K[16]);
+void ic_set_corr(int ctx, const double C[16]); /* W656: Sicht-Korrektur C in double (eine Rundung je Zeichenmatrix), NULL = keine */
+int ic_lerp(int ctx, const ip_list_t *B, const ip_list_t *A, unsigned i, int lerp_ok);
+int ic_mats(int ctx, const ip_list_t *B, const ip_list_t *A, unsigned i, int lerp, int la_on, float (*la_M)[16], float m0[16],
+            float m1[16]);
+int ic_draw_matrix(int ctx, const ip_list_t *B, const ip_list_t *A, unsigned i, float t, int la_on, float (*la_M)[16], float out[16]);
+/* W674 Glitch-Radar: Ergebnis eines Draws dieses Zwischenbilds (lerp = ic_lerp, k = Rueckgabe von ic_mats) je Draw-Art zaehlen;
+ * einzige Zaehlstelle der Wiedergabe (Zeilen INTERP cam/cam2/radar). */
+void ic_radar_note(int ctx, const ip_list_t *B, const ip_list_t *A, unsigned i, int lerp, int k, float t); /* W675: A/t Merkmal auge */
+extern volatile LONG ic_st_rep, ic_st_fb;
+extern volatile LONG ic_st_shhold, ic_st_tgh; /* W654 */
+extern volatile LONG ic_st_tgr, ic_st_tgm; /* W623: geplante Schatten-Empfaenger (Tick-Paare) / davon bewegt */
+extern volatile LONG ic_st_rawhold; /* W623: Welt-Draws mit neuen Vertices an anderen Weltpunkten -> R2 statt Vertex-Lerp */
+extern volatile LONG ic_st_prest[2], ic_st_prej, ic_st_prh[6]; /* W653: Paare R1 ueber den ruhenden Bezugsraum (Welt/Kamera), abgelehnt, Verteilung */
+int ia_clerp_bind(const ip_cx_t *x, const ip_list_t *B, unsigned i, int lerp);
 float ia_alerp_a(const ip_list_t *B, const ip_op_t *o, const ip_op_t *a);
 void ip_cb_write_a(const ip_cx_t *x, ID3D11Buffer *cb, const float m[16], float t, float ia);
 extern volatile LONG g_ia_cl_draws, g_ia_cl_miss;

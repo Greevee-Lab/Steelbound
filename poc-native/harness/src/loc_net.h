@@ -11,7 +11,7 @@ void loc_net_tick(int waited_s);
 void loc_net_bye(void); /* W366: Client endet - Mitspielern BYE senden (eigener Transport) */
 void loc_net_bye_crash(void); /* W519 STALLHOLD: Absturz im Netzspiel - BYE/bye senden (ohne Netzbericht-Abschluss) */
 /* W297: Netz-Zustand fuer Testfolgen: 0 = Netz aus, 1 = Typ nicht gesehen, 2 = Typ gesehen (typ >= 256: nur Zaehler);
- * typ 512: 3 = Lockstep aktiv (eigener 0x34-Rahmen < 1 s alt). */
+ * typ 512: 3 = Lockstep aktiv (eigener 0x34-Rahmen bzw. W643 Spieltick-Wechsel < 1 s alt; Solo sendet keine Rahmen). */
 int loc_net_test_state(long *accepts, long *connects, int out, unsigned typ);
 void loc_net_test_rearm(void); /* W375 TEST: Merkliste/Zaehler der Testfolgen neu (naechste Runde) */
 /* W338 LOC-ROLLBACK-R2: Netz-Kern (Adresse, Portbasis, Mitspieler, Verzoegerungsstufe) fuer den eigenen
@@ -60,7 +60,7 @@ int loc_net_lobby_state_ex(int *out);
 void loc_net_lobby_frame(unsigned f);
 /* W520 HOSTMIG: Treffpunkt aktiv (online), Host-Wechsel-Ereignis (einmal), Lobby-Eigenschaften, host_gone,
  * Auto-Host-Anfrage. Ohne Transport: 0 bzw. nichts. */
-typedef struct { int me_new, me_old, reason; unsigned host_cid, old_cid; char host[24], old[24]; unsigned rules_seq; } loc_hostmig_ev;
+typedef struct { int me_new, me_old, reason; unsigned host_cid, old_cid; char host[24], old[24]; unsigned rules_seq; int live; } loc_hostmig_ev; /* W655: live = Xbox-Live-Lobby */
 int loc_net_online(void);
 int loc_net_hostmig_poll(loc_hostmig_ev *ev);
 int loc_net_hostmig_info(int *mig, int *autoh, int *sugg_me, int *am_host);

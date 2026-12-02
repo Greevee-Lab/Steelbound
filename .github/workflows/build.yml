@@ -1,4 +1,4 @@
-# Builds the Windows release package (sb_launcher.exe, sb_ldr.exe, sb_emu.dll + lang/, res/, docs/ ...)
+# Builds the Windows release package (Steelbound.exe, sb_ldr.exe, sb_emu.dll + lang/, res/, docs/ ...)
 # from this repository with MSVC (Win32, Release). Scripts: poc-native/tools/ci/.
 #  - Tag v* (e.g. v0.7.0) or manual start: full package (ZIP + SHA256SUMS.txt + BUILDINFO.txt) as
 #    workflow artifact, plus a first-start check of the unpacked package (no game data involved).

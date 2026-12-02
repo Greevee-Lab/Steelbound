@@ -1,5 +1,5 @@
 // sb_verinfo.rc - erzeugt aus sb_verinfo.rc.in (REL-DEFENDER-FP), nicht von Hand pflegen.
-// VERSIONINFO fuer die ausgelieferten Binaerdateien (sb_launcher.exe, sb_ldr.exe, sb_emu.dll):
+// VERSIONINFO fuer die ausgelieferten Binaerdateien (Steelbound.exe, sb_ldr.exe, sb_emu.dll):
 // Version aus poc-native/VERSION (bzw. -DSB_VERSION), Texte aus sb_verinfo.cmake. Nur ASCII.
 #include <winver.h>
 

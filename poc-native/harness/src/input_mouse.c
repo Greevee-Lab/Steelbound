@@ -154,12 +154,14 @@ int imouse_test_pad(short *lx, short *ly, unsigned short *buttons)
 {
     LONG b, xy;
     if (!g_cfg.input_test_hook) return 0;
-    if (_strnicmp(g_cfg.input_hold_test, "pad:", 4) == 0) { /* TEST(W423): synthetisches Pad ab Bild 0 gehalten */
+    b = g_test_pad_btn;
+    if (!(b & 0x10000) && _strnicmp(g_cfg.input_hold_test, "pad:", 4) == 0) {
+        /* TEST(W423): synthetisches Pad ab Bild 0 gehalten. W634: ein per Test-Nachricht gesetztes Pad hat Vorrang (Messung
+         * mit Test-Stick, ohne dass ein angeschlossener Controller vor der ersten Nachricht in den Testclient wirkt) */
         *lx = *ly = 0;
         *buttons = (unsigned short)strtoul(g_cfg.input_hold_test + 4, NULL, 16);
         return 1;
     }
-    b = g_test_pad_btn;
     if (!(b & 0x10000)) return 0;
     xy = g_test_pad_xy;
     *lx = (short)(xy & 0xFFFF);

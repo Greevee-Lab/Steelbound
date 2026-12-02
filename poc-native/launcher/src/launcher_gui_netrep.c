@@ -20,6 +20,9 @@
 #define NRQ_H 312
 #define NRQ_YES_W 280
 #define NRQ_NO_W 160
+#define SBCQ_KEY "launcher_sbc_ask" /* W629: 1 = Frage Original-Controller beantwortet */
+#define SBCQ_Y (CY0 + 96)
+#define SBCQ_H 222
 
 int g_nrq_cfg = -1;      /* -1 nie beantwortet, 0 nein, 1 ja */
 int g_nrq_dismiss = 0;   /* Schliessen ohne Antwort (Esc/X) */
@@ -85,11 +88,52 @@ static void nrq_crash_forget(void)
     if (sbct_path(cp, 700, logs, 1, SBCT_FILE)) DeleteFileW(cp);
 }
 
+/* ------------------------------------------------------------------ W644 EXIT-WATCH */
+/* Unabhaengig von der Zustimmung (nichts verlaesst den Rechner): Ende des Spiels einordnen, bei ungeordnetem Ende
+ * ohne Client-Bericht einen Bericht im lokalen Absturz-Ordner anlegen (launcher_diag.c ld_exit_report). Shots und
+ * Selbsttests beruehren nie die echten Ordner. */
+static ld_watch_t g_xw[2];
+static int g_xw_on[2];
+
+void xw_begin(int game, void *proc)
+{
+    char crash[1200];
+    int g = game ? 1 : 0;
+    g_xw_on[g] = 0;
+    if (!proc || !ct_real_dirs()) return;
+    ld_dirs(g_client_dir, crash, NULL, NULL, sizeof crash);
+    ld_watch_begin(&g_xw[g], proc, crash);
+    g_xw_on[g] = 1;
+}
+
+void xw_tick(int game)
+{
+    int g = game ? 1 : 0;
+    if (g_xw_on[g]) ld_watch_tick(&g_xw[g]);
+}
+
+void xw_end(int game, unsigned long code)
+{
+    char crash[1200], logs[1200], data[1200], nm[64];
+    int g = game ? 1 : 0, r;
+    ld_exit_t x;
+    if (!g_xw_on[g]) return;
+    g_xw_on[g] = 0;
+    x = g_xw[g].x;
+    x.code = code;
+    x.game = g;
+    x.run_s = (unsigned)((GetTickCount64() - g_xw[g].t0) / 1000u);
+    ld_dirs(g_client_dir, crash, logs, data, sizeof crash);
+    r = ld_exit_report(g_client_dir, crash, logs, data, g_xw[g].since, &x, nm, sizeof nm);
+    if (r > 0) dg_after_exit(); /* Karte "The last session crashed" gleich zeigen */
+}
+
 void nrq_ct_watch(void *proc)
 {
     if (g_ct_proc) CloseHandle(g_ct_proc);
     g_ct_proc = (HANDLE)proc;
     g_ct_t0 = GetTickCount64();
+    xw_begin(1, proc); /* W644 */
     if (g_ct_proc && g_hwnd) SetTimer(g_hwnd, NRQ_CT_TIMER, 1000, NULL);
 }
 
@@ -100,12 +144,16 @@ void nrq_ct_tick(void)
         KillTimer(g_hwnd, NRQ_CT_TIMER);
         return;
     }
-    if (WaitForSingleObject(g_ct_proc, 0) != WAIT_OBJECT_0) return;
+    if (WaitForSingleObject(g_ct_proc, 0) != WAIT_OBJECT_0) {
+        xw_tick(1); /* W644: Fensterzustand je Sekunde */
+        return;
+    }
     GetExitCodeProcess(g_ct_proc, &code);
     CloseHandle(g_ct_proc);
     g_ct_proc = NULL;
     KillTimer(g_hwnd, NRQ_CT_TIMER);
     nrq_crash_after_exit(code, SBCT_G_LOC, g_ct_t0);
+    xw_end(1, code); /* W644 */
 }
 
 /* SB-Start: ";net_report=1" nur mit Zustimmung und Stufe steelnet (SB sendet nie selbst; der Absturz-Datensatz geht
@@ -149,14 +197,17 @@ static void nrq_show(int on)
     redraw_all();
 }
 
-/* Pruefen und ggf. zeigen (Start, nach der Erstabfrage, nach Stufenwechsel). */
+/* Pruefen und ggf. zeigen (Start, nach der Erstabfrage, nach Stufenwechsel). W629: ist diese Frage erledigt bzw. nicht
+ * dran, folgt die Frage nach dem Original-Controller (sbcq_eval). */
 void nrq_eval(void)
 {
-    if (g_nrq_open || g_nrq_asked_now) return;
-    if (nrq_should_ask(g_nrq_cfg, g_nrq_dismiss, netm_get() == NETM_STEEL, g_upd_ask)) {
+    if (g_nrq_open) return;
+    if (!g_nrq_asked_now && nrq_should_ask(g_nrq_cfg, g_nrq_dismiss, netm_get() == NETM_STEEL, g_upd_ask)) {
         g_nrq_asked_now = 1;
         nrq_show(1);
+        return;
     }
+    sbcq_eval();
 }
 
 void nrq_set(int yes)
@@ -172,6 +223,7 @@ static void nrq_answer(int yes)
     nrq_set(yes);
     set_status_k(LT(yes ? "gui.nrq_done_yes" : "gui.nrq_done_no"), 1);
     nrq_show(0);
+    sbcq_eval(); /* W629: danach die Frage nach dem Original-Controller */
 }
 
 /* Esc bzw. Fenster zu ohne Antwort: wie "No" (nichts senden), naechster Start fragt hoechstens noch einmal. */
@@ -185,6 +237,7 @@ void nrq_dismiss(void)
         ui_refresh_visibility();
         redraw_all();
     }
+    if (g_hwnd && g_o.shot == 0) sbcq_eval(); /* W629 (nicht beim Schliessen des Fensters: dann ist g_hwnd weg) */
 }
 
 void nrq_build(HWND w)
@@ -192,19 +245,26 @@ void nrq_build(HWND w)
     int by = NRQ_Y + NRQ_H - 52;
     mk(w, K_ACCENT, ID_NRQ_YES, P_PLAY, NRQ_X + NRQ_W - 22 - NRQ_YES_W, by, NRQ_YES_W, 34, LT("gui.nrq_yes"), 0);
     mk(w, K_BTN, ID_NRQ_NO, P_PLAY, NRQ_X + NRQ_W - 22 - NRQ_YES_W - 12 - NRQ_NO_W, by, NRQ_NO_W, 34, LT("gui.nrq_no"), 0);
+    by = SBCQ_Y + SBCQ_H - 52; /* W629: Frage Original-Controller (gleiche Bauart) */
+    mk(w, K_ACCENT, ID_SBCQ_YES, P_PLAY, NRQ_X + NRQ_W - 22 - NRQ_YES_W, by, NRQ_YES_W, 34, LT("gui.sbcq_yes"), 0);
+    mk(w, K_BTN, ID_SBCQ_NO, P_PLAY, NRQ_X + NRQ_W - 22 - NRQ_YES_W - 12 - NRQ_NO_W, by, NRQ_NO_W, 34, LT("gui.sbcq_no"), 0);
 }
 
 void nrq_relabel(void)
 {
     if (ctl(ID_NRQ_YES)) ui_settext(ctl(ID_NRQ_YES), LT("gui.nrq_yes"));
     if (ctl(ID_NRQ_NO)) ui_settext(ctl(ID_NRQ_NO), LT("gui.nrq_no"));
+    if (ctl(ID_SBCQ_YES)) ui_settext(ctl(ID_SBCQ_YES), LT("gui.sbcq_yes")); /* W629 */
+    if (ctl(ID_SBCQ_NO)) ui_settext(ctl(ID_SBCQ_NO), LT("gui.sbcq_no"));
 }
 
-/* Sichtbarkeit: offen = nur die beiden Knoepfe (und Fenster-Knoepfe), alles andere aus; sonst Knoepfe aus. */
+/* Sichtbarkeit: offen = nur die beiden Knoepfe (und Fenster-Knoepfe), alles andere aus; sonst Knoepfe aus.
+ * W629: ebenso fuer die Frage nach dem Original-Controller. */
 int nrq_visible(int id)
 {
     if (id == ID_NRQ_YES || id == ID_NRQ_NO) return g_nrq_open;
-    if (!g_nrq_open || id == ID_CLOSE || id == ID_MIN) return -1;
+    if (id == ID_SBCQ_YES || id == ID_SBCQ_NO) return g_sbcq_open && !g_nrq_open;
+    if ((!g_nrq_open && !g_sbcq_open) || id == ID_CLOSE || id == ID_MIN) return -1;
     return 0;
 }
 
@@ -214,14 +274,91 @@ int nrq_command(int id)
         nrq_answer(id == ID_NRQ_YES);
         return 1;
     }
+    if (id == ID_SBCQ_YES || id == ID_SBCQ_NO) { /* W629 */
+        sbcq_answer(id == ID_SBCQ_YES);
+        return 1;
+    }
     return 0;
 }
 
 void nrq_paint(void)
 {
+    if (g_sbcq_open && !g_nrq_open) { /* W629 */
+        L_fill(0, TITLE_H, WIN_W, WIN_H - TITLE_H, C_DIALOG, 235, 0);
+        L_fill(NRQ_X, SBCQ_Y, NRQ_W, SBCQ_H, C_DIALOG, 255, 12);
+        card(NRQ_X, SBCQ_Y, NRQ_W, SBCQ_H, LT("gui.sbcq_title"));
+        label(F_SMALL, LT("gui.sbcq_text"), NRQ_X + 22, SBCQ_Y + 50, NRQ_W - 44, SBCQ_H - 50 - 70, C_TEXT);
+        return;
+    }
     if (!g_nrq_open) return;
     L_fill(0, TITLE_H, WIN_W, WIN_H - TITLE_H, C_DIALOG, 235, 0);
     L_fill(NRQ_X, NRQ_Y, NRQ_W, NRQ_H, C_DIALOG, 255, 12); /* deckender Grund unter der Karte */
     card(NRQ_X, NRQ_Y, NRQ_W, NRQ_H, LT("gui.nrq_title"));
     label(F_SMALL, LT("gui.nrq_text"), NRQ_X + 22, NRQ_Y + 50, NRQ_W - 44, NRQ_H - 50 - 70, C_TEXT);
+}
+
+/* ------------------------------------------------------------------ W629 SBC-ASK */
+/* Ersteinrichtung (Nutzer 30.11.): nach der Erstabfrage "Online & updates" und der Frage zur Netzwerkstatistik, wenn
+ * der Original-Controller (USB-Adapter) nicht eingerichtet ist (sbc_usb aus): einmal fragen, ob er eingerichtet werden
+ * soll. "Open setup guide" = Seite Steuerung + vorhandene Einrichtungsanleitung (Zadig, zadig_open); "Not now" (auch
+ * Esc) merkt sich die Antwort. Beides schreibt launcher_sbc_ask=1 in user.cfg (Shots/Selbsttest: Temp-Datei bzw. nie). */
+int g_sbcq_cfg = 0;       /* 1 = beantwortet (nie wieder fragen) */
+int g_sbcq_open = 0;      /* Dialog sichtbar */
+int g_sbcq_asked_now = 0; /* in diesem Launcher-Lauf schon gezeigt */
+int g_sbcq_test = 0;      /* Selbsttest W629: Frage im Selbsttest zulassen */
+
+int sbcq_should_ask(int answered, int sbc_on, int upd_ask, int nrq_open)
+{
+    return !answered && !sbc_on && !upd_ask && !nrq_open;
+}
+
+void sbcq_load(void)
+{
+    char up[1200], line[256];
+    FILE *f = NULL;
+    g_sbcq_cfg = 0;
+    user_cfg_path(up, sizeof up);
+    if (u8_fopen_s(&f, up, "r") != 0 || !f) return;
+    while (fgets(line, sizeof line, f)) {
+        if (strncmp(line, SBCQ_KEY "=", sizeof SBCQ_KEY) == 0) { /* letzte Zeile gewinnt */
+            g_sbcq_cfg = line[sizeof SBCQ_KEY] == '1';
+        }
+    }
+    fclose(f);
+}
+
+static void sbcq_show(int on)
+{
+    g_sbcq_open = on;
+    if (g_hwnd) {
+        ui_refresh_visibility();
+        if (on && ctl(ID_SBCQ_YES) && g_o.shot == 0) {
+            SetFocus(ctl(ID_SBCQ_YES)); /* Standard-Knopf im eigenen Fenster (kein Fensterwechsel) */
+        }
+        redraw_all();
+    }
+}
+
+void sbcq_eval(void)
+{
+    if (g_sbcq_open || g_sbcq_asked_now) return;
+    if (!g_sbcq_test && (g_o.shot != 0 || g_in_gui_selftest)) return; /* Shots nur per --state sbc_ask; andere Tests unberuehrt */
+    if (sbcq_should_ask(g_sbcq_cfg, g_s.sbc_usb, g_upd_ask, g_nrq_open)) {
+        g_sbcq_asked_now = 1;
+        sbcq_show(1);
+    }
+}
+
+void sbcq_answer(int guide)
+{
+    if (!g_sbcq_open) return;
+    g_sbcq_cfg = 1;
+    onl_save_key(SBCQ_KEY, 1); /* Shots: nie geschrieben (loctab_may_write) */
+    sbcq_show(0);
+    if (guide) {
+        show_page(P_CTRL);
+        zadig_open(); /* vorhandene Anleitung (HTML im Datenordner; Shots/Selbsttest: nur schreiben) */
+    } else {
+        set_status_k(LT("gui.sbcq_later"), 1);
+    }
 }

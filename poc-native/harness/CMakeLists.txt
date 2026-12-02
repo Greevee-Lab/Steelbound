@@ -111,6 +111,7 @@ add_library(sb_emu SHARED
   src/render_monq.c
   src/render_fx_rem.c
   src/render_bloom.c
+  src/render_aa.c
   src/render_d3ddbg.c
   src/sb_texhealth.c
   src/render_visq.c
@@ -124,6 +125,7 @@ add_library(sb_emu SHARED
   src/render_interp_photo.c
   src/render_interp_loc.c
   src/render_interp_audit.c
+  src/render_interp_cam.c
   src/render_warm.c
   src/render_locmenu.c
   src/render_edge.c
@@ -131,6 +133,7 @@ add_library(sb_emu SHARED
   src/render_monview.c
   src/render_cpanini.c
   src/render_xfx.c
+  src/render_retro.c # W666 SB-EXTRAS: PS2-/Game-Boy-Look
   src/render_post.c
   src/render_winmode.c
   src/render_combiner.c
@@ -159,6 +162,10 @@ add_library(sb_emu SHARED
   src/loc_audio.c
   src/loc_audio_scope.c
   src/loc_wma.c
+  src/music_lib.c # W601 BOOMBOX-OWN: Bibliothek (auch Launcher)
+  src/music_dec.c # W601: WAV eigen, MP3/FLAC/WMA ueber Media Foundation (dynamisch)
+  src/music_vorbis.c # W601: eigener Ogg-Vorbis-Dekoder (Vorbis I)
+  src/music_box.c # W601: SB-Kassetten / LoC-ST.DB
   src/loc_xact_fmt.c
   src/loc_sync.c
   src/loc_state.c
@@ -170,6 +177,7 @@ add_library(sb_emu SHARED
   src/loc_rb_spec.c
   src/loc_rb_hitch.c
   src/loc_lampdiag.c
+  src/loc_raindiag.c
   src/loc_rb_ring.c
   src/loc_rbi.c
   src/loc_rbn.c
@@ -195,9 +203,10 @@ add_library(sb_emu SHARED
   src/overlay_theme.c # W564 OVERLAY-SKIN: Skin-Tabellen
   src/ovs_gamefont.c # W564: Spielschriften zur Laufzeit
   src/ovs_ttf.c # W564: XFONT-Bitmap -> TrueType
+  src/ovs_gameart.c # W612 SKIN-AUTHENTIC: Container/Texturen/Zeichensatz/WAV der Disc
+  src/overlay_authentic.c # W612: Stil "Original game" (Zeichenweg, Bausteine, Menuetoene)
   src/sb_pause.c
   src/render_photo.c
-  src/render_reproj.c
   src/render_clip.c
   src/render_vexp.c
   src/vexp_enc.c
@@ -209,10 +218,14 @@ add_library(sb_emu SHARED
   src/sb_nethud.c
   src/sb_watermark.c
   src/sb_origview.c
+  src/sb_stage.c # W579 SB-ATMOS: Stage-Daten-Override + stage_ab
+  src/sb_view.c # W595 VIEW-DIST: Sichtweite/Nebel/Sonne als Experimental-Regler
+  src/sb_viewmap.c # W614 VIEW-150: Kartenversatz der Sicht-Zellenkarte (Sichtweite > 130 %)
   src/audio_out.c
   src/audio_fmt.c
   src/audio_mix.c
   src/audio_ring.c
+  src/audio_lat.c # W630 AUDIO-ALTTAB: Fuellstand-Regelung der Live-Ausgabe
   src/audio_3d.c
   src/audio_fx.c
   src/audio_spatial.c
@@ -454,6 +467,19 @@ target_compile_definitions(loc_audio_selftest PRIVATE LW_SELFTEST=1) # W367: Pla
 target_link_libraries(loc_audio_selftest PRIVATE mfuuid ole32)
 target_compile_options(loc_audio_selftest PRIVATE /W3)
 
+# ---- music_box_selftest: W601 BOOMBOX-OWN Bibliothek, ST.DB (Nachbildung der XAPI-Lesefunktionen), Dekoder, SB-Kassette ----
+add_executable(music_box_selftest
+  tests/music_box_selftest.c
+  src/music_lib.c
+  src/music_dec.c
+  src/music_vorbis.c
+  src/music_box.c
+)
+target_include_directories(music_box_selftest PRIVATE src)
+target_compile_definitions(music_box_selftest PRIVATE MB_SELFTEST=1)
+target_link_libraries(music_box_selftest PRIVATE mfuuid ole32)
+target_compile_options(music_box_selftest PRIVATE /W4 /WX)
+
 # ---- audio_reverb_selftest: W348 I3DL2-Hall (Nachhallzeit, Pegel, Stabilitaet, Kosten) + Huellkurven ----
 add_executable(audio_reverb_selftest
   tests/audio_reverb_selftest.c
@@ -472,6 +498,14 @@ add_executable(audio_ring_selftest
 )
 target_include_directories(audio_ring_selftest PRIVATE src)
 target_compile_options(audio_ring_selftest PRIVATE /W3)
+
+# ---- audio_lat_selftest: Fuellstand-Regelung der Live-Ausgabe (Drift, Ruecksetzen nach Aufholschwall), synthetisch (W630, #174) ----
+add_executable(audio_lat_selftest
+  tests/audio_lat_selftest.c
+  src/audio_lat.c
+)
+target_include_directories(audio_lat_selftest PRIVATE src)
+target_compile_options(audio_lat_selftest PRIVATE /W4 /WX)
 
 # ---- loc_rb_selftest: Zustandsring fuer Rollback (Write-Watch + Schreibschutz-Verfolgung), synthetischer Speicher (W330) ----
 add_executable(loc_rb_selftest
@@ -500,6 +534,7 @@ target_compile_options(loc_rbi_selftest PRIVATE /W3)
 add_executable(render_selftest
   src/render_selftest.c
   src/ovs_ttf.c # W564: TrueType-Bau (synthetisch)
+  src/ovs_gameart.c # W612: Bausteine der Disc (synthetisch)
   src/render_vsh.c
   src/render_vshgen.c
   src/render_psgen.c
@@ -600,6 +635,18 @@ add_custom_target(lang_check ALL
 add_executable(clip_selftest tests/clip_selftest.c src/render_clip.c src/render_dsc.c)
 target_include_directories(clip_selftest PRIVATE src)
 target_compile_options(clip_selftest PRIVATE /W3)
+
+# W637 CFG-TABLE: cfg-Schluesseltabelle (sortiert, Standardwerte, Setter, mitgelieferte cfg ohne unbekannte Schluessel).
+add_executable(hcfg_selftest tests/hcfg_selftest.c)
+target_include_directories(hcfg_selftest PRIVATE src)
+target_compile_definitions(hcfg_selftest PRIVATE "HCFG_SELFTEST_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\"")
+target_compile_options(hcfg_selftest PRIVATE /W3)
+if(SB_EDITION_COMMUNITY)
+  target_compile_definitions(hcfg_selftest PRIVATE SB_EDITION_COMMUNITY=1)
+  if(SB_LOC_PLAY)
+    target_compile_definitions(hcfg_selftest PRIVATE SB_LOC_PLAY=1)
+  endif()
+endif()
 
 # W255: Video-Export - Zeitachse, Farbwandlung, synthetische MP4 (kein Spiel, kein Fenster).
 add_executable(vexp_selftest tests/vexp_selftest.c src/vexp_enc.c)

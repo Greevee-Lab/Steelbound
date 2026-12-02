@@ -1,6 +1,8 @@
 /* render_interp_audit.c - W594 INTERP-ALL: Zwischenbild-Audit (interp_audit), Konstanten-Phase t (interp_clerp) und
- * Farb-/UV-Phase t des IM-Pfads (interp_alerp). Regeln und Status: render_interp_audit.h. */
+ * Farb-/UV-Phase t des IM-Pfads (interp_alerp); W619 Kamera-Register aus der angezeigten Kamera (Regel R4).
+ * Regeln und Status: render_interp_audit.h. */
 #include "render_interp_int.h"
+#include "loc_aim_law.h" /* W619: la_m4inv_d (Delta-Form R4) */
 
 /* ---------- Audit ---------- */
 static unsigned ia_cnt[IA_K_N][IA_IN_N][IA_S_N];
@@ -9,85 +11,30 @@ static unsigned ia_exr[IA_K_N][3]; /* exakt trotz Zuordnung: W429 exr 1 interp_p
 static unsigned ia_vreg[256], ia_vregh[256], ia_preg[32], ia_pregh[32];
 static unsigned ia_ticks, ia_nomirror, ia_ncopy, ia_nfxt, ia_ex;
 static unsigned long long ia_cbytes;
-static unsigned ia_nhlerp, ia_nhist, ia_nnohist; /* Register per Verlauf N-2 interpolierbar; Draws mit/ohne Verlauf */
-static unsigned ia_ncp_diff, ia_ncp_alt, ia_ncp_ref, ia_nreg_int, ia_nreg_jump, ia_nreg_own; /* Konstanten-Partner; gehaltene Register nach Grund */
+static unsigned ia_ncp_diff, ia_ncp_alt, ia_nreg_int, ia_nreg_jump; /* Konstanten-Partner; gehaltene Register nach Grund */
+static unsigned ia_nkam, ia_nkam_ex, ia_nreg_kam; /* W619: Draws mit Kamera-Registern aus K (gelerpt / exakt), Register aus K */
+static unsigned ia_cm_kslots(const ip_list_t *B, const ip_op_t *o); /* W619 R4 (unten) */
+static int ia_cms_has(unsigned cms, unsigned r);
+static void ia_cm_log(unsigned ticks);
 
 /* Konstanten-Partner (W594): Index der Op in A, deren Konstanten-Fenster zur Phase t gegen Op i von B laeuft. Normal der
- * Geometrie-Partner o->match. Hat dieser einen anderen Shader (VS/PS) oder andere Fenstergroessen, gilt:
- *  1. Mehrpass (dieselbe Geometrie mehrfach mit verschiedenen Shadern, Durchgaenge ueber Kreuz gepaart): in der Naehe die
- *     Op mit gleicher Geometrie (gkey), gleichem Ziel und gleichem Shader.
- *  2. Matrix-Spender (LoC-Gelaende: Tick N in 600-Vertex-Stuecke zerlegt, Partner ist ein grosser Draw anderen Shaders,
- *     der nur die Kamera-Matrix liefert - Kamera-Fit rzb/rzm): Shader-Gruppe. Je Tick und Gruppe (gleicher VS, PS,
- *     Fenstergroessen, Tick-Puffer) gilt ein Register als global, wenn es in allen Draws der Gruppe bitgleich ist (Kamera,
- *     Licht, Nebel, Sonne). Partner = erster Draw der Gruppe in A; interpoliert werden nur Register, die in A UND B global
- *     sind (*pga/*pgb gesetzt). Draw-eigene Register (Lage des Stuecks, Material) bleiben Tick N.
- *  3. sonst Geometrie-Partner (Fenster passen nicht -> Register gehalten).
- * *diff = 1, wenn der Geometrie-Partner nicht passte. */
+ * Geometrie-Partner o->match. Hat dieser einen anderen Shader (VS/PS) oder andere Fenstergroessen (Mehrpass: dieselbe
+ * Geometrie mehrfach mit verschiedenen Shadern, Durchgaenge ueber Kreuz gepaart), gilt in der Naehe die Op mit gleicher
+ * Geometrie (gkey), gleichem Ziel und gleichem Shader; sonst bleibt der Geometrie-Partner (Fenster passen nicht ->
+ * Register aus Tick N wie im Spiel). *diff = 1, wenn der Geometrie-Partner nicht passte. Kamera-Register brauchen keinen
+ * Partner mehr (R4, W619 - die Matrix-Spender-Gruppen von W594 sind damit entfallen). */
 #define IA_CP_RANGE 24
-#define IA_GMIN 3
 static int ia_cp_same(const ip_op_t *c, const ip_op_t *o)
 {
     return c->kind == IP_DRAW && c->rq && c->rqr.vs == o->rqr.vs && c->rqr.ps == o->rqr.ps &&
            c->rqr.vnum == o->rqr.vnum && c->rqr.pnum == o->rqr.pnum;
 }
-
-/* Shader-Gruppen eines Ticks (fuer 2.). glob[r]: VS-Register r (r < vn) bzw. PS-Register r - vn global. */
-static int ia_grow(void **p, unsigned *cap, unsigned need, size_t el);
-static ia_grp_t *ia_grp_find0(const ia_gtab_t *T, const ip_op_t *o)
-{
-    unsigned k;
-    for (k = 0; k < T->ng; k++) {
-        ia_grp_t *g = (ia_grp_t *)&T->g[k];
-        if (g->vs == (const void *)o->rqr.vs && g->ps == (const void *)o->rqr.ps && g->vn == o->rqr.vnum && g->pn == o->rqr.pnum) { return g; }
-    }
-    return NULL;
-}
-static const ia_grp_t *ia_grp_find(const ia_gtab_t *T, const ip_op_t *o)
-{
-    return T && T->ok ? ia_grp_find0(T, o) : NULL;
-}
-void ia_gtab_build(ia_gtab_t *T, const ip_list_t *L)
-{
-    unsigned i;
-    if (T->ok && T->ser == L->serial) { return; }
-    T->ok = 0; T->ng = 0; T->use = 0;
-    if (!L->rqcm_ok) { return; }
-    for (i = 0; i < L->nops; i++) {
-        const ip_op_t *o = &L->ops[i];
-        ia_grp_t *g;
-        const float *w, *v0, *p0, *pw;
-        if (o->kind != IP_DRAW || !o->rq || o->rqr.cbuf != L->rqc || o->rqr.vfirst + o->rqr.vnum > L->rqcmcap ||
-            o->rqr.pfirst + o->rqr.pnum > L->rqcmcap) { continue; }
-        g = ia_grp_find0(T, o);
-        if (!g) {
-            if (T->ng >= IA_NGRP) { continue; }
-            if (!ia_grow((void **)&T->mem, &T->memcap, T->use + o->rqr.vnum + o->rqr.pnum, 1u)) { return; }
-            g = &T->g[T->ng++];
-            g->vs = (const void *)o->rqr.vs; g->ps = (const void *)o->rqr.ps; g->vn = o->rqr.vnum; g->pn = o->rqr.pnum;
-            g->first = i; g->n = 1; g->gofs = T->use;
-            memset(T->mem + T->use, 1, o->rqr.vnum + o->rqr.pnum);
-            T->use += o->rqr.vnum + o->rqr.pnum;
-            continue;
-        }
-        g->n++;
-        w = L->rqcm + (size_t)o->rqr.vfirst * 4u; v0 = L->rqcm + (size_t)L->ops[g->first].rqr.vfirst * 4u;
-        pw = L->rqcm + (size_t)o->rqr.pfirst * 4u; p0 = L->rqcm + (size_t)L->ops[g->first].rqr.pfirst * 4u;
-        ia_glob_upd(T->mem + g->gofs, w, v0, g->vn);
-        ia_glob_upd(T->mem + g->gofs + g->vn, pw, p0, g->pn);
-    }
-    T->ser = L->serial;
-    T->ok = 1;
-}
-
-int ia_cpart(const ip_list_t *A, const ip_list_t *B, unsigned i, const ia_gtab_t *ta, const ia_gtab_t *tb, int *diff,
-             const ia_grp_t **pga, const ia_grp_t **pgb)
+static int ia_kpart(const ip_list_t *A, const ip_list_t *B, unsigned i, int *diff)
 {
     const ip_op_t *o = &B->ops[i];
     const int m = o->match;
     int d;
     if (diff) { *diff = 0; }
-    if (pga) { *pga = NULL; }
-    if (pgb) { *pgb = NULL; }
     if (m < 0 || (unsigned)m >= A->nops) { return -1; }
     if (ia_cp_same(&A->ops[m], o)) { return m; }
     if (diff) { *diff = 1; }
@@ -101,14 +48,9 @@ int ia_cpart(const ip_list_t *A, const ip_list_t *B, unsigned i, const ia_gtab_t
             if (c->gkey == o->gkey && c->rtv == o->rtv && ia_cp_same(c, o)) { return j; }
         }
     }
-    if (ta && tb && pga && pgb && o->rqr.cbuf == B->rqc) {
-        const ia_grp_t *ga = ia_grp_find(ta, o), *gb = ia_grp_find(tb, o);
-        if (ga && gb && ga->n >= IA_GMIN && gb->n >= IA_GMIN) { *pga = ga; *pgb = gb; return (int)ga->first; } /* global erst ab 3 Draws belastbar */
-    }
     return m;
 }
 static volatile LONG ia_ser = -1, ia_busy, ia_frames, ia_frames_cl, ia_frames_al;
-static ia_gtab_t ia_gta, ia_gtb; /* Audit: Shader-Gruppen A/B */
 
 static int ia_bloom_op(const ip_list_t *B, unsigned i)
 {
@@ -184,48 +126,39 @@ static int ia_kat(const ip_list_t *B, unsigned i, const ip_op_t *o, const ia_tg_
     return IA_K_OBJ;
 }
 
-/* Konstanten-Fenster eines gelerpten Shading-Draws vergleichen. Rueckgabe Status (vsc bzw. psc). */
-static int ia_cmp_win(const float *p, const float *a, const float *b, const unsigned char *ma, const unsigned char *mb, unsigned n, int skip, int ps, int clerp, unsigned *nl_out)
+/* Konstanten-Fenster eines gelerpten Shading-Draws vergleichen. Rueckgabe Status (vsc bzw. psc). cms: Slots der
+ * Kamera-Register, die R4 aus der angezeigten Kamera bildet (W619, IA_CMS_NONE = keine) -> Status 'K'. */
+#define IA_CMS_NONE 0xFFFFFFFFu
+static int ia_cmp_win(const float *a, const float *b, unsigned n, int skip, int ps, int clerp, unsigned *nl_out, unsigned cms)
 {
-    unsigned r, l = 0, h = 0;
+    unsigned r, l = 0, h = 0, kc = 0;
     for (r = 0; r < n; r++) {
         int k;
         if ((int)r == skip) { continue; }
-        k = ia_reg_kind3(p ? p + r * 4u : NULL, a + r * 4u, b + r * 4u);
+        k = ia_reg_kind(a + r * 4u, b + r * 4u);
         if (k == IA_R_SAME) { continue; }
-        if (ma && !(ma[r] && mb[r])) { k = IA_R_OWN; } /* Shader-Gruppe: draw-eigenes Register -> halten */
-        if (k == IA_R_HLERP) { ia_nhlerp++; }
-        if (k == IA_R_INT) { ia_nreg_int++; } else if (k == IA_R_JUMP) { ia_nreg_jump++; } else if (k == IA_R_OWN) { ia_nreg_own++; }
-        if (ps) { if (r < 32u) { ia_preg[r]++; if (!IA_LERPK(k)) { ia_pregh[r]++; } } }
-        else if (r < 256u) { ia_vreg[r]++; if (!IA_LERPK(k)) { ia_vregh[r]++; } }
-        if (IA_LERPK(k)) { l++; } else { h++; }
+        if (ia_cms_has(cms, r)) { kc++; ia_nreg_kam++; continue; } /* W619 R4 */
+        if (k == IA_R_INT) { ia_nreg_int++; } else if (k == IA_R_JUMP) { ia_nreg_jump++; }
+        if (ps) { if (r < 32u) { ia_preg[r]++; if (k != IA_R_LERP) { ia_pregh[r]++; } } }
+        else if (r < 256u) { ia_vreg[r]++; if (k != IA_R_LERP) { ia_vregh[r]++; } }
+        if (k == IA_R_LERP) { l++; } else { h++; }
     }
-    if (nl_out) { *nl_out = l; }
-    if (!l && !h) { return IA_S_SAME; }
-    if (!l) { return IA_S_HOLD; }
+    if (nl_out) { *nl_out = l; } /* Fenster-Kopie noetig (Kamera-Register laufen ueber R4) */
+    if (!l && !h && !kc) { return IA_S_SAME; }
+    if (!l && !kc) { return IA_S_HOLD; }
     if (!clerp) { return IA_S_TAKT; }
-    return h ? IA_S_HOLD : IA_S_LERP;
-}
-
-int ia_clerp_tick(const ip_list_t *B)
-{
-    return g_cfg.interp_clerp && (g_cfg.interp_clerp != 2 || (B->frame & 1u));
-}
-
-int ia_alerp_tick(const ip_list_t *B)
-{
-    return g_cfg.interp_alerp && (g_cfg.interp_alerp != 2 || (B->frame & 1u));
+    return h ? IA_S_HOLD : (kc ? IA_S_KAM : IA_S_LERP);
 }
 
 /* IM-Draw: Farbe/UV im Zwischenbild interpolieren? (gleiche Vertexzahl, beide Hashes erfasst und verschieden) */
 float ia_alerp_a(const ip_list_t *B, const ip_op_t *o, const ip_op_t *a)
 {
-    if (!ia_alerp_tick(B) || o->rq || o->nolerp || !o->ah || !a->ah || o->ah == a->ah) { return 0.0f; }
-    if (!o->rzb && a->nv != o->nv) { return 0.0f; }
+    (void)B;
+    if (!g_cfg.interp_alerp || o->rq || o->nolerp || !o->ah || !a->ah || o->ah == a->ah || a->nv != o->nv) { return 0.0f; }
     return 1.0f;
 }
 
-static void ia_example(const ip_list_t *B, unsigned i, const ip_op_t *o, int kat, int in, const float *wp, const float *wa, const float *wb, unsigned n)
+static void ia_example(const ip_list_t *B, unsigned i, const ip_op_t *o, int kat, int in, const float *wa, const float *wb, unsigned n)
 {
     char buf[1400];
     int p = 0, pass;
@@ -237,17 +170,13 @@ static void ia_example(const ip_list_t *B, unsigned i, const ip_op_t *o, int kat
     if (wa && wb) for (pass = 0; pass < 2; pass++) { /* erst gehaltene Register (!), dann interpolierbare */
         for (r = 0; r < n && p < 1250; r++) {
             if (memcmp(wa + r * 4u, wb + r * 4u, 16) == 0) { continue; }
-            const int kk = ia_reg_kind3(wp ? wp + r * 4u : NULL, wa + r * 4u, wb + r * 4u);
-            if (IA_LERPK(kk) != (pass == 1)) { continue; }
+            const int kk = ia_reg_kind(wa + r * 4u, wb + r * 4u);
+            if ((kk == IA_R_LERP) != (pass == 1)) { continue; }
             p += _snprintf_s(buf + p, sizeof buf - (size_t)p, _TRUNCATE, " c%u(", r);
-            if (wp) {
-                p += _snprintf_s(buf + p, sizeof buf - (size_t)p, _TRUNCATE, "%.4g,%.4g,%.4g,%.4g->",
-                                 (double)wp[r * 4u], (double)wp[r * 4u + 1u], (double)wp[r * 4u + 2u], (double)wp[r * 4u + 3u]);
-            }
             p += _snprintf_s(buf + p, sizeof buf - (size_t)p, _TRUNCATE, "%.4g,%.4g,%.4g,%.4g->%.4g,%.4g,%.4g,%.4g)%s",
                              (double)wa[r * 4u], (double)wa[r * 4u + 1u], (double)wa[r * 4u + 2u], (double)wa[r * 4u + 3u],
                              (double)wb[r * 4u], (double)wb[r * 4u + 1u], (double)wb[r * 4u + 2u], (double)wb[r * 4u + 3u],
-                             IA_LERPK(kk) ? (kk == IA_R_HLERP ? "~" : "") : "!");
+                             (kk == IA_R_LERP) ? "" : "!");
         }
     }
     buf[p < (int)sizeof buf ? p : (int)sizeof buf - 1] = 0;
@@ -263,15 +192,13 @@ void ia_audit_replay(const ip_list_t *B, const ip_list_t *A, int lerp_ok, float 
     (void)t;
     if (!lerp_ok || !A) { return; }
     InterlockedIncrement(&ia_frames);
-    if (ia_clerp_tick(B)) { InterlockedIncrement(&ia_frames_cl); }
-    if (ia_alerp_tick(B)) { InterlockedIncrement(&ia_frames_al); }
+    if (g_cfg.interp_clerp) { InterlockedIncrement(&ia_frames_cl); }
+    if (g_cfg.interp_alerp) { InterlockedIncrement(&ia_frames_al); }
     if ((LONG)B->serial == InterlockedExchange(&ia_ser, (LONG)B->serial)) { return; } /* je Tick einmal */
     if (InterlockedExchange(&ia_busy, 1)) { return; }
-    clerp = ia_clerp_tick(B);
-    alerp = ia_alerp_tick(B);
+    clerp = g_cfg.interp_clerp;
+    alerp = g_cfg.interp_alerp;
     ia_dom(B, tg, &ntg);
-    ia_gtab_build(&ia_gta, A);
-    ia_gtab_build(&ia_gtb, B);
     ia_ticks++;
     for (i = 0; i < B->nops; i++) {
         const ip_op_t *o = &B->ops[i], *a = NULL;
@@ -293,25 +220,8 @@ void ia_audit_replay(const ip_list_t *B, const ip_list_t *A, int lerp_ok, float 
         if (o->why < IP_W_N) { ia_why[kat][o->why]++; }
         if (lerp && o->rq) {
             int cdiff = 0;
-            const ia_grp_t *cga = NULL, *cgb = NULL;
-            const int ci = ia_cpart(A, B, i, &ia_gta, &ia_gtb, &cdiff, &cga, &cgb); /* Konstanten-Partner (Mehrpass, Matrix-Spender) */
-            if (cdiff) { ia_ncp_diff++; if (ci != o->match) { ia_ncp_alt++; } if (cga) { ia_ncp_ref++; } }
-            if (cdiff && ci == o->match && g_cfg.interp_audit >= 3 && ia_ncp_diff - ia_ncp_alt <= 12u) { /* DIAG: warum kein Partner? */
-                const ip_op_t *g = &A->ops[o->match];
-                unsigned j, dsh = 0xFFFFFFFFu, dgk = 0xFFFFFFFFu, nsh = 0;
-                for (j = 0; j < A->nops; j++) {
-                    const ip_op_t *c = &A->ops[j];
-                    const unsigned dd = j > (unsigned)o->match ? j - (unsigned)o->match : (unsigned)o->match - j;
-                    if (!ia_cp_same(c, o)) { continue; }
-                    nsh++;
-                    if (dd < dsh) { dsh = dd; }
-                    if (c->gkey == o->gkey && dd < dgk) { dgk = dd; }
-                }
-                HLOG_I("INTERPAUDIT cp f=%u op=%u match=%d kat=%s nv=%u/%u vs=%p/%p ps=%p/%p vn=%u/%u pn=%u/%u gkey=%d rtv=%d sig=%d same_sh_in_A=%u naechst=%u naechst_gkey=%u",
-                       B->frame, i, o->match, k_ia_kat[kat], o->nv, g->nv, (void *)o->rqr.vs, (void *)g->rqr.vs, (void *)o->rqr.ps,
-                       (void *)g->rqr.ps, o->rqr.vnum, g->rqr.vnum, o->rqr.pnum, g->rqr.pnum, g->gkey == o->gkey, g->rtv == o->rtv,
-                       g->sig == o->sig, nsh, dsh, dgk);
-            }
+            const int ci = ia_kpart(A, B, i, &cdiff); /* Konstanten-Partner (Mehrpass) */
+            if (cdiff) { ia_ncp_diff++; if (ci != o->match) { ia_ncp_alt++; } }
             a = &A->ops[ci];
             if (!a->rq || a->rqr.vnum != o->rqr.vnum || a->rqr.pnum != o->rqr.pnum) {
                 st[IA_IN_VSC] = st[IA_IN_PSC] = IA_S_HOLD;
@@ -321,25 +231,26 @@ void ia_audit_replay(const ip_list_t *B, const ip_list_t *A, int lerp_ok, float 
                 const float *va = A->rqcm + (size_t)a->rqr.vfirst * 4u, *vb = B->rqcm + (size_t)o->rqr.vfirst * 4u;
                 const float *pa = A->rqcm + (size_t)a->rqr.pfirst * 4u, *pb = B->rqcm + (size_t)o->rqr.pfirst * 4u;
                 unsigned nlv = 0, nlp = 0;
-                const int hp = B->rqcp_ok && B->rqhp[i];
-                const float *vp = hp ? B->rqcp + (size_t)o->rqr.vfirst * 4u : NULL, *pp = hp ? B->rqcp + (size_t)o->rqr.pfirst * 4u : NULL;
-                const unsigned char *mav = cga ? ia_gta.mem + cga->gofs : NULL, *mbv = cgb ? ia_gtb.mem + cgb->gofs : NULL;
-                const unsigned char *map = cga ? mav + cga->vn : NULL, *mbp = cgb ? mbv + cgb->vn : NULL;
-                if (hp) { ia_nhist++; } else { ia_nnohist++; }
-                st[IA_IN_VSC] = ia_cmp_win(vp, va, vb, mav, mbv, o->rqr.vnum, -1, 0, clerp, &nlv);
-                st[IA_IN_PSC] = ia_cmp_win(pp, pa, pb, map, mbp, o->rqr.pnum, 23, 1, clerp, &nlp);
+                const unsigned cms = ia_cm_kslots(B, o);
+                st[IA_IN_VSC] = ia_cmp_win(va, vb, o->rqr.vnum, -1, 0, clerp, &nlv, cms);
+                st[IA_IN_PSC] = ia_cmp_win(pa, pb, o->rqr.pnum, 23, 1, clerp, &nlp, IA_CMS_NONE);
+                if (st[IA_IN_VSC] == IA_S_KAM) { ia_nkam++; }
                 if (nlv) { ia_cbytes += (unsigned long long)o->rqr.vnum * 16u; }
                 if (nlp) { ia_cbytes += (unsigned long long)o->rqr.pnum * 16u; }
-                if (g_cfg.interp_audit >= 2 && (st[IA_IN_VSC] == IA_S_TAKT || st[IA_IN_VSC] == IA_S_HOLD)) { ia_example(B, i, o, kat, IA_IN_VSC, vp, va, vb, o->rqr.vnum); }
-                if (g_cfg.interp_audit >= 2 && (st[IA_IN_PSC] == IA_S_TAKT || st[IA_IN_PSC] == IA_S_HOLD)) { ia_example(B, i, o, kat, IA_IN_PSC, pp, pa, pb, o->rqr.pnum); }
+                if (g_cfg.interp_audit >= 2 && (st[IA_IN_VSC] == IA_S_TAKT || st[IA_IN_VSC] == IA_S_HOLD)) { ia_example(B, i, o, kat, IA_IN_VSC, va, vb, o->rqr.vnum); }
+                if (g_cfg.interp_audit >= 2 && (st[IA_IN_PSC] == IA_S_TAKT || st[IA_IN_PSC] == IA_S_HOLD)) { ia_example(B, i, o, kat, IA_IN_PSC, pa, pb, o->rqr.pnum); }
             }
+        }
+        if (!lerp && o->rq && o->law && clerp && ia_cm_kslots(B, o) != IA_CMS_NONE) { /* W619 R4: exakt mit Sicht-Korrektur/Halt */
+            st[IA_IN_VSC] = IA_S_KAM;
+            ia_nkam_ex++;
         }
         if (lerp) { a = &A->ops[o->match]; } /* Geometrie-Partner (Farbe/UV, REM-FX) */
         if (lerp && !o->rq && o->ah && a->ah && !o->nolerp) {
             if (o->ah == a->ah) { st[IA_IN_ATTR] = IA_S_SAME; }
             else {
-                st[IA_IN_ATTR] = (alerp && (o->rzb || a->nv == o->nv)) ? IA_S_LERP : IA_S_TAKT;
-                if (g_cfg.interp_audit >= 2 && st[IA_IN_ATTR] == IA_S_TAKT) { ia_example(B, i, o, kat, IA_IN_ATTR, NULL, NULL, NULL, 0); }
+                st[IA_IN_ATTR] = (alerp && a->nv == o->nv) ? IA_S_LERP : IA_S_TAKT;
+                if (g_cfg.interp_audit >= 2 && st[IA_IN_ATTR] == IA_S_TAKT) { ia_example(B, i, o, kat, IA_IN_ATTR, NULL, NULL, 0); }
             }
         }
         if (lerp && (o->has_tex & FXR_MASK)) {
@@ -407,14 +318,16 @@ static void ia_log(void)
                          ia_why[kat][IP_W_RT2DEX], ia_exr[kat][0], ia_exr[kat][1], ia_exr[kat][2]);
         HLOG_I("%s", line);
     }
+    ia_cm_log(ia_ticks);
     ia_top(top, sizeof top, ia_vreg, ia_vregh, 256u, 'c');
     HLOG_I("INTERPAUDIT reg vs:%s", top);
     ia_top(top, sizeof top, ia_preg, ia_pregh, 32u, 'c');
     HLOG_I("INTERPAUDIT reg ps:%s", top);
     HLOG_I("INTERPAUDIT bilanz ticks=%u zwischenbilder=%ld (clerp %ld, alerp %ld) kopien=%u ohne_spiegel=%u fx_gehalten=%u konst_kb_je_tick=%.1f "
-           "verlauf[draws=%u ohne=%u reg_durch_verlauf=%u] konst_partner[anderer_shader=%u umgehaengt=%u davon_referenz=%u] gehalten[ganzzahl=%u sprung=%u eigen=%u] takt=%u (geo=%u vsc=%u psc=%u attr=%u fx=%u) pruefung=%s",
+           "konst_partner[anderer_shader=%u umgehaengt=%u] gehalten[ganzzahl=%u sprung=%u] "
+           "aus_kamera[draws=%u exakt=%u reg=%u] takt=%u (geo=%u vsc=%u psc=%u attr=%u fx=%u) pruefung=%s",
            ia_ticks, (long)fr, (long)fcl, (long)fal, ia_ncopy, ia_nomirror, ia_nfxt,
-           ia_ticks ? (double)ia_cbytes / 1024.0 / (double)ia_ticks : 0.0, ia_nhist, ia_nnohist, ia_nhlerp, ia_ncp_diff, ia_ncp_alt, ia_ncp_ref, ia_nreg_int, ia_nreg_jump, ia_nreg_own, takt, takt_in[IA_IN_GEO], takt_in[IA_IN_VSC],
+           ia_ticks ? (double)ia_cbytes / 1024.0 / (double)ia_ticks : 0.0, ia_ncp_diff, ia_ncp_alt, ia_nreg_int, ia_nreg_jump, ia_nkam, ia_nkam_ex, ia_nreg_kam, takt, takt_in[IA_IN_GEO], takt_in[IA_IN_VSC],
            takt_in[IA_IN_PSC], takt_in[IA_IN_ATTR], takt_in[IA_IN_FX], takt ? "FEHLER" : "OK");
     memset(ia_cnt, 0, sizeof ia_cnt);
     memset(ia_why, 0, sizeof ia_why);
@@ -422,8 +335,8 @@ static void ia_log(void)
     memset(ia_vreg, 0, sizeof ia_vreg); memset(ia_vregh, 0, sizeof ia_vregh);
     memset(ia_preg, 0, sizeof ia_preg); memset(ia_pregh, 0, sizeof ia_pregh);
     ia_ticks = ia_nomirror = ia_ncopy = ia_nfxt = 0;
-    ia_nhist = ia_nnohist = ia_nhlerp = 0;
-    ia_ncp_diff = ia_ncp_alt = ia_ncp_ref = ia_nreg_int = ia_nreg_jump = ia_nreg_own = 0;
+    ia_ncp_diff = ia_ncp_alt = ia_nreg_int = ia_nreg_jump = 0;
+    ia_nkam = ia_nkam_ex = ia_nreg_kam = 0;
     ia_cbytes = 0;
 }
 
@@ -440,8 +353,23 @@ void ia_audit_swap(void)
  * N-1 und N wechselt, die Liste der interpolierbaren Register (ia_reg_kind; Ganzzahl/Sprung und PS-Register 23 bleiben
  * Tick N). Fenster, die mehrere Draws teilen (gleiches Fensterpaar N-1/N), stehen nur einmal im Plan. Je Zwischenbild ein
  * Map eines DYNAMIC-Puffers je Context: Fenster N kopieren, Plan-Register zur Phase t ueberschreiben; Bindung statt des
- * Tick-N-Fensters. Fenstergroessen sind Vielfache von 16 float4 (D3D11.1-Versatz). */
-typedef struct { unsigned af, bf, n, r0, nr, pos; const unsigned char *gm; } ia_win_t; /* gm: Gruppen-Maske A (NULL = keine) */ /* Fenster A/B (float4-Index), Groesse, Registerliste, Versatz */
+ * Tick-N-Fensters. Fenstergroessen sind Vielfache von 16 float4 (D3D11.1-Versatz).
+ *
+ * ---------- W619 CAM-W2: Kamera-Register (Kamera-Modell Regel R4, KONZEPT_KAMERA_MODELL Abschnitt 4.2) ----------
+ * Die Spiel-Register c98..c101 sind die WorldViewProj R des Programms (m3d_vs_mvp_read). Das Programm rechnet daraus
+ * sein eigenes oPos und damit oFog (Nebel aus Clip-z) und bildraumbezogene Texgen; die Lage zeichnet unser Renderer
+ * aber mit einer eigenen Matrix (gelerpt, im Weltraum gehalten, Sicht-Korrektur C). Regel: c98..c101 := die Matrix,
+ * mit der die Lage dieses Zwischenbilds gezeichnet wird. Wo unsere Tick-Matrix mvp_N von R_N abweicht (Hor+ im
+ * Backbuffer, RT-Viewport), gilt die Delta-Form je Spalte: R_t = M_t * (mvp_N^-1 * R_N) (Zeilenvektor, clip = p * M).
+ * Ersatz je Draw als Eintrag (R_N, R_t; 8 float4) in einem kleinen Puffer b6, 2 Eintraege je D3D11.1-Fenster, gleiche
+ * Eintraege aufeinanderfolgender Draws geteilt. Der Shader ersetzt nur bei bitgleichem R_N (render_vshgen.c), daher
+ * schadet eine liegengebliebene Bindung nie. Ersetzt die Matrix-Spender-Gruppen (W594), das Halten draw-eigener
+ * Kamera-Register aus Tick N und den Verlauf N-2 (der fast nur Kamera-Register durch 0 trug). Kopplung an die
+ * Geometrie nur ueber ic_draw_matrix (render_interp_cam.c). */
+#define IA_NONE 0xFFFFFFFFu
+typedef struct { unsigned af, bf, n, r0, nr, pos, cms, ov0, nov; } ia_win_t; /* Fenster A/B (float4-Index), Groesse, Registerliste, Versatz; cms: ausgelassene c98..c101-Slots (gepackt, IA_NONE = keine) */
+typedef struct { unsigned op, cms; unsigned char id; float Y[16]; } ia_cmop_t; /* R4-Draw: Slots (gepackt, 0xFF = nicht benutzt), id Bit c: Spalte c von R_N = mvp_N, sonst Y[.c] = mvp_N^-1 * R_N[.c] */
+typedef struct { unsigned short slot; float v[4]; } ia_tgov_t; /* W623: Register-Slot im VS-Fenster, Wert zur Phase 0 */
 typedef struct {
     ID3D11Buffer *buf;
     unsigned cap;        /* float4 */
@@ -452,11 +380,23 @@ typedef struct {
     unsigned short *reg;
     unsigned nreg, regcap;
     unsigned ser, aser, tot; /* Plan gilt fuer Tick B (ser) gegen A (aser); tot = float4 im Puffer */
-    ia_gtab_t gta, gtb;      /* Shader-Gruppen A/B (Konstanten-Partner 2.) */
     int on;
+    ia_cmop_t *cmo;          /* W619 R4: Draws mit Kamera-Registern (Plan) */
+    unsigned ncmo, cmocap;
+    unsigned nohn;           /* DIAG: Draws, deren c98..c101 keine Kamera-Matrix sind (bleiben bei der Phase t) */
+    unsigned *cmb, cmbcap;   /* je Op: Block dieses Bilds (IA_NONE = keiner) */
+    unsigned nass, nbind;    /* DIAG: Draws mit Block in diesem Bild / davon gebunden */
+    ID3D11Buffer *cbuf;      /* Eintraege je 8 float4 */
+    unsigned ccap;
+    int cm_on;
+    ia_tgov_t *ov;           /* W623: Schattenmatrix der Empfaenger, Startwert der Phase (Fenster ov0..ov0+nov-1) */
+    unsigned nov, ovcap;
+    unsigned ntgr, ntgm;     /* DIAG: Empfaenger mit Schattenmatrix im Plan / davon bewegt (Startwert != Tick N) */
 } ia_cl_t;
 static ia_cl_t ia_cl[2];
 volatile LONG g_ia_cl_draws, g_ia_cl_miss;
+static volatile LONG ia_cm_draws, ia_cm_abw, ia_cm_ohne; /* DIAG CAMMODEL (interp_audit): Draws mit Ersatz, ohne Ersatz trotz anderer Zeichenmatrix */
+static volatile LONG64 ia_cm_bytes, ia_cm_wbytes;
 
 static int ia_grow(void **p, unsigned *cap, unsigned need, size_t el)
 {
@@ -470,108 +410,291 @@ static int ia_grow(void **p, unsigned *cap, unsigned need, size_t el)
     return 1;
 }
 
-/* Verlauf N-2 (am Swap, Haupt-Thread, P = Vorgaenger von A liegt noch in der Historie): fuer jeden zugeordneten
- * Shading-Draw von B, dessen Partner in A selbst einen Partner in P hat (gleiche Fenstergroessen, Tick-Puffer), die
- * P-Fenster an die Positionen von B kopieren. ia_reg_kind3 erkennt damit gleichmaessigen Verlauf durch 0. */
-void ia_hist_fill(const ip_list_t *P, const ip_list_t *A, ip_list_t *B)
+/* Slots von c98..c101 im VS-Fenster (gepackt je Byte, 0xFF = nicht benutzt), IA_NONE = Draw ohne Kamera-Register */
+static unsigned ia_cm_slots(const ip_list_t *B, const ip_op_t *o)
 {
-    unsigned i, lv = 0xFFFFFFFFu, lp = 0xFFFFFFFFu;
-    B->rqcp_ok = 0;
-    if (!P || !A || !B->pair_ok || !A->pair_ok || A->prevser != P->serial || !P->rqcm_ok || !A->rqcm_ok || !B->rqcm_ok) { return; }
-    if (!ia_grow((void **)&B->rqcp, &B->rqcpcap, B->rqcmcap, 16u) || !ia_grow((void **)&B->rqhp, &B->rqhpcap, B->nops, 1u)) { return; }
-    for (i = 0; i < B->nops; i++) {
-        const ip_op_t *o = &B->ops[i], *a, *p;
-        B->rqhp[i] = 0;
-        if (o->kind != IP_DRAW || !o->rq || o->match < 0 || (unsigned)o->match >= A->nops || o->rqr.cbuf != B->rqc) { continue; }
-        {
-            int dB = 0, dA = 0;
-            const int ai = ia_cpart(A, B, i, NULL, NULL, &dB, NULL, NULL);
-            const int pi = ai >= 0 ? ia_cpart(P, A, (unsigned)ai, NULL, NULL, &dA, NULL, NULL) : -1; /* Konstanten-Partner (ohne Gruppen) */
-            if (ai < 0 || (dB && ai == o->match) || (dA && pi == A->ops[ai].match)) { continue; } /* kein passender Shader -> ohne Verlauf */
-            a = &A->ops[ai];
-            if (!a->rq || pi < 0) { continue; }
-            p = &P->ops[pi];
-        }
-        if (!p->rq || p->rqr.cbuf != P->rqc || p->rqr.vnum != o->rqr.vnum || p->rqr.pnum != o->rqr.pnum) { continue; }
-        if (o->rqr.vfirst + o->rqr.vnum > B->rqcmcap || o->rqr.pfirst + o->rqr.pnum > B->rqcmcap ||
-            p->rqr.vfirst + p->rqr.vnum > P->rqcmcap || p->rqr.pfirst + p->rqr.pnum > P->rqcmcap) { continue; }
-        if (o->rqr.vfirst != lv) {
-            memcpy(B->rqcp + (size_t)o->rqr.vfirst * 4u, P->rqcm + (size_t)p->rqr.vfirst * 4u, (size_t)o->rqr.vnum * 16u);
-            lv = o->rqr.vfirst;
-        }
-        if (o->rqr.pfirst != lp) {
-            memcpy(B->rqcp + (size_t)o->rqr.pfirst * 4u, P->rqcm + (size_t)p->rqr.pfirst * 4u, (size_t)o->rqr.pnum * 16u);
-            lp = o->rqr.pfirst;
-        }
-        B->rqhp[i] = 1;
+    unsigned c, s = 0, any = 0;
+    if (o->kind != IP_DRAW || !o->rq || !B->rqcm_ok || o->rqr.cbuf != B->rqc || o->rqr.vfirst + o->rqr.vnum > B->rqcmcap) {
+        return IA_NONE;
     }
-    B->rqcp_ok = 1;
+    for (c = 0; c < 4u; c++) {
+        unsigned k = o->rqr.cm_slot[c];
+        if (k >= o->rqr.vnum) { k = 0xFFu; } else { any = 1; }
+        s |= k << (8u * c);
+    }
+    return any ? s : IA_NONE;
+}
+#define IA_CMS(s, c) (((s) >> (8u * (c))) & 0xFFu)
+static int ia_cm_delta(const ip_list_t *B, const ip_op_t *o, unsigned cms, ia_cmop_t *m);
+/* Slots eines R4-faehigen Draws (Kamera-Register und Delta bestimmbar), sonst IA_NONE (Audit und Plan) */
+static unsigned ia_cm_kslots(const ip_list_t *B, const ip_op_t *o)
+{
+    ia_cmop_t m;
+    const unsigned s = ia_cm_slots(B, o);
+    return (s != IA_NONE && ia_cm_delta(B, o, s, &m)) ? s : IA_NONE;
 }
 
-/* Fenster in den Plan (oder vorhandenes gleiches Paar); Rueckgabe Index oder 0xFFFFFFFF (nichts zu interpolieren) */
-static unsigned ia_plan_win(ia_cl_t *C, const ip_list_t *A, const ip_list_t *B, unsigned af, unsigned bf, const unsigned char *ma,
-                            const unsigned char *mb, unsigned n, int skip, int hp)
+/* Delta: id Bit c = Spalte c von R_N gleich mvp_N (relativ 1e-6), sonst Y = mvp_N^-1 * R_N (Clip-Abbildung). 0 = keine
+ * Kamera-Matrix (Register bleiben dann bei der Phase t). */
+static int ia_cm_delta(const ip_list_t *B, const ip_op_t *o, unsigned cms, ia_cmop_t *m)
+{
+    const float *w = B->rqcm + (size_t)o->rqr.vfirst * 4u;
+    double inv[16], mv[16], X[16];
+    unsigned c, r, k;
+    m->id = 0; m->cms = cms;
+    memset(m->Y, 0, sizeof m->Y);
+    for (c = 0; c < 4u; c++) {
+        const unsigned s = IA_CMS(cms, c);
+        double mx = 0.0, dmax = 0.0;
+        if (s == 0xFFu) { continue; }
+        for (r = 0; r < 4u; r++) {
+            const double v = w[s * 4u + r], q = o->mvp[r * 4u + c];
+            if (fabs(q) > mx) { mx = fabs(q); }
+            if (fabs(v - q) > dmax) { dmax = fabs(v - q); }
+        }
+        if (dmax <= 1e-6 * (mx + 1e-30)) { m->id |= (unsigned char)(1u << c); }
+    }
+    if (m->id == ((IA_CMS(cms, 0) != 0xFFu ? 1u : 0u) | (IA_CMS(cms, 1) != 0xFFu ? 2u : 0u) | (IA_CMS(cms, 2) != 0xFFu ? 4u : 0u) |
+                  (IA_CMS(cms, 3) != 0xFFu ? 8u : 0u))) {
+        return 1; /* Register = unsere Matrix (Regelfall) */
+    }
+    /* Delta nur fuer eine echte WorldViewProj mit Clip-Abbildung X (R_N = mvp_N * X): alle vier Register, X laesst z und w
+     * unberuehrt und x/y haengen nicht von z ab (Hor+-Faktor, RT-Viewport). Sonst ist c98..c101 hier keine Kamera-Matrix. */
+    for (c = 0; c < 4u; c++) { if (IA_CMS(cms, c) == 0xFFu) { return 0; } }
+    for (k = 0; k < 16u; k++) { mv[k] = o->mvp[k]; }
+    if (!la_m4inv_d(inv, mv)) { return 0; }
+    for (r = 0; r < 4u; r++) {
+        for (c = 0; c < 4u; c++) {
+            double y = 0.0;
+            for (k = 0; k < 4u; k++) { y += inv[r * 4u + k] * (double)w[IA_CMS(cms, c) * 4u + k]; }
+            X[r * 4u + c] = y;
+        }
+    }
+    for (r = 0; r < 4u; r++) {
+        if (fabs(X[r * 4u + 2u] - (r == 2u ? 1.0 : 0.0)) > 1e-3 || fabs(X[r * 4u + 3u] - (r == 3u ? 1.0 : 0.0)) > 1e-3) { return 0; }
+    }
+    if (fabs(X[8]) > 1e-3 || fabs(X[9]) > 1e-3) { return 0; }
+    for (k = 0; k < 16u; k++) { m->Y[k] = (float)X[k]; }
+    return 1;
+}
+
+/* Eintrag eines R4-Draws (8 float4): [0..3] = R_N, [4..7] = R_t je Register c98..c101. Rueckgabe 0 = R_t == R_N
+ * (nichts zu ersetzen) oder R_N = 0 (leerer Eintrag, gilt im Shader nicht). */
+#define IA_CME 32u /* floats je Eintrag; 2 Eintraege je D3D11.1-Fenster (16 float4) */
+static int ia_cm_fill(float *blk, const ip_list_t *B, const ip_op_t *o, const ia_cmop_t *m, const float M[16])
+{
+    static const float z[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    const float *w = B->rqcm + (size_t)o->rqr.vfirst * 4u;
+    unsigned c, r, k, chg = 0, nz = 0;
+    memset(blk, 0, IA_CME * sizeof(float));
+    for (c = 0; c < 4u; c++) {
+        const unsigned s = IA_CMS(m->cms, c);
+        float *n = blk + c * 4u, *rt = blk + (4u + c) * 4u;
+        if (s == 0xFFu) { continue; }
+        memcpy(n, w + s * 4u, 16);
+        if (memcmp(n, z, 16)) { nz = 1; }
+        for (r = 0; r < 4u; r++) {
+            if (m->id & (1u << c)) { rt[r] = M[r * 4u + c]; }
+            else {
+                double v = 0.0;
+                for (k = 0; k < 4u; k++) { v += (double)M[r * 4u + k] * (double)m->Y[k * 4u + c]; }
+                rt[r] = (float)v;
+            }
+        }
+        if (memcmp(n, rt, 16)) { chg = 1; }
+    }
+    return (int)(chg && nz);
+}
+
+static int ia_cms_has(unsigned cms, unsigned r)
+{
+    unsigned c;
+    if (cms == IA_NONE) { return 0; }
+    for (c = 0; c < 4u; c++) { if (IA_CMS(cms, c) == r) { return 1; } }
+    return 0;
+}
+
+/* Fenster in den Plan (oder vorhandenes gleiches Paar); Rueckgabe Index oder 0xFFFFFFFF (nichts zu interpolieren).
+ * cms: Slots von c98..c101, die R4 ersetzt (bleiben Tick N im Fenster, damit der Shader R_N wiedererkennt). */
+static unsigned ia_plan_win(ia_cl_t *C, const ip_list_t *A, const ip_list_t *B, unsigned af, unsigned bf, unsigned n, int skip,
+                            unsigned cms, unsigned ov0, unsigned nov)
 {
     unsigned r, k, r0 = C->nreg;
-    const float *a = A->rqcm + (size_t)af * 4u, *b = B->rqcm + (size_t)bf * 4u; /* ma/mb: Gruppen-Masken (nur globale Register) */
-    const float *p = hp ? B->rqcp + (size_t)bf * 4u : NULL; /* Verlauf N-2 (gleiche Positionen wie B) */
-    for (k = C->nwin; k > 0u && k + 8u > C->nwin; k--) { /* Nachbarn teilen oft dasselbe Fenster */
+    const float *a = A->rqcm + (size_t)af * 4u, *b = B->rqcm + (size_t)bf * 4u;
+    for (k = C->nwin; !nov && k > 0u && k + 8u > C->nwin; k--) { /* Nachbarn teilen oft dasselbe Fenster (nicht mit W623-Startwerten) */
         const ia_win_t *w = &C->win[k - 1u];
-        if (w->af == af && w->bf == bf && w->gm == ma && w->n == n) { return k - 1u; }
+        if (w->af == af && w->bf == bf && w->n == n && w->cms == cms && !w->nov) { return k - 1u; }
     }
     for (r = 0; r < n; r++) {
-        if ((int)r == skip || !IA_LERPK(ia_reg_kind3(p ? p + r * 4u : NULL, a + r * 4u, b + r * 4u))) { continue; }
-        if (ma && !(ma[r] && mb[r])) { continue; }
+        unsigned q;
+        if ((int)r == skip || ia_cms_has(cms, r) || (ia_reg_kind(a + r * 4u, b + r * 4u) != IA_R_LERP)) { continue; }
+        for (q = 0; q < nov && C->ov[ov0 + q].slot != r; q++) {}
+        if (q < nov) { continue; } /* W623: Schattenmatrix laeuft ueber ihren eigenen Startwert */
         if (!ia_grow((void **)&C->reg, &C->regcap, C->nreg + 1u, sizeof *C->reg)) { C->nreg = r0; return 0xFFFFFFFFu; }
         C->reg[C->nreg++] = (unsigned short)r;
     }
-    if (C->nreg == r0) { return 0xFFFFFFFFu; }
+    if (C->nreg == r0 && !nov) { return 0xFFFFFFFFu; }
     if (!ia_grow((void **)&C->win, &C->wincap, C->nwin + 1u, sizeof *C->win)) { C->nreg = r0; return 0xFFFFFFFFu; }
-    C->win[C->nwin].af = af; C->win[C->nwin].bf = bf; C->win[C->nwin].gm = ma; C->win[C->nwin].n = n;
+    C->win[C->nwin].af = af; C->win[C->nwin].bf = bf; C->win[C->nwin].n = n; C->win[C->nwin].cms = cms;
+    C->win[C->nwin].ov0 = ov0; C->win[C->nwin].nov = nov;
     C->win[C->nwin].r0 = r0; C->win[C->nwin].nr = C->nreg - r0; C->win[C->nwin].pos = C->tot;
     C->tot += n;
     return C->nwin++;
+}
+
+/* W623 (GitHub #170): Schattenmatrix eines Empfaengers (Texgen oTk = DP4(v0, T), Stufe k liest ein Schattenziel) mit der
+ * Lichtzeit des Bilds (ic_light_prev): Startwert P * T_N statt T_N-1, ruhend genau T_N. Gehaltene Empfaenger binden kein
+ * Fenster (Tick N). Rueckgabe Anzahl Startwerte (C->ov ab *ov0). */
+static unsigned ia_tg_plan(ia_cl_t *C, const ip_list_t *B, const ip_list_t *A, unsigned i, unsigned *ov0)
+{
+    const ip_op_t *o = &B->ops[i];
+    const float *w = B->rqcm + (size_t)o->rqr.vfirst * 4u;
+    double P[16];
+    unsigned s, c, r, k, nov = 0;
+    int have = -1, mov = 0;
+    *ov0 = C->nov;
+    if (!B->cam_nshsrv) { return 0; }
+    for (s = 1; s < 4u; s++) {
+        if (!ic_shadow_srv(B, (const void *)o->rqr.srv[s])) { continue; }
+        for (c = 0; c < 4u && o->rqr.tg_slot[s][c] < o->rqr.vnum; c++) {}
+        if (c < 4u) { continue; }
+        if (have < 0) { /* W654: Karte mit Werfern aus Tick N -> Empfaenger T_N (gleiche Licht- und Objektzeit wie die Karte) */
+            if (ic_shadow_srv_held(B, (const void *)o->rqr.srv[s])) { have = 0; InterlockedIncrement(&ic_st_tgh); }
+            else { have = ic_light_prev(B, A, i, P); }
+        }
+        for (c = 0; c < 4u; c++) {
+            const unsigned sl = o->rqr.tg_slot[s][c];
+            const float *tn = w + sl * 4u; /* Spalte c von T_N */
+            ia_tgov_t *q;
+            if (!ia_grow((void **)&C->ov, &C->ovcap, C->nov + 1u, sizeof *C->ov)) { C->nov = *ov0; return 0; }
+            q = &C->ov[C->nov++];
+            q->slot = (unsigned short)sl;
+            for (r = 0; r < 4u; r++) {
+                double v = tn[r];
+                if (have) {
+                    v = 0.0;
+                    for (k = 0; k < 4u; k++) { v += P[r * 4u + k] * (double)tn[k]; }
+                    if (fabs(v - (double)tn[r]) > 1e-5 * (1.0 + fabs((double)tn[r]))) { mov = 1; }
+                }
+                q->v[r] = (float)v;
+            }
+            nov++;
+        }
+    }
+    if (nov) { C->ntgr++; if (mov) { C->ntgm++; } }
+    return nov;
 }
 
 static int ia_plan(ia_cl_t *C, const ip_list_t *B, const ip_list_t *A)
 {
     unsigned i;
     C->nwin = C->nreg = C->tot = 0;
-    ia_gtab_build(&C->gta, A);
-    ia_gtab_build(&C->gtb, B);
-    if (!ia_grow((void **)&C->wi, &C->wicap, 2u * B->nops, sizeof *C->wi)) { return 0; }
+    C->ncmo = C->nohn = 0;
+    C->nov = C->ntgr = C->ntgm = 0;
+    if (!ia_grow((void **)&C->wi, &C->wicap, 2u * B->nops, sizeof *C->wi) || !ia_grow((void **)&C->cmb, &C->cmbcap, B->nops, sizeof *C->cmb)) {
+        return 0;
+    }
     for (i = 0; i < B->nops; i++) {
         const ip_op_t *o = &B->ops[i], *a;
-        const ia_grp_t *ga = NULL, *gb = NULL;
+        unsigned cms = ia_cm_slots(B, o);
         C->wi[2u * i] = C->wi[2u * i + 1u] = 0xFFFFFFFFu;
+        C->cmb[i] = IA_NONE;
+        if (cms != IA_NONE) { /* R4: Kamera-Register aus der angezeigten Matrix */
+            ia_cmop_t m;
+            if (ia_cm_delta(B, o, cms, &m) && ia_grow((void **)&C->cmo, &C->cmocap, C->ncmo + 1u, sizeof *C->cmo)) {
+                m.op = i;
+                C->cmo[C->ncmo++] = m;
+            } else {
+                cms = IA_NONE;
+                C->nohn++;
+            }
+        }
         if (o->kind != IP_DRAW || !o->rq || !o->flag || o->match < 0 || (unsigned)o->match >= A->nops) { continue; }
-        a = &A->ops[ia_cpart(A, B, i, &C->gta, &C->gtb, NULL, &ga, &gb)]; /* Konstanten-Partner (Mehrpass, Matrix-Spender) */
+        a = &A->ops[ia_kpart(A, B, i, NULL)]; /* Konstanten-Partner (Mehrpass) */
         if (!a->rq || a->rqr.vnum != o->rqr.vnum || a->rqr.pnum != o->rqr.pnum || a->rqr.cbuf != A->rqc || o->rqr.cbuf != B->rqc) { continue; }
         {
-            const int hp = B->rqcp_ok && B->rqhp[i];
-            const unsigned char *mav = ga ? C->gta.mem + ga->gofs : NULL, *mbv = gb ? C->gtb.mem + gb->gofs : NULL;
-            C->wi[2u * i] = ia_plan_win(C, A, B, a->rqr.vfirst, o->rqr.vfirst, mav, mbv, o->rqr.vnum, -1, hp);
-            C->wi[2u * i + 1u] = ia_plan_win(C, A, B, a->rqr.pfirst, o->rqr.pfirst, mav ? mav + ga->vn : NULL, mbv ? mbv + gb->vn : NULL,
-                                             o->rqr.pnum, 23, hp);
+            unsigned ov0, nov = ia_tg_plan(C, B, A, i, &ov0); /* W623: Schattenmatrix mit der Lichtkamera L_N */
+            C->wi[2u * i] = ia_plan_win(C, A, B, a->rqr.vfirst, o->rqr.vfirst, o->rqr.vnum, -1, cms, ov0, nov);
         }
+        C->wi[2u * i + 1u] = ia_plan_win(C, A, B, a->rqr.pfirst, o->rqr.pfirst, o->rqr.pnum, 23, IA_NONE, 0, 0);
     }
+    InterlockedExchangeAdd(&ic_st_tgr, (LONG)C->ntgr);
+    InterlockedExchangeAdd(&ic_st_tgm, (LONG)C->ntgm);
     return 1;
 }
 
-int ia_clerp_prep(const ip_cx_t *x, const ip_list_t *B, const ip_list_t *A, int lerp_ok, float t)
+/* R4 je Bild: Bloecke der Kamera-Register (b6). Rueckgabe 1 = mindestens ein Block. */
+static int ia_cm_prep(const ip_cx_t *x, ia_cl_t *C, const ip_list_t *B, const ip_list_t *A, float t, int la_on, float (*la_M)[16])
+{
+    D3D11_MAPPED_SUBRESOURCE m;
+    float *d, M[16], blk[IA_CME], last[IA_CME];
+    unsigned k, nb = 0, ndr = 0, abw = 0;
+    if (g_cfg.interp_audit && C->nass > C->nbind) { abw += C->nass - C->nbind; } /* Block ohne Bindung (voriges Bild) */
+    C->nass = C->nbind = 0;
+    C->cm_on = 0;
+    if (C->ncmo && (!C->cbuf || C->ccap < C->ncmo + 1u)) {
+        D3D11_BUFFER_DESC bd;
+        unsigned nc = (C->ncmo + C->ncmo / 4u + 2u) & ~1u; /* Eintraege, gerade */
+        if (nc < 512u) { nc = 512u; }
+        if (C->cbuf) { ID3D11Buffer_Release(C->cbuf); C->cbuf = NULL; C->ccap = 0; }
+        memset(&bd, 0, sizeof bd);
+        bd.ByteWidth = nc * IA_CME * 4u;
+        bd.Usage = D3D11_USAGE_DYNAMIC;
+        bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        if (FAILED(ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &C->cbuf))) { C->cbuf = NULL; C->ccap = 0; InterlockedIncrement(&g_ia_cl_miss); }
+        else {
+            C->ccap = nc;
+            HLOG_I("INTERP R4: Kamera-Register-Puffer %s %u Eintraege (%u KB)", x->deferred ? "Render-Thread" : "Spiel-Thread", nc, nc / 8u);
+        }
+    }
+    if (C->ncmo && C->cbuf && C->ccap >= C->ncmo + 1u) {
+        if (FAILED(ID3D11DeviceContext_Map(x->c, (ID3D11Resource *)C->cbuf, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+            InterlockedIncrement(&g_ia_cl_miss);
+        } else {
+            d = (float *)m.pData;
+            for (k = 0; k < C->ncmo; k++) {
+                const ia_cmop_t *q = &C->cmo[k];
+                C->cmb[q->op] = IA_NONE;
+                if (!ic_draw_matrix(x->deferred, B, A, q->op, t, la_on, la_M, M) || !ia_cm_fill(blk, B, &B->ops[q->op], q, M)) { continue; }
+                ndr++;
+                if (nb && !memcmp(blk, last, sizeof blk)) { C->cmb[q->op] = nb - 1u; continue; } /* wie der vorige Draw */
+                memcpy(d + (size_t)nb * IA_CME, blk, sizeof blk); /* nur schreiben (Map-Speicher nie lesen) */
+                memcpy(last, blk, sizeof last);
+                C->cmb[q->op] = nb++;
+            }
+            if (nb & 1u) { memset(d + (size_t)nb * IA_CME, 0, IA_CME * sizeof(float)); } /* zweiter Eintrag des letzten Fensters leer */
+            ID3D11DeviceContext_Unmap(x->c, (ID3D11Resource *)C->cbuf, 0);
+        }
+    }
+    for (k = 0; nb == 0u && k < C->ncmo; k++) { C->cmb[C->cmo[k].op] = IA_NONE; }
+    C->nass = ndr;
+    if (g_cfg.interp_audit) {
+        InterlockedExchangeAdd(&ia_cm_draws, (LONG)ndr);
+        InterlockedExchangeAdd(&ia_cm_abw, (LONG)abw);
+        InterlockedExchangeAdd64(&ia_cm_bytes, (LONG64)((nb + 1u) / 2u) * 256);
+        InterlockedExchangeAdd(&ia_cm_ohne, (LONG)C->nohn);
+    }
+    C->cm_on = nb != 0u;
+    return C->cm_on;
+}
+
+int ia_clerp_prep(const ip_cx_t *x, const ip_list_t *B, const ip_list_t *A, int lerp_ok, float t, int la_on, float (*la_M)[16])
 {
     ia_cl_t *C = &ia_cl[x->deferred ? 1 : 0];
     unsigned w;
     D3D11_MAPPED_SUBRESOURCE m;
     float *d;
     C->on = 0;
-    if (!lerp_ok || !A || !x->c1 || !ia_clerp_tick(B) || !A->rqcm_ok || !B->rqcm_ok) { return 0; }
+    C->cm_on = 0;
+    if (!lerp_ok || !A || !x->c1 || !g_cfg.interp_clerp || !A->rqcm_ok || !B->rqcm_ok) { return 0; }
     if (C->ser != B->serial || C->aser != A->serial) {
         C->ser = C->aser = 0;
         if (!ia_plan(C, B, A)) { return 0; }
         C->ser = B->serial; C->aser = A->serial;
     }
-    if (!C->tot) { return 0; }
+    (void)ia_cm_prep(x, C, B, A, t, la_on, la_M);
+    if (!C->tot) { return C->cm_on; }
     if (!C->buf || C->cap < C->tot) {
         D3D11_BUFFER_DESC bd;
         unsigned nc = C->tot + C->tot / 4u;
@@ -582,13 +705,13 @@ int ia_clerp_prep(const ip_cx_t *x, const ip_list_t *B, const ip_list_t *A, int 
         bd.Usage = D3D11_USAGE_DYNAMIC;
         bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        if (FAILED(ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &C->buf))) { C->buf = NULL; InterlockedIncrement(&g_ia_cl_miss); return 0; }
+        if (FAILED(ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &C->buf))) { C->buf = NULL; InterlockedIncrement(&g_ia_cl_miss); return C->cm_on; }
         C->cap = nc;
         HLOG_I("INTERP clerp: Konstanten-Puffer %s %u float4 (%u KB)", x->deferred ? "Render-Thread" : "Spiel-Thread", nc, nc / 64u);
     }
     if (FAILED(ID3D11DeviceContext_Map(x->c, (ID3D11Resource *)C->buf, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
         InterlockedIncrement(&g_ia_cl_miss);
-        return 0;
+        return C->cm_on;
     }
     d = (float *)m.pData;
     for (w = 0; w < C->nwin; w++) {
@@ -604,30 +727,58 @@ int ia_clerp_prep(const ip_cx_t *x, const ip_list_t *B, const ip_list_t *A, int 
             o[r + 2u] = a[r + 2u] + t * (b[r + 2u] - a[r + 2u]);
             o[r + 3u] = a[r + 3u] + t * (b[r + 3u] - a[r + 3u]);
         }
+        for (k = 0; k < W->nov; k++) { /* W623: Schattenmatrix von T'_N-1 nach T_N (ruhend: genau T_N) */
+            const ia_tgov_t *q = &C->ov[W->ov0 + k];
+            const unsigned r = q->slot * 4u;
+            unsigned c;
+            for (c = 0; c < 4u; c++) { o[r + c] = (q->v[c] == b[r + c]) ? b[r + c] : q->v[c] + t * (b[r + c] - q->v[c]); }
+        }
     }
     ID3D11DeviceContext_Unmap(x->c, (ID3D11Resource *)C->buf, 0);
+    if (g_cfg.interp_audit) { InterlockedExchangeAdd64(&ia_cm_wbytes, (LONG64)C->tot * 16); }
     C->on = 1;
     return 1;
 }
 
 /* Im Shading-Zweig nach dem Binden der Tick-N-Fenster (vor W583-Bloom). */
-int ia_clerp_bind(const ip_cx_t *x, const ip_list_t *B, unsigned i)
+int ia_clerp_bind(const ip_cx_t *x, const ip_list_t *B, unsigned i, int lerp)
 {
     ia_cl_t *C = &ia_cl[x->deferred ? 1 : 0];
     unsigned wv, wp;
     int r = 0;
-    if (!C->on || i >= B->nops || 2u * i + 1u >= C->wicap) { return 0; }
-    wv = C->wi[2u * i]; wp = C->wi[2u * i + 1u];
-    if (wv != 0xFFFFFFFFu) {
-        UINT f = C->win[wv].pos, n = C->win[wv].n;
-        ID3D11DeviceContext1_VSSetConstantBuffers1(x->c1, 3, 1, &C->buf, &f, &n);
-        r = 1;
+    if (i >= B->nops) { return 0; }
+    if (lerp && C->on && 2u * i + 1u < C->wicap) { /* Phase-t-Fenster nur fuer gelerpte Draws (Rueckfall: Tick N) */
+        wv = C->wi[2u * i]; wp = C->wi[2u * i + 1u];
+        if (wv != 0xFFFFFFFFu) {
+            UINT f = C->win[wv].pos, n = C->win[wv].n;
+            ID3D11DeviceContext1_VSSetConstantBuffers1(x->c1, 3, 1, &C->buf, &f, &n);
+            r = 1;
+        }
+        if (wp != 0xFFFFFFFFu) {
+            UINT f = C->win[wp].pos, n = C->win[wp].n;
+            ID3D11DeviceContext1_PSSetConstantBuffers1(x->c1, 4, 1, &C->buf, &f, &n);
+            r = 1;
+        }
     }
-    if (wp != 0xFFFFFFFFu) {
-        UINT f = C->win[wp].pos, n = C->win[wp].n;
-        ID3D11DeviceContext1_PSSetConstantBuffers1(x->c1, 4, 1, &C->buf, &f, &n);
+    if (C->cm_on && i < C->cmbcap && C->cmb[i] != IA_NONE) { /* W619 R4: Kamera-Register dieses Draws */
+        UINT f = (C->cmb[i] / 2u) * 16u, n = 16u; /* Fenster mit 2 Eintraegen, der Shader waehlt per R_N */
+        ID3D11DeviceContext1_VSSetConstantBuffers1(x->c1, 6, 1, &C->cbuf, &f, &n);
+        C->nbind++;
         r = 1;
     }
     if (r) { InterlockedIncrement(&g_ia_cl_draws); }
     return r;
+}
+
+/* DIAG (interp_audit, mit der Audit-Bilanz): Zeile CAMMODEL. Draws = Draws mit ersetzten Kamera-Registern, abweichend =
+ * Draws mit Eintrag, der nicht gebunden wurde (Ziel 0), ohne = Draws, deren c98..c101 keine Kamera-Matrix sind
+ * (Register bleiben bei der Phase t), kb_je_tick = Map-Volumen R4 bzw. Konstanten-Fenster. */
+static void ia_cm_log(unsigned ticks)
+{
+    const long dr = InterlockedExchange(&ia_cm_draws, 0), ab = InterlockedExchange(&ia_cm_abw, 0), oh = InterlockedExchange(&ia_cm_ohne, 0);
+    const LONG64 by = InterlockedExchange64(&ia_cm_bytes, 0), wb = InterlockedExchange64(&ia_cm_wbytes, 0);
+    const double tk = ticks ? (double)ticks : 1.0;
+    HLOG_I("CAMMODEL: %u Ticks | Kamera-Register: Draws=%ld abweichend=%ld Bloecke=%lld kb_je_tick=%.1f ohne=%ld | "
+           "Konstanten-Fenster (Phase t) kb_je_tick=%.1f", ticks, dr, ab, (long long)(by / 256), (double)by / 1024.0 / tk, oh,
+           (double)wb / 1024.0 / tk);
 }

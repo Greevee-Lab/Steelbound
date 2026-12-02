@@ -26,6 +26,7 @@
 #include "sb_gamever.h" /* W231 US-LAUNCHER: Selbsttest */
 #include "sb_pack.h" /* W582: --pack-check */
 #include "launcher_update.h" /* W250 UPDATE-CHECK */
+#include "launcher_gbanana.h" /* W650 PACK-MGR */
 #include "launcher_alpha.h" /* W272 ALPHA-TEST: Teststart Mission + VT */
 #include "launcher_games.h" /* W276 LOC-LAUNCH */
 #include "launcher_diag.h" /* W279 DIAG-CRASH */
@@ -134,7 +135,7 @@ static void cli_usage(void)
 #if !LCLI_DEV_TOOLS
     /* W543 AV-MOTW: Der ausgelieferte Launcher hat nur noch eine kurze Hilfe (die lange Entwickler-Hilfe mit allen
      * Test- und Bildschalter-Optionen war ~4 KB Kommandozeilentext in der Exe). Alle Optionen funktionieren weiter. */
-    printf("sb_launcher - Steelbound launcher. Without arguments: window.\n"
+    printf("Steelbound - launcher. Without arguments: window.\n"
            "  --lang en|de        user interface language\n"
            "  --client-dir DIR    client folder\n"
            "  --check             show effective settings\n"
@@ -142,7 +143,11 @@ static void cli_usage(void)
            "  --diag-package      create a diagnostic package (nothing is uploaded)\n"
            "More: docs/GETTING_STARTED.md and docs/FAQ.md\n");
 #else
-    printf("sb_launcher - Steel-Battalion-Launcher (A10, Welle 3)\n"
+    printf("Steelbound.exe - Launcher (A10, Welle 3; bis W639 sb_launcher.exe)\n"
+           "  --no-intro              Fenster ohne Startanimation, Vorspann und Startsound (W639, W648)\n"
+#if defined(SB_TEST_HOOKS) && SB_TEST_HOOKS
+           "  --intro-wav DATEI       W648: Startsound als WAV schreiben (Kontrolle, nichts wird abgespielt)\n"
+#endif
            "Ohne Argumente: Fenster. Mit Argumenten (Exit 0 = ok):\n"
 #if LCLI_DEV_TOOLS
            "  --selftest              alle CLI-Tests (Exit 0 = gr" U8_UE "n)\n"
@@ -335,9 +340,6 @@ void app_load_effective(const char *client_dir, launcher_settings_t *s,
             kind = 2;
         }
     }
-    /* W465 LOC-ENHANCED: "Remastered dezent/stark" ist nicht mehr waehlbar - exakt diese Werte -> Original
-     * (Benutzerdefiniert bleibt). Gespeichert wird das beim naechsten Speichern/Start. */
-    (void)lcfg_gfx_migrate_remaster(s);
     /* W142: Sprache steht erst nach allen Ladungen fest (Hinweis danach). */
     if (lang_override && *lang_override) {
         strcpy_s(s->lang, sizeof s->lang,
@@ -389,21 +391,6 @@ int app_firstrun_defaults(launcher_settings_t *s, unsigned langid, int work_w,
         r |= 2;
     }
     return r;
-}
-
-/* W431 DEFAULT-BINDINGS: siehe launcher_app.h. */
-int app_firstrun_input_profile(launcher_settings_t *s, const char *client_dir, int kind)
-{
-    char path[1200];
-    if (kind != 0 || !s || s->input_profile[0]) {
-        return 0;
-    }
-    if (lctrl_input_profile_path(client_dir, "default_full", path, sizeof path) != 0 ||
-        u8_GetFileAttributes(path) == INVALID_FILE_ATTRIBUTES) {
-        return 0;
-    }
-    strcpy_s(s->input_profile, sizeof s->input_profile, "default_full");
-    return 1;
 }
 
 /* W217: Importtabelle eines PE-Abbilds (als Bild abgebildet) durchsuchen. */
@@ -2374,9 +2361,8 @@ static int cli_selftest(const char *client_override)
         }
     }
 
-    /* 26 (W103 REM-FRAME, W173): [remaster]-Keys Roundtrip, Standard =
-     * Original, Ableitungen des Grafik-Presets (remaster = HD-Texturen,
-     * fx_enhanced = Effekte an, Platzhalter 0), Section [remaster]. */
+    /* 26 (W103 REM-FRAME, W173): [remaster]-Keys Roundtrip, Standard = Original, Ableitungen (remaster = HD-Texturen,
+     * fx_enhanced = Effekte an, Platzhalter 0), Section [remaster]. W626: Texturen gehoeren nicht mehr zum Preset. */
     {
         int ok = 1;
         u8_GetTempPath(tmp, sizeof tmp);
@@ -2387,9 +2373,11 @@ static int cli_selftest(const char *client_override)
             lcfg_gfx_preset(&a, 0) != LGP_ORIGINAL) {
             ok = 0;
         }
-        lcfg_gfx_apply(&a, LGP_SUBTLE);
-        if (a.remaster != 1 || a.hd_textures != 1 || a.fx_enhanced != 1 ||
-            a.ultrawide != 0 || a.postfx != 0 || a.fx[LFX_SOFT] != 60) {
+        lcfg_gfx_apply(&a, LGP_REMASTERED);
+        a.remaster = a.hd_textures = 1; /* Seite Packs: Texturen = Packs */
+        lcfg_gfx_normalize(&a);
+        if (a.remaster != 1 || a.hd_textures != 1 || a.fx_enhanced != 1 || a.ultrawide != 0 || a.postfx != 0 ||
+            a.fx[LFX_EMBERS] != 80 || lcfg_gfx_preset(&a, 0) != LGP_REMASTERED) {
             ok = 0;
         }
         a.hd_scale = 2;
@@ -2405,24 +2393,24 @@ static int cli_selftest(const char *client_override)
                 (void)fread(buf, 1, sizeof buf - 1, g);
                 fclose(g);
             }
-            if (!strstr(buf, "[remaster]\nremaster=1\n") ||
-                !strstr(buf, "hd_scale=2") || !strstr(buf, "postfx=0") ||
-                !strstr(buf, "fx_soft=60")) {
+            if (!strstr(buf, "[remaster]\nremaster=1\n") || !strstr(buf, "hd_scale=2") || !strstr(buf, "postfx=0") ||
+                !strstr(buf, "fx_embers=80")) {
                 ok = 0;
             }
-            lcfg_gfx_apply(&b, LGP_ORIGINAL);
-            if (b.remaster != 0 || b.hd_textures != 0 || b.fx_enhanced != 0 ||
-                lcfg_save_user(tmp, &b) != 0) {
+            lcfg_gfx_apply(&b, LGP_ORIGINAL); /* W626: Preset laesst die Texturen stehen */
+            if (b.remaster != 1 || b.hd_textures != 1 || b.fx_enhanced != 0 || lcfg_gfx_preset(&b, 0) != LGP_ORIGINAL) {
+                ok = 0;
+            }
+            b.remaster = b.hd_textures = 0;
+            if (lcfg_save_user(tmp, &b) != 0) {
                 ok = 0;
             }
             lcfg_defaults(&a);
             lcfg_load_file(tmp, &a);
-            if (a.remaster != 0 || a.hd_textures != 0 || a.hd_scale != 2 ||
-                a.fx[LFX_SOFT] != 0) {
+            if (a.remaster != 0 || a.hd_textures != 0 || a.hd_scale != 2 || a.fx[LFX_EMBERS] != 0) {
                 ok = 0;
             }
-            /* W114: alte cfg mit hd_scale=0 (W111 Auswahl) laeuft weiter als
-             * 4x (Freigaben gelten immer) */
+            /* W114: alte cfg mit hd_scale=0 (W111 Auswahl) laeuft weiter als 4x (Freigaben gelten immer) */
             a.remaster = 1;
             a.hd_scale = 0;
             if (lcfg_save_user(tmp, &a) != 0) {
@@ -2444,158 +2432,108 @@ static int cli_selftest(const char *client_override)
         }
     }
 
-    /* 28 (W131 SHADER-OPT2, W173 LAUNCHER-P4): EIN Grafik-Preset setzt alle
-     * Optik-Werte (Shader + Effekte + HD), Standard = Original (shading=1 wie
-     * der Client), Roundtrip ueber user.cfg, Einzelwert -> Benutzerdefiniert,
-     * "Original" ist wirklich original (shading/fx werden gesetzt). */
+    /* 52 (W173 LAUNCHER-P4, W626 GFX-SIMPLE): Original / Enhanced / Remastered (+ Vivid) in SB und LoC - Erkennung,
+     * Sollwerte = Client-Tabelle (sb_gfxpreset.h), jede Einzelaenderung -> Custom mit passender Basis, Vivid-Schalter,
+     * Etikett/Bildrate/Aufloesung/Texturen unabhaengig, Effect-Pack-Ausnahme, Effekt-Stufen, Speichern/Laden. */
     {
-        int ok = 1;
-        u8_GetTempPath(tmp, sizeof tmp);
-        strcat_s(tmp, sizeof tmp, "w131_shx_test.cfg");
-        u8_DeleteFile(tmp);
-        lcfg_defaults(&a);
-        if (lcfg_gfx_preset(&a, 0) != LGP_ORIGINAL || a.shx[LSHX_AA] != 0 ||
-            a.shx[LSHX_SAT] != 100 || a.shx[LSHX_SHADING] != 1 || a.fx[LFX_EMBERS] != 0) {
-            ok = 0;
-        }
-        lcfg_gfx_apply(&a, LGP_STRONG); /* W465: Spalte bleibt, ist aber nicht waehlbar -> Erkennung Custom */
-        if (lcfg_gfx_preset(&a, 0) != LGP_CUSTOM || lcfg_gfx_diff(&a, LGP_STRONG, 0, NULL) != 0 ||
-            a.shx[LSHX_SHADING] != 1 ||
-            a.shx[LSHX_AA] != 3 || a.shx[LSHX_SHADOW] != 1 || a.shx[LSHX_SOFT] != 1 ||
-            a.shx[LSHX_FOG] != 100 || a.fx[LFX_SOFT] != 100 || a.fx[LFX_EMBERS] != 120 ||
-            !a.hd_textures || a.shx[LSHX_LABEL] != 0) {
-            ok = 0;
-        }
-        if (ok && lcfg_save_user(tmp, &a) == 0) {
-            FILE *g = NULL;
-            lcfg_defaults(&b);
-            lcfg_load_file(tmp, &b);
-            if (memcmp(&a, &b, sizeof a) != 0 || lcfg_gfx_diff(&b, LGP_STRONG, 0, NULL) != 0) {
-                ok = 0;
-            }
-            memset(buf, 0, sizeof buf);
-            if (u8_fopen_s(&g, tmp, "r") == 0 && g) {
-                (void)fread(buf, 1, sizeof buf - 1, g);
-                fclose(g);
-            }
-            if (!strstr(buf, "aa_mode=3") || !strstr(buf, "shade_shadow=1") ||
-                !strstr(buf, "color_sat=115") || !strstr(buf, "fx_embers=120") ||
-                !strstr(buf, "hud_label_avoid=0")) {
-                ok = 0;
-            }
-            b.shx[LSHX_SAT] = 120; /* Einzelwert (ESC-Menue) -> Benutzerdefiniert */
-            if (lcfg_gfx_preset(&b, 0) != LGP_CUSTOM || lcfg_gfx_diff(&b, LGP_STRONG, 0, NULL) != 1 ||
-                lcfg_gfx_migrate_remaster(&b) != 0) { /* W465: Custom bleibt Custom */
-                ok = 0;
-            }
-            lcfg_gfx_apply(&b, LGP_ORIGINAL); /* W173: setzt shading/fx/HD explizit */
-            if (lcfg_gfx_preset(&b, 0) != LGP_ORIGINAL || b.shx[LSHX_SHADING] != 1 ||
-                b.shx[LSHX_AA] != 0 || b.shx[LSHX_SHADOW] != 0 || b.fx[LFX_SOFT] != 0 ||
-                b.remaster != 0 || b.hd_textures != 0) {
-                ok = 0;
-            }
-            b.shx[LSHX_SHADING] = 0; /* Weltbeleuchtung aus = nicht mehr Original */
-            if (lcfg_gfx_preset(&b, 0) != LGP_CUSTOM || lcfg_gfx_base(&b, 0) != LGP_ORIGINAL) {
-                ok = 0;
-            }
-            lcfg_gfx_apply(&b, LGP_SUBTLE);
-            if (lcfg_gfx_preset(&b, 0) != LGP_CUSTOM || lcfg_gfx_diff(&b, LGP_SUBTLE, 0, NULL) != 0 ||
-                b.shx[LSHX_SSAO] != 25 || b.fx[LFX_SOFT] != 60 || b.shx[LSHX_SHADING] != 1) {
-                ok = 0;
-            }
-            /* W465: exakt Remastered -> Original */
-            if (lcfg_gfx_migrate_remaster(&b) != 1 || lcfg_gfx_preset(&b, 0) != LGP_ORIGINAL) {
-                ok = 0;
-            }
-        } else {
-            ok = 0;
-        }
-        u8_DeleteFile(tmp);
-        if (ok) {
-            T_OK("28 gfx-preset");
-        } else {
-            T_FAIL("28 gfx-preset", "%s", "Preset/Roundtrip falsch");
-        }
-    }
-
-    /* 52 (W173 LAUNCHER-P4): Preset <-> Werte fuer alle drei + Benutzer-
-     * definiert, gleiche Tabelle wie der Client (sb_gfxpreset.h), Effect-
-     * Pack-Ausnahme, hud_label_avoid unabhaengig, Migration alter Dateien. */
-    {
-        char why[200] = "";
-        int p, k;
-        for (p = 0; p < SB_GP_NPRE && !why[0]; p++) {
-            /* W465: Erkennung nur ueber die sichtbaren Presets des Spiels (Enhanced: LoC; Remastered: keins) */
-            int loc = !sb_gp_visible(p, 0) && sb_gp_visible(p, 1), vis = sb_gp_visible(p, loc);
-            int exp = vis ? p : LGP_CUSTOM;
-            lcfg_gfx_set_loc(loc);
-            lcfg_defaults(&a);
-            lcfg_gfx_apply(&a, p);
-            if (lcfg_gfx_preset(&a, 0) != exp || lcfg_gfx_diff(&a, p, 0, NULL) != 0) {
-                _snprintf_s(why, sizeof why, _TRUNCATE, "Preset %d nicht erkannt", p);
-            }
-            for (k = 0; k < LGK_N && !why[0]; k++) { /* Sollwerte = Client-Tabelle */
-                int r = sb_gp_find(lcfg_gfx_key(k)), want;
-                if (!lcfg_gfx_owned(k)) {
-                    if (r >= 0 || lcfg_gfx_preset_value(p, k) != -1) {
-                        _snprintf_s(why, sizeof why, _TRUNCATE, "%s gehoert nicht zum Preset",
-                                    lcfg_gfx_key(k));
+        char why[240] = "";
+        int g, i, k, r;
+        for (g = 0; g < 2 && !why[0]; g++) {
+            lcfg_gfx_set_loc(g);
+            for (i = 0; i < SB_GP_NCODE && !why[0]; i++) {
+                int c = kSbGpCode[i];
+                lcfg_defaults(&a);
+                lcfg_gfx_apply(&a, c);
+                if (lcfg_gfx_preset(&a, 0) != c || lcfg_gfx_diff(&a, c, 0, NULL) != 0 ||
+                    lcfg_gfx_vivid(&a, 0) != ((c & LGP_VIVID) != 0) || a.aa_msaa != sb_gp_msaa(c, g) ||
+                    (g && a.loc_menu_glow != (LGP_COL(c) != LGP_ORIGINAL))) {
+                    _snprintf_s(why, sizeof why, _TRUNCATE, "%s: Preset %d nicht erkannt (%d)", g ? "LoC" : "SB", c,
+                                lcfg_gfx_preset(&a, 0));
+                }
+                for (k = 0; k < LGK_N && !why[0]; k++) { /* Sollwerte = Client-Tabelle */
+                    int want;
+                    r = sb_gp_find(lcfg_gfx_key(k));
+                    if (!lcfg_gfx_owned(k)) {
+                        if (r >= 0 || lcfg_gfx_preset_value(c, k) != -1) {
+                            _snprintf_s(why, sizeof why, _TRUNCATE, "%s gehoert nicht zum Preset", lcfg_gfx_key(k));
+                        }
+                        continue;
                     }
-                    continue;
+                    want = r >= 0 ? sb_gp_val(r, c, g) : -99;
+                    if (k == LGK_FX0 + LFX_INTERP) { want = want != 0; }
+                    if (r < 0 || lcfg_gfx_value(&a, k) != want) {
+                        _snprintf_s(why, sizeof why, _TRUNCATE, "%s P%d %s=%d, Tabelle %d", g ? "LoC" : "SB", c,
+                                    lcfg_gfx_key(k), lcfg_gfx_value(&a, k), want);
+                    }
                 }
-                want = r >= 0 ? kSbGfxPreset[r].v[p] : -99;
-                if (k == LGK_FX0 + LFX_INTERP) { want = want != 0; }
-                if (r < 0 || lcfg_gfx_value(&a, k) != want) {
-                    _snprintf_s(why, sizeof why, _TRUNCATE, "P%d %s=%d, Tabelle %d", p,
-                                lcfg_gfx_key(k), lcfg_gfx_value(&a, k), want);
+                for (r = 0; r < SB_GP_NEXT && !why[0]; r++) {
+                    int want = sb_gp_ext_val(r, c, g);
+                    if (want != SB_GP_FREE && lcfg_gfx_ext_value(&a, r) != want) {
+                        _snprintf_s(why, sizeof why, _TRUNCATE, "%s P%d %s=%d statt %d", g ? "LoC" : "SB", c, kSbGpExt[r].key,
+                                    lcfg_gfx_ext_value(&a, r), want);
+                    }
+                }
+                for (k = 0; k < LGK_N && !why[0]; k++) { /* jede Einzelaenderung -> Custom, Basis bleibt nahe */
+                    b = a;
+                    if (!lcfg_gfx_owned(k)) {
+                        continue;
+                    }
+                    if (k < LSHX_N) {
+                        b.shx[k] = b.shx[k] == 37 ? 38 : 37;
+                    } else if (k == LGK_FX0 + LFX_INTERP) {
+                        b.fx[LFX_INTERP] = !b.fx[LFX_INTERP];
+                    } else if (k < LGK_FX0 + LFX_N) {
+                        b.fx[k - LGK_FX0] += 7;
+                    } else if (k == LGK_MFX) { b.monitor_fx = !b.monitor_fx; /* W252 */
+                    } else if (k == LGK_EDGE) { b.edge_mode = b.edge_mode == 2 ? 0 : 2; /* W266 */
+                    } else if (k == LGK_EDGEW) { b.edge_fade_width += 4;
+                    } else { b.edge_fade_strength -= 10;
+                    }
+                    if (lcfg_gfx_preset(&b, 0) != LGP_CUSTOM || lcfg_gfx_diff(&b, lcfg_gfx_base(&b, 0), 0, NULL) != 1) {
+                        _snprintf_s(why, sizeof why, _TRUNCATE, "%s P%d: %s geaendert -> %d/Basis %d", g ? "LoC" : "SB", c,
+                                    lcfg_gfx_key(k), lcfg_gfx_preset(&b, 0), lcfg_gfx_base(&b, 0));
+                    }
+                }
+                b = a; /* nicht im Preset: Etikett (PO 7.11.), Bildrate/Aufloesung/Hz (W626), Texturen (W626) */
+                b.shx[LSHX_LABEL] = 1;
+                b.interp_fps = 60;
+                b.rt_scale = 3;
+                b.rt_scale_dyn = 1;
+                b.fs_interp_match = 0;
+                b.remaster = b.hd_textures = 1;
+                if (!why[0] && (lcfg_gfx_preset(&b, 0) != c || lcfg_gfx_diff(&b, c, 0, NULL) != 0)) {
+                    _snprintf_s(why, sizeof why, _TRUNCATE, "%s P%d: Etikett/Bildrate/Texturen machen Custom", g ? "LoC" : "SB", c);
+                }
+                lcfg_gfx_apply(&b, kSbGpCode[(i + 1) % SB_GP_NCODE]);
+                if (!why[0] && (b.shx[LSHX_LABEL] != 1 || b.interp_fps != 60 || b.rt_scale != 3 || !b.hd_textures)) {
+                    _snprintf_s(why, sizeof why, _TRUNCATE, "%s P%d: Preset setzt Etikett/Bildrate/Texturen", g ? "LoC" : "SB", c);
                 }
             }
-            for (k = 0; k < LGK_N && !why[0]; k++) { /* jede Einzelaenderung -> Custom */
-                b = a;
-                if (!lcfg_gfx_owned(k)) {
-                    continue;
+            if (!why[0]) { /* Vivid-Schalter: nicht bei Original, Wechsel Enhanced <-> Remastered behaelt ihn (Oberflaeche) */
+                lcfg_defaults(&a);
+                lcfg_gfx_apply(&a, LGP_ORIGINAL); /* LoC-Original = mit den Schatten des Spiels */
+                if (lcfg_gfx_vivid_set(&a, 1, 0) || lcfg_gfx_preset(&a, 0) != LGP_ORIGINAL) {
+                    _snprintf_s(why, sizeof why, _TRUNCATE, "%s: Vivid bei Original", g ? "LoC" : "SB");
                 }
-                if (k < LSHX_N) {
-                    b.shx[k] = b.shx[k] ? 0 : 1;
-                } else if (k == LGK_FX0 + LFX_INTERP) {
-                    b.fx[LFX_INTERP] = !b.fx[LFX_INTERP];
-                } else if (k < LGK_HD) {
-                    b.fx[k - LGK_FX0] += 7;
-                } else if (k == LGK_FPS) { b.interp_fps = 0;
-                } else if (k == LGK_RT) { b.rt_scale = 4;
-                } else if (k == LGK_DYN) { b.rt_scale_dyn = 1;
-                } else if (k == LGK_MATCH) { b.fs_interp_match = !b.fs_interp_match;
-                } else if (k == LGK_MFX) { b.monitor_fx = !b.monitor_fx; /* W252 */
-                } else if (k == LGK_EDGE) { b.edge_mode = b.edge_mode == 2 ? 0 : 2; /* W266 */
-                } else if (k == LGK_EDGEW) { b.edge_fade_width += 4;
-                } else if (k == LGK_EDGES) { b.edge_fade_strength -= 10;
-                } else {
-                    b.remaster = b.hd_textures = !b.hd_textures;
+                lcfg_gfx_apply(&a, LGP_REMASTERED);
+                if (!why[0] && (!lcfg_gfx_vivid_set(&a, 1, 0) || lcfg_gfx_preset(&a, 0) != (LGP_REMASTERED | LGP_VIVID) ||
+                                a.shx[LSHX_CON] != 110 || a.shx[LSHX_SAT] != 110 || a.shx[LSHX_TEMP] != 6 ||
+                                a.shx[LSHX_GAIN] != 105 || a.shx[LSHX_BLOOM] != 150 || a.shx[LSHX_SUN] != 140)) {
+                    _snprintf_s(why, sizeof why, _TRUNCATE, "%s: Remastered + Vivid (%d)", g ? "LoC" : "SB", lcfg_gfx_preset(&a, 0));
                 }
-                /* W252: Klare Sicht und Original liegen zwei Schluessel auseinander;
-                 * bei Gleichstand nennt die Basis das kleinere Preset (p bleibt
-                 * eine der naechsten). */
-                if (lcfg_gfx_preset(&b, 0) != LGP_CUSTOM ||
-                    (vis && lcfg_gfx_diff(&b, lcfg_gfx_base(&b, 0), 0, NULL) != lcfg_gfx_diff(&b, p, 0, NULL))) {
-                    _snprintf_s(why, sizeof why, _TRUNCATE, "P%d: %s geaendert -> %d/Basis %d", p,
-                                lcfg_gfx_key(k), lcfg_gfx_preset(&b, 0), lcfg_gfx_base(&b, 0));
+                a.shx[LSHX_SSAO] += 5; /* Custom auf Basis Remastered + Vivid: Schalter aus nimmt nur Vivid zurueck */
+                if (!why[0] && (lcfg_gfx_preset(&a, 0) != LGP_CUSTOM || !lcfg_gfx_vivid(&a, 0) || !lcfg_gfx_vivid_set(&a, 0, 0) ||
+                                lcfg_gfx_vivid(&a, 0) || lcfg_gfx_base(&a, 0) != LGP_REMASTERED ||
+                                lcfg_gfx_diff(&a, LGP_REMASTERED, 0, NULL) != 1)) {
+                    _snprintf_s(why, sizeof why, _TRUNCATE, "%s: Vivid aus bei Custom", g ? "LoC" : "SB");
                 }
-            }
-            b = a; /* hud_label_avoid: eigene Option (PO 7.11.) */
-            b.shx[LSHX_LABEL] = 1;
-            if (!why[0] && (lcfg_gfx_preset(&b, 0) != exp || lcfg_gfx_diff(&b, p, 0, NULL) != 0)) {
-                _snprintf_s(why, sizeof why, _TRUNCATE, "P%d: Etikett macht Custom", p);
-            }
-            lcfg_gfx_apply(&b, (p + 1) % SB_GP_NPRE);
-            if (!why[0] && b.shx[LSHX_LABEL] != 1) {
-                _snprintf_s(why, sizeof why, _TRUNCATE, "P%d: Preset setzt Etikett", p);
             }
         }
         lcfg_gfx_set_loc(0);
-        if (!why[0]) { /* Effect-Pack-Ausnahme (W465: mit Performance, Remastered ist nicht waehlbar) */
+        if (!why[0]) { /* Effect-Pack-Ausnahme */
             lgp_mask_t lock = 0;
+            int p;
             lcfg_defaults(&a);
-            lcfg_gfx_apply(&a, LGP_PERFORMANCE);
             a.shx[LSHX_SAT] = 140;
             a.fx[LFX_EMBERS] = 200;
             p = lcfg_gfx_preset(&a, 0);
@@ -2603,257 +2541,194 @@ static int cli_selftest(const char *client_override)
             k = lcfg_gfx_preset(&a, lock);
             lcfg_gfx_lock_key(&lock, "fx_embers");
             lcfg_gfx_lock_key(&lock, "unknown_key");
-            if (p != LGP_CUSTOM || k != LGP_CUSTOM || lcfg_gfx_preset(&a, lock) != LGP_PERFORMANCE ||
+            if (p != LGP_CUSTOM || k != LGP_CUSTOM || lcfg_gfx_preset(&a, lock) != LGP_ORIGINAL ||
                 lcfg_fx_level(&a, lock) != LGP_ORIGINAL || lcfg_fx_level(&a, 0) != LGP_CUSTOM) {
                 strcpy_s(why, sizeof why, "Effect-Pack-Ausnahme");
             }
         }
-        if (!why[0]) { /* Effekt-Stufe allein, Migration, Ableitungen */
+        if (!why[0]) { /* Effekt-Stufen (SB 3, LoC 2), Migration fx_enhanced, Ableitungen */
             lcfg_defaults(&a);
-            lcfg_fx_apply_level(&a, LGP_STRONG);
-            if (lcfg_gfx_preset(&a, 0) != LGP_CUSTOM || lcfg_fx_level(&a, 0) != LGP_STRONG ||
+            lcfg_fx_apply_level(&a, LGP_REMASTERED);
+            if (lcfg_fx_levels() != 3 || lcfg_gfx_preset(&a, 0) != LGP_CUSTOM || lcfg_fx_level(&a, 0) != LGP_REMASTERED ||
                 lcfg_gfx_base(&a, 0) != LGP_ORIGINAL) {
-                strcpy_s(why, sizeof why, "Effekt-Stufe");
+                strcpy_s(why, sizeof why, "Effekt-Stufe SB");
             }
+            lcfg_gfx_set_loc(1);
+            lcfg_defaults(&a);
+            lcfg_gfx_apply(&a, LGP_REMASTERED);
+            if (!why[0] && (lcfg_fx_levels() != 2 || lcfg_fx_level(&a, 0) != LGP_ENHANCED)) {
+                strcpy_s(why, sizeof why, "Effekt-Stufe LoC (Remastered = Effekte von Enhanced)");
+            }
+            lcfg_gfx_set_loc(0);
             lcfg_defaults(&a); /* alte Datei: Remastered-Modus ohne fx-Werte */
             a.remaster = 1;
             a.hd_textures = 1;
             a.fx_enhanced = 1;
             lcfg_gfx_migrate(&a);
-            if (!why[0] && (a.fx[LFX_SOFT] != 60 || a.fx[LFX_INTERP] != 1)) {
+            if (!why[0] && (a.fx[LFX_EMBERS] != 80 || a.fx[LFX_INTERP] != 1)) {
                 strcpy_s(why, sizeof why, "Migration fx_enhanced");
             }
             lcfg_defaults(&a); /* alte Datei: Original-Modus mit Haken-Resten */
             a.remaster = 0;
             a.hd_textures = 1;
             a.ultrawide = 1;
-            if (!why[0] && lcfg_gfx_preset(&a, 0) != LGP_ORIGINAL) {
-                strcpy_s(why, sizeof why, "remaster=0 + hd_textures=1 ist Original");
-            }
             lcfg_gfx_normalize(&a);
-            if (!why[0] && (a.hd_textures || a.ultrawide || a.fx_enhanced)) {
+            if (!why[0] && (a.hd_textures || a.ultrawide || a.fx_enhanced || lcfg_gfx_preset(&a, 0) != LGP_ORIGINAL)) {
                 strcpy_s(why, sizeof why, "Ableitungen");
             }
-            a.fx[LFX_SOFT] = 60; /* vom ESC-Menue gespeichert: frueher "Original" */
-            if (!why[0] && lcfg_gfx_preset(&a, 0) != LGP_CUSTOM) {
-                strcpy_s(why, sizeof why, "fx im Original-Modus nicht erkannt");
+            lcfg_apply_set(&a, "monitor_fx=2"); /* W252: DIAG-Altpfad = Custom */
+            if (!why[0] && (lcfg_gfx_preset(&a, 0) != LGP_CUSTOM || lcfg_gfx_base(&a, 0) != LGP_ORIGINAL)) {
+                strcpy_s(why, sizeof why, "monitor_fx 2");
             }
         }
+        if (!why[0]) { /* Speichern/Laden: Remastered + Vivid (SB) bleibt erkannt, Zusatzwerte bleiben */
+            u8_GetTempPath(tmp, sizeof tmp);
+            strcat_s(tmp, sizeof tmp, "w626_gfx.cfg");
+            u8_DeleteFile(tmp);
+            lcfg_defaults(&a);
+            lcfg_gfx_apply(&a, LGP_REMASTERED | LGP_VIVID);
+            if (lcfg_save_user(tmp, &a) != 0) {
+                strcpy_s(why, sizeof why, "Speichern");
+            } else {
+                lcfg_defaults(&b);
+                lcfg_load_file(tmp, &b);
+                if (memcmp(&a, &b, sizeof a) != 0 || lcfg_gfx_preset(&b, 0) != (LGP_REMASTERED | LGP_VIVID)) {
+                    _snprintf_s(why, sizeof why, _TRUNCATE, "nach Laden %d", lcfg_gfx_preset(&b, 0));
+                }
+            }
+            u8_DeleteFile(tmp);
+        }
         if (!why[0]) {
-            T_OK("52 gfx-preset-p4 (6 Presets + Custom, sichtbar je Spiel, Client-Tabelle, Effect Pack, Etikett)");
+            T_OK("52 gfx-simple (Original/Enhanced/Remastered + Vivid in SB und LoC, Client-Tabelle, Custom/Basis, Vivid-Schalter, Effect Pack, Effekt-Stufen, Rundweg)");
         } else {
-            T_FAIL("52 gfx-preset-p4", "%s", why);
+            T_FAIL("52 gfx-simple", "%s", why);
         }
     }
 
-    /* W207: Performance values, persistence, old cfg and exclusive rules. */
+    /* 52v (W626 GFX-SIMPLE): alte cfg-Dateien funktionieren weiter. Werte der Presets bis W625 (wie gespeichert) ->
+     * Erkennung nach dem Laden: Enhanced Vivid -> Enhanced + Vivid, Modern -> Remastered (LoC: + Vivid), Performance ->
+     * Original (Bildrate/Aufloesung bleiben), Klare Sicht -> Custom mit ihren Werten (Basis Original), ausdrueckliches
+     * Custom bleibt Custom, Remastered dezent (bis W465) -> Custom, unbekannte Schluessel ohne Wirkung. */
     {
-        int ok = 1;
-        lr_env_t env;
-        lr_res_t rr[LR_N];
+        static const struct { int loc; const char *set; int want, base; const char *name; } kOld[] = {
+            { 1, "world_contrast=110;world_sharpen=40;bloom_strength=150;cockpit_glow=100;cockpit_spill=70;cockpit_light=80;"
+                 "bloom_threshold=20;aa_mode=1;color_sat=110;color_temp=6;color_gain=105;shade_shadow=1;shadow_soft=1;"
+                 "shadow_sun=140;fx_light_cockpit=150;aa_msaa=4;loc_menu_glow=1;interp_fps=-1",
+              LGP_ENHANCED | LGP_VIVID, -1, "LoC Enhanced Vivid" },
+            { 1, "world_sharpen=40;bloom_strength=130;cockpit_glow=100;cockpit_spill=70;cockpit_light=80;bloom_threshold=20;"
+                 "aa_mode=1;color_sat=95;shade_shadow=1;shadow_soft=1;shadow_sun=115;fx_light_cockpit=150;aa_msaa=4;"
+                 "loc_menu_glow=1", LGP_ENHANCED, -1, "LoC Enhanced" },
+            { 1, "world_contrast=110;world_sharpen=40;bloom_strength=150;cockpit_glow=100;cockpit_spill=70;cockpit_light=80;"
+                 "bloom_threshold=20;aa_mode=1;color_sat=110;color_temp=6;color_gain=105;shade_shadow=1;shadow_soft=1;"
+                 "shadow_sun=140;fx_light_cockpit=150;aa_msaa=4;loc_menu_glow=1;view_dist=150",
+              LGP_REMASTERED | LGP_VIVID, -1, "LoC Modern" },
+            { 0, "ssao=60;shade_shadow=1;shadow_soft=1;fx_embers=80;fx_light=60;fx_light_cockpit=60;fx_interp=1;aa_msaa=4;"
+                 "aa_ss=150;tex_aniso=4;world_ao=100;fx_glow=100;fx_plight=100;shadow_hq=1;world_rays=50;world_hfog=50;"
+                 "view_dist=150;monitor_quality=1;interp_fps=-1", LGP_REMASTERED, -1, "SB Modern" },
+            { 0, "interp_fps=60;rt_scale=1;rt_scale_dyn=0;fs_interp_match=0", LGP_ORIGINAL, -1, "SB Performance" },
+            { 0, "shading=0;monitor_fx=0;interp_fps=120", LGP_CUSTOM, LGP_ORIGINAL, "SB Klare Sicht" },
+            { 0, "world_sharpen=60;aa_mode=3;ssao=25;color_sat=105;color_gain=103;shade_shadow=1;fx_soft=60;fx_embers=50;"
+                 "fx_light=40;fx_light_cockpit=30;fx_interp=1;remaster=1;hd_textures=1;interp_fps=120",
+              LGP_CUSTOM, -1, "SB Remastered dezent" },
+            { 1, "world_sharpen=40;bloom_strength=130;cockpit_glow=100;cockpit_spill=70;cockpit_light=80;bloom_threshold=20;"
+                 "aa_mode=1;color_sat=95;shade_shadow=1;shadow_soft=1;shadow_sun=115;fx_light_cockpit=150;aa_msaa=4;"
+                 "loc_menu_glow=1;launcher_gfx_custom=1", LGP_CUSTOM, LGP_ENHANCED, "LoC Custom (ausdruecklich)" },
+            { 0, "color_sat=120;gfx_vivid=1;gfx_preset=modern", LGP_CUSTOM, LGP_ORIGINAL, "SB Custom + unbekannte Schluessel" },
+        };
+        char why[240] = "";
+        int i;
         u8_GetTempPath(tmp, sizeof tmp);
-        strcat_s(tmp, sizeof tmp, "w207_performance.cfg");
-        u8_DeleteFile(tmp);
-        lcfg_defaults(&a);
-        lcfg_gfx_apply(&a, LGP_PERFORMANCE);
-        if (a.interp_fps != 60 || a.rt_scale != 1 || a.rt_scale_dyn || a.fs_interp_match ||
-            a.shx[LSHX_SHADOW] || a.shx[LSHX_SOFT] || a.shx[LSHX_SSAO] ||
-            a.shx[LSHX_SHADING] != 1 || a.aspect_mode != 1) { ok = 0; }
-        if (lcfg_save_user(tmp, &a) != 0) { ok = 0; }
-        lcfg_defaults(&b);
-        lcfg_load_file(tmp, &b);
-        if (memcmp(&a, &b, sizeof a) || lcfg_gfx_preset(&b, 0) != LGP_PERFORMANCE) { ok = 0; }
-        b.window_mode = 2;
-        lrules_env_default(&env, &b);
-        lrules_eval(&env, rr);
-        if (rr[9].active || rr[14].active || !rr[13].active) { ok = 0; }
-        b.interp_fps = 120;
-        lrules_eval(&env, rr);
-        if (!rr[14].active || lcfg_gfx_base(&b, 0) != LGP_PERFORMANCE) { ok = 0; }
-        lcfg_gfx_apply(&b, LGP_ORIGINAL);
-        if (b.interp_fps != SB_FPS_AUTO || b.rt_scale != 0 || !b.fs_interp_match) { ok = 0; } /* W296: Original = auto */
-        /* Legacy values remain valid and unchanged when loaded. */
-        lcfg_defaults(&b);
-        lcfg_apply_set(&b, "interp_fps=60;rt_scale=3;rt_scale_dyn=1");
-        if (b.interp_fps != 60 || b.rt_scale != 3 || b.rt_scale_dyn != 1 ||
-            !b.fs_interp_match) { ok = 0; }
-        u8_DeleteFile(tmp);
-        if (ok) { T_OK("W207 lowend (60 FPS, native RT, save/load, Custom, rules)"); }
-        else { T_FAIL("W207 lowend", "%s", "values/persistence/rules"); }
-    }
-
-    /* W252 CLEAR-VIEW: Klare Sicht = Original ohne Weltbeleuchtung und ohne
-     * Monitor-Effekte; Speichern/Laden, Standard unveraendert, alte cfg ohne
-     * monitor_fx = Original, Einzelaenderungen -> Benutzerdefiniert. */
-    {
-        char why[96] = "";
-        int k;
-        u8_GetTempPath(tmp, sizeof tmp);
-        strcat_s(tmp, sizeof tmp, "w252_clear.cfg");
-        u8_DeleteFile(tmp);
-        lcfg_defaults(&a);
-        if (a.monitor_fx != 1 || lcfg_gfx_preset(&a, 0) != LGP_ORIGINAL) { strcpy_s(why, sizeof why, "Standard"); }
-        b = a;
-        lcfg_gfx_apply(&a, LGP_CLEAR);
-        for (k = 0; k < LGK_N && !why[0]; k++) { /* nur shading und monitor_fx anders als Original */
-            if (!lcfg_gfx_owned(k) || k == LGK_FPS) { continue; } /* W296: Original auto, Klare Sicht weiter 120 */
-            if ((lcfg_gfx_value(&a, k) != lcfg_gfx_value(&b, k)) != (k == LSHX_SHADING || k == LGK_MFX)) {
-                _snprintf_s(why, sizeof why, _TRUNCATE, "Wert %s", lcfg_gfx_key(k));
-            }
-        }
-        if (!why[0] && (a.shx[LSHX_SHADING] != 0 || a.monitor_fx != 0 || a.interp_fps != 120 ||
-                        a.rt_scale != 0 || !a.fs_interp_match || a.edge_mode != b.edge_mode ||
-                        a.monitor_grain != 100 || a.monitor_glitch != 100 ||
-                        lcfg_gfx_preset(&a, 0) != LGP_CLEAR)) { strcpy_s(why, sizeof why, "Sollwerte"); }
-        if (!why[0] && lcfg_save_user(tmp, &a) != 0) { strcpy_s(why, sizeof why, "speichern"); }
-        if (!why[0]) {
-            FILE *g = NULL;
-            char buf2[16384] = "";
-            if (u8_fopen_s(&g, tmp, "r") == 0 && g) {
-                (void)fread(buf2, 1, sizeof buf2 - 1, g);
-                fclose(g);
-            }
+        strcat_s(tmp, sizeof tmp, "w626_old.cfg");
+        for (i = 0; i < (int)(sizeof kOld / sizeof kOld[0]) && !why[0]; i++) {
+            lcfg_gfx_set_loc(kOld[i].loc);
+            lcfg_defaults(&a);
+            if (kOld[i].loc) { lcfg_gfx_apply(&a, LGP_ORIGINAL); } /* LoC-Original (Schatten des Spiels) als Ausgang */
+            lcfg_apply_set(&a, kOld[i].set);
+            u8_DeleteFile(tmp);
+            if (lcfg_save_user(tmp, &a) != 0) { strcpy_s(why, sizeof why, "Speichern"); break; }
             lcfg_defaults(&b);
-            lcfg_load_file(tmp, &b);
-            if (memcmp(&a, &b, sizeof a) || lcfg_gfx_preset(&b, 0) != LGP_CLEAR ||
-                !strstr(buf2, "monitor_fx=0") || !strstr(buf2, "shading=0")) {
-                strcpy_s(why, sizeof why, "Rundweg");
+            b.gfx_preset_rev = 0;
+            if (lcfg_load_file(tmp, &b) != 0) { strcpy_s(why, sizeof why, "Laden"); break; }
+            lcfg_gfx_migrate_fps(&b);
+            if (lcfg_gfx_preset(&b, 0) != kOld[i].want ||
+                (kOld[i].base >= 0 && lcfg_gfx_base(&b, 0) != kOld[i].base) ||
+                (i == 4 && (b.interp_fps != 60 || b.rt_scale != 1 || b.fs_interp_match != 0)) ||
+                (i == 5 && (b.shx[LSHX_SHADING] != 0 || b.monitor_fx != 0 || b.interp_fps != 120)) ||
+                (i == 6 && (!b.hd_textures || !b.remaster))) {
+                _snprintf_s(why, sizeof why, _TRUNCATE, "%s: Preset %d (erwartet %d), Basis %d", kOld[i].name,
+                            lcfg_gfx_preset(&b, 0), kOld[i].want, lcfg_gfx_base(&b, 0));
             }
         }
-        lcfg_defaults(&b); /* alte cfg ohne monitor_fx: Original; 2 (DIAG) = Custom */
-        lcfg_apply_set(&b, "shading=1");
-        if (!why[0] && (b.monitor_fx != 1 || lcfg_gfx_preset(&b, 0) != LGP_ORIGINAL)) { strcpy_s(why, sizeof why, "alt"); }
-        lcfg_apply_set(&b, "monitor_fx=2");
-        if (!why[0] && (b.monitor_fx != 2 || lcfg_gfx_preset(&b, 0) != LGP_CUSTOM)) { strcpy_s(why, sizeof why, "diag 2"); }
-        lcfg_apply_set(&b, "monitor_fx=0"); /* nur Monitor aus: Benutzerdefiniert */
-        if (!why[0] && (lcfg_gfx_preset(&b, 0) != LGP_CUSTOM || lcfg_gfx_base(&b, 0) != LGP_ORIGINAL)) {
-            strcpy_s(why, sizeof why, "nur monitor_fx");
-        }
-        lcfg_apply_set(&b, "shading=0;interp_fps=120"); /* beide aus = Klare Sicht (W296: mit ihrer Rate 120) */
-        if (!why[0] && lcfg_gfx_preset(&b, 0) != LGP_CLEAR) { strcpy_s(why, sizeof why, "beide aus"); }
-        lcfg_gfx_apply(&b, LGP_ORIGINAL);
-        if (!why[0] && (b.monitor_fx != 1 || b.shx[LSHX_SHADING] != 1)) { strcpy_s(why, sizeof why, "zurueck"); }
+        lcfg_gfx_set_loc(0);
         u8_DeleteFile(tmp);
-        if (!why[0]) { T_OK("W252 clear-view (shading 0 + monitor_fx 0, save/load, alt, Custom)"); }
-        else { T_FAIL("W252 clear-view", "%s", why); }
+        if (!why[0]) {
+            T_OK("52v gfx-migration (Enhanced Vivid, Modern SB/LoC, Performance, Klare Sicht, Remastered dezent, Custom, unbekannte Schluessel)");
+        } else {
+            T_FAIL("52v gfx-migration", "%s", why);
+        }
     }
 
-    /* W266 PRESET-EDGE: Breitbild-Raender (Ausblenden, 8 %, 100 %) gehoeren zu
-     * allen Grafik-Presets; Standard = Original; alte cfg mit anderen Rand-
-     * werten = Benutzerdefiniert (Basis Original, nur Rand-Schluessel weichen
-     * ab); Preset-Wahl setzt die Raender; Rundweg user.cfg; Namen ohne "(HD)". */
+    /* W266 PRESET-EDGE: Breitbild-Raender (4:3 seit W278, Breite 8 %, Staerke 100 %) gehoeren zu allen Presets; alte cfg
+     * mit anderen Randwerten = Custom (Basis Original, nur Rand-Schluessel weichen ab); Preset-Wahl setzt die Raender. */
     {
         char why[96] = "", keep[8];
-        int p, li;
+        int i, li;
         lgp_mask_t dm = 0;
         const lgp_mask_t em = ((lgp_mask_t)1 << LGK_EDGE) | ((lgp_mask_t)1 << LGK_EDGEW) |
                               ((lgp_mask_t)1 << LGK_EDGES);
-        u8_GetTempPath(tmp, sizeof tmp);
-        strcat_s(tmp, sizeof tmp, "w266_edge.cfg");
-        u8_DeleteFile(tmp);
         lcfg_defaults(&a);
-        if (a.edge_mode != 1 || a.edge_fade_width != 8 || a.edge_fade_strength != 100 || /* W278: 4:3 */
+        if (a.edge_mode != 1 || a.edge_fade_width != 8 || a.edge_fade_strength != 100 ||
             lcfg_gfx_preset(&a, 0) != LGP_ORIGINAL) { strcpy_s(why, sizeof why, "Standard"); }
-        for (p = 0; p < SB_GP_NPRE && !why[0]; p++) {
+        for (i = 0; i < SB_GP_NCODE && !why[0]; i++) {
             b = a;
             b.edge_mode = 0;
             b.edge_fade_width = 12;
             b.edge_fade_strength = 60;
-            lcfg_gfx_apply(&b, p);
-            if (b.edge_mode != 1 || b.edge_fade_width != 8 || b.edge_fade_strength != 100 || /* W278: 4:3 */
-                lcfg_gfx_preset_value(p, LGK_EDGE) != 1 || lcfg_gfx_preset_value(p, LGK_EDGEW) != 8 ||
-                lcfg_gfx_preset_value(p, LGK_EDGES) != 100 || lcfg_gfx_diff(&b, p, 0, NULL) != 0) { /* W465: auch unsichtbare */
-                _snprintf_s(why, sizeof why, _TRUNCATE, "Preset %d setzt Raender nicht", p);
+            lcfg_gfx_apply(&b, kSbGpCode[i]);
+            if (b.edge_mode != 1 || b.edge_fade_width != 8 || b.edge_fade_strength != 100 ||
+                lcfg_gfx_diff(&b, kSbGpCode[i], 0, NULL) != 0) {
+                _snprintf_s(why, sizeof why, _TRUNCATE, "Preset %d setzt Raender nicht", kSbGpCode[i]);
             }
         }
-        lcfg_defaults(&b); /* alte cfg (vor W266): Rand aus bzw. 10/12 % -> Benutzerdefiniert, Basis Original */
+        lcfg_defaults(&b); /* alte cfg (vor W266): Rand aus bzw. 12 % -> Custom, Basis Original */
         lcfg_apply_set(&b, "edge_mode=0;edge_fade_width=12;edge_fade_strength=100");
         if (!why[0] && (lcfg_gfx_preset(&b, 0) != LGP_CUSTOM || lcfg_gfx_base(&b, 0) != LGP_ORIGINAL ||
                         lcfg_gfx_diff(&b, LGP_ORIGINAL, 0, &dm) != 2 || (dm & ~em) != 0)) {
             strcpy_s(why, sizeof why, "alte cfg aus/12");
         }
-        lcfg_defaults(&b);
-        lcfg_apply_set(&b, "edge_mode=2;edge_fade_width=10");
-        if (!why[0] && (lcfg_gfx_preset(&b, 0) != LGP_CUSTOM || lcfg_gfx_base(&b, 0) != LGP_ORIGINAL)) {
-            strcpy_s(why, sizeof why, "alte cfg 10 %");
-        }
-        lcfg_gfx_apply(&b, LGP_PERFORMANCE); /* Wahl setzt die Raender */
-        if (!why[0] && (b.edge_fade_width != 8 || lcfg_gfx_preset(&b, 0) != LGP_PERFORMANCE)) {
-            strcpy_s(why, sizeof why, "Wahl Performance");
-        }
-        if (!why[0] && lcfg_save_user(tmp, &b) != 0) { strcpy_s(why, sizeof why, "speichern"); }
-        if (!why[0]) {
-            FILE *g = NULL;
-            char buf2[16384] = "";
-            if (u8_fopen_s(&g, tmp, "r") == 0 && g) {
-                (void)fread(buf2, 1, sizeof buf2 - 1, g);
-                fclose(g);
-            }
-            lcfg_defaults(&a);
-            lcfg_load_file(tmp, &a);
-            if (memcmp(&a, &b, sizeof a) || lcfg_gfx_preset(&a, 0) != LGP_PERFORMANCE ||
-                !strstr(buf2, "edge_mode=1") || !strstr(buf2, "edge_fade_width=8") || /* W278 */
-                !strstr(buf2, "edge_fade_strength=100")) {
-                strcpy_s(why, sizeof why, "Rundweg");
-            }
-        }
-        strcpy_s(keep, sizeof keep, sb_lang_code()); /* Namen EN/DE ohne "(HD)" (W296: "Original" / "Performance") */
+        strcpy_s(keep, sizeof keep, sb_lang_code()); /* Namen EN/DE ohne "(HD)" */
         for (li = 0; li < 2 && !why[0]; li++) {
-            static const char *const nk[4] = { "gui.gfx_p_orig", "gui.gfx_p_performance", "ovl.v_orig_hd",
-                                               "ovl.v_performance" };
-            int i;
+            static const char *const nk[4] = { "gui.gfx_p_orig", "ovl.v_orig_hd", "gui.gfx_p_rem", "ovl.v_remastered" };
             sb_lang_set(li ? "de" : "en");
             for (i = 0; i < 4 && !why[0]; i++) {
                 const char *t = LT(nk[i]);
-                if (strstr(t, "(HD)") || strcmp(t, (i & 1) ? "Performance" : "Original") != 0) {
+                if (strstr(t, "(HD)") || strstr(t, "xperiment") || strcmp(t, i < 2 ? "Original" : "Remastered") != 0) {
                     _snprintf_s(why, sizeof why, _TRUNCATE, "Name %s %s", li ? "de" : "en", nk[i]);
                 }
             }
         }
         sb_lang_set(keep);
-        u8_DeleteFile(tmp);
-        if (!why[0]) { T_OK("W266 preset-edge (Raender 1/8/100 = 4:3 seit W278 in allen Presets, alte cfg Custom, Rundweg, Namen)"); }
+        if (!why[0]) { T_OK("W266 preset-edge (Raender 1/8/100 in allen Presets, alte cfg Custom, Namen ohne Zusatz)"); }
         else { T_FAIL("W266 preset-edge", "%s", why); }
     }
 
-    /* W296 PRESET-ORIG: ein "Original" (Name ohne Bildrate) = Monitor (auto);
-     * alte Dateien (ohne gfx_preset_rev) mit dem bisherigen Original 120 +
-     * fs_interp_match=1 werden beim Laden Original (auto), jede andere Rate und
-     * jede neue Datei bleiben; "Performance" heisst so und bleibt 60. */
+    /* W296 PRESET-ORIG: Original = Monitor (auto) als Standard; alte Dateien (ohne gfx_preset_rev) mit dem bisherigen
+     * Original 120 + fs_interp_match=1 werden beim Laden auto, jede andere Rate und jede neue Datei bleiben. W626: die
+     * Bildrate gehoert nicht mehr zum Preset (jede Rate bleibt Original). */
     {
-        char why[120] = "", keep[8], buf2[16384] = "";
-        int p, li;
+        char why[120] = "", buf2[16384] = "";
+        int p;
         launcher_settings_t c;
         FILE *g = NULL;
         u8_GetTempPath(tmp, sizeof tmp);
         strcat_s(tmp, sizeof tmp, "w296_orig.cfg");
         lcfg_defaults(&a);
-        if (a.interp_fps != SB_FPS_AUTO || a.gfx_preset_rev != SB_GP_REV || lcfg_gfx_preset(&a, 0) != LGP_ORIGINAL ||
-            lcfg_gfx_preset_value(LGP_ORIGINAL, LGK_FPS) != SB_FPS_AUTO) {
-            strcpy_s(why, sizeof why, "Standard/Original != auto");
+        if (a.interp_fps != SB_FPS_AUTO || a.gfx_preset_rev != SB_GP_REV || lcfg_gfx_preset(&a, 0) != LGP_ORIGINAL) {
+            strcpy_s(why, sizeof why, "Standard != auto/Original");
         }
-        for (p = 1; p < SB_GP_NPRE && !why[0]; p++) { /* uebrige Presets wie bisher */
-            /* W465: Enhanced (LoC) nicht hier - seine Werte koennen sich beim Feinschliff noch aendern */
-            if (p != LGP_ENHANCED && p != LGP_VIVID && /* W478: Vivid (LoC) wie Enhanced */
-                lcfg_gfx_preset_value(p, LGK_FPS) != (p == LGP_PERFORMANCE ? 60 : 120)) {
-                _snprintf_s(why, sizeof why, _TRUNCATE, "Preset %d Bildrate %d", p, lcfg_gfx_preset_value(p, LGK_FPS));
-            }
-        }
-        b = a;
-        b.interp_fps = 60;
-        lcfg_gfx_apply(&b, LGP_ORIGINAL);
-        if (!why[0] && (b.interp_fps != SB_FPS_AUTO || b.fs_interp_match != 1 || lcfg_gfx_preset(&b, 0) != LGP_ORIGINAL)) {
-            strcpy_s(why, sizeof why, "Wahl Original setzt auto nicht");
-        }
-        lcfg_gfx_apply(&b, LGP_PERFORMANCE);
-        if (!why[0] && (b.interp_fps != 60 || lcfg_gfx_preset(&b, 0) != LGP_PERFORMANCE)) {
-            strcpy_s(why, sizeof why, "Performance 60");
-        }
-        /* Migration: alte Datei = gespeichert und Zeile gfx_preset_rev entfernt */
         for (p = 0; p < 6 && !why[0]; p++) {
             /* 0: altes Original 120+Match -> auto; 1: alte 60 bleibt; 2: alte 120 ohne Match bleibt;
-             * 3: alte 120 mit Breitbild bleibt; 4: neue Datei mit 120 bleibt (bewusst);
-             * 5: alte 144 bleibt */
+             * 3: alte 120 mit Breitbild bleibt; 4: neue Datei mit 120 bleibt (bewusst); 5: alte 144 bleibt */
             static const int fps_in[6] = { 120, 60, 120, 120, 120, 144 };
             const int want = p == 0 ? SB_FPS_AUTO : fps_in[p];
             FILE *w = NULL;
@@ -2885,11 +2760,9 @@ static int cli_selftest(const char *client_override)
                 _snprintf_s(why, sizeof why, _TRUNCATE, "Migration Fall %d: %d -> %d (rev %d, mig %d)", p, fps_in[p],
                             b.interp_fps, c.gfx_preset_rev, mig);
             }
-            if (!why[0] && p == 0 && lcfg_gfx_preset(&b, 0) != LGP_ORIGINAL) { strcpy_s(why, sizeof why, "altes Original != Original"); }
-            if (!why[0] && p == 4 && (lcfg_gfx_preset(&b, 0) != LGP_CUSTOM || lcfg_gfx_base(&b, 0) != LGP_ORIGINAL)) {
-                strcpy_s(why, sizeof why, "bewusste 120: Custom/Basis Original");
+            if (!why[0] && p != 3 && lcfg_gfx_preset(&b, 0) != LGP_ORIGINAL) {
+                _snprintf_s(why, sizeof why, _TRUNCATE, "Fall %d: Bildrate macht Custom", p);
             }
-            if (!why[0] && p == 1 && lcfg_gfx_preset(&b, 0) != LGP_CUSTOM) { strcpy_s(why, sizeof why, "alte 60 Custom"); }
             u8_DeleteFile(tmp2);
         }
         if (!why[0]) { /* gespeicherte Datei traegt den Stand, Rundweg auto */
@@ -2907,21 +2780,8 @@ static int cli_selftest(const char *client_override)
                 strcpy_s(why, sizeof why, "Rundweg auto/gfx_preset_rev");
             }
         }
-        strcpy_s(keep, sizeof keep, sb_lang_code()); /* Namen EN/DE: ohne Bildrate */
-        for (li = 0; li < 2 && !why[0]; li++) {
-            static const char *const nk[3] = { "gui.gfx_p_orig", "ovl.v_orig_hd", "gui.gfx_p_orig_txt" };
-            int i;
-            sb_lang_set(li ? "de" : "en");
-            for (i = 0; i < 3 && !why[0]; i++) {
-                const char *t = LT(nk[i]);
-                if (strstr(t, "%") || strstr(t, "FPS") || strstr(t, "120") || (i < 2 && strcmp(t, "Original") != 0)) {
-                    _snprintf_s(why, sizeof why, _TRUNCATE, "Name %s %s", li ? "de" : "en", nk[i]);
-                }
-            }
-        }
-        sb_lang_set(keep);
         u8_DeleteFile(tmp);
-        if (!why[0]) { T_OK("W296 preset-orig (Original = Monitor auto, Name ohne FPS EN/DE, altes Original 120 -> auto, bewusste 60/120/144 bleiben, Performance 60, gfx_preset_rev)"); }
+        if (!why[0]) { T_OK("W296 preset-orig (Original = Monitor auto, altes Original 120 -> auto, bewusste 60/120/144 bleiben Original, gfx_preset_rev)"); }
         else { T_FAIL("W296 preset-orig", "%s", why); }
     }
 
@@ -2978,7 +2838,7 @@ static int cli_selftest(const char *client_override)
         for (i = 0; i < (int)(sizeof hz_in / sizeof hz_in[0]); i++) {
             if (sb_fps_auto_from_hz(hz_in[i]) != hz_out[i]) { ok = 0; strcpy_s(why, sizeof why, "auto hz"); }
         }
-        /* Speichern/Laden: 120 und 144 (W296: feste Raten = Benutzerdefiniert); Standard auto/Original (W296). */
+        /* Speichern/Laden: 120 und 144 (W626: feste Raten bleiben Original); Standard auto/Original (W296). */
         u8_GetTempPath(tmp, sizeof tmp);
         strcat_s(tmp, sizeof tmp, "w223_fps.cfg");
         for (i = 0; i < 2; i++) {
@@ -2989,15 +2849,15 @@ static int cli_selftest(const char *client_override)
             lcfg_defaults(&b);
             lcfg_load_file(tmp, &b);
             if (memcmp(&a, &b, sizeof a) || b.interp_fps != a.interp_fps) { ok = 0; strcpy_s(why, sizeof why, "roundtrip"); }
-            if (lcfg_gfx_preset(&b, 0) != LGP_CUSTOM || lcfg_gfx_base(&b, 0) != LGP_ORIGINAL) {
-                ok = 0; strcpy_s(why, sizeof why, "custom");
+            if (lcfg_gfx_preset(&b, 0) != LGP_ORIGINAL) { /* W626: Bildrate gehoert nicht zum Preset */
+                ok = 0; strcpy_s(why, sizeof why, "original");
             }
         }
         u8_DeleteFile(tmp);
         lcfg_defaults(&b);
         if (b.interp_fps != SB_FPS_AUTO || lcfg_gfx_preset(&b, 0) != LGP_ORIGINAL) { ok = 0; strcpy_s(why, sizeof why, "default"); } /* W296 */
-        lcfg_gfx_apply(&b, LGP_PERFORMANCE);
-        if (b.interp_fps != 60) { ok = 0; strcpy_s(why, sizeof why, "performance"); }
+        lcfg_gfx_apply(&b, LGP_REMASTERED); /* W626: Preset laesst die Bildrate stehen */
+        if (b.interp_fps != SB_FPS_AUTO) { ok = 0; strcpy_s(why, sizeof why, "preset fps"); }
         lcfg_apply_set(&b, "interp_fps=-1");
         if (b.interp_fps != SB_FPS_AUTO) { ok = 0; strcpy_s(why, sizeof why, "set auto"); }
         /* R10: feste Rate ueber Monitor-Hz im Fenster warnt; auto/gleich/59 Hz nicht. */
@@ -3685,40 +3545,40 @@ static int cli_selftest(const char *client_override)
         }
     }
 
-    /* W431 DEFAULT-BINDINGS: frische Installation (kind 0) -> default_full; vorhandene cfg ohne Profil bleibt
-     * Legacy; gesetztes Profil und fehlende Profildatei bleiben unberuehrt. */
+    /* W636 INPUT-ONE: die feste Legacy-Belegung ist entfernt - Standard default_full; leer bzw. "(Legacy)" aus alten
+     * cfg-Dateien wird beim Lesen default_full, eigene/mitgelieferte Profile bleiben. */
     {
-        char cd[1100], pd[1200], pf[1300];
+        char cf[1200], why[160] = "";
         launcher_settings_t fs;
         FILE *pfh = NULL;
-        int ok;
+        lcfg_defaults(&fs);
+        if (strcmp(fs.input_profile, "default_full") != 0) strcpy_s(why, sizeof why, "Standard nicht default_full");
+        if (!why[0] && (lcfg_apply_set(&fs, "input_profile=user_mein") < 0 || strcmp(fs.input_profile, "user_mein") != 0))
+            strcpy_s(why, sizeof why, "eigenes Profil nicht uebernommen");
+        if (!why[0] && (lcfg_apply_set(&fs, "input_profile=(Legacy)") < 0 || strcmp(fs.input_profile, "default_full") != 0))
+            strcpy_s(why, sizeof why, "(Legacy) nicht migriert");
+        strcpy_s(fs.input_profile, sizeof fs.input_profile, "keyboard_default");
+        if (!why[0] && (lcfg_apply_set(&fs, "input_profile=") < 0 || strcmp(fs.input_profile, "default_full") != 0))
+            strcpy_s(why, sizeof why, "leer nicht migriert");
         u8_GetTempPath(tmp, sizeof tmp);
-        _snprintf_s(cd, sizeof cd, _TRUNCATE, "%sw431_client", tmp);
-        _snprintf_s(pd, sizeof pd, _TRUNCATE, "%s/profiles", cd);
-        _snprintf_s(pf, sizeof pf, _TRUNCATE, "%s/default_full.ini", pd);
-        lcfg_mkdir_p(pd);
-        lcfg_defaults(&fs);
-        ok = app_firstrun_input_profile(&fs, cd, 0) == 0 && !fs.input_profile[0]; /* Datei fehlt */
-        if (fopen_s(&pfh, pf, "wb") == 0 && pfh) {
-            fputs("[buttons]\nbi0 = KEY:SPACE\n", pfh);
+        _snprintf_s(cf, sizeof cf, _TRUNCATE, "%sw636_user.cfg", tmp);
+        if (!why[0] && fopen_s(&pfh, cf, "wb") == 0 && pfh) {
+            fputs("[input]\r\ninput_profile=\r\n", pfh);
             fclose(pfh);
-        } else {
-            ok = 0;
+            lcfg_defaults(&fs);
+            strcpy_s(fs.input_profile, sizeof fs.input_profile, "xbox_pad_default");
+            if (lcfg_load_file(cf, &fs) != 0 || strcmp(fs.input_profile, "default_full") != 0)
+                strcpy_s(why, sizeof why, "user.cfg mit leerem input_profile nicht migriert");
+            if (!why[0] && (lcfg_save_user(cf, &fs) != 0 || !st_file_has(cf, "input_profile=default_full")))
+                strcpy_s(why, sizeof why, "Speichern schreibt nicht input_profile=default_full");
+            u8_DeleteFile(cf);
+        } else if (!why[0]) {
+            strcpy_s(why, sizeof why, "Temp-Datei");
         }
-        lcfg_defaults(&fs);
-        ok = ok && app_firstrun_input_profile(&fs, cd, 0) == 1 && strcmp(fs.input_profile, "default_full") == 0;
-        lcfg_defaults(&fs);
-        ok = ok && app_firstrun_input_profile(&fs, cd, 1) == 0 && !fs.input_profile[0]; /* user.cfg da: Legacy */
-        ok = ok && app_firstrun_input_profile(&fs, cd, 2) == 0 && !fs.input_profile[0]; /* Standard-Profil da */
-        strcpy_s(fs.input_profile, sizeof fs.input_profile, "user_mein");
-        ok = ok && app_firstrun_input_profile(&fs, cd, 0) == 0 && strcmp(fs.input_profile, "user_mein") == 0;
-        u8_DeleteFile(pf);
-        RemoveDirectoryA(pd);
-        RemoveDirectoryA(cd);
-        if (ok) {
-            T_OK("W431 firstrun-profile (frisch -> default_full, vorhandene cfg bleibt Legacy, eigenes Profil/fehlende Datei unberuehrt)");
+        if (!why[0]) {
+            T_OK("W636 input-one (Standard default_full, leer/(Legacy) -> default_full, eigenes Profil bleibt, Speichern)");
         } else {
-            T_FAIL("W431 firstrun-profile", "%s", "Vorwahl falsch");
+            T_FAIL("W636 input-one", "%s", why);
         }
     }
 
@@ -3762,7 +3622,7 @@ static int cli_selftest(const char *client_override)
             strcpy_s(why, sizeof why, "Laden hat user.cfg angelegt");
         } else if (_strnicmp(up, root, strlen(root)) != 0) {
             strcpy_s(why, sizeof why, "user.cfg nicht in der frischen Wurzel");
-        } else if (fs.game_image[0] || fs.window_mode != 0 || fs.input_profile[0] ||
+        } else if (fs.game_image[0] || fs.window_mode != 0 || strcmp(fs.input_profile, LCFG_PROFILE_DEFAULT) != 0 ||
                    fs.sbc_usb != 0 || fs.interp_fps != SB_FPS_AUTO || fs.aspect_mode != 1 || /* W296: Original = auto */
                    lcfg_gfx_preset(&fs, 0) != LGP_ORIGINAL) {
             strcpy_s(why, sizeof why, "Standardwerte (Abbild leer, Fenster, Tastatur, Original auto)");
@@ -4479,6 +4339,7 @@ static int cli_selftest(const char *client_override)
     /* 30-37 (W148): Packs-Seite + Render-Skalierung (launcher_packtest.c). */
     packs_selftest(&pass, &fail);
     lupd_selftest(&pass, &fail); /* W250 UPDATE-CHECK (ohne Netz) */
+    lgb_selftest(&pass, &fail); /* W650 PACK-MGR: GameBanana-Client (Attrappen, ohne Netz) */
     lgame_selftest(&pass, &fail); /* W276 LOC-LAUNCH (Spielauswahl, LoC-Abbild, Startsperre) */
     lacc_selftest(&pass, &fail); /* W328 STEELNET-ACCOUNT (Krypto, Pin, DPAPI, Discord-Rueckleitung, Kind-Umgebung) */
     lach_selftest(&pass, &fail); /* W537 LAUNCHER-SLIM: Konto-Hilfsprogramm sb_account.exe (Protokoll, Abbruch) */
@@ -4816,7 +4677,7 @@ static int cli_pack_check(const char *path_u8, const char *game)
     const char *xbe = NULL;
     int st, fit = 0;
     if (!path_u8 || !path_u8[0]) {
-        printf("usage: sb_launcher --pack-check <pack.sbpack|folder> [--game sb|loc]\n");
+        printf("usage: Steelbound --pack-check <pack.sbpack|folder> [--game sb|loc]\n");
         return 64;
     }
     if (game && game[0]) {
@@ -4872,7 +4733,7 @@ static int cli_check(const char *client_override, const char *profile)
            s.width, s.height, s.present_interval, s.fps_limit, s.audio,
            s.audio_live, s.aspect_mode);
     printf("input_profile=%s sbc_usb=%d interp_fps=%d\n",
-           s.input_profile[0] ? s.input_profile : "(Legacy)",
+           s.input_profile[0] ? s.input_profile : LCFG_PROFILE_DEFAULT,
            s.sbc_usb, s.interp_fps);
     n = lcfg_profile_list(client, names, 32);
     if (lcfg_profile_get_default(client, dflt, sizeof dflt) != 0) {
@@ -4979,7 +4840,7 @@ static int cli_controls(const char *client_override, const char *exp, const char
     }
     load_effective(client, &s, NULL, 0, NULL, NULL);
     memset(&d, 0, sizeof d);
-    strcpy_s(d.profile, sizeof d.profile, s.input_profile[0] ? s.input_profile : "keyboard_default");
+    strcpy_s(d.profile, sizeof d.profile, s.input_profile[0] ? s.input_profile : LCFG_PROFILE_DEFAULT);
     if (lctrl_input_profile_path(client, d.profile, pp, sizeof pp) != 0 || lctrl_bind_load_file(pp, &d.bind) != 0) {
         printf("FEHLER: Profil '%s' nicht gefunden.\n", d.profile);
         return 1;
@@ -5106,6 +4967,22 @@ int app_xr_runtime_present(char *path_out, size_t cap)
     return 1;
 }
 
+/* W639 LAUNCHER-POLISH2: Spiel ohne sichtbares Konsolenfenster (Beschreibung launcher_app.h). sb_ldr.exe bleibt
+ * ein Konsolenprogramm (run_once.ps1/acceptance lesen stdout/stderr unveraendert); CREATE_NO_WINDOW gibt ihm eine
+ * Konsole ohne Fenster - printf/hlog laufen weiter, Fehlerdialoge (emu_user_error) und die Absturz-Karte des
+ * Launchers (W279) sind davon unabhaengig. Kein SW_HIDE im STARTUPINFO: das Spielfenster erscheint normal. */
+int g_app_show_console;
+
+unsigned long app_client_spawn_flags(int show_console, int has_console)
+{
+    return (show_console || has_console) ? 0 : CREATE_NO_WINDOW;
+}
+
+unsigned long app_client_flags(void)
+{
+    return app_client_spawn_flags(g_app_show_console, GetConsoleWindow() != NULL);
+}
+
 /* Client starten (CWD = Client-Ordner). 0 = ok, 1 = Fehler (Text in err).
  * W82: W-API (Pfade UTF-8). W159: set_args = --set-Kette des Startwegs
  * (Einzelstart-Override, user.cfg bleibt unveraendert). */
@@ -5119,7 +4996,7 @@ int app_launch_client_proc(const char *client_dir, const char *xbe_path,
     if (proc) {
         *proc = NULL;
     }
-    if (!u8_CreateProcess(cmd, client_dir, 0, 0, NULL, 0, &pid, proc)) {
+    if (!u8_CreateProcess(cmd, client_dir, app_client_flags(), 0, NULL, 0, &pid, proc)) {
         _snprintf_s(err, errcap, _TRUNCATE, LT("app.launch_fail"), GetLastError());
         return 1;
     }
@@ -5144,7 +5021,7 @@ int app_launch_client_env_proc(const char *client_dir, const char *xbe_path, con
     if (proc) {
         *proc = NULL;
     }
-    if (!u8_CreateProcessEnv(cmd, client_dir, 0, 0, NULL, 0, env_w, &pid, proc)) {
+    if (!u8_CreateProcessEnv(cmd, client_dir, app_client_flags(), 0, NULL, 0, env_w, &pid, proc)) { /* W639 */
         _snprintf_s(err, errcap, _TRUNCATE, LT("app.launch_fail"), GetLastError());
         return 1;
     }
@@ -5370,7 +5247,7 @@ static void shot_dir(int argc, char **argv, gui_opts_t *o)
 static void app_lang_warn(const char *key)
 {
     char b[160];
-    _snprintf_s(b, sizeof b, _TRUNCATE, "sb_launcher: Sprachschluessel fehlt: %s\n",
+    _snprintf_s(b, sizeof b, _TRUNCATE, "Steelbound: Sprachschluessel fehlt: %s\n",
                 key ? key : "?");
 #if defined(SB_TEST_HOOKS) && SB_TEST_HOOKS /* W535 AVVT: Debug-Ausgabe nur in Entwickler-Builds */
     OutputDebugStringA(b);
@@ -5407,6 +5284,7 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR cmd, int show)
     o.page = -1;
     o.bg = -1;
     o.bind_sel = -1; /* W159: --bind-shot=vr waehlt das VR-Element */
+    o.no_intro = cli_flag(argc, argv, "--no-intro"); /* W639: Fenster ohne Startanimation */
     {
         const char *d = cli_value(argc, argv, "--dpi");
         if (d) {
@@ -5461,7 +5339,7 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR cmd, int show)
         /* W543 AV-MOTW: Englisch steht nicht mehr in der Exe (lang/en.lang, SB_LANG_EN_FILE). Fehlt die Datei, sagt
          * das der normale Spielerstart (ohne Argumente) einmal; Tests/CLI laufen weiter (Schluessel statt Text). */
         if (sb_lang_en_count() == 0 && argc <= 1) {
-            MessageBoxW(NULL, L"The file lang\\en.lang next to sb_launcher.exe is missing or unreadable.\n"
+            MessageBoxW(NULL, L"The file lang\\en.lang next to Steelbound.exe is missing or unreadable.\n"
                         L"Please extract the whole Steelbound package again.", L"Steelbound", MB_ICONWARNING | MB_OK);
         }
     }
@@ -5491,6 +5369,19 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR cmd, int show)
         rc = loctp_cli(client_override, argc, argv);
 #else
         printf("loctp: in dieser Ausgabe nicht enthalten\n");
+        rc = 2;
+#endif
+    } else if (cli_flag(argc, argv, "--gb-selftest")) { /* W650: nur die GameBanana-Faelle (schnell, ohne Netz) */
+        cli_console();
+#if SB_LAUNCHER_SELFTEST
+        {
+            int gp = 0, gf = 0;
+            lgb_selftest(&gp, &gf);
+            printf("gb-selftest: %d PASS, %d FAIL\n", gp, gf);
+            rc = gf ? 1 : 0;
+        }
+#else
+        printf("selftest: not included in this build (release)\n");
         rc = 2;
 #endif
     } else if (cli_flag(argc, argv, "--selftest")) {
@@ -5549,6 +5440,10 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR cmd, int show)
         r414 = lgame_loc169_migrate(cli_value(argc, argv, "--loc169-migrate"));
         printf("loc169-migrate: %d (1 = umgestellt, 0 = nichts zu tun, -1 = Fehler)\n", r414);
         rc = r414 < 0 ? 1 : 0;
+    } else if (cli_value(argc, argv, "--intro-wav")) { /* W648: Test-Haken (Entwickler-Build) - Startsound als WAV */
+        cli_console();
+        rc = gui_intro_wav(cli_value(argc, argv, "--intro-wav"));
+        printf("intro-wav: %s -> %s\n", rc ? "FEHLER" : "ok", cli_value(argc, argv, "--intro-wav"));
 #endif
     } else if (cli_flag(argc, argv, "--diag-package")) { /* W279 DIAG-CRASH: Diagnosepaket ohne Fenster */
         cli_console();
@@ -5757,8 +5652,9 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR cmd, int show)
             o.page = gui_page_from_name(v);
             if (o.page < 0) {
                 printf("FEHLER: --ui-shot braucht play|display|graphics|packs|interface|"
-                       "controls|audio|advanced|multiplayer|tools|testtools|alle (alt: start|grafik|remaster|"
-                       "ton|steuerung|profile|pfade|alpha).\n"); /* W573: interface, tools (LoC), testtools */
+                       "controls|audio|music|extras|advanced|multiplayer|tools|testtools|alle (alt: start|grafik|remaster|"
+                       "ton|steuerung|profile|pfade|alpha).\n"); /* W573: interface, tools (LoC), testtools; W601: music;
+                                                                 * W666: extras (SB) */
                 return 1;
             }
         }

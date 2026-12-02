@@ -58,7 +58,7 @@ function(sb_release_debuginfo t)
     return()
   endif()
   if(SB_RELEASE_DEBUGINFO STREQUAL "name")
-    target_link_options(${t} PRIVATE "/PDBALTPATH:${t}.pdb")
+    target_link_options(${t} PRIVATE "/PDBALTPATH:$<TARGET_FILE_BASE_NAME:${t}>.pdb")  # W639: Ausgabename (Steelbound)
   else()
     target_link_options(${t} PRIVATE "/PDBALTPATH:%_PDB%")
   endif()
@@ -90,7 +90,7 @@ endif()
 # versionierten WebP erzeugen (Ablage im Build-Ordner, Quelle unangetastet;
 # convert_bg.py ist byte-identisch zum eingecheckten PNG).
 # W535 AVVT: Das Bild ist keine Ressource mehr (VirusTotal: .rsrc-Block mit hoher Entropie -> "obfuscated"),
-# sondern liegt als Datei res/launcher_bg.png neben sb_launcher.exe (POST_BUILD unten; Release-Paket:
+# sondern liegt als Datei res/launcher_bg.png neben Steelbound.exe (bis W639 sb_launcher.exe) (POST_BUILD unten; Release-Paket:
 # make_alpha.py). Fehlt die Datei, zeichnet der Launcher den einfarbigen Verlauf (wie Schalter "Hintergrund aus").
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   ${CMAKE_CURRENT_SOURCE_DIR}/res/bg_nutzer.png)
@@ -119,6 +119,10 @@ add_executable(sb_launcher WIN32
   src/launcher_gui_gearz.c # W546 (#124) GEAR-ZONES: Ganghebel aus Achsen-Zonen
   src/launcher_gui_insig.c # W554 INSIGNIA-EDITOR: Dialog Abzeichen (W573: LoC > Tools)
   src/launcher_gui_iface.c # W573 LAUNCHER-TIDY: Seiten Interface (Vorschau, overlay_theme_tab.h) und Tools
+  src/launcher_gui_music.c # W601 BOOMBOX-OWN: Seite Music (eigene Musik auf der BOOM BOX)
+  src/launcher_gui_monq.c # W626 GFX-SIMPLE: Vorschau "Monitor image" (eigene Testgrafik, keine Spielbilder)
+  src/launcher_gui_gbanana.c # W650 PACK-MGR: Packs > Community (GameBanana)
+  src/launcher_gui_msg.c # W632 LAUNCHER-DIALOG: Rueckfragen/Hinweise/Fehler im Launcher-Stil statt MessageBox
   src/launcher_insig.c # W554: Abzeichen-Dateien lesen/schreiben/importieren (ohne Fenster)
   src/launcher_gui_assist.c
   src/launcher_gui_content.c
@@ -135,6 +139,7 @@ add_executable(sb_launcher WIN32
   src/launcher_packtest.c
   src/launcher_rules.c
   src/launcher_update.c
+  src/launcher_gbanana.c # W650 PACK-MGR: GameBanana-Client (Katalog, Download, sichere Installation)
   src/launcher_alpha.c
   src/launcher_alpha.h
   src/launcher_alpha.inc
@@ -147,6 +152,9 @@ add_executable(sb_launcher WIN32
   src/launcher_account.c
   src/launcher_camp.c
   src/launcher_acchelp.c # W537 LAUNCHER-SLIM: Konto-Auftraege ueber sb_account.exe
+  src/launcher_intro.c # W639 LAUNCHER-POLISH2: Startanimation (~0,5 s, eigene GDI-Zeichnung)
+  src/launcher_motion.c # W665 LAUNCHER-MOTION: Aus-/Einfahren der Unterpunkte, Seiten-/Spielwechsel
+  src/launcher_intro_snd.c # W648 INTRO-PLUS: Startsound (zur Laufzeit synthetisiert, PlaySound aus dem Speicher)
   ../harness/src/input_sbc_usb.c
   ../harness/src/input_joy.c
   ../harness/src/input_despike.c
@@ -161,9 +169,13 @@ add_executable(sb_launcher WIN32
   ../harness/src/sb_savecheck.c
   ../harness/src/sb_diagcore.c
   ../harness/src/sb_crashtel.c # W522 CRASH-TELEMETRY: Exitcode einordnen
+  ../harness/src/music_lib.c # W601 BOOMBOX-OWN: Musikbibliothek (gemeinsam mit dem Client, keine Dekoder)
   src/hlog_stub.c
 )
 target_include_directories(sb_launcher PRIVATE src ../harness/src ${CMAKE_CURRENT_BINARY_DIR})
+# W639 LAUNCHER-POLISH2: ausgelieferte Startdatei heisst Steelbound.exe (Nutzer 30.11.). Das CMake-Ziel bleibt
+# sb_launcher (Build-Skripte, Abhaengigkeiten); Ausgabe, PDB, Map und VERSIONINFO (OriginalFilename) folgen dem Namen.
+set_target_properties(sb_launcher PROPERTIES OUTPUT_NAME Steelbound)
 # W142: Sprachdateien neben die Binaries legen (de.lang; en ist eingebaut)
 add_custom_command(TARGET sb_launcher POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory
@@ -204,7 +216,7 @@ else()
   target_compile_definitions(sb_launcher PRIVATE LOCTP_REAL_SERVICE_ON=1)
 endif()
 target_link_libraries(sb_launcher PRIVATE comdlg32 shell32 ole32 comctl32 setupapi winusb
-  uxtheme dwmapi windowscodecs winhttp crypt32 bcrypt ws2_32) # bcrypt/ws2_32 nur noch fuer den Netzteil (Dev/Test)
+  uxtheme dwmapi windowscodecs winhttp crypt32 bcrypt ws2_32 winmm) # bcrypt/ws2_32 nur noch fuer den Netzteil (Dev/Test); winmm: W648 Startsound (PlaySound)
 # W250 UPDATE-CHECK: Release-Version wie beim Client (make_alpha.py setzt
 # -DSB_VERSION=0.1.0-alpha.N fuer beide Komponenten); leer = Entwickler-Build,
 # dann ist der Update-Hinweis ausgeblendet (nichts zu vergleichen).
@@ -245,7 +257,23 @@ target_compile_definitions(sb_launcher PRIVATE SB_LAUNCHER_SELFTEST=${SB_LAUNCHE
 if(SB_LAUNCHER_SELFTEST_ON)
   target_sources(sb_launcher PRIVATE src/launcher_gui_test.c src/launcher_gui_test_loc.c
                  src/launcher_gui_test_insig.c # W554
-                 src/launcher_gui_test_lpk.c) # W556 LTX: LoC-Packs (Fall 74i)
+                 src/launcher_gui_test_lpk.c # W556 LTX: LoC-Packs (Fall 74i)
+                 src/launcher_gui_test_w629.c # W629 LAUNCHER-REVIEW (Fall 74o)
+                 src/launcher_gui_test_w632.c # W632 LAUNCHER-POLISH (Fall 74p)
+                 src/launcher_gui_test_w633.c # W633 ESC-SIMPLE (Fall 74q)
+                 src/launcher_gui_test_w635.c # W635 LAUNCHER-CLEAN2 (Fall 74r)
+                 src/launcher_gui_test_w639.c # W639 LAUNCHER-POLISH2 (Fall 74s)
+                 src/launcher_gui_test_w641.c # W641 LAUNCHER-SPEED (Messung --state perf, Fall 74t)
+                 src/launcher_gui_test_w646.c # W646 MONQ-CLEAR (Fall 74u)
+                 src/launcher_gbanana_test.c
+                 src/launcher_gui_test_w650.c # W650 PACK-MGR: Packs > Community (Fall 74w, Belege gb_*) # W650 PACK-MGR: GameBanana-Client ohne Netz (Fall 50a-50k)
+                 src/launcher_gui_test_w648.c # W648 INTRO-PLUS (Fall 74v)
+                 src/launcher_gui_test_w665.c # W665 LAUNCHER-MOTION (Fall 74z)
+                 src/launcher_gui_test_w666.c # W666 SB-EXTRAS: Seite Extras (Fall 74x)
+                 src/launcher_gui_test_w658.c # W658 LNET-LAYOUT: Netzwerk-Seite in Karten (Fall 74y)
+                 src/launcher_gui_test_w676.c # W676 MONQ-SHARP: Schalter Sharp monitor image (Fall 75a)
+                 src/launcher_gui_test_w683.c # W683 GRAIN-CLOCK: Auswahl Grain timing (Fall 75f)
+                 src/launcher_gui_test_w687.c) # W687 NAV-GHOST: Seitenleiste pixelgleich mit Neuaufbau (Fall 75g)
 endif()
 # W537 LAUNCHER-SLIM: Netzteil des Kontos (HTTPS, Challenge-Response, Discord-Loopback, Lobbyliste, Erreichbarkeit,
 # Kampagnen-Probe, DPAPI-Schreiben) nur noch im Hilfsprogramm sb_account.exe (unten) und - fuer --steelnet (Konto-CLI)
@@ -318,7 +346,7 @@ target_link_options(sb_launcher PRIVATE "/guard:cf" "/DYNAMICBASE" "/NXCOMPAT" "
 # W537 LAUNCHER-SLIM: Konto-Hilfsprogramm sb_account.exe. Der Launcher startet es je Auftrag unsichtbar (vererbter
 # unbenannter Speicherblock + Ereignisse, keine Pipes; launcher_acchelp.h): steelnet-Konto (HTTPS + SPKI-Pin, Challenge-Response), Discord-Anmeldung (lokaler Empfaenger
 # 127.0.0.1 nur waehrend des Ablaufs), Lobbyliste, Erreichbarkeit (Kopf-Chip, Kampagne). Gleiche Quellen, Schalter,
-# VERSIONINFO, Manifest und Haertung wie der Launcher; liegt im selben Ausgabeordner (neben sb_launcher.exe).
+# VERSIONINFO, Manifest und Haertung wie der Launcher; liegt im selben Ausgabeordner (neben Steelbound.exe).
 if(SB_ACCOUNT_HELPER) # W543: nur noch auf Wunsch (Standard: Auftraege im Launcher)
 add_executable(sb_account WIN32
   src/sb_account_main.c

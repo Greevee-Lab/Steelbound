@@ -33,6 +33,8 @@ extern void wd_sym_init(void); /* emu_main.c (SymInitialize einmal je Prozess) *
 /* ---- cfg ---- */
 static int g_dump_on = 1, g_hang_on = 1, g_hang_secs = 20, g_crash_test, g_hang_test, g_hang_loc = 1;
 static int g_gpu_lost_test; /* TEST(W516) */
+int __cdecl _purecall(void);  /* vcruntime (TEST W644 crash_test_kind=3) */
+static int g_crash_test_kind; /* TEST(W644): Art des crash_test (0 Zugriffsverletzung, 1 CRT-Parameter, 2 abort, 3 pure call) */
 
 int sb_crash_cfg_key(const char *k, const char *v)
 {
@@ -43,6 +45,7 @@ int sb_crash_cfg_key(const char *k, const char *v)
     else if (strcmp(k, "hang_test") == 0) { g_hang_test = atoi(v); }   /* TEST(W279) */
     else if (strcmp(k, "hang_report_loc") == 0) { g_hang_loc = atoi(v); } /* W411 */
     else if (strcmp(k, "gpu_lost_test") == 0) { g_gpu_lost_test = atoi(v); } /* TEST(W516) */
+    else if (strcmp(k, "crash_test_kind") == 0) { g_crash_test_kind = atoi(v); } /* TEST(W644) */
     else { return 0; }
     return 1;
 }
@@ -336,7 +339,7 @@ void sb_crash_note_game(const sb_gamever_t *gv)
                 SB_EDITION_NAME, sb_version_str()[0] ? sb_version_str() : "dev", build, pdb_emu, pdb_ldr, game, gpu,
                 g_cfg.width, g_cfg.height, g_cfg.window_mode, g_cfg.interp_fps, g_cfg.vblank_hz, crash_monitor_hz(), g_cfg.shading,
                 g_cfg.monitor_fx, g_cfg.edge_mode, g_cfg.aa_mode, g_cfg.remaster, g_cfg.hd_textures, g_cfg.vr_enable,
-                g_cfg.lang[0] ? g_cfg.lang : "en", g_cfg.input_profile[0] ? g_cfg.input_profile : "(legacy)",
+                g_cfg.lang[0] ? g_cfg.lang : "en", g_cfg.input_profile,
                 sb_userdata_mode_name(sb_userdata_mode()), sb_userdata_mode_source());
     san(g_fixed, sizeof g_fixed);
     /* W522: Renderer-/Experimental-Bits (feste Bedeutung, sb_crashtel.h) */
@@ -856,6 +859,7 @@ static void hang_report(int still_s)
         write_dump(dp, NULL, dumpnote, sizeof dumpnote);
     }
     write_info(g_hang_dir, "hang", "hang", why, "", dumpnote);
+    { extern void sb_wd_host_stacks(const char *why); sb_wd_host_stacks("Haenger"); hlog_flush(); } /* W644: UI-Thread + Present-Takt ins Log (log_tail.txt) */
     write_tail(g_hang_dir);
     HLOG_W("CRASH: Haenger-Bericht %s (%s)", g_hang_dir, dumpnote[0] ? dumpnote : "ohne Minidump");
 }
@@ -876,6 +880,21 @@ void sb_crash_tick(int waited)
     /* TEST(W279): Zugriffsverletzung im Watchdog-Thread -> last_chance */
     if (g_crash_test > 0 && waited >= g_crash_test && !crash_done) {
         crash_done = 1;
+        if (g_crash_test_kind == 1) { /* TEST(W644): fataler CRT-Fehler -> W644-Behandler statt __fastfail */
+            static char tb[4];
+            volatile const char *src = "W644 crash_test_kind=1";
+            HLOG_W("CRASH-TEST: crash_test=%d -> C-Laufzeit: ungueltiger Parameter (strcpy_s zu klein)", g_crash_test);
+            hlog_flush();
+            strcpy_s(tb, sizeof tb, (const char *)src);
+        } else if (g_crash_test_kind == 2) {
+            HLOG_W("CRASH-TEST: crash_test=%d -> C-Laufzeit: abort()", g_crash_test);
+            hlog_flush();
+            abort();
+        } else if (g_crash_test_kind == 3) {
+            HLOG_W("CRASH-TEST: crash_test=%d -> C-Laufzeit: pure virtual call", g_crash_test);
+            hlog_flush();
+            _purecall();
+        }
         HLOG_W("CRASH-TEST: crash_test=%d -> Zugriffsverletzung (Schreiben an 0x8)", g_crash_test);
         hlog_flush();
         *(volatile int *)(uintptr_t)8 = 0x279;

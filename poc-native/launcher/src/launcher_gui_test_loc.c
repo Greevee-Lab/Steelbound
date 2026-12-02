@@ -4,6 +4,19 @@
 #include "launcher_gui_int.h"
 #include "sb_gfxpreset.h" /* W465: SB_GP_LOC_REV */
 #include "launcher_camp.h" /* W491: LCAMP_* */
+
+/* W635 LAUNCHER-CLEAN2: Die Sprungknoepfe "Choose steelnet ..." (W400) und "Choose disc image ..." (W403) sind entfernt.
+ * Die Faelle pruefen weiter, welcher Grund unter dem grauen Start steht (gleiche Bedingung wie die fruehere
+ * Sichtbarkeit), und dass es die Knoepfe nicht mehr gibt (Fall 74q). */
+static int w635_gate_go(void) /* steelnet-Grund (Disc passt, Version passt) */
+{
+    return g_game == LGAME_LOC && g_page == P_PLAY && loc_gate_shown() && !loc_img_gate(NULL, 0) && !loc_ver_gate();
+}
+
+static int w635_img_go(void) /* Disc-Grund (Version passt) */
+{
+    return g_game == LGAME_LOC && g_page == P_PLAY && loc_img_gate(NULL, 0) && !loc_ver_gate();
+}
 /* Selbsttest (Faelle 20-25)                                            */
 /* ------------------------------------------------------------------ */
 
@@ -129,7 +142,7 @@ void loctab_gui_selftest(int *pass, int *fail)
         strcpy_s(why, sizeof why, "Umschalten verlaesst die gemeinsame Seite Anzeige");
     }
     for (k = 0; k < P_N; k++) { /* gemeinsame Seiten bleiben, W293: Erweitert auch; W392: Packs-Platz = Netzwerk */
-        loctab_vis(ID_NAV0 + k, k != P_ALPHA, "LoC", why, sizeof why); /* W397: Test tools unter dem Zahnrad */
+        loctab_vis(ID_NAV0 + k, k != P_ALPHA && k != P_EXTRAS, "LoC", why, sizeof why); /* W397: Test tools unter dem Zahnrad; W666: Extras nur SB */
     }
     if (!why[0]) { /* W397: LoC-Leiste; W573: Play, Display, Graphics, Packs, Interface, Controls, Audio & extras,
                     * Multiplayer, Tools, Advanced */
@@ -139,15 +152,19 @@ void loctab_gui_selftest(int *pass, int *fail)
         char nt[300], nm[300];
         ui_gettext(ctl(ID_NAV0 + P_PACKS), nt, sizeof nt);
         ui_gettext(ctl(ID_NAV0 + P_LNET), nm, sizeof nm);
-        if (!c || !a || !mp || !ad || !pk || !ifc || !tl || pk->y != TITLE_H + 16 + 3 * 44 ||
-            ifc->y != TITLE_H + 16 + 4 * 44 || c->y != TITLE_H + 16 + 5 * 44 || a->y != TITLE_H + 16 + 6 * 44 ||
-            mp->y != TITLE_H + 16 + 7 * 44 || tl->y != TITLE_H + 16 + 8 * 44 || ad->y != TITLE_H + 16 + 9 * 44 ||
-            ad->y + ad->h_ > WIN_H - 2 * (NAVSUB_H + 2) - 6) { /* passt auch mit aufgeklappten Unterpunkten */
+        int dsub = g_page == P_DISPLAY ? DISP_NTAB * GFXSUB_PITCH : 0; /* W632: Display-Unterpunkte offen (Seite Anzeige) */
+        if (!c || !a || !mp || !ad || !pk || !ifc || !tl || pk->y != TITLE_H + 16 + 3 * 44 + dsub ||
+            ifc->y != TITLE_H + 16 + 4 * 44 + dsub || c->y != TITLE_H + 16 + 5 * 44 + dsub ||
+            a->y != TITLE_H + 16 + 6 * 44 + dsub || mp->y != TITLE_H + 16 + 8 * 44 + dsub ||
+            tl->y != TITLE_H + 16 + 9 * 44 + dsub || ad->y != TITLE_H + 16 + 10 * 44 + dsub || /* W601: + Music */
+            ad->y - dsub + ad->h_ > WIN_H - 2 * (NAVSUB_H + 2) - 6 || /* passt auch mit aufgeklappten Unterpunkten */
+            ad->y + ad->h_ > WIN_H - 6) {
             strcpy_s(why, sizeof why, "Navigation LoC: Reihenfolge/Luecke");
         } else if (strncmp(nt, LT("gui.page_packs"), strlen(LT("gui.page_packs"))) != 0 ||
                    strncmp(nm, LT("gui.page_mp"), strlen(LT("gui.page_mp"))) != 0) {
             _snprintf_s(why, sizeof why, _TRUNCATE, "Navigation LoC: Packs '%s', Multiplayer '%s'", nt, nm);
-        } else if (nav_next(P_AUDIO, 1) != P_LNET || nav_next(P_LNET, 1) != P_TOOLS || nav_next(P_TOOLS, 1) != P_ADV ||
+        } else if (nav_next(P_AUDIO, 1) != P_MUSIC || nav_next(P_MUSIC, 1) != P_LNET || nav_next(P_LNET, 1) != P_TOOLS ||
+                   nav_next(P_TOOLS, 1) != P_ADV ||
                    nav_next(P_GFX, 1) != P_PACKS || nav_next(P_PACKS, 1) != P_IFACE || nav_next(P_IFACE, 1) != P_CTRL ||
                    nav_next(P_ADV, 1) != P_PLAY || nav_next(P_PLAY, -1) != P_ADV) {
             strcpy_s(why, sizeof why, "Navigation LoC: Strg+Tab-Reihenfolge");
@@ -165,6 +182,8 @@ void loctab_gui_selftest(int *pass, int *fail)
         if (g_page != P_LNET) {
             strcpy_s(why, sizeof why, "LoC: Seite Netzwerk nicht erreichbar");
         }
+        lnet_tab_pick(0); /* W629: Netzmodus auf der Unterseite Network */
+        pump();
     }
     loctab_vis(ID_LNET_RB, 1, "LoC-Netzwerk", why, sizeof why);
     loctab_vis(ID_PK_LIST, 0, "LoC-Netzwerk (Pack-Liste)", why, sizeof why);
@@ -285,7 +304,7 @@ void loctab_gui_selftest(int *pass, int *fail)
                 }
                 on_command(ids[k], BN_CLICKED);
                 if (strcmp(g_status, LT("gui.loc_soon")) != 0 || g_loc_last_cmd[0] ||
-                    !strstr(g_status, li ? "Demn" : "Coming soon")) {
+                    !strstr(g_status, li ? "abgeschaltet" : "switched off")) { /* W635: Notschalter-Text */
                     _snprintf_s(why, sizeof why, _TRUNCATE, "%s Start %d: '%s'", li ? "de" : "en",
                                 ids[k], g_status);
                 }
@@ -328,11 +347,12 @@ void loctab_gui_selftest(int *pass, int *fail)
         }
     }
     for (k = 0; k < P_N; k++) {
-        loctab_vis(ID_NAV0 + k, k != P_ALPHA && k != P_LMP, "SB", why, sizeof why); /* W397: Test tools unter dem Zahnrad; W572: Multiplayer nur LoC; W582: Tools in beiden Spielen */
+        loctab_vis(ID_NAV0 + k, k != P_ALPHA && k != P_LMP && k != P_TOOLS, "SB", why, sizeof why); /* W397: Test tools unter dem Zahnrad; W572: Multiplayer nur LoC; W573: Tools nur LoC */
     }
     if (!why[0]) {
         uictl_t *c = ui_find(ID_NAV0 + P_CTRL);
-        if (!c || c->y != TITLE_H + 16 + 5 * 44) { /* W573: SB Play, Display, Graphics, Packs, Interface, Controls */
+        if (!c || c->y != TITLE_H + 16 + 5 * 44 + (g_page == P_DISPLAY ? DISP_NTAB * GFXSUB_PITCH : 0)) { /* W573: SB Play,
+                                     * Display, Graphics, Packs, Interface, Controls; W632: + offene Display-Unterpunkte */
             strcpy_s(why, sizeof why, "Navigation SB verschoben");
         }
     }
@@ -628,7 +648,7 @@ void loc_gate_gui_selftest(int *pass, int *fail)
                 _snprintf_s(why, sizeof why, _TRUNCATE, "Stufe %d nicht gewaehlt (%d)", m, netm_get());
             } else if (IsWindowEnabled(ctl(ID_LOC_START))) {
                 _snprintf_s(why, sizeof why, _TRUNCATE, "Stufe %d: LoC-Start nicht grau", m);
-            } else if (!IsWindowVisible(ctl(ID_LOC_GATE_GO))) {
+            } else if (!w635_gate_go()) {
                 _snprintf_s(why, sizeof why, _TRUNCATE, "Stufe %d: Sprung zum Zahnrad fehlt", m);
             } else if (!strstr(LT("gui.loc_gate_why"), "steelnet")) {
                 strcpy_s(why, sizeof why, "Grund ohne steelnet");
@@ -653,8 +673,8 @@ void loc_gate_gui_selftest(int *pass, int *fail)
                                 g_status, g_loc_last_cmd);
             }
 #if defined(SB_HAVE_LOCTP) && SB_HAVE_LOCTP
-            if (!why[0] && (!IsWindowVisible(ctl(ID_LOCTP_OPEN)) || !IsWindowEnabled(ctl(ID_LOCTP_OPEN))))
-                strcpy_s(why, sizeof why, "Testpartner gesperrt");
+            if (!why[0] && (!ui_visible_on(ui_find(ID_LOCTP_OPEN), P_TOOLS) || !IsWindowEnabled(ctl(ID_LOCTP_OPEN))))
+                strcpy_s(why, sizeof why, "Testpartner gesperrt"); /* W632: Werkzeug unter Tools */
 #endif
         }
     }
@@ -674,15 +694,11 @@ void loc_gate_gui_selftest(int *pass, int *fail)
         ui_settext(ctl(ID_LOC_IMAGE), LOC_ISO);
         loctab_check();
     }
-    if (!why[0]) { /* 3: "Change" bei Online und der Sprung fuehren zum Zahnrad */
+    if (!why[0]) { /* 3: "Change" bei Online fuehrt zum Zahnrad (W635: einziger Weg, Sprungknopf entfernt) */
         show_page(P_PLAY);
         on_command(ID_LOC_GO0 + LOC_SUM_N - 1, BN_CLICKED);
         if (g_page != P_LSET)
             _snprintf_s(why, sizeof why, _TRUNCATE, "Change Online -> Seite %d", g_page);
-        show_page(P_PLAY);
-        on_command(ID_LOC_GATE_GO, BN_CLICKED);
-        if (!why[0] && g_page != P_LSET)
-            _snprintf_s(why, sizeof why, _TRUNCATE, "Sprung -> Seite %d", g_page);
     }
     if (!why[0]) { /* 4: SB-Start unabhaengig von der Stufe (Startweg nicht durch die LoC-Sperre) */
         int en[2], vis[2], j;
@@ -694,7 +710,7 @@ void loc_gate_gui_selftest(int *pass, int *fail)
             show_page(P_PLAY);
             pump();
             en[j] = IsWindowEnabled(ctl(ID_START_BIG)) ? 1 : 0;
-            vis[j] = IsWindowVisible(ctl(ID_START_BIG)) && !IsWindowVisible(ctl(ID_LOC_GATE_GO));
+            vis[j] = IsWindowVisible(ctl(ID_START_BIG)) && !w635_gate_go();
         }
         if (en[0] != en[1] || !vis[0] || !vis[1])
             _snprintf_s(why, sizeof why, _TRUNCATE, "SB-Start von der LoC-Sperre betroffen (%d/%d %d/%d)", en[0], en[1],
@@ -712,7 +728,7 @@ void loc_gate_gui_selftest(int *pass, int *fail)
         g_loc_last_cmd[0] = '\0';
         on_command(ID_LOC_START, BN_CLICKED);
         loctab_sum_rows(r);
-        if (netm_get() != NETM_STEEL || !IsWindowEnabled(ctl(ID_LOC_START)) || IsWindowVisible(ctl(ID_LOC_GATE_GO)))
+        if (netm_get() != NETM_STEEL || !IsWindowEnabled(ctl(ID_LOC_START)) || w635_gate_go())
             strcpy_s(why, sizeof why, "steelnet: Start nicht frei");
         else if (!strstr(g_loc_last_cmd, "loc_transport=udp") || !strstr(g_loc_last_cmd, LOC_ISO) ||
                  strstr(g_loc_last_cmd, "loc_solo_start")) /* W555: Spielen nie mit Solo */
@@ -735,9 +751,58 @@ void loc_gate_gui_selftest(int *pass, int *fail)
         show_page(P_LNET); /* Fussleiste (Launch v) nur auf den Unterseiten */
         pump();
         loc_gate_msg(gm, sizeof gm);
-        if (!IsWindowVisible(ctl(ID_START_MENU)) || !IsWindowEnabled(ctl(ID_START_MENU)) || IsWindowEnabled(ctl(ID_START)))
-            _snprintf_s(why, sizeof why, _TRUNCATE, "Solo: Fussleiste offline Pfeil %d/%d Launch %d (erwartet 1/1/0)",
-                        IsWindowVisible(ctl(ID_START_MENU)), IsWindowEnabled(ctl(ID_START_MENU)), IsWindowEnabled(ctl(ID_START)));
+        { /* W629 (Nutzer 30.11.): LoC ohne Launch-Menue - Pfeil weg, Launch ueber die ganze Breite (grau offline);
+           * Solo test als Werkzeug unter Tools; Pfeil am grossen Start weg, Start 320 breit. Die Menue-Wege unten
+           * bleiben als Code (unsichtbar) und werden weiter geprueft. */
+            uictl_t *us = ui_find(ID_START), *ub = ui_find(ID_LOC_START);
+            if (IsWindowVisible(ctl(ID_START_MENU)) || IsWindowEnabled(ctl(ID_START)) || !us || us->w != LOC_FOOT_START_W)
+                _snprintf_s(why, sizeof why, _TRUNCATE, "W629 Fussleiste offline Pfeil %d Launch %d Breite %d (erwartet 0/0/%d)",
+                            IsWindowVisible(ctl(ID_START_MENU)), IsWindowEnabled(ctl(ID_START)), us ? us->w : -1,
+                            LOC_FOOT_START_W);
+            if (!why[0]) {
+                show_page(P_PLAY);
+                pump();
+                if (IsWindowVisible(ctl(ID_LOC_START_MENU)) || !ub || ub->w != 320)
+                    strcpy_s(why, sizeof why, "W629 Spielen: Pfeil am Start noch da bzw. Start nicht 320 breit");
+            }
+            if (!why[0]) { /* Tools: Karte Solo test, Knopf frei; Start = LAN allein mit eigenem Raum */
+                show_page(P_TOOLS);
+                pump();
+                if (g_page != P_TOOLS || !IsWindowVisible(ctl(ID_LOC_SOLO)) || !IsWindowEnabled(ctl(ID_LOC_SOLO)))
+                    strcpy_s(why, sizeof why, "W629 Tools: Knopf Solo test fehlt/grau");
+            }
+            if (!why[0]) {
+                g_o.shot = 1;
+                g_loc_last_cmd[0] = '\0';
+                on_command(ID_LOC_SOLO, BN_CLICKED);
+                g_o.shot = shot0;
+                if (!strstr(g_loc_last_cmd, "loc_solo_start=1") || !strstr(g_loc_last_cmd, "loc_lan=1") ||
+                    !strstr(g_loc_last_cmd, "loc_lan_room=Solo-") || strstr(g_loc_last_cmd, "loc_lobby="))
+                    _snprintf_s(why, sizeof why, _TRUNCATE, "W629 Tools Solo: Startweg '%.200s'", g_loc_last_cmd);
+                else if (g_loc_lan != lan0)
+                    strcpy_s(why, sizeof why, "W629 Tools Solo: gemerkte LAN-Wahl veraendert");
+            }
+            for (li = 0; li < 2 && !why[0]; li++) { /* Texte EN/DE: klar als Testwerkzeug, keine W-Nummer */
+                sb_lang_set(li ? "de" : "en");
+                if (!strstr(LT("gui.tool_solo_txt"), li ? "Testwerkzeug" : "Test tool") || !strstr(LT("gui.tool_solo_txt"), "System") ||
+                    !strstr(LT("gui.tool_solo"), li ? "Solotest" : "Solo test") || strstr(LT("gui.loc_solo_tip"), li ? "Menü" : "menu"))
+                    _snprintf_s(why, sizeof why, _TRUNCATE, "W629 %s Texte '%.80s'", li ? "de" : "en", LT("gui.tool_solo_txt"));
+            }
+            sb_lang_set("en");
+            if (!why[0]) { /* SB behaelt sein Launch-Menue (Bildschirm/VR) und die alte Breite */
+                g_game = LGAME_SB;
+                loctab_nav_layout();
+                show_page(P_DISPLAY);
+                pump();
+                if (!IsWindowVisible(ctl(ID_START_MENU)) || !us || us->w != FOOT_START_W)
+                    strcpy_s(why, sizeof why, "W629 SB: Launch-Menue/Breite veraendert");
+                g_game = LGAME_LOC;
+                loctab_nav_layout();
+            }
+            show_page(P_LNET);
+            pump();
+            loc_gate_msg(gm, sizeof gm); /* Grund nach dem Seiten-/Spielwechsel neu */
+        }
         for (pk = 1; pk >= 0 && !why[0]; pk--) { /* Spielen (grau) bzw. Menue abgebrochen: kein Start, Grund */
             g_loc_menu_pick = pk;
             g_loc_last_cmd[0] = '\0';
@@ -763,39 +828,12 @@ void loc_gate_gui_selftest(int *pass, int *fail)
             else if (g_loc_lan != lan0)
                 strcpy_s(why, sizeof why, "Solo: gemerkte LAN-Wahl veraendert");
         }
-        if (!why[0]) { /* Texte EN/DE: Menueeintrag + Tooltip am Pfeil (nur LoC) */
-            char tt[800];
-            for (li = 0; li < 2 && !why[0]; li++) {
-                sb_lang_set(li ? "de" : "en");
-                xtip_text(ID_START_MENU, tt, sizeof tt);
-                if (!strstr(LT("gui.loc_menu_solo_sub"), li ? "Testmodus" : "test mode") ||
-                    !strstr(tt, li ? "Testmodus" : "Test mode") || !strstr(tt, "System") ||
-                    !strstr(tt, LT("gui.loc_menu_solo"))) /* W565: Tooltip nennt den neuen Eintrag */
-                    _snprintf_s(why, sizeof why, _TRUNCATE, "%s Texte '%.80s' '%.120s'", li ? "de" : "en",
-                                LT("gui.loc_menu_solo_sub"), tt);
-                if (!why[0]) { /* W555c: gleicher Tooltip am Pfeil auf Spielen */
-                    char t2[800];
-                    xtip_text(ID_LOC_START_MENU, t2, sizeof t2);
-                    if (strcmp(t2, tt) != 0)
-                        _snprintf_s(why, sizeof why, _TRUNCATE, "%s Tooltip Spielen-Pfeil '%.120s'", li ? "de" : "en", t2);
-                }
-            }
-        }
-        if (!why[0]) { /* W555c: Pfeil rechts am grossen Start (LoC > Spielen) - offline frei, Start grau, gleiches
-                        * Menue: Spielen grau mit Grund, Solo-Kette; Lage rechts direkt am Start, gleiche Hoehe */
-            RECT rs, ra;
+        if (!why[0]) { /* W555c-Menueweg am (seit W629 unsichtbaren) Pfeil des grossen Starts: Spielen grau mit Grund,
+                        * Solo-Kette (Code bleibt fuer ein spaeteres Menue) */
             show_page(P_PLAY);
             pump();
-            GetWindowRect(ctl(ID_LOC_START), &rs);
-            GetWindowRect(ctl(ID_LOC_START_MENU), &ra);
-            if (!IsWindowVisible(ctl(ID_LOC_START_MENU)) || !IsWindowEnabled(ctl(ID_LOC_START_MENU)) ||
-                IsWindowEnabled(ctl(ID_LOC_START)))
-                _snprintf_s(why, sizeof why, _TRUNCATE, "Spielen-Pfeil offline %d/%d Start %d (erwartet 1/1/0)",
-                            IsWindowVisible(ctl(ID_LOC_START_MENU)), IsWindowEnabled(ctl(ID_LOC_START_MENU)),
-                            IsWindowEnabled(ctl(ID_LOC_START)));
-            else if (ra.left <= rs.right || ra.left - rs.right > SX(6) || ra.top != rs.top || ra.bottom != rs.bottom)
-                _snprintf_s(why, sizeof why, _TRUNCATE, "Spielen-Pfeil Lage (%ld,%ld-%ld,%ld) Start (%ld,%ld-%ld,%ld)",
-                            ra.left, ra.top, ra.right, ra.bottom, rs.left, rs.top, rs.right, rs.bottom);
+            if (IsWindowEnabled(ctl(ID_LOC_START)))
+                strcpy_s(why, sizeof why, "Spielen offline: Start nicht grau");
             if (!why[0]) {
                 n0 = g_loc_menu_n;
                 g_loc_menu_pick = 1;
@@ -1035,6 +1073,7 @@ void loc_lan_gui_selftest(int *pass, int *fail)
     if (IsWindowEnabled(ctl(ID_LOC_START))) strcpy_s(why, sizeof why, "Offline ohne LAN: Start nicht grau");
     if (!why[0]) { /* 1: LAN waehlen (Karte Match) */
         show_page(P_LNET);
+        lnet_tab_pick(4); /* W629: Unterseite Match */
         pump();
         if (!ctl(ID_LNET_KIND) || !IsWindowVisible(ctl(ID_LNET_KIND))) strcpy_s(why, sizeof why, "Auswahl Online/LAN fehlt");
         else {
@@ -1043,7 +1082,7 @@ void loc_lan_gui_selftest(int *pass, int *fail)
             pump();
             if (!g_loc_lan) strcpy_s(why, sizeof why, "LAN nicht gewaehlt");
             else if (IsWindowVisible(ctl(ID_LOC_VIS)) || IsWindowVisible(ctl(ID_LOC_CODE)) || !IsWindowVisible(ctl(ID_LNET_LANROOM)) ||
-                     !IsWindowVisible(ctl(ID_LNET_LANPASS)) || IsWindowVisible(ctl(ID_MP_GOSET)))
+                     !IsWindowVisible(ctl(ID_LNET_LANPASS))) /* W635: ID_MP_GOSET entfernt */
                 strcpy_s(why, sizeof why, "LAN: Felder der Karte Match falsch sichtbar");
             else if (IsWindowEnabled(ctl(ID_LNET_SNCHAT)))
                 strcpy_s(why, sizeof why, "LAN: steelnet-Chat nicht grau");
@@ -1058,7 +1097,7 @@ void loc_lan_gui_selftest(int *pass, int *fail)
         pump();
         g_loc_last_cmd[0] = '\0';
         on_command(ID_LOC_START, BN_CLICKED);
-        if (!IsWindowEnabled(ctl(ID_LOC_START)) || IsWindowVisible(ctl(ID_LOC_GATE_GO)))
+        if (!IsWindowEnabled(ctl(ID_LOC_START)) || w635_gate_go())
             strcpy_s(why, sizeof why, "LAN offline: Start nicht frei");
         else if (!strstr(g_loc_last_cmd, "loc_transport=udp;loc_lan=1;loc_lan_room=Party") || strstr(g_loc_last_cmd, "loc_lobby=") ||
                  strstr(g_loc_last_cmd, "loc_lobby_code") || strstr(g_loc_last_cmd, "geheim42") || !strstr(g_loc_last_cmd, LOC_ISO))
@@ -1518,7 +1557,7 @@ void camp_gui_selftest(int *pass, int *fail)
         acc_fixture(1, 1, 1, 1, 0);
         lnet_kind_set(0); /* W501: Online (mit Gamertag) statt Live-Modus */
         show_page(P_LNET);
-        lnet_tab_pick(1);
+        lnet_tab_pick(4); /* W629: Kampagne in der Karte "Lobbies you host" (Match) */
         pump();
         if (!ctl(ID_LNET_CAMP) || ComboBox_GetCount(ctl(ID_LNET_CAMP)) != 2 || !IsWindowVisible(ctl(ID_LNET_CAMP)) ||
             ComboBox_GetCurSel(ctl(ID_LNET_CAMP)) != 0)
@@ -1677,11 +1716,11 @@ void r1_polish_gui_selftest(int *pass, int *fail)
     show_page(P_PLAY);
     pump();
     /* 1a: LoC ohne Disc (steelnet an): grau, Disc-Sprung statt steelnet-Sprung, Start verweigert */
-    if (IsWindowEnabled(ctl(ID_LOC_START)) || !IsWindowVisible(ctl(ID_LOC_IMG_GO)) ||
-        IsWindowVisible(ctl(ID_LOC_GATE_GO)) || IsWindowEnabled(ctl(ID_START)) || IsWindowEnabled(ctl(ID_START_MENU)) ||
+    if (IsWindowEnabled(ctl(ID_LOC_START)) || !w635_img_go() ||
+        w635_gate_go() || IsWindowEnabled(ctl(ID_START)) || IsWindowEnabled(ctl(ID_START_MENU)) ||
         IsWindowEnabled(ctl(ID_LOC_START_MENU))) { /* W555c: ohne Disc auch der Pfeil am Start grau */
         _snprintf_s(why, sizeof why, _TRUNCATE, "ohne Disc: en %d img %d gate %d fuss %d/%d", IsWindowEnabled(ctl(ID_LOC_START)),
-                    IsWindowVisible(ctl(ID_LOC_IMG_GO)), IsWindowVisible(ctl(ID_LOC_GATE_GO)),
+                    w635_img_go(), w635_gate_go(),
                     IsWindowEnabled(ctl(ID_START)), IsWindowEnabled(ctl(ID_START_MENU)));
     } else if (!loc_img_gate(m, sizeof m) || strcmp(m, LT("gui.loc_sum_none")) != 0) {
         _snprintf_s(why, sizeof why, _TRUNCATE, "ohne Disc: Grund '%.200s'", m);
@@ -1697,16 +1736,16 @@ void r1_polish_gui_selftest(int *pass, int *fail)
                 _snprintf_s(why, sizeof why, _TRUNCATE, "ohne Disc Start %d: '%.150s'", kIds[k], g_status);
         }
     }
-    if (!why[0]) { /* 1b: Sprung -> Erweitert (Disc-Karte) */
-        on_command(ID_LOC_IMG_GO, BN_CLICKED);
+    if (!why[0]) { /* 1b: "Change" der Zeile Spiel -> Erweitert (Disc-Karte); W635: Sprungknopf entfernt */
+        on_command(ID_LOC_GO0, BN_CLICKED);
         if (g_page != P_ADV || !IsWindowVisible(ctl(ID_LOC_IMAGE)))
-            _snprintf_s(why, sizeof why, _TRUNCATE, "Disc-Sprung -> Seite %d", g_page);
+            _snprintf_s(why, sizeof why, _TRUNCATE, "Change Spiel -> Seite %d", g_page);
     }
     if (!why[0]) { /* 1c: ohne Disc und ohne steelnet: beide Gruende, Disc zuerst, ein Sprung (Disc) */
         on_command(ID_NETM0 + NETM_OFF, BN_CLICKED);
         show_page(P_PLAY);
         pump();
-        if (!IsWindowVisible(ctl(ID_LOC_IMG_GO)) || IsWindowVisible(ctl(ID_LOC_GATE_GO)))
+        if (!w635_img_go() || w635_gate_go())
             strcpy_s(why, sizeof why, "ohne Disc + offline: falscher Sprung");
     }
     if (!why[0]) { /* 1d: Disc da, offline -> steelnet-Sprung; Disc + steelnet -> frei, kein Sprung */
@@ -1714,16 +1753,16 @@ void r1_polish_gui_selftest(int *pass, int *fail)
         loctab_check();
         show_page(P_PLAY);
         pump();
-        if (IsWindowEnabled(ctl(ID_LOC_START)) || IsWindowVisible(ctl(ID_LOC_IMG_GO)) ||
-            !IsWindowVisible(ctl(ID_LOC_GATE_GO)) || IsWindowEnabled(ctl(ID_START)) || !IsWindowEnabled(ctl(ID_START_MENU)) ||
+        if (IsWindowEnabled(ctl(ID_LOC_START)) || w635_img_go() ||
+            !w635_gate_go() || IsWindowEnabled(ctl(ID_START)) || !IsWindowEnabled(ctl(ID_START_MENU)) ||
             loc_menu_gray() != 1u) { /* W555b: Pfeil frei (Solo practice geht ohne steelnet), Menue: nur Spielen grau */
             strcpy_s(why, sizeof why, "Disc + offline: Knopf/Sprung/Fussleiste");
         } else {
             on_command(ID_NETM0 + NETM_STEEL, BN_CLICKED);
             show_page(P_PLAY);
             pump();
-            if (!IsWindowEnabled(ctl(ID_LOC_START)) || IsWindowVisible(ctl(ID_LOC_IMG_GO)) ||
-                IsWindowVisible(ctl(ID_LOC_GATE_GO)) || !IsWindowEnabled(ctl(ID_START)) || !IsWindowEnabled(ctl(ID_START_MENU)) ||
+            if (!IsWindowEnabled(ctl(ID_LOC_START)) || w635_img_go() ||
+                w635_gate_go() || !IsWindowEnabled(ctl(ID_START)) || !IsWindowEnabled(ctl(ID_START_MENU)) ||
                 loc_menu_gray() != 0u)
                 strcpy_s(why, sizeof why, "Disc + steelnet: nicht frei (Knopf/Fussleiste)");
         }
@@ -1996,11 +2035,11 @@ __declspec(noinline) void locver_gui_selftest(int *pass, int *fail)
         loc_gate_msg(m, sizeof m);
         if (!loc_ver_gate() || IsWindowEnabled(ctl(ID_LOC_START)) || IsWindowEnabled(ctl(ID_START)) ||
             IsWindowEnabled(ctl(ID_START_MENU)) || IsWindowEnabled(ctl(ID_LOC_START_MENU)) || !IsWindowVisible(ctl(ID_LOC_VER_GO)) ||
-            IsWindowVisible(ctl(ID_LOC_GATE_GO)) || IsWindowVisible(ctl(ID_LOC_IMG_GO)) || loc_launch_ok())
+            w635_gate_go() || w635_img_go() || loc_launch_ok())
             _snprintf_s(why, sizeof why, _TRUNCATE, "%s veraltet: en %d fuss %d/%d ver %d gate %d img %d", li ? "de" : "en",
                         IsWindowEnabled(ctl(ID_LOC_START)), IsWindowEnabled(ctl(ID_START)),
                         IsWindowEnabled(ctl(ID_START_MENU)), IsWindowVisible(ctl(ID_LOC_VER_GO)),
-                        IsWindowVisible(ctl(ID_LOC_GATE_GO)), IsWindowVisible(ctl(ID_LOC_IMG_GO)));
+                        w635_gate_go(), w635_img_go());
         else if (strcmp(m, w) != 0 || !strstr(m, "0.3.3") || !strstr(m, "Line of Contact"))
             _snprintf_s(why, sizeof why, _TRUNCATE, "%s Grund '%.200s'", li ? "de" : "en", m);
         for (k = 0; k < 5 && !why[0]; k++) { /* jeder Startweg: gleiche Sperre */
@@ -2031,6 +2070,7 @@ __declspec(noinline) void locver_gui_selftest(int *pass, int *fail)
             if (onl_info(t, sizeof t, &col) != 0 || strcmp(t, w) != 0 || col != C_ERR)
                 _snprintf_s(why, sizeof why, _TRUNCATE, "Karte '%.150s'", t);
             show_page(P_LNET);
+            lnet_tab_pick(0); /* W629: Release-Knopf im Kopf der Unterseite Network */
             pump();
             if (!why[0] && !IsWindowVisible(ctl(ID_LNET_VERPAGE)))
                 strcpy_s(why, sizeof why, "Multiplayer: Knopf Release-Seite fehlt");
@@ -2185,7 +2225,7 @@ void pergame_gui_selftest(int *pass, int *fail)
     ui_from_settings(&g_s);
     ui_to_settings(&g_s);
     if (save_user_merged(cfg) < 0 || !pg_has(cfg, "width=1600\n") || !pg_has(cfg, "volume_music=40\n") ||
-        !pg_has(cfg, "game_tick=25\n"))
+        !pg_has(cfg, PAL50_UI ? "game_tick=25\n" : "game_tick=30\n")) /* W629: ohne Schalter immer Standard 30 */
         strcpy_s(why, sizeof why, "a: SB nicht gespeichert");
     /* b: nach LoC: eigene (Standard-)Werte, keine SB-Werte */
     if (!why[0]) {
@@ -2226,7 +2266,7 @@ void pergame_gui_selftest(int *pass, int *fail)
     /* d: hin und her: jedes Spiel zeigt seine Werte (auch ungespeicherte bleiben je Spiel) */
     if (!why[0]) {
         loctab_set_game(LGAME_SB);
-        if (g_s.width != 1600 || g_s.volume_music != 40 || g_s.game_tick != 25 || get_num(ID_W) != 1600)
+        if (g_s.width != 1600 || g_s.volume_music != 40 || g_s.game_tick != (PAL50_UI ? 25 : 30) || get_num(ID_W) != 1600)
             _snprintf_s(why, sizeof why, _TRUNCATE, "d: SB nach Rueckwechsel %ux%u Musik %d Takt %d Feld %u", g_s.width, g_s.height,
                         g_s.volume_music, g_s.game_tick, get_num(ID_W));
     }
@@ -2248,8 +2288,10 @@ void pergame_gui_selftest(int *pass, int *fail)
         ui_apply_rules();
         pump();
         tip_text(ID_PAL50, t, sizeof t);
-        if (IsWindowEnabled(ctl(ID_PAL50)) || strcmp(t, LT("gui.loc_lock_tick")) != 0)
+        if (PAL50_UI && (IsWindowEnabled(ctl(ID_PAL50)) || strcmp(t, LT("gui.loc_lock_tick")) != 0))
             _snprintf_s(why, sizeof why, _TRUNCATE, "e: PAL in LoC nicht gesperrt ('%.80s')", t);
+        else if (!PAL50_UI && IsWindowVisible(ctl(ID_PAL50))) /* W629: ausgeblendet */
+            strcpy_s(why, sizeof why, "e: W629 50-Hz-Schalter in LoC sichtbar");
         else if (ctl(ID_RP_LABEL) && IsWindowEnabled(ctl(ID_RP_LABEL)))
             strcpy_s(why, sizeof why, "e: Replay-Beschriftung in LoC frei");
     }
@@ -2269,8 +2311,10 @@ void pergame_gui_selftest(int *pass, int *fail)
         loctab_set_game(LGAME_SB);
         show_page(P_AUDIO);
         ui_apply_rules();
-        if (!why[0] && (!IsWindowEnabled(ctl(ID_PAL50)) || !ui_checked(ID_PAL50)))
+        if (!why[0] && PAL50_UI && (!IsWindowEnabled(ctl(ID_PAL50)) || !ui_checked(ID_PAL50)))
             strcpy_s(why, sizeof why, "e: PAL in SB gesperrt oder Wert verloren");
+        if (!why[0] && !PAL50_UI && (IsWindowVisible(ctl(ID_PAL50)) || ui_checked(ID_PAL50) || g_s.game_tick != 30))
+            strcpy_s(why, sizeof why, "e: W629 50-Hz-Schalter sichtbar bzw. Wert nicht Standard"); /* W629 */
         if (!why[0]) { /* W440: in SB kein Arcade-Hinweis */
             xtip_text(ID_CTRL_AIMASSIST, t, sizeof t);
             if (t[0]) _snprintf_s(why, sizeof why, _TRUNCATE, "e: W440 Arcade-Hinweis in SB ('%.80s')", t);
@@ -2312,12 +2356,60 @@ void pergame_gui_selftest(int *pass, int *fail)
             _snprintf_s(why, sizeof why, _TRUNCATE, "g: Anzeige '%.120s'", g_aspect_info);
         else if (g_orig_mask & (1u << SB_OFG_WIDE)) /* W414: 16:9 in LoC nicht mehr experimentell (W402: Warnband) */
             strcpy_s(why, sizeof why, "g: Warnband Breitbild trotz LoC-16:9 (W414)");
-        else if (!loc_lock_key(ID_EDGE))
-            strcpy_s(why, sizeof why, "g: Raender bei 16:9 nicht gesperrt");
+        else if (loc_lock_key(ID_EDGE) || loc_lock_key(ID_EDGE_W) || loc_lock_key(ID_EDGE_S) ||
+                 !IsWindowEnabled(ctl(ID_EDGE)))
+            strcpy_s(why, sizeof why, "g: Raender bei 16:9 gesperrt (W627: frei)");
         g_loc.loc_widescreen = LGAME_WIDE_43;
         update_aspect_info();
         if (!why[0] && (strstr(g_aspect_info, "16:9") || loc_lock_key(ID_EDGE)))
             strcpy_s(why, sizeof why, "g: 4:3 zeigt 16:9 bzw. sperrt die Raender");
+    }
+    /* g2 (W627, Nutzer 30.11.): Bildformat 16:9 waehlen -> Raender Fade out 8 %/100 %, alle drei Felder bedienbar,
+     * Aenderung wirkt (Wert, Speichern in user_loc.cfg); Preset-Wechsel laesst sie stehen */
+    if (!why[0]) {
+        launcher_settings_t s9, s0;
+        snap_settings(&s0);
+        edge_ui_set(1, 8, 100); /* 4:3 eines Presets (vorher bei 16:9 gesperrt stehen geblieben) */
+        g_loc.loc_widescreen = LGAME_WIDE_43;
+        ComboBox_SetCurSel(ctl(ID_LOC_WIDE), LGAME_WIDE_169);
+        loctab_wide_pick();
+        ui_apply_rules();
+        snap_settings(&s9);
+        if (g_loc.loc_widescreen != LGAME_WIDE_169 || s9.edge_mode != LGAME_LOC169_EDGE_MODE ||
+            s9.edge_fade_width != LGAME_LOC169_EDGE_W || s9.edge_fade_strength != LGAME_LOC169_EDGE_S)
+            _snprintf_s(why, sizeof why, _TRUNCATE, "g2: 16:9 gewaehlt, Raender %d/%d/%d statt Fade out 8/100",
+                        s9.edge_mode, s9.edge_fade_width, s9.edge_fade_strength);
+        else if (!IsWindowEnabled(ctl(ID_EDGE)) || !IsWindowEnabled(ctl(ID_EDGE_W)) || !IsWindowEnabled(ctl(ID_EDGE_S)))
+            strcpy_s(why, sizeof why, "g2: Raender bei 16:9 grau");
+        if (!why[0]) { /* Bedienung: Breite 5 % wirkt */
+            ComboBox_SetCurSel(ctl(ID_EDGE_W), 0);
+            on_command(ID_EDGE_W, CBN_SELCHANGE);
+            snap_settings(&s9);
+            if (s9.edge_fade_width == LGAME_LOC169_EDGE_W || s9.edge_mode != 2)
+                _snprintf_s(why, sizeof why, _TRUNCATE, "g2: Breite nicht geaendert (%d)", s9.edge_fade_width);
+        }
+        if (!why[0]) { /* Datei, die der LoC-Client liest (SB_USER_CFG): Bildformat + bearbeitete Raender */
+            char wl[64];
+            _snprintf_s(wl, sizeof wl, _TRUNCATE, "edge_fade_width=%d\n", s9.edge_fade_width);
+            if (do_save(0) != 0 || !pg_has(lcf, "loc_widescreen=1\n") || !pg_has(lcf, "edge_mode=2\n") || !pg_has(lcf, wl))
+                _snprintf_s(why, sizeof why, _TRUNCATE, "g2: user_loc.cfg ohne 16:9/Raender ('%.80s')", lcf);
+        }
+        if (!why[0]) { /* Preset-Wechsel bei 16:9 laesst die Raender stehen (W414-Sperre im Preset bleibt) */
+            int w0 = s9.edge_fade_width;
+            on_command(ID_GP0 + LGP_ORIGINAL, BN_CLICKED);
+            if (!ui_checked(ID_GP0 + LGP_ORIGINAL)) { on_command(ID_GP_RESET, BN_CLICKED); on_command(ID_GP0 + LGP_ORIGINAL, BN_CLICKED); }
+            snap_settings(&s9);
+            if (s9.edge_mode != 2 || s9.edge_fade_width != w0)
+                _snprintf_s(why, sizeof why, _TRUNCATE, "g2: Preset setzte die 16:9-Raender (%d/%d)", s9.edge_mode,
+                            s9.edge_fade_width);
+        }
+        g_loc.loc_widescreen = LGAME_WIDE_43; /* Stand wie nach g */
+        ComboBox_SetCurSel(ctl(ID_LOC_WIDE), LGAME_WIDE_43);
+        g_s = s0;
+        ui_from_settings(&s0);
+        update_aspect_info();
+        gfx_sync_ui();
+        ui_apply_rules();
     }
     if (!why[0]) {
         static const char *const kKeys[] = { "gui.loc_shared_rows", "gui.loc_switched", "gui.of_banner_loc", "gui.vol_status" };
@@ -2372,6 +2464,7 @@ void gpu_pref_gui_selftest(int *pass, int *fail)
     strcpy_s(g_ucfg_test, sizeof g_ucfg_test, cfg);
     memset(g_pg_ok, 0, sizeof g_pg_ok);
     lcfg_defaults(&a);
+    g_gfx_tab = 1; /* W626: Grafikchip im Reiter Erweitert */
     if (!u || u->page != P_GFX || u->kind != K_COMBO || ComboBox_GetCount(ctl(ID_GPUPREF)) != 2 || a.gpu_pref != 0)
         strcpy_s(why, sizeof why, "control/default");
     /* a: SB - sichtbar auf Grafik, Standard 0, Wahl 1 -> user.cfg gpu_pref=1, Preset bleibt */
@@ -2471,6 +2564,7 @@ void gpu_pref_gui_selftest(int *pass, int *fail)
     loctab_nav_layout();
     show_page(keep_page);
     ui_apply_rules();
+    g_gfx_tab = 0;
     if (!why[0]) {
         GT_OK("W551 graphics chip: Graphics page in SB and LoC, default 0, value saved/loaded per game, invalid -> 0, "
               "not part of the preset, EN/DE + tooltip");
@@ -2833,7 +2927,8 @@ void xicon_gui_selftest(int *pass, int *fail)
                 _snprintf_s(why, sizeof why, _TRUNCATE, "%s Original: Navigation %s warnt", lc, kPageKey[p]);
             }
         }
-        /* Kolben nur an experimentellen Karten/Presets, mit Tooltip = Name */
+        /* Kolben nur an experimentellen Karten/Presets, mit Tooltip = Name (W626: Karten im Reiter Erweitert) */
+        g_gfx_tab = 1;
         show_page(P_GFX);
         pump();
         xicon_gt_vis(ID_XEXP_IMAGE, 1, "Symbol Bild", why, sizeof why);
@@ -2841,9 +2936,9 @@ void xicon_gui_selftest(int *pass, int *fail)
         xicon_gt_vis(ID_XEXP_HUD, 1, "Symbol HUD", why, sizeof why);
         xicon_gt_vis(ID_XEXP_DISP, 0, "Symbol Anzeige auf Grafik", why, sizeof why);
         xicon_gt_vis(ID_XEXP_PACKS, 0, "Symbol Packs auf Grafik", why, sizeof why);
-        for (p = 0; p < LGP_CUSTOM && !why[0]; p++) { /* Original/Performance ohne, dezent/stark/Klare Sicht mit */
-            int want = p == LGP_SUBTLE || p == LGP_STRONG || p == LGP_CLEAR ||
-                       ((p == LGP_ENHANCED || p == LGP_VIVID) && !lcfg_gfx_loc()); /* W465: Enhanced nur in LoC ohne Kolben, W478: Vivid ebenso */
+        g_gfx_tab = 0;
+        for (p = 0; p < LGP_CUSTOM && !why[0]; p++) { /* W626: kein Preset traegt einen Experimental-Hinweis */
+            int want = 0;
             char sfx[80];
             wchar_t w[600];
             int n;
@@ -3152,79 +3247,82 @@ void lay_gui_selftest(int *pass, int *fail)
     }
 }
 
-/* W291 ESC-REWORK (Fall 69): "Erweiterte Einstellungen zeigen" blendet nur
- * Feinregler auf Anzeige/Grafik ein und aus (wie "Erweitert" im ESC-Menue),
- * merkt die Wahl in launcher_ui.cfg und aendert keinen Wert. */
+/* W291 ESC-REWORK (Fall 69). W635 LAUNCHER-CLEAN2: der Schalter "Erweiterte Einstellungen zeigen" ist entfernt; der
+ * Fall prueft jetzt, dass er fehlt und die Feinregler fest an ihrem einen Platz stehen. */
 void adv_gui_selftest(int *pass, int *fail)
 {
-    static const int kAdv[] = { ID_GFX_SOFT, ID_REM_LABEL, ID_CPERSP, ID_CPANINI, ID_CWIDTH }; /* W296: Verlauf s. Fall 71 */
-    static const int kMain[] = { ID_GFX_LIGHT, ID_GFX_SHADOW, ID_GFX_FX, ID_AAMODE, ID_GFX_TEX, ID_MONFX, ID_CHIDE,
-                                 ID_EDGE, ID_IPFPS, ID_RTSCALE };
+    static const int kAdv[] = { ID_CPERSP, ID_CPANINI, ID_CWIDTH }; /* W296: Verlauf s. Fall 71; W626: nur Seite Anzeige */
+    static const int kMain[] = { ID_GFX_LIGHT, ID_GFX_SHADOW, ID_GFX_FX, ID_AAMODE, ID_MONFX, ID_CHIDE,
+                                 ID_EDGE, ID_IPFPS, ID_RTSCALE, ID_GFX_SOFT, ID_REM_LABEL }; /* W626: Reiter Erweitert zeigt alles */
     char why[300] = "", tmp[1024], dir[1100], cd0[sizeof g_client_dir];
     launcher_settings_t s0, s1;
-    int adv0 = g_show_adv, shot0 = g_o.shot, round, k;
+    int shot0 = g_o.shot, round, k, g0 = g_game, dt0 = g_disp_tab;
     strcpy_s(cd0, sizeof cd0, g_client_dir);
     u8_GetTempPath(tmp, sizeof tmp);
     _snprintf_s(dir, sizeof dir, _TRUNCATE, "%sw291_uicfg_%lu", tmp, GetCurrentProcessId());
     lcfg_mkdir_p(dir);
     strcpy_s(g_client_dir, sizeof g_client_dir, dir); /* launcher_ui.cfg nur im Temp-Ordner */
     g_o.shot = 0;
+    g_gfx_tab = 1; /* W626: Grafik-Optionen im Reiter Erweitert */
     memset(&s0, 0, sizeof s0);
     memset(&s1, 0, sizeof s1);
     ui_to_settings(&s0);
-    for (round = 0; round < 3 && !why[0]; round++) {
-        int want = round == 1; /* aus -> an -> aus */
-        if (g_show_adv != want) {
-            on_command(ID_SHOWADV, BN_CLICKED);
-            pump();
+    /* W635 LAUNCHER-CLEAN2: Schalter "Show advanced settings" entfernt - kein Element mit der alten ID, kein Eintrag
+     * show_advanced in launcher_ui.cfg; Cockpit-Ansicht nur auf Display > Advanced (SB), bei LoC ausgeblendet */
+    if (ui_find(2792) || ctl(2792)) {
+        strcpy_s(why, sizeof why, "Schalter Show advanced (2792) noch vorhanden");
+    }
+    if (!why[0]) {
+        ui_cfg_save_bg(dir, g_bg_on);
+        if (ui_cfg_load_key(dir, "show_advanced", -1) != -1) {
+            strcpy_s(why, sizeof why, "launcher_ui.cfg schreibt noch show_advanced");
         }
-        if (g_show_adv != want || ui_checked(ID_SHOWADV) != want) {
-            _snprintf_s(why, sizeof why, _TRUNCATE, "Schalter %d statt %d", g_show_adv, want);
-            break;
-        }
-        if (round > 0 && ui_cfg_load_key(dir, "show_advanced", -1) != want) {
-            _snprintf_s(why, sizeof why, _TRUNCATE, "launcher_ui.cfg show_advanced != %d", want);
-            break;
-        }
+    }
+    for (round = 0; round < 2 && !why[0]; round++) { /* 0 SB, 1 LoC */
+        g_game = round ? LGAME_LOC : LGAME_SB;
+        loctab_nav_layout();
         for (k = 0; k < (int)(sizeof kAdv / sizeof kAdv[0]) && !why[0]; k++) {
             uictl_t *u = ui_find(kAdv[k]);
-            if (!u) { continue; }
-            show_page(u->page);
-            pump();
-            if ((IsWindowVisible(u->h) != 0) != want) {
-                _snprintf_s(why, sizeof why, _TRUNCATE, "Feinregler %d sichtbar=%d (Erweitert %d)", kAdv[k],
-                            IsWindowVisible(u->h) != 0, want);
+            int t;
+            if (!u) {
+                _snprintf_s(why, sizeof why, _TRUNCATE, "Cockpit-Zeile %d fehlt", kAdv[k]);
+                break;
             }
-            if (!why[0] && !IsWindowVisible(ctl(ID_SHOWADV))) {
-                _snprintf_s(why, sizeof why, _TRUNCATE, "Schalter fehlt auf Seite %s", gui_page_key(u->page));
+            for (t = 0; t < DISP_NTAB && !why[0]; t++) {
+                int want = t == 1 && !round;
+                disp_tab_open(t);
+                pump();
+                if ((IsWindowVisible(u->h) != 0) != want) {
+                    _snprintf_s(why, sizeof why, _TRUNCATE, "%s Display-Teil %d: Cockpit-Zeile %d sichtbar=%d statt %d",
+                                round ? "LoC" : "SB", t, kAdv[k], IsWindowVisible(u->h) != 0, want);
+                }
             }
         }
         for (k = 0; k < (int)(sizeof kMain / sizeof kMain[0]) && !why[0]; k++) {
             uictl_t *u = ui_find(kMain[k]);
-            if (!u) { continue; }
+            if (!u || (round && (kMain[k] == ID_REM_LABEL || loc_void_ctl(kMain[k])))) { continue; } /* W588/W635: nicht in LoC */
+            disp_tab_open(0);
             show_page(u->page);
             pump();
             if (!IsWindowVisible(u->h)) {
-                _snprintf_s(why, sizeof why, _TRUNCATE, "Hauptregler %d unsichtbar (Erweitert %d)", kMain[k], want);
+                _snprintf_s(why, sizeof why, _TRUNCATE, "%s: Hauptregler %d unsichtbar", round ? "LoC" : "SB", kMain[k]);
             }
         }
         if (!why[0]) {
-            show_page(P_PLAY);
-            pump();
-            if (IsWindowVisible(ctl(ID_SHOWADV))) {
-                strcpy_s(why, sizeof why, "Schalter auf Spielen sichtbar");
-            }
+            disp_tab_open(0);
+            lay_gt_page_check(why, sizeof why, round ? "loc" : "sb");
         }
         if (!why[0]) {
-            lay_gt_page_check(why, sizeof why, want ? "erweitert" : "einfach");
+            disp_tab_open(1);
+            lay_gt_page_check(why, sizeof why, round ? "loc-disp-adv" : "sb-disp-adv");
         }
     }
+    g_game = g0;
+    loctab_nav_layout();
+    g_disp_tab = dt0;
     ui_to_settings(&s1);
     if (!why[0] && memcmp(&s0, &s1, sizeof s0) != 0) {
-        strcpy_s(why, sizeof why, "Werte nach dem Umschalten veraendert");
-    }
-    if (g_show_adv != adv0) { /* zurueck */
-        on_command(ID_SHOWADV, BN_CLICKED);
+        strcpy_s(why, sizeof why, "Werte nach dem Durchgang veraendert");
     }
     {
         char pth[1200];
@@ -3236,12 +3334,13 @@ void adv_gui_selftest(int *pass, int *fail)
     }
     strcpy_s(g_client_dir, sizeof g_client_dir, cd0);
     g_o.shot = shot0;
+    g_gfx_tab = 0;
     show_page(P_PLAY);
     if (!why[0]) {
-        GT_OK("69 W291 ADVANCED (Schalter nur auf Anzeige/Grafik, Feinregler aus/an/aus, Hauptregler immer, launcher_ui.cfg, "
-              "keine Ueberlappung, Werte unveraendert)");
+        GT_OK("69 W635 ADVANCED (kein Schalter Show advanced, launcher_ui.cfg ohne show_advanced, Cockpit-Ansicht nur "
+              "Display > Advanced bei SB, LoC ausgeblendet, Hauptregler immer, keine Ueberlappung, Werte unveraendert)");
     } else {
-        GT_FAIL("69 W291 ADVANCED", "%s", why);
+        GT_FAIL("69 W635 ADVANCED", "%s", why);
     }
 }
 
@@ -3361,8 +3460,14 @@ __declspec(noinline) void acc_gui_selftest(int *pass, int *fail)
     acc_fixture(0, 0, 0, 0, 0);
     show_page(P_LNET);
     pump();
-    if (acc_gt_vis(ID_ACC_NAME) || acc_gt_vis(ID_ACC_MANAGE) || acc_gt_vis(ID_ACC_V_LOGIN) || !acc_gt_vis(ID_LNET_RB))
+    if (acc_gt_vis(ID_ACC_NAME) || acc_gt_vis(ID_ACC_MANAGE) || acc_gt_vis(ID_ACC_V_LOGIN))
         strcpy_s(why, sizeof why, "ohne Dienst: Konto-Elemente sichtbar");
+    lnet_tab_pick(0); /* W629: Netzmodus auf der Unterseite Network */
+    pump();
+    if (!why[0] && !acc_gt_vis(ID_LNET_RB))
+        strcpy_s(why, sizeof why, "ohne Dienst: Netzmodus unsichtbar");
+    lnet_tab_pick(4); /* zurueck auf Match (folgende Pruefungen der Karte) */
+    pump();
     {
         COLORREF c = 0;
         if (!why[0] && acc_sum_row(t, sizeof t, &c)) strcpy_s(why, sizeof why, "ohne Dienst: Zeile Online belegt");
@@ -3373,7 +3478,7 @@ __declspec(noinline) void acc_gui_selftest(int *pass, int *fail)
     pump();
     if (!why[0] && (!acc_gt_vis(ID_ACC_NAME) || !acc_gt_vis(ID_ACC_CREATE) || acc_gt_vis(ID_ACC_X_LOGIN) ||
                     !acc_gt_vis(ID_ACC_SIGNIN) || acc_gt_vis(ID_ACC_DISCORD) || acc_gt_vis(ID_ACC_V_LOGIN) ||
-                    !acc_gt_vis(ID_LNET_RB)))
+                    !acc_gt_vis(ID_LNET_KIND))) /* W629: Karte Match statt Netzmodus (Unterseite Network) */
         strcpy_s(why, sizeof why, "kein Pilot: Karte falsch");
     {
         COLORREF c = 0;
@@ -3445,7 +3550,7 @@ __declspec(noinline) void acc_gui_selftest(int *pass, int *fail)
     /* e: zurueck (W399: Unterpunkt Match & network der Leiste statt Zurueck-Knopf) */
     on_command(ID_NAVSUB_MATCH, BN_CLICKED);
     pump();
-    if (!why[0] && (g_acc_view || !acc_gt_vis(ID_LNET_RB) || !acc_gt_vis(ID_ACC_MANAGE)))
+    if (!why[0] && (g_acc_view || !acc_gt_vis(ID_LNET_KIND) || !acc_gt_vis(ID_ACC_MANAGE))) /* W629: Match */
         strcpy_s(why, sizeof why, "Zurueck");
     /* f: Anmelden-Ansicht ohne Pilot (Wiederherstellungscode eingeben statt anzeigen) */
     acc_fixture(1, 0, 0, 0, 1);
@@ -3651,8 +3756,9 @@ __declspec(noinline) void accpage_gui_selftest(int *pass, int *fail)
     g_game = LGAME_LOC;
     loctab_nav_layout();
     acc_fixture(1, 1, 0, 0, 0);
-    /* a: zugeklappt ausserhalb von Multiplayer */
-    show_page(P_GFX);
+    /* a: zugeklappt ausserhalb von Multiplayer (W627: Anzeige statt Grafik - Grafik hat eigene Unterpunkte; W632: Ton,
+     * Anzeige hat jetzt ebenfalls Unterpunkte) */
+    show_page(P_AUDIO);
     pump();
     ya0 = accpage_gt_y(ID_NAV0 + P_ADV);
     if (acc_gt_vis(ID_NAVSUB_MATCH) || acc_gt_vis(ID_NAVSUB_ACC))
@@ -3683,8 +3789,8 @@ __declspec(noinline) void accpage_gui_selftest(int *pass, int *fail)
         strcpy_s(why, sizeof why, "Account verwalten springt nicht auf Account");
     on_command(ID_NAV0 + P_LNET, BN_CLICKED);
     pump();
-    if (!why[0] && (acc_sub_active() || !acc_gt_vis(ID_LNET_RB) || !acc_gt_vis(ID_ACC_MANAGE)))
-        strcpy_s(why, sizeof why, "Elternpunkt nicht Match & network");
+    if (!why[0] && (acc_sub_active() || mp_sub_cur() != MPS_MATCH || !acc_gt_vis(ID_LNET_KIND) || !acc_gt_vis(ID_ACC_MANAGE)))
+        strcpy_s(why, sizeof why, "Elternpunkt nicht Match (W629)");
     on_command(ID_NAVSUB_ACC, BN_CLICKED);
     pump();
     if (!why[0] && (!acc_sub_active() || acc_gt_vis(ID_LNET_RB)))
@@ -3809,7 +3915,7 @@ __declspec(noinline) void accpage_gui_selftest(int *pass, int *fail)
     sb_lang_set("de");
     ui_apply_language();
     ui_gettext(ctl(ID_NAVSUB_MATCH), t, sizeof t);
-    if (!why[0] && strcmp(t, "Match & Netzwerk") != 0) _snprintf_s(why, sizeof why, _TRUNCATE, "de Unterpunkt '%s'", t);
+    if (!why[0] && strcmp(t, "Match") != 0) _snprintf_s(why, sizeof why, _TRUNCATE, "de Unterpunkt '%s'", t); /* W629 */
     ui_gettext(ctl(ID_NAVSUB_ACC), t, sizeof t);
     if (!why[0] && strcmp(t, "Konto") != 0) _snprintf_s(why, sizeof why, _TRUNCATE, "de Unterpunkt '%s'", t); /* W418 */
     /* Aufraeumen */
@@ -4132,9 +4238,7 @@ __declspec(noinline) void accux_gui_selftest(int *pass, int *fail)
         if (!why[0]) { /* W571: Punktzeile je Kontostand, EN/DE; Farben: angemeldet gruen, sonst nie Warnfarbe */
             static const struct { int srv, have; const char *en, *de; COLORREF col; } kD[] = {
                 { 1, 1, "\xE2\x97\x8F Signed in as Ace Pilot", "\xE2\x97\x8F Angemeldet als Ace Pilot", C_OK },
-                { 1, 0, "\xE2\x97\x8F Not signed in \xE2\x80\x93 create a free account under Multiplayer \xE2\x80\xBA Account",
-                  "\xE2\x97\x8F Nicht angemeldet \xE2\x80\x93 lege unter Multiplayer \xE2\x80\xBA Konto ein kostenloses Konto an",
-                  C_TEXT },
+                { 1, 0, "\xE2\x97\x8F Not signed in", "\xE2\x97\x8F Nicht angemeldet", C_TEXT }, /* W629: kompakt */
                 { 0, 0, "\xE2\x97\x8F steelnet offline", "\xE2\x97\x8F steelnet offline", C_FAINT },
             };
             char keepl[16];
@@ -4147,7 +4251,7 @@ __declspec(noinline) void accux_gui_selftest(int *pass, int *fail)
                     sb_lang_set(dl ? "de" : "en");
                     mp_card_dot(t, sizeof t, &dc);
                     if (strcmp(t, dl ? kD[di].de : kD[di].en) != 0 || dc != kD[di].col || dc == C_WARN ||
-                        !ui_text_fits(F_TINY, t, LOC_NET_X + 18, LOC_NET_Y + 34, LOC_NET_W - 36, 32, 0))
+                        !ui_text_fits(F_SMALL, t, LOC_NET_X + 18, LOC_NET_Y + MP_CARD_L1, LOC_NET_W - 36, 22, 1)) /* W629: eine Zeile */
                         _snprintf_s(why, sizeof why, _TRUNCATE, "W571 Punktzeile %d/%s: '%.100s'", di, dl ? "de" : "en", t);
                 }
             }
@@ -4794,8 +4898,7 @@ __declspec(noinline) void onl_gui_selftest(int *pass, int *fail)
         netm_sync_ui();
         on_command(ID_NETM0 + NETM_STEEL, BN_CLICKED); /* W397: Stufe "Mit steelnet verbinden" */
         gt_read(cfg, buf, sizeof buf);
-        if (!g_loc_online || !ui_checked(ID_NETM0 + NETM_STEEL) || !IsWindowEnabled(ctl(ID_LOC_CODE)) ||
-            acc_gt_vis(ID_MP_GOSET))
+        if (!g_loc_online || !ui_checked(ID_NETM0 + NETM_STEEL) || !IsWindowEnabled(ctl(ID_LOC_CODE))) /* W635: ohne GOSET */
             strcpy_s(why, sizeof why, "steelnet an");
         else if (!strstr(buf, "launcher_loc_online=1\n") || strstr(strstr(buf, "launcher_loc_online=") + 1, "launcher_loc_online=") ||
                  !strstr(buf, "# fremde Zeile\n") || !strstr(buf, "width=1280\n"))
@@ -5016,6 +5119,7 @@ __declspec(noinline) void smooth_gui_selftest(int *pass, int *fail)
     onl_load();
     onl_sync_ui();
     show_page(P_LNET); /* W392: Gegner glaetten liegt jetzt auf der Seite Netzwerk */
+    lnet_tab_pick(3);  /* W629: im Reiter Rollback */
     pump();
     if (!why[0] && (g_loc_smooth_opp != 1 || ComboBox_GetCount(c) != LOC_SMOOTH_N || ComboBox_GetCurSel(c) != 1 ||
                     !IsWindowEnabled(c)))
@@ -5244,6 +5348,7 @@ __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
     g_loc_rb_on = g_loc_own_pred = g_loc_lowd = 0; /* onl_load muss auf 1 setzen */
     g_loc_smooth_opp = 0;
     onl_load();
+    lnet_tab_pick(0); /* W629: Netzmodus im Reiter Network */
     show_page(P_LNET);
     pump();
     if (!why[0] && (g_page != P_LNET || !g_loc_rb_on || !g_loc_own_pred || !g_loc_lowd || g_loc_smooth_opp != 1 ||
@@ -5253,10 +5358,14 @@ __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
         _snprintf_s(why, sizeof why, _TRUNCATE, "Standard: Seite %d rb %d own %d lowd %d smooth %d", g_page, g_loc_rb_on,
                     g_loc_own_pred, g_loc_lowd, g_loc_smooth_opp);
     loctab_vis(ID_LNET_RB, 1, "Netzwerk Rollback", why, sizeof why);
+    lnet_tab_pick(3); /* W629: eigene Bewegung, Gegner glaetten, Verzoegerung im Reiter Rollback */
+    pump();
     loctab_vis(ID_LNET_OWN, 1, "Netzwerk eigene Bewegung", why, sizeof why);
     loctab_vis(ID_LNET_LOWD, 1, "Netzwerk niedrige Verzoegerung", why, sizeof why);
     loctab_vis(ID_LNET_RESET, 1, "Netzwerk Standard", why, sizeof why);
     loctab_vis(ID_LOC_SMOOTH, 1, "Netzwerk Gegner glaetten", why, sizeof why);
+    lnet_tab_pick(0);
+    pump();
     loctab_vis(ID_PK_LIST, 0, "Netzwerk ohne Pack-Liste", why, sizeof why);
     if (!why[0]) { /* Standard-Kette (lowd an: kein loc_rb_opts) */
         strcpy_s(s, sizeof s, "vr_enable=0");
@@ -5416,7 +5525,7 @@ __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
         pump();
     }
     /* W420: Host-Regel Clip dumping - Standard an, unabhaengig vom Rollback, gemerkt, an den Start */
-    lnet_tab_pick(1); /* W473: Host-Regeln und Chat liegen im Reiter "Lobby & chat" */
+    lnet_tab_pick(4); /* W473: Host-Regeln (W629: Unterseite Match, Karte "Lobbies you host") */
     if (!why[0]) {
         char s4[200] = "vr_enable=0";
         loc_rule_set_append(s4, sizeof s4);
@@ -5438,6 +5547,8 @@ __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
     /* W437: Chat - Standard an, unabhaengig vom Rollback, gemerkt, als loc_chat an den Start */
     if (!why[0]) {
         char s4[200] = "vr_enable=0";
+        lnet_tab_pick(1); /* W629: Chat auf der Unterseite Lobby & chat */
+        pump();
         loctab_vis(ID_LNET_CHAT, 1, "W437 Schalter Chat", why, sizeof why);
         if (!why[0] && (!g_loc_chat || !ui_checked(ID_LNET_CHAT) || !IsWindowEnabled(ctl(ID_LNET_CHAT))))
             _snprintf_s(why, sizeof why, _TRUNCATE, "W437 Chat nicht an");
@@ -5655,7 +5766,7 @@ __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
         if (!ui_checked(ID_LNET_TAB2) || ui_checked(ID_LNET_TAB0) || ui_checked(ID_LNET_TAB1) || g_lnet_tab != 2)
             strcpy_s(why, sizeof why, "W577 Reiter Lockstep nicht gewaehlt");
         for (q = 0; q < 3; q++) loctab_vis(kLs[q].id, 1, "W577 Schalter Lockstep", why, sizeof why);
-        loctab_vis(ID_LNET_HOSTMIG, 0, "W577 Reiter Lockstep zeigt Network-Schalter", why, sizeof why);
+        loctab_vis(ID_LNET_HOSTMIG, 1, "W629 Netzwerk-Unterseite mit Lockstep-Abschnitt", why, sizeof why);
         loctab_vis(ID_LNET_PRIV, 0, "W577 Reiter Lockstep zeigt Chat privacy", why, sizeof why);
         loc_rule_set_append(s4, sizeof s4);
         if (!why[0] && (!g_loc_ls_cu || !g_loc_ls_calm || !g_loc_ls_hold || !ui_checked(ID_LNET_LSCU) ||
@@ -5695,10 +5806,54 @@ __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
         lnet_tab_pick(tabw);
         onl_sync_ui();
     }
+    /* W613 LS-INSTANT-LOOK: Reiter Lockstep - Schalter "Experimental: instant look & aim" (Standard an seit Nutzerentscheid
+     * 29.11., Startzeile ohne Zusatz; aus = loc_ls_instant_look=0), auch bei Netzmodus Lockstep schaltbar, gemerkt, fehlt in
+     * user.cfg = an, Standard wiederherstellen = an */
+    if (!why[0]) {
+        char s4[400] = "vr_enable=0";
+        int tabw = g_lnet_tab, rb0 = g_loc_rb_on;
+        lnet_tab_pick(2);
+        onl_sync_ui();
+        loctab_vis(ID_LNET_LSIL, 1, "W613 Schalter Instant look", why, sizeof why);
+        loctab_vis(ID_LNET_HOSTMIG, 1, "W629 Netzwerk-Unterseite (W613)", why, sizeof why);
+        loc_rule_set_append(s4, sizeof s4);
+        if (!why[0] && (!g_loc_ls_il || !ui_checked(ID_LNET_LSIL) || strstr(s4, "loc_ls_instant_look") || !lnet_is_default()))
+            _snprintf_s(why, sizeof why, _TRUNCATE, "W613 Standard nicht an bzw. Startzeile '%s'", s4);
+        g_loc_rb_on = 0; /* Netzmodus Lockstep: schaltbar */
+        onl_sync_ui();
+        if (!why[0]) {
+            on_command(ID_LNET_LSIL, BN_CLICKED);
+            gt_read(cfg, buf, sizeof buf);
+            strcpy_s(s4, sizeof s4, "vr_enable=0");
+            loc_rule_set_append(s4, sizeof s4);
+            if (g_loc_ls_il || ui_checked(ID_LNET_LSIL) || !strstr(buf, "launcher_loc_ls_instant_look=0\n") ||
+                !strstr(s4, ";loc_ls_instant_look=0") || lnet_is_default())
+                _snprintf_s(why, sizeof why, _TRUNCATE, "W613 aus: '%s' / %.120s", s4, buf);
+        }
+        g_loc_rb_on = rb0;
+        if (!why[0]) { /* neu laden: gemerkt */
+            g_loc_ls_il = 1;
+            onl_load();
+            if (g_loc_ls_il) strcpy_s(why, sizeof why, "W613 Wert aus nicht gemerkt");
+        }
+        if (!why[0]) { /* Standard wiederherstellen = an */
+            on_command(ID_LNET_RESET, BN_CLICKED);
+            gt_read(cfg, buf, sizeof buf);
+            strcpy_s(s4, sizeof s4, "vr_enable=0");
+            loc_rule_set_append(s4, sizeof s4);
+            if (!g_loc_ls_il || !ui_checked(ID_LNET_LSIL) || !strstr(buf, "launcher_loc_ls_instant_look=1\n") ||
+                strstr(s4, "loc_ls_instant_look"))
+                _snprintf_s(why, sizeof why, _TRUNCATE, "W613 Standard wiederherstellen: '%s' / %.120s", s4, buf);
+        }
+        lnet_tab_pick(tabw);
+        onl_sync_ui();
+    }
     /* W440 LOC-LOBBY-MODES: Lobby-Modus - Standard Sim, unabhaengig vom Rollback, gemerkt, als loc_play_mode an den
      * Start; ungueltige Werte = Sim; "Standard wiederherstellen" setzt Sim (unten h) */
     if (!why[0]) {
         char s4[200] = "vr_enable=0";
+        lnet_tab_pick(4); /* W629: Lobby-Modus in der Karte "Lobbies you host" (Match) */
+        pump();
         loctab_vis(ID_LNET_MODE, 1, "W440 Auswahl Lobby-Modus", why, sizeof why);
         loc_rule_set_append(s4, sizeof s4);
         if (!why[0] && (g_loc_arcade || ComboBox_GetCurSel(ctl(ID_LNET_MODE)) != 0 || !IsWindowEnabled(ctl(ID_LNET_MODE)) ||
@@ -5760,6 +5915,14 @@ __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
             ComboBox_GetCurSel(ctl(ID_LNET_RB)) != 0 || strstr(s7, "loc_net_auto") || !lnet_is_default())
             _snprintf_s(w4, sizeof w4, _TRUNCATE, "Standard Auto: auto %d rb %d sel %d '%s'", g_loc_net_auto, g_loc_rb_on,
                         ComboBox_GetCurSel(ctl(ID_LNET_RB)), s7);
+        if (!w4[0]) { /* W643: Rollback-Eintrag als experimentell markiert (Zusatz in Klammern, nicht nur "Rollback") */
+            wchar_t it[160] = L"", *want = u8_wdup(LT("gui.lnet_nm_rb"));
+            if (SendMessageW(ctl(ID_LNET_RB), CB_GETLBTEXTLEN, 1, 0) < (LRESULT)(sizeof it / sizeof it[0]))
+                SendMessageW(ctl(ID_LNET_RB), CB_GETLBTEXT, 1, (LPARAM)it);
+            if (!want || wcscmp(it, want) != 0 || !wcschr(it, L'(') || !LT("gui.lnet_rb_tag")[0]) /* W658: Kopf der Karte Rollback */
+                _snprintf_s(w4, sizeof w4, _TRUNCATE, "W643 Rollback nicht als experimentell markiert: '%ls'", it);
+            free(want);
+        }
         if (!w4[0]) { /* Rollback manuell */
             ComboBox_SetCurSel(ctl(ID_LNET_RB), 1);
             on_command(ID_LNET_RB, CBN_SELCHANGE);
@@ -6042,16 +6205,17 @@ __declspec(noinline) void locwide_gui_selftest(int *pass, int *fail)
             strcpy_s(why, sizeof why, "lgame_wide_clamp/experimental");
         }
     }
-    /* 5: Sichtbarkeit (nur LoC > Erweitert), Kolben mit Tooltip, keine Textplakette, keine Ueberlappung */
+    /* 5: Sichtbarkeit (W632: nur LoC > Display, Teil Display; vorher LoC > Erweitert), Kolben mit Tooltip, keine
+     * Textplakette, keine Ueberlappung */
     if (!why[0]) {
         ComboBox_SetCurSel(c, 1);
         on_command(ID_LOC_WIDE, CBN_SELCHANGE);
-        show_page(P_ADV);
+        disp_tab_open(0);
         pump();
-        loctab_vis(ID_LOC_WIDE, 1, "Bildformat (LoC Erweitert)", why, sizeof why);
+        loctab_vis(ID_LOC_WIDE, 1, "Bildformat (LoC Display)", why, sizeof why);
         /* W414: Kolben nur mit experimentellem Bildformat in der Auswahl (720p), 16:9 ist nicht experimentell */
-        loctab_vis(ID_LOC_WIDE_XI, LOC_WIDE_720P ? 1 : 0, "Kolben Bildformat (LoC Erweitert)", why, sizeof why);
-        xicon_gt_noplaque("LoC Erweitert 16:9", why, sizeof why);
+        loctab_vis(ID_LOC_WIDE_XI, LOC_WIDE_720P ? 1 : 0, "Kolben Bildformat (LoC Display)", why, sizeof why);
+        xicon_gt_noplaque("LoC Display 16:9", why, sizeof why);
         if (!why[0] && LOC_WIDE_720P) {
             char tt[800];
             GetWindowTextA(ctl(ID_LOC_WIDE_XI), tt, sizeof tt); /* zugaenglicher Name (ASCII-Teil reicht) */
@@ -6082,12 +6246,16 @@ __declspec(noinline) void locwide_gui_selftest(int *pass, int *fail)
             g_loc.loc_widescreen = w0;
             ui_apply_rules();
         }
-        show_page(P_DISPLAY);
+        show_page(P_ADV);
         pump();
-        loctab_vis(ID_LOC_WIDE, 0, "Bildformat auf Anzeige", why, sizeof why);
+        loctab_vis(ID_LOC_WIDE, 0, "Bildformat auf Erweitert (W632: jetzt Display)", why, sizeof why);
+        disp_tab_open(1);
+        pump();
+        loctab_vis(ID_LOC_WIDE, 0, "Bildformat auf Display > Advanced", why, sizeof why);
+        disp_tab_open(0);
         g_game = LGAME_SB;
         loctab_nav_layout();
-        show_page(P_ADV);
+        show_page(P_DISPLAY);
         pump();
         loctab_vis(ID_LOC_WIDE, 0, "Bildformat im SB-Bereich", why, sizeof why);
         loctab_vis(ID_LOC_WIDE_XI, 0, "Kolben Bildformat im SB-Bereich", why, sizeof why);
@@ -6212,7 +6380,7 @@ __declspec(noinline) void locsblook_gui_selftest(int *pass, int *fail)
 static int w465_look_is(const launcher_settings_t *s, int p)
 {
     int k;
-    for (k = 0; k < LGK_HD; k++) {
+    for (k = 0; k < LGK_NOPT; k++) {
         if (lcfg_gfx_owned(k) && lcfg_gfx_value(s, k) != lcfg_gfx_preset_value(p, k)) {
             return 0;
         }
@@ -6224,7 +6392,7 @@ static int w465_look_is(const launcher_settings_t *s, int p)
 static int w471_look_is(const launcher_settings_t *s, int p, int loc)
 {
     int k;
-    for (k = 0; k < LGK_HD; k++) {
+    for (k = 0; k < LGK_NOPT; k++) {
         if (lcfg_gfx_owned(k) && lcfg_gfx_value(s, k) != lcfg_gfx_preset_value_loc(p, k, loc)) {
             return 0;
         }
@@ -6232,13 +6400,13 @@ static int w471_look_is(const launcher_settings_t *s, int p, int loc)
     return 1;
 }
 
-/* W471: cfg-Text Optik-Schluessel (k < LGK_HD) eines Presets fuer LoC (p >= 0) bzw. des alten Enhanced (p < 0:
+/* W471: cfg-Text Optik-Schluessel (k < LGK_NOPT) eines Presets fuer LoC (p >= 0) bzw. des alten Enhanced (p < 0:
  * -1 = Rev 2, -2 = Rev 1 ohne Schatten; ohne shadow_sun-Zeile wie die Dateien bis W471), dazu extra. */
 static void w471_cfg_text(char *out, size_t cap, int p, const char *extra)
 {
     int k;
     _snprintf_s(out, cap, _TRUNCATE, "# W471 Test\n[render]\n");
-    for (k = 0; k < LGK_HD; k++) {
+    for (k = 0; k < LGK_NOPT; k++) {
         char l[80];
         int r = sb_gp_find(lcfg_gfx_key(k)), v;
         if (!lcfg_gfx_owned(k) || r < 0 || (p < 0 && k == LSHX_SUN)) {
@@ -6264,9 +6432,6 @@ static void w465_cfg_text(char *out, size_t cap, int p, const char *extra)
         _snprintf_s(l, sizeof l, _TRUNCATE, "%s=%d\n", lcfg_gfx_key(k), lcfg_gfx_preset_value(p, k));
         strncat_s(out, cap, l, _TRUNCATE);
     }
-    if (lcfg_gfx_preset_value(p, LGK_HD) > 0) {
-        strncat_s(out, cap, "remaster=1\n", _TRUNCATE);
-    }
     strncat_s(out, cap, extra, _TRUNCATE);
 }
 
@@ -6276,26 +6441,33 @@ static int w465_radio_y(int i)
     return u ? u->y : -1;
 }
 
-/* sichtbare Optionsfelder in Reihenfolge, gleichmaessiger Abstand ohne Luecke */
+/* sichtbare Optionsfelder in Reihenfolge ohne Luecke. W627 GFX-NAV: Original/Enhanced/Remastered in einer Zeile unter
+ * ihren Kacheln (gleiche Hoehe, gleicher Spaltenabstand), Custom als Zeile darunter */
 static void w465_layout_check(const int *want, int n, const char *tag, char *why, size_t cap)
 {
-    int i, k = 0, y0 = -1, dy = -1;
+    int i, k = 0, dy = -1;
     for (i = 0; i <= LGP_CUSTOM && !why[0]; i++) {
         int vis = ui_visible_on(ui_find(ID_GP0 + i), P_GFX);
         int exp = k < n && want[k] == i;
+        uictl_t *u = ui_find(ID_GP0 + i), *f = ui_find(ID_GP0);
         if (vis != exp) {
             _snprintf_s(why, cap, _TRUNCATE, "%s: Preset %d sichtbar %d", tag, i, vis);
             break;
         }
-        if (!vis) {
+        if (!vis || !u || !f) {
             continue;
         }
-        if (k == 0) {
-            y0 = w465_radio_y(i);
-        } else if (k == 1) {
-            dy = w465_radio_y(i) - y0;
-        } else if (w465_radio_y(i) != y0 + k * dy) {
-            _snprintf_s(why, cap, _TRUNCATE, "%s: Luecke vor Preset %d (y %d)", tag, i, w465_radio_y(i));
+        if (i < LGP_CUSTOM) {
+            if (k == 1) {
+                dy = u->x - f->x;
+            } else if (k > 1 && (u->y != f->y || u->x != f->x + k * dy)) {
+                _snprintf_s(why, cap, _TRUNCATE, "%s: Luecke vor Preset %d (x %d, y %d)", tag, i, u->x, u->y);
+            }
+            if (k > 0 && u->y != f->y) {
+                _snprintf_s(why, cap, _TRUNCATE, "%s: Preset %d nicht in der Kachelzeile (y %d)", tag, i, u->y);
+            }
+        } else if (u->y < f->y + f->h_) {
+            _snprintf_s(why, cap, _TRUNCATE, "%s: Custom nicht unter den Kacheln (y %d)", tag, u->y);
         }
         k++;
     }
@@ -6313,8 +6485,8 @@ static void w465_layout_check(const int *want, int n, const char *tag, char *why
 __declspec(noinline) void w465_gui_selftest(int *pass, int *fail)
 {
     static char txt[8192], buf[16384];
-    static const int kSb[] = { LGP_ORIGINAL, LGP_PERFORMANCE, LGP_CLEAR, LGP_CUSTOM };
-    static const int kLoc[] = { LGP_ORIGINAL, LGP_ENHANCED, LGP_VIVID, LGP_CUSTOM }; /* W478: + Vivid */
+    static const int kSb[] = { LGP_ORIGINAL, LGP_ENHANCED, LGP_REMASTERED, LGP_CUSTOM }; /* W626: beide Spiele gleich */
+    static const int kLoc[] = { LGP_ORIGINAL, LGP_ENHANCED, LGP_REMASTERED, LGP_CUSTOM };
     char why[300] = "", tmp[1024], cfg[1200], lcf[1200];
     launcher_settings_t a, keep_s = g_s, keep_base = g_disk_base;
     int keep_ok = g_disk_base_ok, keep_game = g_game, keep_page = g_page, i;
@@ -6322,28 +6494,12 @@ __declspec(noinline) void w465_gui_selftest(int *pass, int *fail)
     u8_GetTempPath(tmp, sizeof tmp);
     _snprintf_s(cfg, sizeof cfg, _TRUNCATE, "%sw465_user_%lu.cfg", tmp, GetCurrentProcessId());
     lgame_cfg_path(cfg, LGAME_LOC, lcf, sizeof lcf);
-    /* a: SB - Remastered dezent/stark -> Original, Custom bleibt (Laden wie app_load_effective) */
-    for (i = 0; i < 3 && !why[0]; i++) {
-        int p = i == 2 ? LGP_SUBTLE : (i ? LGP_STRONG : LGP_SUBTLE);
-        w465_cfg_text(txt, sizeof txt, p, i == 2 ? "color_sat=77\n" : "");
-        write_file(cfg, txt);
-        lcfg_defaults(&a);
-        a.gfx_preset_rev = 0;
-        lcfg_load_file(cfg, &a);
-        lcfg_gfx_migrate_fps(&a);
-        if (lcfg_gfx_migrate_remaster(&a) != (i < 2)) {
-            _snprintf_s(why, sizeof why, _TRUNCATE, "a%d: Umstellung falsch", i);
-        } else if (i < 2 && (lcfg_gfx_diff(&a, LGP_ORIGINAL, 0, NULL) != 0 || a.remaster || a.hd_textures)) {
-            _snprintf_s(why, sizeof why, _TRUNCATE, "a%d: nicht Original", i);
-        } else if (i == 2 && lcfg_gfx_diff(&a, LGP_SUBTLE, 0, NULL) != 1) {
-            strcpy_s(why, sizeof why, "a2: Benutzerdefiniert veraendert");
-        }
-    }
+    /* a: SB Remastered dezent/stark -> Original (W465) entfaellt mit W626 (Spalten entfernt, Fall 52v: Custom) */
     /* b: LoC-Dateien ohne Marke -> Enhanced (Optik), Bildrate/Skalierung/monitor_fx bleiben */
     for (i = 0; i < 3 && !why[0]; i++) {
-        static const int kP[3] = { LGP_ORIGINAL, LGP_PERFORMANCE, LGP_CLEAR };
+        static const int kP[3] = { LGP_ORIGINAL, LGP_ENHANCED, LGP_REMASTERED };
         int p = kP[i];
-        w465_cfg_text(txt, sizeof txt, p, "# eigene Zeile\nvolume_music=70\n");
+        w465_cfg_text(txt, sizeof txt, p, "# eigene Zeile\nvolume_music=70\ninterp_fps=60\nrt_scale=1\n");
         write_file(lcf, txt);
         if (lgame_loc_gfx_migrate(lcf) != 1) {
             _snprintf_s(why, sizeof why, _TRUNCATE, "b%d: keine Umstellung", i);
@@ -6352,9 +6508,8 @@ __declspec(noinline) void w465_gui_selftest(int *pass, int *fail)
         gt_read(lcf, buf, sizeof buf);
         lcfg_defaults(&a);
         lcfg_load_file(lcf, &a);
-        if (!w465_look_is(&a, LGP_ENHANCED) || a.interp_fps != lcfg_gfx_preset_value(p, LGK_FPS) ||
-            a.rt_scale != lcfg_gfx_preset_value(p, LGK_RT) || a.monitor_fx != lcfg_gfx_preset_value(p, LGK_MFX) ||
-            a.volume_music != 70) {
+        if (!w465_look_is(&a, LGP_ENHANCED) || a.interp_fps != 60 || a.rt_scale != 1 ||
+            a.monitor_fx != lcfg_gfx_preset_value(p, LGK_MFX) || a.volume_music != 70) {
             _snprintf_s(why, sizeof why, _TRUNCATE, "b%d: Werte (fps %d)", i, a.interp_fps);
         } else if (locwide_cfg_count(buf, "gfx_loc_rev=3\n") != 1 || locwide_cfg_count(buf, "loc_sblook=0\n") != 1 ||
                    locwide_cfg_count(buf, "shading=") != 1 || !strstr(buf, "# eigene Zeile\n")) {
@@ -6387,7 +6542,7 @@ __declspec(noinline) void w465_gui_selftest(int *pass, int *fail)
         if (kSrc[i] == 0) { /* altes Original = Spalte 0 ohne Schatten (SB-Werte) */
             int k;
             _snprintf_s(txt, sizeof txt, _TRUNCATE, "# W471 Test\n[render]\n");
-            for (k = 0; k < LGK_HD; k++) {
+            for (k = 0; k < LGK_NOPT; k++) {
                 char l[80];
                 if (!lcfg_gfx_owned(k) || k == LSHX_SUN) { continue; }
                 _snprintf_s(l, sizeof l, _TRUNCATE, "%s=%d\n", lcfg_gfx_key(k), lcfg_gfx_preset_value_loc(LGP_ORIGINAL, k, 0));
@@ -6470,17 +6625,14 @@ __declspec(noinline) void w465_gui_selftest(int *pass, int *fail)
         if (!why[0] && (!ui_checked(ID_GP0 + LGP_ENHANCED) || strncmp(t, LT("gui.gfx_p_enh"), strlen(LT("gui.gfx_p_enh"))) != 0 ||
                         !strstr(t, LT("gui.gfx_p_enh_txt"))))
             _snprintf_s(why, sizeof why, _TRUNCATE, "LoC: Enhanced '%.80s'", t);
-        on_command(ID_GP0 + LGP_STRONG, BN_CLICKED); /* unsichtbar: keine Wirkung */
-        if (!why[0] && !ui_checked(ID_GP0 + LGP_ENHANCED))
-            strcpy_s(why, sizeof why, "LoC: unsichtbares Preset waehlbar");
-        /* W466: Effekte zeigt bei Enhanced "Enhanced" (W478: 3 Stufen mit Vivid, kein "Benutzerdefiniert"), Original -> "Original" */
-        if (!why[0] && (ComboBox_GetCount(ctl(ID_GFX_FX)) != 3 || ComboBox_GetCurSel(ctl(ID_GFX_FX)) != 1))
+        /* W466: Effekte zeigt bei Enhanced "Enhanced" (W626: LoC 2 Stufen, kein "Benutzerdefiniert"), Original -> "Original" */
+        if (!why[0] && (ComboBox_GetCount(ctl(ID_GFX_FX)) != 2 || ComboBox_GetCurSel(ctl(ID_GFX_FX)) != 1))
             _snprintf_s(why, sizeof why, _TRUNCATE, "LoC: Effekte bei Enhanced %d/%d", ComboBox_GetCurSel(ctl(ID_GFX_FX)),
                         ComboBox_GetCount(ctl(ID_GFX_FX)));
         if (!why[0]) {
             ComboBox_SetCurSel(ctl(ID_GFX_FX), 0);
             on_command(ID_GFX_FX, CBN_SELCHANGE);
-            if (ComboBox_GetCurSel(ctl(ID_GFX_FX)) != 0 || ComboBox_GetCount(ctl(ID_GFX_FX)) != 3 ||
+            if (ComboBox_GetCurSel(ctl(ID_GFX_FX)) != 0 || ComboBox_GetCount(ctl(ID_GFX_FX)) != 2 ||
                 g_gfx.fx[LFX_LCKP] != lcfg_gfx_preset_value(LGP_ORIGINAL, LGK_FX0 + LFX_LCKP) || !ui_checked(ID_GP0 + LGP_CUSTOM))
                 strcpy_s(why, sizeof why, "LoC: Effekte Original");
             on_command(ID_GP0 + LGP_ENHANCED, BN_CLICKED);
@@ -6541,8 +6693,8 @@ __declspec(noinline) void w465_gui_selftest(int *pass, int *fail)
     show_page(keep_page);
     ui_apply_rules();
     if (!why[0]) {
-        GT_OK("74e W465 LOC-ENHANCED (SB Remastered -> Original, LoC ohne Marke -> Enhanced mit Bildrate, Marke gfx_loc_rev, "
-              "loc_sblook -> 0, frisch Enhanced ohne Experimental, Seite Grafik ohne Luecken SB/LoC, Custom auf Enhanced, "
+        GT_OK("74e W465 LOC-ENHANCED (LoC ohne Marke -> Enhanced mit Bildrate, Marke gfx_loc_rev, "
+              "loc_sblook -> 0, frisch Enhanced ohne Experimental, W626: vier Presets SB/LoC ohne Luecken, Custom auf Enhanced, "
               "Back to original; W471: LoC-Original mit Schatten, Umstellung Rev 1/2 Original/Enhanced/Custom)");
     } else {
         GT_FAIL("74e W465 LOC-ENHANCED", "%s", why);
@@ -6573,11 +6725,11 @@ static int w476_save_sb(const char *path)
     return save_user_merged(path) < 0 ? -1 : 0;
 }
 
-/* Optik-Schluessel (k < LGK_HD) von a und b gleich; with_sun = shadow_sun mitpruefen */
+/* Optik-Schluessel (k < LGK_NOPT) von a und b gleich; with_sun = shadow_sun mitpruefen */
 static int w476_look_same(const launcher_settings_t *a, const launcher_settings_t *b, int with_sun)
 {
     int k;
-    for (k = 0; k < LGK_HD; k++) {
+    for (k = 0; k < LGK_NOPT; k++) {
         if (lcfg_gfx_owned(k) && (with_sun || k != LSHX_SUN) && lcfg_gfx_value(a, k) != lcfg_gfx_value(b, k)) {
             return 0;
         }
@@ -6593,7 +6745,7 @@ static void w476_click_custom(int from, const char *tag, char *why, size_t cap)
     char t[600], n[160], sub[300];
     w476_now(&r0);
     ui_gettext(ctl(ID_GP0 + LGP_CUSTOM), t, sizeof t);
-    if (!ui_checked(ID_GP0 + from) || ui_checked(ID_GP0 + LGP_CUSTOM) || r0.gfx_custom) {
+    if (!ui_checked(ID_GP0 + LGP_COL(from)) || ui_checked(ID_GP0 + LGP_CUSTOM) || r0.gfx_custom) { /* W626: Code mit Vivid-Bit */
         _snprintf_s(why, cap, _TRUNCATE, "%s: vorher nicht Preset %d", tag, from);
         return;
     }
@@ -6609,7 +6761,7 @@ static void w476_click_custom(int from, const char *tag, char *why, size_t cap)
     ui_gettext(ctl(ID_GP0 + LGP_CUSTOM), t, sizeof t);
     if (!w476_same(&r0, &r1)) {
         _snprintf_s(why, cap, _TRUNCATE, "%s: Klick auf Custom veraendert Werte", tag);
-    } else if (!r1.gfx_custom || !ui_checked(ID_GP0 + LGP_CUSTOM) || ui_checked(ID_GP0 + from)) {
+    } else if (!r1.gfx_custom || !ui_checked(ID_GP0 + LGP_CUSTOM) || ui_checked(ID_GP0 + LGP_COL(from))) {
         _snprintf_s(why, cap, _TRUNCATE, "%s: Custom nicht gewaehlt (%d)", tag, r1.gfx_custom);
     } else if (lcfg_gfx_preset(&r1, lock) != LGP_CUSTOM || lcfg_gfx_match(&r1, lock) != from ||
                lcfg_gfx_base(&r1, lock) != from) {
@@ -6628,14 +6780,18 @@ static void w476_click_custom(int from, const char *tag, char *why, size_t cap)
     }
 }
 
-/* Preset p waehlen: Werte des Presets, keine Custom-Wahl mehr */
+/* Preset-Code p waehlen (W626: Optionsfeld + Schalter Vivid): Werte des Presets, keine Custom-Wahl mehr */
 static void w476_pick(int p, const char *tag, char *why, size_t cap)
 {
     launcher_settings_t r;
-    on_command(ID_GP0 + p, BN_CLICKED);
+    on_command(ID_GP0 + LGP_COL(p), BN_CLICKED);
     pump();
+    if (LGP_COL(p) != LGP_ORIGINAL && ((p & LGP_VIVID) != 0) != (ui_checked(ID_GFX_VIVID) != 0)) {
+        on_command(ID_GFX_VIVID, BN_CLICKED);
+        pump();
+    }
     w476_now(&r);
-    if (!ui_checked(ID_GP0 + p) || ui_checked(ID_GP0 + LGP_CUSTOM) || r.gfx_custom ||
+    if (!ui_checked(ID_GP0 + LGP_COL(p)) || ui_checked(ID_GP0 + LGP_CUSTOM) || r.gfx_custom ||
         lcfg_gfx_diff(&r, p, gfx_lock_now(), NULL) != 0) {
         _snprintf_s(why, cap, _TRUNCATE, "%s: Preset %d nicht gesetzt (custom %d, diff %d)", tag, p, r.gfx_custom,
                     lcfg_gfx_diff(&r, p, gfx_lock_now(), NULL));
@@ -6659,8 +6815,8 @@ __declspec(noinline) void w476_gui_selftest(int *pass, int *fail)
     if (lcfg_gfx_preset(&a, 0) != LGP_CUSTOM || lcfg_gfx_match(&a, 0) != LGP_ORIGINAL || lcfg_gfx_base(&a, 0) != LGP_ORIGINAL)
         strcpy_s(why, sizeof why, "a: Erkennung mit Custom-Wahl");
     b = a;
-    lcfg_gfx_apply(&b, LGP_PERFORMANCE);
-    if (!why[0] && (b.gfx_custom || lcfg_gfx_preset(&b, 0) != LGP_PERFORMANCE))
+    lcfg_gfx_apply(&b, LGP_ENHANCED);
+    if (!why[0] && (b.gfx_custom || lcfg_gfx_preset(&b, 0) != LGP_ENHANCED))
         strcpy_s(why, sizeof why, "a: Preset loescht die Custom-Wahl nicht");
     for (i = 0; i < 2 && !why[0]; i++) {
         u8_DeleteFile(cfg);
@@ -6678,21 +6834,11 @@ __declspec(noinline) void w476_gui_selftest(int *pass, int *fail)
         b.gfx_preset_rev = 0;
         lcfg_load_file(cfg, &b);
         lcfg_gfx_migrate_fps(&b);
-        (void)lcfg_gfx_migrate_remaster(&b);
         if (b.gfx_custom != (i == 0) || lcfg_gfx_preset(&b, 0) != (i == 0 ? LGP_CUSTOM : LGP_ORIGINAL) || !w476_same(&a, &b))
             _snprintf_s(why, sizeof why, _TRUNCATE, "a%d: nach Neustart custom %d preset %d", i, b.gfx_custom,
                         lcfg_gfx_preset(&b, 0));
     }
-    /* m: W465 Remastered -> Original und W296 altes Original 120 -> auto greifen nicht bei Custom */
-    for (i = 0; i < 2 && !why[0]; i++) {
-        w465_cfg_text(txt, sizeof txt, LGP_SUBTLE, i ? "launcher_gfx_custom=1\n" : "");
-        write_file(cfg, txt);
-        lcfg_defaults(&a);
-        lcfg_load_file(cfg, &a);
-        b = a;
-        if (lcfg_gfx_migrate_remaster(&a) != (i == 0) || (i && (!w476_same(&a, &b) || !a.gfx_custom)))
-            _snprintf_s(why, sizeof why, _TRUNCATE, "m%d: W465 Remastered -> Original (Custom %d)", i, i);
-    }
+    /* m: W296 altes Original 120 -> auto greift nicht bei Custom (W465 Remastered -> Original entfaellt mit W626) */
     for (i = 0; i < 2 && !why[0]; i++) {
         _snprintf_s(ex, sizeof ex, _TRUNCATE, "interp_fps=%d\nfs_interp_match=1\n%s", SB_GP_LEGACY_ORIG_FPS,
                     i ? "launcher_gfx_custom=1\n" : "");
@@ -6757,7 +6903,6 @@ __declspec(noinline) void w476_gui_selftest(int *pass, int *fail)
             g_s.gfx_preset_rev = 0;
             lcfg_load_file(cfg, &g_s);
             lcfg_gfx_migrate_fps(&g_s);
-            (void)lcfg_gfx_migrate_remaster(&g_s);
             disk_base_sync(&g_s);
             ui_from_settings(&g_s);
             show_page(P_GFX);
@@ -6768,11 +6913,11 @@ __declspec(noinline) void w476_gui_selftest(int *pass, int *fail)
                 strcpy_s(why, sizeof why, "SB: nach Neustart nicht Custom");
         }
     }
-    if (!why[0]) { /* Custom mit Preset-Werten: Performance ohne Rueckfrage (Antwort Nein), dann Custom ab Performance */
+    if (!why[0]) { /* Custom mit Preset-Werten: Enhanced ohne Rueckfrage (Antwort Nein), dann Custom ab Enhanced */
         g_confirm_auto = 0;
-        w476_pick(LGP_PERFORMANCE, "SB Performance", why, sizeof why);
+        w476_pick(LGP_ENHANCED, "SB Enhanced", why, sizeof why);
         if (!why[0])
-            w476_click_custom(LGP_PERFORMANCE, "SB ab Performance", why, sizeof why);
+            w476_click_custom(LGP_ENHANCED, "SB ab Enhanced", why, sizeof why);
         if (!why[0])
             w476_pick(LGP_ORIGINAL, "SB Original", why, sizeof why);
     }
@@ -6849,20 +6994,20 @@ __declspec(noinline) void w476_gui_selftest(int *pass, int *fail)
     ui_apply_rules();
     if (!why[0]) {
         GT_OK("74f W476 CUSTOM (Klick auf Custom uebernimmt Werte bitgleich, bleibt nach Neustart, Einzeloption -> Custom, "
-              "Original/Performance/Enhanced setzen Werte, Migrationen W296/W465/W466/W471 lassen Custom stehen, SB + LoC)");
+              "Original/Enhanced setzen Werte, Migrationen W296/W466/W471 lassen Custom stehen, SB + LoC)");
     } else {
         GT_FAIL("74f W476 CUSTOM", "%s", why);
     }
 }
 
-/* W478 LOC-ENHANCED-VIVID (Fall 74g): zweites Enhanced-Preset "Enhanced Vivid" nur in LoC.
- * t: Tabelle - Vivid = Enhanced bis W471 (kSbGpEnhRev2) in allen Zeilen, weicht von Enhanced genau in Kontrast,
- *    Bloom, Saettigung, Farbtemperatur, Gain, Sonne ab (110/150/110/6/105/140); Enhanced/Original unveraendert;
- *    LoC sichtbar, SB nicht; Vivid-Werte in SB = Custom; nicht experimentell in LoC.
- * m: Migration - Rev 2 altes Enhanced (gleiche Werte wie Vivid) -> Enhanced, nicht Vivid; Rev 3 mit Vivid bleibt.
- * g: Oberflaeche LoC (Temp-user_loc.cfg) - Klick Vivid (Werte bitgleich Tabelle, Text, Effekte "Vivid"), Seite
- *    ohne Ueberlappung (normal + gross), Speichern -> Neustart = Vivid, Custom aus Vivid, Effekte Enhanced/Vivid,
- *    Back to original; SB: Vivid unsichtbar und ohne Wirkung. */
+/* W478 LOC-ENHANCED-VIVID (Fall 74g), W626 GFX-SIMPLE: Vivid ist ein Schalter (nicht bei Original), in SB und LoC.
+ * t: Tabelle - Enhanced + Vivid = bisheriges "Enhanced Vivid" (= Enhanced bis W471), weicht von Enhanced genau in Kontrast,
+ *    Bloom, Saettigung, Farbtemperatur, Gain, Sonne ab (110/150/110/6/105/140); in beiden Spielen erkannt, nicht
+ *    experimentell, Effekte = Enhanced.
+ * m: Migration - Rev 2 altes Enhanced -> Enhanced (nicht Vivid); Rev 3 mit Vivid-Werten bleibt Enhanced + Vivid; MSAA.
+ * g: Oberflaeche (Temp-cfg) - SB: Schalter ohne Wirkung bei Original; LoC: Schalter Vivid (Werte bitgleich, Radio bleibt
+ *    Enhanced), Seite ohne Ueberlappung (beide Reiter, normal + gross), Speichern -> Neustart = Enhanced + Vivid, Custom
+ *    aus Vivid, Effekte, Back to original. */
 static void w478_lbtext(int id, int i, char *out, int cap)
 {
     wchar_t w[200];
@@ -6873,6 +7018,7 @@ static void w478_lbtext(int id, int i, char *out, int cap)
     }
 }
 
+#define W478_VIV (LGP_ENHANCED | LGP_VIVID)
 __declspec(noinline) void w478_gui_selftest(int *pass, int *fail)
 {
     static char txt[8192], buf[16384];
@@ -6881,77 +7027,96 @@ __declspec(noinline) void w478_gui_selftest(int *pass, int *fail)
     static const int kEnhVal[6] = { 100, 130, 95, 0, 100, 115 };   /* Enhanced W471 (unveraendert) */
     char why[300] = "", tmp[1024], cfg[1200], lcf[1200], t[600];
     launcher_settings_t a, keep_s = g_s, keep_base = g_disk_base;
-    int keep_ok = g_disk_base_ok, keep_game = g_game, keep_page = g_page, keep_conf = g_confirm_auto, i, k;
-    int shot0 = g_o.shot, id0 = g_lay.id, sz0 = g_lay.size;
+    int keep_ok = g_disk_base_ok, keep_game = g_game, keep_page = g_page, keep_conf = g_confirm_auto, i, k, g;
+    int shot0 = g_o.shot, id0 = g_lay.id, sz0 = g_lay.size, tab0 = g_gfx_tab;
     lgame_state_t keep_loc = g_loc;
     u8_GetTempPath(tmp, sizeof tmp);
     _snprintf_s(cfg, sizeof cfg, _TRUNCATE, "%sw478_user_%lu.cfg", tmp, GetCurrentProcessId());
     lgame_cfg_path(cfg, LGAME_LOC, lcf, sizeof lcf);
     /* t: Tabelle */
-    if (sb_gp_vivid_check() != -1) {
-        _snprintf_s(why, sizeof why, _TRUNCATE, "t: Vivid != Enhanced bis W471 in Zeile %d", sb_gp_vivid_check());
-    }
     for (k = 0, i = 0; k < SB_GP_NKEY && !why[0]; k++) {
-        int j, d = kSbGfxPreset[k].v[SB_GP_VIVID] != kSbGfxPreset[k].v[SB_GP_ENHANCED];
+        int j, v = sb_gp_val(k, W478_VIV, 1), e = sb_gp_val(k, LGP_ENHANCED, 1), d = v != e;
         for (j = 0; j < 6 && kDiffRow[j] != k; j++) { }
-        if (d != (j < 6) || (j < 6 && (kSbGfxPreset[k].v[SB_GP_VIVID] != kDiffVal[j] ||
-                                       kSbGfxPreset[k].v[SB_GP_ENHANCED] != kEnhVal[j]))) {
-            _snprintf_s(why, sizeof why, _TRUNCATE, "t: Zeile %s Vivid %d Enhanced %d", kSbGfxPreset[k].key,
-                        kSbGfxPreset[k].v[SB_GP_VIVID], kSbGfxPreset[k].v[SB_GP_ENHANCED]);
+        if (d != (j < 6) || (j < 6 && (v != kDiffVal[j] || e != kEnhVal[j]))) {
+            _snprintf_s(why, sizeof why, _TRUNCATE, "t: Zeile %s Vivid %d Enhanced %d", kSbGfxPreset[k].key, v, e);
         }
         i += d;
     }
-    if (!why[0] && (i != 6 || !sb_gp_visible(SB_GP_VIVID, 1) || sb_gp_visible(SB_GP_VIVID, 0) || LGP_VIVID != SB_GP_VIVID ||
-                    LGP_CUSTOM != SB_GP_NPRE))
-        _snprintf_s(why, sizeof why, _TRUNCATE, "t: %d Abweichungen / Sichtbarkeit", i);
-    for (k = 0; k < LGK_N && !why[0]; k++) { /* Launcher-Werte = Tabelle (bitgleich), LoC */
-        int r = sb_gp_find(lcfg_gfx_key(k)), want;
-        if (!lcfg_gfx_owned(k) || r < 0) { continue; }
-        want = kSbGfxPreset[r].v[SB_GP_VIVID];
-        if (k == LGK_FX0 + LFX_INTERP) { want = want != 0; }
-        if (lcfg_gfx_preset_value_loc(LGP_VIVID, k, 1) != want)
-            _snprintf_s(why, sizeof why, _TRUNCATE, "t: Launcher %s=%d, Tabelle %d", lcfg_gfx_key(k),
-                        lcfg_gfx_preset_value_loc(LGP_VIVID, k, 1), want);
-    }
-    if (!why[0]) { /* SB: Vivid-Werte sind Custom (nicht waehlbar); LoC: Vivid erkannt, nicht experimentell */
-        lcfg_gfx_set_loc(0);
+    if (!why[0] && (i != 6 || LGP_VIVID != SB_GP_V || LGP_CUSTOM != SB_GP_NPRE))
+        _snprintf_s(why, sizeof why, _TRUNCATE, "t: %d Abweichungen", i);
+    for (g = 0; g < 2 && !why[0]; g++) { /* beide Spiele: erkannt, nicht experimentell, Effekte = Enhanced */
+        lcfg_gfx_set_loc(g);
         lcfg_defaults(&a);
-        lcfg_gfx_apply(&a, LGP_VIVID);
-        if (lcfg_gfx_match(&a, 0) != LGP_CUSTOM || lcfg_gfx_visible(LGP_VIVID))
-            strcpy_s(why, sizeof why, "t: SB erkennt Vivid");
-        lcfg_gfx_set_loc(1);
-        lcfg_defaults(&a);
-        lcfg_gfx_apply(&a, LGP_VIVID);
-        if (!why[0] && (lcfg_gfx_preset(&a, 0) != LGP_VIVID || lorig_mask(&a, 0) != 0 ||
-                        lcfg_fx_level_game(&a, 0, 1) != 2))
-            _snprintf_s(why, sizeof why, _TRUNCATE, "t: LoC Vivid Erkennung %d Maske 0x%X Effekte %d", lcfg_gfx_preset(&a, 0),
-                        lorig_mask(&a, 0), lcfg_fx_level_game(&a, 0, 1));
+        lcfg_gfx_apply(&a, W478_VIV);
+        if (lcfg_gfx_preset(&a, 0) != W478_VIV || lorig_mask(&a, 0) != 0 || lcfg_fx_level(&a, 0) != LGP_ENHANCED)
+            _snprintf_s(why, sizeof why, _TRUNCATE, "t: %s Vivid Erkennung %d Maske 0x%X Effekte %d", g ? "LoC" : "SB",
+                        lcfg_gfx_preset(&a, 0), lorig_mask(&a, 0), lcfg_fx_level(&a, 0));
         lcfg_gfx_apply(&a, LGP_ENHANCED);
-        if (!why[0] && (lcfg_gfx_preset(&a, 0) != LGP_ENHANCED || lcfg_fx_level_game(&a, 0, 1) != 1))
-            strcpy_s(why, sizeof why, "t: LoC Enhanced Erkennung");
-        lcfg_gfx_set_loc(0);
+        if (!why[0] && (lcfg_gfx_preset(&a, 0) != LGP_ENHANCED || lcfg_fx_level(&a, 0) != LGP_ENHANCED))
+            _snprintf_s(why, sizeof why, _TRUNCATE, "t: %s Enhanced Erkennung", g ? "LoC" : "SB");
     }
+    lcfg_gfx_set_loc(0);
     /* m: Migration (Launcher). Rev 2 altes Enhanced -> Enhanced (nicht Vivid), Rev 3 Vivid bleibt */
     for (i = 0; i < 3 && !why[0]; i++) {
         static const char *const kEx[3] = { "gfx_loc_rev=2\n", "shadow_sun=140\ngfx_loc_rev=2\n", "gfx_loc_rev=3\n" };
         if (i < 2) {
             w471_cfg_text(txt, sizeof txt, -1, kEx[i]);
         } else {
-            w471_cfg_text(txt, sizeof txt, LGP_VIVID, kEx[i]);
+            w471_cfg_text(txt, sizeof txt, W478_VIV, kEx[i]);
         }
         write_file(lcf, txt);
         if (lgame_loc_gfx_migrate(lcf) != (i < 2) || lgame_loc_rev(lcf) != SB_GP_LOC_REV) {
             _snprintf_s(why, sizeof why, _TRUNCATE, "m%d: Umstellung/Marke", i);
             break;
         }
+        /* W599: Enhanced/Vivid ohne eigenen MSAA-Wert bekommt einmal 4x (Marke gfx_msaa_rev), danach nichts mehr */
+        if (lgame_loc_msaa_migrate(lcf) != 1 || lgame_loc_msaa_migrate(lcf) != 0) {
+            _snprintf_s(why, sizeof why, _TRUNCATE, "m%d: MSAA-Umstellung einmal", i);
+            break;
+        }
         lcfg_defaults(&a);
         lcfg_load_file(lcf, &a);
         lcfg_gfx_set_loc(1);
-        if (!w471_look_is(&a, i < 2 ? LGP_ENHANCED : LGP_VIVID, 1) || lcfg_gfx_match(&a, 0) != (i < 2 ? LGP_ENHANCED : LGP_VIVID))
-            _snprintf_s(why, sizeof why, _TRUNCATE, "m%d: nach Umstellung Preset %d (Kontrast %d)", i, lcfg_gfx_match(&a, 0),
-                        a.shx[LSHX_CON]);
+        if (!w471_look_is(&a, i < 2 ? LGP_ENHANCED : W478_VIV, 1) || lcfg_gfx_match(&a, 0) != (i < 2 ? LGP_ENHANCED : W478_VIV) ||
+            a.aa_msaa != 4)
+            _snprintf_s(why, sizeof why, _TRUNCATE, "m%d: nach Umstellung Preset %d (Kontrast %d, MSAA %d)", i, lcfg_gfx_match(&a, 0),
+                        a.shx[LSHX_CON], a.aa_msaa);
         lcfg_gfx_set_loc(0);
     }
+    /* W599 LOC-ENH-MSAA: eigener MSAA-Wert bleibt (8x -> Custom), Original bleibt 0, interne Aufloesung 150 % -> Custom */
+    for (i = 0; i < 3 && !why[0]; i++) {
+        static const char *const kEx2[3] = { "aa_msaa=8\ngfx_loc_rev=3\n", "gfx_loc_rev=3\n", "aa_ss=150\ngfx_loc_rev=3\n" };
+        w471_cfg_text(txt, sizeof txt, i == 1 ? LGP_ORIGINAL : LGP_ENHANCED, kEx2[i]);
+        write_file(lcf, txt);
+        if (lgame_loc_msaa_migrate(lcf) != 0 || lgame_loc_msaa_migrate(lcf) != 0) {
+            _snprintf_s(why, sizeof why, _TRUNCATE, "m2-%d: Umstellung ohne Wirkung erwartet", i);
+            break;
+        }
+        lcfg_defaults(&a);
+        lcfg_load_file(lcf, &a);
+        if (a.aa_msaa != (i == 0 ? 8 : 0) || lgame_loc_msaa_mark(lcf) != 0) {
+            _snprintf_s(why, sizeof why, _TRUNCATE, "m2-%d: MSAA %d", i, a.aa_msaa);
+            break;
+        }
+        lcfg_gfx_set_loc(1);
+        if (lcfg_gfx_match(&a, 0) != (i == 1 ? LGP_ORIGINAL : LGP_CUSTOM))
+            _snprintf_s(why, sizeof why, _TRUNCATE, "m2-%d: Erkennung %d", i, lcfg_gfx_match(&a, 0));
+        lcfg_gfx_set_loc(0);
+    }
+    for (g = 0; g < 2 && !why[0]; g++) { /* m3: jedes Preset setzt MSAA (W626: Enhanced/Remastered 4x in beiden Spielen) */
+        lcfg_defaults(&a);
+        lcfg_gfx_set_loc(g);
+        for (i = 0; i < SB_GP_NCODE && !why[0]; i++) {
+            lcfg_gfx_apply(&a, kSbGpCode[i]);
+            if (a.aa_msaa != (LGP_COL(kSbGpCode[i]) != LGP_ORIGINAL ? 4 : 0))
+                _snprintf_s(why, sizeof why, _TRUNCATE, "m3: %s Preset %d setzt MSAA %d", g ? "LoC" : "SB", kSbGpCode[i], a.aa_msaa);
+        }
+        lcfg_gfx_apply(&a, LGP_ENHANCED);
+        a.shx[LSHX_AA] = 4; /* SMAA statt FXAA: weicht ab -> Custom, MSAA bleibt 4 */
+        if (!why[0] && (lcfg_gfx_match(&a, 0) != LGP_CUSTOM || lcfg_gfx_base(&a, 0) != LGP_ENHANCED))
+            strcpy_s(why, sizeof why, "m3: SMAA ueber Enhanced -> Custom auf Basis Enhanced");
+    }
+    lcfg_gfx_set_loc(0);
     lcfg_gfx_bind_game(&g_game, LGAME_LOC); /* lcfg_gfx_set_loc loest die Bindung der Oberflaeche - wiederherstellen */
     /* g: Oberflaeche */
     write_file(cfg, "[display]\nwidth=1280\n# fremde Zeile\nlauncher_pergame=1\nlauncher_loc169=1\n");
@@ -6960,67 +7125,69 @@ __declspec(noinline) void w478_gui_selftest(int *pass, int *fail)
     memset(g_pg_ok, 0, sizeof g_pg_ok);
     g_loc.loc_widescreen = LGAME_WIDE_169;
     g_loc.loc_sblook = 0;
-    if (!why[0]) { /* SB: Vivid unsichtbar, Klick ohne Wirkung, Effekte ohne Vivid */
+    g_gfx_tab = 0;
+    if (!why[0]) { /* SB: Schalter bei Original ohne Wirkung, Effekte Original/Enhanced/Remastered */
         g_game = LGAME_SB;
         lcfg_defaults(&g_s);
         disk_base_sync(&g_s);
         ui_from_settings(&g_s);
         show_page(P_GFX);
         pump();
-        on_command(ID_GP0 + LGP_VIVID, BN_CLICKED);
+        on_command(ID_GFX_VIVID, BN_CLICKED);
         pump();
         w478_lbtext(ID_GFX_FX, 2, t, sizeof t);
-        if (!why[0] && strcmp(t, LT("gui.gfx_fx_strong")) != 0)
+        if (!why[0] && strcmp(t, LT("gui.gfx_p_rem")) != 0)
             _snprintf_s(why, sizeof why, _TRUNCATE, "SB: Effekte Eintrag 3 '%.60s'", t);
-        if (!why[0] && (ui_visible_on(ui_find(ID_GP0 + LGP_VIVID), P_GFX) || ui_checked(ID_GP0 + LGP_VIVID) ||
+        if (!why[0] && (!ui_visible_on(ui_find(ID_GFX_VIVID), P_GFX) || ui_checked(ID_GFX_VIVID) ||
             !ui_checked(ID_GP0 + LGP_ORIGINAL) || g_gfx.shx[LSHX_CON] != lcfg_gfx_preset_value(LGP_ORIGINAL, LSHX_CON)))
-            strcpy_s(why, sizeof why, "SB: Vivid sichtbar/waehlbar");
+            strcpy_s(why, sizeof why, "SB: Vivid bei Original wirksam");
         if (!why[0] && ComboBox_GetCount(ctl(ID_GFX_FX)) != 3)
             strcpy_s(why, sizeof why, "SB: Effekte-Liste");
     }
-    if (!why[0]) { /* LoC frisch: Enhanced; Klick Vivid -> Werte = Tabelle, Text, Effekte "Vivid", nicht experimentell */
+    if (!why[0]) { /* LoC frisch: Enhanced; Schalter Vivid -> Werte = Tabelle, Radio bleibt Enhanced, Effekte Enhanced */
         launcher_settings_t r;
         g_confirm_auto = 0;
         loctab_set_game(LGAME_LOC);
         show_page(P_GFX);
         pump();
-        if (!ui_checked(ID_GP0 + LGP_ENHANCED) || !ui_visible_on(ui_find(ID_GP0 + LGP_VIVID), P_GFX))
-            strcpy_s(why, sizeof why, "LoC frisch: nicht Enhanced / Vivid unsichtbar");
+        if (!ui_checked(ID_GP0 + LGP_ENHANCED) || !ui_visible_on(ui_find(ID_GFX_VIVID), P_GFX) || ui_checked(ID_GFX_VIVID))
+            strcpy_s(why, sizeof why, "LoC frisch: nicht Enhanced / Vivid");
         if (!why[0])
-            w476_pick(LGP_VIVID, "LoC Vivid", why, sizeof why);
+            w476_pick(W478_VIV, "LoC Vivid", why, sizeof why);
         w476_now(&r);
-        ui_gettext(ctl(ID_GP0 + LGP_VIVID), t, sizeof t);
-        if (!why[0] && (!w471_look_is(&r, LGP_VIVID, 1) || strncmp(t, LT("gui.gfx_p_vivid"), strlen(LT("gui.gfx_p_vivid"))) != 0 ||
-                        !strstr(t, LT("gui.gfx_p_vivid_txt"))))
+        ui_gettext(ctl(ID_GP0 + LGP_ENHANCED), t, sizeof t);
+        if (!why[0] && (!w471_look_is(&r, W478_VIV, 1) || strncmp(t, LT("gui.gfx_p_enh"), strlen(LT("gui.gfx_p_enh"))) != 0 ||
+                        !ui_checked(ID_GFX_VIVID) || !ui_checked(ID_GP0 + LGP_ENHANCED)))
             _snprintf_s(why, sizeof why, _TRUNCATE, "LoC Vivid: Werte/Text '%.80s'", t);
-        if (!why[0] && (ComboBox_GetCount(ctl(ID_GFX_FX)) != 3 || ComboBox_GetCurSel(ctl(ID_GFX_FX)) != 2))
+        if (!why[0] && (ComboBox_GetCount(ctl(ID_GFX_FX)) != 2 || ComboBox_GetCurSel(ctl(ID_GFX_FX)) != 1))
             _snprintf_s(why, sizeof why, _TRUNCATE, "LoC Vivid: Effekte %d/%d", ComboBox_GetCurSel(ctl(ID_GFX_FX)),
                         ComboBox_GetCount(ctl(ID_GFX_FX)));
-        if (!why[0]) {
-            w478_lbtext(ID_GFX_FX, 2, t, sizeof t);
-            if (strcmp(t, LT("gui.gfx_p_vivid")) != 0)
-                _snprintf_s(why, sizeof why, _TRUNCATE, "LoC Vivid: Effekte zeigt '%.60s'", t);
-        }
         ui_apply_rules();
         pump();
         /* LoC-Raender 16:9 (Breitbild-Gruppe) zaehlen in LoC nicht (W414) - wie 74e ueber g_orig_mask */
-        if (!why[0] && (xexp_preset(LGP_VIVID) || (lorig_mask(&r, 0) & ~(1u << SB_OFG_WIDE)) != 0 || g_orig_mask != 0 ||
+        if (!why[0] && (xexp_preset(LGP_ENHANCED) || (lorig_mask(&r, 0) & ~(1u << SB_OFG_WIDE)) != 0 || g_orig_mask != 0 ||
                         ui_visible_on(ui_find(ID_XWARN_LOC), P_PLAY)))
             _snprintf_s(why, sizeof why, _TRUNCATE, "LoC Vivid experimentell (Maske 0x%X/0x%X)", lorig_mask(&r, 0), g_orig_mask);
     }
-    if (!why[0]) { /* Layout: Seiten ohne Ueberlappung, normal und gross */
+    if (!why[0]) { /* Layout: Seiten ohne Ueberlappung, beide Reiter, normal und gross */
+        int tb;
         g_o.shot = 2;
-        lay_gt_page_check(why, sizeof why, "W478 LoC normal");
-        if (!why[0]) {
-            lay_switch(LLAY_A, LLAY_SZ_LARGE);
-            lay_gt_page_check(why, sizeof why, "W478 LoC gross");
+        for (tb = 0; tb < 2 && !why[0]; tb++) {
+            g_gfx_tab = tb;
+            lay_switch(id0, sz0);
+            lay_gt_page_check(why, sizeof why, tb ? "W626 LoC Erweitert normal" : "W626 LoC Voreinstellung normal");
+            if (!why[0]) {
+                lay_switch(LLAY_A, LLAY_SZ_LARGE);
+                lay_gt_page_check(why, sizeof why, tb ? "W626 LoC Erweitert gross" : "W626 LoC Voreinstellung gross");
+            }
         }
+        g_gfx_tab = 0;
         lay_switch(id0, sz0);
         g_o.shot = shot0;
         show_page(P_GFX);
         pump();
-        if (!why[0] && !ui_checked(ID_GP0 + LGP_VIVID))
-            strcpy_s(why, sizeof why, "LoC: nach Layoutwechsel nicht Vivid");
+        if (!why[0] && (!ui_checked(ID_GFX_VIVID) || !ui_checked(ID_GP0 + LGP_ENHANCED)))
+            strcpy_s(why, sizeof why, "LoC: nach Layoutwechsel nicht Enhanced + Vivid");
     }
     if (!why[0]) { /* Speichern -> Neustart: Vivid erkannt (keine Umstellung), Datei mit aktueller Marke */
         if (do_save(0) != 0 || (gt_read(lcf, buf, sizeof buf), locwide_cfg_count(buf, "gfx_loc_rev=3\n") != 1 ||
@@ -7037,44 +7204,37 @@ __declspec(noinline) void w478_gui_selftest(int *pass, int *fail)
             show_page(P_GFX);
             pump();
             w476_now(&a);
-            if (!ui_checked(ID_GP0 + LGP_VIVID) || ui_checked(ID_GP0 + LGP_ENHANCED) || a.gfx_custom ||
-                lcfg_gfx_preset(&a, gfx_lock_now()) != LGP_VIVID || ComboBox_GetCurSel(ctl(ID_GFX_FX)) != 2) {
+            if (!ui_checked(ID_GFX_VIVID) || !ui_checked(ID_GP0 + LGP_ENHANCED) || a.gfx_custom ||
+                lcfg_gfx_preset(&a, gfx_lock_now()) != W478_VIV) {
                 lgp_mask_t dm = 0;
-                lcfg_gfx_diff(&a, LGP_VIVID, gfx_lock_now(), &dm);
+                lcfg_gfx_diff(&a, W478_VIV, gfx_lock_now(), &dm);
                 _snprintf_s(why, sizeof why, _TRUNCATE, "LoC: nach Neustart nicht Vivid (preset %d diff 0x%llX)",
                             lcfg_gfx_preset(&a, gfx_lock_now()), dm);
             }
         }
     }
-    if (!why[0]) { /* Custom aus Vivid (W476): Werte bitgleich, Basis Vivid; zurueck auf Vivid */
-        w476_click_custom(LGP_VIVID, "LoC ab Vivid", why, sizeof why);
+    if (!why[0]) { /* Custom aus Vivid (W476): Werte bitgleich, Basis Enhanced + Vivid; zurueck */
+        w476_click_custom(W478_VIV, "LoC ab Vivid", why, sizeof why);
         if (!why[0])
-            w476_pick(LGP_VIVID, "LoC Vivid nach Custom", why, sizeof why);
+            w476_pick(W478_VIV, "LoC Vivid nach Custom", why, sizeof why);
     }
-    if (!why[0]) { /* Effekte: Enhanced -> Preset Enhanced, Vivid -> Preset Vivid, Original -> Custom */
+    if (!why[0]) { /* Effekte: Enhanced -> bleibt Enhanced + Vivid, Original -> Custom auf Basis Enhanced + Vivid */
         ComboBox_SetCurSel(ctl(ID_GFX_FX), 1);
         on_command(ID_GFX_FX, CBN_SELCHANGE);
         pump();
-        if (!ui_checked(ID_GP0 + LGP_ENHANCED) || ComboBox_GetCurSel(ctl(ID_GFX_FX)) != 1)
-            strcpy_s(why, sizeof why, "LoC: Effekte Enhanced -> nicht Preset Enhanced");
-        if (!why[0]) {
-            ComboBox_SetCurSel(ctl(ID_GFX_FX), 2);
-            on_command(ID_GFX_FX, CBN_SELCHANGE);
-            pump();
-            if (!ui_checked(ID_GP0 + LGP_VIVID) || ComboBox_GetCurSel(ctl(ID_GFX_FX)) != 2)
-                strcpy_s(why, sizeof why, "LoC: Effekte Vivid -> nicht Preset Vivid");
-        }
+        if (!ui_checked(ID_GP0 + LGP_ENHANCED) || !ui_checked(ID_GFX_VIVID) || ComboBox_GetCurSel(ctl(ID_GFX_FX)) != 1)
+            strcpy_s(why, sizeof why, "LoC: Effekte Enhanced -> nicht Enhanced + Vivid");
         if (!why[0]) {
             ComboBox_SetCurSel(ctl(ID_GFX_FX), 0);
             on_command(ID_GFX_FX, CBN_SELCHANGE);
             pump();
             w476_now(&a);
             if (!ui_checked(ID_GP0 + LGP_CUSTOM) || ComboBox_GetCurSel(ctl(ID_GFX_FX)) != 0 ||
-                lcfg_gfx_base(&a, gfx_lock_now()) != LGP_VIVID)
+                lcfg_gfx_base(&a, gfx_lock_now()) != W478_VIV || !ui_checked(ID_GFX_VIVID))
                 strcpy_s(why, sizeof why, "LoC: Effekte Original aus Vivid");
             g_confirm_auto = 1; /* eigene Werte (Effekte Original) -> R14-Rueckfrage: Ja */
             if (!why[0])
-                w476_pick(LGP_VIVID, "LoC Vivid nach Effekte", why, sizeof why);
+                w476_pick(W478_VIV, "LoC Vivid nach Effekte", why, sizeof why);
         }
     }
     if (!why[0]) { /* Back to original aus Vivid -> LoC-Original (mit Schatten) */
@@ -7094,18 +7254,20 @@ __declspec(noinline) void w478_gui_selftest(int *pass, int *fail)
     g_s = keep_s;
     g_disk_base = keep_base;
     g_disk_base_ok = keep_ok;
+    g_gfx_tab = tab0;
     ui_from_settings(&g_s);
     loctab_nav_layout();
     show_page(keep_page);
     ui_apply_rules();
     if (!why[0]) {
-        GT_OK("74g W478 VIVID (Tabelle = Enhanced bis W471, nur 6 Abweichungen, Enhanced/Original unveraendert, nur LoC, "
-              "nicht experimentell, Rev 2 altes Enhanced -> Enhanced, Rev 3 Vivid bleibt, Klick/Werte/Text/Effekte, "
-              "Layout normal+gross, Neustart = Vivid, Custom aus Vivid, Back to original, SB ohne Vivid)");
+        GT_OK("74g W478/W626 VIVID (Enhanced + Vivid = altes Enhanced Vivid, nur 6 Abweichungen, SB + LoC erkannt, nicht "
+              "experimentell, Rev 2 -> Enhanced, Rev 3 Vivid bleibt, MSAA je Preset, Schalter/Werte/Text/Effekte, Layout beide "
+              "Reiter normal+gross, Neustart = Vivid, Custom aus Vivid, Back to original, SB-Original ohne Vivid)");
     } else {
-        GT_FAIL("74g W478 VIVID", "%s", why);
+        GT_FAIL("74g W478/W626 VIVID", "%s", why);
     }
 }
+#undef W478_VIV
 
 /* W588 LOC-MENU-GLOW-UI (Fall 74m): Launcher-Schalter "Menu glow" (loc_menu_glow, Client W581).
  * k: Kern - Standard 1, LoC Enhanced/Vivid setzen 1, Original 0 (dort ohne Wirkung, zaehlt nicht), Enhanced mit 0 =
@@ -7127,7 +7289,6 @@ __declspec(noinline) void w588_gui_selftest(int *pass, int *fail)
     char why[300] = "", tmp[1024], cfg[1200], lcf[1200];
     launcher_settings_t a, keep_s = g_s, keep_base = g_disk_base;
     int keep_ok = g_disk_base_ok, keep_game = g_game, keep_page = g_page, keep_conf = g_confirm_auto;
-    int keep_adv = g_show_adv;
     lgame_state_t keep_loc = g_loc;
     lgp_mask_t dm = 0;
     u8_GetTempPath(tmp, sizeof tmp);
@@ -7135,7 +7296,8 @@ __declspec(noinline) void w588_gui_selftest(int *pass, int *fail)
     lgame_cfg_path(cfg, LGAME_LOC, lcf, sizeof lcf);
     /* k: Kern */
     lcfg_defaults(&a);
-    if (a.loc_menu_glow != 1 || lcfg_mglow_want(LGP_ENHANCED) != 1 || lcfg_mglow_want(LGP_VIVID) != 1 ||
+    if (a.loc_menu_glow != 1 || lcfg_mglow_want(LGP_ENHANCED) != 1 || lcfg_mglow_want(LGP_ENHANCED | LGP_VIVID) != 1 ||
+        lcfg_mglow_want(LGP_REMASTERED) != 1 ||
         lcfg_mglow_want(LGP_ORIGINAL) != -1 || LGK_MGLOW < LGK_N || LGK_MGLOW > 63)
         strcpy_s(why, sizeof why, "k: Standard/Sollwerte/Bit");
     if (!why[0]) {
@@ -7156,8 +7318,8 @@ __declspec(noinline) void w588_gui_selftest(int *pass, int *fail)
                         lcfg_gfx_preset(&a, 0), lcfg_gfx_base(&a, 0), dm);
         if (!why[0] && lcfg_gfx_preset(&a, LGP_MASK_MGLOW) != LGP_ENHANCED)
             strcpy_s(why, sizeof why, "k: gesperrtes Zusatzbit zaehlt");
-        lcfg_gfx_apply(&a, LGP_VIVID);
-        if (!why[0] && (a.loc_menu_glow != 1 || lcfg_gfx_preset(&a, 0) != LGP_VIVID))
+        lcfg_gfx_apply(&a, LGP_ENHANCED | LGP_VIVID);
+        if (!why[0] && (a.loc_menu_glow != 1 || lcfg_gfx_preset(&a, 0) != (LGP_ENHANCED | LGP_VIVID)))
             strcpy_s(why, sizeof why, "k: LoC Vivid setzt nicht 1");
         lcfg_gfx_set_loc(0);
         lcfg_defaults(&a);
@@ -7193,6 +7355,7 @@ __declspec(noinline) void w588_gui_selftest(int *pass, int *fail)
     g_loc.loc_widescreen = LGAME_WIDE_169;
     g_loc.loc_sblook = 0;
     g_confirm_auto = 1;
+    g_gfx_tab = 1; /* W626: Menu glow steht im Reiter Erweitert */
     if (!why[0]) { /* SB: kein Schalter */
         g_game = LGAME_SB;
         lcfg_defaults(&g_s);
@@ -7241,14 +7404,14 @@ __declspec(noinline) void w588_gui_selftest(int *pass, int *fail)
             strcpy_s(why, sizeof why, "LoC: an -> nicht Enhanced");
     }
     if (!why[0]) { /* Vivid; aus; Klick Vivid -> an */
-        w476_pick(LGP_VIVID, "LoC Vivid", why, sizeof why);
+        w476_pick(LGP_ENHANCED | LGP_VIVID, "LoC Vivid", why, sizeof why);
         if (!why[0]) {
             w588_mglow_set(0);
             if (!ui_checked(ID_GP0 + LGP_CUSTOM))
                 strcpy_s(why, sizeof why, "LoC: Vivid aus -> nicht Custom");
         }
         if (!why[0])
-            w476_pick(LGP_VIVID, "LoC Vivid nach aus", why, sizeof why);
+            w476_pick(LGP_ENHANCED | LGP_VIVID, "LoC Vivid nach aus", why, sizeof why);
         w476_now(&a);
         if (!why[0] && a.loc_menu_glow != 1)
             strcpy_s(why, sizeof why, "LoC: Vivid setzt nicht an");
@@ -7264,8 +7427,7 @@ __declspec(noinline) void w588_gui_selftest(int *pass, int *fail)
     if (!why[0]) { /* Erweitert: HUD-Etikett in LoC weg, Menu glow da, keine Ueberlappung normal + gross */
         int shot0 = g_o.shot, id0 = g_lay.id, sz0 = g_lay.size;
         w476_pick(LGP_ENHANCED, "LoC Enhanced (Erweitert)", why, sizeof why);
-        g_show_adv = 1;
-        lay_gfx_apply();
+        lay_gfx_apply(); /* W635: ohne Schalter Show advanced */
         ui_refresh_visibility();
         if (!why[0] && (ui_visible_on(ui_find(ID_REM_LABEL), P_GFX) || !ui_visible_on(ui_find(ID_GFX_MGLOW), P_GFX) ||
                         !ui_visible_on(ui_find(ID_GFX_SOFT), P_GFX)))
@@ -7279,9 +7441,9 @@ __declspec(noinline) void w588_gui_selftest(int *pass, int *fail)
         }
         lay_switch(id0, sz0);
         g_o.shot = shot0;
-        g_show_adv = keep_adv;
         lay_gfx_apply();
     }
+    g_gfx_tab = 0;
     loctab_set_game(LGAME_SB);
     u8_DeleteFile(cfg);
     u8_DeleteFile(lcf);
@@ -7409,7 +7571,7 @@ __declspec(noinline) void loc169_gui_selftest(int *pass, int *fail)
         edge_ui_set(2, 8, 100);
         ui_apply_rules();
         m169 = g_orig_mask;
-        if (ui_visible_on(ui_find(ID_XEXP_DISP), P_DISPLAY) || ui_visible_on(ui_find(ID_LOC_WIDE_XI), P_ADV) != LOC_WIDE_720P)
+        if (ui_visible_on(ui_find(ID_XEXP_DISP), P_DISPLAY) || ui_visible_on(ui_find(ID_LOC_WIDE_XI), P_DISPLAY) != LOC_WIDE_720P)
             strcpy_s(why, sizeof why, "f: Kolben an Breitbild/Bildformat bei LoC 16:9");
         g_loc.loc_widescreen = LGAME_WIDE_43;
         ui_apply_rules();
@@ -7600,7 +7762,7 @@ void porig_gui_selftest(int *pass, int *fail)
     static const int kSz[3] = { LLAY_SZ_COMPACT, LLAY_SZ_NORMAL, LLAY_SZ_LARGE };
     char why[300] = "", t[600], tmp[1024], dir[1100], cd0[sizeof g_client_dir];
     launcher_settings_t s0, s1;
-    int adv0 = g_show_adv, shot0 = g_o.shot, conf0 = g_confirm_auto, id0 = g_lay.id, sz0 = g_lay.size, k, m;
+    int shot0 = g_o.shot, conf0 = g_confirm_auto, id0 = g_lay.id, sz0 = g_lay.size, k, m;
     strcpy_s(cd0, sizeof cd0, g_client_dir);
     u8_GetTempPath(tmp, sizeof tmp);
     _snprintf_s(dir, sizeof dir, _TRUNCATE, "%sw296_uicfg_%lu", tmp, GetCurrentProcessId());
@@ -7611,36 +7773,36 @@ void porig_gui_selftest(int *pass, int *fail)
     memset(&s0, 0, sizeof s0);
     memset(&s1, 0, sizeof s1);
     ui_to_settings(&s0);
-    /* Grafik: Namen und Wahl */
+    /* Grafik: Namen und Wahl (W626: ein Preset aendert die Bildrate nicht mehr) */
     show_page(P_GFX);
-    on_command(ID_GP0 + LGP_PERFORMANCE, BN_CLICKED);
+    ip_set(60);
+    on_command(ID_GP0 + LGP_REMASTERED, BN_CLICKED);
     pump();
-    if (ComboBox_GetCurSel(ctl(ID_IPFPS)) != ip_sel_of(60) || !ui_checked(ID_GP0 + LGP_PERFORMANCE)) {
-        strcpy_s(why, sizeof why, "Performance: 60 nicht gesetzt");
+    if (ComboBox_GetCurSel(ctl(ID_IPFPS)) != ip_sel_of(60) || !ui_checked(ID_GP0 + LGP_REMASTERED)) {
+        strcpy_s(why, sizeof why, "Remastered: Bildrate 60 nicht behalten");
     }
+    ip_set(SB_FPS_AUTO);
     on_command(ID_GP0, BN_CLICKED);
     pump();
     if (!why[0] && (ComboBox_GetCurSel(ctl(ID_IPFPS)) != ip_sel_of(SB_FPS_AUTO) || !ui_checked(ID_GP0))) {
         _snprintf_s(why, sizeof why, _TRUNCATE, "Original: Bildrate Index %d statt auto", ComboBox_GetCurSel(ctl(ID_IPFPS)));
     }
     for (k = 0; k < 2 && !why[0]; k++) {
-        const char *want = k ? LT("gui.gfx_p_performance") : LT("gui.gfx_p_orig");
+        const char *want = k ? LT("gui.gfx_p_rem") : LT("gui.gfx_p_orig");
         size_t n = strlen(want);
-        ui_gettext(ctl(ID_GP0 + (k ? LGP_PERFORMANCE : LGP_ORIGINAL)), t, sizeof t);
-        if (strncmp(t, want, n) != 0 || t[n] != '\n' || /* Name ohne Bildrate (der Text darf "60 FPS" nennen) */
-            strcmp(want, k ? "Performance" : "Original") != 0) {
+        ui_gettext(ctl(ID_GP0 + (k ? LGP_REMASTERED : LGP_ORIGINAL)), t, sizeof t);
+        if (strncmp(t, want, n) != 0 || t[n] != '\n' || /* Name ohne Bildrate/Zusatz */
+            strcmp(want, k ? "Remastered" : "Original") != 0) {
             _snprintf_s(why, sizeof why, _TRUNCATE, "Optionsfeld %d: '%.60s'", k, t);
         }
     }
-    /* Anzeige: Verlaufszeile folgt "Fade out" ohne Erweitert */
-    g_show_adv = 0;
+    /* Anzeige: Verlaufszeile folgt "Fade out" (W635: Schalter Show advanced entfernt - nur noch Fade out / 4:3) */
     lay_gfx_apply();
     for (k = 0; k < 3 && !why[0]; k++) {
         char tag[48];
         lay_switch(LLAY_A, kSz[k]);
-        for (m = 0; m < 3 && !why[0]; m++) { /* Fade out ohne / 4:3 ohne / 4:3 mit Erweitert */
-            const int fade = m == 0, adv = m == 2, want = fade || adv;
-            g_show_adv = adv;
+        for (m = 0; m < 2 && !why[0]; m++) { /* Fade out / 4:3 */
+            const int fade = m == 0, adv = 0, want = fade;
             lay_gfx_apply();
             show_page(P_DISPLAY);
             ComboBox_SetCurSel(ctl(ID_EDGE), fade ? 2 : 1);
@@ -7670,8 +7832,7 @@ void porig_gui_selftest(int *pass, int *fail)
             }
         }
     }
-    /* zurueck: Werte, Erweitert, Layout */
-    g_show_adv = adv0;
+    /* zurueck: Werte, Layout */
     lay_gfx_apply();
     lay_switch(id0, sz0);
     ui_from_settings(&s0);
@@ -7720,7 +7881,8 @@ static void locl_gt_row(const loc_sumrow_t *r, int i, const char *label, const c
 
 void locl_gui_selftest(int *pass, int *fail)
 {
-    static const int kAdvLoc[] = { ID_LOC_IMAGE, ID_LOC_CHECK, ID_LOC_BROWSE, ID_LOC_FOLDER, ID_VSYNC, ID_FPS }; /* W397: ID_BG unter dem Zahnrad */
+    static const int kAdvLoc[] = { ID_LOC_IMAGE, ID_LOC_CHECK, ID_LOC_BROWSE, ID_LOC_FOLDER }; /* W397: ID_BG unter dem Zahnrad;
+                                                                                           * W632: VSync/FPS -> Display > Advanced */
     static const int kAdvSb[] = { ID_MEDIA, ID_MEDIA_B, ID_XBE, ID_HDD, ID_HDD_OPEN, ID_DATA_OPEN, ID_SAVES_RESET,
                                   ID_SAVES_IMPORT, ID_SAVES_EXPORT, ID_SAVES_REPLAYS, ID_PROF_COMBO, ID_PROF_LOAD,
                                   ID_PROF_SAVE, ID_PROF_DEL, ID_PROF_DFLT, ID_DIAG, ID_SAVE_LOCK, ID_LIVE };
@@ -8397,8 +8559,8 @@ static void mp_gt_texts(const char *tag, char *why, size_t cap)
 
 __declspec(noinline) void mppolish_gui_selftest(int *pass, int *fail)
 {
-    static const int kTab0[] = { ID_LNET_RB, ID_LNET_OWN, ID_LOC_SMOOTH, ID_LNET_LOWD };
-    static const int kTab1[] = { ID_LNET_MODE, ID_LNET_CLIP, ID_LNET_CHAT, ID_LNET_SNCHAT,
+    static const int kTab0[] = { ID_LNET_RB, ID_LNET_NETREP }; /* W629: Rollback-Teile im eigenen Reiter (Fall 74o) */
+    static const int kTab1[] = { ID_LNET_CHAT, ID_LNET_SNCHAT, /* W629: Lobby-Modus/Clip auf Match */
                                  ID_LNET_MSN,  ID_LNET_MLOBBY, ID_LNET_PRIV }; /* Team-Schalter ohne Team-Reiter verborgen (24.11.) */
     static const char kUser[] =
         "[display]\nwidth=1280\n# fremde Zeile\nlauncher_loc_online=0\nlauncher_loc_rollback=1\nlauncher_loc_net_auto=0\n"
@@ -8643,6 +8805,7 @@ __declspec(noinline) void mppolish_gui_selftest(int *pass, int *fail)
         }
         acc_refresh();
         show_page(P_LNET);
+        lnet_tab_pick(4); /* W629: Kontokarte auf der Unterseite Match */
         pump();
         mg = ui_find(ID_ACC_MANAGE);
         if (acc_card_state() != kSt[i]) _snprintf_s(why, sizeof why, _TRUNCATE, "Konto %d: Zustand %d", i, acc_card_state());
@@ -8735,9 +8898,9 @@ __declspec(noinline) void mppolish_gui_selftest(int *pass, int *fail)
  * nach CBN_SELENDOK die Regelauswertung mit gfx_sync_ui und setzte das Feld auf den alten Wert zurueck; CBN_SELCHANGE
  * las danach den alten Wert. Pruefung je Feld: Auswahl bleibt, Preset springt auf Custom (Cockpit gehoert nicht zum
  * Preset: Preset bleibt), Speichern + Neustart zeigt den Wert. user.cfg/user_loc.cfg = Temp-Dateien (g_ucfg_test). */
-#define W486_NIDS 8
+#define W486_NIDS 10 /* W592: + MSAA, interne Aufloesung */
 static const int kW486Ids[W486_NIDS] = { ID_MONFX, ID_CHIDE, ID_GFX_LIGHT, ID_GFX_SHADOW, ID_GFX_SOFT, ID_GFX_FX,
-                                         ID_AAMODE, ID_GFX_TEX };
+                                         ID_AAMODE, ID_GFX_TEX, ID_AAMSAA, ID_AASS };
 static int g_w486_seq[16], g_w486_nseq, g_w486_id;
 
 static LRESULT CALLBACK w486_spy(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR sid, DWORD_PTR ref)
@@ -8793,7 +8956,7 @@ static const char *w486_name(int id)
 {
     return id == ID_MONFX ? "Monitor effect" : id == ID_CHIDE ? "Cockpit" : id == ID_GFX_LIGHT ? "World lighting"
            : id == ID_GFX_SHADOW ? "Shadows" : id == ID_GFX_SOFT ? "Soft shadows" : id == ID_GFX_FX ? "Effects"
-           : id == ID_AAMODE ? "Anti-aliasing" : "Textures";
+           : id == ID_AAMODE ? "Anti-aliasing" : id == ID_AAMSAA ? "MSAA" : id == ID_AASS ? "Internal resolution" : "Textures";
 }
 
 /* Neustart des aktiven Spiels (SB wie app_load_effective, LoC wie pergame_load) */
@@ -8806,7 +8969,6 @@ static void w486_reload(const char *cfg)
         g_s.gfx_preset_rev = 0;
         lcfg_load_file(cfg, &g_s);
         lcfg_gfx_migrate_fps(&g_s);
-        (void)lcfg_gfx_migrate_remaster(&g_s);
     }
     disk_base_sync(&g_s);
     ui_from_settings(&g_s);
@@ -8834,7 +8996,7 @@ static void w486_field(int p, int id, const char *cfg, const char *tag, char *wh
     }
     w476_now(&r0);
     cur = ComboBox_GetCurSel(c);
-    n = id == ID_GFX_FX ? 3 : ComboBox_GetCount(c); /* Effekte: ohne Eintrag "Custom" */
+    n = id == ID_GFX_FX ? lcfg_fx_levels() : ComboBox_GetCount(c); /* Effekte: ohne Eintrag "Custom" (W626: LoC 2) */
     want = (cur + 1) % n;
     got = w486_pick_real(id, want);
     w476_now(&r1);
@@ -8844,7 +9006,7 @@ static void w486_field(int p, int id, const char *cfg, const char *tag, char *wh
     if (id == ID_CHIDE || (id == ID_MONFX && cur < 3 && want < 3)) {
         chk = p;
     } else {
-        chk = (m != LGP_CUSTOM && m != p && lcfg_gfx_visible(m)) ? m : LGP_CUSTOM;
+        chk = (m != LGP_CUSTOM && m != p) ? m : LGP_CUSTOM;
     }
     if (got != want) {
         _snprintf_s(why, cap, _TRUNCATE, "%s %s: Auswahl %d nicht uebernommen (zeigt %d, Folge %d Meldungen)", tag,
@@ -8853,7 +9015,7 @@ static void w486_field(int p, int id, const char *cfg, const char *tag, char *wh
         _snprintf_s(why, cap, _TRUNCATE, "%s %s: keine CBN_SELCHANGE-Meldung", tag, w486_name(id));
     } else if (memcmp(&r0, &r1, sizeof r0) == 0) {
         _snprintf_s(why, cap, _TRUNCATE, "%s %s: Wert unveraendert", tag, w486_name(id));
-    } else if (!ui_checked(ID_GP0 + chk) || (chk != p && ui_checked(ID_GP0 + p)) ||
+    } else if (!ui_checked(ID_GP0 + LGP_COL(chk)) || (chk != p && LGP_COL(chk) != p && ui_checked(ID_GP0 + p)) ||
                (id != ID_CHIDE && lcfg_gfx_preset(&r1, lock) != chk)) {
         _snprintf_s(why, cap, _TRUNCATE, "%s %s: Preset nicht %d (Custom %d, alt %d)", tag, w486_name(id), chk,
                     ui_checked(ID_GP0 + LGP_CUSTOM), ui_checked(ID_GP0 + p));
@@ -8874,7 +9036,7 @@ static void w486_field(int p, int id, const char *cfg, const char *tag, char *wh
                                 w486_name(kW486Ids[i]), s, sel[i]);
                 }
             }
-            if (!why[0] && !ui_checked(ID_GP0 + chk)) {
+            if (!why[0] && !ui_checked(ID_GP0 + LGP_COL(chk))) {
                 _snprintf_s(why, cap, _TRUNCATE, "%s %s: nach Neustart Preset nicht %d", tag, w486_name(id), chk);
             }
         }
@@ -8895,13 +9057,13 @@ static void w486_field(int p, int id, const char *cfg, const char *tag, char *wh
 
 __declspec(noinline) void w486_gui_selftest(int *pass, int *fail)
 {
-    static const int kSbP[3] = { LGP_ORIGINAL, LGP_PERFORMANCE, LGP_CLEAR };
-    static const int kLocP[3] = { LGP_ORIGINAL, LGP_ENHANCED, LGP_VIVID };
+    static const int kSbP[3] = { LGP_ORIGINAL, LGP_ENHANCED, LGP_REMASTERED }; /* W626: beide Spiele gleich */
+    static const int kLocP[3] = { LGP_ORIGINAL, LGP_ENHANCED, LGP_REMASTERED };
     static const int kSbNeed[6] = { ID_MONFX, ID_CHIDE, ID_GFX_LIGHT, ID_GFX_SHADOW, ID_GFX_FX, ID_AAMODE };
     char why[300] = "", tmp[1024], cfg[1200], lcf[1200], seq[80] = "";
     launcher_settings_t keep_s = g_s, keep_base = g_disk_base;
     int keep_ok = g_disk_base_ok, keep_game = g_game, keep_page = g_page, keep_conf = g_confirm_auto;
-    int keep_adv = g_show_adv, g, i, k, done = 0;
+    int g, i, k, done = 0;
     lgame_state_t keep_loc = g_loc;
     u8_GetTempPath(tmp, sizeof tmp);
     _snprintf_s(cfg, sizeof cfg, _TRUNCATE, "%sw486_user_%lu.cfg", tmp, GetCurrentProcessId());
@@ -8913,7 +9075,7 @@ __declspec(noinline) void w486_gui_selftest(int *pass, int *fail)
     g_loc.loc_widescreen = LGAME_WIDE_169;
     g_loc.loc_sblook = 0;
     g_game = LGAME_SB;
-    g_show_adv = 1; /* Feinregler sichtbar: auch "Weiche Schatten" (ohne launcher_ui.cfg zu schreiben) */
+    g_gfx_tab = 1; /* W626: Felder stehen im Reiter Erweitert (auch "Weiche Schatten"; W635: ohne Schalter) */
     lcfg_defaults(&g_s);
     disk_base_sync(&g_s);
     ui_from_settings(&g_s);
@@ -8967,6 +9129,7 @@ __declspec(noinline) void w486_gui_selftest(int *pass, int *fail)
         _snprintf_s(why, sizeof why, _TRUNCATE, "nur %d Felder geprueft", done);
     }
     printf("     (74h: %d Felder geaendert, Meldungen je Auswahl %s)\n", done, seq);
+    g_gfx_tab = 0;
     if (g_game == LGAME_LOC) {
         loctab_set_game(LGAME_SB);
     }
@@ -8976,7 +9139,6 @@ __declspec(noinline) void w486_gui_selftest(int *pass, int *fail)
     g_loc = keep_loc;
     memset(g_pg_ok, 0, sizeof g_pg_ok);
     g_confirm_auto = keep_conf;
-    g_show_adv = keep_adv;
     g_game = keep_game;
     g_s = keep_s;
     g_disk_base = keep_base;

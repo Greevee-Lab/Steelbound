@@ -41,6 +41,14 @@ int app_launch_client_env_proc(const char *client_dir, const char *xbe_path, con
 int app_launch_client_proc(const char *client_dir, const char *xbe_path,
                            const char *set_args, char *msg, size_t cap,
                            void **proc);
+/* W639 LAUNCHER-POLISH2: Spiel ohne sichtbares Konsolenfenster. g_app_show_console = 1: Konsolenfenster wie bis
+ * 0.7.x (Launcher > Advanced > Diagnostics "Show log window", launcher_ui.cfg log_window=1, Standard 0). Die Logs
+ * gehen immer nach sb_harness.log. app_client_spawn_flags (rein, testbar): CreateProcess-Flags fuer das Spiel -
+ * CREATE_NO_WINDOW, ausser das Log-Fenster ist gewuenscht oder der Launcher hat selbst eine Konsole (CLI aus
+ * einem Terminal: das Spiel teilt sie wie bisher, es entsteht kein neues Fenster). */
+extern int g_app_show_console;
+unsigned long app_client_spawn_flags(int show_console, int has_console);
+unsigned long app_client_flags(void); /* mit g_app_show_console und GetConsoleWindow() */
 /* W172/P7 + W231: Spielstand-Grundordner wie der Client (UTF-8). */
 void app_hdd_base(const char *client_dir, const char *hdd_root, char *out, size_t cap);
 /* W231 US-LAUNCHER: --set-Zusatz der Spielfassung (US: allow_ntsc_u=1 solange
@@ -67,10 +75,6 @@ int app_xr_runtime_present(char *path_out, size_t cap);
  * 1 = Sprache gesetzt, 2 = randlos gewaehlt. */
 int app_firstrun_defaults(launcher_settings_t *s, unsigned langid, int work_w,
                           int work_h);
-/* W431 DEFAULT-BINDINGS: Neue Installation (kind == 0: keine user.cfg, kein Standard-Profil)
- * ohne gesetztes input_profile -> "default_full", sofern profiles/default_full.ini im
- * Client-Ordner liegt. Bestehende cfg (kind != 0) mit leerem Profil bleibt Legacy. 1 = gesetzt. */
-int app_firstrun_input_profile(launcher_settings_t *s, const char *client_dir, int kind);
 /* W217: Importiert das Modul (Datei oder geladenes Modul) die DLL `dll`?
  * 1 = ja, 0 = nein, -1 = nicht lesbar. Liest nur die Importtabelle. */
 int app_pe_imports(const wchar_t *file, HMODULE mod, const char *dll);
@@ -117,6 +121,7 @@ typedef struct {
     char sim_mon[64];          /* W309: --sim-monitors "165" | "60/144,165" (Selbsttest/Shots; leer = echt) */
     char ui_size[12];          /* W281: --ui-size compact|normal|large */
     int lay_work_w, lay_work_h; /* W281: --work WxH (Einpassen testen, Pixel) */
+    int no_intro;              /* W639: --no-intro (Fenster ohne Startanimation; Shots/Selbsttest haben nie eine) */
 } gui_opts_t;
 
 int gui_main(const char *client_override, const gui_opts_t *o);
@@ -142,6 +147,7 @@ void alpha_gui_selftest(const char *client_override, int *pass, int *fail);
 /* W279 DIAG-CRASH (launcher_diag.inc) */
 void dg_gui_selftest(const char *client_override, int *pass, int *fail);
 int gui_diag_package_cli(const char *client_override);
+int gui_intro_wav(const char *path); /* W648: Startsound als WAV schreiben (Test-Haken --intro-wav), 0 = ok */
 /* W282 ISSUE6: Faelle zu GitHub-Issue #6 (SBC-Kurznamen, ISO-Fehler/Ordner,
  * Layoutname, leeres Layout, Mehrgeraete-Achsen) - Ende von launcher_gui.c. */
 void w282_gui_selftest(const char *client_override, int *pass, int *fail);

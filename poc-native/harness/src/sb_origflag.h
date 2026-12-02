@@ -79,6 +79,8 @@ static const sb_of_key_t kSbOrigFlag[] = {
     /* Nachbearbeitung */
     { "world_sharpen",      0, SB_OFG_POST, 1, 1 },
     { "aa_mode",            0, SB_OFG_POST, 1, 1 },
+    { "aa_msaa",            0, SB_OFG_POST, 1, 1 }, /* W592: MSAA wirkt sofort */
+    { "aa_ss",            100, SB_OFG_POST, 1, 0 }, /* W592: interne Aufloesung, erst nach Neustart */
     { "ssao",               0, SB_OFG_POST, 1, 0 },
     { "color_sat",        100, SB_OFG_POST, 1, 1 },
     { "color_temp",         0, SB_OFG_POST, 1, 1 },
@@ -93,11 +95,31 @@ static const sb_of_key_t kSbOrigFlag[] = {
     { "fx_interp",          0, SB_OFG_FX, 1, 1 },
     { "fx_wireframe",       0, SB_OFG_FX, 1, 1 },
     { "fx_vaporwave",       0, SB_OFG_FX, 1, 1 },
+    { "fx_retro",           0, SB_OFG_FX, 1, 1 }, /* W666 SB-EXTRAS: PS2-/Game-Boy-Look */
+    { "fx_retro_flicker",   0, SB_OFG_FX, 0, 1 }, /* W666: wirkt nur mit fx_retro = 1 (zaehlt nicht) */
+    /* W580/W589 SB modern (nur Steel Battalion, ESC-Gruppe "Modern"; der Launcher kennt diese Schluessel nicht) */
+    { "shadow_hq",          0, SB_OFG_LIGHT, 1, 1 },
+    { "world_rays",         0, SB_OFG_LIGHT, 1, 1 },
+    { "world_hfog",         0, SB_OFG_LIGHT, 1, 1 },
+    { "tex_aniso",          0, SB_OFG_POST, 1, 1 },
+    { "world_ao",           0, SB_OFG_POST, 1, 1 },
+    { "world_detail",       0, SB_OFG_POST, 1, 1 },
+    { "fx_glow",            0, SB_OFG_FX, 1, 1 },
+    { "fx_plight",          0, SB_OFG_FX, 1, 1 },
+    { "fx_haze",            0, SB_OFG_FX, 1, 1 },
+    { "monitor_glass",      0, SB_OFG_MONITOR, 1, 1 },
+    /* W595 VIEW-DIST: Sichtweite (SB + LoC-Arcade), Nebel-Ende, Sonne (Launcher Grafik + ESC "Modern") */
+    { "view_dist",        100, SB_OFG_LIGHT, 1, 1 },
+    { "view_fog",           0, SB_OFG_LIGHT, 1, 1 },
+    { "sun_azim",           0, SB_OFG_LIGHT, 1, 1 },
+    { "sun_elev",         100, SB_OFG_LIGHT, 1, 1 },
     /* Monitor-Effekt ("Clear view" = monitor_fx 0) */
     { "monitor_fx",         1, SB_OFG_MONITOR, 1, 1 },
     { "monitor_grain",    100, SB_OFG_MONITOR, 1, 1 },
     { "monitor_glitch",   100, SB_OFG_MONITOR, 1, 1 },
     { "monitor_quality",    0, SB_OFG_MONITOR, 1, 0 }, /* W539 MONITOR-Q (wirkt nach Neustart) */
+    { "monitor_sharp",      0, SB_OFG_MONITOR, 1, 1 }, /* W676 MONQ-SHARP (Fokus-Unschaerfe aus, wirkt sofort) */
+    { "monitor_grain_clock", 0, SB_OFG_MONITOR, 1, 1 }, /* W683 GRAIN-CLOCK (0 = je Bild = Standard W678; 1 = Spieltakt, Experimental) */
     /* HD-Texturen (wirksam: remaster && hd_textures) */
     { "hd_textures",        0, SB_OFG_HD, 1, 1 },
     /* Breitbild: 4:3 mit Balken = Original */
@@ -117,7 +139,7 @@ static const sb_of_key_t kSbOrigFlag[] = {
 /* Doku/Selbsttest: neutrale Schluessel (duerfen NIE in kSbOrigFlag stehen). */
 static const char *const kSbOrigNeutral[] = {
     "interp_fps", "fps_limit", "fs_interp_match", "present_interval", "rt_scale", "rt_scale_dyn",
-    "window_mode", "fs_hz", "width", "height", "aspect_mode", "hd_scale", "interp_hlerp", "interp_p2hom", "interp_guard",
+    "window_mode", "fs_hz", "width", "height", "aspect_mode", "hd_scale", "interp_p2hom",
     "mouse_mode", "mouse_sens", "aim_assist", "auto_gear", "stick_aim", "stick_aim_sens", "sbc_usb",
     "audio", "audio_live", "game_tick", "vr_enable", "vr_preset", "save_lock", "photo_scale",
     "frame_pacing", /* W468: nur Bildtakt, Bild unveraendert */

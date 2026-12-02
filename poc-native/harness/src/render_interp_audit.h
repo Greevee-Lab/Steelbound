@@ -10,7 +10,8 @@
  * Das Audit ordnet jedem Draw eines Zwischenbilds eine Kategorie und je Eingabe einen Status zu:
  *   '-' nicht vorhanden, '=' in N-1 und N gleich (nichts zu tun), 'L' wechselt und wird zur Phase t interpoliert,
  *   'H' wechselt und wird bewusst aus Tick N gehalten (Begruendung je Fall, siehe ia_allowed), 'N' neu (kein Partner),
- *   'T' wechselt und springt im Spieltakt (ungewollt; das Audit schlaegt an).
+ *   'T' wechselt und springt im Spieltakt (ungewollt; das Audit schlaegt an),
+ *   'K' (W619, nur VSC) Kamera-Register c98..c101 aus der angezeigten Kamera abgeleitet (Regel R4), uebrige wie 'L'.
  * Genutzt von render_interp_audit.c (Laufzeit) und render_selftest.c ("INTERPAUDIT"). */
 #ifndef RENDER_INTERP_AUDIT_H
 #define RENDER_INTERP_AUDIT_H
@@ -37,8 +38,8 @@ static const char *const k_ia_kat[IA_K_N] = {
 enum { IA_IN_GEO = 0, IA_IN_VSC, IA_IN_PSC, IA_IN_ATTR, IA_IN_FX, IA_IN_N };
 static const char *const k_ia_in[IA_IN_N] = { "geo", "vsc", "psc", "attr", "fx" };
 
-enum { IA_S_NA = 0, IA_S_SAME, IA_S_LERP, IA_S_HOLD, IA_S_NEW, IA_S_TAKT, IA_S_N };
-static const char k_ia_s[IA_S_N] = { '-', '=', 'L', 'H', 'N', 'T' };
+enum { IA_S_NA = 0, IA_S_SAME, IA_S_LERP, IA_S_HOLD, IA_S_NEW, IA_S_TAKT, IA_S_KAM, IA_S_N };
+static const char k_ia_s[IA_S_N] = { '-', '=', 'L', 'H', 'N', 'T', 'K' };
 
 /* Positivliste: welche Kategorie/Eingabe darf 'T' (im Takt springen) zeigen? Heute keine: jede Stelle ist entweder
  * interpoliert ('L') oder mit Begruendung gehalten ('H'). Gehalten (definiert):
@@ -85,34 +86,6 @@ static int ia_reg_kind(const float a[4], const float b[4])
     return d <= 0.5f * s + 1e-6f ? IA_R_LERP : IA_R_JUMP;
 }
 
-/* Mit Verlauf (p = dasselbe Register in Tick N-2, NULL = unbekannt): ein "Sprung" nach ia_reg_kind ist oft nur ein
- * Wert, der gleichmaessig durch 0 laeuft (Verschiebung, Matrixeintrag bei Drehung). Ist der Schritt N-1 -> N je
- * Komponente nah am Schritt N-2 -> N-1 (|dn - dp| <= 0,5 max(|dn|, |dp|) + 1e-6 s), ist der Verlauf gleichmaessig und
- * das Register interpolierbar (IA_R_HLERP). Wrap (0,9 -> 0,95 -> 0,05), Schalter aus der Ruhe (1 -> 1 -> -1) und
- * Ganzzahl-Bits bleiben gehalten. */
-#define IA_R_HLERP 4
-#define IA_R_OWN 5 /* W594 Konstanten-Partner per Referenz: Register nicht bitgleich mit der Referenz (draw-eigen) -> halten */
-#define IA_LERPK(k) ((k) == IA_R_LERP || (k) == IA_R_HLERP)
-static int ia_reg_kind3(const float *p, const float a[4], const float b[4])
-{
-    int k, r = ia_reg_kind(a, b);
-    float s = 0.0f;
-    if (r != IA_R_JUMP || !p) { return r; }
-    for (k = 0; k < 4; k++) {
-        unsigned u;
-        memcpy(&u, &p[k], 4);
-        if ((u & 0x7F800000u) == 0x7F800000u) { return r; }
-        if (fabsf(a[k]) > s) { s = fabsf(a[k]); }
-        if (fabsf(b[k]) > s) { s = fabsf(b[k]); }
-    }
-    for (k = 0; k < 4; k++) {
-        const float dp = a[k] - p[k], dn = b[k] - a[k];
-        const float m = fabsf(dp) > fabsf(dn) ? fabsf(dp) : fabsf(dn);
-        if (fabsf(dn - dp) > 0.5f * m + 1e-6f * s) { return r; }
-    }
-    return IA_R_HLERP;
-}
-
 /* Ein Register zur Phase t: interpolierbar -> a + t (b - a), sonst b (Tick N). Rueckgabe wie ia_reg_kind. */
 static int ia_reg_phase(float out[4], const float a[4], const float b[4], float t)
 {
@@ -125,15 +98,14 @@ static int ia_reg_phase(float out[4], const float a[4], const float b[4], float 
 /* Fenster aus n Registern zur Phase t (Ziel darf nicht ueberlappen). Rueckgabe: Bit 0 = mindestens ein Register
  * interpoliert, Bit 1 = mindestens eines gehalten (Ganzzahl/Sprung); *nl/*nh = Anzahl. skip = Register, die immer
  * aus Tick N kommen (-1 = keins, PS: 23 Flags als uint). */
-static int ia_win_phase3(float *out, const float *p, const float *a, const float *b, unsigned n, float t, int skip,
-                         unsigned *nl, unsigned *nh)
+static int ia_win_phase(float *out, const float *a, const float *b, unsigned n, float t, int skip, unsigned *nl, unsigned *nh)
 {
     unsigned r, l = 0, h = 0;
     for (r = 0; r < n; r++) {
         int k, c;
         if ((int)r == skip) { memcpy(out + r * 4u, b + r * 4u, 16); if (memcmp(a + r * 4u, b + r * 4u, 16)) { h++; } continue; }
-        k = ia_reg_kind3(p ? p + r * 4u : NULL, a + r * 4u, b + r * 4u);
-        if (IA_LERPK(k)) {
+        k = ia_reg_kind(a + r * 4u, b + r * 4u);
+        if (k == IA_R_LERP) {
             for (c = 0; c < 4; c++) { out[r * 4u + c] = a[r * 4u + c] + t * (b[r * 4u + c] - a[r * 4u + c]); }
             l++;
         } else {
@@ -144,17 +116,5 @@ static int ia_win_phase3(float *out, const float *p, const float *a, const float
     if (nl) { *nl = l; }
     if (nh) { *nh = h; }
     return (l ? 1 : 0) | (h ? 2 : 0);
-}
-static int ia_win_phase(float *out, const float *a, const float *b, unsigned n, float t, int skip, unsigned *nl, unsigned *nh)
-{
-    return ia_win_phase3(out, NULL, a, b, n, t, skip, nl, nh);
-}
-/* Shader-Gruppe (Konstanten-Partner per Gruppe, render_interp_audit.c ia_gtab_build): Maske m[r] = 1, solange Register r
- * im Fenster w bitgleich mit dem Fenster w0 des ersten Draws der Gruppe ist. Global = in allen Draws gleich (Kamera,
- * Licht, Nebel); nur solche Register laufen ueber die Gruppe zur Phase t, draw-eigene bleiben Tick N. */
-static void ia_glob_upd(unsigned char *m, const float *w, const float *w0, unsigned n)
-{
-    unsigned r;
-    for (r = 0; r < n; r++) { if (memcmp(w + r * 4u, w0 + r * 4u, 16)) { m[r] = 0; } }
 }
 #endif

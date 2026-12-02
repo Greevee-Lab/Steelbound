@@ -25,7 +25,10 @@
 #include "sb_lang.h" /* W142 L10N */
 #include "sb_watermark.h" /* PO: sb_version_str fuer W222 */
 #include "sb_overlay.h"
+#include "sb_cfgline.h" /* W664: Zeilenregel der cfg-Schreiber */
 #include "overlay_style.h" /* W461 OVERLAY-CORE */
+#include "overlay_authentic.h" /* W612 SKIN-AUTHENTIC: Stil "Original game" */
+#include "ovs_gameart.h"       /* W612: Menueton-Arten */
 #include "sb_perfhud.h" /* W122: Test-Aktion PHUDPOS */
 #include "sb_nethud.h" /* W374: Test-Aktionen NHUD/NHUDPOS */
 #include "sb_remaster.h"
@@ -43,6 +46,9 @@
 #include "sb_origview.h" /* W278 ORIG-FLAG: Umschalttaste, EXP-Markierung */
 #include "sb_origflag.h"
 #include "sb_ovl_loclock.h" /* W416 LOC-ESC-MENU: in LoC wirkungslose Zeilen */
+#include "sb_monq_sharp.h" /* W676 MONQ-SHARP: Grau-Regel des Schalters (wie der Launcher) */
+#include "render_interp_grain.h" /* W683 GRAIN-CLOCK: Stufen des Korn-Takts (IP_GRAIN_CLOCK_*) */
+#include "sb_view.h" /* W595 VIEW-DIST */
 #include <stdlib.h>
 #include <ctype.h> /* W195: toupper (Test-Hook KDN=/KUP=) */
 #include <wchar.h>
@@ -100,8 +106,8 @@ enum {
     OI_STICKAIM, OI_STICKSENS,
     /* W242 VR-SHELL: Seite "VR" dunkle Huelle + Rand-Vignette */
     OI_VRSHELL, OI_VRVIG,
-    /* W240 FX-EXPERIMENTAL: Seite "Experimental" (OV_PAGE_XP) */
-    OI_XWIRE, OI_XVAPOR,
+    /* W240 FX-EXPERIMENTAL (W666: Gruppe "Extras"): Drahtgitter + Look (Aus/Vaporwave/PS2/Game Boy, vorher Vaporwave-Schalter) */
+    OI_XWIRE, OI_XLOOK,
     OI_CHIDE, /* W268 COCKPIT-HIDE: Cockpit ausblenden (Seite "Shader 2", nach Breite) */
     /* W291 ESC-REWORK: Sammelregler (setzen vorhandene Schluessel gemeinsam), Klappzeile, Aktionen, Info */
     OI_SMON, OI_STEX, OI_SLIGHT, OI_SSHADOW, OI_SBLOOM, OI_SGLOW, OI_SLOOK,
@@ -117,7 +123,21 @@ enum {
     OI_SHSUN, /* W466 LOC-ENHANCED-2: Sonnen-/Schattenkontrast (Gruppe Welt, Erweitert, nur LoC, wirkt sofort) */
     OI_OVLSCHEME, /* W564b: Farbschema Default/PRF/HSD/RB/JAR/Auto (Gruppe Anzeige, nach Overlay-Stil, wirkt sofort) */
     OI_OVLSKIN, /* W564 OVERLAY-SKIN: Overlay-Stil Steelbound / Steel Battalion / Chromatic (Gruppe Anzeige, wirkt sofort) */
+    /* W580/W589 SB-FX (Gruppe "Modern (Experimental)", nur Steel Battalion; Reihenfolge = Label-Tabelle) */
+    OI_MGLASS, OI_ANISO, OI_WAO, OI_FXGLOW, OI_FXPLIGHT, OI_SHQ, OI_WRAYS, OI_WHFOG, OI_FXHAZE, OI_WDETAIL,
     OI_MGLOW, /* W588 LOC-MENU-GLOW-UI: Menue-Leuchten loc_menu_glow (Gruppe Welt, Erweitert, nur LoC, wirkt sofort) */
+    OI_MSAA, /* W592 EDGE-AA: MSAA aus/2x/4x/8x (Gruppe Effekte, nach Kantenglaettung, wirkt sofort) */
+    OI_AASS, /* W592 EDGE-AA: interne Aufloesung 100/150/200 % (Gruppe Effekte, wirkt nach Neustart) */
+    OI_MONQ, /* W596 MONQ-ESC: Monitor image monitor_quality (Gruppe Anzeige, nach Render scaling, wirkt nach Neustart) */
+    OI_VIEWD, OI_VIEWFOG, OI_SUNAZ, OI_SUNEL, /* W595 VIEW-DIST: Sichtweite (SB + LoC-Arcade), Nebel-Ende, Sonne (Gruppe Modern, wirkt sofort) */
+    OI_VIVID, /* W626 GFX-SIMPLE: Vivid-Schalter (Schnell, unter dem Preset; kein eigener Schluessel, wie der Launcher) */
+    /* W633 ESC-SIMPLE: wie die Launcher-Karte "Sound & volume" bzw. die Auswahl "Control layout" (gleiche Schluessel) */
+    OI_SOUND,   /* audio: Ton an/aus (aus = sofort stumm, ab dem naechsten Start ganz aus; an nach Start ohne Ton: nach Neustart) */
+    OI_HRTF,    /* audio_hrtf: Kopfhoerer (wie im Launcher nach Neustart) */
+    OI_PROFILE, /* input_profile: Steuerungsprofil mit lesbarem Namen (nach Neustart) */
+    OI_XFLICK,  /* W666 SB-EXTRAS: PS2-Halbbild-Flimmern (fx_retro_flicker, Gruppe Extras, nur bei PS2) */
+    OI_MSHARP,  /* W676 MONQ-SHARP: Sharp monitor image monitor_sharp (Gruppe Anzeige, unter Monitor image, wirkt sofort) */
+    OI_GCLOCK,  /* W683 GRAIN-CLOCK: Grain timing monitor_grain_clock (Gruppe Anzeige, unter Sharp monitor image, wirkt sofort) */
     OI_N
 };
 /* W291 ESC-REWORK: Gruppen statt Seiten (Namen und Reihenfolge wie die
@@ -126,29 +146,53 @@ enum {
  * "Als Standard speichern". Die Schnellseite enthaelt nur Verknuepfungen auf
  * Zeilen anderer Gruppen (Ausnahme: Preset). VR nur bei VR, Debug nur mit
  * Alpha-Tools (esc_debug) oder aktivem Spass-Effekt. */
-enum { OG_QUICK, OG_GAME, OG_DISP, OG_CKP, OG_WORLD, OG_FX, OG_COLOR, OG_TEX, OG_AUDIO, OG_VR, OG_DEBUG, OG_N };
+/* W633 ESC-SIMPLE (#164, Nutzer 30.11.): Standard ist ein schlankes Menue mit vier Gruppen hinter den bisherigen
+ * (OG_S_*, Begriffe wie die Launcher-Seiten): Grafik (Preset + Vivid), Anzeige (Bildrate, Breitbild-Raender), Ton
+ * (wie die Karte "Sound & volume") und Steuerung (Profil, Maus-Empfindlichkeit); VR bleibt sichtbar, solange VR laeuft.
+ * Die Zeilen sind Verknuepfungen wie "Schnell" (Heimat in den bisherigen Gruppen). Alle bisherigen Gruppen samt
+ * Feinreglern, Debug/Spass-Effekten und "Als Standard speichern" zeigt nur der versteckte Schalter esc_advanced=1. */
+enum { OG_QUICK, OG_GAME, OG_DISP, OG_CKP, OG_WORLD, OG_FX, OG_COLOR, OG_TEX, OG_AUDIO, OG_MODERN, OG_VR, OG_DEBUG,
+       OG_S_GFX, OG_S_DISP, OG_S_AUDIO, OG_S_CTRL, OG_EXTRAS, OG_N };
+/* W666 SB-EXTRAS: Gruppe "Extras" (nur Steel Battalion, in beiden Ansichten, Heimat ihrer Zeilen; wie die Launcher-Seite) */
+#define OG_S_END OG_EXTRAS /* schlanke Gruppen: OG_S_GFX .. OG_S_END - 1 */
+#define OV_GRP_SIMPLE(g) ((g) >= OG_S_GFX && (g) < OG_S_END)
+#define OG_NADV OG_S_GFX /* Gruppen der Ansicht esc_advanced=1 (Reihenfolge und Masse wie vor W633) */
 #define OV_NPAGES OG_N
-static const short kOgQuick[] = { OI_PRESET, OI_FPS, OI_WINMODE, OI_CHIDE, OI_SMON, OI_STEX };
-static const short kOgGame[] = { OI_NETMODE, OI_NETPANEL, OI_LOBBYWIDGET, OI_ALLY, OI_ASSIST, OI_AUTOGEAR, OI_MMODE, OI_MSENS, OI_STICKAIM, OI_STICKSENS }; /* + W424, W447, W453, W460; W546 (#136): Spiel-Optionen (Netz, Verbuendete) vor der Steuerung */
+static const short kOgQuick[] = { OI_PRESET, OI_VIVID, OI_FPS, OI_WINMODE, OI_CHIDE, OI_SMON, OI_STEX }; /* W626: + Vivid */
+static const short kOgGame[] = { OI_NETMODE, OI_NETPANEL, OI_LOBBYWIDGET, OI_ALLY, OI_ASSIST, OI_AUTOGEAR, OI_PROFILE, OI_MMODE, OI_MSENS, OI_STICKAIM, OI_STICKSENS }; /* + W424, W447, W453, W460; W546 (#136): Spiel-Optionen (Netz, Verbuendete) vor der Steuerung; W633: Profil */
 static const short kOgGameA[] = { OI_SBCMOUSE, OI_MPAUSE, OI_SAVELOCK, OI_SLCOMMIT };
-static const short kOgDisp[] = { OI_FPS, OI_WINMODE, OI_RES, OI_RTS, OI_EDGE, OI_OVLSKIN, OI_OVLSCHEME }; /* + W564, W564b */
+static const short kOgDisp[] = { OI_FPS, OI_WINMODE, OI_RES, OI_RTS, OI_MONQ, OI_MSHARP, OI_GCLOCK, OI_EDGE, OI_OVLSKIN, OI_OVLSCHEME }; /* + W564, W564b; W676; W683 */
 static const short kOgDispA[] = { OI_EDGEW, OI_EDGES, OI_CPERSP, OI_CPANINI, OI_CWIDTH, OI_VRON }; /* Breitbild wie Launcher */
 static const short kOgCkp[] = { OI_CHIDE, OI_MONVIEW, OI_SMON }; /* + W319 */
 static const short kOgCkpA[] = { OI_GRAIN, OI_GLITCH, OI_LABEL, OI_RPLABEL, OI_RPLOGO, OI_WMMEDIA }; /* Korn/Stoerung unter Monitor-Effekt; + W290 */
-static const short kOgWorld[] = { OI_SHADING, OI_SLIGHT, OI_SSHADOW, OI_FOG, OI_SBLOOM, OI_SGLOW };
+static const short kOgWorld[] = { OI_SHADING, OI_SLIGHT, OI_SSHADOW, OI_VIEWD, OI_FOG, OI_SBLOOM, OI_SGLOW }; /* W626: Sichtweite (wie Launcher) */
 static const short kOgWorldA[] = { OI_EXPO, OI_TONE, OI_WGAM, OI_WCON, OI_LWORLD, OI_LCKP, OI_CLIGHT, OI_CGLOW, OI_CSPILL,
                                    OI_BLOOM, OI_BTHR, OI_SHSUN, OI_MGLOW }; /* Schatten: Sammelregler ist die Einstellung (wie Launcher); W466; W588 */
-static const short kOgFx[] = { OI_FXPRESET, OI_AA, OI_SSAO, OI_WSHARP };
-static const short kOgFxA[] = { OI_FXSOFT, OI_FXEMB, OI_FXLIGHT, OI_FXLCKP, OI_FXIP, OI_FOCUS, OI_RPFX }; /* + W299 */
+static const short kOgFx[] = { OI_FXPRESET, OI_AA, OI_MSAA, OI_AASS, OI_SSAO, OI_WSHARP }; /* W592 */
+static const short kOgFxA[] = { OI_FXSOFT, OI_FXEMB, OI_FXLIGHT, OI_FXLCKP, OI_FXIP, OI_RPFX }; /* + W299; W595: OI_FOCUS -> Modern */
 static const short kOgColor[] = { OI_SLOOK };
 static const short kOgColorA[] = { OI_CSAT, OI_CTEMP, OI_CLIFT, OI_CGAM, OI_CGAIN };
 static const short kOgTex[] = { OI_STEX, OI_TEXINFO };
 /* W303 AUDIO-VOLUME: Gruppe "Ton" (Launcher "Ton & Extras"); hinter Texturen, damit die Seitenleisten-
  * Indizes der Test-Hooks (MTAB2 = Anzeige) gleich bleiben. Lautstaerke ist neutral (kein Kolben). */
-static const short kOgAudio[] = { OI_VOLM, OI_VOLMU, OI_VOLSFX, OI_VOLVOX };
+static const short kOgAudio[] = { OI_SOUND, OI_HRTF, OI_VOLM, OI_VOLMU, OI_VOLSFX, OI_VOLVOX }; /* W633: + Ton an, Kopfhoerer */
+/* W580/W589 SB-FX: Gruppe "Modern (Experimental)" (nur Steel Battalion, in LoC ausgeblendet); hinter Ton und vor VR/Debug.
+ * Die Seitenleisten-Indizes der Test-Hooks (MTAB2 = Anzeige) bleiben gleich; nur VR/Debug ruecken um 1 (kein Hook nutzt sie). */
+/* W595: Sichtweite + Nebel-Ende + Sonne vorn; Original-Weichheit (world_focus, bisher Effekte > Erweitert) als Gegenstueck
+ * zur Schaerfe der Modern-Optionen (Nutzer 29.11.). In LoC bleibt nur die Sichtweite (Arcade-Lobbys), Rest ausgeblendet. */
+static const short kOgModern[] = { OI_VIEWFOG, OI_SUNAZ, OI_FOCUS, OI_MGLASS, OI_ANISO, OI_WAO, OI_FXGLOW,
+                                   OI_FXPLIGHT, OI_SHQ, OI_WRAYS, OI_WHFOG, OI_FXHAZE, OI_WDETAIL };
+static const short kOgModernA[] = { OI_SUNEL };
 static const short kOgVr[] = { OI_VRPRESET, OI_VRREC, OI_VRSEAT, OI_VRFWD, OI_VRSCALE, OI_VRMIRROR };
 static const short kOgVrA[] = { OI_VRIPD, OI_VRPREV, OI_VRRES, OI_VRHZ, OI_VRWORLD, OI_VRSHADE, OI_VRSHELL, OI_VRVIG };
-static const short kOgDebug[] = { OI_XWIRE, OI_XVAPOR, OI_VQASYNC, OI_ABCMP, OI_FXCMP };
+static const short kOgDebug[] = { OI_VQASYNC, OI_ABCMP, OI_FXCMP }; /* W666: Spass-Effekte -> Extras */
+static const short kOgExtras[] = { OI_XWIRE, OI_XLOOK, OI_XFLICK }; /* W666 SB-EXTRAS */
+/* W633 ESC-SIMPLE: schlanke Gruppen (Verknuepfungen; Raender-Verlauf erscheint bei "Fade out" wie in Anzeige) */
+static const short kOgSGfx[] = { OI_PRESET, OI_VIVID, OI_MONQ, OI_MSHARP, OI_GCLOCK }; /* Nutzer 2.12.: Monitorbild (5 Stufen) + Sharp wie Launcher Graphics; W683: + Grain timing */
+static const short kOgSDisp[] = { OI_FPS, OI_EDGE };
+static const short kOgSDispA[] = { OI_EDGEW, OI_EDGES }; /* nur nach oben geholt (Fade out), nie als "Erweitert" */
+static const short kOgSAudio[] = { OI_SOUND, OI_HRTF, OI_VOLM, OI_VOLMU, OI_VOLSFX, OI_VOLVOX };
+static const short kOgSCtrl[] = { OI_PROFILE, OI_MSENS };
 #define OG_ROWS(a) a, (int)(sizeof a / sizeof a[0])
 typedef struct {
     const char *key, *log; /* Sprachschluessel, Logname */
@@ -166,8 +210,15 @@ static const ov_grp_t kOvGrp[OG_N] = {
     { "ovl.grp_color", "Farbe", OG_ROWS(kOgColor), OG_ROWS(kOgColorA), 1 },
     { "ovl.grp_tex", "Texturen", OG_ROWS(kOgTex), NULL, 0, 1 },
     { "ovl.grp_audio", "Ton", OG_ROWS(kOgAudio), NULL, 0, 1 }, /* W303: "Auf Original" = alle 100 % */
+    { "ovl.grp_modern", "Modern", OG_ROWS(kOgModern), OG_ROWS(kOgModernA), 1 }, /* W580/W589 */
     { "ovl.grp_vr", "VR", OG_ROWS(kOgVr), OG_ROWS(kOgVrA), 0 },
     { "ovl.grp_debug", "Debug", OG_ROWS(kOgDebug), NULL, 0, 1 },
+    /* W633: Namen wie die Launcher-Seiten bzw. die Tonkarte (gemeinsame Sprachschluessel) */
+    { "gui.page_graphics", "Grafik (einfach)", OG_ROWS(kOgSGfx), NULL, 0, 0 },
+    { "gui.page_display", "Anzeige (einfach)", OG_ROWS(kOgSDisp), OG_ROWS(kOgSDispA), 0 },
+    { "gui.audio_card", "Ton (einfach)", OG_ROWS(kOgSAudio), NULL, 0, 0 },
+    { "gui.page_controls", "Steuerung (einfach)", OG_ROWS(kOgSCtrl), NULL, 0, 0 },
+    { "ovl.grp_extras", "Extras", OG_ROWS(kOgExtras), NULL, 0, 1 }, /* W666: Zeile "Alles aus" */
 };
 static int g_ov_adv[OG_N];              /* W291: "Erweitert" je Gruppe aufgeklappt (Sitzung) */
 #define OV_MAXROWS 40
@@ -201,7 +252,9 @@ static int g_ov_auto;                   /* W223: 1 = Monitor (auto) gewaehlt */
 static int g_ov_fps_pend;               /* 1 = Wechsel am Present-Ende faellig */
 static volatile LONG g_ov_mon_hz;       /* W309: letzte bekannte Rate des Spielmonitors (0 = unbekannt) */
 static int g_ov_winmode;                /* Darstellung (nach Neustart) */
-static int g_ov_label0;                  /* W153: hud_label_avoid beim Start ("*" bei Abweichung) */
+static int g_ov_mq0 = 0;                 /* W596: monitor_quality beim Start (Marke nach Neustart) */
+static int g_ov_ss0 = 100;               /* W592: aa_ss beim Start (Marke "nach Neustart") */
+static int g_ov_label0;                /* W153: hud_label_avoid beim Start ("*" bei Abweichung) */
 static int g_ov_avail;                  /* HD-Paket: 1 = x2, 2 = x4 */
 static int g_ov_dirty = 1;              /* Panel neu zeichnen */
 static ULONGLONG g_ov_sl_arm;           /* W190: "Uebernehmen" scharf bis (zweites ENTER bestaetigt) */
@@ -317,7 +370,7 @@ enum { OA_KEY, OA_SHOT, OA_FOCUS1, OA_FOCUS0, OA_LOG, OA_PHUDPOS, OA_TOAST, /* W
        OA_MODS, /* W559: Zusatztasten fuer den Tastenabgleich vorgeben (SHIFT1/SHIFT0) */
        OA_SCHEME, /* W564b TEST: Farbschema setzen (SCHEME=0..5) */
        OA_SKIN }; /* W564 TEST: Overlay-Stil setzen (SKIN=0|1|2, Bildbelege aller Skins in einem Lauf) */
-static ov_step_t g_ov_steps[160]; /* W193: 96 -> 160 (Pause-Live-Belege) */
+static ov_step_t g_ov_steps[640]; /* W193: 96 -> 160 (Pause-Live-Belege); W631: -> 640 (100 Preset-Wechsel je Lauf) */
 static int g_ov_nsteps, g_ov_step, g_ov_test_parsed;
 static unsigned g_ov_mission_f[8];      /* Startbild der k-ten Mission (fuer mN / mK.N) */
 static int g_ov_nmission, g_ov_in_mission;
@@ -389,6 +442,17 @@ static int ov_clamp(int v, int lo, int hi)
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
+/* W592: Index des Tabellenwerts, der v am naechsten liegt (unbekannte cfg-Werte landen auf einer gueltigen Stufe) */
+static int ov_idx_of(const int *tab, int n, int v)
+{
+    int k, best = 0, bd = 1 << 30;
+    for (k = 0; k < n; k++) {
+        int d = tab[k] > v ? tab[k] - v : v - tab[k];
+        if (d < bd) { bd = d; best = k; }
+    }
+    return best;
+}
+
 /* ---- W416 LOC-ESC-MENU: Zeilen ohne Wirkung in Line of Contact ----
  * Grund je cfg-Schluessel in sb_ovl_loclock.h (gleiche Gruende wie der Launcher, W402). Gesperrte Zeilen sind
  * grau und nicht bedienbar (ov_enabled), zeigen "nur Steel Battalion" statt des Werts und den Grund in der
@@ -450,7 +514,8 @@ static int ov_grp_loc_hidden_ex(int g, int loc, int wide)
 {
     const ov_grp_t *gp = &kOvGrp[g];
     int k, nl = 0;
-    if (!loc || g == OG_QUICK || g == OG_DEBUG) { return 0; }
+    if (!loc || g == OG_QUICK || g == OG_DEBUG || OV_GRP_SIMPLE(g)) { return 0; } /* W633: schlanke Gruppen gelten in beiden Spielen */
+    if (g == OG_EXTRAS) { return 1; } /* W666: Extras nur Steel Battalion */
     for (k = 0; k < gp->nmain + gp->nadv; k++) {
         int i = k < gp->nmain ? gp->main[k] : gp->adv[k - gp->nmain];
         char key[40];
@@ -461,21 +526,68 @@ static int ov_grp_loc_hidden_ex(int g, int loc, int wide)
     return nl > 0;
 }
 
+static int ov_row_avail(int i);
 /* W291 ESC-REWORK: Gruppe sichtbar? VR nur bei VR (oder ausstehendem VR-Start),
  * Debug nur mit Alpha-Tools (Launcher -> esc_debug) oder solange ein
  * Spass-Effekt an ist (sonst waere er unsichtbar eingeschaltet). */
+/* W633 ESC-SIMPLE: 1 = schlankes Menue (Standard), 0 = alle bisherigen Gruppen (esc_advanced=1) */
+static int ov_simple(void)
+{
+    return !g_cfg.esc_advanced;
+}
+
+/* W666 SB-EXTRAS: Look der Zeile "Look" (0 Aus, 1 Vaporwave, 2 PS2, 3 Game Boy); fx_retro hat Vorrang (wie render_post.c) */
+static int ov_xlook(void)
+{
+    return g_cfg.fx_retro > 0 ? (g_cfg.fx_retro >= 2 ? 3 : 2) : (g_cfg.fx_vaporwave ? 1 : 0);
+}
+
 static int ov_grp_vis(int g)
 {
     if (g_sba_loc && g >= 0 && g < OG_N && ov_grp_loc_hidden_ex(g, 1, ov_loc_wide())) { return 0; } /* W416 */
-    if (g == OG_VR) { return g_cfg.vr_enable || g_ov_vr == 1; }
-    if (g == OG_DEBUG) { return g_cfg.esc_debug || g_cfg.fx_wireframe || g_cfg.fx_vaporwave; }
+    if (g == OG_VR) { return g_cfg.vr_enable || g_ov_vr == 1; } /* W633: auch im schlanken Menue (Brille auf, kein Launcher) */
+    if (g == OG_EXTRAS) { /* W666: beide Ansichten (nur SB, s. oben); ohne verfuegbare Zeile (VR) unsichtbar */
+    } else if (OV_GRP_SIMPLE(g)) { /* W633: schlanke Gruppen nur ohne esc_advanced */
+        if (!ov_simple()) { return 0; }
+    } else if (ov_simple()) {
+        return 0; /* W633: bisherige Gruppen (auch Debug und Spass-Effekte) nur mit esc_advanced=1 */
+    }
+    if (g == OG_DEBUG) { return g_cfg.esc_debug; } /* W666: Spass-Effekte stehen in Extras (immer erreichbar) */
+    if (g > OG_QUICK && g < OG_N) { /* W626: Gruppe ohne verfuegbare Zeile (nur ausgeblendete Feinregler) -> unsichtbar */
+        const ov_grp_t *gp = &kOvGrp[g];
+        int k, n = 0;
+        for (k = 0; k < gp->nmain + gp->nadv; k++) { n += ov_row_avail(k < gp->nmain ? gp->main[k] : gp->adv[k - gp->nmain]); }
+        if (!n) { return 0; }
+    }
     return g >= 0 && g < OG_N;
+}
+
+/* W626 GFX-SIMPLE (Nutzer 30.11., #171): Das ESC-Menue zeigt nur, was der Launcher bietet. Die Feinregler ohne
+ * Gegenstueck im Launcher (Gruppen Modern und Farbe, Licht-/Bloom-/Leuchten-/Nebel-Sammelregler, Welt-Feinregler,
+ * SSAO, Nachschaerfen, Einzel-Effekte) sind ausgeblendet - Code, Heimat (OVERLAY check) und Werte bleiben, sichtbar
+ * erst wieder, wenn diese Liste kuerzer wird. Gruppen ohne sichtbare Zeile verschwinden (ov_grp_vis).
+ * W633: Seit dem schlanken Menue gilt die Liste nur dort; esc_advanced=1 (Tester) zeigt alle Feinregler wieder. */
+static int ov_row_fine(int i)
+{
+    switch (i) {
+    case OI_SLIGHT: case OI_FOG: case OI_SBLOOM: case OI_SGLOW:
+    case OI_EXPO: case OI_TONE: case OI_WGAM: case OI_WCON: case OI_LWORLD: case OI_LCKP: case OI_CLIGHT: case OI_CGLOW:
+    case OI_CSPILL: case OI_BLOOM: case OI_BTHR: case OI_SHSUN:
+    case OI_SSAO: case OI_WSHARP: case OI_FXSOFT: case OI_FXEMB: case OI_FXLIGHT: case OI_FXLCKP: case OI_FXIP: case OI_RPFX:
+    case OI_SLOOK: case OI_CSAT: case OI_CTEMP: case OI_CLIFT: case OI_CGAM: case OI_CGAIN:
+    case OI_VIEWFOG: case OI_SUNAZ: case OI_SUNEL: case OI_FOCUS:
+        return 1;
+    default:
+        return i >= OI_MGLASS && i <= OI_WDETAIL;
+    }
 }
 
 /* W291: Zeile unter den gegebenen Umstaenden vorhanden (Controller-Zeile nur mit sbc_usb). */
 static int ov_row_avail(int i)
 {
+    if (ov_row_fine(i) && ov_simple()) { return 0; } /* W626; W633: mit esc_advanced=1 wieder alle Feinregler */
     if (i == OI_NETMODE || i == OI_NETPANEL || i == OI_LOBBYWIDGET || i == OI_SHSUN || i == OI_MGLOW) { return g_sba_loc; } /* W447/W453/W460/W466/W588: nur in Line of Contact */
+    if ((i >= OI_MGLASS && i <= OI_WDETAIL) || i == OI_VIEWFOG || i == OI_SUNAZ || i == OI_SUNEL) { return !g_sba_loc; } /* + W595 */ /* W580/W589: nur Steel Battalion (Gruppe in LoC ohnehin ausgeblendet) */
     return i != OI_SBCMOUSE || g_cfg.sbc_usb;
 }
 
@@ -497,12 +609,23 @@ static int ov_grp_nadv(int g)
 
 /* W291: sichtbare Zeilen der aktuellen Gruppe neu aufbauen (billig, je Aufruf):
  * Hauptzeilen, "Erweitert" (+ Feinregler, wenn aufgeklappt), Aktionen. */
+/* W633: erste sichtbare Gruppe (Rueckfall, wenn die gewaehlte verschwindet; schlank: Grafik, sonst Schnell) */
+static int ov_grp_first(void)
+{
+    int g;
+    for (g = 0; g < OG_N; g++) {
+        if (ov_grp_vis(g)) { return g; }
+    }
+    return OG_QUICK;
+}
+
 static void ov_rows_build(void)
 {
     static int s_page = -1;
     const ov_grp_t *gp;
-    int k, n = 0, prev;
-    if (g_ov_page < 0 || g_ov_page >= OG_N || !ov_grp_vis(g_ov_page)) { g_ov_page = OG_QUICK; }
+    int k, n = 0, prev, simple_grp;
+    if (g_ov_page < 0 || g_ov_page >= OG_N || !ov_grp_vis(g_ov_page)) { g_ov_page = ov_grp_first(); }
+    simple_grp = OV_GRP_SIMPLE(g_ov_page); /* W633: ohne "Erweitert", "Auf Original" und "Als Standard speichern" */
     /* W296: gewaehlte Zeile derselben Gruppe merken (Verlauf erscheint/verschwindet mit "Fade out") */
     prev = (g_ov_page == s_page && g_ov_sel >= 0 && g_ov_sel < g_ov_nrv) ? g_ov_rv[g_ov_sel] : -1;
     s_page = g_ov_page;
@@ -516,7 +639,7 @@ static void ov_rows_build(void)
             }
         }
     }
-    if (ov_grp_nadv(g_ov_page) > 0) {
+    if (!simple_grp && ov_grp_nadv(g_ov_page) > 0) {
         g_ov_rv[n++] = OI_ADV;
         if (g_ov_adv[g_ov_page]) {
             for (k = 0; k < gp->nadv && n < OV_MAXROWS; k++) {
@@ -525,7 +648,7 @@ static void ov_rows_build(void)
         }
     }
     if (gp->reset && n < OV_MAXROWS) { g_ov_rv[n++] = OI_RESET; }
-    if (n < OV_MAXROWS) { g_ov_rv[n++] = OI_SAVE; }
+    if (!ov_simple() && n < OV_MAXROWS) { g_ov_rv[n++] = OI_SAVE; } /* W633: schlank speichert beim Verlassen selbst */
     g_ov_nrv = n;
     if (prev >= 0 && (g_ov_sel >= n || g_ov_rv[g_ov_sel] != prev)) { /* W296: Auswahl folgt der Zeile */
         for (k = 0; k < n; k++) {
@@ -563,6 +686,116 @@ static int ov_hd_scale(void)
     return g_cfg.hd_scale == 2 ? 2 : 4;
 }
 
+/* ---- W633 ESC-SIMPLE: Ton, Kopfhoerer, Steuerungsprofil (gleiche Schluessel und Begriffe wie der Launcher) ----
+ * Ton: Start mit Ton -> "Aus" schaltet sofort stumm (Mischer, g_au_user_mute) und speichert audio=0, damit der
+ * naechste Start ganz ohne Ton laeuft; "An" hebt das auf. Start ohne Ton -> "An" wirkt nach Neustart.
+ * Kopfhoerer und Profil wirken wie im Launcher erst beim naechsten Start (Ausgabegeraet bzw. Belegung entstehen beim
+ * Start; ein Profilwechsel mitten im Spiel gaebe haengende Tasten/Gaenge). */
+extern volatile long g_au_user_mute;     /* audio_mix.c */
+static int g_ov_snd = -1, g_ov_snd0 = 1; /* gewaehlter Ton (-1 = noch nicht gelesen) / Ton beim Start */
+static int g_ov_hrtf = -1;               /* gewaehlte Kopfhoerer (-1 = noch nicht gelesen) */
+static char g_ov_prof[64];               /* gewaehltes Profil (nur gueltig mit g_ov_prof_set) */
+static int g_ov_prof_set;
+
+static void ov_snd_init(void)
+{
+    if (g_ov_snd >= 0) { return; }
+    g_ov_snd0 = g_cfg.audio ? 1 : 0;
+    g_ov_snd = g_ov_snd0;
+    g_ov_hrtf = g_cfg.audio_hrtf ? 1 : 0;
+}
+
+static const char *ov_prof_cur(void)
+{
+    return g_ov_prof_set ? g_ov_prof : g_cfg.input_profile;
+}
+
+/* Profile wie der Launcher (lctrl_input_profiles: <Client>/profiles/*.ini) - hier CWD und Exe-Ordner wie
+ * imap_profile_load -, dazu die auch ohne Datei ladbaren Namen; alphabetisch, ohne Doppelte. W636: keine eingebaute
+ * Legacy-Belegung mehr (leer/"(Legacy)" ist schon beim cfg-Lesen default_full). */
+static int ov_prof_list(char names[][64], int max)
+{
+    static const char *const kBuiltin[] = { "keyboard_default", "xbox_pad_default" }; /* imap_profile_builtin (ohne Datei) */
+    char dirs[2][400], pat[440], exe[400], *sep;
+    const char *cur = ov_prof_cur();
+    int n = 0, d, i, j, have_cur = 0;
+    WIN32_FIND_DATAA fd;
+    strcpy_s(dirs[0], sizeof dirs[0], "profiles");
+    dirs[1][0] = 0;
+    if (GetModuleFileNameA(NULL, exe, sizeof exe) && ((sep = strrchr(exe, '\\')) != NULL || (sep = strrchr(exe, '/')) != NULL)) {
+        *sep = 0;
+        _snprintf_s(dirs[1], sizeof dirs[1], _TRUNCATE, "%s\\profiles", exe);
+    }
+    for (d = 0; d < 2; d++) {
+        HANDLE h;
+        if (!dirs[d][0]) { continue; }
+        _snprintf_s(pat, sizeof pat, _TRUNCATE, "%s\\*.ini", dirs[d]);
+        h = FindFirstFileA(pat, &fd);
+        if (h == INVALID_HANDLE_VALUE) { continue; }
+        do {
+            size_t len = strlen(fd.cFileName);
+            int dup = 0;
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || len <= 4 || len - 4 >= 64 || n >= max) { continue; }
+            fd.cFileName[len - 4] = 0;
+            for (j = 0; j < n; j++) { dup |= _stricmp(names[j], fd.cFileName) == 0; }
+            if (!dup) { strcpy_s(names[n++], 64, fd.cFileName); }
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    for (i = 0; i < (int)(sizeof kBuiltin / sizeof kBuiltin[0]) && n < max; i++) {
+        int dup = 0;
+        for (j = 0; j < n; j++) { dup |= _stricmp(names[j], kBuiltin[i]) == 0; }
+        if (!dup) { strcpy_s(names[n++], 64, kBuiltin[i]); }
+    }
+    for (i = 0; i < n; i++) { have_cur |= _stricmp(names[i], cur) == 0; }
+    if (!have_cur && n < max) { strcpy_s(names[n++], 64, cur); } /* unbekannter Wert bleibt waehlbar */
+    for (i = 1; i < n; i++) { /* sortieren */
+        for (j = i; j > 0 && _stricmp(names[j - 1], names[j]) > 0; j--) {
+            char t[64];
+            strcpy_s(t, sizeof t, names[j]);
+            strcpy_s(names[j], 64, names[j - 1]);
+            strcpy_s(names[j - 1], 64, t);
+        }
+    }
+    return n;
+}
+
+/* Lesbarer Name wie im Launcher (ctrl_prof_disp, W632): mitgelieferte Profile uebersetzt, eigene "<Name> (own)",
+ * leer = Standardprofil (W636), unbekannt roh. */
+static void ov_prof_disp(const char *id, char *o, size_t cap)
+{
+    static const struct { const char *id, *key; } kN[] = {
+        { "default_full", "gui.prof_n_default_full" },
+        { "keyboard_default", "gui.prof_n_keyboard_default" },
+        { "xbox_pad_default", "gui.prof_n_xbox_pad_default" },
+    };
+    int i;
+    if (!id || !id[0]) { id = "default_full"; }
+    for (i = 0; i < (int)(sizeof kN / sizeof kN[0]); i++) {
+        if (_stricmp(id, kN[i].id) == 0) { strcpy_s(o, cap, LT(kN[i].key)); return; }
+    }
+    if (strncmp(id, "user_", 5) == 0 && id[5]) { _snprintf_s(o, cap, _TRUNCATE, LT("gui.prof_n_user"), id + 5); return; }
+    strcpy_s(o, cap, id);
+}
+
+static void ov_prof_change(int dir)
+{
+    char names[40][64];
+    int n = ov_prof_list(names, 40), k, k0 = 0;
+    const char *cur = ov_prof_cur();
+    char disp[160];
+    if (n <= 1) { return; }
+    for (k = 0; k < n; k++) {
+        if (_stricmp(names[k], cur) == 0) { k0 = k; break; }
+    }
+    k = (k0 + (dir > 0 ? 1 : n - 1)) % n;
+    strcpy_s(g_ov_prof, sizeof g_ov_prof, names[k]);
+    g_ov_prof_set = _stricmp(g_ov_prof, g_cfg.input_profile) != 0;
+    ov_prof_disp(names[k], disp, sizeof disp);
+    HLOG_I("OVERLAY: input_profile -> %s (%s, %s, f=%u)", names[k], disp,
+           g_ov_prof_set ? "nach Neustart" : "wie beim Start", g_present_no);
+}
+
 /* Zeile bedienbar? (gedimmte Zeilen ueberspringt die Auswahl nicht, aendern
  * sich aber nicht) */
 static int ov_enabled(int i)
@@ -577,10 +810,16 @@ static int ov_enabled(int i)
     case OI_RES: case OI_TEXINFO: return 0;
     case OI_STEX: return g_ov_avail != 0; /* W291: Texturen (Sammel) nur mit Paket */
     case OI_SLCOMMIT: return krnl_savelock_active(); /* W190: nur mit aktivem Schutz */
-    case OI_XWIRE: case OI_XVAPOR: return !g_cfg.vr_enable; /* W240: in VR gesperrt */
+    case OI_XWIRE: case OI_XLOOK: return !g_cfg.vr_enable; /* W240: in VR gesperrt */
+    case OI_XFLICK: return !g_cfg.vr_enable && g_cfg.fx_retro == 1; /* W666: nur beim PS2-Look */
+    case OI_MSHARP: return !sb_monq_focus_fixed(g_cfg.monitor_quality); /* W676: Stufen 2..4 sind schon scharf (wie Launcher) */
     case OI_CHIDE: return !g_cfg.vr_enable; /* W268: in VR gesperrt (flache Leinwand statt Cockpit) */
     case OI_MONVIEW: return !g_cfg.vr_enable; /* W319: in VR gesperrt */
     case OI_FPS: return !(g_sba_loc && !g_cfg.loc_interp); /* W323: LoC ohne Zwischenbilder -> fest 20 Hz (Original) */
+    case OI_VIVID: { /* W626: nicht bei Original (auch nicht bei Custom auf Basis Original) */
+        int q = sb_gfx_preset_match();
+        return sb_gp_col(q >= 0 ? q : sb_gfx_preset_base()) != SB_GP_ORIGINAL;
+    }
     default: return 1;
     }
 }
@@ -591,14 +830,24 @@ static int ov_effective(int i)
     if (ov_loc_lock(i)) { return 0; } /* W416 */
     switch (i) {
     case OI_FOG: case OI_WCON: case OI_WGAM: case OI_WSHARP: case OI_BLOOM:
-    case OI_EXPO: case OI_TONE: case OI_BTHR: case OI_LWORLD: case OI_LCKP: case OI_FOCUS: return g_cfg.shading != 0;
+    case OI_EXPO: case OI_TONE: case OI_BTHR: case OI_LWORLD: case OI_LCKP: return g_cfg.shading != 0;
+    case OI_FOCUS: return g_cfg.shading != 0 && !g_cfg.monitor_sharp; /* W676: Sharp monitor image ueberstimmt den Regler */
+    case OI_MSHARP: return g_cfg.shading != 0; /* W676: wie alle Monitor-Optionen nur mit Shading (W121) */
+    case OI_GCLOCK: /* W683: nur mit Zwischenbildern (sonst ist jedes Bild ein Spielbild) und Korn (SB: Monitor-Effekt + Korn > 0) */
+        return g_cfg.interp_fps != 0 && !(g_sba_loc && !g_cfg.loc_interp) &&
+               (g_sba_loc || (g_cfg.monitor_fx != 0 && g_cfg.monitor_grain > 0));
     case OI_SHADOW: case OI_VQASYNC: return g_cfg.shading != 0; /* W131 */
     case OI_SLIGHT: case OI_SBLOOM: case OI_SSHADOW: return g_cfg.shading != 0; /* W291: Sammel wie die Einzelwerte */
     case OI_SHSOFT: case OI_SHSUN: return g_cfg.shading != 0 && g_cfg.shade_shadow != 0; /* W466: Sonne nur mit Schatten */
+    case OI_SHQ: return g_cfg.shading != 0 && (g_cfg.shade_shadow != 0 || !g_cfg.shadow_hq); /* W589: Einschalten setzt shade_shadow mit */
+    case OI_VIEWD: return sb_view_allowed(NULL); /* W595: LoC ausserhalb von Arcade-Lobbys gedimmt (LoC-Standard) */
     case OI_MGLOW: return shfx_cockpit_on(); /* W588: nur mit Cockpit-Leuchten (Enhanced/Vivid/eigene Werte), wie render_shfx */
     case OI_CPERSP: case OI_CPANINI: case OI_CWIDTH: return !g_cfg.vr_enable; /* W191/W235: nur Desktop, in VR ohne Wirkung (gedimmt) */
     case OI_RPFX: return g_cfg.cockpit_hide && !g_cfg.vr_enable && g_cfg.monitor_view <= 0; /* W299: wirkt nur in der Vollbild-Ansicht */
     case OI_CHIDE: return !g_cfg.vr_enable && g_cfg.monitor_view <= 0; /* W319: Monitoransicht hat Vorrang (gedimmt) */
+    case OI_VOLM: case OI_VOLMU: case OI_VOLSFX: case OI_VOLVOX: case OI_HRTF: /* W633: ohne Ton gedimmt (bedienbar) */
+        ov_snd_init();
+        return g_ov_snd0 && g_ov_snd;
     default: return ov_enabled(i);
     }
 }
@@ -814,11 +1063,17 @@ static const struct { const char *key; unsigned char og; } kOvKeyGrp[] = {
     { "shade_shadow", OG_WORLD }, { "shadow_soft", OG_WORLD }, { "shadow_sun", OG_WORLD }, /* W471 */
     { "loc_menu_glow", OG_WORLD }, /* W588 */
     { "fx_soft", OG_FX }, { "fx_embers", OG_FX }, { "fx_light", OG_FX }, { "fx_light_cockpit", OG_FX },
-    { "fx_interp", OG_FX }, { "aa_mode", OG_FX }, { "ssao", OG_FX }, { "world_sharpen", OG_FX }, { "world_focus", OG_FX },
+    { "fx_interp", OG_FX }, { "aa_mode", OG_FX }, { "aa_msaa", OG_FX }, { "aa_ss", OG_FX }, { "monitor_quality", OG_DISP }, /* W596 */ { "monitor_sharp", OG_DISP }, /* W676 */ { "monitor_grain_clock", OG_DISP }, /* W683 */ { "ssao", OG_FX }, { "world_sharpen", OG_FX },
     { "color_sat", OG_COLOR }, { "color_temp", OG_COLOR }, { "color_lift", OG_COLOR }, { "color_gamma", OG_COLOR },
     { "color_gain", OG_COLOR },
     { "hd_textures", OG_TEX },
-    { "fx_wireframe", OG_DEBUG }, { "fx_vaporwave", OG_DEBUG },
+    { "monitor_glass", OG_MODERN }, { "tex_aniso", OG_MODERN }, { "world_ao", OG_MODERN }, /* W595: monitor_quality nur OG_DISP (W596) */
+    { "view_dist", OG_WORLD }, { "view_fog", OG_MODERN }, /* W626: Sichtweite in Welt & Licht */ { "sun_azim", OG_MODERN }, { "sun_elev", OG_MODERN }, /* W595 */
+    { "world_focus", OG_MODERN }, /* W595: Original-Weichheit (vorher Effekte) */
+    { "fx_glow", OG_MODERN }, { "fx_plight", OG_MODERN }, { "shadow_hq", OG_MODERN }, { "world_rays", OG_MODERN },
+    { "world_hfog", OG_MODERN }, { "fx_haze", OG_MODERN }, { "world_detail", OG_MODERN }, /* W580/W589 */
+    { "fx_wireframe", OG_EXTRAS }, { "fx_vaporwave", OG_EXTRAS }, /* W666 */
+    { "fx_retro", OG_EXTRAS }, { "fx_retro_flicker", OG_EXTRAS }, /* W666 */
 };
 static int g_ov_undo;                    /* 1 = "Zurueck zum Original" lief, Zeile heisst "Rueckgaengig" */
 static int g_ov_usnap[SB_OF_NKEY], g_ov_usnap_rem, g_ov_usnap_hd;
@@ -856,6 +1111,7 @@ static void ov_reset(int og)
         int *p;
         if (og != OG_QUICK && ov_key_grp(k) != og) { continue; }
         if (sb_ovl_loc_lock(k, g_sba_loc, ov_loc_wide())) { continue; } /* W416: in LoC gesperrt -> Wert bleibt */
+        if (sb_ovl_loc_keep169(k, g_sba_loc, ov_loc_wide())) { continue; } /* W629: 16:9-Raender bleiben (wie Launcher) */
         if (strcmp(k, "hd_textures") == 0) { hd = 1; continue; }
         p = sb_ov_field(k);
         if (p && *p != sb_of_orig(i, g_sba_loc)) { /* W471: LoC-Original mit den Schatten des Spiels */
@@ -882,7 +1138,7 @@ static void ov_reset(int og)
     sb_render_pause_dirty();
     HLOG_I("OVERLAY: auf Original (%s): %d Werte (f=%u)", kOvGrp[og].log, n, g_present_no);
     if (og == OG_QUICK) { g_ov_undo = 1; }
-    ov_status_key(og == OG_QUICK ? "ovl.st_reset_all" : og == OG_DEBUG ? "ovl.st_alloff" : "ovl.st_reset_grp");
+    ov_status_key(og == OG_QUICK ? "ovl.st_reset_all" : (og == OG_DEBUG || og == OG_EXTRAS) ? "ovl.st_alloff" : "ovl.st_reset_grp");
 }
 
 static void ov_undo(void)
@@ -1020,6 +1276,77 @@ static void ov_change(int i, int dir)
         g_cfg.shadow_sun = ov_clamp(g_cfg.shadow_sun + dir * 10, 0, 200);
         HLOG_I("OVERLAY: shadow_sun -> %d (f=%u)", g_cfg.shadow_sun, g_present_no);
         break;
+    /* ---- W580/W589 SB-FX: Gruppe "Modern (Experimental)", alles wirkt sofort; monitor_quality hat seine Heimat in OI_MONQ (W596, Anzeige) ---- */
+    case OI_MGLASS:
+        g_cfg.monitor_glass = ov_clamp(g_cfg.monitor_glass + dir * 10, 0, 100);
+        HLOG_I("OVERLAY: monitor_glass -> %d (f=%u)", g_cfg.monitor_glass, g_present_no);
+        break;
+    case OI_ANISO: { /* 0 -> 2 -> 4 -> 8 -> 16 (0 = Original) */
+        static const int st[5] = { 0, 2, 4, 8, 16 };
+        int s = 0;
+        while (s < 4 && st[s] < g_cfg.tex_aniso) { s++; }
+        g_cfg.tex_aniso = st[ov_clamp(s + dir, 0, 4)];
+        HLOG_I("OVERLAY: tex_aniso -> %d (f=%u)", g_cfg.tex_aniso, g_present_no);
+        break;
+    }
+    case OI_WAO:
+        g_cfg.world_ao = ov_clamp(g_cfg.world_ao + dir * 20, 0, 200);
+        HLOG_I("OVERLAY: world_ao -> %d (f=%u)", g_cfg.world_ao, g_present_no);
+        break;
+    case OI_FXGLOW:
+        g_cfg.fx_glow = ov_clamp(g_cfg.fx_glow + dir * 20, 0, 200);
+        HLOG_I("OVERLAY: fx_glow -> %d (f=%u)", g_cfg.fx_glow, g_present_no);
+        break;
+    case OI_FXPLIGHT:
+        g_cfg.fx_plight = ov_clamp(g_cfg.fx_plight + dir * 20, 0, 200);
+        HLOG_I("OVERLAY: fx_plight -> %d (f=%u)", g_cfg.fx_plight, g_present_no);
+        break;
+    case OI_SHQ:
+        g_cfg.shadow_hq = !g_cfg.shadow_hq;
+        if (g_cfg.shadow_hq && !g_cfg.shade_shadow) { /* wirkt nur mit Spielschatten */
+            g_cfg.shade_shadow = 1;
+            HLOG_I("OVERLAY: shade_shadow -> 1 (fuer shadow_hq, f=%u)", g_present_no);
+        }
+        HLOG_I("OVERLAY: shadow_hq -> %d (f=%u)", g_cfg.shadow_hq, g_present_no);
+        if (g_cfg.shadow_hq && !g_cfg.shading) { ov_status_key("ovl.st_shq"); }
+        break;
+    case OI_WRAYS:
+        g_cfg.world_rays = ov_clamp(g_cfg.world_rays + dir * 20, 0, 200);
+        HLOG_I("OVERLAY: world_rays -> %d (f=%u)", g_cfg.world_rays, g_present_no);
+        break;
+    case OI_VIEWD: { /* W595: 100 % (Original) .. Maximum je Spiel in 5er-Schritten, wirkt sofort */
+        const char *why = NULL;
+        g_cfg.view_dist = ov_clamp(g_cfg.view_dist + dir * 5, 100, sb_view_max_pct());
+        HLOG_I("OVERLAY: view_dist -> %d (f=%u)", g_cfg.view_dist, g_present_no);
+        if (!sb_view_allowed(&why) && why) { ov_status_key(why); }
+        break;
+    }
+    case OI_VIEWFOG: /* W595: Auto (0) <-> 30..200 % der Sichtweite */
+        if (g_cfg.view_fog <= 0) { g_cfg.view_fog = dir > 0 ? 30 : 0; }
+        else if (g_cfg.view_fog <= 30 && dir < 0) { g_cfg.view_fog = 0; }
+        else { g_cfg.view_fog = ov_clamp(g_cfg.view_fog + dir * 10, 30, 200); }
+        HLOG_I("OVERLAY: view_fog -> %d (f=%u)", g_cfg.view_fog, g_present_no);
+        break;
+    case OI_SUNAZ:
+        g_cfg.sun_azim = ov_clamp(g_cfg.sun_azim + dir * 15, -180, 180);
+        HLOG_I("OVERLAY: sun_azim -> %d (f=%u)", g_cfg.sun_azim, g_present_no);
+        break;
+    case OI_SUNEL:
+        g_cfg.sun_elev = ov_clamp(g_cfg.sun_elev + dir * 10, 50, 150);
+        HLOG_I("OVERLAY: sun_elev -> %d (f=%u)", g_cfg.sun_elev, g_present_no);
+        break;
+    case OI_WHFOG:
+        g_cfg.world_hfog = ov_clamp(g_cfg.world_hfog + dir * 20, 0, 200);
+        HLOG_I("OVERLAY: world_hfog -> %d (f=%u)", g_cfg.world_hfog, g_present_no);
+        break;
+    case OI_FXHAZE:
+        g_cfg.fx_haze = ov_clamp(g_cfg.fx_haze + dir * 20, 0, 200);
+        HLOG_I("OVERLAY: fx_haze -> %d (f=%u)", g_cfg.fx_haze, g_present_no);
+        break;
+    case OI_WDETAIL:
+        g_cfg.world_detail = ov_clamp(g_cfg.world_detail + dir * 20, 0, 200);
+        HLOG_I("OVERLAY: world_detail -> %d (f=%u)", g_cfg.world_detail, g_present_no);
+        break;
     case OI_NETPANEL: /* W453: Lobby-Infopanel, wirkt sofort (Panel liest g_cfg je Abtastung); dauerhaft ueber "Als Standard speichern" */
         g_cfg.loc_net_panel = !g_cfg.loc_net_panel;
         HLOG_I("OVERLAY: loc_net_panel -> %d (f=%u)", g_cfg.loc_net_panel, g_present_no);
@@ -1126,7 +1453,7 @@ static void ov_change(int i, int dir)
         HLOG_I("OVERLAY: light_world -> %d (f=%u)", g_cfg.light_world, g_present_no);
         break;
     case OI_FOCUS:
-        g_cfg.world_focus = ov_clamp(g_cfg.world_focus + dir * 10, 0, 100);
+        g_cfg.world_focus = ov_clamp(g_cfg.world_focus + dir * 10, 0, 200); /* W595: > 100 = weicher als das Original */
         HLOG_I("OVERLAY: world_focus -> %d (f=%u)", g_cfg.world_focus, g_present_no);
         break;
     case OI_LCKP:
@@ -1155,60 +1482,61 @@ static void ov_change(int i, int dir)
         ov_status_key("ovl.st_rt");
         break;
     }
-    case OI_PRESET: { /* W131, W173 LAUNCHER-P4: einheitliches Grafik-Preset Original -> dezent -> stark
-                       * (Shader + Effekte + HD-Texturen, sb_gfxpreset.h; Effect-Pack-Schluessel bleiben) */
-        int q = sb_gfx_preset_match_for(ov_fps_sel(), g_ov_rts >= 0 ? g_ov_rts : g_cfg.rt_scale), q0 = q, hd;
-        if (q < 0) { q = dir > 0 ? -1 : SB_GP_NPRE; }
-        { /* W465: naechstes waehlbares Preset des Spiels (SB ohne Remastered, LoC Original/Enhanced/Vivid W478) */
-            int n = q + dir;
-            while (n >= 0 && n < SB_GP_NPRE && !sb_gp_visible(n, g_sba_loc)) { n += dir; }
-            if (n < 0 || n >= SB_GP_NPRE) { return; }
-            q = n;
-        }
-        if (q == q0) { return; }
-        sb_gfx_part_apply(q, SB_GFX_ALL);
-        if (kSbGfxPreset[SB_GP_FPS].v[q] == SB_FPS_AUTO) { /* W296 PRESET-ORIG: Original = Monitor (auto) */
-            int hz = ov_monitor_hz();
-            g_ov_auto = 1;
-            g_ov_fps = sb_fps_auto_from_hz(hz);
-            HLOG_I("OVERLAY: Bildrate auto -> %d (Preset, Monitor %d Hz, f=%u)", g_ov_fps, hz, g_present_no);
-        } else {
-            g_ov_fps = kSbGfxPreset[SB_GP_FPS].v[q];
-            g_ov_auto = 0; /* W223 */
-        }
-        g_ov_fps_pend = 1; /* W200: commit under context lock after pause */
-        g_ov_rts = kSbGfxPreset[SB_GP_RT].v[q];
-        g_ov_dyn = g_cfg.rt_scale_dyn = kSbGfxPreset[SB_GP_DYN].v[q];
-        g_cfg.fs_interp_match = kSbGfxPreset[SB_GP_MATCH].v[q];
-        if (!sb_rem_fx_locked(kSbGfxPreset[SB_GP_MFX].key)) { /* W252: Monitor-Effekte live */
-            g_cfg.monitor_fx = kSbGfxPreset[SB_GP_MFX].v[q];
-        }
-        sb_gfx_edge_apply(q); /* W266 PRESET-EDGE: Breitbild-Raender live (je Present gelesen) */
-        if (g_sba_loc) { /* W588: wie Launcher - Enhanced/Vivid Menue-Leuchten an, Original aus (dort ohne Wirkung) */
-            g_cfg.loc_menu_glow = q == SB_GP_ENHANCED || q == SB_GP_VIVID;
-        }
-        ov_status_key(q == SB_GP_PERFORMANCE ? "ovl.st_performance" : q == SB_GP_CLEAR ? "ovl.st_clear" :
-                      q == SB_GP_ENHANCED ? "ovl.st_enhanced" : q == SB_GP_VIVID ? "ovl.st_vivid" : "ovl.st_rt"); /* W465, W478 */
-        hd = kSbGfxPreset[SB_GP_HD].v[q];
-        if (hd != (ov_hd_on() ? 1 : 0)) {
-            if (g_ov_avail) {
-                ov_hd_apply(hd, ov_hd_scale(), "Preset:");
-            } else { /* ohne Paket nur der Wert (wirkt, sobald ein Pack da ist) */
-                g_cfg.remaster = hd;
-                g_cfg.hd_textures = hd;
-            }
-        }
-        HLOG_I("OVERLAY: preset -> %s (f=%u)", shfx_preset_name(q), g_present_no);
+    case OI_PRESET: { /* W131, W173 LAUNCHER-P4; W626 GFX-SIMPLE: Original -> Enhanced -> Remastered (wie der Launcher;
+                       * Vivid bleibt, wie er war; Bildrate, Aufloesung und Texturen gehoeren nicht zum Preset) */
+        int m = sb_gfx_preset_match(), c0 = m >= 0 ? m : sb_gfx_preset_base(), q = sb_gp_col(c0), c;
+        int viv = (c0 & SB_GP_V) != 0, mq_was = g_cfg.monitor_quality;
+        if (m >= 0) { q = ov_clamp(q + dir, 0, SB_GP_NPRE - 1); } /* Custom: erster Druck setzt die Basis (wie "Zuruecksetzen") */
+        c = q == SB_GP_ORIGINAL ? q : (q | (viv ? SB_GP_V : 0));
+        if (c == m) { return; }
+        sb_gfx_preset_apply(c);
+        ov_status_key(g_cfg.monitor_quality != mq_was ? "ovl.st_preset_mq" : /* W664: Preset aendert die Monitorstufe -> sagen */
+                      q == SB_GP_REMASTERED ? (g_sba_loc ? "ovl.st_remastered_loc" : "ovl.st_remastered") :
+                      (g_cfg.aa_ss != g_ov_ss0 || g_cfg.monitor_quality != g_ov_mq0) ? "ovl.st_preset_rs" : /* W631 */
+                      q == SB_GP_ENHANCED ? "ovl.st_enhanced" : "ovl.st_original");
+        HLOG_I("OVERLAY: preset -> %s%s (f=%u)", shfx_preset_name(q), (c & SB_GP_V) ? "+vivid" : "", g_present_no);
         HLOG_I("OVERLAY: edge (preset): mode=%d breite=%d staerke=%d", g_cfg.edge_mode, g_cfg.edge_fade_width,
                g_cfg.edge_fade_strength); /* W266 */
         ov_log_shader2("preset");
         ov_log_fx("preset");
         break;
     }
-    case OI_AA:
-        g_cfg.aa_mode = (g_cfg.aa_mode + (dir > 0 ? 1 : 3)) % 4;
+    case OI_VIVID: { /* W626: Vivid an/aus (nicht bei Original) */
+        int m = sb_gfx_preset_match(), c0 = m >= 0 ? m : sb_gfx_preset_base(), on = (c0 & SB_GP_V) == 0;
+        if (sb_gp_col(c0) == SB_GP_ORIGINAL || !sb_gfx_vivid_set(on)) { return; }
+        ov_status_key(on ? "ovl.st_vivid" : "ovl.st_vivid_off");
+        HLOG_I("OVERLAY: vivid -> %d (f=%u)", on, g_present_no);
+        ov_log_shader2("vivid");
+        break;
+    }
+    case OI_AA: { /* W592: 0 aus, 1 FXAA Endbild, 2 FXAA Welt, 3 beides, 4 SMAA Endbild, 6 SMAA + FXAA Welt */
+        static const int kAa[6] = { 0, 1, 2, 3, 4, 6 };
+        int q = ov_idx_of(kAa, 6, g_cfg.aa_mode);
+        g_cfg.aa_mode = kAa[(q + (dir > 0 ? 1 : 5)) % 6];
         HLOG_I("OVERLAY: aa_mode -> %d (f=%u)", g_cfg.aa_mode, g_present_no);
         break;
+    }
+    case OI_MSAA: { /* W592: wirkt sofort */
+        static const int kMs[4] = { 0, 2, 4, 8 };
+        int q = ov_idx_of(kMs, 4, g_cfg.aa_msaa);
+        g_cfg.aa_msaa = kMs[(q + (dir > 0 ? 1 : 3)) % 4];
+        HLOG_I("OVERLAY: aa_msaa -> %d (f=%u)", g_cfg.aa_msaa, g_present_no);
+        break;
+    }
+    case OI_AASS: { /* W592: Renderziele werden beim Neuanlegen (Neustart) in der Groesse angepasst */
+        static const int kSs[3] = { 100, 150, 200 };
+        int q = ov_idx_of(kSs, 3, g_cfg.aa_ss);
+        g_cfg.aa_ss = kSs[(q + (dir > 0 ? 1 : 2)) % 3];
+        HLOG_I("OVERLAY: aa_ss -> %d (wirkt nach Neustart, f=%u)", g_cfg.aa_ss, g_present_no);
+        break;
+    }
+    case OI_MONQ: { /* W596: 0 Original, 1 hochaufgeloest, 2 + scharf, 3 + Bildroehre, 4 klare Bildroehre (W646, nur SB);
+                     * gilt nach Neustart (render_monq.c) */
+        g_cfg.monitor_quality = ov_clamp(g_cfg.monitor_quality + dir, 0, SB_MONQ_MAX /* W664: beide Spiele bis Clear CRT */);
+        HLOG_I("OVERLAY: monitor_quality -> %d (wirkt nach Neustart, f=%u)", g_cfg.monitor_quality, g_present_no);
+        ov_status_key("ovl.st_monq"); /* W596 */
+        break;
+    }
     case OI_SSAO:
         g_cfg.ssao = ov_clamp(g_cfg.ssao + dir * 10, 0, 100);
         HLOG_I("OVERLAY: ssao -> %d (BB-Tiefe %s, f=%u)", g_cfg.ssao, g_bb_dsrv ? "da" : "fehlt: nach Neustart", g_present_no);
@@ -1280,10 +1608,11 @@ static void ov_change(int i, int dir)
         HLOG_I("OVERLAY: hud_label_avoid -> %d (wirkt nach Neustart, f=%u)", g_cfg.hud_label_avoid, g_present_no);
         ov_status_key("ovl.st_label");
         break;
-    case OI_FXPRESET: { /* W133: Original -> dezent -> stark (setzt die Einzelwerte) */
-        int q = fxr_preset_match(), q0 = q;
-        if (q < 0) { q = dir > 0 ? -1 : 3; }
-        q = ov_clamp(q + dir, 0, 2);
+    case OI_FXPRESET: { /* W133: setzt die Einzelwerte; W626: Effekte von Original -> Enhanced -> Remastered (LoC: Remastered
+                         * hat die Effekte von Enhanced, darum dort nur zwei Stufen) */
+        int q = fxr_preset_match(), q0 = q, qmax = g_sba_loc ? 1 : 2;
+        if (q < 0) { q = dir > 0 ? -1 : qmax + 1; }
+        q = ov_clamp(q + dir, 0, qmax);
         if (q == q0) { return; }
         fxr_preset_apply(q);
         HLOG_I("OVERLAY: effekt-preset -> %d (f=%u)", q, g_present_no);
@@ -1326,10 +1655,28 @@ static void ov_change(int i, int dir)
         HLOG_I("OVERLAY: fx_wireframe -> %d (f=%u)", g_cfg.fx_wireframe, g_present_no);
         ov_status_key(!g_cfg.fx_wireframe ? "ovl.st_xp_off" : g_sb_paused ? "ovl.st_xwire_pause" : "ovl.st_xwire");
         break;
-    case OI_XVAPOR: /* W240 FX-EXPERIMENTAL: Nachbearbeitung, sofort (auch Pause-Standbild) */
-        g_cfg.fx_vaporwave = !g_cfg.fx_vaporwave;
-        HLOG_I("OVERLAY: fx_vaporwave -> %d (f=%u)", g_cfg.fx_vaporwave, g_present_no);
-        ov_status_key(g_cfg.fx_vaporwave ? "ovl.st_xvapor" : "ovl.st_xp_off");
+    case OI_XLOOK: { /* W666 SB-EXTRAS: Look Aus/Vaporwave/PS2/Game Boy (hoechstens einer; Nachbearbeitung, sofort) */
+        static const char *const st[4] = { "ovl.st_xp_off", "ovl.st_xvapor", "ovl.st_xps2", "ovl.st_xgb" };
+        int lk = (ov_xlook() + (dir < 0 ? 3 : 1)) % 4;
+        g_cfg.fx_vaporwave = lk == 1;
+        g_cfg.fx_retro = lk >= 2 ? lk - 1 : 0;
+        HLOG_I("OVERLAY: Look -> %d (fx_vaporwave=%d fx_retro=%d, f=%u)", lk, g_cfg.fx_vaporwave, g_cfg.fx_retro, g_present_no);
+        ov_status_key(st[lk]);
+        break;
+    }
+    case OI_XFLICK: /* W666: PS2-Halbbild-Flimmern, sofort */
+        g_cfg.fx_retro_flicker = !g_cfg.fx_retro_flicker;
+        HLOG_I("OVERLAY: fx_retro_flicker -> %d (f=%u)", g_cfg.fx_retro_flicker, g_present_no);
+        break;
+    case OI_MSHARP: /* W676: Fokus-Unschaerfe des Monitorbilds aus (render_monq.c sb_monq_focus liest je Bild), sofort */
+        g_cfg.monitor_sharp = !g_cfg.monitor_sharp;
+        HLOG_I("OVERLAY: monitor_sharp -> %d (Fokus wirksam %d, world_focus=%d, f=%u)", g_cfg.monitor_sharp, sb_monq_focus(),
+               g_cfg.world_focus, g_present_no);
+        break;
+    case OI_GCLOCK: /* W683: Korn-Takt je Bild / Spieltakt (render_interp_shadow.c ip_grain_b0 liest je Draw), sofort */
+        g_cfg.monitor_grain_clock = (ov_clamp(g_cfg.monitor_grain_clock, 0, IP_GRAIN_CLOCK_N - 1) + (dir < 0 ? IP_GRAIN_CLOCK_N - 1 : 1)) %
+                                    IP_GRAIN_CLOCK_N;
+        HLOG_I("OVERLAY: monitor_grain_clock -> %d (f=%u)", g_cfg.monitor_grain_clock, g_present_no);
         break;
     case OI_VRON: /* W134 VR-PROTO: wirkt nach Neustart */
         if (g_ov_vr < 0) { g_ov_vr = g_cfg.vr_enable ? 1 : 0; }
@@ -1471,6 +1818,25 @@ static void ov_change(int i, int dir)
                i == OI_VOLSFX ? "volume_sfx" : "volume_voice", *vp, g_present_no);
         break;
     }
+    case OI_SOUND: /* W633: an/aus; mit Ton gestartet -> sofort stumm bzw. wieder hoerbar, sonst nach Neustart */
+        ov_snd_init();
+        g_ov_snd = !g_ov_snd;
+        InterlockedExchange((volatile LONG *)&g_au_user_mute, (g_ov_snd0 && !g_ov_snd) ? 1 : 0);
+        HLOG_I("OVERLAY: audio -> %d (%s, f=%u)", g_ov_snd, g_ov_snd0 ? (g_ov_snd ? "hoerbar" : "stumm, naechster Start ohne Ton")
+                                                                     : (g_ov_snd ? "nach Neustart" : "wie beim Start"), g_present_no);
+        ov_status_key(g_ov_snd0 ? (g_ov_snd ? "ovl.st_sound_on" : "ovl.st_sound_off") : (g_ov_snd ? "ovl.st_sound_rs" : "ovl.st_sound_off"));
+        break;
+    case OI_HRTF: /* W633: Kopfhoerer wie im Launcher ab dem naechsten Start */
+        ov_snd_init();
+        g_ov_hrtf = !g_ov_hrtf;
+        HLOG_I("OVERLAY: audio_hrtf -> %d (%s, f=%u)", g_ov_hrtf, g_ov_hrtf != (g_cfg.audio_hrtf ? 1 : 0) ? "nach Neustart" : "wie beim Start",
+               g_present_no);
+        ov_status_key(g_ov_hrtf ? "ovl.st_hrtf_on" : "ovl.st_hrtf_off");
+        break;
+    case OI_PROFILE: /* W633: Steuerungsprofil (lesbarer Name), ab dem naechsten Start */
+        ov_prof_change(dir);
+        ov_status_key("ovl.st_prof");
+        break;
     case OI_RPFX: /* W299 REPLAY-FX: Aus, EFFECT #1..#8 (Umlauf), wirkt ab dem naechsten Bild */
         g_cfg.replay_fx_live = (g_cfg.replay_fx_live + dir + 9) % 9;
         HLOG_I("OVERLAY: replay_fx_live -> %d (f=%u)", g_cfg.replay_fx_live, g_present_no);
@@ -1497,8 +1863,10 @@ static void ov_change(int i, int dir)
 
 /* ------------------------------------------------------------------ */
 /* Speichern: user.cfg wie der Launcher (launcher_cfg.c lcfg_save_user):  */
-/* erste Zeile je verwaltetem Key ersetzen, Rest unveraendert, fehlende */
-/* Keys unter ihrer Section anhaengen.                                 */
+/* erste Zeile je verwaltetem Key ersetzen, Dubletten verwerfen (W664), */
+/* Rest unveraendert, fehlende Keys unter ihrer Section anhaengen.      */
+/* Je Schluessel genau EINE Tabellenzeile (ov_struct_check prueft das): */
+/* zwei Zeilen schrieben ihn zweimal (W664-Befund monitor_quality).     */
 /* ------------------------------------------------------------------ */
 typedef struct { const char *key, *sec; } ov_key_t;
 static const ov_key_t kOvKeys[] = {
@@ -1506,6 +1874,7 @@ static const ov_key_t kOvKeys[] = {
     { "interp_fps", "render" },     { "shading", "render" },
     { SB_GP_REV_KEY, "render" }, /* W296 PRESET-ORIG: Stand der Preset-Tabelle (immer SB_GP_REV) */
     { SB_GP_LOC_REV_KEY, "render" }, /* W465: LoC-Marke (nur LoC geschrieben): bewusste Wahl bleibt */
+    { SB_GP_MSAA_REV_KEY, "render" }, /* W599: LoC-Marke der MSAA-Umstellung (nur LoC geschrieben) */
     { "monitor_fx", "render" },     { "monitor_grain", "render" },
     { "monitor_glitch", "render" }, { "edge_mode", "render" },
     { "edge_fade_width", "render" }, { "edge_fade_strength", "render" },
@@ -1523,11 +1892,22 @@ static const ov_key_t kOvKeys[] = {
     { "world_focus", "render" },
     /* W131 SHADER-OPT2 */
     { "aa_mode", "render" },        { "ssao", "render" },
+    { "aa_msaa", "render" },        { "aa_ss", "render" }, /* W592 */
+    { "monitor_quality", "render" }, /* W596 */
+    { "monitor_sharp", "render" }, /* W676 (eine Zeile, wie der Launcher) */
+    { "monitor_grain_clock", "render" }, /* W683 (eine Zeile, wie der Launcher) */
     { "color_sat", "render" },      { "color_temp", "render" },
     { "color_lift", "render" },     { "color_gamma", "render" },
     { "color_gain", "render" },     { "shade_shadow", "render" },
     { "shadow_soft", "render" },    { "vis_query_async", "render" },
     { "shadow_sun", "render" }, /* W466: LoC Sonne/Schatten (nur user_loc.cfg) */
+    { "monitor_glass", "render" }, /* W589 (LoC gesperrt); monitor_quality steht oben (W596) - je Schluessel genau eine Zeile (W664) */
+    { "tex_aniso", "render" },      { "world_ao", "render" },       /* W580 */
+    { "fx_glow", "render" },        { "fx_plight", "render" },      { "shadow_hq", "render" },   /* W580/W589 */
+    { "world_rays", "render" },     { "world_hfog", "render" },     { "fx_haze", "render" },
+    { "view_dist", "render" },      { "view_fog", "render" },       { "sun_azim", "render" }, /* W595 */
+    { "sun_elev", "render" },
+    { "world_detail", "render" },
     { "hud_label_avoid", "render" }, /* W153 */
     { "replay_label", "render" },   { "replay_logo", "render" }, /* W290-Schalter (Abschnitte wie launcher_cfg.c) */
     { "watermark_media", "overlay" },
@@ -1542,6 +1922,7 @@ static const ov_key_t kOvKeys[] = {
     { "fx_light", "render" },       { "fx_light_cockpit", "render" },
     { "fx_interp", "render" },
     { "fx_wireframe", "render" },   { "fx_vaporwave", "render" }, /* W240 */
+    { "fx_retro", "render" },       { "fx_retro_flicker", "render" }, /* W666 */
     { "mouse_mode", "input" },      { "mouse_sens", "input" },
     { "sbc_mouse_off", "input" }, /* W128 */
     { "aim_assist", "input" },      { "auto_gear", "input" }, /* W218, W236 */
@@ -1569,6 +1950,8 @@ static const ov_key_t kOvKeys[] = {
     { "save_lock", "game" }, /* W190 */
     { "volume_master", "audio" },   { "volume_music", "audio" }, /* W303 AUDIO-VOLUME */
     { "volume_sfx", "audio" },      { "volume_voice", "audio" },
+    { "audio", "audio" },           { "audio_hrtf", "audio" }, /* W633 ESC-SIMPLE: wie die Launcher-Karte "Sound & volume" */
+    { "input_profile", "input" }, /* W633: Steuerungsprofil (Launcher "Control layout") */
 };
 #define OV_NKEYS (sizeof kOvKeys / sizeof kOvKeys[0])
 
@@ -1577,6 +1960,15 @@ static void ov_key_value(const char *k, char *out, size_t cap)
     int v = 0;
     if (strcmp(k, "mouse_mode") == 0) {
         strcpy_s(out, cap, g_cfg.mouse_mode ? "absolute" : "relative");
+        return;
+    }
+    if (strcmp(k, "input_profile") == 0) { /* W633: gewaehltes Profil (wie der Launcher) */
+        strcpy_s(out, cap, ov_prof_cur());
+        return;
+    }
+    if (strcmp(k, "audio") == 0 || strcmp(k, "audio_hrtf") == 0) { /* W633: gewaehlte Werte (wirken ggf. nach Neustart) */
+        ov_snd_init();
+        _snprintf_s(out, cap, _TRUNCATE, "%d", k[5] ? g_ov_hrtf : g_ov_snd);
         return;
     }
     if (strcmp(k, "stick_aim") == 0) { /* W271 */
@@ -1598,6 +1990,7 @@ static void ov_key_value(const char *k, char *out, size_t cap)
     else if (strcmp(k, "interp_fps") == 0) { v = ov_fps_sel(); } /* W223: auto -> -1 */
     else if (strcmp(k, SB_GP_REV_KEY) == 0) { v = SB_GP_REV; } /* W296: wer speichert, kennt Original = auto */
     else if (strcmp(k, SB_GP_LOC_REV_KEY) == 0) { v = SB_GP_LOC_REV; } /* W465 */
+    else if (strcmp(k, SB_GP_MSAA_REV_KEY) == 0) { v = SB_GP_MSAA_REV; } /* W599 */
     else if (strcmp(k, "shading") == 0) { v = g_cfg.shading; }
     else if (strcmp(k, "monitor_fx") == 0) { v = g_cfg.monitor_fx; }
     else if (strcmp(k, "monitor_grain") == 0) { v = g_cfg.monitor_grain; }
@@ -1657,6 +2050,11 @@ static void ov_key_value(const char *k, char *out, size_t cap)
     else if (strcmp(k, "light_cockpit") == 0) { v = g_cfg.light_cockpit; }
     else if (strcmp(k, "world_focus") == 0) { v = g_cfg.world_focus; }
     else if (strcmp(k, "aa_mode") == 0) { v = g_cfg.aa_mode; } /* W131 */
+    else if (strcmp(k, "aa_msaa") == 0) { v = g_cfg.aa_msaa; } /* W592 */
+    else if (strcmp(k, "aa_ss") == 0) { v = g_cfg.aa_ss; }
+    else if (strcmp(k, "monitor_quality") == 0) { v = g_cfg.monitor_quality; } /* W596 */
+    else if (strcmp(k, "monitor_sharp") == 0) { v = g_cfg.monitor_sharp; } /* W676 */
+    else if (strcmp(k, "monitor_grain_clock") == 0) { v = g_cfg.monitor_grain_clock; } /* W683 */
     else if (strcmp(k, "ssao") == 0) { v = g_cfg.ssao; }
     else if (strcmp(k, "color_sat") == 0) { v = g_cfg.color_sat; }
     else if (strcmp(k, "color_temp") == 0) { v = g_cfg.color_temp; }
@@ -1666,6 +2064,20 @@ static void ov_key_value(const char *k, char *out, size_t cap)
     else if (strcmp(k, "shade_shadow") == 0) { v = g_cfg.shade_shadow; }
     else if (strcmp(k, "shadow_soft") == 0) { v = g_cfg.shadow_soft; }
     else if (strcmp(k, "shadow_sun") == 0) { v = g_cfg.shadow_sun; } /* W466 */
+    else if (strcmp(k, "monitor_glass") == 0) { v = g_cfg.monitor_glass; }
+    else if (strcmp(k, "tex_aniso") == 0) { v = g_cfg.tex_aniso; }
+    else if (strcmp(k, "world_ao") == 0) { v = g_cfg.world_ao; }
+    else if (strcmp(k, "fx_glow") == 0) { v = g_cfg.fx_glow; }
+    else if (strcmp(k, "fx_plight") == 0) { v = g_cfg.fx_plight; }
+    else if (strcmp(k, "shadow_hq") == 0) { v = g_cfg.shadow_hq; }
+    else if (strcmp(k, "world_rays") == 0) { v = g_cfg.world_rays; }
+    else if (strcmp(k, "world_hfog") == 0) { v = g_cfg.world_hfog; }
+    else if (strcmp(k, "view_dist") == 0) { v = g_cfg.view_dist; } /* W595 */
+    else if (strcmp(k, "view_fog") == 0) { v = g_cfg.view_fog; }
+    else if (strcmp(k, "sun_azim") == 0) { v = g_cfg.sun_azim; }
+    else if (strcmp(k, "sun_elev") == 0) { v = g_cfg.sun_elev; }
+    else if (strcmp(k, "fx_haze") == 0) { v = g_cfg.fx_haze; }
+    else if (strcmp(k, "world_detail") == 0) { v = g_cfg.world_detail; } /* W580/W589 */
     else if (strcmp(k, "hud_label_avoid") == 0) { v = g_cfg.hud_label_avoid; } /* W153 */
     else if (strcmp(k, "replay_label") == 0) { v = g_cfg.replay_label ? 1 : 0; } /* W290-Schalter */
     else if (strcmp(k, "replay_logo") == 0) { v = g_cfg.replay_logo ? 1 : 0; }
@@ -1679,28 +2091,22 @@ static void ov_key_value(const char *k, char *out, size_t cap)
     else if (strcmp(k, "fx_interp") == 0) { v = g_cfg.fx_interp; }
     else if (strcmp(k, "fx_wireframe") == 0) { v = g_cfg.fx_wireframe; } /* W240 */
     else if (strcmp(k, "fx_vaporwave") == 0) { v = g_cfg.fx_vaporwave; } /* W240 */
+    else if (strcmp(k, "fx_retro") == 0) { v = g_cfg.fx_retro; } /* W666 */
+    else if (strcmp(k, "fx_retro_flicker") == 0) { v = g_cfg.fx_retro_flicker; } /* W666 */
     else if (strcmp(k, "menu_pause") == 0) { v = g_cfg.menu_pause; } /* W188 */
     else if (strcmp(k, "save_lock") == 0) { v = g_cfg.save_lock; } /* W190 */
     else if (strcmp(k, "volume_master") == 0) { v = g_cfg.volume_master; } /* W303 */
     else if (strcmp(k, "volume_music") == 0) { v = g_cfg.volume_music; }
     else if (strcmp(k, "volume_sfx") == 0) { v = g_cfg.volume_sfx; }
     else if (strcmp(k, "volume_voice") == 0) { v = g_cfg.volume_voice; }
+    v = sb_monq_cfg_save(k, v); /* W596: Vorgabe der Stufe 2/3 nicht als eigenen Wert speichern */
     _snprintf_s(out, cap, _TRUNCATE, "%d", v);
 }
 
-static int ov_line_is_key(const char *line, const char *key)
-{
-    size_t n;
-    line += strspn(line, " \t");
-    n = strlen(key);
-    if (strncmp(line, key, n) != 0) { return 0; }
-    line += n + strspn(line + n, " \t");
-    return *line == '=';
-}
-
 /* W122: gemeinsamer Schreiber (sb_overlay.h): n Keys (key/sec/val) in die
- * cfg-Datei path - erste Zeile je Key ersetzen, Rest unveraendert, fehlende
- * Keys unter [sec] anhaengen. Rueckgabe: Anzahl geschriebener Keys, -1 = Fehler. */
+ * cfg-Datei path - erste Zeile je Key ersetzen, weitere Zeilen desselben Keys
+ * verwerfen (W664, sb_cfgline.h), Rest unveraendert, fehlende Keys unter [sec]
+ * anhaengen. Rueckgabe: Anzahl geschriebener Keys, -1 = Fehler. */
 int sb_ovl_cfg_write(const char *path, int nk, const char *const *keys, const char *const *secs,
                      const char *const *vals)
 {
@@ -1708,9 +2114,9 @@ int sb_ovl_cfg_write(const char *path, int nk, const char *const *keys, const ch
     char *txt, line[4096];
     size_t len = 0, cap;
     long sz = 0;
-    int done[96], n = 0; /* W188: 64 -> 96 (Overlay schreibt 63 Keys) */
+    int done[128], n = 0; /* W188: 64 -> 96 (Overlay schreibt 63 Keys); W589: 96 -> 128 (SB modern) */
     int i;
-    if (nk > 96) { nk = 96; }
+    if (nk > 128) { nk = 128; }
     memset(done, 0, sizeof done);
     if (!path || !path[0] || nk <= 0) { return -1; }
     if (fopen_s(&f, path, "r") == 0 && f) {
@@ -1735,18 +2141,15 @@ int sb_ovl_cfg_write(const char *path, int nk, const char *const *keys, const ch
     } else {
         while (fgets(line, sizeof line, f)) {
             char *nl = line + strcspn(line, "\r\n");
-            int rep = 0;
+            int act;
             *nl = '\0';
-            for (i = 0; i < nk; i++) {
-                if (!done[i] && ov_line_is_key(line, keys[i])) {
-                    len += (size_t)_snprintf_s(txt + len, cap - len, _TRUNCATE, "%s=%s\n", keys[i], vals[i]);
-                    done[i] = 1;
-                    rep = 1;
-                    n++;
-                    break;
-                }
+            i = sb_cfg_line_act(line, keys, nk, done, &act); /* W664: erste Zeile ersetzen, Dubletten verwerfen */
+            if (act == 1) {
+                len += (size_t)_snprintf_s(txt + len, cap - len, _TRUNCATE, "%s=%s\n", keys[i], vals[i]);
+                n++;
+            } else if (act == 0) {
+                len += (size_t)_snprintf_s(txt + len, cap - len, _TRUNCATE, "%s\n", line);
             }
-            if (!rep) { len += (size_t)_snprintf_s(txt + len, cap - len, _TRUNCATE, "%s\n", line); }
         }
         fclose(f);
         f = NULL;
@@ -1778,6 +2181,7 @@ static int ov_save(void)
     for (i = 0; i < OV_NKEYS; i++) {
         if (sb_ovl_loc_lock(kOvKeys[i].key, g_sba_loc, ov_loc_wide())) { continue; } /* W416: LoC-gesperrt -> Zeile der Datei bleibt */
         if (!g_sba_loc && strcmp(kOvKeys[i].key, SB_GP_LOC_REV_KEY) == 0) { continue; } /* W465: nur user_loc.cfg */
+        if (!g_sba_loc && strcmp(kOvKeys[i].key, SB_GP_MSAA_REV_KEY) == 0) { continue; } /* W599: nur user_loc.cfg */
         if (!g_sba_loc && strcmp(kOvKeys[i].key, "shadow_sun") == 0) { continue; } /* W466: nur user_loc.cfg */
         if (!g_sba_loc && strcmp(kOvKeys[i].key, "loc_menu_glow") == 0) { continue; } /* W588: nur user_loc.cfg */
         keys[n] = kOvKeys[i].key;
@@ -1789,13 +2193,69 @@ static int ov_save(void)
     return sb_ovl_cfg_write(g_ov_save_path, n, keys, secs, vals);
 }
 
+/* ---- W633 ESC-SIMPLE: schlankes Menue speichert selbst ----
+ * Beim Betreten der Einstellungen werden alle verwalteten Werte gemerkt; beim Verlassen (zurueck ins Spielmenue oder
+ * Menue zu) wird bei einer Aenderung wie "Als Standard speichern" in dieselbe Datei geschrieben (user.cfg bzw.
+ * user_loc.cfg), die der Launcher beim naechsten Oeffnen bzw. nach dem Spielende liest (W259 disk_refresh).
+ * Testlaeufe ohne Spieler-cfg (SB_NO_USERCFG ohne SB_USER_CFG/overlay_save_path) schreiben nie. esc_advanced=1
+ * behaelt das bisherige Verhalten (nur die Zeile "Als Standard speichern"). */
+static char g_ov_snap[OV_NKEYS][64];
+static int g_ov_snap_ok;
+
+static void ov_snap_take(void)
+{
+    size_t k;
+    for (k = 0; k < OV_NKEYS; k++) { ov_key_value(kOvKeys[k].key, g_ov_snap[k], sizeof g_ov_snap[k]); }
+    g_ov_snap_ok = 1;
+}
+
+static int ov_autosave_path_ok(void)
+{
+    char ev[8];
+    if (!g_ov_save_path[0]) { return 0; }
+    if (g_cfg.overlay_save_path[0]) { return 1; }
+    if (GetEnvironmentVariableA("SB_USER_CFG", ev, sizeof ev) > 0) { return 1; } /* run_once -usercfg */
+    return GetEnvironmentVariableA("SB_NO_USERCFG", NULL, 0) == 0;
+}
+
+static void ov_autosave(const char *why)
+{
+    char now[64], chg[240];
+    size_t k, cl = 0;
+    int n = 0, ns;
+    if (!g_ov_snap_ok) { return; }
+    g_ov_snap_ok = 0;
+    if (!ov_simple()) { return; }
+    chg[0] = 0;
+    for (k = 0; k < OV_NKEYS; k++) {
+        ov_key_value(kOvKeys[k].key, now, sizeof now);
+        if (strcmp(now, g_ov_snap[k]) == 0) { continue; }
+        n++;
+        if (cl + strlen(kOvKeys[k].key) + 2 < sizeof chg) {
+            cl += (size_t)_snprintf_s(chg + cl, sizeof chg - cl, _TRUNCATE, "%s%s", cl ? " " : "", kOvKeys[k].key);
+        }
+    }
+    if (!n) { return; }
+    if (!ov_autosave_path_ok()) {
+        HLOG_I("OVERLAY: %d Aenderung(en) nicht gespeichert (%s; Testlauf ohne Spieler-cfg: %s)", n, why, chg);
+        return;
+    }
+    ns = ov_save();
+    if (ns >= 0) {
+        HLOG_I("OVERLAY: automatisch gespeichert -> %s (%s; %d Keys, geaendert %d: %s, f=%u)", g_ov_save_path, why, ns, n,
+               chg, g_present_no);
+    } else {
+        HLOG_W("OVERLAY: automatisch speichern nach %s fehlgeschlagen (%s)", g_ov_save_path, why);
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* Tasten (Render-Thread)                                              */
 /* ------------------------------------------------------------------ */
 /* W291: Gruppe direkt waehlen (Seitenleiste, Test-Hook). tabrow=1: Fokus bleibt in der Seitenleiste. */
 static void ov_page_set(int pg, int tabrow)
 {
-    if (pg < 0 || pg >= OG_N || !ov_grp_vis(pg)) { pg = OG_QUICK; }
+    if (pg < 0 || pg >= OG_N || !ov_grp_vis(pg)) { pg = ov_grp_first(); } /* W633: schlank ohne Schnell */
     g_ov_page = pg;
     g_ov_sel = tabrow ? -1 : 0;
     g_ov_dirty = 1;
@@ -1895,9 +2355,12 @@ static void ov_screen(int sc, int sel)
         g_ph_last_shown = (int)pu.nshot; /* keine alte Statuszeile aus der vorigen Sitzung */
         g_ph_t = 0;
     }
+    if (g_ov_scr == SC_SET && sc != SC_SET) { ov_autosave("Einstellungen verlassen"); } /* W633 */
+    if (sc == SC_SET && !g_ov_snap_ok) { ov_snap_take(); }                              /* W633: Stand beim Betreten */
     if (sc != SC_WELCOME) { InterlockedExchange(&g_ov_welcome_on, 0); } /* W222 */
     if (sc == SC_MENU) { /* W590: Eintrag je Spielzustand (Spiel steht im Menue, Zustand bleibt) */
         int c = g_pn_net ? SBQ_CTX_NONE : sb_quick_ctx();
+        if (c == SBQ_CTX_QUICK && !g_cfg.sb_quickstart) { c = SBQ_CTX_NONE; } /* W600: Quick start vorerst aus (sb_quickstart=1 zeigt ihn) */
         if (c != g_ov_mgame) { HLOG_I("MENU: Spielmenue-Eintrag %s (f=%u)", c == SBQ_CTX_RETURN ? "Return to main menu" :
                                        c == SBQ_CTX_QUICK ? "Quick start" : "aus", g_present_no); }
         g_ov_mgame = c;
@@ -2572,6 +3035,9 @@ static const char *ov_oi_home(int i)
     case OI_FOCUS: return "world_focus";
     case OI_SBCMOUSE: return "sbc_mouse_off";
     case OI_AA: return "aa_mode";
+    case OI_MSAA: return "aa_msaa"; /* W592 */
+    case OI_AASS: return "aa_ss";
+    case OI_MONQ: return "monitor_quality"; /* W596 */
     case OI_SSAO: return "ssao";
     case OI_CSAT: return "color_sat";
     case OI_CTEMP: return "color_temp";
@@ -2611,13 +3077,30 @@ static const char *ov_oi_home(int i)
     case OI_OVLSKIN: return "overlay_skin"; /* W564 */
     case OI_OVLSCHEME: return "overlay_scheme"; /* W564b */
     case OI_SHSUN: return "shadow_sun"; /* W466 */
+    case OI_MGLASS: return "monitor_glass";
+    case OI_ANISO: return "tex_aniso";
+    case OI_WAO: return "world_ao";
+    case OI_FXGLOW: return "fx_glow";
+    case OI_FXPLIGHT: return "fx_plight";
+    case OI_SHQ: return "shadow_hq";
+    case OI_WRAYS: return "world_rays";
+    case OI_WHFOG: return "world_hfog";
+    case OI_VIEWD: return "view_dist"; /* W595 */
+    case OI_VIEWFOG: return "view_fog";
+    case OI_SUNAZ: return "sun_azim";
+    case OI_SUNEL: return "sun_elev";
+    case OI_FXHAZE: return "fx_haze";
+    case OI_WDETAIL: return "world_detail";
     case OI_MGLOW: return "loc_menu_glow"; /* W588 */
     case OI_STICKAIM: return "stick_aim";
     case OI_STICKSENS: return "stick_aim_sens";
     case OI_VRSHELL: return "vr_shell";
     case OI_VRVIG: return "vr_vignette";
     case OI_XWIRE: return "fx_wireframe";
-    case OI_XVAPOR: return "fx_vaporwave";
+    case OI_XLOOK: return "fx_vaporwave,fx_retro"; /* W666: eine Zeile, zwei Schluessel */
+    case OI_XFLICK: return "fx_retro_flicker";
+    case OI_MSHARP: return "monitor_sharp"; /* W676 */
+    case OI_GCLOCK: return "monitor_grain_clock"; /* W683 */
     case OI_CHIDE: return "cockpit_hide";
     case OI_MONVIEW: return "monitor_view"; /* W319 */
     case OI_SMON: return "monitor_fx";
@@ -2630,6 +3113,9 @@ static const char *ov_oi_home(int i)
     case OI_VOLVOX: return "volume_voice";
     case OI_RPFX: return "replay_fx_live"; /* W299 */
     case OI_STEX: return "remaster,hd_textures,hd_scale";
+    case OI_SOUND: return "audio"; /* W633 */
+    case OI_HRTF: return "audio_hrtf";
+    case OI_PROFILE: return "input_profile";
     default: return "";
     }
 }
@@ -2649,16 +3135,16 @@ static int ov_list_has(const char *list, const char *key)
 
 static void ov_struct_check(void)
 {
-    static const char *const exempt[] = { "fs_interp_match", "aim_turn", SB_GP_REV_KEY, SB_GP_LOC_REV_KEY }; /* setzt das Preset bzw. Altwert; W296 Dateistand */
+    static const char *const exempt[] = { "fs_interp_match", "aim_turn", SB_GP_REV_KEY, SB_GP_LOC_REV_KEY, SB_GP_MSAA_REV_KEY }; /* setzt das Preset bzw. Altwert; W296 Dateistand */
     unsigned char seen[OI_N];
     int g, k, j, nfail = 0, nrows = 0, nkey = 0, page0 = g_ov_page, d0, d1, dv, esc0 = g_cfg.esc_debug;
-    int adv0[OG_N];
+    int adv0[OG_N], mode, adv_cfg0 = g_cfg.esc_advanced;
     memset(seen, 0, sizeof seen);
     for (g = 0; g < OG_N; g++) {
         const ov_grp_t *gp = &kOvGrp[g];
         for (k = 0; k < gp->nmain + gp->nadv; k++) {
             int i = k < gp->nmain ? gp->main[k] : gp->adv[k - gp->nmain];
-            if (g == OG_QUICK) { continue; }
+            if (g == OG_QUICK || OV_GRP_SIMPLE(g)) { continue; } /* W633: schlanke Gruppen sind Verknuepfungen wie Schnell */
             if (seen[i]) { HLOG_W("OVERLAY check: Zeile %d doppelt (Gruppe %s)", i, gp->log); nfail++; }
             seen[i] = 1;
             nrows++;
@@ -2666,7 +3152,19 @@ static void ov_struct_check(void)
     }
     for (k = 0; k < kOvGrp[OG_QUICK].nmain; k++) { /* Schnell = Verknuepfungen (Preset hat dort seine Heimat) */
         int i = kOvGrp[OG_QUICK].main[k];
-        if (i != OI_PRESET && !seen[i]) { HLOG_W("OVERLAY check: Schnell-Zeile %d ohne Heimat", i); nfail++; }
+        if (i != OI_PRESET && i != OI_VIVID && !seen[i]) { HLOG_W("OVERLAY check: Schnell-Zeile %d ohne Heimat", i); nfail++; } /* W626: Vivid wie Preset */
+    }
+    for (g = OG_S_GFX; g < OG_S_END; g++) { /* W633: jede Zeile der schlanken Gruppen hat ihre Heimat in den bisherigen */
+        const ov_grp_t *gp = &kOvGrp[g];
+        for (k = 0; k < gp->nmain + gp->nadv; k++) {
+            int i = k < gp->nmain ? gp->main[k] : gp->adv[k - gp->nmain];
+            if (i != OI_PRESET && i != OI_VIVID && !seen[i]) { HLOG_W("OVERLAY check: Zeile %d in %s ohne Heimat", i, gp->log); nfail++; }
+        }
+    }
+    for (j = 0; j < (int)OV_NKEYS; j++) { /* W664: je Schluessel eine Zeile (sonst zwei Zeilen in user.cfg) */
+        for (k = 0; k < j; k++) {
+            if (strcmp(kOvKeys[k].key, kOvKeys[j].key) == 0) { HLOG_W("OVERLAY check: Schluessel %s doppelt in kOvKeys", kOvKeys[j].key); nfail++; }
+        }
     }
     for (j = 0; j < (int)OV_NKEYS; j++) {
         const char *key = kOvKeys[j].key;
@@ -2678,46 +3176,172 @@ static void ov_struct_check(void)
         if (cnt != 1) { HLOG_W("OVERLAY check: Schluessel %s hat %d Heimat-Zeilen (erwartet 1)", key, cnt); nfail++; }
     }
     for (g = 0; g < OG_N; g++) { adv0[g] = g_ov_adv[g]; }
-    for (g = 0; g < OG_N; g++) { /* erreichbar: aufgeklappt steht jede verfuegbare Zeile in der Liste */
-        const ov_grp_t *gp = &kOvGrp[g];
-        int closed, open;
-        g_ov_page = g;
-        g_ov_adv[g] = 0;
-        closed = ov_nrows();
-        g_ov_adv[g] = 1;
-        open = ov_nrows();
-        if (g_ov_page != g) { continue; } /* unsichtbare Gruppe (VR/Debug) */
-        for (k = 0; k < gp->nmain + gp->nadv; k++) {
-            int i = k < gp->nmain ? gp->main[k] : gp->adv[k - gp->nmain], hit = 0, r;
-            if (!ov_row_avail(i)) { continue; }
-            for (r = 0; r < g_ov_nrv; r++) { hit |= g_ov_rv[r] == i; }
-            if (!hit) { HLOG_W("OVERLAY check: Zeile %d in %s nicht erreichbar", i, gp->log); nfail++; }
+    for (mode = 0; mode < 2; mode++) { /* W633: beide Ansichten (schlank, esc_advanced=1) im selben Lauf */
+        g_cfg.esc_advanced = mode;
+        for (g = 0; g < OG_N; g++) { /* erreichbar: aufgeklappt steht jede verfuegbare Zeile in der Liste */
+            const ov_grp_t *gp = &kOvGrp[g];
+            int closed, open;
+            g_ov_page = g;
+            g_ov_adv[g] = 0;
+            closed = ov_nrows();
+            g_ov_adv[g] = 1;
+            open = ov_nrows();
+            if (g_ov_page != g) { continue; } /* unsichtbare Gruppe (VR/Debug, W633: andere Ansicht) */
+            for (k = 0; k < gp->nmain + gp->nadv; k++) {
+                int i = k < gp->nmain ? gp->main[k] : gp->adv[k - gp->nmain], hit = 0, r;
+                if (!ov_row_avail(i)) { continue; }
+                if (OV_GRP_SIMPLE(g) && k >= gp->nmain && !ov_row_promoted(i)) { continue; } /* W633: Verlauf nur bei Fade out */
+                for (r = 0; r < g_ov_nrv; r++) { hit |= g_ov_rv[r] == i; }
+                if (!hit) { HLOG_W("OVERLAY check: Zeile %d in %s nicht erreichbar", i, gp->log); nfail++; }
+            }
+            if (!OV_GRP_SIMPLE(g) && ov_grp_nadv(g) && open != closed + ov_grp_nadv(g)) {
+                HLOG_W("OVERLAY check: Erweitert in %s klappt nicht (%d -> %d)", gp->log, closed, open);
+                nfail++;
+            }
+            HLOG_I("OVERLAY check: Gruppe %s sichtbar %d Zeilen, aufgeklappt %d", gp->log, closed, open);
         }
-        if (ov_grp_nadv(g) && open != closed + ov_grp_nadv(g)) {
-            HLOG_W("OVERLAY check: Erweitert in %s klappt nicht (%d -> %d)", gp->log, closed, open);
-            nfail++;
-        }
-        HLOG_I("OVERLAY check: Gruppe %s sichtbar %d Zeilen, aufgeklappt %d", gp->log, closed, open);
     }
+    g_cfg.esc_advanced = adv_cfg0;
     for (g = 0; g < OG_N; g++) { g_ov_adv[g] = adv0[g]; }
     g_ov_page = page0;
+    { /* W633 ESC-SIMPLE: schlank genau die vier Gruppen (+ VR bei VR) ohne Feinregler/Aktionen, Debug und Spass-Effekte
+       * nur mit esc_advanced=1; erweitert keine schlanke Gruppe, Feinregler (W626-Liste) wieder erreichbar */
+        static const short kWant[4][7] = { { OI_PRESET, OI_VIVID, OI_MONQ, OI_MSHARP, OI_GCLOCK, -1 }, { OI_FPS, OI_EDGE, -1 },
+                                           { OI_SOUND, OI_HRTF, OI_VOLM, OI_VOLMU, OI_VOLSFX, OI_VOLVOX, -1 },
+                                           { OI_PROFILE, OI_MSENS, -1 } };
+        int sf = 0, sg = 0, sr = 0, ag = 0, nr[4] = { 0, 0, 0, 0 }, dbg[3], dbga[2], fine_s = 0, fine_a = 0;
+        int wf0 = g_cfg.fx_wireframe, edge0 = g_cfg.edge_mode;
+        g_cfg.esc_advanced = 0;
+        g_cfg.edge_mode = edge0 == 2 ? 0 : edge0; /* Grundzustand ohne nach oben geholten Verlauf */
+        for (g = 0; g < OG_N; g++) {
+            if (!ov_grp_vis(g)) { continue; }
+            sg++;
+            if (g == OG_VR || g == OG_EXTRAS) { continue; } /* W666: Extras eigene Pruefung (W666-Zeile) */
+            if (g < OG_S_GFX) { HLOG_W("OVERLAY check: W633 schlank zeigt Gruppe %s", kOvGrp[g].log); sf++; continue; }
+            g_ov_page = g;
+            g_ov_adv[g] = 1;
+            nr[g - OG_S_GFX] = ov_nrows();
+            for (k = 0; k < g_ov_nrv; k++) {
+                int i = g_ov_rv[k], w, ok = 0;
+                for (w = 0; kWant[g - OG_S_GFX][w] >= 0; w++) { ok |= kWant[g - OG_S_GFX][w] == i; }
+                if (!ok) { HLOG_W("OVERLAY check: W633 Zeile %d in %s nicht vorgesehen", i, kOvGrp[g].log); sf++; }
+                sr++;
+            }
+            for (k = 0; kWant[g - OG_S_GFX][k] >= 0; k++) {
+                int r, hit = 0;
+                for (r = 0; r < g_ov_nrv; r++) { hit |= g_ov_rv[r] == kWant[g - OG_S_GFX][k]; }
+                if (!hit) { HLOG_W("OVERLAY check: W633 Zeile %d fehlt in %s", kWant[g - OG_S_GFX][k], kOvGrp[g].log); sf++; }
+            }
+        }
+        if (sg - (ov_grp_vis(OG_VR) ? 1 : 0) - (ov_grp_vis(OG_EXTRAS) ? 1 : 0) != 4) { HLOG_W("OVERLAY check: W633 schlank %d Gruppen (erwartet 4)", sg); sf++; }
+        g_cfg.edge_mode = 2; /* Fade out: Verlauf direkt unter "Widescreen sides" */
+        g_ov_page = OG_S_DISP;
+        if (ov_nrows() != 4 || g_ov_rv[2] != OI_EDGEW || g_ov_rv[3] != OI_EDGES) { HLOG_W("OVERLAY check: W633 Verlauf bei Fade out fehlt"); sf++; }
+        g_cfg.edge_mode = edge0;
+        for (k = 0; k < 3; k++) { /* Debug schlank: esc_debug 0/1 und mit Spass-Effekt nie */
+            g_cfg.esc_debug = k == 1;
+            g_cfg.fx_wireframe = k == 2 ? 1 : wf0;
+            dbg[k] = ov_grp_vis(OG_DEBUG);
+        }
+        fine_s = ov_row_avail(OI_SLIGHT) + ov_row_avail(OI_CSAT) + ov_row_avail(OI_SSAO);
+        g_cfg.esc_advanced = 1;
+        for (k = 0; k < 2; k++) {
+            g_cfg.esc_debug = k;
+            g_cfg.fx_wireframe = wf0;
+            dbga[k] = ov_grp_vis(OG_DEBUG);
+        }
+        for (g = OG_S_GFX; g < OG_S_END; g++) { ag += ov_grp_vis(g); }
+        fine_a = ov_row_avail(OI_SLIGHT) + ov_row_avail(OI_CSAT) + ov_row_avail(OI_SSAO);
+        g_cfg.esc_debug = esc0;
+        g_cfg.fx_wireframe = wf0;
+        g_cfg.esc_advanced = adv_cfg0;
+        for (g = 0; g < OG_N; g++) { g_ov_adv[g] = adv0[g]; }
+        g_ov_page = page0;
+        if (dbg[0] || dbg[1] || dbg[2]) { HLOG_W("OVERLAY check: W633 Debug im schlanken Menue sichtbar"); sf++; }
+        if (!dbga[1] || dbga[0]) { HLOG_W("OVERLAY check: W633 Debug mit esc_advanced falsch"); sf++; } /* W666: nur esc_debug */
+        if (ag) { HLOG_W("OVERLAY check: W633 schlanke Gruppe mit esc_advanced sichtbar"); sf++; }
+        if (fine_s || fine_a != 3) { HLOG_W("OVERLAY check: W633 Feinregler schlank %d / erweitert %d (erwartet 0/3)", fine_s, fine_a); sf++; }
+        nfail += sf;
+        HLOG_I("OVERLAY check: W633 schlank %s (esc_advanced=%d; %d Gruppen, %d Zeilen: Grafik %d, Anzeige %d, Ton %d, "
+               "Steuerung %d; Debug schlank %d/%d/%d, erweitert %d/%d; Feinregler %d/%d; %d Fehler)", sf ? "FAIL" : "OK",
+               adv_cfg0, sg, sr, nr[0], nr[1], nr[2], nr[3], dbg[0], dbg[1], dbg[2], dbga[0], dbga[1], fine_s, fine_a, sf);
+    }
     dv = ov_grp_vis(OG_DEBUG);
+    g_cfg.esc_advanced = 1; /* W633: Regel der Debug-Gruppe gilt in der Ansicht esc_advanced=1 (schlank: nie, s. oben) */
     g_cfg.esc_debug = 0;
     d0 = ov_grp_vis(OG_DEBUG);
     g_cfg.esc_debug = 1;
     d1 = ov_grp_vis(OG_DEBUG);
     g_cfg.esc_debug = esc0;
-    if (!d1 || (d0 && !g_cfg.fx_wireframe && !g_cfg.fx_vaporwave)) { nfail++; }
+    g_cfg.esc_advanced = adv_cfg0;
+    if (!d1 || d0) { nfail++; } /* W666: Spass-Effekte in Extras, Debug nur mit esc_debug */
+    { /* W666 SB-EXTRAS: Gruppe Extras in beiden Ansichten (nur SB), Zeilen Drahtgitter/Look/Flimmern (bedienbar nur bei PS2,
+       * wie im Launcher), Look-Zyklus Aus -> Vaporwave -> PS2 -> Game Boy -> Aus schreibt fx_vaporwave/fx_retro exklusiv,
+       * "Alles aus" */
+        int xf = 0, xv[2], m, lk, wv0 = g_cfg.fx_vaporwave, rt0 = g_cfg.fx_retro, fl0 = g_cfg.fx_retro_flicker,
+            wf1 = g_cfg.fx_wireframe;
+        static const int kLk[4][2] = { { 1, 0 }, { 0, 1 }, { 0, 2 }, { 0, 0 } }; /* nach je einem Schritt: vapor, retro */
+        for (m = 0; m < 2; m++) { g_cfg.esc_advanced = m; xv[m] = ov_grp_vis(OG_EXTRAS); }
+        g_cfg.esc_advanced = adv_cfg0;
+        if (xv[0] != !g_sba_loc || xv[1] != !g_sba_loc) { HLOG_W("OVERLAY check: W666 Extras sichtbar %d/%d", xv[0], xv[1]); xf++; }
+        if (!g_sba_loc && !g_cfg.vr_enable) {
+            g_ov_page = OG_EXTRAS;
+            g_cfg.fx_vaporwave = 0; g_cfg.fx_retro = 0;
+            if (ov_nrows() < 4 || g_ov_rv[0] != OI_XWIRE || g_ov_rv[1] != OI_XLOOK || g_ov_rv[2] != OI_XFLICK || g_ov_rv[3] != OI_RESET) {
+                HLOG_W("OVERLAY check: W666 Zeilen Extras (%d: %d %d %d %d)", g_ov_nrv, g_ov_rv[0], g_ov_rv[1], g_ov_rv[2], g_ov_rv[3]); xf++;
+            }
+            for (lk = 0; lk < 4; lk++) {
+                ov_change(OI_XLOOK, 1);
+                if (g_cfg.fx_vaporwave != kLk[lk][0] || g_cfg.fx_retro != kLk[lk][1]) {
+                    HLOG_W("OVERLAY check: W666 Look-Schritt %d -> vapor=%d retro=%d", lk, g_cfg.fx_vaporwave, g_cfg.fx_retro); xf++;
+                }
+                if (ov_enabled(OI_XFLICK) != (lk == 1)) { HLOG_W("OVERLAY check: W666 Flimmern bedienbar=%d bei Schritt %d", ov_enabled(OI_XFLICK), lk); xf++; }
+            }
+            ov_change(OI_XLOOK, -1); /* rueckwaerts: Aus -> Game Boy */
+            if (g_cfg.fx_retro != 2 || g_cfg.fx_vaporwave) { HLOG_W("OVERLAY check: W666 Look rueckwaerts"); xf++; }
+            g_cfg.fx_wireframe = 1; g_cfg.fx_retro = 1; g_cfg.fx_retro_flicker = 1; g_cfg.fx_vaporwave = 0;
+            ov_reset(OG_EXTRAS);
+            if (g_cfg.fx_wireframe || g_cfg.fx_retro || g_cfg.fx_retro_flicker || g_cfg.fx_vaporwave) { HLOG_W("OVERLAY check: W666 Alles aus"); xf++; }
+            g_cfg.fx_vaporwave = wv0; g_cfg.fx_retro = rt0; g_cfg.fx_retro_flicker = fl0; g_cfg.fx_wireframe = wf1;
+            g_ov_page = page0;
+            sb_render_pause_dirty();
+        }
+        nfail += xf;
+        HLOG_I("OVERLAY check: W666 Extras %s (sichtbar schlank %d / erweitert %d, %d Fehler)", xf ? "FAIL" : "OK", xv[0], xv[1], xf);
+    }
+    { /* W683 GRAIN-CLOCK: Zeile Grain timing in Anzeige (beide Spiele, nicht gesperrt), beide Richtungen schalten
+       * Je Bild <-> Spieltakt, Wert ausserhalb 0..1 faellt auf eine gueltige Stufe, Heimat/Schreibweg monitor_grain_clock */
+        int gf = 0, gc0 = g_cfg.monitor_grain_clock, d, inrow = 0;
+        for (k = 0; k < (int)(sizeof kOgDisp / sizeof kOgDisp[0]); k++) { inrow += kOgDisp[k] == OI_GCLOCK; }
+        if (inrow != 1 || ov_loc_lock(OI_GCLOCK) || !ov_enabled(OI_GCLOCK)) { HLOG_W("OVERLAY check: W683 Zeile (Anzeige %d, gesperrt %d)", inrow, ov_loc_lock(OI_GCLOCK) != 0); gf++; }
+        if (strcmp(ov_oi_home(OI_GCLOCK), "monitor_grain_clock") != 0) { HLOG_W("OVERLAY check: W683 Heimat"); gf++; }
+        for (d = -1; d <= 1; d += 2) {
+            g_cfg.monitor_grain_clock = IP_GRAIN_CLOCK_FRAME;
+            ov_change(OI_GCLOCK, d);
+            if (g_cfg.monitor_grain_clock != IP_GRAIN_CLOCK_TICK) { HLOG_W("OVERLAY check: W683 dir %d: 0 -> %d", d, g_cfg.monitor_grain_clock); gf++; }
+            ov_change(OI_GCLOCK, d);
+            if (g_cfg.monitor_grain_clock != IP_GRAIN_CLOCK_FRAME) { HLOG_W("OVERLAY check: W683 dir %d: 1 -> %d", d, g_cfg.monitor_grain_clock); gf++; }
+        }
+        g_cfg.monitor_grain_clock = 7;
+        ov_change(OI_GCLOCK, 1);
+        if (g_cfg.monitor_grain_clock < 0 || g_cfg.monitor_grain_clock >= IP_GRAIN_CLOCK_N) { HLOG_W("OVERLAY check: W683 ungueltiger Wert bleibt"); gf++; }
+        g_cfg.monitor_grain_clock = gc0;
+        nfail += gf;
+        HLOG_I("OVERLAY check: W683 Grain timing %s (%d Fehler)", gf ? "FAIL" : "OK", gf);
+    }
     HLOG_I("OVERLAY check: Debug sichtbar=%d (esc_debug=%d; mit 0: %d, mit 1: %d), VR sichtbar=%d", dv, esc0, d0, d1,
            ov_grp_vis(OG_VR));
     { /* W416 LOC-ESC-MENU: SB nichts gesperrt; LoC: erwartete Sperren/Ausblendungen; im LoC-Lauf Wertprobe */
-        static const short kMustLock[] = { OI_SMON, OI_GRAIN, OI_CHIDE, OI_MONVIEW, OI_CPERSP, OI_ASSIST,
-                                           OI_ALLY, OI_SAVELOCK, OI_SLCOMMIT, OI_STEX, OI_VRON, OI_RPLABEL, OI_RPFX, OI_SGLOW,
-                                           OI_CLIGHT, OI_SLOOK, OI_CSAT, OI_SSAO, OI_LABEL };
+        /* W633: Liste nachgezogen (meldete seit W440/W465/W539 immer FAIL): Zielhilfe (W440, Hinweis statt Sperre),
+         * Cockpit-Leuchten/-Licht und Farbe (W465) sowie Texturen (W539) sind in LoC frei -> kMustFree */
+        static const short kMustLock[] = { OI_SMON, OI_GRAIN, OI_CHIDE, OI_MONVIEW, OI_CPERSP,
+                                           OI_ALLY, OI_SAVELOCK, OI_SLCOMMIT, OI_VRON, OI_RPLABEL, OI_RPFX,
+                                           OI_SSAO, OI_LABEL };
         static const short kMustFree[] = { OI_FPS, OI_WINMODE, OI_RTS, OI_MMODE, OI_MSENS, OI_STICKAIM, OI_MPAUSE,
                                            OI_SHADING, OI_PRESET, OI_SSHADOW, OI_FOG, OI_LCKP, OI_AA, OI_WSHARP,
                                            OI_FXPRESET, OI_FXSOFT, OI_VOLM, OI_VOLVOX, OI_SBCMOUSE,
-                                           OI_AUTOGEAR /* W441 */ };
+                                           OI_AUTOGEAR /* W441 */, OI_ASSIST, OI_SGLOW, OI_CLIGHT, OI_SLOOK, OI_CSAT, OI_STEX,
+                                           OI_SOUND, OI_HRTF, OI_PROFILE, OI_VOLMU /* W633 */ };
         int nsb = 0, nloc43 = 0, nloc169 = 0, lf = 0, w, hid = 0, hidsb = 0, probe = -1;
         for (k = 0; k < OI_N; k++) {
             nsb += ov_loc_lock_ex(k, 0, 1) != NULL;
@@ -2730,9 +3354,15 @@ static void ov_struct_check(void)
         for (k = 0; k < (int)(sizeof kMustFree / sizeof kMustFree[0]); k++) {
             for (w = 0; w < 2; w++) { if (ov_loc_lock_ex(kMustFree[k], 1, w)) { HLOG_W("OVERLAY check: LoC-Zeile %d gesperrt", kMustFree[k]); lf++; } }
         }
-        if (ov_loc_lock_ex(OI_EDGE, 1, 0) || !ov_loc_lock_ex(OI_EDGE, 1, 1) || !ov_loc_lock_ex(OI_EDGEW, 1, 1)) { lf++; } /* Raender nur bei 16:9 */
+        /* Raender: seit W629 in beiden Formaten frei, bei 16:9 von Preset/Original unberuehrt (W633: Pruefung nachgezogen,
+         * sie erwartete noch die alte 16:9-Sperre und meldete seit W629 immer FAIL) */
+        if (ov_loc_lock_ex(OI_EDGE, 1, 0) || ov_loc_lock_ex(OI_EDGE, 1, 1) || ov_loc_lock_ex(OI_EDGEW, 1, 1) ||
+            !sb_ovl_loc_keep169("edge_mode", 1, 1) || sb_ovl_loc_keep169("edge_mode", 1, 0)) {
+            HLOG_W("OVERLAY check: LoC-Raender gesperrt bzw. 16:9-Regel falsch");
+            lf++;
+        }
         for (g = 0; g < OG_N; g++) {
-            int want = g == OG_CKP || g == OG_COLOR || g == OG_TEX || g == OG_VR;
+            int want = g == OG_CKP || g == OG_VR || g == OG_EXTRAS; /* W666: Extras nur SB; W595: Modern bleibt in LoC (Sichtweite); W633: Farbe (W465), Texturen (W539) frei */
             if (ov_grp_loc_hidden_ex(g, 1, 0) != want || ov_grp_loc_hidden_ex(g, 1, 1) != want) {
                 HLOG_W("OVERLAY check: LoC-Gruppe %s ausgeblendet %d/%d (erwartet %d)", kOvGrp[g].log,
                        ov_grp_loc_hidden_ex(g, 1, 0), ov_grp_loc_hidden_ex(g, 1, 1), want);
@@ -2878,6 +3508,20 @@ static void ov_key(int vk)
     } else {
         ov_key_menu(vk);
     }
+}
+
+/* W680 INPUT-MENUSND: einziger Eingang fuer Tasten ins offene Overlay (Render-Thread) - Tastatur/Mausrad aus dem Ring
+ * (ov_qpush) und Pad-Tasten (ov_pad_tick) laufen hier zusammen, damit jedes Geraet dieselben Menue-Ereignisse und
+ * damit dieselben Menuetoene (W612, Stil "Original game") ausloest. Vorher spielte nur der Ring die Toene; das Pad
+ * rief ov_key direkt auf und blieb stumm. */
+static void ov_input(int vk)
+{
+    int sk = -1;
+    if (OVS_TH->authentic && g_ov_scr != SC_WELCOME && !(vk & OK_CLICK) && (!(vk & OK_CHAR) || vk == OK_WUP || vk == OK_WDN ||
+        vk == OK_PSTART || vk == OK_BTAB)) /* W612: Menuetoene der Disc (Bewegen/Wert/Bestaetigen/Zurueck) */
+        sk = ovs_sfx_kind(vk, g_ov_scr == SC_FBTEXT, OK_WUP, OK_WDN, OK_PSTART, OK_BTAB);
+    ov_key(vk);
+    if (sk >= 0) { ovs_au_sfx(sk); }
 }
 
 /* ------------------------------------------------------------------ */
@@ -3419,6 +4063,29 @@ static void ov_post_key(HWND h, int vk)
     }
 }
 
+/* W631 ESC-PRESET-FREEZE: Hinweis, solange die Pause nach dem Schliessen fuer die Vorab-Uebersetzung weiterlaeuft
+ * (Einblendung wie Schnell-Screenshot; nur bei neuem Fortschritt bzw. einmal je Sekunde erneuert). */
+static void ov_pw_hint(void)
+{
+    static int last_d = -1;
+    static ULONGLONG last_t;
+    int d = 0, t = 0;
+    ULONGLONG now = GetTickCount64();
+    wchar_t t1[160], fmt[200], t2[200];
+    rq_ps_prewarm_progress(&d, &t);
+    if (d == last_d && now - last_t < 250u) { return; } /* Ladeanzeige: Punkte laufen alle 250 ms weiter */
+    if (last_d < 0 || d < last_d) { HLOG_I("OVERLAY: Pause bleibt, Shader der neuen Schatten-Variante werden vorbereitet (%d/%d, f=%u)", d, t, g_present_no); }
+    last_d = d;
+    last_t = now;
+    sb_lang_w("ovl.pw_title", t1, 160);
+    { static const wchar_t *const kDots[4] = { L"", L" .", L" . .", L" . . ." }; /* Nutzer 30.11.: "Ladekringel oder so" */
+      wcsncat_s(t1, 160, kDots[(now / 250u) & 3u], _TRUNCATE); }
+    sb_lang_w("ovl.pw_text", fmt, 200);
+    if (wcsstr(fmt, L"%d")) { _snwprintf_s(t2, 200, _TRUNCATE, fmt, d, t); }
+    else { wcsncpy_s(t2, 200, fmt, _TRUNCATE); }
+    sb_ov_toast_msg(t1, t2, 1500u);
+}
+
 static unsigned g_ov_play_f; /* W290: Present-Nr. beim Beginn der Replay-Wiedergabe (Test-Anker pN) */
 static unsigned g_ov_mdone_f; /* W590: Present-Nr. beim Ende der Menuefuehrung (Test-Anker qN) */
 static void ov_test_tick(unsigned n)
@@ -3655,6 +4322,9 @@ static void ov_init_state(void)
     g_ov_auto = g_cfg.interp_auto ? 1 : 0; /* W223 */
     g_ov_winmode = ov_clamp(g_cfg.window_mode, 0, 2);
     g_ov_label0 = g_cfg.hud_label_avoid ? 1 : 0; /* W153 */
+    g_ov_ss0 = g_cfg.aa_ss; /* W592 */
+    g_ov_mq0 = g_cfg.monitor_quality; /* W596 */
+    ov_snd_init(); /* W633: Ton/Kopfhoerer beim Start */
     g_ov_avail = sb_rem_live_avail();
     if (g_cfg.overlay_save_path[0]) {
         strcpy_s(g_ov_save_path, sizeof g_ov_save_path, g_cfg.overlay_save_path);
@@ -3663,6 +4333,8 @@ static void ov_init_state(void)
     }
     HLOG_I("OVERLAY: bereit (ESC oeffnet/schliesst; speichern nach %s; HD-Paket x2=%d x4=%d)",
            g_ov_save_path[0] ? g_ov_save_path : "(kein Pfad)", (g_ov_avail & 1) != 0, (g_ov_avail & 2) != 0);
+    HLOG_I("OVERLAY: ESC-Menue %s (esc_advanced=%d, automatisch speichern %s)", ov_simple() ? "schlank" : "mit allen Feinreglern",
+           g_cfg.esc_advanced, ov_simple() ? (ov_autosave_path_ok() ? "an" : "aus (Testlauf ohne Spieler-cfg)") : "aus"); /* W633 */
     ov_log_values("start");
     ov_log_shader("start");
     ov_log_shader2("start");
@@ -3722,12 +4394,12 @@ static void ov_pad_tick(void)
     }
     edge = g_pad_prev == 0xFFFF ? 0 : (unsigned short)(cur & ~g_pad_prev);
     g_pad_prev = cur;
-    if (edge & (unsigned short)g_ov_pause_pad) { ov_key(OK_PAUSE); edge &= (unsigned short)~g_ov_pause_pad; }
-    if (edge & (unsigned short)g_ov_photo_pad) { ov_key(OK_PHOTO); edge &= (unsigned short)~g_ov_photo_pad; } /* W195 */
-    if (edge & (unsigned short)g_ov_qs_pad) { ov_key(OK_PSHOT); edge &= (unsigned short)~g_ov_qs_pad; } /* W290: im Fotomodus = Foto */
+    if (edge & (unsigned short)g_ov_pause_pad) { ov_input(OK_PAUSE); edge &= (unsigned short)~g_ov_pause_pad; }
+    if (edge & (unsigned short)g_ov_photo_pad) { ov_input(OK_PHOTO); edge &= (unsigned short)~g_ov_photo_pad; } /* W195 */
+    if (edge & (unsigned short)g_ov_qs_pad) { ov_input(OK_PSHOT); edge &= (unsigned short)~g_ov_qs_pad; } /* W290: im Fotomodus = Foto */
     for (k = 0; k < sizeof map / sizeof map[0]; k++) {
         if (edge & map[k].bit) {
-            ov_key(map[k].vk);
+            ov_input(map[k].vk);
             if (map[k].bit & (IMAP_PAD_DU | IMAP_PAD_DD | IMAP_PAD_DL | IMAP_PAD_DR)) {
                 rep_vk = map[k].vk;
                 rep_t = now + 400u;
@@ -3737,7 +4409,7 @@ static void ov_pad_tick(void)
 repeat:
     if (rep_vk && (cur & (IMAP_PAD_DU | IMAP_PAD_DD | IMAP_PAD_DL | IMAP_PAD_DR))) {
         if (now >= rep_t) {
-            ov_key(rep_vk);
+            ov_input(rep_vk);
             rep_t = now + 110u;
         }
     } else {
@@ -3989,7 +4661,7 @@ static void ov_frame(unsigned n)
         if (g_ov_open || sb_clip_active()) {
             g_ov_welcome_done = 1; /* Spieler war schneller (ESC/Taste) - nicht mehr nachreichen */
             HLOG_I("WELCOME: uebersprungen (Overlay schon offen, f=%u)", g_present_no);
-        } else if ((g_fb_bind_known & 3) == 3 || !g_cfg.input_profile[0] || n - g_ov_welcome_f0 >= 120u) {
+        } else if ((g_fb_bind_known & 3) == 3 || n - g_ov_welcome_f0 >= 120u) {
             HWND h = sb_render_hwnd();
             g_ov_welcome_done = 1;
             HLOG_I("WELCOME: Alpha-Hinweis offen (f=%u, Belegung %s)", g_present_no,
@@ -4029,6 +4701,7 @@ static void ov_frame(unsigned n)
             HWND h = sb_render_hwnd();
             HLOG_I("OVERLAY: zu (f=%u; verschluckt: tasten=%ld maustasten=%ld, gesperrte Abfragen=%ld)", g_present_no,
                    (long)g_ov_swallow_k, (long)g_ov_swallow_m, (long)g_ov_blocked_q);
+            if (g_ov_scr == SC_SET) { ov_autosave("Menue zu"); } /* W633 */
             ov_log_values("zu");
             ov_log_shader("zu");
             ov_log_shader2("zu");
@@ -4041,7 +4714,17 @@ static void ov_frame(unsigned n)
     while (g_ov_qt != g_ov_qh) {
         int vk = (int)g_ov_q[g_ov_qt & 63];
         InterlockedIncrement(&g_ov_qt);
-        if (g_ov_open) { ov_key(vk); }
+        if (g_ov_open) { ov_input(vk); } /* W680: gemeinsamer Eingang (Ton + Taste) */
+    }
+    if (g_ov_open && ovs_au_pulse_due()) { g_ov_dirty = 1; } /* W612: Auswahlrahmen der LoC-Menues blinkt */
+    { /* W612: LoC-Menues bauen sich zeilenweise auf (je Zeile Ton SNK_004), bei jedem neuen Menue-Bildschirm */
+        static int au_scr = -1;
+        int scr = g_ov_open ? g_ov_scr : -1;
+        if (scr != au_scr) {
+            au_scr = scr;
+            if (scr >= 0 && scr != SC_SET && scr != SC_PHOTO && OVS_TH->authentic) { ovs_au_menu_open(ov_scr_rows()); }
+        }
+        if (g_ov_open && ovs_au_reveal_tick()) { g_ov_dirty = 1; }
     }
     if (g_ov_open) {
         LONG mg = g_ov_mgen;
@@ -4090,7 +4773,7 @@ static void ov_frame(unsigned n)
                 why = want ? "ESC-Menue" : "Netzspiel: ESC-Menue ohne Pause";
             }
             else { why = "menu_pause=0"; }
-            if (want && g_sba_loc && g_cfg.loc_boot_nopause && !OV_IS_FB(g_ov_scr) && g_ov_scr != SC_PHOTO) {
+            if (want && g_sba_loc && !OV_IS_FB(g_ov_scr) && g_ov_scr != SC_PHOTO) {
                 /* W423 LOC-XSB-LOOP: im LoC-Start (Kopie media\sndeff -> Z:, Logos) haelt das Menue das Spiel nicht an */
                 extern int krnl_loc_copy_done(void);
                 if (!krnl_loc_copy_done()) {
@@ -4100,6 +4783,11 @@ static void ov_frame(unsigned n)
             }
         }
         if (!want && g_qs_state == QS_PAUSE) { want = 1; why = "Schnell-Screenshot"; } /* W290 */
+        if (!want && g_sb_paused && rq_ps_prewarm_busy()) { /* W631 ESC-PRESET-FREEZE: Pause halten, bis die Programme */
+            want = 1;                                         /* der neuen Schatten-Variante im Cache liegen (statt */
+            why = "Grafik-Preset: Shader werden vorbereitet"; /* stehendem Bild bei laufendem Ton), hoechstens 15 s */
+            ov_pw_hint();
+        }
         sb_pause_request(want, why);
     }
 }
@@ -4308,10 +4996,16 @@ static int ov_rs_state(int i)
     case OI_RES: return 1;
     case OI_RTS: return (g_ov_rts >= 0 && g_ov_rts != g_cfg.rt_scale) ? 2 : 1;
     case OI_LABEL: return g_cfg.hud_label_avoid != g_ov_label0 ? 2 : 1;
+    case OI_AASS: return g_cfg.aa_ss != g_ov_ss0 ? 2 : 1; /* W592: Renderziele entstehen beim Start */
+    case OI_PRESET: return (g_cfg.aa_ss != g_ov_ss0 || g_cfg.monitor_quality != g_ov_mq0) ? 2 : 0; /* W631: Teile des Presets (interne Aufloesung, Monitorbild) warten auf den Neustart */
+    case OI_MONQ: return g_cfg.monitor_quality != g_ov_mq0 ? 2 : 1; /* W596: Renderziele/Vorgaben gelten ab dem Start */
     case OI_VRON: return (g_ov_vr >= 0 && g_ov_vr != (g_cfg.vr_enable ? 1 : 0)) ? 2 : 1;
     case OI_VRPREV: return g_ov_vrprev >= 0 ? 2 : 1;
     case OI_SSAO: return g_bb_dsrv ? 0 : (g_cfg.ssao > 0 ? 2 : 1); /* nur ohne BB-Tiefe vom Start */
     case OI_SAVELOCK: return (krnl_savelock_active() && !g_cfg.save_lock) ? 2 : 0; /* Ausschalten wirkt beim Beenden */
+    case OI_SOUND: ov_snd_init(); return g_ov_snd0 ? 0 : (g_ov_snd ? 2 : 1); /* W633: ohne Ton gestartet -> "An" nach Neustart */
+    case OI_HRTF: ov_snd_init(); return g_ov_hrtf != (g_cfg.audio_hrtf ? 1 : 0) ? 2 : 1;
+    case OI_PROFILE: return g_ov_prof_set ? 2 : 1;
     default: return 0;
     }
 }
@@ -4328,14 +5022,20 @@ static int ov_exp_state(int i)
         { OI_WSHARP, "world_sharpen" }, { OI_BLOOM, "bloom_strength" }, { OI_CGLOW, "cockpit_glow" },
         { OI_CSPILL, "cockpit_spill" }, { OI_CLIGHT, "cockpit_light" }, { OI_EXPO, "world_exposure" },
         { OI_TONE, "tonemap" }, { OI_BTHR, "bloom_threshold" }, { OI_LWORLD, "light_world" },
-        { OI_LCKP, "light_cockpit" }, { OI_FOCUS, "world_focus" }, { OI_AA, "aa_mode" }, { OI_SSAO, "ssao" },
+        { OI_LCKP, "light_cockpit" }, { OI_FOCUS, "world_focus" }, { OI_AA, "aa_mode" }, { OI_MSAA, "aa_msaa" }, { OI_AASS, "aa_ss" }, { OI_MONQ, "monitor_quality" }, { OI_SSAO, "ssao" },
         { OI_CSAT, "color_sat" }, { OI_CTEMP, "color_temp" }, { OI_CLIFT, "color_lift" },
         { OI_CGAM, "color_gamma" }, { OI_CGAIN, "color_gain" }, { OI_SHADOW, "shade_shadow" },
         { OI_SHSOFT, "shadow_soft" }, { OI_LABEL, "hud_label_avoid" }, { OI_CPERSP, "cockpit_persp" },
         { OI_CPANINI, "cockpit_panini" }, { OI_CWIDTH, "cockpit_width" }, { OI_CHIDE, "cockpit_hide" }, { OI_MONVIEW, "monitor_view" },
         { OI_FXSOFT, "fx_soft" }, { OI_FXEMB, "fx_embers" }, { OI_FXLIGHT, "fx_light" },
         { OI_FXLCKP, "fx_light_cockpit" }, { OI_FXIP, "fx_interp" }, { OI_XWIRE, "fx_wireframe" },
-        { OI_XVAPOR, "fx_vaporwave" },
+        { OI_XFLICK, "fx_retro_flicker" }, /* W666 (OI_XLOOK: zwei Schluessel, s. unten) */
+        { OI_MSHARP, "monitor_sharp" }, /* W676 */
+        { OI_GCLOCK, "monitor_grain_clock" }, /* W683 */
+        { OI_MGLASS, "monitor_glass" }, { OI_ANISO, "tex_aniso" }, { OI_WAO, "world_ao" }, { OI_FXGLOW, "fx_glow" }, /* W580/W589 */
+        { OI_FXPLIGHT, "fx_plight" }, { OI_SHQ, "shadow_hq" }, { OI_WRAYS, "world_rays" }, { OI_WHFOG, "world_hfog" },
+        { OI_VIEWD, "view_dist" }, { OI_VIEWFOG, "view_fog" }, { OI_SUNAZ, "sun_azim" }, { OI_SUNEL, "sun_elev" }, /* W595 */
+        { OI_FXHAZE, "fx_haze" }, { OI_WDETAIL, "world_detail" },
     };
     int k;
     if (ov_loc_lock(i)) { return 0; } /* W416: in LoC ohne Wirkung -> kein Kolben */
@@ -4344,6 +5044,7 @@ static int ov_exp_state(int i)
                                  (1u << SB_OFG_MONITOR) | (1u << SB_OFG_HD) | (1u << SB_OFG_PACKS));
     }
     if (i == OI_FXPRESET) { return sb_ov_group_state((1u << SB_OFG_FX) | (1u << SB_OFG_PACKS)); }
+    if (i == OI_VIVID) { return 0; } /* W626: Teil des Presets, kein eigener Kolben (wie der Launcher) */
     if (ov_sum_idx(i) >= 0) { /* W291: Sammelregler = staerkster Zustand seiner Schluessel */
         const ov_sum_t *m = &kOvSum[ov_sum_idx(i)];
         int st = 0, q;
@@ -4355,6 +5056,10 @@ static int ov_exp_state(int i)
         return a > b2 ? (a > c2 ? a : c2) : (b2 > c2 ? b2 : c2);
     }
     if (i == OI_STEX) { return sb_ov_key_state("hd_textures"); }
+    if (i == OI_XLOOK) { /* W666: Look = Vaporwave oder Retro */
+        int a = sb_ov_key_state("fx_vaporwave"), b2 = sb_ov_key_state("fx_retro");
+        return a > b2 ? a : b2;
+    }
     if (i == OI_RPFX) { return g_cfg.replay_fx_live ? 2 : 1; } /* W299: experimentell (Kolben, bernstein wenn an) */
     if (i == OI_ADV) { /* W291: Feinregler der Gruppe zusammengefasst */
         const ov_grp_t *gp = &kOvGrp[g_ov_page];
@@ -4416,7 +5121,7 @@ static void ov_label(int i, wchar_t *o, size_t cap)
         /* W242 */
         "ovl.lb_vrshell", "ovl.lb_vrvig",
         /* W240 */
-        "ovl.lb_xwire", "ovl.lb_xvapor",
+        "ovl.lb_xwire", "ovl.lb_xlook",
         /* W268 */
         "ovl.lb_chide",
         /* W291 */
@@ -4442,7 +5147,19 @@ static void ov_label(int i, wchar_t *o, size_t cap)
         "ovl.lb_shsun",
         "ovl.lb_ovlscheme", /* W564b (OI-Reihenfolge: vor OI_OVLSKIN) */
         "ovl.lb_ovlskin", /* W564 */
-        "ovl.lb_mglow" }; /* W588 */
+        /* W580/W589 SB-FX (Reihenfolge = OI_MGLASS ... OI_WDETAIL) */
+        "ovl.lb_mglass", "ovl.lb_aniso", "ovl.lb_wao", "ovl.lb_fxglow", "ovl.lb_fxplight", "ovl.lb_shq",
+        "ovl.lb_wrays", "ovl.lb_whfog", "ovl.lb_fxhaze", "ovl.lb_wdetail",
+        "ovl.lb_mglow", /* W588 */
+        "ovl.lb_msaa", "ovl.lb_aass", /* W592 */
+        "ovl.lb_monq", /* W596 */
+        "ovl.lb_viewd", "ovl.lb_viewfog", "ovl.lb_sunaz", "ovl.lb_sunel", /* W595 */
+        "ovl.lb_vivid", /* W626 */
+        "ovl.lb_sound", "gui.hrtf", "gui.ctl_profile", /* W633: Kopfhoerer und Profil mit den Launcher-Begriffen */
+        "ovl.lb_xflick", /* W666 */
+        "gui.monq_sharp", /* W676: Begriff wie der Launcher */
+        "gui.grain_clock" }; /* W683: Begriff wie der Launcher */
+    if (i == OI_MSENS && OV_GRP_SIMPLE(g_ov_page)) { ov_wkey(o, cap, "ovl.lb_msens_s"); return; } /* W633: ohne Zeile "Mauszielen" darueber */
     ov_wkey(o, cap, lb[i]);
 }
 
@@ -4486,6 +5203,14 @@ static void ov_value(int i, wchar_t *o, size_t cap)
     case OI_EDGES: _snwprintf_s(o, cap, _TRUNCATE, L"%d %%", g_cfg.edge_fade_strength); break;
     case OI_MMODE: ov_wkey(o, cap, g_cfg.mouse_mode ? "ovl.v_abs" : "ovl.v_rel"); break;
     case OI_MSENS: _snwprintf_s(o, cap, _TRUNCATE, L"%d", g_cfg.mouse_sens); break;
+    case OI_SOUND: ov_snd_init(); ov_wkey(o, cap, g_ov_snd ? "ovl.v_on" : "ovl.v_off"); break; /* W633 */
+    case OI_HRTF: ov_snd_init(); ov_wkey(o, cap, g_ov_hrtf ? "ovl.v_on" : "ovl.v_off"); break;
+    case OI_PROFILE: { /* W633: lesbarer Name wie im Launcher */
+        char pd[160];
+        ov_prof_disp(ov_prof_cur(), pd, sizeof pd);
+        ov_wu8(o, cap, pd);
+        break;
+    }
     case OI_SBCMOUSE: ov_wkey(o, cap, g_cfg.sbc_mouse_off ? "ovl.v_mouseoff" : "ovl.v_parallel"); break;
     case OI_ASSIST: /* W236 */
         ov_wkey(o, cap, g_cfg.aim_assist == 2 ? "ovl.v_assist2" :
@@ -4511,6 +5236,39 @@ static void ov_value(int i, wchar_t *o, size_t cap)
         if (g_cfg.shadow_sun <= 0) { ov_wkey(o, cap, "ovl.v_off"); }
         else { _snwprintf_s(o, cap, _TRUNCATE, L"%d %%", g_cfg.shadow_sun); }
         break;
+    case OI_ANISO:
+        if (g_cfg.tex_aniso <= 0) { ov_wkey(o, cap, "ovl.v_offorig"); }
+        else { _snwprintf_s(o, cap, _TRUNCATE, L"%d×", g_cfg.tex_aniso); }
+        break;
+    case OI_SHQ: ov_wkey(o, cap, g_cfg.shadow_hq ? "ovl.v_on" : "ovl.v_offorig"); break;
+    case OI_VIEWD: { /* W595: Prozent (+ Weite in SB-Einheiten), LoC ausserhalb Arcade: Standard */
+        int pv = g_cfg.view_dist < 100 ? 100 : g_cfg.view_dist > sb_view_max_pct() ? sb_view_max_pct() : g_cfg.view_dist;
+        if (pv == 100) { ov_wkey(o, cap, "ovl.v_offorig"); }
+        else if (g_sba_loc) { _snwprintf_s(o, cap, _TRUNCATE, L"%d %%%s", pv, sb_view_allowed(NULL) ? L"" : L" (Arcade)"); }
+        else { _snwprintf_s(o, cap, _TRUNCATE, L"%d %% (%du)", pv, (230 * pv + 50) / 100); }
+        break;
+    }
+    case OI_VIEWFOG:
+        if (g_cfg.view_fog <= 0) { ov_wkey(o, cap, "ovl.v_fogauto"); }
+        else { _snwprintf_s(o, cap, _TRUNCATE, L"%d %%", g_cfg.view_fog); }
+        break;
+    case OI_SUNAZ:
+        if (g_cfg.sun_azim == 0) { ov_wkey(o, cap, "ovl.v_offorig"); }
+        else { _snwprintf_s(o, cap, _TRUNCATE, L"%+d\u00B0", g_cfg.sun_azim); }
+        break;
+    case OI_SUNEL:
+        if (g_cfg.sun_elev == 100) { ov_wkey(o, cap, "ovl.v_offorig"); }
+        else { _snwprintf_s(o, cap, _TRUNCATE, L"%d %%", g_cfg.sun_elev); }
+        break;
+    case OI_MGLASS: case OI_WAO: case OI_FXGLOW: case OI_FXPLIGHT: case OI_WRAYS: case OI_WHFOG: case OI_FXHAZE:
+    case OI_WDETAIL: { /* W580/W589: 0 = Aus (Original), sonst Prozent */
+        int v = i == OI_MGLASS ? g_cfg.monitor_glass : i == OI_WAO ? g_cfg.world_ao : i == OI_FXGLOW ? g_cfg.fx_glow :
+                i == OI_FXPLIGHT ? g_cfg.fx_plight : i == OI_WRAYS ? g_cfg.world_rays : i == OI_WHFOG ? g_cfg.world_hfog :
+                i == OI_FXHAZE ? g_cfg.fx_haze : g_cfg.world_detail;
+        if (v <= 0) { ov_wkey(o, cap, "ovl.v_offorig"); }
+        else { _snwprintf_s(o, cap, _TRUNCATE, L"%d %%", v); }
+        break;
+    }
     case OI_NETMODE: { /* W447 */
         int m = loc_rb_net_mode();
         ov_wkey(o, cap, m == 0 ? "ovl.v_nm_auto" : m == 1 ? "ovl.v_nm_rb" : "ovl.v_nm_ls");
@@ -4600,10 +5358,22 @@ static void ov_value(int i, wchar_t *o, size_t cap)
         else { _snwprintf_s(o, cap, _TRUNCATE, L"%d %%", m->v[q][0]); }
         break;
     }
-    case OI_XWIRE: case OI_XVAPOR: /* W240 */
-        ov_wkey(o, cap, g_cfg.vr_enable ? "ovl.v_xp_vr" : (i == OI_XWIRE ? g_cfg.fx_wireframe : g_cfg.fx_vaporwave) ?
+    case OI_GCLOCK: /* W683: Beschriftung wie der Launcher */
+        ov_wkey(o, cap, g_cfg.monitor_grain_clock == IP_GRAIN_CLOCK_TICK ? "gui.grain_clock_1" : "gui.grain_clock_0");
+        break;
+    case OI_MSHARP: /* W676: grau bei Stufen 2..4 -> "in der Stufe enthalten" */
+        ov_wkey(o, cap, sb_monq_focus_fixed(g_cfg.monitor_quality) ? "ovl.v_msharp_lvl" :
+                        g_cfg.monitor_sharp ? "ovl.v_on" : "ovl.v_offorig");
+        break;
+    case OI_XWIRE: case OI_XFLICK: /* W240, W666 */
+        ov_wkey(o, cap, g_cfg.vr_enable ? "ovl.v_xp_vr" : (i == OI_XWIRE ? g_cfg.fx_wireframe : g_cfg.fx_retro_flicker) ?
                         "ovl.v_on" : "ovl.v_offorig");
         break;
+    case OI_XLOOK: { /* W666 */
+        static const char *const lv[4] = { "ovl.v_offorig", "ovl.v_xvapor", "ovl.v_xps2", "ovl.v_xgb" };
+        ov_wkey(o, cap, g_cfg.vr_enable ? "ovl.v_xp_vr" : lv[ov_xlook()]);
+        break;
+    }
     case OI_VRON: { /* W134 VR-PROTO */
         int v = g_ov_vr >= 0 ? g_ov_vr : g_cfg.vr_enable;
         char nb[64];
@@ -4682,18 +5452,36 @@ static void ov_value(int i, wchar_t *o, size_t cap)
         ov_wu8(o, cap, nb);
         break;
     }
-    case OI_PRESET: { /* W131, W143; W173 LAUNCHER-P4: einheitliches Preset. W296 PRESET-ORIG: nur
-                       * "Original" (Monitor-Rate) ohne Bildrate im Namen, Spalte 3 "Performance" */
-        static const char *const pn[SB_GP_NPRE] = { "ovl.v_orig_hd", "ovl.v_subtle", "ovl.v_strong", "ovl.v_performance",
-                                                    "ovl.v_clear" /* W252 */, "ovl.v_enhanced" /* W465 */,
-                                                    "ovl.v_vivid" /* W478 */ };
-        int q = sb_gfx_preset_match_for(ov_fps_sel(), g_ov_rts >= 0 ? g_ov_rts : g_cfg.rt_scale);
-        ov_wkey(o, cap, q >= 0 ? pn[q] : "ovl.v_custom");
+    case OI_PRESET: { /* W131, W143; W173 LAUNCHER-P4; W626: Original / Enhanced / Remastered / Custom (wie der Launcher) */
+        static const char *const pn[SB_GP_NPRE] = { "ovl.v_orig_hd", "ovl.v_enhanced", "ovl.v_remastered" };
+        int q = sb_gfx_preset_match();
+        ov_wkey(o, cap, q >= 0 ? pn[sb_gp_col(q)] : "ovl.v_custom");
+        break;
+    }
+    case OI_VIVID: { /* W626: an/aus (bei Custom: die Basis) */
+        int q = sb_gfx_preset_match();
+        if (q < 0) { q = sb_gfx_preset_base(); }
+        ov_wkey(o, cap, (q & SB_GP_V) ? "ovl.v_on" : "ovl.v_off");
         break;
     }
     case OI_AA: {
-        static const char *const am[4] = { "ovl.v_offorig", "ovl.v_fxaa_final", "ovl.v_fxaa_world", "ovl.v_fxaa_both" };
-        ov_wkey(o, cap, am[ov_clamp(g_cfg.aa_mode, 0, 3)]);
+        static const char *const am[7] = { "ovl.v_offorig", "ovl.v_fxaa_final", "ovl.v_fxaa_world", "ovl.v_fxaa_both",
+                                           "ovl.v_smaa_final", "ovl.v_smaa_final", "ovl.v_smaa_world" }; /* W592: 5 gibt es nicht (wie 4) */
+        ov_wkey(o, cap, am[ov_clamp(g_cfg.aa_mode, 0, 6)]);
+        break;
+    }
+    case OI_MSAA: /* W592 */
+        if (g_cfg.aa_msaa < 2) { ov_wkey(o, cap, "ovl.v_offorig"); }
+        else { _snwprintf_s(o, cap, _TRUNCATE, L"%d\x00D7", g_cfg.aa_msaa >= 8 ? 8 : g_cfg.aa_msaa >= 4 ? 4 : 2); }
+        break;
+    case OI_AASS: /* W592 */
+        if (g_cfg.aa_ss <= 100) { ov_wkey(o, cap, "ovl.v_offorig"); }
+        else { _snwprintf_s(o, cap, _TRUNCATE, L"%d %%", g_cfg.aa_ss >= 200 ? 200 : 150); }
+        break;
+    case OI_MONQ: { /* W596: Beschriftung wie der Launcher */
+        static const char *const mq[SB_MONQ_MAX + 1] = { "gui.monq_0", "gui.monq_1", "gui.monq_2", "gui.monq_3",
+                                                         "gui.monq_4" /* W646 */ };
+        ov_wkey(o, cap, mq[ov_clamp(g_cfg.monitor_quality, 0, SB_MONQ_MAX)]);
         break;
     }
     case OI_SSAO: /* W131: ohne BB-Tiefen-SRV (Start mit ssao=0) erst nach Neustart -> "*" */
@@ -4777,13 +5565,26 @@ static int ov_grp_rows_max(int g)
     int k, n = 0, na = 0;
     for (k = 0; k < gp->nadv; k++) { na += ov_row_avail(gp->adv[k]); } /* W296: unabhaengig von "Fade out" (nach oben geholt) */
     for (k = 0; k < gp->nmain; k++) { n += ov_row_avail(gp->main[k]); }
-    return n + (na ? 1 + na : 0) + gp->reset + 1;
+    if (OV_GRP_SIMPLE(g)) { return n + na + gp->reset; } /* W633: schlank ohne "Erweitert"/Speichern (Verlauf nach oben geholt) */
+    return n + (na ? 1 + na : 0) + gp->reset + (ov_simple() ? 0 : 1); /* W633: schlank (VR) ohne "Als Standard speichern" */
 }
 
 static int ov_set_body_h(void)
 {
-    int g, m = 0, rows, side = OG_N * S(OV_SIDE_H);
-    for (g = 0; g < OG_N; g++) { if (ov_grp_rows_max(g) > m) { m = ov_grp_rows_max(g); } }
+    int g, m = 0, rows, side = (OG_NADV + (g_sba_loc ? 0 : 1)) * S(OV_SIDE_H); /* W666: + Extras (SB) */
+    if (ov_simple()) { /* W633: schlank nur so hoch wie die sichtbaren Gruppen (fest je Sitzung bis auf VR) */
+        int nv = 0;
+        for (g = 0; g < OG_N; g++) {
+            if (!ov_grp_vis(g)) { continue; }
+            nv++;
+            if (ov_grp_rows_max(g) > m) { m = ov_grp_rows_max(g); }
+        }
+        rows = m * S(12.5f);
+        side = nv * S(OV_SIDE_H);
+        return rows > side ? rows : side;
+    }
+    for (g = 0; g < OG_NADV; g++) { if (ov_grp_rows_max(g) > m) { m = ov_grp_rows_max(g); } }
+    if (ov_grp_rows_max(OG_EXTRAS) > m) { m = ov_grp_rows_max(OG_EXTRAS); } /* W666 */
     rows = m * S(12.5f);
     return rows > side ? rows : side;
 }
@@ -4796,6 +5597,11 @@ static void ov_layout(unsigned boxh, unsigned *w, unsigned *h)
         int nr = PH_NR0 > PH_NR1 ? PH_NR0 : PH_NR1;
         *w = (unsigned)S(272.0f);
         *h = (unsigned)(S(20.0f) + S(3.0f) + S(OV_TABH) + S(4.0f) + nr * S(12.5f) + S(6.0f) + 4 * S(11.0f) + S(6.0f));
+        return;
+    }
+    if (g_ov_scr != SC_SET && OVS_TH->authentic) { /* W612: Aufbau der Spielmenues (overlay_authentic.c) */
+        ovs_au_menu_size(g_ovf, ov_scr_lines(), ov_scr_rows(),
+                         OV_IS_FB(g_ov_scr) || g_ov_scr == SC_WELCOME || g_ov_scr == SC_GAMEQ || g_ov_scr == SC_QUICK, w, h);
         return;
     }
     if (g_ov_scr != SC_SET) { /* W188: Menue-Bildschirme */
@@ -5006,6 +5812,50 @@ static void ov_paint_menu(void)
         hint[0] = 0;
         break;
     }
+    if (OVS_TH->authentic) { /* W612 SKIN-AUTHENTIC: gleicher Inhalt im Aufbau der Spielmenues */
+        static wchar_t rl[8][64], rv[8][64];
+        const wchar_t *lp[9], *rp[8], *vp[8];
+        wchar_t h1[48], h2[48];
+        int dz[8], ry = 0, rh = 1;
+        ovs_au_menu_t am;
+        memset(&am, 0, sizeof am);
+        for (k = 0; k < nl && k < 9; k++) { lp[k] = ln[k]; }
+        for (k = 0; k < nr && k < 8; k++) {
+            int mi = g_ov_scr == SC_MENU ? ov_mi_at(k) : k;
+            dz[k] = g_ov_scr == SC_MENU && mi == MI_PHOTO && !ov_photo_allowed();
+            ov_wkey(rl[k], 64, mi == MI_GAME ? (g_ov_mgame == SBQ_CTX_RETURN ? "ovl.m_return" : "ovl.m_quick") : rk[g_ov_scr][mi]);
+            rv[k][0] = 0;
+            if (dz[k]) { ov_wkey(rv[k], 64, g_cfg.vr_enable ? "ovl.ph_m_vr" : "ovl.v_off"); }
+            else if (g_ov_scr == SC_MENU && mi == MI_PHOTO) { ov_key_label(g_ov_photo_vk, g_ov_photo_mod, rv[k], 64); }
+            rp[k] = rl[k];
+            vp[k] = rv[k];
+        }
+        ov_wkey(h1, 48, OVS_TH->authentic == 1 ? "ovl.au_sb_back" : "ovl.au_back");
+        ov_wkey(h2, 48, OVS_TH->authentic == 1 ? "ovl.au_sb_ok" : "ovl.au_select");
+        am.title = title;
+        am.tag = tag;
+        am.nl = nl < 9 ? nl : 9;
+        am.ln = lp;
+        am.lc = lc;
+        am.input_line = g_ov_scr == SC_FBTEXT ? 1 : -1;
+        am.nr = nr < 8 ? nr : 8;
+        am.row = rp;
+        am.val = vp;
+        am.dis = dz;
+        am.sel = g_ov_msel;
+        am.help1 = h1;
+        am.help2 = h2;
+        am.foot = g_ov_status[0] ? g_ov_status : hint;
+        am.wide = OV_IS_FB(g_ov_scr) || g_ov_scr == SC_WELCOME || g_ov_scr == SC_GAMEQ || g_ov_scr == SC_QUICK;
+        ovs_au_menu_paint(ov_dc, g_ovf, W, H, &am, &ry, &rh);
+        g_rel_rows_y = ry;
+        g_rel_rowh = rh;
+        g_rel_nrows = am.nr;
+        g_rel_valx = W;
+        GdiFlush();
+        ovs_finish(ov_bits, ov_bw, ov_bh, g_ovf);
+        return;
+    }
     y = ov_frame_head(W, H, title, tag) + S(5.0f);
     for (k = 0; k < nl; k++) {
         if (g_ov_scr == SC_FBTEXT && k == 1) { /* Eingabefeld */
@@ -5107,7 +5957,9 @@ static void ov_paint_photo(void)
         int it = ov_ph_row(k), sel = k == g_ph_sel, en = ov_ph_enabled(it, &u), act = it == PR_SHOT || it == PR_BACK || it == PR_RESET;
         int yt = y + (rowh - ov_font_px) / 2 - S(0.5f);
         COLORREF c = en ? OV_C_TXT : OV_C_DIM;
-        if (sel) {
+        if (sel && OVS_TH->authentic) {
+            ovs_au_sel(ov_dc, g_ovf, b + S(2.0f), y, W - b - S(2.0f), y + rowh); /* W612 */
+        } else if (sel) {
             ov_fill(b + S(2.0f), y, W - b - S(2.0f), y + rowh, OV_C_SEL);
             ov_fill(b + S(2.0f), y, b + S(4.0f), y + rowh, OVS_C_MARK);
         }
@@ -5236,7 +6088,9 @@ static void ov_paint(void)
             int act = g == g_ov_page, yy = y + n * sh, yt2 = yy + (sh - ov_font_px) / 2 - S(0.5f), st = 0, k2;
             wchar_t nm[40];
             if (!ov_grp_vis(g)) { continue; }
-            if (act) {
+            if (act && OVS_TH->authentic) {
+                ovs_au_sel(ov_dc, g_ovf, sx0, yy, sx1 - S(3.0f), yy + sh); /* W612 */
+            } else if (act) {
                 ov_fill(sx0, yy, sx1 - S(3.0f), yy + sh, foc ? OV_C_HEAD : OV_C_SEL);
                 ov_fill(sx0, yy, sx0 + S(2.0f), yy + sh, OVS_C_MARK);
             }
@@ -5248,7 +6102,7 @@ static void ov_paint(void)
             for (k2 = 0; k2 < kOvGrp[g].nadv && st < 2; k2++) {
                 if (ov_row_avail(kOvGrp[g].adv[k2]) && ov_exp_state(kOvGrp[g].adv[k2]) == 2) { st = 2; }
             }
-            if (st == 2 && g != OG_QUICK) { ov_exp_mark(sx1 - S(16.0f), yt2, OV_C_EXP); }
+            if (st == 2 && g != OG_QUICK && g != OG_S_GFX) { ov_exp_mark(sx1 - S(16.0f), yt2, OV_C_EXP); } /* W633: wie Schnell */
             n++;
         }
         g_rel_tab_y1 = y + n * sh;
@@ -5274,7 +6128,9 @@ static void ov_paint(void)
                 ov_fill(rx, y - b / 2, W - pad, y - b / 2 + b, OV_C_DIM);
                 if (i != OI_ADV) { sepdone = 1; }
             }
-            if (sel) {
+            if (sel && OVS_TH->authentic) {
+                ovs_au_sel(ov_dc, g_ovf, rx, y, W - b - S(2.0f), y + rowh); /* W612 */
+            } else if (sel) {
                 ov_fill(rx, y, W - b - S(2.0f), y + rowh, OV_C_SEL);
                 ov_fill(rx, y, rx + S(2.0f), y + rowh, OVS_C_MARK);
             }
@@ -5285,7 +6141,7 @@ static void ov_paint(void)
                              ov_grp_nadv(g_ov_page));
             } else if (i == OI_RESET) {
                 ov_wkey(lb, 64, g_ov_page == OG_QUICK ? (g_ov_undo ? "ovl.lb_undo" : "ovl.lb_reset_all") :
-                                g_ov_page == OG_DEBUG ? "ovl.lb_alloff" : "ovl.lb_reset_grp");
+                                (g_ov_page == OG_DEBUG || g_ov_page == OG_EXTRAS) ? "ovl.lb_alloff" : "ovl.lb_reset_grp");
             } else if (i == OI_CLOSE && g_cfg.game_menu) { ov_wkey(lb, 64, "ovl.lb_back"); } /* W188: zurueck ins Spielmenue */
             else { ov_label(i, lb, 64); }
             ov_text(rx + S(4.0f), yt, lb, sel && en ? OVS_C_SELTXT : ((act || i == OI_ADV) ? OV_C_TXT : c), 0); /* W564 */
@@ -5336,7 +6192,7 @@ static void ov_paint(void)
             wchar_t ll[96];
             ov_wkey(ll, 96, ov_loc_hint(ov_row(g_ov_sel)));
             ov_text(pad + S(2.0f), y, ll, OV_C_TXT, 0);
-        } else if (g_ov_page == OG_DEBUG) { /* W240: Hinweis "experimental, just for fun" */
+        } else if (g_ov_page == OG_EXTRAS) { /* W240/W666: Hinweis "experimental, just for fun" */
             ov_wkey(leg, 64, g_cfg.vr_enable ? "ovl.xp_note_vr" : "ovl.xp_note");
             ov_text(pad + S(2.0f), y, leg, OV_C_DIM, 0);
         } else if (g_sb_paused && g_cfg.pause_live && ov_peek_vk() > 0) { /* W193: in der Pause Hinweis aufs Ausblenden */

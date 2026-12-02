@@ -85,7 +85,7 @@ void patch_jmp(u32 va, void *handler, const char *name)
     patch_rel(va, handler, name, 0xE9);
 }
 
-/* FIX(SHADE-FX,W121) vis_query_live: Die W117-Hooks auf Begin/EndVisibility-
+/* FIX(SHADE-FX,W121): Die W117-Hooks auf Begin/EndVisibility-
  * Test wurden nur beim Start installiert (shading=1). Schaltet der Spieler
  * Shading erst im ESC-Menue ein, galt die Sonne wieder fuer jeden Index als
  * sichtbar (QueryStatus = 1) -> Dauerblendung, Umgebungslicht +0,257 ->
@@ -96,7 +96,7 @@ void xdk_visq_live(void)
 {
     extern int sb_visq_active(void);
     extern unsigned g_present_no;
-    if (g_visq_on || !g_cfg.vis_query_live || !sb_visq_active()) { return; }
+    if (g_visq_on || !sb_visq_active()) { return; }
     patch_jmp(0x20EA80u, hook_D3D_BeginVisTest, "D3D-BeginVisibilityTest(query, live)");
     patch_jmp(0x20EB20u, hook_D3D_EndVisTest, "D3D-EndVisibilityTest(query, live)");
     g_visq_on = 1;
@@ -388,7 +388,7 @@ void hooks_install(void)
         extern void sb_ally_install(void);
         sb_ally_install();
     }
-    if (g_cfg.dlg_text_upload) { /* FIX(DLGTEXT,W77): CPU-Text (TextOut) in RT-Texturen hochladen */
+    { /* FIX(DLGTEXT,W77): CPU-Text (TextOut) in RT-Texturen hochladen */
         extern unsigned __stdcall hook_txt_lockrect(unsigned, unsigned, unsigned, unsigned);
         extern unsigned __stdcall hook_txt_render(unsigned, unsigned, unsigned, unsigned, unsigned,
                                                   unsigned, unsigned, unsigned, unsigned, unsigned);
@@ -408,7 +408,7 @@ void hooks_install(void)
               "D3DDevice_SetVertexDataColor");
     patch_jmp(0x20E690u, hook_D3DDevice_GetRenderTarget2, "D3DDevice_GetRenderTarget2");
     patch_jmp(0x20E6D0u, hook_D3DDevice_SetViewport, "D3DDevice_SetViewport");
-    if (g_cfg.getstate_fix) { /* FIX(COCKPIT,W60) */
+    { /* FIX(COCKPIT,W60) */
         patch_jmp(0x20F4C0u, hook_D3DDevice_GetVertexShader, "D3DDevice_GetVertexShader");
         patch_jmp(0x20FCB0u, hook_D3DDevice_GetPixelShader, "D3DDevice_GetPixelShader");
         patch_jmp(0x20F710u, hook_D3DDevice_GetVertexShaderConstant,
@@ -622,13 +622,9 @@ void hooks_install(void)
     /* FIX(DLGTEXT3,W85): 0x196033 ist die Glyphen-Fuellung des TextOut-
      * Rasterers 0x195E1C (einzige Kette 0x4F121 -> 0x194D25 -> 0x194D65 ->
      * 0x1963D2). Der Zielzeiger war nur deshalb eine GPU-Apertur, weil Lock
-     * 0xF0000000|Data lieferte; mit dlg_text_upload=1 ersetzt
-     * hook_txt_lockrect ihn, hook_txt_render ueberspringt ungueltige Ziele. */
-    if (!(g_cfg.dlg_text_upload && g_cfg.dlg_text_raster)) {
-        patch_nop(0x196033u, 0x02u, "MMIO-STOSD(196033)", 0xF3, 0x8B);
-    } else {
-        HLOG_I("DLGTEXT3: rep stosd @0x196033 bleibt (Glyphen-Fuellung, dlg_text_raster=1)");
-    }
+     * 0xF0000000|Data lieferte; hook_txt_lockrect ersetzt ihn,
+     * hook_txt_render ueberspringt ungueltige Ziele. */
+    HLOG_I("DLGTEXT3: rep stosd @0x196033 bleibt (Glyphen-Fuellung, dlg_text_raster=1)");
     /* GPU-Config-Writes (reine MMIO, keine Ruecklesung, per Muster
      * gefunden: MOV [0xFE8202F8/0x304/0x37C],EAX/EDX). M1: NOP (kein NV2A). */
     patch_nop(0x224831u, 0x05u, "GPU-Write(224831)", 0xA3, 0x8B);

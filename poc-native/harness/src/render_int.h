@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <d3d11_1.h>
 #include "render_dsc.h" /* W253 DRAW-OPT: Zustands-Cache/Zaehler des Immediate-Contexts */
+#include "render_scopy_rule.h" /* W642 RAIN-DROPS: Regel der Selbst-Sampling-Kopie */
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -75,12 +76,16 @@ typedef struct {
     unsigned wgen;      /* Schreib-Generation (Draws/Clears ausser Kopie-Lesern) */
     unsigned cgen;      /* wgen zum Zeitpunkt der letzten Kopie (+1, 0 = keine) */
     unsigned cring;     /* aktueller Ring-Index */
+    /* FIX(RAIN-DROPS,W642, rtt_selfcopy_seq): Rechteck (physische Pixel), in das Kopie-Leser seit der letzten Kopie
+     * geschrieben haben; der naechste Leser, der es abtastet, bekommt es vorher nachkopiert (render_scopy_rule.h). */
+    scopy_box_t dbox;
     ID3D11Texture2D *ctex[3];
     ID3D11ShaderResourceView *csrv[3];
-    /* FIX(MAP-RETRY,W124, rtt_stale): letzter SetRenderTarget-Frame (+1, 0 =
+    /* FIX(MAP-RETRY,W124): letzter SetRenderTarget-Frame (+1, 0 =
      * nie) und Veraltet-Markierung (Datenadresse freigegeben/neu vergeben). */
     unsigned lastset;
     int stale;
+    int aak;            /* W592 EDGE-AA: AA-Art (AA_K_WORLD = Welt-/Monitor-RT, MSAA-/aa_ss-faehig; 0 = nie) */
 } rtt_entry_t;
 #define RTT_SCOPY 3u
 
@@ -245,6 +250,7 @@ void p2z_present(void);
 extern int g_projd_hit; /* DIAG(ISSUE49): aktueller Draw gehoert zu einem Lenkflugkoerper-Modell (proj_diag>=3) */
 void projd_note(const im_vertex_t *out, unsigned nout, int rhw, int em, unsigned prim, const float *mvp, int rq);
 void zft_note(const im_vertex_t *v, unsigned n, const float *raw, unsigned stride, int rhw, int em, const float *mvp); /* W569 DIAG */
+void zft_prec_note(const float mvp[16], const double *X, const double *Y, const float drawn[16], const float pref[4][4]); /* W656 DIAG */
 void projd_post(void);
 void lined_note(const im_vertex_t *out, unsigned nout, int rhw, int em, unsigned prim, int zt,
                 const float *c2, const float *c3, int colslot, int shaded); /* DIAG(ISSUE-EMP,W352) */
@@ -276,6 +282,7 @@ int fx_ps_mul_c0(float c0[4]); /* FIX(LOAD-VT-COLOR,W257): PS-Muster V0*C0 -> C0
 #define MFX_LINES 2
 extern int g_mfx_kind, g_mfx_nonorm;
 int mfx_classify(unsigned prim, unsigned n, int is_vb);
+unsigned sb_grain_stages(void); /* W678 MONFX-GRAIN: Korn-Stufen des aktuellen Draws (Bit k = Stufe k), render_mfx.c */
 /* SHADE-FX (W121, render_shfx.c): Shader-Optionen (Standard = Original) */
 int shfx_world_on(void);
 int shfx_cockpit_on(void);
@@ -287,16 +294,32 @@ void shfx_rq_consts(float *sx, const int srvk[4], int tgt, int is3d, int fog_ps,
 void shfx_rq_consts_rep(float *sx, const unsigned xp[4], int tgt, int is3d, int fog_ps, int st0rt, unsigned nstages,
                         unsigned lbc);
 unsigned shfx_loc_bloom_class(int tgt); /* W507 LOC-BLOOM-LAG: Spielpfad (aktueller Blend-Zustand) */
-unsigned shfx_loc_bloom_last(float *a, float *k); /* W583: letzter beschleunigter Bloom-Draw (Klasse, a, k), 0 = keiner */
+unsigned shfx_loc_bloom_last(float *a, float *k); /* W620: letzter Bloom-Draw mit Historie (Klasse, a, k), 0 = keiner */
+/* W620 CAM-W4 R6: Bloom-Historie je gezeigtem Bild (Zwischenbilder, render_shfx.c): vor/nach einem aufgezeichneten
+ * Bloom-Draw; pre = 1 -> Draw geht in die Historie, danach shfx_bh_post */
+int shfx_bh_pre(ID3D11DeviceContext *c, ID3D11DeviceContext1 *c1, ID3D11Buffer *cbl, ID3D11RenderTargetView *sh_rtv,
+                unsigned cls, float a, float k, const float *pc, unsigned op, unsigned ser, float t);
+void shfx_bh_post(ID3D11DeviceContext *c, unsigned n, unsigned ib1);
+void shfx_bh_diag(unsigned n_present); /* DIAG(W625 #169) bh_diag: Bloom-Ziele und R6-Historie zuruecklesen (Zeile BHDIAG) */
+ID3D11Resource *ip_bl_game_res(ID3D11Resource *sh); /* DIAG(W625): Spiel-Ressource zum Zwischenbild-Schatten */
+extern LONG g_bh_draws, g_bh_frames, g_bh_restart, g_bh_fail;
 void sb_interp_bl_note(const float *pblk, unsigned cls, float a, float k); /* W583: PS-Konstanten des Bloom-Draws */
 void sb_monq_apply(void);       /* W539 MONITOR-Q: Presets einmal beim Geraet anlegen (render_monq.c) */
 unsigned sb_monq_loc_aniso(void); /* W539: LoC-Welt anisotrop (0 = Original) */
+int sb_monq_active(void);         /* W596 MONQ-ESC: wirksame Stufe (Startwert; ESC-Wahl gilt nach Neustart) */
+int sb_monq_focus(void); /* W676 MONQ-SHARP: wirksame Fokus-Unschaerfe (monitor_sharp -> 0, sonst world_focus) */
+int sb_monq_cfg_save(const char *key, int cur); /* W596: world_focus/world_sharpen/monitor_grain ohne Stufen-Vorgabe speichern */
+unsigned sb_monq_crt_flags(float *sx, const int srvk[4], const unsigned xp[4], int tgt, unsigned flags); /* W646: klare Bildroehre (sfx-Bit) */
+unsigned sb_monq_loc_comp(float *sx, int kind, unsigned flags); /* W664: LoC-Monitor-Komposition, Korn der Stufe (sfx-Bit) */
 void sb_shfx_post(ID3D11RenderTargetView *rtv, ID3D11Resource *res);
 int sb_shfx_post_photo(ID3D11RenderTargetView *rtv, ID3D11Resource *res, unsigned bw, unsigned bh); /* W559 SHOT-POSTFX: hochaufgeloestes Foto */
 void sb_shfx_ab_shot(const char *base);
 void sb_shfx_present(unsigned n);
 void sb_shfx_present_end(unsigned n); /* W131 SHADER-OPT2: DIAG shfx_ab=4/5 (Ende des Presents) */
-void shfx_preset_apply(int which);    /* W131: 0 Original, 1 dezent, 2 stark */
+void rq_ps_prewarm_tick(void);       /* W631 ESC-PRESET-FREEZE (render_shade.c): Render-Thread, Schatten-Variante gewechselt -> Programme vorab uebersetzen */
+int rq_ps_prewarm_busy(void);        /* W631: 1 = Vorab-Uebersetzung laeuft (Overlay haelt die Pause) */
+void rq_ps_prewarm_progress(int *done, int *total); /* W631: Fortschritt fuer den Hinweis */
+void shfx_preset_apply(int which);    /* W131: Shader-Teil; W626: 0 Original, 1 Enhanced, 2 Remastered */
 int shfx_preset_match(void);          /* W131: 0..2, -1 = Benutzerdefiniert */
 const char *shfx_preset_name(int which);
 /* W173 LAUNCHER-P4: einheitliches Grafik-Preset (Werte sb_gfxpreset.h,
@@ -304,10 +327,11 @@ const char *shfx_preset_name(int which);
 enum { SB_GFX_SHADER = 0, SB_GFX_FX = 1, SB_GFX_ALL = 2 };
 int sb_gfx_part_is(int q, int part);  /* 1 = Teil entspricht Preset q (Effect-Pack-Schluessel zaehlen nicht) */
 void sb_gfx_part_apply(int q, int part); /* Shader/Effekte; HD, Rate/Skala ueber ESC-Lebenszyklus */
-int sb_gfx_preset_match_for(int fps, int rt); /* pending ESC choices */
-int sb_gfx_edge_is(int q);            /* W266: Breitbild-Raender wie Preset q */
-void sb_gfx_edge_apply(int q);        /* W266: Breitbild-Raender des Presets q setzen (live) */
-int sb_gfx_preset_match(void);        /* 0..4, -1 = Benutzerdefiniert */
+int sb_gfx_preset_match(void);        /* W626: Preset-Code (0, 1, 2, 1|SB_GP_V, 2|SB_GP_V), -1 = Custom */
+int sb_gfx_preset_base(void);         /* W626: Basis von Custom (Code mit den wenigsten Abweichungen) */
+int sb_gfx_preset_diff(int c);        /* W626: Abweichungen vom Preset-Code c (wie Launcher lcfg_gfx_diff) */
+void sb_gfx_preset_apply(int c);      /* W626: Preset-Code c setzen (Tabelle, MSAA, Zusatzwerte, LoC Menue-Leuchten) */
+int sb_gfx_vivid_set(int on);         /* W626: Vivid-Schalter (nur Vivid-Zeilen; nicht bei Original), 1 = geaendert */
 void sb_shfx_shading_watch(void);
 int mfx_apply(float (*buf)[16][4], unsigned *n, unsigned *prim, unsigned nmax);
 void mfx_end(void);
@@ -359,6 +383,7 @@ unsigned sb_im_exp_src(unsigned prim, unsigned n, unsigned k);
 unsigned sb_im_ib_first(unsigned prim);
 void sb_im_ib_bind(ID3D11DeviceContext *c);
 extern unsigned g_ip_ib1;
+extern int g_ip_aadir; /* W642 */
 void im_fast_check_present(unsigned f); /* DIAG(IM-PERF,W99): Zeile IMCHK (im_fast=2) */
 void sb_interp_rec_draw_src(const im_vertex_t *src, unsigned prim, unsigned nsrc, unsigned n,
                             unsigned topo, const float mvp[16], unsigned has_tex, int cls,
@@ -368,6 +393,8 @@ void sb_interp_rec_clear(ID3D11RenderTargetView *rtv, const float c[4],
                          float z, unsigned stencil);
 /* W340 LOC-FRAMES: Kopie BB-Ausschnitt -> Textur (LoC "Backbuffer als Textur") als Op aufzeichnen */
 void sb_interp_rec_copy(ID3D11RenderTargetView *src, ID3D11ShaderResourceView *dst, const D3D11_BOX *box);
+void sb_interp_rec_copy_at(ID3D11RenderTargetView *src, ID3D11ShaderResourceView *dst, const D3D11_BOX *box,
+                           unsigned dx, unsigned dy); /* W642 */
 int sb_interp_swap(void);
 unsigned sb_interp_pairs(void); /* W81 Test: Interp-Paare seit Start (Missionsbeleg) */
 void sb_interp_reset(const char *why); /* W81: alle Listen/Schatten/Staging frei (vor ResizeBuffers) */
@@ -486,6 +513,7 @@ void sb_edge_apply(ID3D11RenderTargetView *rtv); /* W107 EDGE-MODE (render_edge.
 int sb_mv_frame(void);   /* W319 MONITOR-VIEW: 1 = dieses Bild Monitoransicht wirksam (0 ohne Speicherzugriff, wenn aus) */
 int sb_mv_draw(float mvp[16], int cls, const float *pos, size_t st, unsigned n, unsigned xp); /* 1 = Draw auslassen */
 int sb_mv_on(void);      /* W319: Monitoransicht sichtbar (Bildraender/Panini aus) */
+int sb_mv_kind(unsigned xp); /* W646: Monitor-RT-Objekt des Spiels (0 Haupt, 1 FRONT VIEW bzw. LoC Lock-On-Kamera, 2 Radar, -1 keins; W664 auch LoC) */
 int sb_cp_frame(void);   /* 1 = dieses Bild Cockpit-Ansicht mit aktiver Option (0 ohne Speicherzugriff, wenn aus) */
 void sb_cp_draw(float mvp[16], int cls, float *pos, size_t st, unsigned n, unsigned prim); /* cls 0 = mesh, 1 = P2, 2 = RHW */
 void sb_interp_rec_cpersp(const float camera[3], const float *pos, size_t st, unsigned prim, unsigned nsrc);
@@ -509,6 +537,8 @@ void sb_shfx_var_pre(ID3D11Resource *res); /* TEST(W465) shfx_var */
 void sb_shfx_var_shots(ID3D11RenderTargetView *rtv, ID3D11Resource *res, const char *base);
 /* RTT-Notizen (render_rtt.c) */
 void rtt_note_draw(unsigned prim, unsigned n, int rhw, unsigned xptr);
+void rtt_self_hint(const float *uv, const float *px); /* W642: UV-Huelle Stufe 0 / Pixel-Rechteck des Draws (NULL = unbekannt) */
+void rtt_self_hint_uv_off(void);                      /* W642: nach dem Abruf der Stufe 0 */
 extern int g_rtt_selfread; /* W106 rtt_selfcopy */
 void rtt_note_clear(unsigned flags, unsigned color);
 

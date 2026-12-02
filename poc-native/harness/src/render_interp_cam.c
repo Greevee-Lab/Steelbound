@@ -1,0 +1,628 @@
+/* render_interp_cam.c - W617/W618 Kamera-Modell fuer Zwischenbilder (SB + LoC), docs/KONZEPT_KAMERA_MODELL.md §4.
+ *
+ * Je Liste (Tick) EINE Weltkamera VP (am Swap, ic_cam_attach): haeufigste mvp der 3D-Draws im Weltziel (LoC W376: vor der
+ * ersten Kopie des Weltziels; SB: Ziel mit den meisten 3D-Draws ausser dem Backbuffer). Welt-Draws (o->law 1) sind
+ * Draws mit Weltbezug: mvp * VP^-1 affin (Objekt in der Welt) oder Himmel (Spalten x, y, w = Kamera, eigene Tiefe; R3).
+ * Je Wiedergabe EINE angezeigte Kamera K = lerp(VP_N-1, VP_N, t) (bei kleinen Winkeln gleichwertig zu Auge-lerp/
+ * Orientierung-slerp), dazu in LoC die Sicht-Korrektur C = VP^-1 G VP aus derselben Bildzeit (ip_la_prep). Damit:
+ *  R1 Objekt-Lerp (plausibler Partner): Lage = lerp(W_N-1, W_N, t) * K, W = mvp * VP^-1 der eigenen Liste. Der Clip-Lerp
+ *     des Interp-VS ist linear -> Matrix N = mvp_N * D, Matrix N-1 = mvp_N-1 * E mit D = VP_N^-1 K, E = VP_N-1^-1 K.
+ *     Ruhende Welt: genau die bisherige Lage; bewegte Objekte ohne Kamera-Anteil im Objektweg.
+ *  R2 im Weltraum halten (kein bzw. verworfener Partner, neue Vertices, exakter Durchgang): mvp_N * D = W_N * K.
+ *     Bewegte Objekte ohne Partner stehen einen Tick in der Tick-N-Pose (Nutzerentscheid 29.11.), springen aber nie mit
+ *     der Kamera. Unveraenderte Draws (STATIC: mvp und Vertices gleich, am Auge fest) bleiben wie sie sind; ebenso
+ *     gehaltene Draws, die in ihrer Kamera ruhen (W628 kfix, icm_cam_rest: eigener VT beim Fahren) - R2 haelt, wo ein Draw ruht.
+ *     Ebenso Draws, die die Liste im Augen-Rahmen zeichnet (W645 eye: eigener VT, von der Vorhersage-Kamera W390 ausgenommen):
+ *     gelerpt und gehalten im Kameraraum - im Weltraum der Liste waeren sie um den Vorhersage-Versatz verschoben.
+ *  R3 Himmel (Spalten x, y, w = Kamera, eigene Tiefe; LoC: Weltebene in Hoehe sky_h): mvp = VP_N * Q -> K * Q (W659,
+ *     icm_sky_mat): Lage genau mit K auch beim Fahren, Tiefe mit der eigenen Abbildung.
+ * Rueckfall (§4.5): Kamera einer der beiden Listen fehlt, anderes Weltziel oder unplausibel (|VP_N^-1 VP_N-1 - I| >= 1,
+ * Schnitt) -> Welt-Draws wie im Tick-Bild (exakt, kein Lerp). Foto, Pause, VR und Diagnosebild: Modell aus.
+ * Draws ohne Weltbezug (Cockpit, HUD, 2D, P2 ohne Kamera in der Matrix) laufen unveraendert ueber ihre Paarung. */
+#include "render_interp_int.h"
+#include "render_interp_cam.h"
+
+LONGLONG ip_lat_frame; /* Latenz der letzten Paar-Wahl (ip_pair_at): Bildzeit = Zustandszeit(t) + diese Latenz */
+LONGLONG ip_due_frame; /* Faelligkeit der letzten Paar-Wahl (Bildzeit gehaltener Bilder) */
+
+/* Himmel (W412/W435): Spalten x, y, w gleich der Kamera, eigene Tiefe (Regel icm_same_view) */
+int wl_same_view(const float mvp[16], const double VP[16])
+{
+    return icm_same_view(mvp, VP);
+}
+
+/* Weltziel und Ende der Welt-Ops (split). LoC: la_world_rtv. SB: kein Kopier-Op -> Ziel mit den meisten 3D-Draws
+ * (>= 32), nie der Backbuffer (Cockpit mit eigener Projektion). */
+static ID3D11RenderTargetView *ic_world_rtv(const ip_list_t *L, unsigned *split)
+{
+    enum { NT = 8 };
+    ID3D11RenderTargetView *tg[NT];
+    unsigned cnt[NT], nt = 0, i, k, best = 0;
+    if (g_sba_loc) { return la_world_rtv(L, split); }
+    for (i = 0; i < L->nops; i++) {
+        const ip_op_t *o = &L->ops[i];
+        if (o->kind != IP_DRAW || !o->cls || o->nv < 3u || !o->rtv || o->rtv == g_rtv) { continue; }
+        for (k = 0; k < nt && tg[k] != o->rtv; k++) {}
+        if (k == nt) { if (nt == NT) { continue; } tg[nt] = o->rtv; cnt[nt] = 0; nt++; }
+        cnt[k]++;
+    }
+    for (k = 1; k < nt; k++) { if (cnt[k] > cnt[best]) { best = k; } }
+    *split = L->nops;
+    return (nt && cnt[best] >= 32u) ? tg[best] : NULL;
+}
+
+/* ---------- W674 Glitch-Radar: Draw-Arten je Zwischenbild und das Ergebnis der greifenden Regel ----------
+ * Art (ic_kind, Reihenfolge = Vorrang): Monitor-Korn/Stoerung (nolerp, R9), Bloom (R6), HUD/2D (R7), Himmel (R3), Effekt
+ * (Partikel/Muendungsfeuer/Explosionen im Weltziel, fxk), eigener VT (Augen-Rahmen/am Auge fest/Klasse 2), anderer VT (Klasse 4),
+ * Welt (uebrige Welt-Draws: statisch und bewegt), Schattenpass (R5), Neben-Kamera (R8, z. B. Lock-On-Monitor), 3D im Weltziel
+ * ohne Weltbezug ("ohne passende Regel"), Cockpit (3D im Backbuffer, R9), sonst (3D in Zielen ohne Kamera).
+ * Ergebnis (ic_radar_note): Objekt-Lerp, in der Welt gehalten (R2), im Kameraraum gehalten (kfix/Augen-Rahmen), unveraendert
+ * (STATIC), wie im Tick-Bild (keine Abbildung: fuer Welt-Arten = "auf Tick gehalten"), Rueckfall (Schnitt/Kamera fehlt), dazu
+ * Sprung (gehalten, Partner bewegt sich in der Welt, o->jmp). Zeile INTERP radar je 600 Listen, Grenzen in cam_check.py. */
+enum { IK_WELT, IK_VT, IK_EIGEN, IK_HIMMEL, IK_FX, IK_SCHATTEN, IK_NEBEN, IK_OHNE, IK_COCKPIT, IK_HUD, IK_MONFX, IK_BLOOM, IK_SONST,
+       IK_N };
+enum { IO_LERP, IO_HALT_W, IO_HALT_K, IO_STATIC, IO_TICK, IO_RUECK, IO_SPRUNG, IO_AUGE, IO_N }; /* SPRUNG/AUGE: Zusatzmerkmale */
+static volatile LONG ic_eye_ln; /* W675: Detailzeilen INTERP auge im laufenden Block */
+static const char *const ic_kind_name[IK_N] = { "welt", "vt", "eigen", "himmel", "effekt", "schatten", "neben", "ohne_regel",
+                                                "cockpit", "hud2d", "monfx", "bloom", "sonst" };
+static volatile LONG ic_rd[IK_N][IO_N], ic_rd_frames, ic_rd_nopair; /* Summen je Block (InterlockedExchangeAdd) */
+
+/* ---------- je Wiedergabe: Zustand und Zaehler ---------- */
+typedef struct {
+    int real;                    /* W674: echtes Zwischenbild (0 < t < 1, nicht Foto/Pause/VR/Diagnose) mit gueltigem Paar */
+    unsigned rd[IK_N][IO_N];     /* W674: Glitch-Radar dieser Wiedergabe (eigener Thread), am naechsten ic_prep abgegeben */
+    unsigned rd_kf, rd_eye, rd_xr2, rd_r1, rd_r2; /* W674: Zaehler der Zeilen INTERP cam/cam2, eine Zaehlstelle */
+    int on, fb, con;             /* echtes Zwischenbild; Welt: Rueckfall; Sicht-Korrektur C gesetzt */
+    int kon;                     /* W645: K gueltig (Modell an, kein Rueckfall) */
+    double K[16];                /* W645: angezeigte Weltkamera K = lerp(VP_N-1, VP_N, t) */
+    double D[16], E[16];         /* Weltkamera (law 1); W656: double, gerundet wird erst die Zeichenmatrix (icm_draw_mat) */
+    double C[16];                /* W656: Sicht-Korrektur C (W376/W613, ip_la_prep) in double, gueltig mit con */
+    int xon[IC_NX], xfb[IC_NX];  /* W621 R5/R8 Nebenkamera k: Modell an / Rueckfall (Schnitt) */
+    double xD[IC_NX][16], xE[IC_NX][16];
+} ic_rep_t;
+static ic_rep_t ic_rep[2]; /* 0 = Spiel-Thread, 1 = Render-Thread (Deferred) */
+volatile LONG ic_st_rep, ic_st_fb; /* Wiedergaben, davon Rueckfall */
+static volatile LONG ic_st_r1, ic_st_r2; /* Draws R1, R2/R3 (Zaehlstelle ic_radar_note) */
+volatile LONG ic_st_fbw[4]; /* W643: Rueckfall-Grund 0 Kamera der Vorliste fehlt, 1 anderes Weltziel, 2 unplausibel, 3 Abbildung */
+static volatile LONG ic_st_x, ic_st_xr2; /* W621: Wiedergaben mit Nebenkamera, darin gehaltene Draws (R2 im Lichtraum) */
+volatile LONG ic_st_tgr, ic_st_tgm; /* W623: Schatten-Empfaenger mit Schattenmatrix aus L_N (je Tick-Paar) / davon bewegt */
+volatile LONG ic_st_shhold, ic_st_tgh; /* W654: Werfer der Schattenziele aus Tick N (Vertexdaten neu) / Empfaenger dieser Karten (T_N) */
+volatile LONG ic_st_rawhold; /* W623: Welt-Draws mit neuen Vertices an anderen Weltpunkten -> gehalten statt Vertex-Lerp */
+static volatile LONG ic_st_kfix; /* W628: gehaltene Draws am Auge fest -> im Kameraraum gehalten */
+static volatile LONG ic_st_eye; /* W645: Draws im Augen-Rahmen (eigener VT ohne Vorhersage-Kamera) -> im Kameraraum */
+volatile LONG ic_st_prest[2], ic_st_prej, ic_st_prh[6]; /* W653: Paare ueber den ruhenden Bezugsraum (ip_match) */
+
+/* W674: Zaehler einer Wiedergabe abgeben (im Thread der Wiedergabe, vor der naechsten). */
+static void ic_radar_flush(ic_rep_t *R)
+{
+    unsigned k, j;
+    for (k = 0; k < IK_N; k++) {
+        for (j = 0; j < IO_N; j++) {
+            if (R->rd[k][j]) { InterlockedExchangeAdd(&ic_rd[k][j], (LONG)R->rd[k][j]); R->rd[k][j] = 0; }
+        }
+    }
+    if (R->rd_kf) { InterlockedExchangeAdd(&ic_st_kfix, (LONG)R->rd_kf); }
+    if (R->rd_eye) { InterlockedExchangeAdd(&ic_st_eye, (LONG)R->rd_eye); }
+    if (R->rd_xr2) { InterlockedExchangeAdd(&ic_st_xr2, (LONG)R->rd_xr2); }
+    if (R->rd_r1) { InterlockedExchangeAdd(&ic_st_r1, (LONG)R->rd_r1); }
+    if (R->rd_r2) { InterlockedExchangeAdd(&ic_st_r2, (LONG)R->rd_r2); }
+    R->rd_kf = R->rd_eye = R->rd_xr2 = R->rd_r1 = R->rd_r2 = 0;
+}
+
+/* Zeile INTERP cam je 600 Listen (nur Zaehler): Listen mit Weltkamera, Welt-Draws und Himmel je Liste, Wiedergaben mit
+ * Kamera-Modell, davon Rueckfall, Draws je Wiedergabe nach Regel R1 bzw. R2/R3. */
+static void ic_radar_log(void);
+static void ic_cam_log(const ip_list_t *L)
+{
+    static unsigned n, nok, nw, nsk, nx, nsh;
+    unsigned x;
+    n++;
+    if (L->cam_ok) { nok++; nw += L->cam_nw; nsk += L->la_nsk; }
+    nx += L->cam_nx;
+    for (x = 0; x < L->cam_nx; x++) { nsh += L->cam_xsh[x]; }
+    if (n < 600u) { return; }
+    {
+        LONG rep = InterlockedExchange(&ic_st_rep, 0), fb = InterlockedExchange(&ic_st_fb, 0);
+        LONG r1 = InterlockedExchange(&ic_st_r1, 0), r2 = InterlockedExchange(&ic_st_r2, 0);
+        LONG rk = rep - fb > 0 ? rep - fb : 1, xw = InterlockedExchange(&ic_st_x, 0), xr2 = InterlockedExchange(&ic_st_xr2, 0);
+        LONG rh = InterlockedExchange(&ic_st_rawhold, 0), tgr = InterlockedExchange(&ic_st_tgr, 0), tgm = InterlockedExchange(&ic_st_tgm, 0);
+        LONG kf = InterlockedExchange(&ic_st_kfix, 0), ey = InterlockedExchange(&ic_st_eye, 0);
+        LONG shh = InterlockedExchange(&ic_st_shhold, 0), tgh = InterlockedExchange(&ic_st_tgh, 0);
+        HLOG_I("INTERP cam: listen=%u kamera=%u welt/liste=%.1f himmel/liste=%.2f wiedergaben=%ld rueckfall=%ld r1/bild=%.1f r2/bild=%.1f "
+               "neue_vertices_gehalten=%ld am_auge_fest/bild=%.2f augen_rahmen/bild=%.2f", n, nok, nok ? (double)nw / nok : 0.0,
+               nok ? (double)nsk / nok : 0.0, (long)rep, (long)fb, (double)r1 / rk, (double)r2 / rk, (long)rh, (double)kf / rk,
+               (double)ey / rk);
+        HLOG_I("INTERP cam2: nebenkameras/liste=%.2f schattenziele/liste=%.2f wiedergaben=%ld gehalten/bild=%.1f schatten-empfaenger=%ld "
+               "bewegt=%ld (W621 R5/R8, W623 Lichtkamera L_N) werfer_tick_n=%ld empfaenger_t_n=%ld (W654)", n ? (double)nx / n : 0.0,
+               n ? (double)nsh / n : 0.0, (long)xw, xw ? (double)xr2 / xw : 0.0, (long)tgr, (long)tgm, (long)shh, (long)tgh);
+        { /* W653: Partner-Paare, die der Bildweg (NDC) verwarf, nach dem Weg im ruhenden Bezugsraum (eigene Zeile) */
+            LONG pw = InterlockedExchange(&ic_st_prest[0], 0), pk = InterlockedExchange(&ic_st_prest[1], 0);
+            LONG pj = InterlockedExchange(&ic_st_prej, 0), h[6];
+            int b;
+            for (b = 0; b < 6; b++) { h[b] = InterlockedExchange(&ic_st_prh[b], 0); }
+            if (pw + pk + pj) {
+                HLOG_I("INTERP cam4: paar_ruhend=%ld (welt=%ld kamera=%ld) abgelehnt=%ld | weg <0.05/0.1/0.2/0.4/0.8/sonst=%ld/%ld/%ld/%ld/%ld/%ld",
+                       (long)(pw + pk), (long)pw, (long)pk, (long)pj, (long)h[0], (long)h[1], (long)h[2], (long)h[3], (long)h[4],
+                       (long)h[5]);
+            }
+        }
+        if (fb) { /* W643: Gruende (eigene Zeile, INTERP cam bleibt unveraendert) */
+            LONG w0 = InterlockedExchange(&ic_st_fbw[0], 0), w1 = InterlockedExchange(&ic_st_fbw[1], 0);
+            LONG w2 = InterlockedExchange(&ic_st_fbw[2], 0), w3 = InterlockedExchange(&ic_st_fbw[3], 0);
+            HLOG_I("INTERP cam3: rueckfall=%ld ohne_vorkamera=%ld weltziel=%ld unplausibel=%ld abbildung=%ld", (long)fb, (long)w0,
+                   (long)w1, (long)w2, (long)w3);
+        }
+        ic_radar_log(); /* W674 Glitch-Radar */
+    }
+    n = nok = nw = nsk = nx = nsh = 0;
+}
+
+
+static const void *ic_tk(const ip_op_t *o) { return o->rtv ? (const void *)o->rtv : (const void *)o->dsv; }
+/* Kamera eines 3D-Ziels (W376/W618 Weltziel, W621 Nebenziele - eine Regel, W674): haeufigste mvp der 3D-Draws (mind. 3
+ * Vertices) mit Ziel key unter den Ops [0, end), mindestens 8-mal gleich. 1 = gefunden (vp). */
+static int ic_major_mvp(const ip_list_t *L, const void *key, unsigned end, double vp[16])
+{
+    enum { NC = 64 };
+    unsigned cidx[NC], cn[NC], nc = 0, i, k, best = 0;
+    for (i = 0; i < end; i++) {
+        const ip_op_t *o = &L->ops[i];
+        if (o->kind != IP_DRAW || !o->cls || o->nv < 3u || ic_tk(o) != key) { continue; }
+        for (k = 0; k < nc; k++) { if (memcmp(L->ops[cidx[k]].mvp, o->mvp, 64) == 0) { cn[k]++; break; } }
+        if (k == nc && nc < NC) { cidx[nc] = i; cn[nc] = 1; nc++; }
+    }
+    if (!nc) { return 0; }
+    for (k = 1; k < nc; k++) { if (cn[k] > cn[best]) { best = k; } }
+    if (cn[best] < 8u) { return 0; }
+    for (k = 0; k < 16; k++) { vp[k] = L->ops[cidx[best]].mvp[k]; }
+    return 1;
+}
+/* am Swap (vor der Zuordnung): Weltkamera der Liste und Welt-Draws (law 1). law/lsk anderer Draws = 0 (Fadenkreuz und
+ * HUD-Marken setzt li_aim_reticle/li_hud_mark danach). */
+static void ic_cam_attach0(ip_list_t *L)
+{
+    unsigned i, k, sp = L->nops, nw = 0;
+    ID3D11RenderTargetView *wt;
+    double VPi[16];
+    for (i = 0; i < L->nops; i++) { L->ops[i].law = 0; L->ops[i].lsk = 0; L->ops[i].xc = 0; }
+    L->cam_ok = 0; L->cam_nw = 0; L->la_nsk = 0;
+    wt = ic_world_rtv(L, &sp);
+    L->cam_wt = wt;
+    if (!wt || !ic_major_mvp(L, (const void *)wt, sp, L->cam_vp)) { return; }
+    for (k = 0; k < 16; k++) { L->la_vp[k] = L->cam_vp[k]; }
+    if (!icm_inv(VPi, L->cam_vp)) { return; }
+    for (i = 0; i < sp; i++) {
+        ip_op_t *o = &L->ops[i];
+        int r;
+        if (o->kind != IP_DRAW || o->rtv != wt || !o->cls) { continue; }
+        r = icm_cam_rel(o->mvp, L->cam_vp, VPi);
+        if (r == 1) { o->law = 1; nw++; }
+        else if (r == 2) { o->lsk = 1; o->law = 1; L->la_nsk++; nw++; } /* R3 Himmel */
+    }
+    L->cam_nw = nw;
+    L->cam_ok = nw > 0u;
+}
+/* W621 R5/R8: Nebenkameras. Jedes weitere Ziel (nicht Backbuffer, nicht Weltziel) mit >= 32 3D-Draws bekommt seine eigene
+ * Kamera = haeufigste mvp seiner Draws (>= 8 gleich); Schattenziele (reine Tiefenpaesse, Schluessel DSV) liefern so die
+ * Lichtkamera L. Draws mit mvp * L^-1 affin gehoeren dazu (xc = 1 + k) und laufen im Zwischenbild wie Welt-Draws: R1 Objekt-
+ * Lerp, R2 gehalten; Kamera des Bilds L_t = lerp(L_N-1, L_N, t), fuer Schattenziele L_N (W623: eine Lichtzeit fuer Tiefenpass
+ * und Empfaenger, ic_light_prev). */
+static ID3D11Resource *ic_view_res(const void *v)
+{
+    ID3D11Resource *r = NULL;
+    if (!v) { return NULL; }
+    ID3D11View_GetResource((ID3D11View *)v, &r);
+    if (r) { ID3D11Resource_Release(r); } /* nur als Schluessel (die Liste haelt ihre Views) */
+    return r;
+}
+/* W623 (#170): Schattenkarte = Tiefentextur, die ein Draw der Liste als Textur (Stufe 1..3) liest; Empfaenger = diese
+ * Textur-Views, Schattenziele = Ziele, die in eine solche Tiefe zeichnen (auch in Ticks ohne Tiefenpass erkannt). */
+static void ic_mark_shadow(ip_list_t *L)
+{
+    enum { NS = 16 };
+    const void *sv[NS];
+    ID3D11Resource *sr[NS], *dr;
+    ID3D11DepthStencilView *dl = NULL;
+    const void *tl = NULL;
+    unsigned ns = 0, i, k, j, x;
+    memset(L->cam_xsh, 0, sizeof L->cam_xsh);
+    memset(L->cam_shhold, 0, sizeof L->cam_shhold);
+    L->cam_nshsrv = L->cam_nshk = 0;
+    for (i = 0; i < L->nops; i++) {
+        const ip_op_t *o = &L->ops[i];
+        if (o->kind != IP_DRAW || !o->rq) { continue; }
+        for (k = 1; k < 4u; k++) {
+            const void *v = (const void *)o->rqr.srv[k];
+            ID3D11Resource *r;
+            D3D11_RESOURCE_DIMENSION dim;
+            D3D11_TEXTURE2D_DESC dd;
+            if (!v) { continue; }
+            for (j = 0; j < ns && sv[j] != v; j++) {}
+            if (j < ns || ns == NS) { continue; }
+            sv[ns++] = v;
+            if (!(r = ic_view_res(v))) { continue; }
+            ID3D11Resource_GetType(r, &dim);
+            if (dim != D3D11_RESOURCE_DIMENSION_TEXTURE2D) { continue; }
+            ID3D11Texture2D_GetDesc((ID3D11Texture2D *)r, &dd);
+            if (!(dd.BindFlags & D3D11_BIND_DEPTH_STENCIL) || L->cam_nshsrv >= 4u) { continue; }
+            sr[L->cam_nshsrv] = r;
+            L->cam_shsrv[L->cam_nshsrv++] = v;
+        }
+    }
+    for (j = 0; j < 2u && L->cam_nshsrv; j++) { /* 0: Tiefe von Backbuffer/Weltziel ist keine Schattenkarte; 1: Schattenziele */
+        dl = NULL; tl = NULL;
+        for (i = 0; i < L->nops; i++) {
+            const ip_op_t *o = &L->ops[i];
+            const void *t = ic_tk(o);
+            const int mn = o->rtv && (o->rtv == g_rtv || o->rtv == L->cam_wt);
+            if (o->kind != IP_DRAW || !o->dsv || mn != (j == 0u) || (o->dsv == dl && t == tl)) { continue; }
+            dl = o->dsv; tl = t; /* Folgen gleicher Tiefe nur einmal */
+            for (k = 0; k < L->cam_nshk && L->cam_shk[k] != t; k++) {}
+            if (k < L->cam_nshk || L->cam_nshk == 4u || !(dr = ic_view_res(o->dsv))) { continue; }
+            for (k = 0; k < L->cam_nshsrv && sr[k] != dr; k++) {}
+            if (k == L->cam_nshsrv) { continue; }
+            if (j == 0u) { sr[k] = sr[L->cam_nshsrv - 1u]; L->cam_shsrv[k] = L->cam_shsrv[--L->cam_nshsrv]; }
+            else { L->cam_shk_srv[L->cam_nshk] = (unsigned char)k; L->cam_shk[L->cam_nshk++] = t; }
+        }
+    }
+    for (x = 0; x < L->cam_nx; x++) {
+        for (k = 0; k < L->cam_nshk; k++) { if (L->cam_shk[k] == L->cam_xtk[x]) { L->cam_xsh[x] = 1; } }
+    }
+}
+/* W623: liest diese Textur-View ein Schattenziel der Liste? */
+int ic_shadow_srv(const ip_list_t *L, const void *srv)
+{
+    unsigned k;
+    for (k = 0; srv && k < L->cam_nshsrv; k++) { if (L->cam_shsrv[k] == srv) { return 1; } }
+    return 0;
+}
+/* W623: zeichnet Op o in ein Schattenziel der Liste? */
+static int ic_shadow_op(const ip_list_t *L, const ip_op_t *o)
+{
+    const void *t = ic_tk(o);
+    unsigned k;
+    for (k = 0; t && k < L->cam_nshk; k++) { if (L->cam_shk[k] == t) { return 1; } }
+    return 0;
+}
+/* W654 (R5 vollstaendig): Werfer eines Schattenziels, dessen Vertexdaten sich gegenueber dem Partner geaendert haben, traegt
+ * Lichtkamera (und Lage) schon in den Vertices - LoC liefert den Tiefenpass vorab projiziert (P2, eine gemeinsame Bildraum-
+ * Matrix fuer alle Werfer, Paarung ueber gleiche Rohdaten). Ein Vertex-Lerp zeichnete die Schattenkarte dann zur Lichtzeit t,
+ * die Empfaenger-Texgen aber mit L_N: Versatz (1 - t) * Lichtkamera-Schritt, nahe Fassaden kippen zwischen Sonne und Schatten.
+ * Der Lichtkamera-Schritt ist aus den Daten nicht abtrennbar -> der Werfer kommt aus Tick N (Vertexdaten und Matrix N), seine
+ * Schattenkarte wird als "aus Tick N" markiert (Empfaenger T_N, ic_shadow_srv_held). Nur ueber die Matrix bewegte Werfer
+ * (gleiche Vertexdaten) behalten den Objekt-Lerp mit L_N (W623). 1 = o zeichnet in ein Schattenziel (Ziel markiert). */
+int ic_shadow_hold(ip_list_t *B, const ip_op_t *o)
+{
+    const void *t = ic_tk(o);
+    unsigned k;
+    for (k = 0; t && k < B->cam_nshk; k++) {
+        if (B->cam_shk[k] == t) { B->cam_shhold[B->cam_shk_srv[k]] = 1; InterlockedIncrement(&ic_st_shhold); return 1; }
+    }
+    return 0;
+}
+/* W654: liest diese Textur-View eine Schattenkarte, deren Werfer aus Tick N kommen? */
+int ic_shadow_srv_held(const ip_list_t *L, const void *srv)
+{
+    unsigned k;
+    for (k = 0; srv && k < L->cam_nshsrv; k++) { if (L->cam_shsrv[k] == srv) { return L->cam_shhold[k]; } }
+    return 0;
+}
+static void ic_cam_attach_x(ip_list_t *L)
+{
+    enum { NT = 8 };
+    const void *tg[NT];
+    unsigned cnt[NT], nt = 0, i, k, x;
+    L->cam_nx = 0;
+    for (i = 0; i < L->nops; i++) {
+        const ip_op_t *o = &L->ops[i];
+        const void *t = ic_tk(o);
+        if (o->kind != IP_DRAW || !o->cls || o->nv < 3u || !t || o->rtv == g_rtv || (o->rtv && o->rtv == L->cam_wt)) { continue; }
+        for (k = 0; k < nt && tg[k] != t; k++) {}
+        if (k == nt) { if (nt == NT) { continue; } tg[nt] = t; cnt[nt] = 0; nt++; }
+        cnt[k]++;
+    }
+    for (x = 0; x < nt && L->cam_nx < IC_NX; x++) {
+        unsigned nk = 0;
+        double inv[16];
+        if (cnt[x] < 32u || !ic_major_mvp(L, tg[x], L->nops, L->cam_xvp[L->cam_nx])) { continue; }
+        if (!icm_inv(inv, L->cam_xvp[L->cam_nx])) { continue; }
+        for (i = 0; i < L->nops; i++) {
+            ip_op_t *o = &L->ops[i];
+            if (o->kind != IP_DRAW || !o->cls || ic_tk(o) != tg[x]) { continue; }
+            if (icm_cam_rel(o->mvp, L->cam_xvp[L->cam_nx], inv)) { o->xc = (unsigned char)(1u + L->cam_nx); nk++; } /* wie Welt (W628) */
+        }
+        if (nk) { L->cam_xtk[L->cam_nx++] = tg[x]; }
+    }
+}
+void ic_cam_attach(ip_list_t *L)
+{
+    ic_cam_attach0(L);
+    ic_cam_attach_x(L);
+    ic_mark_shadow(L);
+    ic_cam_log(L);
+}
+
+/* Kamera-Schritt zwischen zwei Listen: D = VP_X^-1 * VP_Y (Clip X -> Clip Y; X = N, Y = N-1 liefert den Schritt zurueck),
+ * 1 = beide Kameras gueltig, gleiches Weltziel (und gleich rtv, wenn angegeben). */
+int ic_tick_cam(const ip_list_t *X, const ip_list_t *Y, ID3D11RenderTargetView *rtv, double D[16])
+{
+    double Xi[16];
+    if (!X || !Y || !X->cam_ok || !Y->cam_ok || X->cam_wt != Y->cam_wt || (rtv && rtv != X->cam_wt) || !icm_inv(Xi, X->cam_vp)) { return 0; }
+    icm_mul(D, Xi, Y->cam_vp);
+    return 1;
+}
+
+/* W628 (#172): Kamera-Schritt X -> Y der Kamera, mit der Draw o (Liste Y) gezeichnet ist: Weltkamera (law 1) oder Kamera
+ * seines Ziels (xc, R5/R8: Lock-On-Kamera, Lichtkamera). 0 = Draw ohne Kamera bzw. Kamera in X nicht vorhanden. */
+int ic_op_step(const ip_list_t *X, const ip_list_t *Y, const ip_op_t *o, double D[16])
+{
+    double Xi[16];
+    unsigned x, y;
+    if (o->law == 1u) { return ic_tick_cam(X, Y, NULL, D); }
+    if (!o->xc || (x = o->xc - 1u) >= Y->cam_nx) { return 0; }
+    for (y = 0; y < X->cam_nx && X->cam_xtk[y] != Y->cam_xtk[x]; y++) {}
+    if (y == X->cam_nx || !icm_inv(Xi, X->cam_xvp[y])) { return 0; }
+    icm_mul(D, Xi, Y->cam_xvp[x]);
+    return 1;
+}
+
+/* vor Ring/Draw-Schleife einer Wiedergabe. real = echtes Zwischenbild (nicht Foto/Pause/VR/Diagnose). */
+void ic_prep(int ctx, const ip_list_t *B, const ip_list_t *A, int lerp_ok, float t, int real)
+{
+    ic_rep_t *R = &ic_rep[ctx ? 1 : 0];
+    double K[16], D[16], E[16];
+    unsigned x, y;
+    int k;
+    ic_radar_flush(R);
+    R->on = R->fb = R->con = R->kon = 0;
+    memset(R->xon, 0, sizeof R->xon); memset(R->xfb, 0, sizeof R->xfb);
+    R->real = real && lerp_ok && A && t > 0.0f && t < 1.0f;
+    if (real && A && t > 0.0f && t < 1.0f) { InterlockedIncrement(R->real ? &ic_rd_frames : &ic_rd_nopair); }
+    if (!R->real) { return; }
+    for (x = 0; x < B->cam_nx; x++) { /* W621 R5/R8: Nebenkamera k des gleichen Ziels in beiden Listen */
+        for (y = 0; y < A->cam_nx && A->cam_xtk[y] != B->cam_xtk[x]; y++) {}
+        if (y == A->cam_nx) { continue; }
+        R->xon[x] = 1; R->on = 1;
+        /* W623 (#170): Schattenziel -> Lichtkamera des ganzen Zwischenbilds = L_N (eine Schattenzeit fuer Tiefenpass UND
+         * Empfaenger-Texgen, die Spiel-Lichtkamera ist auf Texel gerastet); bewegte Werfer laufen weiter als Objekt-Lerp. */
+        if (!icm_plausible(A->cam_xvp[y], B->cam_xvp[x]) ||
+            !icm_disp(A->cam_xvp[y], B->cam_xvp[x], B->cam_xsh[x] ? 1.0 : (double)t, K, D, E)) { R->xfb[x] = 1; continue; }
+        if (B->cam_xsh[x]) { for (k = 0; k < 16; k++) { D[k] = (k % 5 == 0) ? 1.0 : 0.0; } } /* gehaltene Werfer genau Tick N */
+        memcpy(R->xD[x], D, sizeof R->xD[x]); memcpy(R->xE[x], E, sizeof R->xE[x]);
+    }
+    if (R->on) { InterlockedIncrement(&ic_st_x); }
+    if (!B->cam_ok) { return; }
+    R->on = 1;
+    InterlockedIncrement(&ic_st_rep);
+    {
+        int why = !A->cam_ok ? 0 : A->cam_wt != B->cam_wt ? 1 : !icm_plausible(A->cam_vp, B->cam_vp) ? 2
+                : !icm_disp(A->cam_vp, B->cam_vp, (double)t, K, D, E) ? 3 : -1;
+        if (why >= 0) { R->fb = 1; InterlockedIncrement(&ic_st_fb); InterlockedIncrement(&ic_st_fbw[why]); return; }
+    }
+    memcpy(R->D, D, sizeof R->D); memcpy(R->E, E, sizeof R->E);
+    memcpy(R->K, K, sizeof R->K);
+    R->kon = 1;
+}
+
+/* W645: Weltkamera, mit der dieses Bild die Welt-Draws projiziert: K(t) (R1/R2/R3), im Rueckfall bzw. ohne Modell die
+ * Kamera der Liste B (Welt wie im Tick-Bild). Die Sicht-Korrektur C (W376/W394/W613) dreht um Auge und Achsen genau
+ * dieser Kamera - vorher um die der Liste B, auch wenn das Bild K(t) zeigte: zwei Kameras in einem Bild, Sprung am
+ * Tickwechsel ~ Vorgriff x Kameraschritt je Tick (Rollback: ~10 Grad Vorgriff, 10-14 px). */
+void ic_frame_cam(int ctx, const ip_list_t *B, double K[16])
+{
+    const ic_rep_t *R = &ic_rep[ctx ? 1 : 0];
+    if (R->kon) { memcpy(K, R->K, sizeof R->K); }
+    else { memcpy(K, B->cam_ok ? B->cam_vp : B->la_vp, 16 * sizeof(double)); }
+}
+
+/* W656: Sicht-Korrektur C dieser Wiedergabe in double (ip_la_prep, nach ic_prep); NULL = keine. ic_mats multipliziert sie in
+ * derselben double-Kette wie D/E an die Spielmatrix (eine Rundung je Zeichenmatrix). */
+void ic_set_corr(int ctx, const double C[16])
+{
+    ic_rep_t *R = &ic_rep[ctx ? 1 : 0];
+    R->con = C != NULL;
+    if (C) { memcpy(R->C, C, sizeof R->C); }
+}
+
+/* Lerp-Entscheid je Draw: Paarung, ausser Rueckfall fuer Welt-Draws (dann wie im Tick-Bild). */
+int ic_lerp(int ctx, const ip_list_t *B, const ip_list_t *A, unsigned i, int lerp_ok)
+{
+    const ip_op_t *o = &B->ops[i];
+    const ic_rep_t *R = &ic_rep[ctx ? 1 : 0];
+    if (!(lerp_ok && o->flag && o->match >= 0 && A && (unsigned)o->match < A->nops)) { return 0; }
+    if (o->law == 1u) { return !R->fb; }
+    if (o->xc && R->xon[o->xc - 1u]) { return !R->xfb[o->xc - 1u]; }
+    /* W623: Tiefenpass ohne Lichtkamera dieses Bilds -> Tick N (wie die Schattenmatrix der Empfaenger, L_N) statt Matrix-Lerp */
+    return !ic_shadow_op(B, o);
+}
+
+/* Kamera-Abbildungen eines Draws dieser Wiedergabe (vor der Sicht-/HUD-Verschiebung la_M): Matrix N = mvp_N * X0, Matrix
+ * N-1 = mvp_N-1 * X1 (nur bei lerp; NULL = unveraendert). Rueckgabe 0 = ohne Kamera-Modell (Paarung wie bisher), 1 = R1,
+ * 2 = R2/R3, 3 = Rueckfall (exakt). */
+static int ic_mats0(int ctx, const ip_list_t *B, unsigned i, int lerp, const double **X0, const double **X1)
+{
+    const ic_rep_t *R = &ic_rep[ctx ? 1 : 0];
+    const ip_op_t *o = &B->ops[i];
+    const double *D, *E;
+    *X0 = *X1 = NULL;
+    if (!R->on) { return 0; }
+    if (o->law == 1u) { /* Weltkamera */
+        if (R->fb) { return 3; }
+        if (o->eye) { return 0; } /* W645: Augen-Rahmen -> Paarung/Halten im Kameraraum */
+        D = R->D; E = R->E;
+    } else if (o->xc && R->xon[o->xc - 1u]) { /* W621 R5/R8: Nebenkamera (Lichtkamera L_t) */
+        if (R->xfb[o->xc - 1u]) { return 3; }
+        D = R->xD[o->xc - 1u]; E = R->xE[o->xc - 1u];
+    } else {
+        return 0;
+    }
+    if (lerp) { *X0 = D; *X1 = E; return 1; }
+    if (o->why == IP_W_STATIC) { return 0; }
+    if (o->kfix) { return 0; } /* W628 am Auge fest, W675 Weltlage deckte Inhalt hinter dem Auge auf -> R2 im Kameraraum */
+    *X0 = D;
+    return 2;
+}
+
+/* Matrizen eines Draws dieser Wiedergabe: m0 = Matrix N, m1 = Matrix N-1 (nur bei lerp) - Kamera-Abbildung (ic_mats0) und
+ * Verschiebung je Bild (W376 Sicht-Korrektur C, W394/W439 Fadenkreuz und HUD-Marken) in EINER double-Kette, eine Rundung
+ * (W656, icm_draw_mat). */
+int ic_mats(int ctx, const ip_list_t *B, const ip_list_t *A, unsigned i, int lerp, int la_on, float (*la_M)[16], float m0[16],
+            float m1[16])
+{
+    const ic_rep_t *R = &ic_rep[ctx ? 1 : 0];
+    const ip_op_t *o = &B->ops[i];
+    const double *X0, *X1, *Y = NULL;
+    double Yl[16];
+    int k = ic_mats0(ctx, B, i, lerp, &X0, &X1), j;
+    if (LA_ON(la_on, o->law)) {
+        if (o->law == 1u && R->con) { Y = R->C; }
+        else { for (j = 0; j < 16; j++) { Yl[j] = (double)la_M[o->law - 1][j]; } Y = Yl; }
+    }
+    if (o->lsk && (k == 1 || k == 2) && icm_sky_mat(m0, o->mvp, B->cam_vp, R->K, Y)) { /* W659 R3: Himmel mit K, eigene Tiefe */
+        if (lerp && !(A->ops[o->match].lsk && icm_sky_mat(m1, A->ops[o->match].mvp, A->cam_vp, R->K, Y))) { memcpy(m1, m0, 64); }
+        return k;
+    }
+    icm_draw_mat(m0, o->mvp, X0, Y);
+    if (lerp) { icm_draw_mat(m1, A->ops[o->match].mvp, X1, Y); }
+    if ((g_cfg.loc_zft_diag & 8) && o->law == 1u) { zft_prec_note(o->mvp, X0, Y, m0, o->pref); } /* DIAG(W656) */
+    return k;
+}
+
+/* W623 (#170) Lichtgegenstueck zu ic_draw_matrix: Schattenmatrix (Texgen T = W * L * S) des Empfaengers i mit der
+ * Lichtzeit des Zwischenbilds (L_N, ic_prep). T(t) = lerp(P * T_N, T_N, t) mit P = mvp_N-1 * E1 * mvp_N^-1 (Objektweg wie
+ * R1, Kamera-Schritt E1 = VP_N-1^-1 VP_N der Listen). 0 = kein Objektweg bestimmbar (ohne Partner, ohne Weltbezug): T = T_N. */
+int ic_light_prev(const ip_list_t *B, const ip_list_t *A, unsigned i, double P[16])
+{
+    const ip_op_t *o = &B->ops[i];
+    double E1[16], mn[16], ma[16];
+    int k;
+    if (!A || o->law != 1u || o->match < 0 || (unsigned)o->match >= A->nops || !ic_tick_cam(A, B, NULL, E1)) { return 0; }
+    for (k = 0; k < 16; k++) { mn[k] = o->mvp[k]; ma[k] = A->ops[o->match].mvp[k]; }
+    return icm_tg_prev(P, mn, ma, E1);
+}
+
+/* Matrix, mit der Draw i dieses Zwischenbilds gezeichnet wird (wie die Wiedergabe: Paarung, R1/R2/R3, Sicht-/HUD-
+ * Verschiebung la_M; gelerpte Draws zur Phase t). Einzige Kopplung der Kamera-Register (R4, render_interp_audit.c) an die
+ * Geometrie. Rueckgabe 0 = Lage wie Tick N (out = mvp_N). */
+int ic_draw_matrix(int ctx, const ip_list_t *B, const ip_list_t *A, unsigned i, float t, int la_on, float (*la_M)[16], float out[16])
+{
+    float m0[16], m1[16];
+    int j;
+    const int lerp = ic_lerp(ctx, B, A, i, 1);
+    (void)ic_mats(ctx, B, A, i, lerp, la_on, la_M, m0, m1);
+    if (lerp) { for (j = 0; j < 16; j++) { out[j] = m1[j] + t * (m0[j] - m1[j]); } }
+    else { memcpy(out, m0, 64); }
+    return memcmp(out, B->ops[i].mvp, 64) != 0;
+}
+
+/* W674 Glitch-Radar: Art eines Draws der Liste B (Reihenfolge = Vorrang, siehe Kopf der Zaehler). */
+static int ic_kind(const ip_list_t *B, const ip_op_t *o, unsigned i)
+{
+    unsigned j;
+    if (o->nolerp) { return IK_MONFX; }
+    for (j = 0; j < B->nbl; j++) { if (B->bl[j].op == i) { return IK_BLOOM; } }
+    if (!o->cls) { return IK_HUD; }
+    if (o->lsk) { return IK_HIMMEL; }
+    if (o->law == 1u) {
+        if (o->fxk) { return IK_FX; }
+        if (o->eye || o->kfix == 1u || o->wlc == 2u) { return IK_EIGEN; } /* W675: kfix 2 (Augenebene) behaelt seine Art */
+        return o->wlc == 4u ? IK_VT : IK_WELT;
+    }
+    if (o->xc) { return B->cam_xsh[o->xc - 1u] ? IK_SCHATTEN : IK_NEBEN; }
+    if (ic_shadow_op(B, o)) { return IK_SCHATTEN; }
+    if (o->rtv && o->rtv == g_rtv) { return IK_COCKPIT; }
+    if (o->rtv && o->rtv == B->cam_wt) { return IK_OHNE; }
+    return IK_SONST;
+}
+
+/* W675: Clip-Lage eines Bezugs-Vertex mit der Kamera-Abbildung X (NULL = wie gezeichnet im Tick), in double. */
+static void ic_clip_x(const float p[4], const float mvp[16], const double *X, float c[4])
+{
+    double v[4];
+    int j;
+    for (j = 0; j < 4; j++) { v[j] = (double)p[0] * mvp[j] + (double)p[1] * mvp[4 + j] + (double)p[2] * mvp[8 + j] + (double)p[3] * mvp[12 + j]; }
+    for (j = 0; j < 4; j++) {
+        c[j] = (float)(X ? v[0] * X[j] + v[1] * X[4 + j] + v[2] * X[8 + j] + v[3] * X[12 + j] : v[j]);
+    }
+}
+
+/* W675 (#180): Merkmal "auge" eines 3D-Draws dieses Zwischenbilds (icm_eye_reveal): Bezugs-Vertices mit der Abbildung des
+ * Kamera-Modells zur Phase t (R1/R2 mit K(t), ohne die Sicht-Korrektur C: die dreht alles gleich und zeigt am Rand zu Recht neue
+ * Welt) gegen Tick-Bild und Partner im Vortick. Gemessen wird also nur, was die Regel eines Draws gegenueber seiner Kamera
+ * verschiebt. Die ersten Treffer je Block als Zeile INTERP auge (Art, Ergebnis, Zuordnung, Lage), damit ein Feedback-Log den
+ * Draw benennt. */
+static void ic_radar_eye(int ctx, const ip_list_t *B, const ip_list_t *A, unsigned i, int lerp, int kind, int res, float t,
+                         unsigned *hit)
+{
+    static const char *const rn[IO_N] = { "lerp", "halt_welt", "halt_kamera", "statisch", "tick", "rueckfall", "sprung", "auge" };
+    const ip_op_t *o = &B->ops[i];
+    const ip_op_t *a = (A && o->match >= 0 && (unsigned)o->match < A->nops) ? &A->ops[o->match] : NULL;
+    const double *X0, *X1;
+    float cn[4][4], ca[4][4], ct[4][4], c1[4];
+    int q, j;
+    if (!o->cls || o->kind != IP_DRAW) { return; }
+    (void)ic_mats0(ctx, B, i, lerp, &X0, &X1);
+    for (q = 0; q < 4; q++) {
+        ip_clip(o->pref[q], o->mvp, cn[q]);
+        ic_clip_x(o->pref[q], o->mvp, X0, ct[q]);
+        if (a) { ip_clip(a->pref[q], a->mvp, ca[q]); }
+        if (lerp && a) { ic_clip_x(a->pref[q], a->mvp, X1, c1); for (j = 0; j < 4; j++) { ct[q][j] = c1[j] + t * (ct[q][j] - c1[j]); } }
+    }
+    if (!icm_eye_reveal((const float (*)[4])cn, a ? (const float (*)[4])ca : NULL, (const float (*)[4])ct)) { return; }
+    (*hit)++;
+    if (InterlockedIncrement(&ic_eye_ln) <= (g_cfg.interp_diag >= 1 ? 2000 : 6)) { /* DIAG interp_diag: alle Treffer */
+        HLOG_I("INTERP auge: f=%u i=%u art=%s erg=%s why=%s n=%u/%d topo=%u fx=%u law=%u wlc=%u kfix=%u eye=%u bs=%d bb=%d t=%.2f "
+               "w_tick=%.2f,%.2f,%.2f,%.2f w_vor=%.2f,%.2f,%.2f,%.2f w_bild=%.2f,%.2f,%.2f,%.2f",
+               B->frame, i, ic_kind_name[kind], rn[res], pr_why(o->why), o->nv, a ? (int)a->nv : -1, o->topo, o->fxk, o->law, o->wlc,
+               o->kfix, o->eye, o->bs != NULL, o->rtv == g_rtv, t, cn[0][3], cn[1][3], cn[2][3], cn[3][3],
+               a ? ca[0][3] : 0.0f, a ? ca[1][3] : 0.0f, a ? ca[2][3] : 0.0f, a ? ca[3][3] : 0.0f,
+               ct[0][3], ct[1][3], ct[2][3], ct[3][3]);
+    }
+}
+
+/* W674: einzige Zaehlstelle je Draw und Zwischenbild (Wiedergabe-Schleife, nach ic_lerp/ic_mats). k = Rueckgabe ic_mats:
+ * 0 ohne Abbildung, 1 R1, 2 R2/R3, 3 Rueckfall. W675: A/t fuer das Merkmal "auge". */
+void ic_radar_note(int ctx, const ip_list_t *B, const ip_list_t *A, unsigned i, int lerp, int k, float t)
+{
+    ic_rep_t *R = &ic_rep[ctx ? 1 : 0];
+    const ip_op_t *o = &B->ops[i];
+    int kind, res;
+    unsigned eye = 0;
+    if (!R->real) { return; }
+    kind = ic_kind(B, o, i);
+    if (k == 1) { R->rd_r1++; }
+    else if (k == 2) { R->rd_r2++; if (o->law != 1u) { R->rd_xr2++; } }
+    if (o->law == 1u && o->eye && R->on && !R->fb) { R->rd_eye++; }
+    if (lerp) { res = IO_LERP; }
+    else if (k == 2) { res = IO_HALT_W; }
+    else if (k == 3) { res = IO_RUECK; }
+    else if (o->why == IP_W_STATIC) { res = IO_STATIC; }
+    else if (o->kfix || (o->law == 1u && o->eye)) { res = IO_HALT_K; if (o->kfix == 1u && R->on) { R->rd_kf++; } }
+    else { res = IO_TICK; }
+    R->rd[kind][res]++;
+    if (o->jmp && (res == IO_HALT_W || res == IO_TICK)) { R->rd[kind][IO_SPRUNG]++; }
+    ic_radar_eye(ctx, B, A, i, lerp, kind, res, t, &eye);
+    if (eye) { R->rd[kind][IO_AUGE]++; }
+}
+
+/* W674: Zeile INTERP radar (je 600 Listen, aus ic_cam_log): je Art Summen n/lerp/halt_w/halt_k/static/tick/rueck/sprung ueber
+ * alle Zwischenbilder des Blocks; bilder = echte Zwischenbilder, ohne_paar = Zwischenbild-Zeitpunkte ohne gueltiges Paar
+ * (Schnitt, Paar fehlt -> Tick-Bild). Format fest (cam_check.py radar). */
+static void ic_radar_log(void)
+{
+    char buf[1400];
+    int len, kd, j;
+    LONG fr = InterlockedExchange(&ic_rd_frames, 0), np = InterlockedExchange(&ic_rd_nopair, 0);
+    len = _snprintf_s(buf, sizeof buf, _TRUNCATE, "INTERP radar: bilder=%ld ohne_paar=%ld |", (long)fr, (long)np);
+    for (kd = 0; kd < IK_N && len > 0; kd++) {
+        LONG v[IO_N], n = 0;
+        int m;
+        for (j = 0; j < IO_N; j++) { v[j] = InterlockedExchange(&ic_rd[kd][j], 0); if (j < IO_SPRUNG) { n += v[j]; } }
+        m = _snprintf_s(buf + len, sizeof buf - (size_t)len, _TRUNCATE, " %s=%ld/%ld/%ld/%ld/%ld/%ld/%ld/%ld/%ld", ic_kind_name[kd],
+                        (long)n, (long)v[IO_LERP], (long)v[IO_HALT_W], (long)v[IO_HALT_K], (long)v[IO_STATIC], (long)v[IO_TICK],
+                        (long)v[IO_RUECK], (long)v[IO_SPRUNG], (long)v[IO_AUGE]);
+        len = m > 0 ? len + m : -1;
+    }
+    HLOG_I("%s (n/lerp/halt_welt/halt_kamera/statisch/tick/rueckfall/sprung/auge)", buf);
+    InterlockedExchange(&ic_eye_ln, 0); /* W675: naechster Block darf wieder Detailzeilen schreiben */
+}

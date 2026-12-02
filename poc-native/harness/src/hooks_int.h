@@ -98,6 +98,7 @@ void poll_census_install(void);
 void replay_steps_tick(void);
 int input_replay_active(void);
 int key_down(int vk);
+int key_peek(int vk); /* W634: wie key_down ohne Nebenwirkung (Render-Thread, Vorschau je Bild) */
 void replay_inject(int vk, int len); /* W297: Test-Slot ab jetzt (LoC loc_replay_tick) */
 void replay_release_all(void);       /* W375: alle gerade gehaltenen Test-Slots loslassen (naechste Runde) */
 void aimat_apply(sbc_in_t *s);
@@ -144,7 +145,7 @@ void __stdcall hook_D3D_BeginVisTest(void);      /* W117 vis_query */
 u32 __stdcall hook_D3D_EndVisTest(u32 index);     /* W117 vis_query */
 extern int g_visq_on;
 int sb_visq_active(void);                          /* render_visq.c (W117) */
-void xdk_visq_live(void);                         /* xdk_hooks.c (W121 vis_query_live) */
+void xdk_visq_live(void);                         /* xdk_hooks.c (W121 Sichtbarkeitstest live) */
 u32 __stdcall hook_D3D_SetStream(u32 a, u32 b, u32 c);
 u32 __stdcall hook_D3D_SetIndices(u32 a, u32 b);
 u32 __stdcall hook_D3D_DrawIdx(u32 prim, u32 vcount, u32 pIndex);

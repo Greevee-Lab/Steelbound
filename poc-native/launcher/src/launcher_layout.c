@@ -20,7 +20,7 @@ static const int kFontB[LLAY_SZ_N] = { 96, 106, 118 };
 #define B_TH 800
 #define B_NAV 236
 #define B_MIN_W 1040
-#define B_MIN_H 660
+#define B_MIN_H 700 /* W665: nie unter dem Entwurfsraster (LLAY_DH 696) */
 
 int llay_parse(const char *v)
 {
@@ -300,7 +300,7 @@ void llay_selftest(llay_rep_fn rep)
         ok = L.geo_pct == 100 && L.font_pct == 100 && w == LLAY_DW && h == LLAY_DH && r[0] == 300 &&
              r[1] == 200 && r[2] == 120 && r[3] == 30 && llay_fit(&L, 144, 1366, 728) == 0 &&
              L.geo_pct == 100;
-        rep("W281 layout: 0 bleibt 960x656 ohne Abbildung/Einpassen", ok, "");
+        rep("W281 layout: 0 bleibt 960x696 ohne Abbildung/Einpassen", ok, "");
     }
     /* Einpassen: kleine Arbeitsflaechen je Variante und Groesse */
     {

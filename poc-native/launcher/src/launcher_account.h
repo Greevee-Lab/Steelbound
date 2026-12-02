@@ -268,7 +268,7 @@ void lacc_env_wipe(wchar_t *env);
 void lacc_env_free(wchar_t *env);
 
 /* ---------------- CLI + Selbsttest ---------------- */
-/* sb_launcher --steelnet <aktion> [args]; argv ab der Aktion. Rueckgabe Exitcode. */
+/* Steelbound --steelnet <aktion> [args]; argv ab der Aktion. Rueckgabe Exitcode. */
 int lacc_cli(const char *client_dir, int argc, char **argv);
 void lacc_selftest(int *pass, int *fail);
 

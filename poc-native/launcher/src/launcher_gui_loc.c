@@ -23,7 +23,7 @@ int gametab_id(int id) /* W398: Wortmarken-Tabs im Kopf */
  * Dort liegen Rollback, eigene Bewegung sofort, Gegner glaetten (ID_LOC_SMOOTH, frueher unter dem Start) und
  * niedrigere Eingabeverzoegerung sowie "Standard wiederherstellen". */
 #define ID_LNET_FIRST ID_LNET_RB
-#define ID_LNET_LAST ID_LNET_LSHOLD /* W577: + Reiter Lockstep und drei Schalter (2821..2824). W541: + Schalter Hauptmenue-Uebersicht (2820). W518b: + Schalter Menue-Hintergrund (2819). W520: + Host-Wechsel/Auto-Host (2817/2818). W508: + Schalter Chat in den Seitenbalken (2816). W496: + Schalter Netzwerkstatistik (2813/2814 = Dialog, nrq_visible zuerst); vorher ID_LNET_CAMP. W454; W473: Reiter + Chat im Spiel (W485 MERGEFIX: Live-Schalter entfiel, Wahl per ID_LNET_KIND); W491: Kampagne (intern) */
+#define ID_LNET_LAST ID_LNET_TAB3 /* W629: + Reiter Rollback (2826). W613: + Schalter Instant look (2825). W577: + Reiter Lockstep und drei Schalter (2821..2824). W541: + Schalter Hauptmenue-Uebersicht (2820). W518b: + Schalter Menue-Hintergrund (2819). W520: + Host-Wechsel/Auto-Host (2817/2818). W508: + Schalter Chat in den Seitenbalken (2816). W496: + Schalter Netzwerkstatistik (2813/2814 = Dialog, nrq_visible zuerst); vorher ID_LNET_CAMP. W454; W473: Reiter + Chat im Spiel (W485 MERGEFIX: Live-Schalter entfiel, Wahl per ID_LNET_KIND); W491: Kampagne (intern) */
 /* W293 LOC-LAYOUT: Spielen = Kopf, Start, Bereitschaft (wie SB), Hinweisband
  * unten; Disc, Spielstaende & Daten und Online liegen links auf Erweitert
  * (rechts die gemeinsamen Teile Feinabstimmung + Launcher). */
@@ -81,6 +81,7 @@ void loctab_load(void)
         g_loc169_migrated = lgame_loc169_migrate(lp);
         /* W465 LOC-ENHANCED: einmal Optik -> Enhanced, loc_sblook=0, Marke gfx_loc_rev (sofort gespeichert) */
         g_locgfx_migrated = lgame_loc_gfx_migrate(lp);
+        (void)lgame_loc_msaa_migrate(lp); /* W599: Enhanced/Vivid ohne eigenen MSAA-Wert -> einmal 4x (Marke gfx_msaa_rev) */
     }
     lgame_cfg_load(up, &g_loc);
     if (lgame_cfg_load(lp, &lt) == 0) { /* W402: Bildformat steht in user_loc.cfg (vor der Uebernahme: user.cfg) */
@@ -325,6 +326,10 @@ int g_loc_hostmig = 1;
 #define LNET_LSCALM_KEY "launcher_loc_ls_calm"
 #define LNET_LSHOLD_KEY "launcher_loc_stall_hold"
 int g_loc_ls_cu = 1, g_loc_ls_calm = 1, g_loc_ls_hold = 1;
+/* W613 LS-INSTANT-LOOK: Experimental, Standard an (Nutzerentscheid 29.11.; fehlt/ungueltig = an), nur aus geht als
+ * loc_ls_instant_look=0 in die Startzeile */
+#define LNET_LSIL_KEY "launcher_loc_ls_instant_look"
+int g_loc_ls_il = 1;
 int g_loc_autohost = 0;
 /* W440 LOC-LOBBY-MODES (GitHub #79, Nutzerentscheid 23.11.): Modus der Lobbys, die ich hoste - 0 = Sim (Standard:
  * keine Zielhilfe, keine Gang-Automatik fuer alle), 1 = Arcade (jeder nur seine eigenen Hilfen). Gemerkt in user.cfg
@@ -678,6 +683,10 @@ void loc_rule_set_append(char *set, size_t cap)
         l = strlen(set);
         _snprintf_s(set + l, cap - l, _TRUNCATE, ";loc_stall_hold=0");
     }
+    if (!g_loc_ls_il) { /* W613: nur die Abweichung vom Standard (Client: an) */
+        l = strlen(set);
+        _snprintf_s(set + l, cap - l, _TRUNCATE, ";loc_ls_instant_look=0");
+    }
     /* W523 HOSTMIG-SCOPE: Auto-Host ist in 0.6.3 aus (Schalter ausgeblendet, gemerkter Wert ignoriert) - kein
      * loc_auto_host in der Startzeile; kommt mit 0.7.0 (HOSTMIG-MEM) neu */
 }
@@ -688,7 +697,7 @@ int lnet_is_default(void)
     return g_loc_rb_on && g_loc_net_auto && g_loc_own_pred && g_loc_lowd && g_loc_smooth_opp == 1 && g_loc_clip && g_loc_chat &&
            g_loc_snchat && !g_loc_arcade && g_loc_chatbar && g_loc_menubg && g_loc_menuov && /* W541; W518b; W440: Standard Sim; W446; W447; W508 */
            g_loc_hostmig && !g_loc_autohost && /* W520 */
-           g_loc_ls_cu && g_loc_ls_calm && g_loc_ls_hold && /* W577 */
+           g_loc_ls_cu && g_loc_ls_calm && g_loc_ls_hold && g_loc_ls_il && /* W577, W613 */
            !g_loc_msn && g_loc_mlobby && g_loc_mteam && /* W473: Chat im Spiel (steelnet aus, Lobby/Team an) */
            !g_camp_test; /* W491: Saison (Community immer 0) */
 }
@@ -1346,6 +1355,7 @@ void onl_load(void)
     g_loc_menuov = 1; /* W541: Standard an */
     g_loc_hostmig = 1; /* W520: Standard an */
     g_loc_ls_cu = g_loc_ls_calm = g_loc_ls_hold = 1; /* W577: Standard an */
+    g_loc_ls_il = 1; /* W613: Standard an */
     g_loc_autohost = 0; /* W520: Standard aus */
     g_loc_arcade = 0; /* W440: Standard Sim */
     g_loc_lan = 0;    /* W454: Standard steelnet */
@@ -1407,6 +1417,9 @@ void onl_load(void)
             }
             if (strncmp(line, LNET_LSHOLD_KEY "=", sizeof LNET_LSHOLD_KEY) == 0) {
                 g_loc_ls_hold = lnet_bool_parse(line + sizeof LNET_LSHOLD_KEY);
+            }
+            if (strncmp(line, LNET_LSIL_KEY "=", sizeof LNET_LSIL_KEY) == 0) { /* W613: fehlt/ungueltig = an, gesetzter Wert bleibt */
+                g_loc_ls_il = lnet_bool_parse(line + sizeof LNET_LSIL_KEY);
             }
             /* W523: launcher_loc_auto_host wird nicht mehr gelesen (Auto-Host in 0.6.3 aus, g_loc_autohost bleibt 0) */
             if (strncmp(line, LNET_LAN_KEY "=", sizeof LNET_LAN_KEY) == 0) { /* W454: nur genau 1 = LAN */
@@ -1592,6 +1605,7 @@ void onl_sync_ui(void)
         ui_set_checked(ID_LNET_LSCU, g_loc_ls_cu);
         ui_set_checked(ID_LNET_LSCALM, g_loc_ls_calm);
         ui_set_checked(ID_LNET_LSHOLD, g_loc_ls_hold);
+        if (ctl(ID_LNET_LSIL)) ui_set_checked(ID_LNET_LSIL, g_loc_ls_il); /* W613 */
     }
     if (ctl(ID_LNET_NETREP)) { /* W496: Zustimmung (nur genau "ja" = an) */
         ui_set_checked(ID_LNET_NETREP, g_nrq_cfg == 1);
@@ -1612,6 +1626,7 @@ void onl_sync_ui(void)
         ui_set_checked(ID_LNET_TAB0, g_lnet_tab == 0);
         ui_set_checked(ID_LNET_TAB1, g_lnet_tab == 1);
         ui_set_checked(ID_LNET_TAB2, g_lnet_tab == 2); /* W577 */
+        ui_set_checked(ID_LNET_TAB3, g_lnet_tab == 3); /* W629 */
     }
     if (ctl(ID_LNET_KIND)) { /* W454 */
         g_updating++;
@@ -1735,12 +1750,8 @@ static void loc_smooth_fill(void)
 /* bleibt gemerkt), je ein kurzer Hinweis, "Standard wiederherstellen". */
 /* ------------------------------------------------------------------ */
 #define LNET_Y (CY0 + 196) /* W397: unter Match/Account, volle Breite (W473: Karten darueber 184 hoch) */
-#if SB_EDITION_COMMUNITY
-#define LNET_H 308
-#else
-#define LNET_H 338 /* W518b: intern eine Zeile mehr (Kampagne) */
-#endif
 #define LNET_IND 28           /* Einrueckung abhaengiger Zeilen (Rollback bzw. Chat) */
+#define LNET_ROW_IND(r) ((r)->dep && (r)->tab != 3 ? LNET_IND : 0) /* W629: im eigenen Reiter Rollback ohne Einrueckung */
 #define LNET_LBL_W 150        /* W473: Beschriftung links der Auswahlfelder */
 #define LNET_COMBO_W 202      /* W473: Auswahlfeld zeigt nur den Wert */
 #define LNET_CTL_END (CX0 + 18 + LNET_LBL_W + LNET_COMBO_W) /* rechte Kante der Elemente (Schalter + Auswahl) */
@@ -1750,6 +1761,7 @@ static void loc_smooth_fill(void)
 #define LNET_TAB_W0 92        /* W473: Reiter im Kartenkopf (Segment); W577: drei Reiter, schmaler */
 #define LNET_TAB_W1 118
 #define LNET_TAB_W2 92        /* W577: Reiter Lockstep */
+#define LNET_TAB_W3 92        /* W629: Reiter Rollback */
 #define LNET_TAB_GAP 4
 #define LNET_KBTN_W 156       /* W577: Knopf je Reiter (Chat privacy / Release-Seite), rechts bis vor Standard */
 #define LNET_BTN_W 180        /* Standard wiederherstellen */
@@ -1764,45 +1776,133 @@ typedef struct {
     int dep;
 } lnet_row_t;
 static const lnet_row_t kLnetRows[] = {
-    { 0, 0, ID_LNET_RB, "gui.lnet_rb", "gui.lnet_rb_hint", 0 },
-    { 0, 1, ID_LNET_OWN, NULL, "gui.lnet_own_hint", 1 },
-    { 0, 2, ID_LOC_SMOOTH, "gui.lnet_smooth", "gui.lnet_smooth_hint", 1 },
-    { 0, 3, ID_LNET_LOWD, NULL, "gui.lnet_lowd_hint", 1 },
-    { 0, 4, ID_LNET_NETREP, NULL, "gui.lnet_netrep_hint", 0 }, /* W496: anonyme Netzwerkstatistik (Zustimmung) */
-    { 0, 5, ID_LNET_HOSTMIG, NULL, "gui.lnet_hostmig_hint", 0 }, /* W520: Host-Wechsel (experimentell) */
+    /* W629 (Nutzer 30.11.): Reiter Network = Netzmodus (Auto Standard) + Allgemeines; die drei Rollback-Teile im eigenen
+     * Reiter Rollback (3), die Lockstep-Teile im Reiter Lockstep (2) */
+    { 0, 0, ID_LNET_RB, "gui.lnet_rb", NULL, 0 }, /* W658: Regel als drei Felder in der Karte Netzmodus (lnet_rule_key) */
+    { 3, 0, ID_LNET_OWN, NULL, "gui.lnet_own_hint", 1 },
+    { 3, 1, ID_LOC_SMOOTH, "gui.lnet_smooth", "gui.lnet_smooth_hint", 1 },
+    { 3, 2, ID_LNET_LOWD, NULL, "gui.lnet_lowd_hint", 1 },
+    { 0, 1, ID_LNET_NETREP, NULL, "gui.lnet_netrep_hint", 0 }, /* W496: anonyme Netzwerkstatistik (Zustimmung) */
+    { 0, 2, ID_LNET_HOSTMIG, NULL, "gui.lnet_hostmig_hint", 0 }, /* W520: Host-Wechsel (experimentell) */
     { -1, 6, ID_LNET_AUTOHOST, NULL, "gui.lnet_autohost_hint", 4 }, /* W520: Auto-Host; W523: in 0.6.3 nie sichtbar (Reiter -1) */
-    { 0, 6, ID_LNET_MENUOV, NULL, "gui.lnet_menuov_hint", 0 }, /* W541 MENU-WIDGET: freie Zeile des Reiters Network */
+    { 0, 3, ID_LNET_MENUOV, NULL, "gui.lnet_menuov_hint", 0 }, /* W541 MENU-WIDGET: Zeile des Reiters Network */
     { 2, 0, ID_LNET_LSCU, NULL, "gui.lnet_lscu_hint", 0 },   /* W577 NET-JITTER: Reiter Lockstep */
     { 2, 1, ID_LNET_LSCALM, NULL, "gui.lnet_lscalm_hint", 0 },
     { 2, 2, ID_LNET_LSHOLD, NULL, "gui.lnet_lshold_hint", 0 },
-    { 1, 0, ID_LNET_MODE, "gui.lnet_mode", "gui.lnet_mode_hint", 0 },
-    { 1, 1, ID_LNET_CLIP, NULL, "gui.lnet_clip_hint", 0 },
-    { 1, 2, ID_LNET_CHAT, NULL, "gui.lnet_chat_hint", 0 },
-    { 1, 3, ID_LNET_MLOBBY, NULL, "gui.lnet_mlobby_hint", 2 },
+    { 2, 3, ID_LNET_LSIL, NULL, "gui.lnet_lsil_hint", 0 },   /* W613: Experimental */
+    /* W629: Regeln eigener Lobbys auf der Unterseite Match (Gruppe 4), Chat auf Lobby & chat (Gruppe 1) */
+    { 4, 0, ID_LNET_MODE, "gui.lnet_mode", "gui.lnet_mode_hint", 0 },
+    { 4, 1, ID_LNET_CLIP, NULL, "gui.lnet_clip_hint", 0 },
+    { 1, 0, ID_LNET_CHAT, NULL, "gui.lnet_chat_hint", 0 },
+    { 1, 1, ID_LNET_MLOBBY, NULL, "gui.lnet_mlobby_hint", 2 },
 #if LNET_HAVE_TEAM_TAB
-    { 1, 4, ID_LNET_MTEAM, NULL, "gui.lnet_mteam_hint", 2 },
-    { 1, 5, ID_LNET_SNCHAT, NULL, "gui.lnet_snchat_hint", 0 },
-    { 1, 6, ID_LNET_MSN, NULL, "gui.lnet_msn_hint", 3 },
-    { 1, 7, ID_LNET_CHATBAR, NULL, "gui.lnet_chatbar_hint", 0 }, /* W508 */
-    { 1, 8, ID_LNET_MENUBG, NULL, "gui.lnet_menubg_hint", 0 }, /* W518b (nur mit Team-Reiter, derzeit aus) */
-#if !SB_EDITION_COMMUNITY
-    { 1, 8, ID_LNET_CAMP, "gui.lnet_camp", "gui.lnet_camp_hint", 0 }, /* W491: mit Team-Reiter Platz der Karte pruefen */
-#endif
+    { 1, 2, ID_LNET_MTEAM, NULL, "gui.lnet_mteam_hint", 2 },
+    { 1, 3, ID_LNET_SNCHAT, NULL, "gui.lnet_snchat_hint", 0 },
+    { 1, 4, ID_LNET_MSN, NULL, "gui.lnet_msn_hint", 3 },
+    { 1, 5, ID_LNET_CHATBAR, NULL, "gui.lnet_chatbar_hint", 0 }, /* W508 */
+    { 1, 6, ID_LNET_MENUBG, NULL, "gui.lnet_menubg_hint", 0 }, /* W518b (nur mit Team-Reiter, derzeit aus) */
 #else /* Nutzer 24.11.: ohne Team-Reiter im Spiel kein Team-Schalter (Reiter -1 = nie sichtbar, Wert bleibt in der cfg) */
     { -1, 4, ID_LNET_MTEAM, NULL, "gui.lnet_mteam_hint", 2 },
-    { 1, 4, ID_LNET_SNCHAT, NULL, "gui.lnet_snchat_hint", 0 },
-    { 1, 5, ID_LNET_MSN, NULL, "gui.lnet_msn_hint", 3 },
-    { 1, 6, ID_LNET_CHATBAR, NULL, "gui.lnet_chatbar_hint", 0 }, /* W508 CHATBAR: Lage des Chats bei Seitenbalken */
-    { 1, 7, ID_LNET_MENUBG, NULL, "gui.lnet_menubg_hint", 0 }, /* W518b MENUBG: Hintergrundebene in Menues */
-#if !SB_EDITION_COMMUNITY
-    { 1, 8, ID_LNET_CAMP, "gui.lnet_camp", "gui.lnet_camp_hint", 0 }, /* W491 CAMP-CLIENT: nur intern, Saison/Test */
+    { 1, 2, ID_LNET_SNCHAT, NULL, "gui.lnet_snchat_hint", 0 },
+    { 1, 3, ID_LNET_MSN, NULL, "gui.lnet_msn_hint", 3 },
+    { 1, 4, ID_LNET_CHATBAR, NULL, "gui.lnet_chatbar_hint", 0 }, /* W508 CHATBAR: Lage des Chats bei Seitenbalken */
+    { 1, 5, ID_LNET_MENUBG, NULL, "gui.lnet_menubg_hint", 0 }, /* W518b MENUBG: Hintergrundebene in Menues */
 #endif
+#if !SB_EDITION_COMMUNITY
+    { 4, 2, ID_LNET_CAMP, "gui.lnet_camp", "gui.lnet_camp_hint", 0 }, /* W491 CAMP-CLIENT: nur intern, Saison/Test */
 #endif
 };
 #define LNET_NROWS ((int)(sizeof kLnetRows / sizeof kLnetRows[0]))
-/* y der Zeile: Network (W520: 7 Zeilen im Abstand 34, 72 + 6 * 34 + 28 = 304 <= LNET_H), Lobby & chat enger (bis 8 Zeilen; W508: ab +68 im Abstand 30,
- * damit die letzte Zeile in der Karte bleibt: 68 + 7 * 30 + 28 = 306 <= LNET_H) */
-static int lnet_row_y(int tab, int row) { return tab != 1 ? LNET_Y + 72 + row * 34 : LNET_Y + 68 + row * 30; } /* W577: 2 wie 0 */
+/* W658 LNET-LAYOUT (Nutzer 1.12.: "Struktur statt langer Liste"): Unterseite Network in vier Karten nach Zweck -
+ *   Karte Netzmodus (volle Breite): Auswahl im Kartenkopf, darunter die Regel als drei Felder;
+ *   Karten Lockstep (links, Normalfall) und Rollback (rechts, experimentell) nebeneinander, je Zeile Element und darunter
+ *   ein einzeiliger Hinweis; Kopfzeile sagt, wann die Gruppe gilt (Rollback auch bei eigener Wahl Auto);
+ *   Karte Online & Lobby (volle Breite): allgemeine Schalter mit Hinweis rechts, am Ende "Standard wiederherstellen".
+ * Alle Karten enden an der Unterkante aller Seiten (CY0 + MPN_H). Gruppe 0 Zeile 0 = Netzmodus, Zeilen 1..3 = Online. */
+#define MPN_H 496                            /* Unterseite Network (bis zur Unterkante aller Seiten) */
+#define MPN_MODE_H 72                        /* Karte Netzmodus */
+#define MPN_MODE_CX (CX0 + 18 + 170)         /* Auswahl Netzmodus im Kartenkopf (rechts vom Titel) */
+#define MPN_MODE_CW 230
+#define MPN_RULE_Y (CY0 + 42)                /* drei Regelfelder */
+#define MPN_RULE_H 22
+#define MPN_RULE_GAP 8
+#define MPN_COL_Y (CY0 + MPN_MODE_H + 8)     /* Karten Lockstep | Rollback */
+#define MPN_COL_H 236
+#define MPN_COL_DESC_Y (MPN_COL_Y + 38)      /* Zeile "gilt bei ..." unter dem Titel */
+#define MPN_COL_ROW0 (MPN_COL_Y + 58)
+#define MPN_COL_PITCH 44                     /* Element 28 + Hinweis 16 */
+#define MPN_COL_HINT_DY 27
+#define MPN_COL_HINT_H 16
+#define MPN_COL_LBL_W 128                    /* Beschriftung links der Auswahl (Gegner glaetten) */
+#define MPN_GEN_CY (MPN_COL_Y + MPN_COL_H + 8) /* Karte Online & Lobby */
+#define MPN_GEN_H (CY0 + MPN_H - 2 - MPN_GEN_CY)
+#define MPN_GEN_Y (MPN_GEN_CY + 38)          /* erste Zeile (Gruppe 0, Zeile 1) */
+#define MPN_GEN_ROW 30
+#define MPL_Y (CY0 + 52)
+#define MPL_ROW 34
+#define MPL_H 316                            /* Karte Lobby & chat */
+#define MPH_Y LNET_Y                         /* Karte "Lobbies you host" (Match) */
+#if SB_EDITION_COMMUNITY
+#define MPH_H 160
+#else
+#define MPH_H 194                            /* intern + Kampagne */
+#endif
+#define MP_RESET_W 180
+static int lnet_row_y(int tab, int row)
+{
+    switch (tab) {
+    case 0: return row == 0 ? CY0 + 8 : MPN_GEN_Y + (row - 1) * MPN_GEN_ROW; /* W658: Netzmodus im Kartenkopf */
+    case 3: /* W658: Karten Lockstep (2) und Rollback (3) nebeneinander */
+    case 2: return MPN_COL_ROW0 + row * MPN_COL_PITCH;
+    case 1: return MPL_Y + row * MPL_ROW;
+    case 4: return MPH_Y + 46 + row * 34;
+    }
+    return CY0;
+}
+/* W658: Lage einer Zeile (logisch) - Element (x, y, w), Beschriftung links (lw = 0: keine), Hinweis (hw = 0: keiner).
+ * Gruppen 2/3 (Spalten): Hinweis einzeilig unter dem Element, buendig mit dem Schaltertext; sonst rechts daneben. */
+typedef struct {
+    int x, y, w;
+    int lx, lw;
+    int hx, hy, hw, hh;
+} lnet_geo_t;
+static void lnet_geo(const lnet_row_t *r, lnet_geo_t *g)
+{
+    int ind = LNET_ROW_IND(r);
+    g->y = lnet_row_y(r->tab, r->row);
+    if (r->tab == 0 && r->row == 0) { /* Netzmodus: Auswahl im Kopf der Karte, Regel als eigene Felder darunter */
+        g->x = MPN_MODE_CX;
+        g->w = MPN_MODE_CW;
+        g->lx = g->lw = 0;
+        g->hx = g->hy = g->hw = g->hh = 0;
+        return;
+    }
+    if (r->tab == 2 || r->tab == 3) {
+        int cx = (r->tab == 2 ? CX0 : COL2) + 18, cw = COLW - 36;
+        g->lx = cx;
+        g->lw = r->lbl ? MPN_COL_LBL_W - 8 : 0;
+        g->x = r->lbl ? cx + MPN_COL_LBL_W : cx;
+        g->w = r->lbl ? cw - MPN_COL_LBL_W : cw;
+        g->hx = cx + 46;
+        g->hy = g->y + MPN_COL_HINT_DY;
+        g->hw = cw - 46;
+        g->hh = MPN_COL_HINT_H;
+        return;
+    }
+    g->lx = CX0 + 18 + ind;
+    g->lw = r->lbl ? LNET_LBL_W - ind - 8 : 0;
+    g->x = r->lbl ? CX0 + 18 + LNET_LBL_W : CX0 + 18 + ind;
+    g->w = r->lbl ? LNET_COMBO_W : LNET_CTL_END - g->x;
+    g->hx = LNET_HINT_X;
+    g->hy = g->y - 1;
+    g->hw = LNET_HINT_W;
+    g->hh = LNET_HINT_H;
+}
+/* W629: Unterseite einer Gruppe (Reiter-Nummern der Selbsttests bleiben gueltig) */
+static int lnet_tab_sub(int tab)
+{
+    return tab == 0 || tab == 2 || tab == 3 ? MPS_NET : tab == 1 ? MPS_LOBBY : tab == 4 ? MPS_MATCH : 99;
+}
 static const lnet_row_t *lnet_row_of(int id)
 {
     int i;
@@ -1812,12 +1912,28 @@ static const lnet_row_t *lnet_row_of(int id)
     return NULL;
 }
 /* W473: Element gehoert zum gerade nicht gewaehlten Reiter (Chat privacy = Lobby & chat, Release-Seite = Network) */
-int lnet_tab_hidden(int id)
+/* W629: Unterseite eines Elements der Seite Multiplayer (-1 = alle bzw. nicht betroffen, 99 = nie) */
+int lnet_ctl_sub(int id)
 {
     const lnet_row_t *r = lnet_row_of(id);
-    if (id == ID_LNET_PRIV) return g_lnet_tab != 1;
-    if (id == ID_LNET_VERPAGE) return g_lnet_tab != 0;
-    return r && r->tab != g_lnet_tab;
+    switch (id) {
+    case ID_LNET_PRIV: return MPS_LOBBY; /* fest in der Karte Lobby & chat (kein situativer Knopf im Kopf) */
+    case ID_LNET_VERPAGE: return MPS_NET;
+    case ID_LNET_TAB0: case ID_LNET_TAB1: case ID_LNET_TAB2: case ID_LNET_TAB3: return 99; /* Reiterleiste entfaellt */
+    case ID_LNET_KIND: case ID_LOC_VIS: case ID_LOC_CODE: case ID_LOC_CODE_COPY: /* W635: ohne ID_MP_GOSET */
+    case ID_LNET_LANROOM: case ID_LNET_LANPASS:
+    case ID_ACC_NAME: case ID_ACC_CREATE: case ID_ACC_SIGNIN: case ID_ACC_DISCORD: case ID_ACC_MANAGE:
+        return MPS_MATCH; /* Karten Match und steelnet account */
+    }
+    return r ? lnet_tab_sub(r->tab) : -1;
+}
+int lnet_tab_hidden(int id)
+{
+    int s = lnet_ctl_sub(id);
+    if (acc_view_active()) {
+        return s == 99; /* Kontoseite regelt ihre Elemente selbst (acc_visible) */
+    }
+    return s >= 0 && s != g_mp_sub;
 }
 /* Zeile ist grau (abhaengig und Voraussetzung aus; Team-Reiter im Spiel noch nicht da; steelnet im LAN) */
 static int lnet_row_grey(const lnet_row_t *r)
@@ -1844,12 +1960,57 @@ static const char *lnet_row_hint(const lnet_row_t *r)
     if (r->dep == 2 && !g_loc_chat) return LT("gui.lnet_needs_chat");
     if (r->dep == 3 && !g_loc_snchat) return LT("gui.lnet_needs_snchat");
     if (r->dep == 4 && !g_loc_hostmig) return LT("gui.lnet_needs_hostmig");
-    return LT(r->hint);
+    return r->hint ? LT(r->hint) : "";
+}
+
+/* W629: "Standard wiederherstellen" an das Ende der Karte der gewaehlten Unterseite */
+void lnet_sub_layout(void)
+{
+    uictl_t *u = ui_find(ID_LNET_RESET);
+    int y = g_mp_sub == MPS_NET ? MPN_GEN_CY + MPN_GEN_H - 40 : g_mp_sub == MPS_LOBBY ? CY0 + MPL_H - 40 : MPH_Y + MPH_H - 40;
+    if (u && u->y != y) {
+        u->y = y;
+        ui_place(u);
+    }
+}
+
+/* W629: Zeile/Bereich einer Unterseite fuer den Selbsttest: Unterkante des Inhalts und erlaubte Unterkante (logisch;
+ * Karte mit "Standard wiederherstellen" bis 40 ueber ihrem Ende). W658: Network hat mehrere Karten - gemeldet wird die
+ * knappste Zeile (Inhalt minus Grenze am groessten). */
+void lnet_sub_bounds(int sub, int *content_bottom, int *limit)
+{
+    int i, have = 0;
+    *content_bottom = 0;
+    *limit = sub == MPS_NET ? MPN_GEN_CY + MPN_GEN_H - 40 : sub == MPS_LOBBY ? CY0 + MPL_H - 40 : MPH_Y + MPH_H - 40;
+    for (i = 0; i < LNET_NROWS; i++) {
+        const lnet_row_t *r = &kLnetRows[i];
+        lnet_geo_t g;
+        int b, lim;
+        if (lnet_tab_sub(r->tab) != sub) continue;
+        lnet_geo(r, &g);
+        b = g.y + 28;
+        if (g.hw > 0) { /* Hinweis: eine Zeile (Hoehe 28 bzw. Spalten-Hoehe) oder umbrochen (volle Hoehe) */
+            int one = ui_text_fits(F_TINY, lnet_row_hint(r), g.hx, 0, g.hw, 28, 1);
+            int hb = g.hh == MPN_COL_HINT_H ? g.hy + g.hh : one ? g.y + 28 : g.hy + g.hh;
+            if (hb > b) b = hb;
+        }
+        lim = *limit;
+        if (sub == MPS_NET) {
+            lim = r->tab == 2 || r->tab == 3 ? MPN_COL_Y + MPN_COL_H - 2
+                  : r->row == 0            ? CY0 + MPN_MODE_H - 2
+                                           : MPN_GEN_CY + MPN_GEN_H - 40;
+        }
+        if (!have || b - lim > *content_bottom - *limit) {
+            *content_bottom = b;
+            *limit = lim;
+            have = 1;
+        }
+    }
 }
 
 static void lnet_redraw(void)
 {
-    redraw_rect(CX0, LNET_Y, CW, LNET_H + 4);
+    redraw_rect(CX0, CY0, CW, MPN_H + 4); /* W658: alle Karten der Unterseiten (Network ab CY0) */
 }
 
 /* W447 LOC-NET-AUTO: Eintraege (Sprache) der Auswahl Netzmodus, Auswahl nach g_loc_rb_on/g_loc_net_auto. */
@@ -1988,6 +2149,11 @@ static int *lnet_var(int id, const char **key, const char **name)
         *name = "gui.lnet_lshold";
         return &g_loc_ls_hold;
     }
+    if (id == ID_LNET_LSIL) { /* W613 */
+        *key = LNET_LSIL_KEY;
+        *name = "gui.lnet_lsil";
+        return &g_loc_ls_il;
+    }
     *key = LNET_LOWD_KEY;
     *name = "gui.lnet_lowd";
     return &g_loc_lowd;
@@ -2118,7 +2284,7 @@ void lnet_toggle(int id)
     }
     if (id != ID_LNET_RB && id != ID_LNET_CLIP && id != ID_LNET_CHAT && id != ID_LNET_SNCHAT && id != ID_LNET_CHATBAR &&
         id != ID_LNET_HOSTMIG && id != ID_LNET_AUTOHOST && id != ID_LNET_MENUBG && id != ID_LNET_MENUOV &&
-        id != ID_LNET_LSCU && id != ID_LNET_LSCALM && id != ID_LNET_LSHOLD && !g_loc_rb_on) { /* W577: Lockstep-Schalter */ /* W420/W437/W446/W508: auch im Lockstep */
+        id != ID_LNET_LSCU && id != ID_LNET_LSCALM && id != ID_LNET_LSHOLD && id != ID_LNET_LSIL && !g_loc_rb_on) { /* W577: Lockstep-Schalter */ /* W420/W437/W446/W508: auch im Lockstep */
         onl_sync_ui();
         return;
     }
@@ -2147,6 +2313,7 @@ void lnet_reset(void)
     g_loc_hostmig = 1; /* W520 */
     g_loc_autohost = 0;
     g_loc_ls_cu = g_loc_ls_calm = g_loc_ls_hold = 1; /* W577 */
+    g_loc_ls_il = 1; /* W613 */
     g_loc_arcade = 0; /* W440: Sim */
     g_loc_msn = 0; /* W473 */
     g_loc_mlobby = g_loc_mteam = 1;
@@ -2163,6 +2330,7 @@ void lnet_reset(void)
     bad |= onl_save_key(LNET_LSCU_KEY, 1) < 0; /* W577 */
     bad |= onl_save_key(LNET_LSCALM_KEY, 1) < 0;
     bad |= onl_save_key(LNET_LSHOLD_KEY, 1) < 0;
+    bad |= onl_save_key(LNET_LSIL_KEY, 1) < 0; /* W613 */
     bad |= onl_save_key(LNET_MODE_KEY, 0) < 0;
     bad |= onl_save_key(LNET_RB_KEY, 1) < 0;
     bad |= onl_save_key(LNET_AUTO_KEY, 1) < 0; /* W447 */
@@ -2184,10 +2352,17 @@ void lnet_reset(void)
 /* W473: Reiter der Netzwerk-Karte waehlen (Sichtbarkeit je Reiter, Segment gewaehlt = Akzent). */
 void lnet_tab_pick(int tab)
 {
-    g_lnet_tab = tab == 2 ? 2 : tab ? 1 : 0; /* W577: dritter Reiter Lockstep */
+    g_lnet_tab = tab >= 0 && tab <= 4 ? tab : 0; /* W577: dritter Reiter Lockstep; W629: Gruppen 3 Rollback, 4 Match */
+    g_mp_sub = lnet_tab_sub(g_lnet_tab);          /* W629: Reiter = Unterseite (Network / Lobby & chat / Match) */
+    if (acc_view_active() && g_page == P_LNET) {
+        mp_nav_sub(g_mp_sub); /* Kontoseite schliessen */
+        return;
+    }
+    lnet_sub_layout();
     ui_set_checked(ID_LNET_TAB0, g_lnet_tab == 0);
     ui_set_checked(ID_LNET_TAB1, g_lnet_tab == 1);
     ui_set_checked(ID_LNET_TAB2, g_lnet_tab == 2);
+    ui_set_checked(ID_LNET_TAB3, g_lnet_tab == 3);
     if (g_game == LGAME_LOC && g_page == P_LNET) {
         ui_refresh_visibility();
     }
@@ -2206,38 +2381,97 @@ void paint_lnet(void)
         acc_paint_view();
         return;
     }
-    mp_paint_match();
-    if (!acc_paint_card()) { /* steelnet in dieser Ausgabe nicht eingerichtet */
-        card(ACC_X, LOC_ONL_Y, COLW, LOC_ONL_H, LT("gui.acc_title"));
-        label(F_TINY, LT("gui.loc_onl_nosrv"), ACC_X + 18, LOC_ONL_Y + 40, COLW - 36, 50, C_DIM);
+    /* W629 (Nutzer 30.11.): Unterseiten statt Reiter - Match (Match, Konto, eigene Lobbys), Network (Netzmodus,
+     * Abschnitte Rollback und Lockstep), Lobby & chat; jede Karte endet vor der Fusszeile */
+    (void)y;
+    if (g_mp_sub == MPS_MATCH) {
+        mp_paint_match();
+        if (!acc_paint_card()) { /* steelnet in dieser Ausgabe nicht eingerichtet */
+            card(ACC_X, LOC_ONL_Y, COLW, LOC_ONL_H, LT("gui.acc_title"));
+            label(F_TINY, LT("gui.loc_onl_nosrv"), ACC_X + 18, LOC_ONL_Y + 40, COLW - 36, 50, C_DIM);
+        }
+        card(x, MPH_Y, w, MPH_H, LT("gui.mp_host_card"));
+    } else if (g_mp_sub == MPS_NET) { /* W658: vier Karten nach Zweck (siehe MPN_*) */
+        int k;
+        RECT rr, kc[4];
+        for (k = 0; k < 4; k++) {
+            lnet_net_card(k, &kc[k]);
+        }
+        card(kc[0].left, kc[0].top, kc[0].right - kc[0].left, kc[0].bottom - kc[0].top, LT("gui.lnet_rb"));
+        for (k = 0; k < 3; k++) { /* Regel: wer was waehlt -> Modus des Matchs */
+            lnet_rule_rect(k, &rr);
+            L_fill(rr.left, rr.top, rr.right - rr.left, rr.bottom - rr.top, RGB(255, 255, 255), 12, 6);
+            L_text(F_TINY, LT(lnet_rule_key(k)), rr.left + 6, rr.top, rr.right - rr.left - 12, rr.bottom - rr.top,
+                   k == 1 ? C_WARN : C_DIM, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+        }
+        card(kc[1].left, kc[1].top, kc[1].right - kc[1].left, kc[1].bottom - kc[1].top, LT("gui.lnet_tab_ls"));
+        label1(F_TINY, LT("gui.lnet_ls_when"), x + 18, MPN_COL_DESC_Y, COLW - 36, 18, C_DIM);
+        card(kc[2].left, kc[2].top, kc[2].right - kc[2].left, kc[2].bottom - kc[2].top, LT("gui.lnet_tab_rb"));
+        L_text(F_TINY, LT("gui.lnet_rb_tag"), COL2 + 18, MPN_COL_Y + 12, COLW - 36, 24, C_WARN, /* W643: experimentell */
+               DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+        label1(F_TINY, LT("gui.lnet_rb_when"), COL2 + 18, MPN_COL_DESC_Y, COLW - 36, 18, C_DIM);
+        card(kc[3].left, kc[3].top, kc[3].right - kc[3].left, kc[3].bottom - kc[3].top, LT("gui.lnet_sec_online"));
+        label1(F_TINY, LT("gui.lnet_intro"), x + 18, MPN_GEN_CY + MPN_GEN_H - 40, w - 36 - MP_RESET_W - 12, 28, C_FAINT);
+    } else {
+        card(x, CY0, w, MPL_H, LT("gui.mp_sub_lobby"));
+        label1(F_TINY, LT("gui.lnet_intro"), x + 18, CY0 + MPL_H - 40, w - 36 - MP_RESET_W - 12, 28, C_FAINT);
     }
-    card(x, y, w, LNET_H, ""); /* W473: Titel = Reiter (Segmente im Kopf) */
-    label1(F_TINY, LT("gui.lnet_intro"), x + 18, y + 46, w - 36, 18, C_DIM);
-    for (i = 0; i < LNET_NROWS; i++) { /* W473: Beschriftung links der Auswahl, je Zeile ein kurzer Hinweis rechts */
+    for (i = 0; i < LNET_NROWS; i++) { /* W473: Beschriftung links der Auswahl, je Zeile ein kurzer Hinweis (W658: lnet_geo) */
         const lnet_row_t *r = &kLnetRows[i];
-        int ry = lnet_row_y(r->tab, r->row), grey = lnet_row_grey(r), ind = r->dep ? LNET_IND : 0;
+        int grey = lnet_row_grey(r);
         COLORREF c = grey ? C_FAINT : C_DIM;
-        if (r->tab != g_lnet_tab) {
+        lnet_geo_t g;
+        if (lnet_tab_sub(r->tab) != g_mp_sub) {
             continue;
         }
-        if (r->id == ID_LNET_RB && !g_loc_rb_on) {
-            c = C_WARN; /* W392: Lockstep sichtbar machen */
+        lnet_geo(r, &g);
+        if (r->id == ID_LNET_RB && g_loc_rb_on && !g_loc_net_auto) {
+            c = C_WARN; /* W643: Rollback fest = experimentell (vorher W392: Lockstep hervorgehoben) */
         }
         if ((r->id == ID_LNET_HOSTMIG || r->id == ID_LNET_AUTOHOST) && !grey) {
             c = C_WARN; /* W520: experimentell */
         }
-        if (r->lbl) {
+        if (g.lw > 0) {
             char t[120];
             _snprintf_s(t, sizeof t, _TRUNCATE, "%s:", LT(r->lbl));
-            label1(F_SMALL, t, x + 18 + ind, ry, LNET_LBL_W - ind - 8, 28, grey ? C_FAINT : C_TEXT);
+            label1(F_SMALL, t, g.lx, g.y, g.lw, 28, grey ? C_FAINT : C_TEXT);
         }
-        if (ui_text_fits(F_TINY, lnet_row_hint(r), LNET_HINT_X, ry, LNET_HINT_W, 28, 1)) { /* eine Zeile: mittig */
-            L_text(F_TINY, lnet_row_hint(r), LNET_HINT_X, ry, LNET_HINT_W, 28, c,
-                   DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+        if (g.hw <= 0) {
+            continue;
+        }
+        if (g.hh == MPN_COL_HINT_H) { /* W658: Spalten - eine Zeile unter dem Element */
+            L_text(F_TINY, lnet_row_hint(r), g.hx, g.hy, g.hw, g.hh, c, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+        } else if (ui_text_fits(F_TINY, lnet_row_hint(r), g.hx, g.y, g.hw, 28, 1)) { /* eine Zeile: mittig */
+            L_text(F_TINY, lnet_row_hint(r), g.hx, g.y, g.hw, 28, c, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
         } else {
-            label(F_TINY, lnet_row_hint(r), LNET_HINT_X, ry - 1, LNET_HINT_W, LNET_HINT_H, c);
+            label(F_TINY, lnet_row_hint(r), g.hx, g.hy, g.hw, g.hh, c);
         }
     }
+}
+
+/* W658: Karten der Unterseite Network (logisch): 0 Netzmodus, 1 Lockstep, 2 Rollback, 3 Online & Lobby */
+void lnet_net_card(int k, RECT *rc)
+{
+    switch (k) {
+    case 0: SetRect(rc, CX0, CY0, CX0 + CW, CY0 + MPN_MODE_H); break;
+    case 1: SetRect(rc, CX0, MPN_COL_Y, CX0 + COLW, MPN_COL_Y + MPN_COL_H); break;
+    case 2: SetRect(rc, COL2, MPN_COL_Y, COL2 + COLW, MPN_COL_Y + MPN_COL_H); break;
+    default: SetRect(rc, CX0, MPN_GEN_CY, CX0 + CW, MPN_GEN_CY + MPN_GEN_H); break;
+    }
+}
+/* W658: Regel des Netzmodus als drei Felder in der Karte Netzmodus (0 alle Auto, 1 Rollback + Auto, 2 ein Lockstep) */
+const char *lnet_rule_key(int k)
+{
+    static const char *const kR[3] = { "gui.lnet_rule_auto", "gui.lnet_rule_rb", "gui.lnet_rule_ls" };
+    return kR[k >= 0 && k < 3 ? k : 0];
+}
+void lnet_rule_rect(int k, RECT *rc)
+{
+    int cw = (CW - 36 - 2 * MPN_RULE_GAP) / 3;
+    rc->left = CX0 + 18 + k * (cw + MPN_RULE_GAP);
+    rc->top = MPN_RULE_Y;
+    rc->right = rc->left + cw;
+    rc->bottom = rc->top + MPN_RULE_H;
 }
 
 /* W473: Passt ein Text in ein logisches Rechteck (Pixel wie beim Zeichnen, Layout a/b)? single = eine Zeile
@@ -2275,14 +2509,17 @@ int ui_text_fits(int font, const char *u8, int x, int y, int w, int h, int singl
 int lnet_hint_rect(int i, RECT *rc, const char **txt, int *id)
 {
     const lnet_row_t *r;
+    lnet_geo_t g;
     if (i < 0 || i >= LNET_NROWS) return 0;
     r = &kLnetRows[i];
     *id = r->id;
-    if (r->tab != g_lnet_tab) return -1;
-    rc->left = LNET_HINT_X;
-    rc->top = lnet_row_y(r->tab, r->row) - 1;
-    rc->right = rc->left + LNET_HINT_W;
-    rc->bottom = rc->top + LNET_HINT_H;
+    if (lnet_tab_sub(r->tab) != g_mp_sub) return -1; /* W629: Unterseite */
+    lnet_geo(r, &g);
+    if (g.hw <= 0) return -1; /* W658: Netzmodus ohne Zeilenhinweis (Regel als eigene Felder) */
+    rc->left = g.hx;
+    rc->top = g.hy; /* Spalten: Hoehe 16 = genau eine Zeile (umbrochen passt dort nie) */
+    rc->right = rc->left + g.hw;
+    rc->bottom = g.hy + g.hh;
     *txt = lnet_row_hint(r);
     return 1;
 }
@@ -2291,13 +2528,14 @@ int lnet_row_count(void) { return LNET_NROWS; }
 int lnet_label_rect(int i, RECT *rc, char *txt, size_t cap)
 {
     const lnet_row_t *r;
-    int ind;
-    if (i < 0 || i >= LNET_NROWS || !kLnetRows[i].lbl || kLnetRows[i].tab != g_lnet_tab) return 0;
+    lnet_geo_t g;
+    if (i < 0 || i >= LNET_NROWS || !kLnetRows[i].lbl || lnet_tab_sub(kLnetRows[i].tab) != g_mp_sub) return 0; /* W629 */
     r = &kLnetRows[i];
-    ind = r->dep ? LNET_IND : 0;
-    rc->left = CX0 + 18 + ind;
-    rc->top = lnet_row_y(r->tab, r->row);
-    rc->right = rc->left + LNET_LBL_W - ind - 8;
+    lnet_geo(r, &g);
+    if (g.lw <= 0) return 0; /* W658: Netzmodus - Titel der Karte statt Beschriftung */
+    rc->left = g.lx;
+    rc->top = g.y;
+    rc->right = rc->left + g.lw;
     rc->bottom = rc->top + 28;
     _snprintf_s(txt, cap, _TRUNCATE, "%s:", LT(r->lbl));
     return 1;
@@ -2456,20 +2694,29 @@ static void lnet_build(HWND w)
     int x = CX0 + 18, xr = CX0 + CW - 18, i;
     /* W473: Kopf = zwei Reiter (Segmente) links, rechts Standard wiederherstellen und je Reiter ein Knopf
      * (Network: Release-Seite nach Versionsablehnung; Lobby & chat: Chat privacy) */
+    /* W629 (Nutzer 30.11.): Reiter nach Modus geordnet - Network (Netzmodus Auto + Allgemeines) | Rollback | Lockstep |
+     * Lobby & chat; "Standard wiederherstellen" rechts in der Hinweiszeile (Platz fuer vier Reiter im Kopf) */
     mk(w, K_SEG, ID_LNET_TAB0, P_LNET, x, LNET_Y + 10, LNET_TAB_W0, 28, LT("gui.lnet_tab_net"), 0);
-    mk(w, K_SEG, ID_LNET_TAB1, P_LNET, x + LNET_TAB_W0 + LNET_TAB_GAP, LNET_Y + 10, LNET_TAB_W1, 28, LT("gui.lnet_tab_lobby"), 0);
-    mk(w, K_SEG, ID_LNET_TAB2, P_LNET, x + LNET_TAB_W0 + LNET_TAB_W1 + 2 * LNET_TAB_GAP, LNET_Y + 10, LNET_TAB_W2, 28,
+    mk(w, K_SEG, ID_LNET_TAB3, P_LNET, x + LNET_TAB_W0 + LNET_TAB_GAP, LNET_Y + 10, LNET_TAB_W3, 28,
+       LT("gui.lnet_tab_rb"), 0);
+    mk(w, K_SEG, ID_LNET_TAB2, P_LNET, x + LNET_TAB_W0 + LNET_TAB_W3 + 2 * LNET_TAB_GAP, LNET_Y + 10, LNET_TAB_W2, 28,
        LT("gui.lnet_tab_ls"), 0); /* W577 */
-    mk(w, K_BTN, ID_LNET_RESET, P_LNET, xr - LNET_BTN_W, LNET_Y + 10, LNET_BTN_W, 28, LT("gui.lnet_reset"), 0); /* W397 */
-    mk(w, K_BTN, ID_LNET_PRIV, P_LNET, xr - LNET_BTN_W - 8 - LNET_KBTN_W, LNET_Y + 10, LNET_KBTN_W, 28,
+    mk(w, K_SEG, ID_LNET_TAB1, P_LNET, x + LNET_TAB_W0 + LNET_TAB_W3 + LNET_TAB_W2 + 3 * LNET_TAB_GAP, LNET_Y + 10,
+       LNET_TAB_W1, 28, LT("gui.lnet_tab_lobby"), 0);
+    /* W629: Reiter unsichtbar (Unterseiten der Leiste); Standard wiederherstellen am Ende der Karte jeder Unterseite,
+     * Chat privacy fest im Kopf der Karte Lobby & chat, Release-Seite im Kopf der Karte Network (lnet_sub_layout) */
+    mk(w, K_BTN, ID_LNET_RESET, P_LNET, xr - MP_RESET_W, MPN_GEN_CY + MPN_GEN_H - 40, MP_RESET_W, 28, LT("gui.lnet_reset"),
+       0); /* W397; W658: Ende der Karte Online & Lobby (lnet_sub_layout) */
+    mk(w, K_BTN, ID_LNET_PRIV, P_LNET, xr - LNET_KBTN_W, CY0 + 10, LNET_KBTN_W, 26,
        LT("gui.lnet_priv_btn"), 0); /* W450 */
-    mk(w, K_BTN, ID_LNET_VERPAGE, P_LNET, xr - LNET_BTN_W - 8 - LNET_KBTN_W, LNET_Y + 10, LNET_KBTN_W, 28,
+    mk(w, K_BTN, ID_LNET_VERPAGE, P_LNET, xr - LNET_KBTN_W, CY0 + 10, LNET_KBTN_W, 26,
        LT("gui.lnet_verpage"), 0);
     for (i = 0; i < LNET_NROWS; i++) { /* Zeilen aus kLnetRows (Auswahl rechts der Beschriftung, Schalter mit Text) */
         const lnet_row_t *r = &kLnetRows[i];
-        int ry = lnet_row_y(r->tab, r->row), ind = r->dep ? LNET_IND : 0;
+        lnet_geo_t g;
+        lnet_geo(r, &g); /* W658: Lage je Karte */
         if (r->lbl) {
-            mk(w, K_COMBO, r->id, P_LNET, x + LNET_LBL_W, ry, LNET_COMBO_W, 28, "", 0);
+            mk(w, K_COMBO, r->id, P_LNET, g.x, g.y - 1, g.w, 30, "", 0); /* W629: Einheitshoehe 30 */
         } else {
             static const struct {
                 int id;
@@ -2482,11 +2729,11 @@ static void lnet_build(HWND w)
                        { ID_LNET_HOSTMIG, "gui.lnet_hostmig" }, { ID_LNET_AUTOHOST, "gui.lnet_autohost" },
                        { ID_LNET_MENUBG, "gui.lnet_menubg" }, { ID_LNET_MENUOV, "gui.lnet_menuov" },
                        { ID_LNET_LSCU, "gui.lnet_lscu" },     { ID_LNET_LSCALM, "gui.lnet_lscalm" }, /* W577 */
-                       { ID_LNET_LSHOLD, "gui.lnet_lshold" } };
+                       { ID_LNET_LSHOLD, "gui.lnet_lshold" }, { ID_LNET_LSIL, "gui.lnet_lsil" } }; /* W613 */
             int k;
             for (k = 0; k < (int)(sizeof kT / sizeof kT[0]); k++) {
                 if (kT[k].id == r->id) {
-                    mk(w, K_TOGGLE, r->id, P_LNET, x + ind, ry, LNET_CTL_END - x - ind, 28, LT(kT[k].key), 0);
+                    mk(w, K_TOGGLE, r->id, P_LNET, g.x, g.y, g.w, 28, LT(kT[k].key), 0);
                 }
             }
         }
@@ -2499,6 +2746,7 @@ static void lnet_build(HWND w)
     ui_set_checked(ID_LNET_TAB0, g_lnet_tab == 0);
     ui_set_checked(ID_LNET_TAB1, g_lnet_tab == 1);
     ui_set_checked(ID_LNET_TAB2, g_lnet_tab == 2); /* W577 */
+    ui_set_checked(ID_LNET_TAB3, g_lnet_tab == 3); /* W629 */
 }
 
 static void lnet_relabel(void)
@@ -2516,8 +2764,9 @@ static void lnet_relabel(void)
                { ID_LNET_CHATBAR, "gui.lnet_chatbar" }, { ID_LNET_HOSTMIG, "gui.lnet_hostmig" },
                { ID_LNET_AUTOHOST, "gui.lnet_autohost" }, { ID_LNET_MENUBG, "gui.lnet_menubg" },
                { ID_LNET_MENUOV, "gui.lnet_menuov" },   { ID_LNET_TAB2, "gui.lnet_tab_ls" }, /* W577 */
+               { ID_LNET_TAB3, "gui.lnet_tab_rb" }, /* W629 */
                { ID_LNET_LSCU, "gui.lnet_lscu" },       { ID_LNET_LSCALM, "gui.lnet_lscalm" },
-               { ID_LNET_LSHOLD, "gui.lnet_lshold" } };
+               { ID_LNET_LSHOLD, "gui.lnet_lshold" },   { ID_LNET_LSIL, "gui.lnet_lsil" } }; /* W613 */
     int i;
     lnet_netmode_fill(); /* W447 */
     for (i = 0; i < (int)(sizeof kL / sizeof kL[0]); i++) {
@@ -2552,28 +2801,22 @@ void onl_paint(void)
         return;
     }
     card(x, y, w, LOC_NET_H, LT("gui.page_mp"));
+    /* W629 (Nutzer 30.11.): kompakt - Kopf mit einem Knopf rechts, darunter nur der Stand (Punktzeile) und eine zweite
+     * Zeile nur, wenn sie etwas sagt (Raumcode, LAN-Mitspieler, Warnung/Fehler); keine Werbe-/Erklaersaetze mehr
+     * (Grund ohne steelnet steht unter dem Startknopf und in der Karte "Ready to play"). */
     if (g_loc_lan) { /* W454: LAN-Modus */
-        label1(F_SMALL, LT("gui.mp_sum_lan"), x + 18, y + 38, w - 36, 22, C_TEXT);
+        label1(F_SMALL, LT("gui.mp_dot_lan"), x + 18, y + MP_CARD_L1, w - 36, 22, C_TEXT);
         lan_info(t, sizeof t, &col);
-        label(F_TINY, t, x + 18, y + 62, w - 36, 32, col);
     } else {
-        /* W571 (Nutzer 28.11.): freundlich - oben der Kontostand als Punktzeile (nur Kontoname), darunter ein
-         * positiver Satz je Modus; Warnfarbe nur fuer echte Probleme (Version, Fehler). */
         mp_card_dot(t, sizeof t, &col);
-        label(F_TINY, t, x + 18, y + 34, w - 36, 32, col);
-        if (netm_get() == NETM_STEEL) { /* W501: eigener Xbox-Live-Zweig entfiel (Status steht auf der Karte Match) */
+        label1(F_SMALL, t, x + 18, y + MP_CARD_L1, w - 36, 22, col);
+        col = C_DIM;
+        if (netm_get() == NETM_STEEL && onl_srv_on()) { /* W501: Status der Lobby steht auf der Karte Match */
             onl_info(t, sizeof t, &col);
-            if (!onl_srv_on()) {
-                strcpy_s(t, sizeof t, LT("gui.mp_fr_off"));
-                col = C_DIM;
-            } else if (col == C_DIM && !g_loc_public) {
-                strcpy_s(t, sizeof t, LT("gui.mp_fr_priv"));
-                col = C_TEXT;
-            }
-            label(F_TINY, t, x + 18, y + 66, w - 36, 32, col); /* Raumcode, Fehler, Satz je Modus */
-        } else { /* W403: ohne steelnet (Grund + Sprung stehen unter dem Startknopf) */
-            label(F_TINY, LT("gui.mp_fr_off"), x + 18, y + 66, w - 36, 32, C_DIM);
         }
+    }
+    if (col == C_OK || col == C_WARN || col == C_ERR) { /* Raumcode, LAN-Stand, Version, Fehler */
+        label(F_TINY, t, x + 18, y + MP_CARD_L2, w - 36, 32, col);
     }
 }
 
@@ -2645,7 +2888,7 @@ const char *mp_labels_fit(void)
                 strcpy_s(t, sizeof t, LT(kI[i]));
             }
             if (!ui_text_fits(F_TINY, t, CX0 + 18, MP_INFO_Y, COLW - 36, MP_INFO_H, 0) ||
-                !ui_text_fits(F_TINY, t, LOC_NET_X + 18, LOC_NET_Y + 62, LOC_NET_W - 36, 32, 0)) {
+                !ui_text_fits(F_TINY, t, LOC_NET_X + 18, LOC_NET_Y + MP_CARD_L2, LOC_NET_W - 36, 32, 0)) { /* W629 */
                 return t;
             }
         }
@@ -2708,15 +2951,14 @@ void onl_build(HWND w)
     int fx = x + 18 + MP_LBL_W, fw = cw - 18 - 18 - MP_LBL_W; /* W473: Felder rechts der Beschriftung */
     (void)y;
     /* W454: Auswahl Online/LAN (W473: eigene Zeile "Verbindung", volle Feldbreite), LAN-Felder in den Zeilen */
-    mk(w, K_COMBO, ID_LNET_KIND, P_LNET, fx, MP_ROW(0), fw, 28, "", 0);
-    mk(w, K_COMBO, ID_LOC_VIS, P_LNET, fx, MP_ROW(1), fw, 28, "", 0); /* W373 */
+    mk(w, K_COMBO, ID_LNET_KIND, P_LNET, fx, MP_ROW(0) - 1, fw, 30, "", 0); /* W629: Einheitshoehe 30 */
+    mk(w, K_COMBO, ID_LOC_VIS, P_LNET, fx, MP_ROW(1) - 1, fw, 30, "", 0); /* W373 */
     mk(w, K_EDIT, ID_LOC_CODE, P_LNET, fx, MP_ROW(2), fw - 84 - 8, 28, "", ES_UPPERCASE);
     mk(w, K_BTN, ID_LOC_CODE_COPY, P_LNET, x + cw - 18 - 84, MP_ROW(2) + 1, 84, 26, LT("gui.loc_code_copy"), 0);
-    mk(w, K_BTN, ID_MP_GOSET, P_LNET, x + cw - 18 - 150, y + 9, 150, 26, LT("gui.mp_goset"), 0);
+    /* W635 LAUNCHER-CLEAN2: Sprung "Settings ..." (Zahnrad oben rechts) und "Multiplayer ..." auf der Karte Multiplayer
+     * (LoC > Spielen, wie "Change" der Zeile Online) entfernt */
     mk(w, K_EDIT, ID_LNET_LANROOM, P_LNET, fx, MP_ROW(1), fw, 28, "", 0);
     mk(w, K_EDIT, ID_LNET_LANPASS, P_LNET, fx, MP_ROW(2), fw, 28, "", 0);
-    mk(w, K_BTN, ID_LOC_MP_GO, P_PLAY, LOC_NET_X + LOC_NET_W - 18 - 150, LOC_NET_Y + LOC_NET_H - 40, 150, 28,
-       LT("gui.mp_go"), 0);
     /* W555b: Solo practice nicht mehr auf der Karte Multiplayer, sondern als Testmodus im Pfeilmenue der Fussleiste
      * (loctab_start_menu) */
     /* W387: Gegner glaetten lag unter dem Startknopf; W392: jetzt auf der Seite Netzwerk */
@@ -2789,13 +3031,18 @@ void loctab_wide_pick(void)
     if (v == g_loc.loc_widescreen) {
         return;
     }
+    if (v != LGAME_WIDE_43 && g_loc.loc_widescreen == LGAME_WIDE_43) {
+        /* W627 (Nutzer 30.11.): Wechsel auf 16:9 = Standard-Raender Fade out 8 %/100 % (aktiv, danach frei aenderbar);
+         * vorher blieben die 4:3-Werte eines Presets stehen und waren bei 16:9 gesperrt */
+        edge_ui_set(LGAME_LOC169_EDGE_MODE, LGAME_LOC169_EDGE_W, LGAME_LOC169_EDGE_S);
+    }
     g_loc.loc_widescreen = v;
     if (loctab_save() == 0) {
         set_status_k(LT("gui.loc_wide_saved"), 1);
     }
     update_aspect_info(); /* W402: Vorschau 16:9/4:3 auf Anzeige */
     ui_apply_rules(); /* W326: Experimental-Hinweis (Breitbild) im LoC-Tab */
-    redraw_rect(COL2, LOC_WIDE_Y, COLW, LOC_WIDE_H);
+    redraw_rect(COL2, CY0, COLW, DISP_WIDE_H); /* W632: Zeile Bildformat in der Karte Breitbild (Seite Display) */
 }
 
 /* W459 LOC-FX-LIGHT: loc_sblook in user_loc.cfg (an = Experimental-Hinweis, Gruppe "Licht und Shader", siehe
@@ -2836,7 +3083,8 @@ void loctab_data_dir(char *out, size_t cap)
  * Gespeicherte Setups, Diagnose mit Spielstand-Schutz) bleiben bei LoC weg. */
 static int loctab_adv_shared(int id)
 {
-    return id == ID_VSYNC || id == ID_FPS || id == ID_PACING; /* W468: Bildtakt; W397: Hintergrund/Versionspruefung jetzt unter dem Zahnrad */
+    (void)id; /* W632: Feinabstimmung (VSync, FPS, Bildtakt) steht auf Display > Advanced - nichts mehr gemeinsam */
+    return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -3000,26 +3248,48 @@ int loctab_visible(const uictl_t *u, int page)
     if (u->id == ID_LOC_WIDE_XI && !lgame_wide_experimental(LGAME_WIDE_720P)) {
         return 0; /* W414: Kolben nur, solange ein experimentelles Bildformat angeboten wird (720p, LOC_WIDE_720P) */
     }
+    if (u->id == ID_LOC_WIDE || u->id == ID_LOC_WIDE_XI) { /* W632: Seite Display (Teil Display), nur LoC */
+        return g_game == LGAME_LOC && page == P_DISPLAY && g_disp_tab == 0;
+    }
     if (u->id == ID_XEXP_DISP && pergame_box_169() && !lgame_wide_experimental(loctab_wide_val())) {
         return 0; /* W414: LoC 16:9 - Karte Breitbild ohne experimentelle Option (Raender folgen der 16:9-Box) */
     }
-    if (u->id == ID_OVLSKIN || u->id == ID_OVLSCHEME) { /* W564/W564b; W573: Seite Interface, beide Spiele */
+    if (u->id == ID_OVLSKIN || u->id == ID_OVLSCHEME || u->id == ID_IF_SNDSTART || u->id == ID_IF_ANIM) { /* W564/W564b; W573: Seite Interface, beide Spiele; W648: Startsound */
         return page == P_IFACE;
+    }
+    if (u->id == ID_PAL50 && !PAL50_UI) { /* W629: Schalter 50-Hz-Tempo ausgeblendet (Karte Extras entfaellt) */
+        return 0;
     }
     if (u->id == ID_LOC_INSIG) { /* W554: Abzeichen-Editor nur LoC; W573: Seite Tools (Werkzeug-Karte) */
         return g_game == LGAME_LOC && page == P_TOOLS;
     }
-    if (u->id == ID_NAV0 + P_TOOLS) { /* W573: Tools vorerst nur LoC; W582: beide Spiele (Collect textures) */
-        return 1;
+    if (u->id == ID_NAV0 + P_TOOLS) { /* W573: Tools vorerst nur LoC (bei SB kein Werkzeug) */
+        return g_game == LGAME_LOC;
     }
-    if (u->id == ID_NAVSUB_MATCH || u->id == ID_NAVSUB_ACC) { /* W399: nur LoC, nur auf Multiplayer */
-        return g_game == LGAME_LOC && page == P_LNET;
+    if (u->id == ID_NAVSUB_MATCH || u->id == ID_NAVSUB_ACC || u->id == ID_NAVSUB_NET ||
+        u->id == ID_NAVSUB_LOBBY) { /* W399: nur LoC, nur auf Multiplayer (W629: vier Unterpunkte) */
+        return g_game == LGAME_LOC && (page == P_LNET || motion_nav_visible(NG_MP)); /* W665: Einfahren */
+    }
+    if (u->id >= ID_NAVSUB_GFX0 && u->id < ID_NAVSUB_GFX0 + GFX_NTAB) { /* W627: beide Spiele, nur auf Graphics */
+        return page == P_GFX || motion_nav_visible(NG_GFX); /* W665: sichtbar, solange sie einfahren */
+    }
+    if (u->id >= ID_NAVSUB_DISP0 && u->id < ID_NAVSUB_DISP0 + DISP_NTAB) { /* W632: beide Spiele, nur auf Display */
+        return page == P_DISPLAY || motion_nav_visible(NG_DISP);
+    }
+    if (u->id >= ID_NAVSUB_PK0 && u->id < ID_NAVSUB_PK0 + PK_NTAB) { /* W650: beide Spiele, nur auf Packs */
+        return page == P_PACKS || motion_nav_visible(NG_PK);
     }
     if (u->id == ID_NAV0 + P_LNET) { /* W572: Navigationspunkt Multiplayer nur bei LoC (Packs in beiden Spielen) */
         return g_game == LGAME_LOC;
     }
-    if (u->id == ID_LOC_START_MENU) { /* W555c: Pfeil am grossen Start, nur LoC > Spielen */
-        return g_game == LGAME_LOC && page == P_PLAY;
+    if (u->id == ID_LOC_START_MENU) { /* W555c: Pfeil am grossen Start; W629: entfaellt (Solo test unter Tools) */
+        return 0;
+    }
+    if (u->id == ID_START_MENU && g_game == LGAME_LOC) { /* W629: kein Launch-Menue in LoC (Launch startet direkt) */
+        return 0;
+    }
+    if (u->id == ID_LOC_SOLO) { /* W629: Solo test als Werkzeug (Seite Tools, nur LoC) */
+        return g_game == LGAME_LOC && page == P_TOOLS;
     }
     if (u->id == ID_LOC_VR) { /* W571: VR-Knopf (immer grau) nur LoC > Spielen; mit Sprungknopf (Version/Disc/steelnet) weicht er dem Grund */
         return g_game == LGAME_LOC && page == P_PLAY &&
@@ -3028,17 +3298,8 @@ int loctab_visible(const uictl_t *u, int page)
     if (u->id == ID_LOC_VER_GO) { /* W421: Versionssperre zuerst (ein Sprung) */
         return g_game == LGAME_LOC && page == P_PLAY && lgame_loc_client_ready() && loc_ver_gate();
     }
-    if (u->id == ID_LOC_IMG_GO) { /* W403: Disc zuerst */
-        return g_game == LGAME_LOC && page == P_PLAY && loc_img_gate(NULL, 0) && !loc_ver_gate();
-    }
-    if (u->id == ID_LOC_GATE_GO) { /* W400; W403: erst, wenn die Disc passt (ein Sprung, Disc zuerst) */
-        return g_game == LGAME_LOC && page == P_PLAY && loc_gate_shown() && !loc_img_gate(NULL, 0) && !loc_ver_gate();
-    }
-#if defined(SB_HAVE_LOCTP) && SB_HAVE_LOCTP
-    if (u->id == ID_LOCTP_STOP && (loc_gate_shown() || loc_img_gate(NULL, 0) || loc_ver_gate()) && !loctp_active()) {
-        return 0; /* W400: Platz fuer den Sprung zum Zahnrad (Stop erst mit laufendem Testpartner) */
-    }
-#endif
+    /* W635: Sprungknoepfe Disc/steelnet (W403/W400) entfernt */
+/* W632: Testpartner-Knoepfe stehen unter Tools - die Platzregel W400 (Stop weicht dem Sprung) entfaellt */
     { /* W328: Pilotenkonto (Karte bzw. Verwaltungsansicht auf LoC > Erweitert) */
         int av = acc_visible(u->id, page);
         if (av >= 0) {
@@ -3103,44 +3364,80 @@ static int nav_sub_open(void)
     return g_game == LGAME_LOC && g_page == P_LNET;
 }
 
+/* W665 LAUNCHER-MOTION: eine Gruppe Unterpunkte bei offenem Anteil f (0..1) setzen. Beim Aus-/Einfahren rollen die
+ * Punkte aus dem Elternpunkt heraus: Lage um den noch geschlossenen Teil nach oben verschoben, was ueber ys laege, ist
+ * abgeschnitten (uictl_t.cut). Ruhend (f = 0 oder 1) wie bisher: Lage ys + i * pitch, nichts abgeschnitten.
+ * Rueckgabe: Zuwachs fuer die folgenden Hauptpunkte. */
+static int nav_group_place(const int *ids, int n, int pitch, int ys, int extra, double f, int g)
+{
+    int i, shift = 0;
+    if (f < 1.0 && motion_nav_running(g)) { /* faehrt: der noch geschlossene Teil steckt im Elternpunkt */
+        shift = (int)((1.0 - f) * extra + 0.5);
+    }
+    for (i = 0; i < n; i++) {
+        uictl_t *s = ui_find(ids[i]);
+        int y, cut;
+        if (!s) {
+            continue;
+        }
+        y = ys + i * pitch - shift;
+        cut = y < ys ? ys - y : 0;
+        if (cut > s->h_) {
+            cut = s->h_;
+        }
+        if (s->y != y || s->cut != cut) {
+            s->y = y;
+            s->cut = cut;
+            ui_place(s);
+        }
+        if (ctl(ids[i])) {
+            InvalidateRect(ctl(ids[i]), NULL, FALSE);
+        }
+    }
+    return (int)(f * extra + 0.5);
+}
+
+/* W665: Leiste ohne Zusammendruecken - Hauptpunkte immer NAV_PITCH (vorher bei offenem Multiplayer 41), das Fenster
+ * ist dafuer hoeher (WIN_H 696, gleich fuer SB und LoC). Unterpunkte einer Gruppe stehen 4 unter der Oberkante des
+ * naechsten Abstands (unter dem 38 hohen Elternpunkt). */
 void nav_sub_layout(void)
 {
+    static const int kMp[4] = { ID_NAVSUB_MATCH, ID_NAVSUB_NET, ID_NAVSUB_LOBBY, ID_NAVSUB_ACC };
     const int *o = nav_order();
-    int k, y = TITLE_H + 16, open = nav_sub_open(), n = nav_order_n();
+    int k, y = TITLE_H + 16, n = nav_order_n();
     for (k = 0; k < n; k++) { /* W572: LoC 8 Punkte (+ Packs), SB 7 */
         uictl_t *u = ui_find(ID_NAV0 + o[k]);
         if (u && u->y != y) {
             u->y = y;
             ui_place(u);
         }
-        y += 44;
-        if (o[k] == P_LNET && g_game == LGAME_LOC) {
-            uictl_t *s0 = ui_find(ID_NAVSUB_MATCH), *s1 = ui_find(ID_NAVSUB_ACC);
-            int ys = y - 4;
-            if (s0 && s0->y != ys) {
-                s0->y = ys;
-                ui_place(s0);
-            }
-            if (s1 && s1->y != ys + NAVSUB_H + 2) {
-                s1->y = ys + NAVSUB_H + 2;
-                ui_place(s1);
-            }
-            if (open) {
-                y = ys + 2 * (NAVSUB_H + 2) + 6;
-            }
+        y += NAV_PITCH;
+        if (o[k] == P_DISPLAY) { /* W632: Display / Advanced (beide Spiele, wie Graphics) */
+            static const int kD[DISP_NTAB] = { ID_NAVSUB_DISP0, ID_NAVSUB_DISP0 + 1 };
+            y += nav_group_place(kD, DISP_NTAB, GFXSUB_PITCH, y - 4, DISP_NTAB * GFXSUB_PITCH,
+                                 motion_nav_frac(NG_DISP, g_page == P_DISPLAY), NG_DISP);
         }
-    }
-    if (ctl(ID_NAVSUB_MATCH)) {
-        InvalidateRect(ctl(ID_NAVSUB_MATCH), NULL, FALSE);
-    }
-    if (ctl(ID_NAVSUB_ACC)) {
-        InvalidateRect(ctl(ID_NAVSUB_ACC), NULL, FALSE);
+        if (o[k] == P_PACKS) { /* W650 PACK-MGR: Installed / Community (beide Spiele, wie Display) */
+            static const int kP[PK_NTAB] = { ID_NAVSUB_PK0, ID_NAVSUB_PK0 + 1 };
+            y += nav_group_place(kP, PK_NTAB, GFXSUB_PITCH, y - 4, PK_NTAB * GFXSUB_PITCH,
+                                 motion_nav_frac(NG_PK, g_page == P_PACKS), NG_PK);
+        }
+        if (o[k] == P_GFX) { /* W627 GFX-NAV: Preset / Advanced / Monitor image (beide Spiele, etwas enger) */
+            static const int kG[GFX_NTAB] = { ID_NAVSUB_GFX0, ID_NAVSUB_GFX0 + 1, ID_NAVSUB_GFX0 + 2 };
+            y += nav_group_place(kG, GFX_NTAB, GFXSUB_PITCH, y - 4, GFXSUB_OPEN_H,
+                                 motion_nav_frac(NG_GFX, g_page == P_GFX), NG_GFX);
+        }
+        if (o[k] == P_LNET && g_game == LGAME_LOC) { /* W629: Match / Network / Lobby & chat / Account */
+            y += nav_group_place(kMp, 4, MPSUB_PITCH, y - 4, 4 * MPSUB_PITCH,
+                                 motion_nav_frac(NG_MP, nav_sub_open()), NG_MP);
+        }
     }
 }
 
 void loctab_nav_layout(void)
 {
     nav_sub_layout();
+    alpha_game_layout(); /* W632: Test tools - Problem reports je Spiel (LoC ohne Teststart) */
     ui_set_checked(ID_GAME_SB, g_game == LGAME_SB);
     ui_set_checked(ID_GAME_LOC, g_game == LGAME_LOC);
     xicon_texts(); /* W392: Navigation (Text inkl. Hinweiszeile, Symbol beim Zeichnen) */
@@ -3151,9 +3448,34 @@ void loctab_nav_layout(void)
         InvalidateRect(ctl(ID_NAV0 + P_LNET), NULL, FALSE);
     }
     loc_gate_sync(); /* W400: grau ohne startbaren Client oder ohne steelnet */
+    /* W629 (Nutzerbefund Graphics > Advanced): die Kartenlage der Grafik-Seite haengt vom Spiel ab (SB-Karte Cockpit
+     * 160 hoch, LoC 124; Effekte SB 168, LoC 204). Ohne Neuberechnung beim Spielwechsel blieben die Elemente auf der
+     * Lage des Startspiels: Auswahl in der Titelzeile, "Weiche Schatten" ohne Regler, Grafikchip ueber dem Hinweis,
+     * Kolben zwischen den Karten. */
+    lay_gfx_apply();
+    { /* W629 (Nutzer 30.11.): LoC ohne Launch-Menue - Launch der Fussleiste nimmt den Platz des Pfeils ein */
+        uictl_t *u = ui_find(ID_START);
+        int want = g_game == LGAME_LOC ? LOC_FOOT_START_W : FOOT_START_W;
+        if (u && u->w != want) {
+            u->w = want;
+            ui_place(u);
+            InvalidateRect(u->h, NULL, FALSE);
+        }
+    }
 }
 
+static void loctab_set_game_body(int game);
+/* W641 LAUNCHER-SPEED: Spiel wechseln mit gesammeltem Neuzeichnen (einmal zusammensetzen und zeichnen) */
 void loctab_set_game(int game)
+{
+    motion_nav_snap(1); /* W665: Spielwechsel - Leiste sofort im Endzustand (das Wischen deckt den Wechsel) */
+    ui_batch_begin();
+    loctab_set_game_body(game);
+    ui_batch_end();
+    motion_nav_snap(0);
+}
+
+static void loctab_set_game_body(int game)
 {
     game = game == LGAME_LOC ? LGAME_LOC : LGAME_SB;
     if (game == g_game) {
@@ -3170,8 +3492,8 @@ void loctab_set_game(int game)
     loctab_nav_layout();
     ui_apply_rules(); /* W326: Experimental-Hinweis haengt am Bereich (LoC-Bildformat) */
     if (ctl(ID_IPFPS)) { ip_fill(ctl(ID_IPFPS)); } /* W323: "20 (Original)" im LoC-Profil, Wahl bleibt */
-    base_build(); /* Marke oben links: STEEL BATTALION / LINE OF CONTACT */
-    texc_relabel(); /* W582: Merker "Collect textures" je Spiel */
+    /* W641: kein base_build mehr - das Grundbild haengt seit W398 nicht vom Spiel ab (Marke = Spiel-Reiter, Projektzeile
+     * und Fusshinweis gleich); der Neuaufbau kostete je Wechsel ~10-20 ms */
     show_page(g_page); /* Packs/Erweitert -> Spielen; Sichtbarkeit + Bild neu */
     set_status_k(LT(game == LGAME_LOC ? "gui.loc_switched" : "gui.loc_switched_sb"), 0);
 }
@@ -3316,7 +3638,6 @@ void loctab_start(void)
         if (live_set_append(set, sizeof set, onl)) { /* W487/W485/W501: genau einmal, Online + Konto mit Gamertag, nie LAN */
             camp_set_append(set, sizeof set); /* W491: Kampagne an (auch wenn laut Launcher nicht verfuegbar: Spiel zeigt sie grau) */
         }
-        texc_set_append(set, sizeof set, LGAME_LOC); /* W582: Collect textures, nur dieser Start */
         if ((onl || g_loc_lan) && g_o.shot == 0) { /* Status ab diesem Lauf (aeltere Datei gilt nicht); W454: auch LAN */
             g_onl_since = onl_now_ft() - 2ULL * 10000000ULL;
             g_onl_sec[0] = g_onl_code[0] = g_onl_err[0] = '\0';
@@ -3366,7 +3687,6 @@ void loctab_start(void)
         void *ct_proc = NULL; /* W522: Exitcode einordnen (Absturz-Datensatz, nur mit Zustimmung) */
         if (app_launch_client_env_proc(g_client_dir, xbe_u8, set, env, m, sizeof m, &ct_proc) == 0) {
             nrq_ct_watch(ct_proc); /* W522 */
-            texc_started(LGAME_LOC); /* W582 */
             int cs = strstr(set, "loc_camp=1") ? camp_status() : LCAMP_OK;
             if (cs != LCAMP_OK && cs != LCAMP_CHECK) { /* W491: Start trotzdem; sagen, warum Campaign im Spiel grau ist */
                 char ct[200];

@@ -77,7 +77,7 @@ the mouse, **Alt + Enter** window/fullscreen. All are listed in
 **F12** saves a screenshot right away (no menu). **Shift + F12** (or
 **Esc → Photo mode**) pauses the game and opens the photo panel; **F12** or
 **Take photo** saves the picture. Both use the same settings (view, size up
-to 8K, format), also on the launcher page **Audio & extras**. "Without
+to 8K, format), also on the launcher page **Audio**. "Without
 cockpit" keeps the monitor effect and the HUD, like the game's full-screen
 view. Pictures look like the screen: glow, cockpit lighting, colour, FXAA and
 edges are included (photo panel **Effects: As on screen**; **Clean** saves the
@@ -188,8 +188,11 @@ behind **Chat privacy** on the launcher's *Multiplayer* page.
 ## Where do I change settings?
 
 Everyday settings are on the launcher pages (**Play**, **Display**,
-**Graphics**, **Packs**, **Controls**, **Audio**, **Advanced**). In-game
-fine-tuning is on the ESC menu (**Save as default** keeps it). Complete
+**Graphics**, **Packs**, **Controls**, **Audio**, **Advanced**). In game,
+**Esc › Settings** offers the settings you may want to change while playing
+(graphics preset and Vivid, frame rate, widescreen sides, sound & volume,
+control layout, mouse sensitivity) with the same names and values as the
+launcher; changes are saved automatically and show up in the launcher. Complete
 sets of settings can be stored as **Saved setups** under **Advanced**.
 Settings for the launcher itself (online & updates, language, window size, background,
 test tools) are behind the **gear** at the top right.

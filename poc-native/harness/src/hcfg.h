@@ -61,12 +61,8 @@ typedef struct {
     int loc_direct_present; /* W320 LOC-PERF: 1 = LoC-Profil praesentiert direkt (interp_fps=0, keine Wiederhol-Presents), Standard 1 */
     int loc_widescreen;   /* W326 LOC-WIDE: Bildformat des Spiels: 0 = 4:3 (Original, Standard), 1 = 16:9 (Spiel meldet WIDESCREEN, 720x480 anamorph), 2 = 720p (1280x720 progressiv, HDTV-AV-Pack) - nur LoC, wirkt beim Start */
     int loc_interp;       /* W323 LOC-INTERP: 1 = Zwischenbilder in der LoC-Mission (20-Hz-Takt, interp_fps bleibt), 0 = wie W320 direkt */
-    int loc_interp_rzalt; /* W349 LOC-FRAMES-2: 1 = rawchg-Draws (neue Eingangsdaten) mit dem zur Kamera passenden Partner gleicher Signatur lerpen (Mehrpass-Himmel, Billboards) und reject/rawchg knapp ueber der Matrix-Schwelle per Geometrie-Pruefung (li_camfit) retten, 0 = Stand W340 */
     int loc_ui_diag; /* DIAG(W349): 1 = Farbe/Aufrufkette der LoC-UI-Rahmen loggen (LOCUI rahmen) */
     int loc_interp_dbg; /* DIAG(W349 LOC-FRAMES-2): Bit 1 = exakte Welt-Draws in Zwischenbildern weglassen (Bildfolge zeigt Loecher), Bit 2 = exakte Welt-Draws je Paar loggen */
-    int loc_interp_rejcam; /* W340 LOC-FRAMES: 1 = reject-Draws lerpen, wenn M_A^-1*M_B zur Kamera passt (Objekt ruht in der Welt), 0 = exakt */
-    int loc_interp_copy;   /* W340 LOC-FRAMES: 1 = BB-Kopie (Backbuffer als Textur) als Interp-Op -> Welt in Zwischenbildern bewegt, 0 = alt (Welt 20 Hz) */
-    int loc_interp_anchor; /* W340 LOC-FRAMES: 1 = Zustandszeit am Feld des Tick-Anfangs (erstes Op), 0 = Feld am Swap (W323) */
     int loc_rb_spike;     /* W325 DIAG: Rollback-Machbarkeit messen (1 = Zustand je Tick, 2 = Determinismus-Zyklen), Standard 0 */
     char loc_rb_opts[128]; /* W325 DIAG: Optionen zu loc_rb_spike, z. B. "k=1,2,4,8;render=0;warm=300;max=0;census=1" */
     int loc_rb;           /* W330 LOC-ROLLBACK-R1: 1 = Zustandsring je Tick (inkrementell, Ruhe aller Threads), nur LoC-Profil, Standard 0 */
@@ -87,26 +83,18 @@ typedef struct {
                            * Present-Takt wartet seltener; 0 = alt (alles unter der Sperre). Bild unveraendert */
     int imlock_diag;      /* LOC-IM-LOCK DIAG: 1 = Zeile IMLOCK je 10 s (Wartezeit des Present-Takts auf ctx_lock, Halter je
                            * Aufrufstelle mit CPU-Anteil, Teilzeiten langer sb_render_im_end) */
-    int interp_p2rej;     /* OPTION(W406 M3-ROAD-JITTER): 1 = vorab transformierte Welt-Draws (P2) mit gleichen Eingangsdaten, die nur wegen eines Bezugs-Vertex nahe der Augenebene an ip_plausible scheitern, im Zwischenbild lerpen (Bezugs-Vertices mit |ndc| <= 2); 0 = alt (exakt aus Tick N) */
-    int loc_interp_rawrzb; /* W410 LOC-GFX-JITTER: "rawlerp" (gleiche Signatur, neue Eingangsdaten, Vertex i <-> i) eines in der Welt
-                            * ruhenden Draws (M_A^-1*M_B passt zur Kamera des Ziels) als Matrix-Lerp der Tick-N-Vertices zeichnen
-                            * (rzb): neu gebaute Gelaende-Netze (~9000 Vertices) ordnen Vertex i je Tick anderen Weltpunkten zu ->
-                            * Keile/Loecher. 1 = nur LoC (Standard), 2 = auch SB, 0 = aus */
     int interp_p2hom;     /* FIX(W429 M3-ROAD-FIX): 1 = P2 im RT (Strom schon durch w geteilt) im Zwischenbild homogen lerpen
-                           * (echte Clip-w aus dem W237-Nebenpuffer, interp_hlerp-Modus 3 wenn interp_hlerp=0) mit derselben
+                           * (echte Clip-w aus dem W237-Nebenpuffer, homogener Lerp Modus 3) mit derselben
                            * Regel je Vertex wie der 3D-Pass (nur W224-w-Wechsel), und Welt-Draws mit GLEICHEN Eingangsdaten,
                            * die nur an Bezugs-Vertices ausserhalb des Bildes bzw. hinter der Kamera scheitern (reject), lerpen;
                            * nur SB (LoC unveraendert); 0 = alt */
     int seam_diag;        /* DIAG(W406 M3-ROAD-JITTER): N = Fugen-Messung zwischen Nachbar-Draws im Zwischenbild (SEAM/SEAMW, erste N Ticks mit Fund; SEAMSUM je 200 Ticks, nur sichtbare Ecken), braucht interp_diag>=3; 0 = aus */
-    int loc_wlag_fix;     /* W412 LOC-WORLD-LAG: 1 = Himmel (Welt-Draw mit eigener Tiefe) mit derselben vorhergesagten Kamera wie die Welt (nur LoC, nur mit Kamera-Versatz W385/W390), 0 = aus (alt) */
     int loc_wlag_diag;    /* DIAG(W412 LOC-WORLD-LAG): Bit 1 = Zeile LOCWLAG alle 10 s (Kamera je Draw-Klasse, Versatz in Grad), Bit 2 = Matrizen nicht-affiner Draws (LOCWLAG naff), Bit 4 = W435 Zeile LOCWLAG sicht (Himmel/nicht-affine Draws in Wiedergaben mit Sicht-Korrektur), 0 = aus */
-    int loc_sky_fix;      /* W435 LOC-SKY-LAG-REG: 1 = Himmel (Weltkoordinaten, eigene Tiefe) bekommt auch die Sicht-Korrektur je Bild (W376/W394, o->law 1) wie die Welt (nur LoC), 0 = aus (alt) */
     int loc_ret_fix;      /* W439 LOC-RETICLE-JUMP: 1 = Fadenkreuz-Draws, die im Zwischenbild exakt aus Tick N gezeichnet werden, bekommen die Verschiebung Soll - Mitte(B) statt Soll - lerp(A, B, t) (sonst je Tick um (1 - t) * Tickschritt daneben), nur LoC mit Zwischenbildern; 0 = alt */
     int ctrl_despike;     /* W439 LOC-RETICLE-JUMP (#78), Standard 1 (Nutzerentscheid 22.11., bewusste Ausnahme von "Abweichung = Experimental"): 1 = Ausreisser-Filter fuer analoge Achsen des Original-Controllers (SBC/USB) und von Joysticks (input_despike.h: Einzelwert mit Sprung > Schwelle wird verworfen, wenn der naechste Report zurueckkehrt; normale Bewegung unverzoegert; Gamepad/Maus ungefiltert), 0 = Original */
-    int loc_ret_diag;     /* DIAG(W439 LOC-RETICLE-JUMP): Bit 1 = je Wiedergabe Fadenkreuz (Soll/gezeichnet), Sicht, Ereignisse nach locret_rep.bin (nur Testfolge), Bit 2 = Zeile LOCRET alle 10 s, Bit 4 = je Liste Fadenkreuz-Kandidaten nach locret_cand.txt (W444, nur Testfolge); 0 = aus (Sprung-Zaehler fuer F11 laeuft immer, nur Zaehler) */
+    int loc_ret_diag;     /* DIAG(W439 LOC-RETICLE-JUMP): Bit 1 = je Wiedergabe Fadenkreuz (Soll/gezeichnet), Sicht, Ereignisse nach locret_rep.bin (nur Testfolge), Bit 2 = Zeile LOCRET alle 10 s, Bit 4 = je Liste Fadenkreuz-Kandidaten nach locret_cand.txt (W444, nur Testfolge), Bit 8 = je Wiedergabe Lage je Teil ohne/mit Verschiebung nach locret_parts.bin (W652, nur Testfolge); 0 = aus (Sprung-Zaehler fuer F11 laeuft immer, nur Zaehler) */
     int loc_ret_mark;     /* W444 LOC-RETICLE-MARK (#78, Ursache 2): 1 = Fadenkreuz-Teile ueber Form-Identitaet zur Vorliste erkennen (loc_ret_mark.h; sonst verwarf die Bewegungs-Pruefung gegen die Formel-Mitte beim Drehen Teile, die dann ohne Sicht-Korrektur versetzt erschienen), nur LoC mit Zwischenbildern; 0 = alt (W376/W439) */
     int loc_tree_fix;     /* W506 ISSUE-105: 1 = in Zwischenbildern kleine texturierte Welt-Draws mit eigener Matrix (Baeume, <= 64 Vertices), die exakt blieben oder deren Partner nicht zur Kamera der Welt passt, mit der Kamera der Welt bewegen (rzm, nur LoC); 0 = alt (Baeume stehen im Tick-Takt bzw. gleiten vom falschen Partner) */
-    int loc_stat_fix;     /* W415 LOC-STATIC-LAG: 1 = in Zwischenbildern die Kamera der Welt (haeufigste gleiche Matrix im Weltziel, bestaetigt durch gelerpte Draws) fuer mit der Kamera bewegte Gelaende-Netze (W410 rzm) und fuer partnerlose Draws in Weltkoordinaten (grosses Bodennetz, nomatch) nehmen (nur LoC); 0 = alt (W410-Kamera bzw. exakt) */
     int memreg_keep;      /* W417 SB-BRIEF-BLACK (#66): 1 = Eintraege, die der volle Register-Ring (8192) verdraengt, als Bereiche behalten; Adressabfragen (Texturkopf-Pruefung) finden sie weiter, solange der Speicher zugesagt ist (vorher nach langen Laeufen Film im Briefing schwarz, Grund 1); 0 = alt */
     int loc_rule_clipdump_block; /* W420 LOC-CLIPDUMP: Host-Regel "Clip dumping unterbinden" (1 = Magazinwechsel setzt die Feuerpause der Hauptwaffe nicht zurueck; Standard 1, gilt im Match nach der Einstellung des Hosts, loc_rule.c) */
     int loc_chat;         /* W437 LOC-CHAT: Textchat in LoC online (Launcher "Chat", Standard 1; 0 = weder Anzeige noch Senden) */
@@ -184,17 +172,12 @@ typedef struct {
     int loc_replay_help;     /* W457: 1 = Bedienhilfe im LoC-Replay-Viewer beim Start sichtbar (F1/replay_help schaltet) */
     int loc_replay_ctrl_test;/* W457 TEST: 1 = Titel-Demo als bedienbarer Replay-Viewer (Demo-Flag aus) + Bilder bei Zustandswechseln */
     int loc_clip_diag;    /* W420 DIAG: Zeile LOCCLIP je Sekunde (Schuesse, Waffe, Magazine, Feuerpause des eigenen VT) */
-    int loc_insignia_rt;  /* W422 LOC-INSIGNIA-PEN: 1 = Stift-RTs des Insignien-Editors (64x64 [[0x57C6B8]+0x694], 384x16 +0x6BC) teilen den Speicher mit der CPU wie auf der Xbox: vor jeder Session Xbox-Speicher -> RT, danach RT -> Xbox-Speicher bis zum BlockOnFence; dazu CPU-beschriebene Editor-Texturen (Flaeche [obj+0x4D0], Muster, Datei-Vorschauen) je Bild voll auf Aenderung pruefen (Standard); 0 = alt (Stift setzt nichts, Cursor-Spur, Zeilen 16-47 der Flaeche nie sichtbar); nur LoC-Profil */
     int sb_allied_squads; /* W424 SB-ALLIED-SQUADS: 1 = verbuendete Trupps (und Feinde in ihrer Naehe) werden auch fern vom Spieler simuliert (Thunk an 0x5CED9; W426: erst nachdem das Original die verbuendete Einheit einmal aktiv geschaltet hat, danach bis Missionsende; wirkt ab der naechsten Mission; Standard 1), 0 = Original (eingefroren ausserhalb der Spielerzone, kein Patch); nur SB-Profil */
     int sb_ally_diag;     /* DIAG(W424): Zeile SBALLY alle 300 Spielbilder (Einheiten, Original aktiv, Zusatz verbuendet/Feind) und Verbuendeten-Lage */
     int loc_ins_diag;     /* DIAG(W422): Zeile LOCINS alle 30 Bilder im Insignien-Editor (Zustand, Werkzeug, Cursor, Stift, Pixel in Flaeche/Ebene/RT-Speicher); 0 = aus */
-    int loc_zcache_alt;   /* W423 LOC-XSB-LOOP (#71): 1 = ist der Datei-Cache Z: (<hdd_root_loc>\ZCACHE) nicht beschreibbar, weicht Z: auf einen Ersatzordner aus (%LOCALAPPDATA%\Steelbound\loc_zcache bzw. %TEMP%\Steelbound_loc_zcache, Kurzpfad); sonst kopiert LoC media\sndeff endlos und haengt am Dolby-Logo (Standard); 0 = alt; nur LoC-Profil */
-    int loc_boot_nopause; /* W423 LOC-XSB-LOOP: 1 = ESC-Menue, Alpha-Hinweis und Pause-Taste halten das Spiel in LoC erst an, wenn der Start-Kopiervorgang nach Z: fertig ist (Boot laeuft weiter, Standard); 0 = alt; nur LoC-Profil */
-    int loc_save_alt;     /* W434 LOC-PILOT-LOST (#73): 1 = ist der LoC-Spielstand-Ordner (<hdd_root_loc>: TDATA/UDATA/ZCACHE) nicht beschreibbar, laufen alle Spielstaende ueber den festen Ersatzordner %LOCALAPPDATA%\Steelbound\loc_save (Kurzpfad, nie %TEMP%; einmalige Uebernahme vorhandener Staende, bleibt aktiv solange seine Merkdatei auf diesen Ordner zeigt); sonst schreibt LoC Piloten still ins Leere (Standard); 0 = alt (nur Meldung); nur LoC-Profil */
     int loc_save_selftest; /* DIAG(W434): Selbsttest Spielstand-Ordner (beschreibbar unveraendert, nicht beschreibbar -> Ersatzordner uebersteht Neustart, beide gesperrt -> klare Meldung), synthetische Ordner unter hdd_root, vor dem Spiel */
     int loc_boot_diag;    /* DIAG(W423): LOCBOOTDIAG-Zeilen: Rueckgabewerte von Oeffnen/Lesen/Seek fuer media\sndeff und Z:, CreateSoundBank, Wiederholzaehler, Pause-Zustand in der Startphase (je Art begrenzt); 0 = aus */
     int memreg_diag;      /* DIAG(W417 SB-BRIEF-BLACK): 1 = Speicherregister messen (MEMREG-Zeilen: Fuellstand je Art alle 1024 Eintraege, Ring voll, verdraengte grosse Eintraege) und bei Textur-Ablehnung Grund 1 Lage der Adresse (VirtualQuery, Register-Nachbarn, verdraengter Eintrag); 0 = aus */
-    int loc_stat_diag;    /* DIAG(W415 LOC-STATIC-LAG): Bit 1 = Zeile LOCSTAT alle 10 s (Versatz jedes Welt-Draws im Zwischenbild gegen die Kamera der Welt an derselben Stelle, Pixel je Klasse), Bit 2 = groesste Einzel-Draws (LOCSTAT top), Bit 4 = Bezug Mehrheits-D, Bit 8 = exakte Draws mit Versatz (LOCSTAT ex), Bit 16 = Tickweg je Kamera-Kandidat (LOCSTAT paar); 0 = aus */
     int loc_sndloop_fix;  /* W413 LOC-SOUND-LOOP (#65): 1 = nach jedem Neurechnen Toene stoppen, die die korrigierte Zeitlinie nicht mehr gestartet bzw. schon gestoppt hat (nachgeholte Waisen, Index-/Quellen-Stopps, Sicherheitsnetz), nur LoC-Rollback; 0 = alt (nur W375-Waisen) */
     int loc_sndloop_grace; /* W413: Sicherheitsnetz - Schleifen-Cue aus einer Neurechnung endet nach N Live-Ticks ohne Besitzer (Handle-Ablage des Spiels); 0 = Netz aus. Standard 30 */
     int loc_audio_loopcount; /* W413 LOC-SOUND-LOOP (#65): 1 = Schleife einer Spur nach der XSB-Schleifenzahl (direkte Eintraege und Spuren mit 0 einmal, 0xFFFF endlos, n endlich), 0 = alt (Schleifen-Flag der Welle; MG-Ausklang lief endlos) */
@@ -202,6 +185,7 @@ typedef struct {
     int loc_audio_eg; /* W456 BOOTSND (#93): 1 = Huellkurven-Ereignisse der Bank.xsb (Typ 0x0A = SetEG Amplitude) anwenden und Stop ohne Flag 2 mit Release ausklingen lassen wie die XACT-Bibliothek, 0 = alt (ohne Huellkurve, Stop sofort) */
     int loc_sndloop_diag; /* DIAG(W413): 1 = Zeilen LOCSNDLOOP (je verwaistem Cue, je Index-/Quellen-Stopp-Luecke, Netz, alle 10 s aktive Schleifen), 0 = aus */
     int loc_lampdiag;     /* DIAG(W405 LOC-LAMPS): 1 = Cockpit-Lampen im LoC-Atlas beobachten (LAMPD), 2 = + Knoten/VT (loc_lampdiag.c), 0 = aus */
+    int loc_raindiag;     /* DIAG(W642 RAIN-DROPS/W669): 1 = Regentropfen/Waschanlage beobachten (LoC RAIND, SB SBRAIND, loc_raindiag.c), 2 = SB zusaetzlich Bilder zu festen Spielzeiten, 0 = aus */
     char loc_ls_opts[128]; /* LOC-LOCKSTEP-ARBITER DIAG: Reglerwerte "lmin=2,drop_rmin=2,..." (loc_lsarb.h), leer = Standard */
     int loc_rb_delay;     /* W338: Eingabeverzoegerung in Ticks mit loc_rb_input (1..8); W346: 0 = adaptiv nach Umlaufzeit (Standard) */
     int loc_fields;       /* W320 TEST: Felder je Missionsbild statt 3 (aendert Spielgeschwindigkeit, nur Messung), 0 = Original */
@@ -209,7 +193,7 @@ typedef struct {
     int loc_mouse;        /* W341 LOC-MOUSE: 1 = Maus zielt in der LoC-Mission wie in SB (Fangen, sobald der eigene VT im Lockstep abgesetzt ist; Standard), 0 = altes Verhalten (Maus nie gefangen, nur Tasten) */
     int loc_mouse_test;   /* W341 TEST: 1 = (mit input_test_hook=1) synthetische Maus ueber den echten Fenster-/Rohdatenpfad auch bei Testfolge; Pseudo-Tasten 330-333 = Bewegung +x/-x/+y/-y, 334/335 = links/rechts, 336 = Bild */
     int loc_local_aim;    /* W376 LOC-LOCAL-AIM: 1 = eigene, noch nicht simulierte Eingabe (Verzoegerung D) sofort auf Kamera/HUD beim Zeichnen anwenden (nur Netzspiel mit Rollback-Eingabeschicht, Spielzustand unberuehrt), 0 = aus (Standard) */
-    int loc_aim_diag;     /* W376 DIAG: Bit 1 Spielerblock je Tick, Bit 2 Kamera-Matrix je aufgezeichnetem Bild, Bit 4 .data-Dump (Slots loc_aim_diag_from..+n), Bit 8 Draw-Zensus, Bit 16 Logzeilen der Vorhersage */
+    int loc_aim_diag;     /* W376 DIAG: Bit 1 Spielerblock je Tick, Bit 2 Kamera-Matrix je aufgezeichnetem Bild, Bit 4 .data-Dump (Slots loc_aim_diag_from..+n), Bit 8 Draw-Zensus, Bit 16 Logzeilen der Vorhersage, Bit 64 W613 Lockstep-Vorgriff je Ruhepunkt (locls_diag.bin, nur Testfolge) */
     int loc_rb_smooth;    /* W385 LOC-SMOOTH (Standard 1): 1 = Rollback-Korrekturen anderer VTs (und der eigenen Kamera, wenn sie selbst springt) im Zwischenbild-Pfad abklingend ueberblenden (nur Anzeige, Simulation/Hash unberuehrt), 0 = sofort springen */
     int loc_rb_smooth_ms; /* W385: Dauer des Abklingens in ms (Standard 150, 50..500; je 50 ms eine Liste) */
     int loc_rb_smooth_r;  /* W385: Radius Draw -> VT in Spieleinheiten (Standard siehe hcfg.c) */
@@ -231,28 +215,19 @@ typedef struct {
     int pace_log;           /* W468 DIAG: je gezeigtem Zwischenbild QPC + gezeigte Spielzeit in pace_log.csv (Logordner), hoechstens N Eintraege (0 aus) */
     int pace_sim_mhz;       /* W468 TEST pace_sim_hz: VBlank-Thread nutzt statt des Monitors einen kuenstlichen Takt (milli-Hz, z. B. 165000; 0 = echter Monitor) */
     int swap_flip;          /* W468: 1 = Flip-Modell-Swapchain (FLIP_DISCARD, 2 Puffer) mit dauerhaftem Zwischenziel; von frame_pacing=2 gesetzt; 0 = Blit (SEQUENTIAL, bisher) */
-    int interp_pace_up;     /* W393 TEST: Bilduhr - hoechste Verlangsamung in Promille, wenn L steigt (Standard 200) */
-    int interp_pace_hold;   /* W393 TEST: 1 = elastisches Halten (Bilduhr dehnt sich beim Halten; Messung: mehr gehaltene Bilder, Standard 0) */
-    int interp_pace_dn;     /* W393 TEST: hoechste Beschleunigung in Promille, wenn L faellt (Standard 20) */
     int loc_hud_predict;    /* W394 LOC-HUD-VIEW: HUD-Marken mit Weltbezug (Zielmarken, Lock-On-Rahmen, Kompass, Radar) zur vorgezeichneten eigenen Kamera zeichnen (nur Anzeige): 0 aus, 1 an (Standard) */
     int loc_view_perframe;  /* W394: Sicht/Fadenkreuz je Bild aus Maus bzw. Hebel vorzeichnen (nur Anzeige, Simulation tastet weiter je Tick ab): 0 aus, 1 an */
-    int loc_vpf_repeat;     /* W505 ISSUE-106: mit Eingabeprofil (keine Legacy-Belegung) Vorschau-Rahmen = letzter eigener Satz, damit die Sicht je Bild weiterlaeuft statt in Tick-Stufen: 0 aus (alt), 1 an (Standard) */
     int loc_menu_glow;      /* W581 LOC-MENU-BLOOM: 1 = Cockpit-Nachbearbeitung (Leuchten/Abstrahlung/Licht/Farbe/FXAA, ohne Blitzlicht/SSAO) auch auf LoC-Menues, wenn das Preset sie setzt (Enhanced; Standard); 0 = nur in der Cockpit-Mission */
     int loc_nv_bloom;       /* W542 ISSUE-100: 1 = Enhanced-Bloom (bloom_strength/bloom_threshold) nur in der normalen LoC-Monitor-Komposition, Nachtsicht-Komposition mit Original-Bloom (Standard); 0 = alt */
-    int loc_trs_delay;      /* W561 TEST (nur mit loc_trs_diag Bit 128): beim ersten Baum-Draw je Spielbild N ms warten (1..200), Wettlauf-Probe; 0 = aus */
     unsigned loc_trs_tex;   /* W561 DIAG: Textur (Xbox-Adresse) fuer loc_trs_diag Bit 16 (Aufrufer) bzw. Bit 32 (Matrix je Tick), z. B. 0x744100C = Baeume Mission 01 */
-    int loc_zft_diag;       /* W569 LOC-ZFIGHT DIAG (#150): Bit 1 = Zeilen LOCZFT (ZEnable-Rohwerte, Tiefenformat Geraet/RT), Bit 2 = Mehrlagen-Paare im Tick-Bild (LOCZFT pair/sum, D24-Abstand, Near/Far), Bit 4 = Paare gleicher Tick-N-Matrix im Zwischenbild (LOCZFT rep/inst, repsum/instsum) und Stichprobe der Folger (LOCZFT folger), Bit 16 = Folger im Zwischenbild nicht zeichnen (wo liegen sie?), Bit 32 = loc_zft_fix nur in geraden Ticks (Vorher/Nachher in einem Lauf), 0 = aus */
+    int loc_zft_diag;       /* W569 LOC-ZFIGHT DIAG (#150): Bit 1 = Zeilen LOCZFT (ZEnable-Rohwerte, Tiefenformat Geraet/RT), Bit 2 = Mehrlagen-Paare im Tick-Bild (LOCZFT pair/sum, D24-Abstand, Near/Far), Bit 8 = W656 (#192) Tiefenrauschen der Zeichenmatrizen im Zwischenbild (Zeile LOCZFT zprec: D24-Abweichung der Bezugs-Vertices gegen die exakte double-Kette, alte float-Kette gegen eine Rundung), 0 = aus (Bits 4/16/32 aus W569 entfielen mit loc_zft_fix in W618) */
     int loc_hifps_diag;     /* W583 DIAG: Bit 2 = Zeile LOCHIFPS kamera (Listen ohne eigene Kamera K zwischen Listen mit K, Grund; braucht loc_wlag_diag=1 oder Versatz), 0 = aus */
-    int loc_bloom_frac;     /* W583 LOC-HIFPS-FX FIX (#157): 1 = W507-Bloom-Draws (nur Enhanced-Bloom, loc_bloom_fast > 1) im Zwischenbild zur Phase t mit dem Bruchteil k*t des Abkling-Schritts statt dem ganzen Schritt (Bloom stetig statt 20-Hz-Saegezahn); 0 = alt; TEST 2 = nur Ticks mit ungerader Nummer (Vorher/Nachher in einem Lauf). Nur LoC, nur Zwischenbilder */
     int interp_audit;       /* W594 INTERP-ALL DIAG: 1 = Zwischenbild-Audit (je Tick mit Zwischenbildern: Kategorie x Eingabe x Status, INTERPAUDIT-Zeilen), 2 = zusaetzlich je Takt-/Halte-Stelle eine Beispielzeile, 3 = dazu Konstanten-Partner-Diagnose */
-    int interp_clerp;       /* W594 INTERP-ALL FIX: 1 = Spiel-Shader-Konstanten (VS b3/PS b4) im Zwischenbild zur Phase t (registerweise, Ganzzahl/Sprung gehalten), 0 = aus Tick N (alt); TEST 2 = nur Ticks mit ungerader Nummer */
-    int interp_alerp;       /* W594 INTERP-ALL FIX: 1 = Vertexfarbe/Texturkoordinaten des IM-Pfads im Zwischenbild zur Phase t (gleiche Geometrie, Wrap > 0,5 gehalten), 0 = aus Tick N (alt); TEST 2 = nur ungerade Ticks */
-    int loc_zft_fix;        /* W569 LOC-ZFIGHT FIX (#150): 1 = exakte Welt-Draws (nomatch/rawchg/reject) folgen im Zwischenbild dem gelerpten Draw mit derselben Tick-N-Matrix (Matrix N-1 eindeutig), dazu die von interp_pass exakt gemachten Durchgaenge; 0 = alt. Nur LoC, nur Zwischenbilder */
+    int interp_clerp;       /* W594 INTERP-ALL FIX: 1 = Spiel-Shader-Konstanten (VS b3/PS b4) im Zwischenbild zur Phase t (registerweise, Ganzzahl/Sprung gehalten), 0 = aus Tick N (alt) */
+    int interp_alerp;       /* W594 INTERP-ALL FIX: 1 = Vertexfarbe/Texturkoordinaten des IM-Pfads im Zwischenbild zur Phase t (gleiche Geometrie, Wrap > 0,5 gehalten), 0 = aus Tick N (alt) */
     int loc_trs_diag;       /* W561 TREES-SKY DIAG: Bit 1 = Zeile LOCTRS cam je bewertetem Tick-Paar (Kamera der Welt, hoechstens 600), Bit 2 = nur waehrend pf_ring-Bildfolgen, Bit 4 = Zeile LOCTRS baum je Tick-Paar (Baum-Kandidaten, Weg Vortick->Tick N, groesster Ausreisser LOCTRS baum-top), Bit 64 = Zeile LOCTRS slot (beide Matrix-Puffer der vier Objektlisten, hoechstens 20 je 10 s), Bit 128 = Zeile LOCTRS race (Wettlauf-Probe je 200 Spielbilder, braucht loc_trs_tex), Bit 8 = Zeile LOCTRS bew je sichtbar bewegtem Kandidaten bei stehender Kamera (hoechstens 40 je 10-s-Fenster der Zeile baum561); 0 = aus. Zeile LOCINTERP baum561 (10 s) laeuft immer mit loc_tree_fix */
-    int loc_vpf_test_profile; /* W505 TEST (nur mit Testfolge): Vorschau wie mit Eingabeprofil (Legacy-Akku-Vorschau aus), Vergleich alt/neu mit Legacy-Testfolgen */
-    int loc_hud_diag;       /* W394 DIAG: Bit 1 HUD-Zensus mit Gegner im Bild (nur mit Testfolge), Bit 2 Zeilen LOCHUD/LOCVPF, Bit 4 Bild-Datei je Wiedergabe (nur mit Testfolge) */
+    int loc_hud_diag;       /* W394 DIAG: Bit 1 HUD-Zensus mit Gegner im Bild (nur mit Testfolge), Bit 2 Zeilen LOCHUD/LOCVPF, Bit 4 Bild-Datei je Wiedergabe (nur mit Testfolge), Bit 8 W634 Bildzeit + gezeigte/simulierte Sicht und Fadenkreuz je Wiedergabe (locvpf_lat.bin, nur mit Testfolge), Bit 16 W634 Bildzeit + Weltkamera je Wiedergabe (camlat.bin, auch SB, nur mit input_test_hook), Bit 32 W653 gezeichnete Lage der Draws des eigenen VT und der unteren HUD-Leisten je Wiedergabe (lochud_parts.bin, nur mit Testfolge) */
     int loc_vpf_test;       /* W394 TEST: Pseudo-Taste 337 -> Mausschritte (Counts je 5 ms) ab zufaelliger Tickphase (nur input_test_hook + loc_mouse_test + Testfolge) */
-    int loc_vpf_test_alt;   /* W394 TEST: 1 = loc_view_perframe je Gruppe von 4 Testschritten abwechselnd aus/an (Vergleich im selben Lauf) */
     int loc_dodge_diag;   /* W380 DIAG: Seitenschritt-Zaehler LOCDODGE (Bit 1 Zaehler, Bit 2 je Versuch), nur mit Testfolge */
     int loc_aim_diag_from, loc_aim_diag_n; /* W376 DIAG: Slot-Fenster fuer Bit 4/8 */
     int iso_selftest;     /* W150 DIAG: 1 = D:-Selbsttest (Lesen, Schreibschutz) vor dem Spielstart */
@@ -307,7 +282,6 @@ typedef struct {
     int poll_census; /* DIAG(POLLCENSUS,W59): 48CF0-Aufrufer-Zensus (RA/Port/Gruppe/Button, Treffer != 0) */
     int nullcall_diag; /* DIAG(NULLCALL): Sprung auf 0: Aufrufer+SEH je einmal, 0 = alter VEH-Dump */
     int contig_fast; /* PERF(PERF-HUD,W122): 1 = low_alloc (MmAllocateContiguousMemory) ueberspringt belegte Allokationen am Stueck (gleiche Adresse, viel weniger VirtualQuery), 2 = Pruefmodus (alte Suche vergleicht, Zeile LOWALLOC), 3 = EXPERIMENT Merkpunkt (nicht exakt), 0 = alt */
-    int veh_oob_cmp; /* FIX(OOB-CMP,W321): 1 = Lese-AV in Spielcode, deren Seite BULKFIX nicht anlegen kann: reiner Vergleich cmp [mem],imm wird mit Speicherwert 0 ausgefuehrt (= Ergebnis einer frisch angelegten Seite; M07-Skript 0x4AD6E, GitHub #35), 0 = alt (Absturz) */
     int mem_wc_strip; /* PERF(FILM-FPS,W123): 1 = PAGE_WRITECOMBINE/PAGE_NOCACHE der Xbox-Speicheranforderungen (MmAllocateContiguousMemoryEx, NtAllocateVirtualMemory, MmSetAddressProtect) beim Host-Mapping weglassen (CPU-Lesen aus WC-Speicher ist ungecacht: Film-Textur-Hashes ~75 ms/Bild), 0 = alt */
     int contig_diag; /* DIAG(PHYSALIAS,W86): 1 = Contig-Blockliste (alle MmContig(Ex) Block + D3D TexLock neu + PHYSALIAS), 0 = aus (nur PHYSALIAS, max 16) */
     char watch[256]; /* WATCHDR (W41): DR0-3-Watchpoints "ADDR[:len][:w|rw],..." oder "ent:IDX+OFF...", leer = aus */
@@ -330,8 +304,6 @@ typedef struct {
     int contig_reuse_ms;   /* W214: Quarantaene seit der Freigabe in ms (Default 2000) */
     int contig_free;       /* FIX(SEQ-RENDER,W214): 1 = MmFreeContiguousMemory gibt das Low28-Bild des Blocks frei (Speicher bleibt), sonst ist das 256-MB-Bild nach einigen Missionen voll -> Ueberlappung -> Texturen weiss; nur mit contig_noalias=1, 0 = alt */
     int contig_noalias;    /* FIX(FILM-WHITE,W177): 1 = Contig-Bloecke ohne Low28-Ueberlappung (eigene Contig-Tabelle, HIGH-Bloecke gezielt platziert, low_alloc-Treffer auf HIGH-Bilder stillgelegt) -> Phys->Virt eindeutig, 0 = alt */
-    int phys_exact;        /* FIX(PHYSALIAS,W73): 1 = Phys->Virt bevorzugt den Contig-Block, der exakt an der Adresse beginnt (Low28-Mehrdeutigkeit, Absturz 0x24E1D3), 0 = alt (erster Treffer) */
-    int hdr_hybrid;        /* FIX(HDRSWAP,W94): 1 = Hybrid-Header an 0x10000 (MZ+e_lfanew auf PE-Kopie hinter dem XBE-Header), krnl_CreateThread tauscht nicht mehr; 0 = alt (Header-Tausch je CreateThread, Race) */
     int hdr_race_test;     /* DIAG(HDRSWAP,W94): >0 = Stress-Thread erzeugt in den ersten N s laufend Leer-Threads per krnl_CreateThread (Race-Reproduktion), 0 = aus */
     /* main_sbcore revertiert (W22-A/B: traf nur den idlen Loader-Thread, 16,1 vs 15,6/s) */
     /* [render] */
@@ -346,10 +318,7 @@ typedef struct {
     int tex_cache_lru;     /* W63: 1 = Cache voll -> laengst unbenutzten Eintrag freigeben, 0 = alt (NULL) */
     int tex_hdr_check;     /* W63: 1 = Cache-Treffer prueft Texturkopf (Data/Format) auf Neubelegung, 0 = alt */
     int rt_init_clear;     /* FIX(HD-PACK-ART,W262): 1 = neu angelegte Spiel-RTs (rtt_ensure) einmal auf Null-Bytes setzen (Farbe 0, Tiefe 0, Stencil 0) statt undefiniertem VRAM-Inhalt, 0 = alt, 2 = DIAG: Farbe magenta (zeigt nie beschriebene RT-Bereiche) */
-    int tex_fmt_first; /* FIX(LOC-GH-DATA,W383): 1 = Upload, der ohnehin am Format scheitert, belegt keinen Platz in der Drossel (12/Bild), 0 = alt */
-    int tex_throttle_retry; /* FIX(TEX-WHITE-UI,W307): 1 = an der Upload-Drossel gescheiterter Erst-Upload beim naechsten Get erneut (statt erst beim 16.), 0 = alt */
     int tex_lw_drop_test;   /* TEST(HUDFREEZE,W345): >0 = in der Mission alle N Bilder die Anzeige-Texturen aus der Lockwatch-Beobachtung nehmen (Verlust nachstellen), 0 = aus */
-    int tex_hud_guard;      /* FIX(HUDFREEZE,W345): 1 = Cockpit-Anzeige-Texturen (CPU-gerastert, dauerhaft gesperrt) je Bild in der Lockwatch-Beobachtung halten, 0 = alt */
     int tex_up_budget;      /* DIAG(TEX-WHITE-UI,W307): Uploads je Bild (Drossel), Standard 12; kleiner = Last/langsame Maschine nachstellen */
     int tex_missing_mark;   /* DIAG(TEX-WHITE-AMD,W315): 1 = Draw erwartet Textur, hat aber keine SRV -> Farbe nach Grund statt weiss/Vertexfarbe: gelb = noch nicht hochgeladen/gedrosselt, cyan = Anlegen abgelehnt (D3D), magenta = sonst; 0 = aus (bitgleich) */
     int d3d_debug;         /* DIAG(AMD-ARTIFACTS,W302): 1 = D3D11-Debug-Layer, InfoQueue-Meldungen gruppiert ins Log (D3DDBG), 2 = zusaetzlich je Binden eines Render-Ziels abholen (Ziel im Log), 0 = aus */
@@ -358,9 +327,7 @@ typedef struct {
     int d3d_warp_core;     /* DIAG(AMD-ARTIFACTS,W302): erster Kern der WARP-Affinitaet (4 Kerne), Standard 26 */
     int shader_nan_mark;   /* DIAG(AMD-ARTIFACTS,W302): 1 = NaN/Inf-Pixel der Remaster-/Post-Shader magenta faerben + zaehlen (NANMARK), 0 = aus */
     int hd_mark;           /* DIAG(AMD-ARTIFACTS,W302): 1 = per HD-Pack ersetzte Texturen mit Farbrand markieren (gruen), 2 = zusaetzlich Cache-Treffer nach Neubelegung gelb, 0 = aus */
-    int rt_hazard_unbind;  /* FIX(AMD-ARTIFACTS,W302): 1 = Spiel-RT vor dem Binden als Ziel aus den PS-Texturplaetzen loesen (statt Laufzeit-Zwang, Debug-Layer id 9/7), 0 = alt */
     int post_sanitize;     /* FIX(AMD-ARTIFACTS,W302): 1 = NaN/Inf am Eingang der Remaster-Nachbearbeitung auf 0 setzen bzw. klemmen, 0 = alt */
-    int tex_reuse_inval;   /* FIX(WASH-TEX,W244): 1 = Cache-Eintraege in wiederverwendeten Contig-Bloecken (contig_reuse) beim naechsten Get neu laden, 0 = alt */
     int tex_upload_guard;  /* 1 = Upload-Quelle voll per VirtualQuery pruefen (TEXLIFE) */
     /* [input] */
     char replay[4096];   /* "pkt:vk,len;..." (M2b-Test, 0 = aus) */
@@ -435,7 +402,7 @@ typedef struct {
     int sbc_pedal_dead;   /* W128: Auto-Kalibrierung: Totzone ueber der Pedal-Ruhe (Default 16) */
     sbc_cal_t sbc_cal; /* W128: sbc_cal_<achse>/sbc_dead_<achse>/sbc_gear_map (nur mit sbc_usb=1), ungesetzt = Rohwerte (Default) */
     char sbc_fixture[512]; /* W75: Fixture-Datei mit Reports statt USB-Geraet (nur mit sbc_usb=1), leer = aus (Default) */
-    char input_profile[64]; /* W76: Eingabe-Profil (profiles/<name>.ini), leer = Legacy-Belegung (Default) */
+    char input_profile[64]; /* W76: Eingabe-Profil (profiles/<name>.ini), Standard default_full; leer/"(Legacy)" -> default_full (W636) */
     int movie_skip;     /* W14: Briefing-Film per 'L' ueberspringen (Testpfad); W63: 2 = jeden Film */
     /* [capture] */
     int screenshot_frame; /* 0 = aus, sonst BMP bei Frame N */
@@ -447,26 +414,21 @@ typedef struct {
     /* [audio] */
     int audio;          /* 1 = DirectSound-HLE (Mixer + Live-Ton), 0 = stumm (alt) */
     int audio_capture;  /* 1 = <out>/audio.wav schreiben (nur bei audio=1) */
-    int hrtf_ptr; /* NULLCALL: HRTF-Zeiger vorbelegen (wie UseFullHRTF), 0 = aus */
+    int hrtf_ptr; /* NULLCALL: HRTF-Zeiger vorbelegen (wie UseFullHRTF), 0 = aus (W13, A/B-belegt: 1 entfernt Nullcalls, legt aber 0x2250C4-MMIO-Faults frei) */
     int audio_live;     /* 0 = kein Live-Ton, 1 = WASAPI (neu), 2 = WinMM (alt) */
     int audio_pan;      /* 1 = MixBin-Pan + Headroom auswerten, 0 = alt */
     int audio_freq;     /* 1 = SetFrequency/SetPitch wirken auf Puffer, 0 = alt */
     int audio_buflen;   /* 1 = Lock-Groesse aus dwBufferBytes (Fix Heap-Tod), 0 = alt */
     int sbc_momentary; /* Master: 1 = Luke/Zuendung als Taster (echter Controller), 0 = alt (dauerhaftes Toggle-Bit) */
     int ign_toggle_fix; /* W52/W404: 1 = Gate Bit 2 in Mission setzen (Kniff IGNITION+START immer frei), 0 = Original (Standard seit W404, Freischaltung durch das Spiel) */
-    int audio_caps_clamp; /* W24: 1 = GetCaps-dwSize auf 12 (Xbox-DSOUNDCAPS) klemmen (Fix Missionsende-Nullcall), 0 = alt */
-    int audio_setbuf_len; /* W22: 1 = SetBufferData setzt buflen (Bink-Ring statt Lazy-64K) */
     int hlog_async;        /* PERF(PERF-TICK,W168): 1 = Log-Zeilen ueber Schreib-Thread (kein WriteFile im Spiel-Thread) */
     int audio_decode_par;  /* PERF(PERF-TICK,W168): N > 1 = grosse SetBufferData-Puffer auf N Threadpool-Teile (bitgleich) */
     int audio_mix_yield;   /* PERF(PERF-TICK,W168): 1 = Mischer gibt au_lock je Stimme ab, wenn ein anderer Thread wartet */
     int audio_lock_diag;   /* DIAG(PERF-TICK,W168): 1 = Zeile AUDIOLOCK (Haltezeit Mischer, Warten anderer Threads) */
     int audio_setbuf_fast; /* PERF(PERF-TICK,W168): 1 = SetBufferData dekodiert direkt in den Stimmenpuffer (gleiche Werte, ohne FIFO-Umweg) */
-    int seek_cache;        /* W22: 1 = redundante Seeks cachen (t2-Spin), 0 = alt */
     /* (audio_pause_cap revertiert: wirkungslos, s. BERICHT W22) */
     int bink_pause; /* W192: pausierbarer XAPI-TSC, Standard 1 */
     int pause_diag; /* W192: Film-Bildnummern bei Pause, Standard 0 */
-    int tsc_freq;          /* W22: 1 = Host-TSC-Frequenz melden (RDTSC/733-Nutzer 1x), 0 = alt (733 MHz, ~4,8x) */
-    int audio_ring_clip;   /* W22: 1 = Unlock nur ab Ring-Frontier appenden (Bink-Ueberlapp nicht doppelt), 0 = alt (alles, 6 % Ueberlauf) */
     int pad_replay_gate;   /* W83: 1 = echtes Pad bei aktivem Replay ignorieren (wie Tastatur/Maus), 0 = alt (Pad wirkt immer) */
     int pad_axis_arb;    /* W132: 1 = Achsen Pad gegen Maus "zuletzt aktives Geraet gewinnt" (Default), 0 = alt (betragsgroesste Auslenkung gewinnt) */
     int pad_arb_dead;    /* W132: Pad-Bewegung > N Spiel-Einheiten holt die Achse (Default 8) */
@@ -481,11 +443,6 @@ typedef struct {
     int stick_aim_sens;  /* W271: Empfindlichkeit relativer Stick 1..16 (Default 4 = Mitte->Monitorrand ~0,5 s bei vollem Ausschlag) */
     int stick_aim_accel; /* W271: Beschleunigung bei gehaltenem Vollausschlag 0..4 (Default 0 = aus) */
     int auto_gear;       /* 1 = automatischer Gangwechsel (Gas: hoch/runter nach Geschwindigkeit, Bremse im Stand = R) */
-    int audio_ring_overwrite; /* W83: 1 = Ring-Ueberlapp: spaetere Schreibung ersetzt noch nicht gespielte FIFO-Frames (Xbox-Ring), 0 = alt (Clip: erste gewinnt) */
-    int audio_ithis_fix;   /* W89: 1 = Puffer-Stop/GetStatus an den I-Wrappern 0x21F53C/0x21F598 hooken (diese rufen C-Ebene mit this-0x1C -> Stimme nie erkannt: Stop wirkungslos, Status immer STOPPED = Stimmenklau), 0 = alt */
-    int audio_loop_fix;    /* W89: 1 = SetLoopRegion legt nur die Region fest (Schleife nur mit Play(LOOPING)), Region/Position in Daten-Frames (Resampling), Einmal-Ton bis Datenende; 0 = alt (jede Region loopt, Quell-Frames) */
-    int audio_pitch_range; /* W89: 1 = SetPitch-Klemme weit (-98304..32767; Spiel nutzt -8576 = 11,3 kHz), 0 = alt (-8192..8192) */
-    int audio_freq_xdk;    /* W343 ISSUE-46: 1 = Frequenz-Setter nach XDK-Grenzen (SetFrequency 188..191983 Hz geklemmt statt verworfen, 0 = Original-Rate, SetPitch -32768..8191, Schritt ohne 1/16..16-Klemme), 0 = alt (unter 4000 Hz verworfen) */
     int audio_pitch_diag;  /* W343 DIAG(PITCH): 1 = alle 10 s je Stimme Frequenz-Setter (Anzahl, Pitch/Hz min..max, verworfen, geklemmt), 0 = aus */
     int audio_api_diag;    /* W348 DIAG(DSAPI): 1 = Aufrufzaehler je DirectSound-Einstieg (alle 60 s) + DIAG(I3DL2)/DIAG(EG)/DIAG(VEL)-Wertezeilen, 0 = aus */
     int audio_eg;          /* W348: 1 = Hüllkurven der Stimmen (SetEG: Amplitude + Multi-EG mit Pitch-Skala) wie MCPX, 0 = alt (ignoriert) */
@@ -501,7 +458,6 @@ typedef struct {
     int audio_xact_sends;  /* W356 LoC: 1 = XACT je Cue wie die Bibliothek (Hall-Send Eintrag +0xF x -2,56 dB nur 3D, LFE-Pegel, Lautstaerke 9 Bit x 0,16 dB, Occlusion je Quelle), 0 = W348 */
     int audio_adpcm_lerp;  /* W89: 1 = ADPCM-Resampling linear interpoliert, 0 = alt (naechster Nachbar) */
     int audio_3d;          /* W89: 1 = DS3D-Distanzdaempfung (min/max/rolloff) + Balance aus Listener-Raum fuer positionierte Stimmen, 0 = alt (3D-Setter ignoriert, alles voll + mittig) */
-    int audio_oneshot_fix; /* W95: 1 = Loop-Region-Wrap im Mixer nur bei Schleife (Play LOOPING), Einmal-Ton endet am Datenende; 0 = alt (jede gesetzte Loop-Region wrappt -> Einmal-Toene enden nie) */
     int audio_filter;      /* W102: 1 = Voice-Filter DLS2 (SetFilter Mode 1: resonanter 2-Pol-Tiefpass, Chamberlin-SVF wie MCPX) im Mixer, 0 = aus (alt: SetFilter ignoriert) */
     int audio_level_diag;  /* W102: 1 = DIAG(LVL) Pegel je Stimme und Sekunde -> <out>/voice_levels.csv + DIAG(LVLT)-Rangliste (Laufzeit x Pegel) alle 30 s, 0 = aus */
     int loc_audio;         /* W298 LOC-AUDIO: 1 = XACT-HLE fuer Line of Contact (nur LoC-Profil, mit audio=1; Standard), 2 = plus Cue-Protokoll LOCAUDIO cue, 0 = stumm wie W275 */
@@ -523,7 +479,12 @@ typedef struct {
     int audio_test_stall_at; /* ISSUE-10 TEST: nach so vielen Bink-Locks (alle Stimmen zusammen) */
     int audio_bink_delay;  /* W205: align the movie start with device output */
     int audio_low_latency; /* W205: WASAPI short queue, default 1 */
-    int audio_process_async; /* W34: 1 = Process async (PENDING + Echtzeit-Vollzug, Xbox), 0 = alt (sync + Sleep(10)x50-Backpressure -> 5,1-s-Ladepause) */
+    int audio_lat_ctl; /* FIX(W630 #174): Live-Ausgabe haelt ihre Latenz (Fuellstand-/Drift-Regelung, Ruecksetzen nach Aufholschwall, Mischer-Takt per hochaufloesendem Zeitgeber); 0 = alt */
+    int audio_lat_diag; /* DIAG(W630): 1 = Zeile AUDIOLAT je Sekunde (Fuellstand, Drift, Mischer-Rueckstand) */
+    int audio_null_out; /* TEST(W630): 1 = Live-Pfad (Ring + Ausgabe-Thread) mit simuliertem Geraet statt WASAPI, ohne Ton */
+    int audio_null_ppm; /* TEST(W630): Abweichung der simulierten Geraeteuhr in ppm (negativ = Geraet langsamer) */
+    int audio_test_bgsim; /* TEST(W630): simulierter Alt+Tab-Zyklus, Phasenlaenge s (WM_ACTIVATEAPP + grobe Sleep-Aufloesung wie Windows 11 bei minimiertem Fenster), 0 = aus */
+    int audio_test_bgsim_hr; /* TEST(W630): 1 = im Hintergrund auch den hochaufloesenden Zeitgeber vergroebern und den Mischer auch bei Rueckstand warten lassen (er kommt nicht nach wie alt; prueft Mischer-Grenze und Fuellstand-Regelung allein) */
     int tex_swz06; /* FIX(W38): swizzled 32-Bit (Code 0x06, z.B. 128x128 Wash-Textur) per dokumentiertem NV2A-Morton-Swizzle laden (0=aus, 1=an, 2=an+Einmal-Dump) */
     int lin_tex_rect; /* A2: Lineartextur = Texel-Koords, /(w,h) auch ohne RHW */
     int lin_rhw_range; /* W2B-FIX: linearer VB-Quad/Strip in Pixel-Range = RHW (kein 3D-MVP) */
@@ -538,6 +499,8 @@ typedef struct {
     int cockpit_panini_frame; /* W191: 1 = Radar oben und Frontview unten bleiben voll im Bild (100 % = Grenze ohne Anschnitt), 0 = d = cockpit_panini % x cockpit_panini_d (Experiment) */
     int fx_wireframe;       /* W240 FX-EXPERIMENTAL: 1 = Welt/Mechs als Drahtgitter (Mission, nicht VR), 0 = Original */
     int fx_vaporwave;       /* W240 FX-EXPERIMENTAL: 1 = Vaporwave-Nachbearbeitung des Missionsbilds (Farbverlauf, Scanlines, Farbsaum; nicht VR), 0 = Original */
+    int fx_retro;           /* W666 SB-EXTRAS: Retro-Look der Mission (nicht VR): 0 = aus (Original), 1 = PS2 (448 Zeilen, Nearest, 16-Bit-Farbe + Dithering, Texturen max. 128 px), 2 = Game Boy (4 Gruenstufen, 320x240); hat Vorrang vor fx_vaporwave */
+    int fx_retro_flicker;   /* W666: 1 = PS2-Look mit leichtem Halbbild-Flimmern (wirkt nur mit fx_retro = 1) */
     int cockpit_width;      /* W235 COCKPIT-WIDTH: leichte waagerechte Streckung der Cockpit-Ansicht um die Bildmitte (Nachbearbeitung im Panini-Pass, nur Desktop, in VR aus), 0 = Original (aus), 1..10 = Breite + n %; Nutzer-Option, sonst gilt: nie strecken */
     int replay_fx_live;     /* W299 REPLAY-FX (experimentell): Replay-Bildfilter des Spiels (EFFECT #1..#8) auch in der Live-Mission, nur in der Vollbild-Ansicht (Cockpit aus); 0 = aus (Standard, bitgleich) */
     int monitor_view;       /* W319 MONITOR-VIEW: 1 = Monitoransicht (Hauptmonitor bildfuellend wie im Cockpit, ohne Cockpit; experimentell), 2 = + Radar/FRONT VIEW als kleine Felder; nicht in VR/Replay; hat Vorrang vor cockpit_hide; 0 = Original (Standard, bitgleich) */
@@ -559,9 +522,9 @@ typedef struct {
     int rtt_rb_sync; /* FIX(CULL-POPIN,W215): Standard 2. 1 = Zellenkarte (X8R8G8B8 bis 128x128) im selben Spiel-Bild zurueckschreiben (Kopie am Session-Ende, Abholung am BlockOnTime/BlockOnFence des Spiels), 2 = Zellenkarte auf der CPU rastern (kein GPU-Warten, Rueckfall auf 1 bei unbekannten Draws), 0 = alt (asynchron, >= 1 Session alt -> Gelaende fuer aeltere Kamera ausgewaehlt) */
     int rtt_rb_cpu_ofs; /* W215: Versatz der CPU-Rasterung (rtt_rb_sync=2) in 1/256 Pixel auf die Xbox-Pixelkoordinaten (0 = Pixelmitte bei x+0,5) */
     int rtt_rb_diag; /* DIAG(CULL-POPIN,W215): N > 0 = alle N Zellenkarten-Sessions Zeile RTTRB (Alter, fehlende Zellen gegen frischen Inhalt, Wartezeit); 1 = 300; blockierender Zusatz-Readback */
-    int rtt_lock_stale; /* FIX(CAMPAIGN-END,W310): 1 = sperrt das Spiel eine Textur per LockRect zum Schreiben (CPU-Inhalt, z. B. Bink-Film) und liegt ein RT-Eintrag auf derselben Datenadresse, der im aktuellen/vorigen Bild kein Ziel war, gilt dieser RT als veraltet (Speicher wiederverwendet; ED01_00.bik nach Mission 10 zeigte das Ladebild-RT); 0 = alt */
-    int rtt_stale; /* FIX(MAP-RETRY,W124): 1 = veraltete RT-Eintraege (Textur freigegeben, neue RT auf derselben Datenadresse, Surface mit neuer Datenadresse) beim Sampeln ueberspringen, unter mehreren Treffern den zuletzt gerenderten nehmen, volle Tabelle verdraengt zuerst veraltete; 0 = alt (erster Daten-Treffer, nach Missions-Neustart sampelten Texturen alte RT-Inhalte) */
     int rtt_selfcopy; /* FIX(FX-HOLE,W106): 1 = Draws, die ihr eigenes RT sampeln, zeichnen ins RT und lesen eine Kopie (Xbox: Lesen+Schreiben derselben Flaeche); 0 = alt (Umbinden auf den Backbuffer, Rauch-Hitzeflimmern stanzt Loecher ins Cockpit) */
+    int rtt_selfcopy_seq; /* FIX(RAIN-DROPS,W642): 1 = Draws, die ihr eigenes RT ueber die Kopie sampeln, sehen alles, was vorige Kopie-Leser dort gezeichnet haben (Rechteck wird vor dem naechsten betroffenen Leser nachkopiert, render_scopy_rule.h; Xbox-Verhalten, LoC-Regentropfen/Waschanlage in Lagen und Monitor-Pass); 0 = alt (Kopie nur nach fremden Schreibzugriffen neu, Tropfen unsichtbar) */
+    int rhw_fbclip; /* W657 FIX(ISSUE191): 1 = 2D-Draws (RHW) mit Vertices ausserhalb des Xbox-Framebuffers per Scissor auf dessen Bild clippen (Xbox clippt am Framebuffer; sonst liegen sie im Hor+-Rand/Balken), 0 = alt */
     int rtt_selfclip; /* FIX(SIDESMEAR,W45): 1 = Draws, die ihr eigenes RT sampeln, per Scissor auf Aspect-Box clippen (Seiten schwarz, Mitte exakt wie bisher), 0 = alt (Vollbild-Schmier) */
     int m3d_census; /* DIAG(MISSION3D,W25): Missions-Zensus alle N Frames (Szene 0x2C, mloop=1), 0 = aus */
     int sbar_diag; /* DIAG(STARTSEQ-BARS,W98): 1 = im Zensus-Frame jede neue Stage-0-Textur als shots/rqtex_<xptr>_{rgb,a}.bmp (max 64/Lauf) */
@@ -603,7 +566,7 @@ typedef struct {
     int gfx_loc_rev; /* W465 LOC-ENHANCED: [render] gfx_loc_rev in user_loc.cfg (0/fehlt = vor Enhanced: LoC-Spieler-cfg bekommt beim Laden die Enhanced-Optik, sb_gfxpreset.h SB_GP_LOC_REV) */
     int shfx_flash_diag; /* DIAG(W465): Blitzlicht-Zustand zuruecklesen und loggen (SHFXFLASH), Standard 0 */
     char shfx_var[2048]; /* TEST(W465): Varianten der Nachbearbeitung je LoC-Testbild (render_shfx.c sb_shfx_var_shots) */
-    int shadow_sun; /* W466: LoC Sonnen-/Schattenkontrast 0..200 % (nur LoC, nur mit shade_shadow), Standard 140 */
+    int shadow_sun; /* W466: LoC Sonnen-/Schattenkontrast 0..200 % (nur LoC, nur mit shade_shadow). W471: Preset-Schluessel, Standard 0 (= Original); -1 = "fehlt in der cfg" bis zum Ende des Ladens (Migration eigener Werte: bis W471 galt ohne Eintrag 140), dann 0 */
     int loc_shadow_diag; /* DIAG(W466): Koepfe der LoC-Schattenpass-Ziele loggen (Anzahl), Standard 0 */
     int loc_shadow_sel; /* W466: LoC-Schattenpuffer-Auswahl (Bit 1 >= 1024 Texel, Bit 2 kleiner), Standard 3 */
     int loc_horp_comp; /* W465: LoC 4:3 + volles Hor+: Spiel-Komposition (Replay) auf volle Breite, Standard 1 */
@@ -612,22 +575,13 @@ typedef struct {
     int shfx_flash_gain; /* W465: LoC-Blitzlicht Verstaerkung (150) */
     int shfx_gpu_diag; /* DIAG(W465): GPU-Zeit je Stufe der Endbild-Nachbearbeitung (SHFXGPU), Standard 0 */
     int loc_census_draws; /* W285 DIAG(LOC-RENDER): ... und nur, wenn das Vorbild mindestens so viele Draws hatte (Standard 300 = 3D-Szene) */
-    int vsh_color; /* FIX(WASH,W50): 1 = IM-Diffuse ohne Color-Call aus oD0-Quellregister des VSH (statt stale Slot 3), 0 = alt */
-    int im_zero_explicit; /* FIX(TITLEBG2,W54): 1 = explizites (0,0,0,0) per Color-Call bleibt transparent (kein Weiss-Fallback), 0 = alt */
-    int blend_alpha; /* FIX(RADAR,W56): 1 = Alpha-Kanal mit denselben Blend-Faktoren wie Farbe (Xbox/D3D8), 0 = alt (Alpha-Replace -> Radar-Geist) */
-    int short2_raw; /* FIX(COCKPIT,W60): 1 = VB-UV SHORT2 (0x25) roh = Texel-Koords (NV2A, eigene Lauf-Belege; Lineartextur -> /(w,h) per lin_tex_rect), 0 = alt (/32767 -> Monitor-Faces sampeln eine Ecke) */
-    int getstate_fix; /* FIX(COCKPIT,W60): 1 = Get(Vertex|Pixel)Shader/GetVertexShaderConstant liefern den zuletzt gesetzten Stand (statt 0 aus dem Fake-Device), 0 = alt */
-    int rt_vp_clip; /* FIX(WORLDVIEW,W65): 1 = Clip-Raum-Draws (alter 3D-Pfad) in RTs auf den Spiel-Viewport (z. B. 512x422 in 512x512) abbilden statt auf das ganze RT, 0 = alt (vertikal gestreckt, Gelaende verfehlt den Tiefenvorpass) */
-    int ps_texmode; /* FIX(WORLDVIEW,W65): 1 = Pixel-Shader mit Textur-Stufe 0 = NONE sampeln die gebundene Stage-0-Textur nicht (Xbox-Semantik; Zellenkarte der Sichtbarkeit sonst mit Fremd-Texel multipliziert), 0 = alt */
     int tex_hash_fast;   /* PERF(PERF-TICK,W168): 1 = Streaming-Hash der Texturen wortweise + eine VirtualQuery statt Seiten-Walks (gleiche Bytes, gleiche Pruefung), 0 = alt (FNV byteweise) */
-    int tex_inline_data; /* FIX(WORLDVIEW,W65): 1 = Textur-Daten im selben VirtualAlloc-Block wie der Header (Inline-XPR, <= 16 MB dahinter) direkt adressieren statt per Low28-Contig-Suche (traf fremde Bloecke -> Nullen, Hangar schwarz), 0 = alt */
     int rt_scale; /* W88 RENDER-RES: Welt-/Monitor-RTs (256..512 px, kein CPU-Rueckschrieb) mit Faktor N (1..4) anlegen, 0 = auto (nach Ausgabehoehe), 1 = alt (Xbox-Groesse) */
     int rt_scale_dyn;     /* W146 GPU-COST: 1 = Render-Skalierung dynamisch (Faktor der Welt-/Monitor-RTs folgt der GPU-Zeit der Zwischenbilder, Hysterese, zwischen rt_scale_dyn_min und dem auto-/rt_scale-Faktor). 0 = aus */
     int rt_scale_dyn_min; /* W146: kleinster Faktor (Standard 2) */
     int rt_scale_dyn_hi;  /* W146: GPU je Zwischenbild > hi (0,1 ms, Standard 70 = 7,0 ms) ueber 1 s -> eine Stufe runter */
     int rt_scale_dyn_lo;  /* W146: GPU je Zwischenbild < lo (0,1 ms, Standard 45) ueber 8 s -> eine Stufe hoch */
     int rt_scale_min; /* W88 RENDER-RES: kleinste RT-Kante, ab der rt_scale greift (Default 256; kleinere RTs = Effekt-/Messketten bleiben 1x) */
-    int tex_lock_guard; /* FIX(PHYSALIAS,W86): 1 = LockRect prueft Schreibbarkeit des vollen Bereichs (fremder/zu kleiner Block -> Fallback + Warnung, kein AV 0x24E1D3), 0 = nur Lesbarkeit (alt) */
     int wv_diag; /* DIAG(WORLDVIEW,W65): 1 = grosse RTs (>= 512 px: RT31-Welt, S40) am Session-Ende im Zensus-Frame dumpen, 2 = nach jedem Farb-Draw (cm != 0) dorthin (monslot_*.jpg, MONDUMP-Kappe) */
     /* FPS-INTERP (W69): Zwischenbilder in der Mission (render_interp.c) */
     int interp_fps; /* 0 = aus (heutiges Verhalten exakt), sonst Ziel-Presents/s in der Mission (W223: Liste sb_fpsrate.h 60..240, cfg -1 = Monitor auto; Echtzeit-Takt beliebig, Testtakt K = interp_fps/30 Bilder je 30-Hz-Tick) */
@@ -636,8 +590,6 @@ typedef struct {
     int interp_diag; /* DIAG(FPS-INTERP): 1 = INTERP-Statistik/Tick-Analyse, 2 = zusaetzlich Draw-Liste der ersten Paare */
     int shading; /* RENDER-QA (W77): 1 = Shading-Pfad (VSH-Programm als GPU-VS, Register-Combiner-PS, Nebel, Stufen 0..3) in der Mission, 0 = alt (Vertexfarbe x Stufe 0) */
     int shade_mask; /* RENDER-QA (W77, DIAG): Teilfunktionen bei shading=1: 1 Nebel, 2 Vertex-Licht (oD0/oD1), 4 Stufen 1..3, 8 lange Combiner-Ketten >= 5 Stufen, 16 2D-Kompositionen (P1-Programme) (Default 7 = ohne 8/16) */
-    int im_uv_ot0; /* FIX(TERRAIN-UV,W84): 1 = IM-Draws (ohne VB) nehmen die UV aus dem oT0-Quellregister ihres Vertex-Programms (MOV vN -> oT0, auch ILU-MOV der Licht-Programme) statt Slot 9/Fallback 2 (= Vertexfarbe v2 -> Boden 'Marmor/Wellen'), 0 = alt */
-    int tex_mips; /* FIX(TEXMIP,W84): 1 = Mip-Kette der Xbox-Textur (Format-Bits 16..19 MIPMAP_LEVELS; DXT1/3/5 und swizzled A8R8G8B8, Stufen dicht hintereinander) mit hochladen statt nur Stufe 0 (ohne Mips flimmert/moiriert verkleinerter Boden als 'Marmor'-Wellen, Nutzer-Playtest 3.11.), 0 = nur Stufe 0 (alt) */
     int tex_addr; /* FIX(TEXADDR,W84): 1 = alter Pfad sampelt Stufe 0 in der Mission mit dem Adressmodus des Spiels (D3DTSS_ADDRESSU/V aus den Deferred-TextureStates 0x21A8B0: WRAP/MIRROR/CLAMP/BORDER) statt immer CLAMP (Boden-UVs ausserhalb [0,1] -> Randtexel verschmiert, Nutzer-Playtest 3.11.), 0 = alt (immer CLAMP) */
     int shade_cfix; /* RENDER-QA (W77): 1 = Draws, deren PS eine gemappte, bei uns nie gelieferte Combiner-Konstante (Def 0) als Faktor nutzt, zeichnen wie bisher (HLE-Luecke, s. BERICHT W77), 0 = Konstante 0 */
     int shade_gpuvb; /* SHADE-PERF (W80): 1 = VB-Eingaenge des Shading-Pfads roh hochladen und auf der GPU dekodieren/expandieren (SV_VertexID), IM-Draws direkt in den Puffer expandieren; 0 = W77-CPU-Packen (nur bei shading=1 wirksam) */
@@ -650,11 +602,7 @@ typedef struct {
     int shade_dbg; /* DIAG(RENDER-QA3,W100, nur shading=1): Shading-PS gibt einen Term aus: 1 T0, 2 T1, 3 V0, 4 V1, 5 C0 Stufe 0, 6 R0 vor Final, 7 FOG.a, 8 UV0 (frac), 9 R1; 99 = je 1500 Frames weiterschalten (0..9) */
     int shade_pbconst; /* SHADE-PERF (W80, Befund): 1 = Combiner-Laufzeitkonstanten aus D3DDevice_SetRenderState_Simple (NV2A SET_COMBINER_FACTOR0/1, SPECULAR_FOG_FACTOR) in den Shading-Pfad uebernehmen, 0 = nur zaehlen (Default) */
     int shade_scope; /* RENDER-QA (W77, DIAG): 0 = nur Mission (Szene 0x2C, mloop=1), 1 = ueberall */
-    int dlg_text_upload; /* FIX(DLGTEXT,W77): 1 = per CPU gerasterter Text (TextOut 0x194D25) wird in die Render-Target-Textur hochgeladen (Ausbilder-Szene), 0 = alt */
     int dlg_diag; /* DIAG(DLGTEXT,W85): 1 = je TextOut-Aufruf (Szene 0x30) Font-Felder, Zeichen, Farbe, Glyphen-Suche, Rueckgabe, geschriebene Pixel (Zeilen DLGDIAG) */
-    int dlg_text_raster; /* FIX(DLGTEXT3,W85): 1 = Glyphen-Fuellung 'rep stosd' 0x196033 im TextOut-Rasterer 0x195E1C NICHT wegpatchen (M1-NOP 'MMIO-STOSD' hielt sie fuer GPU-Apertur-Fill), TextOut mit ungueltigem Ziel wird uebersprungen; 0 = alt (NOP); wirkt nur mit dlg_text_upload=1 */
-    int dlg_text_clear; /* FIX(DLGTEXT2,W97): 1 = Clear (Xbox D3DCLEAR_TARGET 0xF0) einer TextOut-Textebene fuellt auch den Xbox-Speicher (wie GPU-Clear auf der Xbox), 0 = alt; wirkt nur mit dlg_text_upload=1 */
-    int dlg_text_rtsel; /* FIX(DLG-TEXTOUT,W316): 1 = CPU-Text-Upload in den RT-Slot, den der Draw sampelt (nicht veraltet, eigene Surface, zuletzt gebunden), 0 = alt (erster Datentreffer); wirkt nur mit dlg_text_upload=1 */
     int dlg_scene_diag; /* DIAG(DLG-TEXTOUT,W316): Szene N (z. B. 0x17 = 23): je TextOut-Aufruf (DLGSCENE, max. 400) und Upload (DLGTEXT up, max. 200) in dieser Szene loggen; 0 = aus */
     int rq_perf; /* DIAG(SHADE-PERF,W80): 1 = QPC-Zaehler je Abschnitt des IM-/Shading-Pfads, Zeile RQPERF alle 300 Missions-Bilder */
     int rq_diag; /* DIAG(RENDER-QA,W77): 1 = Zensus Pixel-/Vertex-Shader, Nebel-/Stufen-Zustand (RQPS/RQVS/RQFOG/RQTSS/RQCOMBO) */
@@ -667,8 +615,6 @@ typedef struct {
     int interp_bsets;  /* PERF(TICK-PERF,W125): N = Reserve-Saetze Tick-Puffer (VB/Stream2/Konstanten) mit GPU-Fence; die Aufnahme nimmt einen Satz, den die GPU nicht mehr liest (kein Warten im DISCARD-Map). 0 = alt (Puffer je Liste) */
     int interp_bsets_nod; /* PERF(TICK-PERF,W125): 1 = freier Satz (Fence fertig) -> erstes Map NO_OVERWRITE statt DISCARD; 0 = DISCARD */
     int interp_gpu_tight; /* PERF(TICK-PERF,W125): T ms > 0 = letzter Tick laenger als T -> interp_gpu_q wirkt mit Grenze 1; 0 = aus */
-    int interp_cockpit_cache; /* W146 GPU-COST: 1 = fuer alle t gleichen BB-Anfang (Cockpit) je Paar einmal zeichnen, in weiteren Zwischenbildern kopieren. 0 = alt */
-    int interp_cockpit_cache_min; /* W146: mindestens N Draws im BB-Anfang, sonst kein Cache (Standard 16) */
     int interp_vb_kv;  /* PERF(PERF-BENCH,W137): Startgroesse der Interp-Tick-VBs in 1024 Vertices (z. B. 1536 = 60 MB je Satz: kein Neuanlegen + Ueberlauf-Tick, wenn die Draws beim Oeffnen des Hangars springen). 0 = alt (1024 = 40 MB) */
     int interp_gpu_q;  /* PERF(TICK-PERF,W125): N = Zwischenbild (Wiedergabe t<1) nur zeigen, wenn die GPU das N-letzte Bild fertig hat, sonst verfaellt es (Spiel-Tick vor Zwischenbild). 0 = alt (immer) */
     int render_thread; /* PERF(RENDER-THREAD,W126): 1 = Zwischenbild-Wiedergaben (interp_fps>0) auf einem eigenen Render-Thread in einen D3D11-Deferred-Context aufzeichnen; der Spiel-Thread fuehrt nur die fertige Command-List aus. 0 = alt (Wiedergabe im Spiel-Thread) */
@@ -688,6 +634,7 @@ typedef struct {
     int rt_scale_dyn_keep; /* PERF(GPU-COST2,W165): 1 = rt_scale_dyn wechselt ohne RT-Neuanlage (Saetze je Faktor, Hilfs-Thread, Hochschalten nur mit Prognose) */
     int warm_gpu_soft;  /* PERF(GPU-COST2,W165): Bits: 1 = Last erst nach warm_gpu_delay ms Ladephase, 2 = erste Last 1/8-Einheit, 4 = Last nach dem Wiederholbild (Standard 1) */
     int warm_gpu_delay; /* PERF(GPU-COST2,W165): Entprellung der Ladephase in ms (nur mit warm_gpu_soft) */
+    int shade_prewarm;    /* FIX(ESC-PRESET-FREEZE,W631): Schatten-Variante (shadow_hq) zur Laufzeit gewechselt -> alle bekannten Shading-Programme parallel vorab in den Shader-Cache uebersetzen (Hilfs-Threads, solange das ESC-Menue offen ist), der Render-Thread laedt sie dann statt sie seriell zu uebersetzen; 1 = an (Standard), 0 = aus (alter Weg) */
     int shade_fast_first; /* PERF(LOC-PERF,W371): kalter Shader-Cache -> erst schnelle Uebersetzung (shade_fast_level), volle im Hilfs-Thread in den Cache; 1 = nur LoC (Standard), 2 = immer, 0 = aus */
     int shade_fast_level; /* PERF(LOC-PERF,W371): 0 = SKIP_OPTIMIZATION (Standard), 1 = OPTIMIZATION_LEVEL0, 2 = LEVEL1 */
     int shade_par_compile; /* PERF(PERF-SPIKE,W318): zweite VS-Variante parallel uebersetzen (kalter Shader-Cache), 0 = nacheinander */
@@ -705,22 +652,6 @@ typedef struct {
     int interp_shot_every; /* Bildfolge alle N Interp-Paare wiederholen (0 = einmal) */
     int interp_shot_max; /* Deckel Bildfolgen (Default 8) */
     int interp_inst; /* FIX(POPIN,W91): 1 = mehrfach gezeichnete Modelle (gleiche Signatur + Eingangsdaten, z. B. Haeuser) dem Vortick-Draw mit kleinstem Bildsprung zuordnen (gegenseitig naechster, eindeutig; sonst exakt), 0 = alt (Reihenfolge -> falsche Instanz, Haeuser poppen in Zwischenbildern) */
-    int interp_zcons; /* FIX(W251 INTERP-GROUND): 1 = exakter Welt-Draw mit Vortick-Partner gleicher Objektraum-Vertices wird per Matrix gelerpt, wenn M_A^-1*M_B zur Kamerabewegung des Ziels passt (gleiche Zwischenkamera, keine Tiefen-Konkurrenz exakt gegen gelerpt); 2 = Versuch Ziel ganz exakt; 0 = alt */
-    int interp_rawzc; /* FIX(W284 INTERP-RAWCHG): exakte Welt-Draws zwischen gelerpten Nachbarn per Kamera-Pruefung lerpen: 1 = "rawchg" (gleiche Signatur, neue Eingangsdaten): passt M_A^-1*M_B zur Kamera (Objekt ruht, Gitter verschoben) -> Matrix-Lerp der Tick-N-Vertices, passt M_A^-1*(T(d)*M_B) (fester Versatz d) -> Vertex-Lerp; 2 = zusaetzlich "nomatch" mit Kandidat gleicher Signatur ohne Vertexzahl (Welt-Test); 0 = alt */
-    int interp_streak; /* FIX(W294 LINE-STREAK): Bits 1 = Kamerabewegung fuer interp_rawzc/interp_zcons nur aus gelerpten Draws mit verschiedenen, nicht affinen Matrizen (P2-/gleiche Matrizen tragen keine Kamera, D = I); 2 = interp_rawzc auch fuer Welt-Draws ohne Tiefenpuffer (Kamera je Renderziel); 4 = "rawlerp" mit Gitter-Versatz (x/z einheitlich >= 0,5, Hoehe frei; Boden-/Meeresgitter neu gelegt) und Welt-Test -> Matrix-Lerp der Tick-N-Vertices wie der rawchg-Nachbar; Standard 7, 0 = alt */
-    int interp_pair; /* W317 INTERP-PAIR: Bits 1 = robuste Zuordnung der Welt-Draws (Kamera-korrigierte Kosten, global eindeutig; bisher exakte ohne Partner mit der Kamera bewegen), 2 = Mehrpass-Gruppen folgen ihrem Leiter (gleiche Matrix N-1); Standard 0 (W317: nicht klar besser, Option) */
-    int interp_selfcopy; /* W347 GHOST: 1 = Selbstkopie eines Render-Ziels (W106-Ring, z. B. Hauptmonitor-RT 512^2) als Interp-Op -> Zwischenbilder sampeln den gelerpten Stand statt der Tick-Kopie (sonst Geisterbild beim Drehen), 0 = alt; nur SB (LoC: loc_interp_copy) */
-    int interp_bbcam; /* W347 GHOST: 1 = exakt gebliebene rawchg-Billboards (Baeume, je Tick zur Kamera gedreht) per Kamera-Drehpunkt paaren und vertex-lerpen (sonst stehen sie beim Drehen im Tick-Takt = Doppelkanten), 0 = alt; nur SB */
-    int interp_pair_diag; /* W317 DIAG: Zensus der Fehlpaarungen (Zeile INTERP pairz je INTERP stat; 2 = auch Einzelzeilen INTERP pzd) */
-    float interp_pair_thr; /* W317: Kostengrenze Welt-Partner (NDC, Kamera-korrigiert; Standard 0,004) */
-    float interp_pair_mov; /* W317: Kostengrenze bewegter Partner (NDC, nur eindeutig; Standard 0,1) */
-    int interp_mode; /* W295 WORLD-REPROJ (Kolben): 0 = Zwischenbilder durch Neuzeichnen aller Draws (Standard), 1 = "reproj": Welt-RT per Tiefe + Bewegung je Draw reprojizieren, Cockpit/HUD wie bisher */
-    float reproj_maxobj; /* W295: Matrix-Bewegung eines Draws, die um mehr als N (NDC je Tick) von der Kamera abweicht, gilt als falsche Instanz -> Kamera (0 = aus) */
-    float reproj_tear; /* W295: Grenze (Pixel bei 512er Welt-RT) fuer gerissene Gitterdreiecke (Verschiebungsunterschied der Ecken) -> Hintergrund-Fuellung */
-    int reproj_opt; /* W295 DIAG: Bit 0 = vorab transformierte 3D-Draws mit eigener Matrix statt Kamera, Bit 1 = sie auch fuer die Kamera-Abstimmung, Bit 2 = Warp mit t = 0 (Vorhersage Tick N-1, Pruefmass), Bit 3 = Vertex-Lerp-Draws nur Kamera, Bit 4 = alle Zwischenbilder mit t = 0,001 (Pruefmass auch fuer das Neuzeichnen), Bit 6 = nur Kamerabewegung (ohne Objektbewegung, ATW-artig), Bit 7 = Kamera ohne Mehrheitsschwelle, Bit 8 = bildfeste weit reichende Matrix-Lerp-Draws bei Kamerabewegung mit Kamera, Bit 9 = dasselbe fuer unveraenderte Draws */
-    int reproj_dframe; /* W295 DIAG: Spiel-Bild-Nr. ab Missionsbeginn (wie pf_from), ab der 6 Ticks lang REPROJ d-Zeilen kommen (0 = Stichprobe bei Kamerabewegung) */
-    int reproj_diag; /* W295 DIAG: 1 = Zaehler je Statistikfenster, 2 = zusaetzlich Bewegungsbild statt Farbe */
-    int interp_pass; /* FIX(POPIN,W91): 1 = Durchgaenge derselben Instanz (gleiches Ziel + Geometrie + Matrix) im Tick gleich behandeln: ist einer exakt, alle exakt (kein Z-Fighting gelerpt gegen exakt in Zwischenbildern), 0 = alt */
     int pf_ring; /* DIAG(POPIN,W91): N = die naechsten N praesentierten Bilder (jedes Present, Spiel- und Zwischenbilder) ab pf_from Spiel-Frames nach Missionsbeginn auf der GPU in einen Ring kopieren (kein CPU-Stall), danach als shots/pf<s>_<i>_<art>.(jpg|bmp) schreiben + Zeilen PF; 0 = aus */
     int pf_mode; /* DIAG(CULL-POPIN,W215): Anker der Bildfolge = Spielmodus [0x2EEA34] (Standard 4 = Mission, 2 = Titel-Demo/Replay) */
     int pf_from; /* DIAG(POPIN,W91): Start der Bildfolge in Spiel-Frames nach Missionsbeginn (Szene 0x2C, mloop=1) */
@@ -734,13 +665,7 @@ typedef struct {
     int rt_interp_fps; /* TEST(PERF-BENCH,W137): mit rt_from_film/rt_from_mission: interp_fps beim Echtzeit-Wechsel setzen (Weg wie Overlay-Bildratenwechsel; Testtakt davor ohne Zwischenbilder), 0 = unveraendert */
     int movie_skip_delay; /* TEST(PERF-BENCH,W137): movie_skip-Tasten erst N Spiel-Frames nach der Filmerkennung (Film-Messfenster), 0 = bisher */
     int interp_eyefix;    /* FIX(W224 LINE-FLICKER): 1 = Zwischenbild-VS nimmt fuer Vertices mit w-Vorzeichenwechsel zwischen Tick N-1 und N die Tick-N-Position (kein Clip-Lerp durch w=0 -> Linie quer durchs Bild); 0 = alt */
-    int interp_hlerp;     /* FIX(W237 LINE-FLICKER2): echte Clip-w je P2-Vertex im RT (Strom dort schon durch w geteilt, w = 1) in einem Nebenpuffer; 1 = W224-Pruefung (w-Wechsel N-1/N -> Tick-N-Lage) mit der echten w, Lerp sonst unveraendert; 2 = zusaetzlich homogener Lerp im Clip-Raum (Versuch, nicht Standard); 0 = alt */
-    int interp_guard;     /* FIX(W265 LINE-GUARD): Dreieck-Waechter im Zwischenbild (Geometry Shader je gelerptem Dreieck, Lagen N-1/N/t): Bit 1 = Flaeche/Kante/Umklappen unplausibel -> ganzes Dreieck in Tick-N-Lage, Bit 2 = ganzes Dreieck bei w-Wechsel eines Vertex in Tick-N-Lage (Versuch), Bit 4 = auch projektiv konsistente Matrix-Lerp-Draws; 0 = aus (Standard, Nutzer-Gegenprobe offen) */
-    int interp_guard_ka;  /* W265: Flaechen-Faktor k_A (Default 4): |A_t| > k_A*max(|A_N-1|,|A_N|) + A_min */
-    int interp_guard_ke;  /* W265: Kanten-Faktor k_E in Zehnteln (Default 20 = 2,0): L_t > k_E*max(L_N-1,L_N) + L_min */
-    int interp_pass_exact; /* FIX(W273 INTERP-RACE): 1 = interp_pass vergleicht Instanzen voll (Ziel, Geometrie, Matrix) statt nur ueber die 16-Bit-Maske mit RTV-Zeiger (Fehltreffer, je Lauf andere Draws exakt); 0 = alt */
     int interp_rhash; /* DIAG(W273 INTERP-RACE): je Zwischenbild-Wiedergabe Pruefsummen der Eingangsdaten loggen (INTERP rhash ...), Bild unveraendert */
-    int interp_guard_diag; /* DIAG(W265): Regel-Maske (1 w-Wechsel, 2 Flaeche, 4 Umklappen, 8 Kante; 15 = alle) - Treffer per Pipeline-Statistik zaehlen (INTERP guard ...), Bild unveraendert */
     int interp_ddrel;     /* DIAG(W251 INTERP-GROUND): R > 0 (mit pf_ring und interp_diag>=3) = Ticks R..R+2 nach Missionsbeginn: INTERP dd-Zeilen + Draw-ID-Bilder des Welt-RT je Zwischenbild (shots/ipid_<f>_<k>.bmp) */
     char interp_ddfile[260]; /* DIAG(W284 INTERP-RAWCHG): Datei mit Ticks (relativ zum Missionsbeginn, je Zeile/Komma) fuer dd-Zeilen + Draw-ID-Bilder wie interp_ddrel (mit pf_ring und interp_diag>=3); leer = aus */
     int interp_eyediag;   /* DIAG(W224): N = hoechstens N Zeilen INTERP eyex (zwischengerechnete Draws mit w-Wechsel einzelner Vertices) + Summen in INTERP stat2; CPU-Kopie der Clip-w je Vertex */
@@ -752,33 +677,41 @@ typedef struct {
     int im_strip_ib; /* W264 DRAW-OPT2: Strip/Fan/Quad-Draws nur mit Quell-Vertices hochladen und ueber festen Indexpuffer (Strip->Liste-Muster) zeichnen; Bit 0 = Draws ohne, Bit 1 = mit Shading-Pfad (3 = alle); 0 = CPU-Expansion zur Liste */
     int im_cb_ring; /* W253 DRAW-OPT: Draw-Konstanten (MVP + has_tex) der Uebergabe in einen Ring (NO_OVERWRITE, Bindung per Versatz), gleiche Folgesaetze ohne Map; 0 = Map DISCARD je Draw */
     int blend_obj_cache; /* W253 DRAW-OPT: Blend-Objekte je Beschreibung in eigener Tabelle (kein CreateBlendState je Blend-Wechsel); 0 = alt */
-    int im_end_reset; /* FIX(EDGE,W64): 1 = End() schliesst den IM-Batch (kein Geister-Wiederholdraw beim naechsten VB-Draw), 0 = alt */
-    int fx_blend_eq; /* FIX(FX-ORIG,W90): 1 = NV2A BLEND_EQUATION (0x350: ADD/SUB/REVSUB/MIN/MAX) + BLEND_COLOR (0x34C) abbilden, 0 = alt (immer ADD, Faktor 1) */
     int clear_xbflags; /* FIX(CLEAR-XB,W101/W177): 1 = Clear-Flags nach Xbox-D3D8 (TARGET 0xF0, Z 0x1, STENCIL 0x2) inkl. Textebenen-Anpassung (W177), 2 = TEST: Xbox-Flags ohne Textebenen-Anpassung (Stand W101, Hilfetext fehlt), 0 = alt (PC-Werte 1/2/4) */
     int fx_shot_gap; /* DIAG(FX-HOLE,W106): Mindestabstand der fx_shots-Bilder in Frames (0 = 15) */
     int fx_census; /* DIAG(FX-HOLE,W106): mit m3d_census>0: die ersten N FXSHOT-Bilder loesen einen Zensus im Folgeframe aus */
     int fx_zfunc; /* FIX(FX-ORIG,W90; Standard 1 seit W101 FRONT-HANGAR): 1 = NV2A DEPTH_FUNC (0x354, GL-Enum) als D3D11-DepthFunc, 0 = alt (immer LESS) */
-    int tex_lockwatch; /* FIX(STARTSEQ-BARS,W98): 1 = per LockRect gesperrte Texturen einmal je Frame voll hashen + bei Aenderung neu laden (Spiel schreibt ueber behaltenen Lock-Zeiger), 0 = alt */
     int fx_alphakill; /* FIX(STARTSEQ-BARS,W98): 1 = Xbox D3DTSS_ALPHAKILL Stufe 0 (Deferred-TSS 0x21A8DC Bit 2, NV2A TEXTURE_CONTROL0.ALPHAKILLEN): Texel-Alpha 0 -> discard (nicht fuer RT-Texturen), 0 = alt */
-    int fx_alphatest; /* FIX(FX-ORIG,W90): 1 = NV2A Alpha-Test (0x300/0x33C/0x340) im IM-Pixelshader (discard), 0 = alt (kein Alpha-Test) */
     int psconst_ab; /* DIAG(ISSUE-LIGHT): 1 = im Screenshot-Bild psconst_store wirkungslos (Ablage 0 wie vorher), Partnerbild +1 wird mitgeschossen -> A/B-Paar aus einem Lauf */
     int psconst_store; /* FIX(ISSUE-LIGHT): 1 = SetPixelShaderConstant legt den Wert wie das XDK-Original (0x2103B5) als ARGB im Geraet ab ([[0x21A8A0]+0x4AC+4*r]), damit D3DDevice_GetPixelShaderConstant (0x20FCD0, nicht gehookt) ihn liefert - Sonder-Material FUN_00023D70/00024410 sichert und stellt C0 (Umgebungslicht) damit wieder her; 0 = alt (Get lieferte 0 -> Umgebungslicht 0 bis zum naechsten Material-Setup) */
-    int ps_mul_c0; /* FIX(LOAD-VT-COLOR,W257): 1 = Standardpfad: Combiner-Muster Farbe = V0 * C0 (1 Stufe, ohne Textur; Drahtgitter-VT im Ladebild/Nachschub-Menue) -> Vertexfarbe mit dem explizit gesetzten C0 (SetPixelShaderConstant roh, unabhaengig von shading, bzw. PSCONSTANT0_0) multiplizieren, 0 = alt (nur V0 -> weiss) */
-    int fx_ps_c0; /* FIX(FX-ORIG,W90): 1 = Standardpfad (shading=0): Combiner-Muster R0=(V0+C0)*T0 (Effekt-PS) -> C0 zur Vertexfarbe addieren, 0 = alt (nur V0*T0) */
     /* W133 REM-FX: Effekt-Remaster-Optionen (Standard 0 = Original, ESC-Seite "Effekte") */
     int fx_soft;          /* weiche Partikel (Rauch/Explosion schneiden Geometrie weich) 0..200 % Staerke */
     int fx_embers;        /* Glut/Funken bei Explosionen/Feuer/Muendungsfeuer 0..200 % Menge/Helligkeit */
     int fx_light;         /* Explosions-Licht auf die Welt (Monitorbild) 0..200 % */
     int fx_light_cockpit; /* Explosions-Licht auf das Cockpit (Nachbearbeitung) 0..200 % */
     int fx_interp;        /* 120 FPS: Effekt-Partikel mit normaler statt strenger Sprunggrenze zwischenrechnen (0/1) */
+    /* W580 SB-FX (Experimental, "SB modern"; Standard 0 = Original, nur Steel Battalion, Wirkung s. render_fx_rem.c) */
+    int tex_aniso;        /* anisotrope Filterung der Welt-Texturen (deckende 3D-Draws in Welt-RTs) 0 = Original, 2..16 = Stufe */
+    int world_ao;         /* Kontaktschatten (SSAO) in der Welt-RT aus deren Tiefe, 0..200 % */
+    int fx_glow;          /* Leuchten (Halo) um Explosionen/Feuer/Muendungsfeuer in der Welt-RT, 0..200 % */
+    int fx_ao_view;       /* DIAG(W580): 1 = nur die Verdeckung zeigen (Welt grau) */
+    /* W589 SB-FX2 (Experimental, "SB modern" Runde 2; Standard 0 = Original, nur SB-Mission, s. render_fx_rem.c) */
+    int fx_plight;        /* Explosions-Punktlicht: Explosionen/Feuer/Muendungsfeuer beleuchten Geometrie im Umkreis (Tiefe), 0..200 % */
+    int monitor_glass;    /* Hauptmonitor Glas-Look (Spiegelung, Vignette) auf der Haupt-Welt-RT, 0..100 % */
+    int shadow_hq;        /* bessere Spielschatten (nur shading=1;shade_shadow=1): 0 = wie shadow_soft, 1 = weich mit Kontakthaertung (PCSS-artig, 16 Abgriffe) */
+    int world_rays;       /* Sonnenstrahlen (Bildraum, Sonnenposition aus dem Sichtbarkeitstest), 0..200 % */
+    int world_hfog;       /* Hoehennebel (Bildraum, Tiefe + Blickhoehe, Nebelfarbe des Spiels), 0..200 % */
+    int fx_haze;          /* Hitzeflimmern hinter Feuer/Explosionen (Verzerrung nahe Quellen), 0..200 % */
+    int world_detail;     /* Feindetail nah (prozedurales Rauschen in Weltkoordinaten, keine Texturpakete), 0..200 % */
+    int sbfx_ab;          /* TEST(W589): Option-Reihe (Bild +0 Original, +k Option k allein, letzte alle), 0 = aus, 2 = Reihe startet bei Leuchtquellen im Bild */
     int fxr_ab;           /* DIAG(REM-FX,W133): N Bildpaare an Explosionen (A Original, B Option, je Paar naechste Option) */
     int fxr_diag;         /* DIAG(REM-FX,W133): 1 = FXR-Zeilen (Glut, Licht, Interp-Zuordnung der Effekt-Draws) */
-    int fx_im_uv; /* FIX(FX-ORIG,W90): 1 = IM-Draws mit Transform-VS (P2) lesen die UV aus dem oT0-Quellregister des Programms (Effekte v3), 0 = alt (Slot 9, Fallback 2) */
     int monitor_fx; /* MONITOR-FX (W105): 1 = Monitor-Effekte wie im Original (Korn/Scanlines = Wash mit normierten UVs, Signalstoerung = Zeilen aus RT-Kopie), 0 = aus (kein Korn, keine Stoerung), 2 = alter Pfad vor W105 (A/B) */
-    int monitor_quality; /* W539 MONITOR-Q (Experimental): Hauptmonitor-Bild 0 = Original (Standard, nichts geaendert), 1 = hochaufgeloest, 2 = hochaufgeloest + scharf, 3 = hochaufgeloest + Bildroehre; Wirkung je Spiel s. render_monq.c */
+    int monitor_quality; /* W539 MONITOR-Q (Experimental): Hauptmonitor-Bild 0 = Original (Standard, nichts geaendert), 1 = hochaufgeloest, 2 = hochaufgeloest + scharf, 3 = hochaufgeloest + Bildroehre, 4 = klare Bildroehre (W646, nur SB; LoC wie 1); Wirkung je Spiel s. render_monq.c */
+    int monitor_sharp; /* W676 MONQ-SHARP (Experimental): 1 = Fokus-Unschaerfe des Monitorbilds in jeder Stufe aus (wirksamer Wert, world_focus bleibt), 0 = wie die Stufe (Standard); Regel sb_monq_sharp.h */
     int monitor_grain; /* MONITOR-FX (W105): Staerke Korn/Scanlines 0..100 % (100 = Original) */
+    int monitor_grain_clock; /* W683 GRAIN-CLOCK (Experimental): Korn-Takt des Monitorbilds mit Zwischenbildern 0 = je angezeigtem Bild (Standard, W678), 1 = Spieltakt (SB 30 Hz, LoC 20 Hz, wie vor W678); Werte ausserhalb auf 0..1 begrenzt; Regel render_interp_grain.h, wirkt sofort */
     int monitor_glitch; /* MONITOR-FX (W105): Staerke Signalstoerung (Zeilen-Zittern, Rausch-Spitzen) 0..100 % (100 = Original) */
-    int shade_mfx; /* FIX(SHADE-FX,W121, nur shading=1): 1 = Korn-Wash der Monitore (render_mfx) auch im Shading-Pfad mit normierten UVs (keine Texel-Skala 1/128 -> sonst glatter Schleier statt Korn), 0 = alt */
     int world_fog;      /* SHADE-FX (W121, nur shading=1): Nebelstaerke der Aussenwelt 0..100 % (100 = Original) */
     int world_contrast; /* SHADE-FX (W121, nur shading=1): Kontrast der Welt-RTs 50..200 % (100 = Original) */
     int world_gamma;    /* SHADE-FX (W121, nur shading=1): Gamma der Welt-RTs 50..200 % (Exponent v/100, 100 = Original) */
@@ -787,8 +720,6 @@ typedef struct {
     int cockpit_glow;   /* SHADE-FX (W121): Leuchten heller Cockpit-Pixel (Lampen/LEDs/Anzeigen) 0..100 % (0 = Original) */
     int cockpit_spill;  /* SHADE-FX (W121): Licht-Abstrahlen auf die Umgebung 0..100 % (0 = Original) */
     int cockpit_light;  /* SHADE-FX (W121): Helligkeit unbeleuchteter Cockpit-Flaechen 30..100 % (100 = Original) */
-    int shade_live_reset; /* FIX(SHADE-FX,W121): 1 = wechselt shading zur Laufzeit, kleine RTs (<= 64², Bloom-Akkumulatoren) leeren (sonst Bloom-Rest des anderen Pfads), 0 = alt */
-    int vis_query_live; /* FIX(SHADE-FX,W121): 1 = vis_query-Hooks nachinstallieren, sobald Shading zur Laufzeit (ESC-Menue) eingeschaltet wird (sonst Dauerblendung = Hangar/Welt ueberbelichtet), 0 = alt (nur beim Start) */
     int world_focus;    /* SHADE-FX (W121/2, nur shading=1): Rand-/Fokus-Unschaerfe der Monitor-Komposition 0..100 % (Maske der 200²-Unschaerfe-RT, 100 = Original, 0 = ueberall scharf) */
     int world_exposure; /* SHADE-FX (W121/2, nur shading=1): Belichtung der Aussenwelt 25..400 % (100 = Original), vor der Klemmung */
     int tonemap;        /* SHADE-FX (W121/2, nur shading=1): Tonemapping Aussenwelt 0 = aus (Original), 1 = Reinhard, 2 = ACES-aehnlich */
@@ -797,6 +728,16 @@ typedef struct {
     int light_cockpit;  /* SHADE-FX (W121/2, nur shading=1): Licht-Intensitaet Cockpit 0..200 % (3D-Draws in den BB ohne Nebel, ohne Monitor-RT, 100 = Original) */
     /* W131 SHADER-OPT2 (Standard = Original/aus) */
     int aa_mode;        /* SHADER-OPT2 (W131): Kantenglaettung 0 = aus (Original), 1 = FXAA Endbild (Mission), 2 = FXAA Welt-RT (nur shading=1, beim Lesen), 3 = beides */
+    /* W592 EDGE-AA (Standard = Original/aus; aa_mode Bit 4 = SMAA Endbild) */
+    int gfx_msaa_rev;   /* W599 LOC-ENH-MSAA: [render] gfx_msaa_rev in user_loc.cfg (fehlt = Enhanced/Vivid ohne eigenen MSAA-Wert bekommt 4x zur Laufzeit) */
+    int aa_msaa;        /* W592: MSAA-Stufe 0 = aus (Original), 2/4/8 Samples fuer Welt-RTs (Monitore) und Backbuffer (Cockpit, LoC-Welt) */
+    int sb_quickstart;  /* W600: 1 = ESC-Menue zeigt Quick start (Standard 0 = ausgeblendet) */
+    int aa_msaa_scope;  /* W592: Bit 0 = Welt-/Monitor-RTs, Bit 1 = Backbuffer (Standard 3) */
+    int aa_a2c;         /* W592: Alpha-to-Coverage fuer ausgestanzte Texturen (Alpha-Test), nur mit aa_msaa > 0 (Standard 1) */
+    int aa_ss;          /* W592: interne Aufloesung der Welt-/Monitor-RTs in Prozent auf rt_scale (100 = aus, 150, 200), mit Mip-Kette (sauberes Verkleinern) */
+    int aa_bbsync;      /* W592: mit Zwischenbildern am Present alle beschriebenen MSAA-Zwillinge aus dem aufgeloesten Bild nachladen (interp_verify bitgleich), Standard 1 */
+    int aa_diag;        /* DIAG(W592): AA-Zwillinge/Aufloesungen/Ladevorgaenge je 600 Bilder ins Log */
+    int aa_ab;          /* TEST(W592): 1 = je Screenshot-Zeitpunkt Bildfolge Original/FXAA/SMAA/MSAA2/4/8/alle im selben Lauf, 3 = dasselbe mit je zwei Bildern (Differenzbild in Bewegung), 4 = je vier Bilder (LoC), 2 = Kostenmessung (Option wechselt alle 600 Bilder), Standard 0 */
     int ssao;           /* SHADER-OPT2 (W131): Umgebungsverdeckung 0..100 % (0 = aus/Original), Bildraum aus der Backbuffer-Tiefe (Cockpit/3D im BB, nur Mission) */
     int color_sat;      /* SHADER-OPT2 (W131): Saettigung 0..200 % (100 = Original), Endbild Mission */
     int color_temp;     /* SHADER-OPT2 (W131): Farbtemperatur -100..100 (0 = Original, + = waermer) */
@@ -815,12 +756,10 @@ typedef struct {
     int mfx_diag; /* DIAG(MONITOR-FX,W105): 1 = MFX-Zeilen (Wash/Zeilen-Draws, Stoerpegel 1x/300 Bilder) */
     int mfx_ab; /* DIAG(MONITOR-FX,W105): 1 = Screenshot-Bild mit altem Pfad, Partnerbild (+1) mit monitor_fx (Bildpaare aus einem Lauf, wie shade_ab) */
     int mfx_shots; /* DIAG(MONITOR-FX,W105): N > 0 = bis zu N Ausloesungen in Wash-/Zeilen-Bildern (Zeilen-Bild 2/40/120, jedes 400. Wash-Bild ab 30): ohne mfx_ab 3 Folgebilder, mit mfx_ab Paar alt (p+1) / neu (p+2) */
-    int shade_texskip; /* FIX(SHADE-BLOOM,W112, nur shading=1): 1 = Tiefenformate (0x2A..0x31, Schattenpuffer) auf Stufe 1..3 nicht als Farbtextur laden (Fehlversuche verbrauchten das Upload-Budget, Bodentextur fehlte); 0 = alt */
     int vis_query;     /* FIX(SHADE-M2,W117): NV2A-Sichtbarkeitstest (Begin/EndVisibilityTest, GetVisibilityTestResult) als D3D11-Occlusion-Query; 1 = nur mit shading=1 (Standard, shading=0 bitgleich), 2 = immer, 0 = alt (Ergebnis immer 1 = "sichtbar") */
     int vis_query_all; /* W117 vis_query: 0 = nur Sonnentests 0x3FFE/0x3FFF echt, 2 = Sonne + Licht-Flares 0x3EFE..0x3FFD (W304 FLARE-OCCL, Standard), 1 = alle Indizes (zusaetzlich Objekt-Occlusion-Culling FUN_00025580/00025840) */
     int vis_zfar;      /* W477 SB-SUN-WHITEOUT: 1 = vortransformierter Testpunkt (P2-Punkt im Sichtbarkeitstest, Tiefentest LESS/LEQUAL/EQUAL) mit z > 1 wird nicht gezeichnet -> Ergebnis 0 wie NV2A (Standard); 0 = alt (D3D11-Tiefenclipping, AMD-Treiber zaehlen ihn sichtbar); 2 = TEST: z auf 1 klemmen (AMD-Verhalten nachstellen) */
     int vis_ztest;     /* W304 FLARE-OCCL: 1 = Punkt-Draws im Sichtbarkeitstest (Sonne, Flares; P2-Pixel ins Welt-RT) mit dem Tiefentest des Spiels wie NV2A (Standard), 0 = alt (RHW ohne Tiefentest -> verdeckt zaehlt als sichtbar) */
-    int p2_ztest;      /* W313 P2-ZTEST: 1 = P2-Draws (VS-Programm Clip/Tail, Bildschirm-Pixel rhw=1) in Spiel-RTs mit Tiefenflaeche bekommen den Tiefenzustand des Spiels (ZENABLE-Spiegel, ZFUNC, Tiefenmaske) wie die NV2A; 0 = alt (RHW ohne Tiefentest) */
     int line_scale;    /* FIX(ISSUE-EMP,W352): 1 = Linien-Primitive in Spiel-RTs mit Render-Skalierung (rt_scale/auto >= 1,5) per Geometry Shader 1 Xbox-Pixel breit wie die NV2A (Funken-/Fallen-/EMP-Linien, Monitor-Stoerzeilen); 0 = alt (1 physisches Pixel, bei Faktor N nur ~1/N Deckung) */
     int loc_line_bb;   /* FIX(W381,#59): 1 = LoC-Linien im Backbuffer (Welt-Effekte: Funken/Explosionen) bei Bildhoehe >= 1,5 x Framebuffer per Band-GS 1 Xbox-Pixel breit wie die NV2A; 0 = alt (1 physisches Pixel). Nur LoC-Profil */
     int specmat_diag;  /* DIAG(ISSUE36): 1 = C0-Wiederherstellung nach Sonder-Material-Draws (Aufrufer 0x241C7) je Bild zaehlen (SPECMAT-Zeilen), Belegbild beim ersten Treffer */
@@ -836,10 +775,7 @@ typedef struct {
     int fx_shots; /* DIAG(FX-ORIG,W90): mit fx_diag>=1: Client-Bild in bis zu N Frames mit Effekt-PS (V0+C0)*T0 (Abstand >= 15 Frames), 0 = aus */ /* DIAG(FX-ORIG,W90): 1 = Effekt-Draws (geblendet ohne Z-Schreiben/additiv/Alpha-Test/Punkte) je Zustand + NV-RenderStates (FXKEY/FXSUM/FXNV), 2 = alle Missions-Draws */
     int drawdrop_diag; /* DIAG(COCKPIT,W60): 1 = verworfene VB-Draws (vor dem Zensus) + SetVertexShader(0) zaehlen/loggen (DRAWDROP/DDSUM/DRAWCALL-Zeilen) */
     int label_diag; /* DIAG(HUD-LABEL,W153): 1 = LABEL-Zeilen (Etikett-Zeile, Text, Pos, Breite, Ausweich-Entscheid) in Screenshot-Bildern */
-    int mon_dummy_nodepth; /* FIX(MONITORVIEW,W36): 1 = Tiefenpass auf Dummy-Surface (Data=0) schreibt keine BB-Tiefe (keine schwarzen Loecher) */
-    int mon_color_default; /* FIX(MONITORVIEW,W36): 1 = IM-Farbkanal ohne Color-Call + Rohwert>1.0 -> Weiss (statt stale Gelb) */
     int vsh_dump; /* DIAG(VSH2D,W38): 1 = Vertex-Shader-Mikrocode je Handle einmal dumpen (VSH-Zeilen) */
-    int vsh_emul; /* FIX(VSH2D,W38): 1 = oPos per VSH-Emulation (Kompositions-Draws: Welt auf Monitor), 0 = alter Pfad */
     int xbox_transform;
     int vsconst_mirror; /* W25: 1 = VSConst-Hooks replizieren CPU-Spiegel 0x21BCA8 (Xbox-Semantik), 0 = No-Op (alt) */
     int m3d_vs_mvp; /* W25: 1 = 3D-MVP aus VS-Konstanten c98-c101 (pro-Draw-WVP des Spiels) + Hor+ */ /* W25-TEST: 1 = 3D-World=Identitaet (Spiel setzt World nur via VS-Konstanten) */ /* W25: 1 = Xbox-Transform-States (VIEW=0/PROJ=1/WORLD=6-9), 0 = PC-Enum (alt, traf nie) */
@@ -857,6 +793,7 @@ typedef struct {
     int hd_cache_mb;   /* Grenze Ersatz-Textur-Cache in MB (VRAM), Default 1024 */
     int hd_cpu_nohash; /* PERF(FILM-FPS,W123): 1 = per CPU beschriebene Texturen (Film) ohne Inhalts-Hash (nie ersetzt/gedumpt), 0 = alt */
     int hd_zero_skip;  /* W288 PACK-ZERO-TEX: 1 = Textur, deren Mip 0 nur Null-Bytes enthaelt, nie per Pack ersetzen und nie dumpen; 0 = alt */
+    int pack_texfilt;  /* W593 PACK-HUD-CRISP: 1 = Ersatz-Texturen aus Texturpaketen immer linear mit Mips filtern (auch wo das Spiel POINT bzw. MIP NONE setzt, LoC-Sampler), Original-Texturen unveraendert; 0 = Filter des Spiels */
     int hd_manual;     /* W113: 1 = textures/manual/<hash>.dds (Text-Rekonstruktion) hat Vorrang vor x2/x4/Auswahl (ausser Wahl "orig"); 0 = ignorieren */
     int tex_dump;      /* DIAG(REM-FRAME,W103): 1 = jede neue Textur als PNG + index.json nach <remaster_dir>/dump */
     char remaster_dir[512]; /* leer = auto (<Repo-Wurzel mit poc-native>/remaster) */
@@ -868,8 +805,9 @@ typedef struct {
     /* [overlay] (W118 REM-OVERLAY, sb_overlay.c) */
     int overlay;                /* 1 = ESC oeffnet das Einstellungs-Overlay (Spieler-Standard), 0 = aus (ESC wie bisher) */
     int overlay_scheme;         /* W564b: Farbschema 0 = Default, 1 PRF, 2 HSD, 3 RB, 4 JAR, 5 Auto (LoC: Menuefarbe des Spiels) */
-    int overlay_skin;           /* W564 OVERLAY-SKIN: 0 = Steelbound (Standard), 1 = Steel Battalion (Spielstil), 2 = Chromatic (gruen); F2/F3/Netzpanel bleiben immer gleich */
-    char overlay_test[1024];    /* TEST(W118): Skript "<bild>:<aktion>,..." -> PostMessage an das eigene Fenster (leer = aus) */
+    int overlay_skin;           /* W564 OVERLAY-SKIN: 0 = Steelbound (Standard), 1 = Steel Battalion (Spielstil), 2 = Chromatic (gruen); F2/F3/Netzpanel bleiben immer gleich. W612: 1 heisst jetzt "Original game" (Wert bleibt) */
+    int overlay_sfx;            /* W612 SKIN-AUTHENTIC: 1 = Menuetoene der Spieldisc (Bewegen/Wert/Bestaetigen/Zurueck) im Stil "Original game" (Standard), 0 = still */
+    char overlay_test[4096];    /* TEST(W118; W631: 1024 -> 4096 fuer 100 Preset-Wechsel je Lauf): Skript "<bild>:<aktion>,..." -> PostMessage an das eigene Fenster (leer = aus) */
     char overlay_test_child[400]; /* TEST(W590): overlay_test fuer das Kind nach einem Client-Neustart (leer = Kind ohne Skript wie bisher) */
     char input_hold_test[64];   /* TEST(W423): ab Bild 0 gehaltene synthetische Eingabe: "esc" | "pause" (Tastatur, Wiederholmeldungen ans eigene Fenster) bzw. "pad:<hex>" (Test-Pad, input_test_hook); leer = aus */
     char overlay_save_path[512]; /* "Als Standard speichern": Ziel (leer = user.cfg neben sb_native.cfg bzw. SB_USER_CFG) */
@@ -878,7 +816,8 @@ typedef struct {
     int pause_net;              /* W357 LOC-PAUSE-NET: 0 = aus (Pause wie bisher), 1 = im LoC-Netzspiel kein Anhalten (Standard), 2 = TEST: immer wie im Netzspiel */
     int menu_pause;             /* 1 = offenes ESC-Menue pausiert das Spiel (Spieler-Standard), 0 = Spiel laeuft dahinter weiter (Live-Vorschau) */
     int keep_display_on;        /* #113: 1 = SetThreadExecutionState(ES_CONTINUOUS|ES_DISPLAY_REQUIRED|ES_SYSTEM_REQUIRED) solange der Client laeuft (nicht bei unsichtbaren Testlaeufen), 0 = aus */
-    int esc_debug;              /* W291 ESC-REWORK: 1 = ESC-Gruppe "Debug" (Drahtgitter, Vaporwave, Sonnentest, Vergleich B) zeigen; der Launcher setzt es je Start aus alpha_tools, Standard 0 */
+    int esc_debug;              /* W291 ESC-REWORK: 1 = ESC-Gruppe "Debug" (Drahtgitter, Vaporwave, Sonnentest, Vergleich B) zeigen; der Launcher setzt es je Start aus alpha_tools, Standard 0 (W633: nur zusammen mit esc_advanced=1) */
+    int esc_advanced;           /* W633 ESC-SIMPLE (#164): 0 = schlankes ESC-Menue (Grafik-Preset + Vivid, Anzeige, Ton, Steuerung; Aenderungen landen beim Verlassen automatisch in user.cfg), 1 = bisherige Gruppen mit allen Feinreglern, Debug/Spass-Effekten und "Als Standard speichern" (versteckter Tester-Schalter, nur per cfg-Eintrag), Standard 0 */
     int pause_live;             /* W193 PAUSE-LIVE: 1 = Standbild der Pause aus der FPS-INTERP-Aufzeichnung mit den aktuellen Einstellungen neu zeichnen, 0 = W188 (Kopie) */
     char menu_peek_key[16];     /* W193: Taste "Menue kurz ausblenden" (gedrueckt halten), Tastenname wie in Profilen; leer/OFF = aus */
     int orig_hint;              /* W278 ORIG-FLAG: 1 = beim Start kurz einblenden, wenn experimentelle Grafik aktiv ist (Spieler: Launcher/sb_player.cfg), 0 = aus (Code-/Test-Standard) */
@@ -905,7 +844,6 @@ typedef struct {
     int photo_cine_diag;        /* DIAG(W428): Bit 1 = Zeile je ausgelassenem Draw (begrenzt), Bit 2 = zusaetzlich alle P2-Draws (Vertex-Programm) im Welt-RT auslassen (Test); 0 = aus */
     int photo_fx;               /* W559 SHOT-POSTFX: 1 = Schnell-Screenshot/Foto wie auf dem Bildschirm (Endbild-Nachbearbeitung: Leuchten, Licht, Farbe, FXAA, Raender ...; Standard), 0 = sauber (vor der Nachbearbeitung, wie bis 0.6.x) */
     int photo_test_ref;         /* TEST(W559): zu jeder Aufnahme in der Pause das gezeigte Bild desselben Pausenbilds als shots/w559ref_NN (Vergleich "wie PrtScn"); Standard 0 */
-    int save_delete_fix;        /* W433 REPLAY-DELETE: 1 = NtCreateFile/NtOpenFile beachten RootDirectory (Ordner-Handle + relativer Name, XAPI XDeleteSaveGame), Loeschen beim Schliessen auch fuer Ordner, nur im Spiel-Laufwerk (Standard); 0 = alt */
     int save_delete_selftest;   /* DIAG(W433): Selbsttest Spielstand-Ordner loeschen wie XDeleteSaveGame (synthetischer Ordner unter UDATA, vor dem Spiel) */
     int replay_label;           /* W290: 1 = REPLAY-Schriftzug der Wiedergabe zeigen (Original, Standard), 0 = weglassen (live, Foto, Video) */
     int replay_logo;            /* W290: 1 = Spiel-Logo der Wiedergabe zeigen (Original, Standard), 0 = weglassen */
@@ -938,7 +876,6 @@ typedef struct {
     int ip_cb_ring;             /* PERF(PERF-M2,W174): 1 = Zwischenbild-Wiedergabe schreibt alle Draw-Konstanten (b0/b1) einmal je Wiedergabe in einen Ring-Puffer und bindet sie per Versatz (*SetConstantBuffers1) statt Map(DISCARD) je Draw; gleiche Bytes. Standard 1 (W174) */
     int ip_vb_gpu;              /* PERF(PERF-M2,W174): Bits 1 = Tick-VB am Swap in einen GPU-Puffer (DEFAULT) kopieren und die Wiedergabe daraus lesen; 2 = ebenso Stream 2/Roh-Eingaenge (rqx) des Shading-Pfads. Standard 3 (W174), 0 = alt */
     int ip_gdiag;               /* DIAG(PERF-M2,W174): N > 0 = jede N-te Zwischenbild-Wiedergabe GPU-Zeit (Timestamps um Wiedergabe/Command-List) + Zaehler je Wiedergabe -> runs/<tag>/ipgpu.csv, Zeile IPGPU */
-    int ip_ablate;              /* DIAG(PERF-M2,W174): Varianten im Wechsel je Wiedergabe (Bild veraendert!): 1 Viewport 1x1, 2 max. 3 Vertices je Draw, 4 keine Konstanten-Maps, 8 keine Draws, 16 Ring (wie ip_cb_ring), 32 GPU-VB (braucht ip_vb_gpu), 64 Ring+GPU-VB */
     int pd_gw_nopri;            /* PERF(PERF-TICK,W168): 1 = GPU-Warten des Takt-Threads pollt die Sperre ohne Vortritt (Spiel-Thread weicht nicht alle 0,25 ms) */
     int ctx_wait_diag;          /* DIAG(PERF-TICK,W168): 1 = Zeile CTXWAIT (Spiel-Thread wartet auf ctx_lock, Haltezeit Takt-Thread) */        /* DIAG(PERF-TICK,W168): perf_prof=2 - Schwelle schwerer Tick (ms, 0 = 28) fuer PERFPROF3 */
     int perf_blk;               /* DIAG(TICK-PERF,W125): 1 = Zeitmesser um Blockier-Kandidaten (Zeile TICKBLK, mit perf_log) */
@@ -1018,25 +955,46 @@ typedef struct {
     int loc_shadow_dup_test;    /* TEST: ab Spiel-Bild N einmal den Feldzustand nachstellen (lebender 1800^2-Puffer wird "fruehere Szene", neuer Eintrag dahinter); 0 = aus */
     /* W518 ISSUE-111, nur LoC */
     int loc_ui2d;               /* FIX: Draws mit LoC-UI-Programm (einziger oPos-Schrieb MAD v0*cS+cO, keine Matrix) immer 2D, auch ausserhalb -64..704 x -64..544 (gezoomte Einsatzkarte im Menue); 0 = alt (Bereichs-Heuristik), Standard 1 */
-    int loc_ui2d_xform;         /* W546 (GitHub #137): 1 = LoC-Menue-Programme (ui2d) mit ihrer Skala/Versatz c[47]/c[48] in den
-                                 * 720er-Raum (x = (v0*cS + cO) / Supersampling), wie die Xbox; 0 = Rohposition wie bis 0.6.4 */
     int loc_menu_bg;            /* W518b MENUBG: 1 = bildfuellende ui2d-Hintergrundebene (x auf beiden Seiten ueber -64..704, Verbindungs-/Pilotenmenue) sichtbar (Standard); 0 = alte Bereichsgrenze (unsichtbar wie vor W518); die gezoomte Karte bleibt immer 2D */
-    int loc_zenable;            /* FIX(ISSUE131,W549): 1 = D3DRS_ZENABLE = FALSE des Spiels gilt (kein Tiefentest/-schreiben, Hexagone und Rundentext der Kampagnenkarte ueber der Insel); 0 = alt (jeder 3D-Draw mit Tiefentest), nur LoC */
-    int loc_audio_fpos;         /* FIX(ISSUE145,W568): 1 = Abspielkopf der Puffer-Stimmen im Mischer in double (lange Wellen wie der Sheepdog-Motor E07 behalten ihre Tonhoehe; float rundete den Schritt ab 2^17 Frames auf 1/64 -> +20 Cent alle 4,8 s im Leerlauf); 0 = alt (float), nur LoC */
-    int loc_ui2d_bbtex;         /* FIX(ISSUE99,W549): 1 = ui2d-Draws (LoC-UI-Programm, 640er-Raum) nie als Komposition im 1440er-Puffer werten, auch wenn die Backbuffer-Kopie noch als Textur gebunden ist (Kaesten im WEAPON-SETTING-Menue); 0 = alt (halbe Breite) */
 
     /* W519 STALLHOLD (#122), nur LoC online (Treffpunkt + eigener Transport) */
     int loc_stall_hold;         /* FIX: Stillstand im Spielstrom eines Mitspielers bis zu N s halten, solange der Transport nur einen Stau sieht (kein Abgang gemeldet), statt ihn nach der Original-Grenze (~10 s) zu entfernen; 0 = aus (Original), Standard 60, Bereich 15..120 */
 
+    /* W579 SB-ATMOS: Stage-Licht-Daten (sb_stage.c) */
+    char stage_dir[260];        /* [stage] Ordner mit eigenen Stage-Dateien (STGDATnn.STG SB, std*.stg LoC): liegt dort eine Datei gleichen Namens, liest das Spiel sie statt der Original-Datei; leer = aus (Original, Standard) */
+    char stage_ab[1024];        /* TEST(W579) [stage] Variantenordner "a|b|c" (max. 8): je Screenshot +0 Original, +2k Variante k (Licht-/Nebelfelder live in die Spiel-Globals, Bild shot_<f>_s<k>); leer = aus */
     /* W577 NET-JITTER (#155), nur LoC-Lockstep mit loc_ls_arbiter=1 */
     int loc_ls_catchup;         /* FIX: Tempo beim Aufholen in Prozent (Original @0x1D232 = 200 = zwei Schritte je Bild); 110..200, Standard 125 (jedes vierte Bild ein Zusatzschritt); nur lokales Tempo, Simulation unveraendert */
     int loc_ls_calm;            /* FIX: 1 = Stau-Zusatzrahmen erst ab zwei getrennten Stau-Phasen in 30 s (eine einzelne Spitze hebt den Puffer nicht mehr an und laesst ihn nicht schwingen, wiederkehrende Spitzen und Verlust wie bisher); 0 = alt (eine Phase mit >= 3 Stau-Bildern reicht) */
+    /* W613 LS-INSTANT-LOOK (nur LoC-Lockstep, nur Anzeige) */
+    int loc_ls_instant_look;    /* [loc] Experimental: 1 = im Lockstep Sicht/Kopf und Fadenkreuz bzw. Zielarm sofort zur eigenen Eingabe zeichnen (eigene, schon gesendete, noch nicht verrechnete Saetze aus dem eigenen Ring mit dem W376-Gesetz; wirkt mit loc_local_aim und Zwischenbildern); Simulation unveraendert; Standard 1 (Nutzerentscheid 29.11.), 0 = aus */
+    int loc_ls_il_settle;       /* [loc] W613: Nachfuehren bei Abweichung Vorgriff <-> Simulation (Puffer-Absenkung, Zustandswechsel): Rest je Tick in Prozent (0..90, Standard 60 = nach 5 Ticks ~8 %); 0 = sofort (Sprung) */
+
+    /* W601 BOOMBOX-OWN (#159): eigene Musik auf der BOOM BOX ([audio], Experimental, Standard aus) */
+    int boombox_own;            /* 1 = eigene Musik aus der Bibliothek (SB: 8 Kassetten BGM20..27 der BOOM BOX; LoC: Xbox-Soundtracks im Boom-Box-Menue, XAPI-ST.DB im HLE); 0 = Original-Tapes (Standard) */
+    int boombox_radio;          /* 1 = VT-Radio-Klangfilter (Bandpass 300 Hz..4 kHz, leichte Saettigung) auf eigener Musik; 0 = unveraendert (Standard) */
+    int boombox_test;           /* DIAG/TEST: SB 1..8 = Kassette der BOOM BOX je Bild vorwaehlen (Missionsbeginn spielt sie), LoC 1 = Einsatz-Soundtrack mit den eigenen Liedern vorbelegen (wie loc_wma_demo); 0 = aus */
+    char boombox_lib[520];      /* Bibliothek (UTF-8-Pfad); leer = <Datenordner>\music\boombox.txt */
+    char boombox_cache[520];    /* Zwischenspeicher (SB-Kassetten als WAV, LoC-ST.DB); leer = <Datenordner>\music\cache */
+    /* W595 VIEW-DIST: Sichtweite/Nebel/Sonne als Experimental-Regler (sb_view.c, Rechnung sb_view_calc.h) */
+    int view_dist;              /* [render] Sichtweite in % des Originals (Fernebene, Nebenkamera, Zellenkarte bzw. LoC-Sichtgrenze und Nebel gemeinsam); 100 = Original (Standard), bis Maximum sicher je Spiel (SB 150 = 345u, ueber 130 mit Kartenversatz W614; LoC s. sb_view_calc.h); LoC nur in Arcade-Lobbys/ohne Netz, sonst Original */
+    int view_fog;               /* [render] Nebel-Ende in % der Sichtweite (dort deckt der Nebel ganz); 0 = Auto (Original-Verhaeltnis, mit der Sichtweite skaliert, Standard), 30..200 */
+    int sun_azim;               /* [render] Sonnenrichtung (Azimut) als Versatz in Grad -180..180, 0 = Original (Standard); nur Steel Battalion, Licht/Schatten/Sonne wandern gemeinsam */
+    int sun_elev;               /* [render] Sonnenhoehe in % der Original-Elevation 50..150, 100 = Original (Standard); nur Steel Battalion */
+    int view_census;            /* DIAG(W595): mit stage_ab + m3d_census: Draw-Zensus genau in den Variantenbildern (Original-Bild + Varianten, max. 5 Bilder) */
+    char view_ab[48];           /* TEST(W595): Sichtweiten-Varianten "113|130|130f100" (bis 4; "f<n>" = view_fog): je Screenshot +0 Einstellung, Bild +2k Variante k als shot_<f>_v<k> (SB und LoC) */
+    int view_skyfix;            /* FIX(W595): 1 = bei Sichtweite > 100 % zeichnet die Himmelskuppel mitskaliert (Standard); 0 = alt (DIAG, Kuppel bleibt bei Original-Groesse) */
+    int view_map_force;         /* TEST(W614): 1 = Kartenversatz der Sicht-Zellenkarte schon ab Sichtweite > 100 % (Gegenprobe: Bild muss gleich bleiben); 2 = zusaetzlich DIAG-Vergleich mit der Karte ohne Versatz (Log VIEWMAP-DIAG, nur rtt_rb_sync=2); 0 = nur ueber 130 % (Standard) */
+    int bh_diag;                /* DIAG(W625 #169): alle N Spiel-Presents Mittelwerte der Bloom-Ziele (Spielziel, Schatten, R6-Historie H/G/E) zuruecklesen, Zeile BHDIAG; 0 = aus (Standard) */
 } hcfg_t;
 
 extern hcfg_t g_cfg;
 /* FIX(TEX-WHITE-AMD,W315) host_hi_addr: Obergrenze gueltiger Host-Adressen im 32-Bit-Prozess
  * (/LARGEADDRESSAWARE: Nutzeradressraum bis 4 GB; vorher pauschal 2 GB). */
 #define SB_HOST_LIM() (g_cfg.host_hi_addr ? 0xFFFE0000u : 0x80000000u)
+/* W646 MONQ-CLEAR: Stufen von monitor_quality (0..SB_MONQ_MAX); 4 = klare Bildroehre (render_monq.c) */
+#define SB_MONQ_CLEAR 4
+#define SB_MONQ_MAX 4
 
 
 void hcfg_defaults(void);

@@ -664,6 +664,28 @@ int key_down(int vk)
     return 0;
 }
 
+/* W634 LOC-LS-DIRECT: wie key_down, aber ohne Nebenwirkung (kein Parsen, kein Aufnahme-Merker, keine Logzeile) - fuer die
+ * Vorschau je Bild im Render-Thread. Testfolge: dieselben Slots zum jetzigen Frame; sonst Fenster-Tasten (imsg_key_peek)
+ * bzw. GetAsyncKeyState mit denselben Sperren (Fokus, Overlay, Chatzeile). */
+int key_peek(int vk)
+{
+    int i, n = g_replay_n;
+    unsigned f = g_frames;
+    if (n < 0) return 0; /* Testfolge noch nicht gelesen: nichts (der Poll entscheidet) */
+    if (loc_chat_typing()) return 0;
+    if (n == 0 && !g_cfg.replay_steps[0] && !g_cfg.movie_skip) {
+        int down = g_cfg.input_source == 1 ? imsg_key_peek(vk) : ((GetAsyncKeyState(vk) & 0x8000) != 0);
+        if (down && g_cfg.input_focus_only && !imouse_has_focus()) down = 0;
+        if (down && g_cfg.overlay && sb_ovl_input_blocked()) down = 0;
+        return down;
+    }
+    if (n > REPLAY_MAX) n = REPLAY_MAX;
+    for (i = 0; i < n; i++) {
+        if (vk == g_replay[i].vk && (int)f >= g_replay[i].start && (int)f < g_replay[i].start + g_replay[i].len) return 1;
+    }
+    return 0;
+}
+
 /* W59 aimat-Ziel-Bot: Zielhebel geregelt auf Entity g_aimat_idx (Testpfad).
  * Missions-Kette (Disasm): FUN_00037290 liest Aim per 48CF0(1,0,18/19) ->
  * [0x356E1C] = OutX*[0x260384] (Gier-Offset rad), [0x356D38] = OutY*

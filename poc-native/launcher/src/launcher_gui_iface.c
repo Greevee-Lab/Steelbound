@@ -1,5 +1,5 @@
 /* launcher_gui_iface.c - W573 LAUNCHER-TIDY: Seiten "Interface" (Overlay-Stil, Farbschema, kleine Vorschau) und
- * "Tools" (Werkzeug-Karten, vorerst nur LoC mit dem Abzeichen-Editor).
+ * "Tools" (Werkzeug-Karten, vorerst nur LoC mit dem Abzeichen-Editor); W666: Seite "Extras" (nur SB, unten).
  *
  * Die Vorschau zeichnet ein Mini-ESC-Menue und einen Hinweis-Toast mit denselben Farb- und Schriftwerten wie der Client:
  * Tabellen, Farbschemata und scheme_apply kommen aus harness/src/overlay_theme_tab.h (gemeinsam mit overlay_theme.c),
@@ -8,6 +8,7 @@
 #include "launcher_gui_int.h"
 #include "overlay_style.h"
 #include "overlay_theme_tab.h"
+#include "sb_retro_gb.h" /* W673: Farbabbildung Game-Boy-Look (wie der Client) */
 
 /* ------------------------------------------------------------------ Interface */
 
@@ -31,8 +32,13 @@ static const ovs_theme_t *if_theme(int sk, int loc, int sch, ovs_theme_t *buf)
 static HFONT if_font(const ovs_theme_t *th, int face, int weight, int px)
 {
     const ovs_face_def *d = &th->face[face];
-    int bold = d->bold && weight >= d->bold_from, w;
-    const wchar_t *nm = bold ? d->bold : d->name;
+    int bold, w;
+    const wchar_t *nm;
+    if (!d->name) { /* W612: Rolle ohne Eintrag (OVS_FACE_HELP) wie im Client = MENU */
+        d = &th->face[OVS_FACE_MENU];
+    }
+    bold = d->bold && weight >= d->bold_from;
+    nm = bold ? d->bold : d->name;
     w = bold ? d->weight_bold : d->weight;
     if (w <= 0) {
         w = weight;
@@ -40,6 +46,12 @@ static HFONT if_font(const ovs_theme_t *th, int face, int weight, int px)
     if (!wcscmp(nm, OVS_GF_NAME_SB)) {
         nm = L"Arial";
         w = FW_BOLD;
+    } else if (!wcscmp(nm, OVS_GF_NAME_SB16)) { /* W612 */
+        nm = L"Arial";
+        w = FW_NORMAL;
+    } else if (!wcscmp(nm, OVS_GF_NAME_LOC_MENU) || !wcscmp(nm, OVS_GF_NAME_LOC_SMALL)) { /* W612 */
+        nm = L"Bahnschrift SemiCondensed";
+        w = FW_NORMAL;
     } else if (!wcscmp(nm, OVS_GF_NAME_LOC_HEAD)) {
         nm = L"Bahnschrift SemiCondensed";
         w = FW_BOLD;
@@ -169,6 +181,140 @@ static void if_toast(const ovs_theme_t *th, float f, int cx, int y0, int maxw)
     DeleteObject(f2);
 }
 
+/* W612 SKIN-AUTHENTIC: Vorschau des Stils "Original game" - Aufbau und Masse wie overlay_authentic.c (u480), ohne Disc
+ * nachgezeichnet (Pad-Symbole als Kreise, Hintergrund gestreift, Ersatzschriften wie im Client ohne Disc). */
+static COLORREF if_mix(COLORREF a, COLORREF b, float t)
+{
+    return RGB((int)(GetRValue(a) * (1.0f - t) + GetRValue(b) * t + 0.5f), (int)(GetGValue(a) * (1.0f - t) + GetGValue(b) * t + 0.5f),
+               (int)(GetBValue(a) * (1.0f - t) + GetBValue(b) * t + 0.5f));
+}
+
+static void if_btn(float s, int x, int y, int btn)
+{
+    static const COLORREF kc[2] = { RGB(90, 172, 74), RGB(190, 60, 50) };
+    int d = if_px(s, 12.0f);
+    cv_fill(&g_bb, x, y, d, d, kc[btn & 1], 255, d / 2);
+}
+
+/* Menue im Aufbau der Spielmenues in x0/y0, Hoehe hmax (Rueckgabe Breite) */
+static int if_menu_au(const ovs_theme_t *th, int x0, int y0, int hmax, int wmax)
+{
+    static const char *const rows[5] = { "ovl.m_continue", "ovl.m_settings", "ovl.m_photo", "ovl.m_feedback", "ovl.m_quit" };
+    const int loc = th->authentic == 2, al = (int)(th->alpha * 255.0f);
+    float Hu = loc ? (48.0f + 28.0f * 4.0f + 22.0f + 18.0f + 29.0f) : (32.0f + 8.0f + 24.0f * 5.0f + 4.0f + 26.0f), Wu = loc ? 340.0f : 330.0f, s; /* W612: wie overlay_authentic.c (LoC 340 mit Rahmen 20 eingerueckt, SB 330, Feld 250) */
+    int W, H, k;
+    wchar_t wt[96];
+    HFONT ft, fr, fh, ff;
+    s = (float)(hmax - SX(8)) / Hu;
+    if (Wu * s > (float)wmax) {
+        s = (float)wmax / Wu;
+    }
+    W = if_px(s, Wu);
+    H = if_px(s, Hu);
+    ft = if_font(th, OVS_FACE_MENU, FW_BOLD, if_px(s, loc ? 17.0f : 19.0f));
+    fr = if_font(th, OVS_FACE_MENU, FW_NORMAL, if_px(s, loc ? 16.0f : 19.0f));
+    fh = loc ? if_font(th, OVS_FACE_HELP, FW_NORMAL, if_px(s, 16.0f)) : if_font(th, OVS_FACE_MENU, FW_NORMAL, if_px(s, 12.0f));
+    ff = if_font(th, loc ? OVS_FACE_UI : OVS_FACE_HELP, FW_NORMAL, if_px(s, loc ? 14.0f : 16.0f));
+    cv_fill(&g_bb, x0, y0, W, H, th->c_bg, al, 0);
+    if (loc) {
+        int fi = if_px(s, 20.0f), fy = if_px(s, Hu - 29.0f), rx1 = fi + (W - 2 * fi) * 62 / 100, tx = fi + if_px(s, 25.0f), gy = if_px(s, 33.0f), x;
+        for (k = 0; k < fy; k += 2) { /* Streifen wie der Menue-Hintergrund */
+            cv_fill(&g_bb, x0 + fi, y0 + k, W - 2 * fi, 1, RGB(6, 7, 11), 160, 0);
+        }
+        cv_fill(&g_bb, x0 + fi + 1, y0 + if_px(s, 8.0f), W - 2 * fi - 2, if_px(s, 22.0f), th->c_head, 255, 0);
+        if_textw(ft, L"SYS-MENU", x0 + tx, y0 + if_px(s, 8.0f), W, if_px(s, 22.0f), th->c_head_txt, DT_LEFT | DT_VCENTER);
+        x = x0 + W - fi - if_px(s, 13.0f) - if_px(s, 12.0f);
+        if_btn(s, x, y0 + gy, 0);
+        u8_to_w(LT("ovl.au_select"), wt, 80);
+        wcscat_s(wt, 96, L" - ");
+        if_textw(fh, wt, x - if_px(s, 90.0f), y0 + gy - if_px(s, 1.0f), if_px(s, 90.0f), if_px(s, 14.0f), RGB(210, 210, 214), DT_RIGHT | DT_VCENTER);
+        x -= if_px(s, 90.0f) + if_px(s, 8.0f) + if_px(s, 12.0f);
+        if_btn(s, x, y0 + gy, 1);
+        u8_to_w(LT("ovl.au_back"), wt, 80);
+        wcscat_s(wt, 96, L" - ");
+        if_textw(fh, wt, x - if_px(s, 70.0f), y0 + gy - if_px(s, 1.0f), if_px(s, 70.0f), if_px(s, 14.0f), RGB(210, 210, 214), DT_RIGHT | DT_VCENTER);
+        for (k = 0; k < 5; k++) {
+            int yy = y0 + if_px(s, 48.0f + 28.0f * (float)k), hh = if_px(s, 22.0f), sel = k == 1;
+            cv_fill(&g_bb, x0, yy, rx1, hh, th->c_sel, al, 0);
+            if (sel) {
+                cv_ring(&g_bb, x0, yy, rx1, hh, th->c_mark, 255, 0, 1);
+            }
+            if_text8(fr, LT(rows[k]), x0 + tx, yy, rx1 - tx, hh, sel ? th->c_seltxt : if_mix(th->c_txt, RGB(0, 0, 0), 0.4f),
+                     DT_LEFT | DT_VCENTER);
+        }
+        cv_ring(&g_bb, x0 + fi, y0, W - 2 * fi, fy, th->c_line, 255, 0, 1);
+        cv_fill(&g_bb, x0, y0 + fy + if_px(s, 3.0f), W, H - fy - if_px(s, 3.0f), RGB(2, 2, 2), 230, 0);
+        u8_to_w(LT("ovl.hint_menu"), wt, 96);
+        if_textw(ff, wt, x0, y0 + fy + if_px(s, 3.0f), W, H - fy - if_px(s, 3.0f), RGB(204, 204, 204), DT_CENTER | DT_VCENTER);
+    } else {
+        int px0 = x0 + W - if_px(s, 4.0f) - if_px(s, 250.0f), pw = if_px(s, 250.0f), py0 = y0 + if_px(s, 32.0f), ph = if_px(s, 8.0f + 24.0f * 5.0f + 4.0f);
+        int bx = x0 + if_px(s, 4.0f), by = y0 + if_px(s, 4.0f), bh = if_px(s, 19.0f), sq = if_px(s, 9.0f), gx, gy2;
+        cv_ring(&g_bb, bx, by, if_px(s, 120.0f), bh, th->c_line, 255, 0, 1);
+        cv_fill(&g_bb, bx + if_px(s, 5.0f), by + (bh - sq) / 2, sq, sq, th->c_bracket, 255, 0);
+        if_textw(fr, L"SYS-MENU", bx + if_px(s, 5.0f) + sq + if_px(s, 6.0f), by, if_px(s, 110.0f), bh, th->c_txt, DT_LEFT | DT_VCENTER);
+        u8_to_w(LT("ovl.au_sb_ok"), wt, 96);
+        if_textw(fh, wt, x0, y0 + if_px(s, 4.0f), W - if_px(s, 4.0f), if_px(s, 11.0f), th->c_txt, DT_RIGHT | DT_TOP);
+        u8_to_w(LT("ovl.au_sb_back"), wt, 96);
+        if_textw(fh, wt, x0, y0 + if_px(s, 15.0f), W - if_px(s, 4.0f), if_px(s, 11.0f), th->c_txt, DT_RIGHT | DT_TOP);
+        for (gy2 = 0; gy2 < ph; gy2 += 3) { /* diagonaler Verlauf (Bloecke) */
+            for (gx = 0; gx < pw; gx += 3) {
+                float t = ((float)gx / (float)pw + (float)gy2 / (float)ph) * 0.5f;
+                cv_fill(&g_bb, px0 + gx, py0 + gy2, 3, 3, if_mix(th->c_bg, th->c_line, t * t), 255, 0);
+            }
+        }
+        cv_fill(&g_bb, px0 + pw - 1, py0, 1, ph, if_mix(th->c_line, RGB(255, 255, 255), 0.08f), 255, 0);
+        cv_fill(&g_bb, px0, py0 + ph - 1, pw, 1, if_mix(th->c_line, RGB(255, 255, 255), 0.08f), 255, 0);
+        for (k = 0; k < 5; k++) {
+            int yy = py0 + if_px(s, 8.0f + 24.0f * (float)k);
+            u8_to_w(LT(rows[k]), wt, 96);
+            CharUpperBuffW(wt, (DWORD)wcslen(wt));
+            if_textw(fr, wt, px0, yy, pw - if_px(s, 8.0f), if_px(s, 24.0f), k == 1 ? th->c_seltxt : if_mix(th->c_txt, RGB(0, 0, 0), 0.66f),
+                     DT_RIGHT | DT_VCENTER);
+        }
+        u8_to_w(LT("ovl.hint_menu"), wt, 96);
+        if_textw(ff, wt, x0, py0 + ph + if_px(s, 6.0f), W, if_px(s, 16.0f), th->c_txt, DT_CENTER | DT_VCENTER);
+    }
+    DeleteObject(ft);
+    DeleteObject(fr);
+    DeleteObject(fh);
+    DeleteObject(ff);
+    return W;
+}
+
+/* Meldung im Stil: LoC gelber Titelbalken + Rahmen, SB Verlaufskasten mit Lavendel-Titel */
+static void if_toast_au(const ovs_theme_t *th, float f, int cx, int y0, int maxw)
+{
+    int p1 = if_px(f, 10.0f), p2 = if_px(f, 7.5f), pad = if_px(f, 5.0f), gap = if_px(f, 2.0f), w, h, x0, bar;
+    HFONT f1 = if_font(th, OVS_FACE_MENU, FW_BOLD, p1), f2 = if_font(th, OVS_FACE_MENU, FW_NORMAL, p2);
+    wchar_t t1[96], t2[96];
+    SIZE s1 = { 0, 0 }, s2 = { 0, 0 };
+    u8_to_w(LT("ovl.qs_saved"), t1, 96);
+    u8_to_w(LT("gui.if_toast_l"), t2, 96);
+    SelectObject(g_bb.dc, f1);
+    GetTextExtentPoint32W(g_bb.dc, t1, (int)wcslen(t1), &s1);
+    SelectObject(g_bb.dc, f2);
+    GetTextExtentPoint32W(g_bb.dc, t2, (int)wcslen(t2), &s2);
+    w = (s1.cx > s2.cx ? s1.cx : s2.cx) + 2 * pad + SX(8);
+    if (w > maxw) {
+        w = maxw;
+    }
+    h = s1.cy + gap + s2.cy + 2 * pad;
+    x0 = cx - w / 2;
+    bar = pad + s1.cy + gap / 2;
+    cv_fill(&g_bb, x0, y0, w, h, th->c_bg, (int)(th->alpha * 255.0f), 0);
+    if (th->authentic == 2) {
+        cv_fill(&g_bb, x0, y0, w, bar, th->c_head, 255, 0);
+        cv_ring(&g_bb, x0, y0, w, h, th->c_line, 255, 0, 1);
+    } else {
+        cv_fill(&g_bb, x0 + w - 1, y0, 1, h, th->c_line, 255, 0);
+        cv_fill(&g_bb, x0, y0 + h - 1, w, 1, th->c_line, 255, 0);
+    }
+    if_textw(f1, t1, x0 + pad, y0 + pad, w - 2 * pad, s1.cy, th->authentic == 2 ? th->c_head_txt : th->c_title, DT_CENTER | DT_END_ELLIPSIS);
+    if_textw(f2, t2, x0 + pad, y0 + pad + s1.cy + gap, w - 2 * pad, s2.cy, th->c_txt, DT_CENTER | DT_END_ELLIPSIS);
+    DeleteObject(f1);
+    DeleteObject(f2);
+}
+
 void paint_iface(void)
 {
     int sk = ctl(ID_OVLSKIN) ? ComboBox_GetCurSel(ctl(ID_OVLSKIN)) : 0;
@@ -191,11 +337,11 @@ void paint_iface(void)
     }
     label1(F_TINY, LT("gui.if_ingame"), CX0 + 18, CY0 + 126, CW - 36, 18, C_FAINT);
     /* Karte Vorschau: Spielszene angedeutet, darauf Mini-ESC-Menue und Toast im gewaehlten Stil */
-    card(CX0, py, CW, CY0 + 496 - py, LT("gui.if_preview"));
+    card(CX0, py, CW, IF_LCARD_Y - 12 - py, LT("gui.if_preview")); /* W648: endet vor der Karte Launcher */
     if (lay_b()) {
-        lay_paint_px(CX0 + 18, py + 44, CW - 36, 244, &q);
+        lay_paint_px(CX0 + 18, py + 44, CW - 36, IF_PV_H, &q);
     } else {
-        lay_px(CX0 + 18, py + 44, CW - 36, 244, 0, 0, &q);
+        lay_px(CX0 + 18, py + 44, CW - 36, IF_PV_H, 0, 0, &q);
     }
     {
         int h = q.bottom - q.top, w = q.right - q.left, k;
@@ -207,15 +353,21 @@ void paint_iface(void)
         cv_ring(&g_bb, q.left, q.top, w, h, RGB(255, 255, 255), 24, 0, 1);
         th = if_theme(sk, g_game == LGAME_LOC, sch, &buf);
         f = (float)h / 150.0f; /* Menue ~110 Einheiten hoch */
-        {
+        if (th->authentic) { /* W612: Stil "Original game" im Aufbau der Spielmenues */
+            int mw = if_menu_au(th, q.left + SX(20), q.top + SX(6), h - SX(4), (w * 3) / 5);
+            int rx = q.left + SX(20) + mw + SX(16);
+            if_toast_au(th, f, rx + (q.right - rx) / 2, q.top + SX(18), q.right - rx - SX(12));
+        } else {
             int mw = if_menu(th, f, q.left + SX(28), q.top + (h - if_px(f, 110.0f)) / 2);
             int rx = q.left + SX(28) + mw + SX(16);
             if_toast(th, f, rx + (q.right - rx) / 2, q.top + SX(18), q.right - rx - SX(16));
         }
     }
     if (sk == OVS_SKIN_SB) {
-        label1(F_TINY, LT("gui.if_font_note"), CX0 + 18, py + 44 + 244 + 8, CW - 36, 18, C_FAINT);
+        label1(F_TINY, LT("gui.if_font_note"), CX0 + 18, py + 44 + IF_PV_H + 8, CW - 36, 18, C_FAINT);
     }
+    /* W648: Karte Launcher - Schalter "Start sound" (ID_IF_SNDSTART) in der Kopfzeile */
+    card(CX0, IF_LCARD_Y, CW, IF_LCARD_H, LT("gui.if_lcard"));
 }
 
 /* ------------------------------------------------------------------ Tools */
@@ -226,6 +378,10 @@ static const struct {
     int loc_only;
 } kTools[] = {
     { "gui.tool_ins", "gui.tool_ins_txt", 1 }, /* W554 Abzeichen-Editor, Knopf ID_LOC_INSIG */
+    { "gui.tool_solo", "gui.tool_solo_txt", 1 }, /* W629 Solo test (offline, Testmodus), Knopf ID_LOC_SOLO */
+#if defined(SB_HAVE_LOCTP) && SB_HAVE_LOCTP
+    { "gui.loctp_title", "gui.tool_tp_txt", 1 }, /* W632: LoC-Testpartner (nur interne Ausgabe), vorher auf Spielen */
+#endif
 };
 
 void paint_tools(void)
@@ -240,145 +396,349 @@ void paint_tools(void)
         label(F_SMALL, LT(kTools[k].text), CX0 + 18, y + 44, CW - 36 - 160, 56, C_DIM);
         n++;
     }
-    texc_paint(CY0 + n * (TL_CARD_H + 12));
 }
 
-/* ------------------------------------------------------------------ Collect textures (W582) */
-/* W582 TEX-DUMP-REAL: Hilfsfunktion fuer eigene Texturpakete (Texture Studio). Der Knopf schaltet tex_dump nur fuer den
- * naechsten Start des gewaehlten Spiels ein (Zusatz-Kette tex_dump=1;tex_dump_dir=<Ordner>, nie user.cfg); beim Start
- * faellt der Merker zurueck, die Sitzung danach sammelt also nicht mehr. Merker nur im Speicher (Launcher zu = aus).
- * Ordner: <Datenordner>\texture_dump (Profil/portabel), sonst <Client>\texture_dump - nie relativ. Der Client legt
- * SB unter dump\, LoC unter loc\dump\ ab (das Texture Studio findet beide, wenn man diesen Ordner waehlt). */
-static int g_texc_arm[LGAME_N];
+/* ------------------------------------------------------------------ Extras */
+/* W666 SB-EXTRAS: Seite "Extras" (nur Steel Battalion). Eine Karte "Look (Experimental)". W681 EXTRAS-PAGE (Nutzer 2.12.:
+ * "Look-Dropdown und Auswahl doppelt - nur die Auswahl wie bei der Cockpit-Cam und 2 Toggles"): keine Auswahlliste mehr,
+ * der Look wird nur ueber vier Bildkacheln (Aus / Vaporwave / PS2 / Game Boy) mit Optionsfeld darunter gewaehlt, wie die
+ * Grafik-Presets (hoechstens ein Look: alle drei sind Vollbild-Farb-/Rasterumwandlungen des Missionsbilds und schliessen
+ * sich aus). Darunter eine Leiste mit den Schaltern Wireframe (Geometrie, mit jedem Look kombinierbar) und PS2:
+ * Halbbild-Flimmern (nur beim Look PS2 frei), dann eine Zeile Hinweis.
+ * Die Kacheln zeigen die eigene Testszene der Preset-Kacheln (pv_motif_px, launcher_gui_monq.c: Boden-Raster, Kloetze,
+ * Lampe, Himmel, HUD-Linien; zur Laufzeit berechnet, keine Spielbilder) mit vereinfachten Filtern wie im Client
+ * (render_retro.c, Vaporwave-Pass):
+ *  PS2      - grobes Raster mit Nearest-Abtastung je Zelle, RGB565 mit 4x4-Bayer-Dithering;
+ *  Game Boy - noch groeberes Raster, Zellmittel aus 4 Abtastungen, Kontur und Palette wie der Client (sb_retro_gb.h);
+ *  Vaporwave - Helligkeit -> Verlauf Schwarz/Lila/Pink/Cyan, leichte Scanlines.
+ * Schluessel [render] fx_wireframe, fx_vaporwave, fx_retro, fx_retro_flicker (gleiche Datei wie ESC > Extras). */
 
-void texc_dir(char *out, size_t cap)
+const char *ext_look_key(int look)
 {
-    char acp[1024], base[1100];
-    if (sb_userdata_path_peek(SB_UD_ROOT, acp, sizeof acp) == 1) {
-        u8_from_acp(acp, base, sizeof base);
-    } else {
-        strcpy_s(base, sizeof base, g_client_dir);
+    static const char *const k[LCFG_LOOK_N] = { "gui.ext_look_off", "gui.ext_look_vapor", "gui.ext_look_ps2",
+                                                "gui.ext_look_gb" };
+    return k[look < 0 || look >= LCFG_LOOK_N ? 0 : look];
+}
+
+static const char *ext_desc_key(int look)
+{
+    static const char *const k[LCFG_LOOK_N] = { "gui.ext_d_off", "gui.ext_d_vapor", "gui.ext_d_ps2", "gui.ext_d_gb" };
+    return k[look < 0 || look >= LCFG_LOOK_N ? 0 : look];
+}
+
+int extras_on(const launcher_settings_t *s)
+{
+    return s->fx_wireframe || s->fx_vaporwave || s->fx_retro > 0; /* Flimmern allein zaehlt nicht (wirkt nur mit PS2) */
+}
+
+int ext_look_sel(void)
+{
+    int i;
+    for (i = 0; i < LCFG_LOOK_N; i++) {
+        if (ui_checked(ID_EXT_R0 + i)) {
+            return i;
+        }
     }
-    _snprintf_s(out, cap, _TRUNCATE, "%s\\texture_dump", base);
+    return LCFG_LOOK_OFF;
 }
 
-int texc_armed(int game)
+void ext_look_set(int look)
 {
-    return game >= 0 && game < LGAME_N && g_texc_arm[game];
+    int i;
+    look = look >= 0 && look < LCFG_LOOK_N ? look : LCFG_LOOK_OFF;
+    for (i = 0; i < LCFG_LOOK_N; i++) {
+        ui_set_checked(ID_EXT_R0 + i, i == look);
+    }
 }
 
-/* Zusatz-Kette fuer den Start von game (SB: do_start_ex, LoC: loctab_start); der Merker faellt erst nach erfolgreichem
- * Start (texc_started), Trockenlauf/Shot/Startfehler lassen ihn stehen. Rueckgabe 1 = angehaengt.
- * Pfad: ';' als "\;" (hcfg_apply_set), ACP wie hdd_root. */
-int texc_set_append(char *set, size_t cap, int game)
+static void ext_radio_text(int look, char *out, size_t cap)
 {
-    char d[1100], acp[1100];
-    size_t n, i;
-    if (!texc_armed(game)) {
+    _snprintf_s(out, cap, _TRUNCATE, "%s\n%s", LT(ext_look_key(look)), LT(ext_desc_key(look)));
+}
+
+void extras_build_controls(HWND w)
+{
+    char t[300];
+    int i;
+    /* Kopfzeile: Experimentell-Symbol rechts (wie die anderen Experimental-Karten) */
+    mk(w, K_ICON, ID_XEXP_EXTRAS, P_EXTRAS, CX0 + CW - 18 - XI_W, CY0 + 12, XI_W, XI_H, "", 0);
+    for (i = 0; i < EXT_PV_N; i++) { /* Kachel (Klick waehlt) + Optionsfeld darunter */
+        mk(w, K_ICON, ID_EXT_PV0 + i, P_EXTRAS, EXT_PV_X(i), EXT_PV_Y, EXT_PV_W, EXT_PV_H, LT(ext_look_key(i)), 0);
+        ext_radio_text(i, t, sizeof t);
+        mk(w, K_RADIO, ID_EXT_R0 + i, P_EXTRAS, EXT_PV_X(i), EXT_R_Y, EXT_PV_W, EXT_R_H, t, 0);
+    }
+    ext_look_set(LCFG_LOOK_OFF);
+    /* Leiste: zwei Schalter nebeneinander (Flimmern gehoert zum Look PS2) */
+    mk(w, K_TOGGLE, ID_EXT_WIRE, P_EXTRAS, CX0 + 18 + 12, EXT_BAR_Y + (EXT_BAR_H - 28) / 2, EXT_GRID_W / 2 - 24, 28,
+       LT("gui.ext_wire"), 0);
+    mk(w, K_TOGGLE, ID_EXT_FLICK, P_EXTRAS, CX0 + 18 + EXT_GRID_W / 2 + 12, EXT_BAR_Y + (EXT_BAR_H - 28) / 2,
+       EXT_GRID_W / 2 - 24, 28, LT("gui.ext_flicker"), 0);
+}
+
+void extras_relabel(void)
+{
+    char t[300];
+    int i;
+    ui_settext(ctl(ID_EXT_WIRE), LT("gui.ext_wire"));
+    ui_settext(ctl(ID_EXT_FLICK), LT("gui.ext_flicker"));
+    for (i = 0; i < EXT_PV_N; i++) { /* Fenstertext = zugaenglicher Name (Tooltip: xtip_text) */
+        ui_settext(ctl(ID_EXT_PV0 + i), LT(ext_look_key(i)));
+        ext_radio_text(i, t, sizeof t);
+        ui_settext(ctl(ID_EXT_R0 + i), t);
+    }
+}
+
+int extras_visible(const uictl_t *u, int page)
+{
+    if (u->id == ID_NAV0 + P_EXTRAS) {
+        return g_game != LGAME_LOC; /* die Looks wirken nur in der SB-Mission (Client) */
+    }
+    if (u->id >= ID_EXT_FIRST && u->id <= ID_EXT_LAST) {
+        return g_game != LGAME_LOC && page == P_EXTRAS;
+    }
+    return -1;
+}
+
+void extras_sync_enable(void)
+{
+    HWND f = ctl(ID_EXT_FLICK);
+    int en = ext_look_sel() == LCFG_LOOK_PS2;
+    if (f && (IsWindowEnabled(f) != FALSE) != en) {
+        EnableWindow(f, en ? TRUE : FALSE);
+        InvalidateRect(f, NULL, FALSE);
+    }
+}
+
+void extras_from_settings(const launcher_settings_t *s)
+{
+    ext_look_set(lcfg_look(s));
+    ui_set_checked(ID_EXT_WIRE, s->fx_wireframe ? 1 : 0);
+    ui_set_checked(ID_EXT_FLICK, s->fx_retro_flicker ? 1 : 0);
+    extras_sync_enable();
+}
+
+void extras_to_settings(launcher_settings_t *s)
+{
+    if (!ctl(ID_EXT_R0)) {
+        return; /* ohne Fenster (Kommandozeile): Werte wie geladen */
+    }
+    lcfg_look_set(s, ext_look_sel()); /* exklusiv: Vaporwave und Retro nie gleichzeitig in der Datei */
+    s->fx_wireframe = ui_checked(ID_EXT_WIRE) ? 1 : 0;
+    s->fx_retro_flicker = ui_checked(ID_EXT_FLICK) ? 1 : 0; /* bleibt gemerkt, auch wenn ein anderer Look gewaehlt ist */
+}
+
+int extras_command(int id, int code)
+{
+    int look = -1, i;
+    (void)code;
+    if (id < ID_EXT_FIRST || id > ID_EXT_LAST) {
         return 0;
     }
-    texc_dir(d, sizeof d);
-    u8_to_acp(d, acp, sizeof acp);
-    n = strlen(set);
-    _snprintf_s(set + n, cap - n, _TRUNCATE, "%stex_dump=1;tex_dump_dir=", n ? ";" : "");
-    n = strlen(set);
-    for (i = 0; acp[i] && n + 3 < cap; i++) {
-        if (acp[i] == ';') {
-            set[n++] = '\\';
-        }
-        set[n++] = acp[i];
-    }
-    set[n] = '\0';
-    return 1;
-}
-
-void texc_arm(int game, int on) /* Shot-Zustaende texc_on / loc_texc_on */
-{
-    if (game >= 0 && game < LGAME_N) {
-        g_texc_arm[game] = on ? 1 : 0;
-    }
-}
-
-void texc_started(int game)
-{
-    if (texc_armed(game)) {
-        g_texc_arm[game] = 0; /* nur diese Sitzung */
-        texc_relabel();
-    }
-}
-
-/* Knoepfe der Karte: Lage haengt vom Spiel ab (LoC: unter dem Abzeichen-Editor). */
-static int texc_card_y(void)
-{
-    return CY0 + (g_game == LGAME_LOC ? 1 : 0) * (TL_CARD_H + 12);
-}
-
-void texc_layout(void)
-{
-    static const int ids[2] = { ID_TEXC_ARM, ID_TEXC_OPEN };
-    int k, y = texc_card_y();
-    for (k = 0; k < 2; k++) {
-        uictl_t *u = ui_find(ids[k]);
-        int want = y + 40 + k * 38;
-        if (u && u->y != want) {
-            u->y = want;
-            ui_place(u);
-        }
-    }
-}
-
-void texc_relabel(void)
-{
-    ui_settext(ctl(ID_TEXC_ARM), LT(texc_armed(g_game) ? "gui.texc_btn_off" : "gui.texc_btn_on"));
-    ui_settext(ctl(ID_TEXC_OPEN), LT("gui.texc_open"));
-}
-
-void texc_paint(int y)
-{
-    char t[1400], d[1100];
-    int on = texc_armed(g_game);
-    card(CX0, y, CW, TEXC_CARD_H, LT("gui.texc_title"));
-    label(F_SMALL, LT("gui.texc_txt"), CX0 + 18, y + 44, CW - 36 - 196, 58, C_DIM);
-    if (on) {
-        strcpy_s(t, sizeof t, LT("gui.texc_on"));
-    } else {
-        if (g_o.shot != 0) { /* Shots/Belege: nie der echte Pfad (Benutzername), bereinigtes Beispiel */
-            strcpy_s(d, sizeof d, "%LOCALAPPDATA%\\SB-Preservation\\texture_dump");
-        } else {
-            texc_dir(d, sizeof d);
-        }
-        _snprintf_s(t, sizeof t, _TRUNCATE, LT("gui.texc_off"), d);
-    }
-    label1(F_TINY, t, CX0 + 18, y + 108, CW - 36 - 196, 16, on ? C_OK : C_FAINT);
-}
-
-int texc_command(int id, int code)
-{
-    if (id != ID_TEXC_ARM && id != ID_TEXC_OPEN) {
-        return 0;
-    }
-    if (code != BN_CLICKED) {
+    if (id == ID_EXT_WIRE || id == ID_EXT_FLICK) {
+        ui_set_checked(id, !ui_checked(id));
+        set_status(LT("gui.ext_st"));
+        redraw_all();
         return 1;
     }
-    if (id == ID_TEXC_ARM) {
-        char t[300];
-        g_texc_arm[g_game] = !g_texc_arm[g_game];
-        _snprintf_s(t, sizeof t, _TRUNCATE, LT(g_texc_arm[g_game] ? "gui.texc_st_on" : "gui.texc_st_off"),
-                    g_game == LGAME_LOC ? "Line of Contact" : "Steel Battalion");
-        set_status_k(t, 1);
-        texc_relabel();
-    } else {
-        char d[1100];
-        wchar_t w[1100];
-        texc_dir(d, sizeof d);
-        if (g_o.shot != 0) { /* Test/Shot: nie ein Explorer-Fenster, nichts anlegen */
-            printf("[open] %s\n", d);
-            return 1;
-        }
-        lcfg_mkdir_p(d);
-        u8_to_w(d, w, 1100);
-        ShellExecuteW(g_hwnd, L"open", w, NULL, NULL, SW_SHOWNORMAL);
+    if (id >= ID_EXT_R0 && id < ID_EXT_R0 + EXT_PV_N) { /* Optionsfeld */
+        look = id - ID_EXT_R0;
+    } else if (id >= ID_EXT_PV0 && id < ID_EXT_PV0 + EXT_PV_N) { /* Klick auf eine Kachel = Klick auf ihr Optionsfeld */
+        look = id - ID_EXT_PV0;
     }
-    redraw_all();
+    if (look >= 0 && !g_updating && look != ext_look_sel()) {
+        ext_look_set(look);
+        extras_sync_enable();
+        set_status(LT("gui.ext_st"));
+        for (i = 0; i < EXT_PV_N; i++) { /* Rahmen der Kacheln */
+            if (ctl(ID_EXT_PV0 + i)) {
+                InvalidateRect(ctl(ID_EXT_PV0 + i), NULL, FALSE);
+            }
+        }
+        redraw_all();
+    }
     return 1;
+}
+
+void paint_extras(void)
+{
+    card(CX0, CY0, CW, EXT_CARD_H, LT("gui.ext_card")); /* Symbol ID_XEXP_EXTRAS rechts im Kopf */
+    L_text(F_TINY, LT("gui.ext_pv_demo"), CX0 + 18, CY0 + 38, CW - 36, 18, C_FAINT,
+           DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+    /* Leiste der beiden Schalter im Kachelraster (wie die Vivid-Leiste der Grafik-Presets) */
+    L_fill(CX0 + 18, EXT_BAR_Y, EXT_GRID_W, EXT_BAR_H, RGB(255, 255, 255), 10, 8);
+    L_ring(CX0 + 18, EXT_BAR_Y, EXT_GRID_W, EXT_BAR_H, RGB(255, 255, 255), 28, 8);
+    L_text(F_TINY, LT("gui.ext_hint"), CX0 + 18, EXT_HINT_Y, CW - 36, 18, C_FAINT,
+           DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+}
+
+/* ---- Vorschau: Testszene (u, v in 0..1, Seitenverhaeltnis 4:3), bilinear aus pv_motif_px ---- */
+static const uint32_t *g_ext_src;
+static int g_ext_sw, g_ext_sh;
+
+static void ext_pat(float u, float v, float *r, float *g, float *b)
+{
+    float fx = u * (float)g_ext_sw - 0.5f, fy = v * (float)g_ext_sh - 0.5f, ax, ay, c[3] = { 0, 0, 0 };
+    int x0, y0, k;
+    if (!g_ext_src) {
+        *r = *g = *b = 0.0f;
+        return;
+    }
+    fx = fx < 0 ? 0 : fx > (float)(g_ext_sw - 1) ? (float)(g_ext_sw - 1) : fx;
+    fy = fy < 0 ? 0 : fy > (float)(g_ext_sh - 1) ? (float)(g_ext_sh - 1) : fy;
+    x0 = (int)fx;
+    y0 = (int)fy;
+    x0 = x0 > g_ext_sw - 2 ? g_ext_sw - 2 : x0;
+    y0 = y0 > g_ext_sh - 2 ? g_ext_sh - 2 : y0;
+    ax = fx - (float)x0;
+    ay = fy - (float)y0;
+    for (k = 0; k < 3; k++) {
+        int s = 16 - 8 * k;
+        float p00 = (float)((g_ext_src[y0 * g_ext_sw + x0] >> s) & 255u);
+        float p10 = (float)((g_ext_src[y0 * g_ext_sw + x0 + 1] >> s) & 255u);
+        float p01 = (float)((g_ext_src[(y0 + 1) * g_ext_sw + x0] >> s) & 255u);
+        float p11 = (float)((g_ext_src[(y0 + 1) * g_ext_sw + x0 + 1] >> s) & 255u);
+        c[k] = ((p00 + (p10 - p00) * ax) * (1.0f - ay) + (p01 + (p11 - p01) * ax) * ay) / 255.0f;
+    }
+    *r = c[0];
+    *g = c[1];
+    *b = c[2];
+}
+
+static uint32_t ext_rgb(float r, float g, float b)
+{
+    int R = (int)(r * 255.0f + 0.5f), G = (int)(g * 255.0f + 0.5f), B = (int)(b * 255.0f + 0.5f);
+    R = R < 0 ? 0 : R > 255 ? 255 : R;
+    G = G < 0 ? 0 : G > 255 ? 255 : G;
+    B = B < 0 ? 0 : B > 255 ? 255 : B;
+    return ((uint32_t)R << 16) | ((uint32_t)G << 8) | (uint32_t)B;
+}
+
+/* 4x4-Bayer-Schwelle in -0.5..0.5 (wie der Client) */
+static float ext_bayer(int x, int y)
+{
+    static const int kB[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
+    return ((float)kB[y & 3][x & 3] + 0.5f) / 16.0f - 0.5f;
+}
+
+/* W673 Game Boy: Mittel aus 4 Abtastungen der Zelle (cx, cy) im Raster cols x rows (am Rand geklemmt) */
+static void ext_gb_cell(int cx, int cy, int cols, int rows, float s[3])
+{
+    int k;
+    cx = cx < 0 ? 0 : cx > cols - 1 ? cols - 1 : cx;
+    cy = cy < 0 ? 0 : cy > rows - 1 ? rows - 1 : cy;
+    s[0] = s[1] = s[2] = 0.0f;
+    for (k = 0; k < 4; k++) {
+        float r1, g1, b1;
+        ext_pat((cx + 0.25f + 0.5f * (k & 1)) / (float)cols, (cy + 0.25f + 0.5f * (k >> 1)) / (float)rows, &r1, &g1, &b1);
+        s[0] += r1 * 0.25f;
+        s[1] += g1 * 0.25f;
+        s[2] += b1 * 0.25f;
+    }
+}
+
+static int ext_q(float v, int levels, float thr) /* v 0..1 -> 0..levels-1 mit Dither-Schwelle */
+{
+    int q = (int)floorf(v * (float)(levels - 1) + thr + 0.5f);
+    return q < 0 ? 0 : q > levels - 1 ? levels - 1 : q;
+}
+
+static void ext_render(uint32_t *out, int w, int h, int look)
+{
+    static const float kVap[4][3] = { { 0, 0, 0 }, { 0.26f, 0.05f, 0.46f }, { 0.98f, 0.32f, 0.78f }, { 0.38f, 0.92f, 1.0f } };
+    int x, y, cols = look == LCFG_LOOK_GB ? EXT_GB_COLS : EXT_PS2_COLS, rows = (cols * h + w / 2) / w;
+    if (rows < 1) {
+        rows = 1;
+    }
+    for (y = 0; y < h; y++) {
+        for (x = 0; x < w; x++) {
+            float r = 0, g = 0, b = 0, u = (x + 0.5f) / (float)w, v = (y + 0.5f) / (float)h;
+            int cx = x * cols / w, cy = y * rows / h;
+            if (look == LCFG_LOOK_PS2) { /* Nearest je Zelle, RGB565 + Bayer (Zellraster) */
+                float thr = ext_bayer(cx, cy);
+                int r5, g6, b5;
+                ext_pat((cx + 0.5f) / (float)cols, (cy + 0.5f) / (float)rows, &r, &g, &b);
+                r5 = ext_q(r, 32, thr);
+                g6 = ext_q(g, 64, thr);
+                b5 = ext_q(b, 32, thr);
+                out[y * w + x] = ((uint32_t)((r5 << 3) | (r5 >> 2)) << 16) | ((uint32_t)((g6 << 2) | (g6 >> 4)) << 8) |
+                                 (uint32_t)((b5 << 3) | (b5 >> 2));
+                continue;
+            }
+            if (look == LCFG_LOOK_GB) { /* W673: Zellmittel + Kontur der Nachbarzellen, Abbildung wie der Client */
+                static const int kN[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+                float s[3], sn[3], o[3], lnb = 0.0f, ln;
+                int k;
+                ext_gb_cell(cx, cy, cols, rows, s);
+                for (k = 0; k < 4; k++) {
+                    ext_gb_cell(cx + kN[k][0], cy + kN[k][1], cols, rows, sn);
+                    ln = sb_retro_gb_lum(sn);
+                    lnb = ln > lnb ? ln : lnb;
+                }
+                sb_retro_gb_map(s, lnb, ext_bayer(cx, cy) + 0.5f, o);
+                out[y * w + x] = ext_rgb(o[0], o[1], o[2]);
+                continue;
+            }
+            { /* volle Aufloesung, 2x2 ueberabgetastet */
+                int k;
+                for (k = 0; k < 4; k++) {
+                    float r1, g1, b1;
+                    ext_pat(u + ((k & 1) ? 0.25f : -0.25f) / (float)w, v + ((k >> 1) ? 0.25f : -0.25f) / (float)h, &r1,
+                            &g1, &b1);
+                    r += r1 * 0.25f;
+                    g += g1 * 0.25f;
+                    b += b1 * 0.25f;
+                }
+            }
+            if (look == LCFG_LOOK_VAPOR) { /* Helligkeit -> Verlauf (drei Abschnitte), jede dritte Zeile 18 % dunkler */
+                float l = (0.299f * r + 0.587f * g + 0.114f * b) * 3.0f, t, s = (y % 3 == 2) ? 0.82f : 1.0f;
+                int i = (int)l;
+                i = i < 0 ? 0 : i > 2 ? 2 : i;
+                t = l - (float)i;
+                t = t < 0 ? 0 : t > 1 ? 1 : t;
+                r = (kVap[i][0] + (kVap[i + 1][0] - kVap[i][0]) * t) * s;
+                g = (kVap[i][1] + (kVap[i + 1][1] - kVap[i][1]) * t) * s;
+                b = (kVap[i][2] + (kVap[i + 1][2] - kVap[i][2]) * t) * s;
+            }
+            out[y * w + x] = ext_rgb(r, g, b);
+        }
+    }
+}
+
+static uint32_t *g_ext_px[EXT_PV_N];
+static int g_ext_w, g_ext_h;
+
+const uint32_t *ext_preview_px(int look, int w, int h)
+{
+    int i;
+    if (look < 0 || look >= EXT_PV_N || w < 8 || h < 8) {
+        return NULL;
+    }
+    if (g_ext_w != w || g_ext_h != h) {
+        g_ext_src = pv_motif_px(w * 2, h * 2); /* W681: Testszene in doppelter Aufloesung (Abtastung je Look) */
+        g_ext_sw = w * 2;
+        g_ext_sh = h * 2;
+        for (i = 0; i < EXT_PV_N; i++) {
+            free(g_ext_px[i]);
+            g_ext_px[i] = (uint32_t *)malloc((size_t)w * h * 4);
+            if (g_ext_px[i]) {
+                ext_render(g_ext_px[i], w, h, i);
+            }
+        }
+        g_ext_w = w;
+        g_ext_h = h;
+    }
+    return g_ext_px[look];
+}
+
+void ext_preview_paint(canvas_t *c, int w, int h, int look, int sel)
+{
+    const uint32_t *src = ext_preview_px(look, w, h);
+    int y;
+    if (!src || !c->px || c->w < w || c->h < h) {
+        return;
+    }
+    for (y = 0; y < h; y++) {
+        memcpy(c->px + (size_t)y * c->w, src + (size_t)y * w, (size_t)w * 4);
+    }
+    cv_ring(c, 0, 0, w, h, sel ? C_ACCENT : RGB(70, 77, 90), 255, SX(4), sel ? SX(3) : SX(1));
 }

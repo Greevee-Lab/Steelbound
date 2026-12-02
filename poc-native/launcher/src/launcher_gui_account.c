@@ -190,6 +190,13 @@ void mp_card_acc_line(char *t, size_t cap)
 }
 
 /* W571: Kontostand als Punktzeile der Karte Multiplayer (nur oeffentlicher Kontoname, kein Netz, kein Geheimnis). */
+/* W629: Karte Multiplayer (Spielen) zeigt genau einen Knopf - ohne Konto (Dienst eingerichtet) "Create account ...",
+ * sonst "Multiplayer ...". 1 = Kontoknopf. */
+int mp_card_acc_btn(void)
+{
+    return acc_srv_on() && !g_acc.have;
+}
+
 void mp_card_dot(char *t, size_t cap, COLORREF *col)
 {
     if (g_o.shot == 0 && !g_in_gui_selftest) {
@@ -842,8 +849,8 @@ int acc_visible(int id, int page)
     if (id < ID_ACC_FIRST || id > ID_ACC_LAST) {
         return -1;
     }
-    if (id == ID_LOC_MP_ACC) { /* W418: Karte Multiplayer auf LoC > Spielen (ohne steelnet: Konto-Zeile + Knopf) */
-        return g_game == LGAME_LOC && page == P_PLAY && !g_upd_ask && netm_get() != NETM_STEEL && acc_srv_on();
+    if (id == ID_LOC_MP_ACC) { /* W418: Karte Multiplayer auf LoC > Spielen; W629: einziger Knopf, solange kein Konto */
+        return g_game == LGAME_LOC && page == P_PLAY && !g_upd_ask && mp_card_acc_btn();
     }
     if (g_game != LGAME_LOC || page != P_LNET) { /* W397: Multiplayer statt Erweitert */
         return 0;
@@ -1007,10 +1014,33 @@ static void acc_open_view(int on)
 /* W399: Unterpunkt von Multiplayer waehlen (Leiste, "Account verwalten", "Auf diesem PC anmelden"). */
 void acc_nav_sub(int acc)
 {
+    if (!acc) {
+        g_mp_sub = MPS_MATCH; /* W629: "Match & network" heisst jetzt Match (erster Unterpunkt) */
+    }
     if ((g_acc_view != 0) != (acc != 0)) {
         acc_open_view(acc);
     }
     show_page(P_LNET);
+}
+
+/* W629: Unterseiten von Multiplayer (Match, Network, Lobby & chat, Account) */
+int g_mp_sub = MPS_MATCH;
+void mp_nav_sub(int sub)
+{
+    if (sub == MPS_ACC) {
+        acc_nav_sub(1);
+        return;
+    }
+    if (g_acc_view) {
+        acc_open_view(0);
+    }
+    g_mp_sub = sub == MPS_NET || sub == MPS_LOBBY ? sub : MPS_MATCH;
+    lnet_sub_layout();
+    show_page(P_LNET);
+}
+int mp_sub_cur(void)
+{
+    return g_acc_view ? MPS_ACC : g_mp_sub;
 }
 
 static void acc_copy_code(void)
@@ -1535,7 +1565,8 @@ static void acc_build(HWND w)
     if (ctl(ID_ACC_V_PASS)) SendMessageW(ctl(ID_ACC_V_PASS), EM_LIMITTEXT, 256, 0);
     if (ctl(ID_ACC_V_CODE)) SendMessageW(ctl(ID_ACC_V_CODE), EM_LIMITTEXT, 48, 0); /* W418: beide Codes */
     /* W418: Karte Multiplayer auf LoC > Spielen: Knopf zur Kontoseite (links neben "Multiplayer ...") */
-    mk(w, K_BTN, ID_LOC_MP_ACC, P_PLAY, LOC_NET_X + 18, LOC_NET_Y + LOC_NET_H - 40, LOC_NET_W - 36 - 150 - 8, 28,
+    /* W629: gleicher Platz wie "Multiplayer ..." (Kopf rechts); sichtbar ist immer genau einer der beiden */
+    mk(w, K_ACCENT, ID_LOC_MP_ACC, P_PLAY, LOC_NET_X + LOC_NET_W - 18 - MP_CARD_BTN_W, LOC_NET_Y + 9, MP_CARD_BTN_W, 26,
        LT("gui.acc_mp_new"), 0);
 }
 
@@ -2138,24 +2169,11 @@ int loctab_command(int id, int code)
         }
         return 1;
     }
-    if (id == ID_LOC_GATE_GO) { /* W400 */
-        if (code == BN_CLICKED) {
-            lset_open();
-        }
-        return 1;
-    }
+    /* W635 LAUNCHER-CLEAN2: Sprungknoepfe "Choose steelnet ..." (W400) und "Choose disc image ..." (W403) entfernt -
+     * dieselben Wege bieten "Change" der Zeilen Online und Spiel */
     if (id == ID_LOC_VER_GO) { /* W421: Release-Seite im Browser (kein Download, kein Selbst-Update) */
         if (code == BN_CLICKED) {
             ver_open_page();
-        }
-        return 1;
-    }
-    if (id == ID_LOC_IMG_GO) { /* W403: zur Disc-Auswahl (LoC > Erweitert, Feld fokussiert) */
-        if (code == BN_CLICKED) {
-            show_page(P_ADV);
-            if (g_o.shot == 0 && ctl(ID_LOC_IMAGE)) {
-                SetFocus(ctl(ID_LOC_IMAGE));
-            }
         }
         return 1;
     }
@@ -2186,8 +2204,23 @@ int loctab_command(int id, int code)
     case ID_LOC_START:
         loctab_start();
         return 1;
-    case ID_LOC_START_MENU: /* W555c: Pfeil am grossen Start -> Menue Spielen / Solo practice */
+    case ID_LOC_START_MENU: /* W555c: Pfeil am grossen Start -> Menue Spielen / Solo practice (W629: unsichtbar) */
         loctab_start_menu(ID_LOC_START_MENU);
+        return 1;
+    case ID_LOC_SOLO: /* W629: LoC > Tools, Solo test (Sperren Client/Disc/Version prueft der Startweg und nennt den Grund) */
+        if (!lgame_loc_client_ready()) {
+            set_status_k(LT("gui.tool_solo_noclient"), 2);
+        } else if (!loc_solo_ok()) {
+            char m[700] = "";
+            if (loc_ver_gate()) {
+                loc_gate_msg(m, sizeof m); /* Versionssperre zuerst (W421) */
+            } else if (!loc_img_gate(m, sizeof m) || !m[0]) {
+                strcpy_s(m, sizeof m, LT("gui.tool_solo_noclient"));
+            }
+            set_status_k(m, 2);
+        } else {
+            loctab_start_solo();
+        }
         return 1;
     case ID_LOC_WIDE: /* W326 LOC-WIDE */
         if (code == CBN_SELCHANGE && !g_updating) {
@@ -2243,6 +2276,7 @@ int loctab_command(int id, int code)
     case ID_LNET_LSCU:   /* W577: Lockstep-Schalter */
     case ID_LNET_LSCALM:
     case ID_LNET_LSHOLD:
+    case ID_LNET_LSIL: /* W613 */
         if (code == BN_CLICKED) {
             lnet_toggle(id);
         }
@@ -2250,8 +2284,9 @@ int loctab_command(int id, int code)
     case ID_LNET_TAB0: /* W473: Reiter der Netzwerk-Karte */
     case ID_LNET_TAB1:
     case ID_LNET_TAB2: /* W577: Reiter Lockstep */
+    case ID_LNET_TAB3: /* W629: Reiter Rollback */
         if (code == BN_CLICKED) {
-            lnet_tab_pick(id == ID_LNET_TAB2 ? 2 : id == ID_LNET_TAB1 ? 1 : 0);
+            lnet_tab_pick(id == ID_LNET_TAB3 ? 3 : id == ID_LNET_TAB2 ? 2 : id == ID_LNET_TAB1 ? 1 : 0);
         }
         return 1;
     case ID_LNET_MODE: /* W440 */
@@ -2472,8 +2507,8 @@ void paint_loc_play(void)
         }
         label(F_TINY, LT("gui.loc_soon"), CX0 + 18, CY0 + 184, 302, 32, C_ACCENT_HI);
     } else if (loc_ver_gate() || loc_img_gate(NULL, 0) || loc_gate_shown()) { /* W421: Version zuerst */
-        /* W400: Grund unter dem grauen Knopf, darunter Sprung zum Zahnrad (ID_LOC_GATE_GO). W403: Disc zuerst
-         * (Sprung ID_LOC_IMG_GO), steelnet nur noch kurz (ein Satz; Zeile "Online" bleibt Status) */
+        /* W400: Grund unter dem grauen Knopf. W403: Disc zuerst, steelnet nur noch kurz (ein Satz; Zeile "Online" bleibt
+         * Status). W635: ohne Sprungknoepfe - "Change" der Zeile fuehrt hin */
         char m[700];
         loc_gate_msg(m, sizeof m);
         label(F_TINY, m, CX0, CY0 + 146, 308, 34, C_WARN);
@@ -2516,24 +2551,14 @@ void paint_loc_adv(void)
     loctab_result(t, sizeof t, &col);
     label(F_SMALL, t, CX0 + 18, LOC_DISC_Y + 118, COLW - 36, 38, col);
     label(F_TINY, LT("gui.loc_disc_hint"), CX0 + 18, LOC_DISC_Y + 160, COLW - 36, 50, C_DIM);
-    /* Spielstaende & Daten (getrennt von Steel Battalion) */
-    card(CX0, LOC_DATA_Y, COLW, LOC_DATA_H, LT("gui.loc_data_title"));
-    label1(F_TINY, LT("gui.loc_data_text"), CX0 + 18, LOC_DATA_Y + 38, COLW - 36, 18, C_DIM);
+    /* Spielstaende & Daten (getrennt von Steel Battalion); W635: rechte Spalte neben der Disc */
+    card(LOC_DATA_X, LOC_DATA_Y, COLW, LOC_DATA_H, LT("gui.loc_data_title"));
+    label1(F_TINY, LT("gui.loc_data_text"), LOC_DATA_X + 18, LOC_DATA_Y + 38, COLW - 36, 18, C_DIM);
     loctab_data_dir(t, sizeof t);
-    L_text(F_SMALL, t, CX0 + 18, LOC_DATA_Y + 56, COLW - 36, 22, C_TEXT,
+    L_text(F_SMALL, t, LOC_DATA_X + 18, LOC_DATA_Y + 56, COLW - 36, 22, C_TEXT,
            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_PATH_ELLIPSIS);
     /* W397: Karte Account liegt jetzt auf LoC > Multiplayer */
-    paint_adv_shared();
-    /* W326 LOC-WIDE: Bildformat (Auswahl ID_LOC_WIDE, Kolben ID_LOC_WIDE_XI im Kopf) */
-    {
-        int v = lgame_wide_clamp(g_loc.loc_widescreen);
-        card(COL2, LOC_WIDE_Y, COLW, LOC_WIDE_H, LT("gui.loc_wide_title"));
-        label(F_TINY, LT("gui.loc_wide_txt"), COL2 + 18, LOC_WIDE_Y + 84, COLW - 36, 48, C_DIM);
-        /* W414: 16:9 ist Standard und nicht experimentell (Text ohne "Experimental", nicht als Warnung) */
-        label(F_TINY, LT(v == LGAME_WIDE_720P ? "gui.loc_wide_exp720"
-                         : v == LGAME_WIDE_169 ? "gui.loc_wide_169_txt" : "gui.loc_wide_orig"),
-              COL2 + 18, LOC_WIDE_Y + 140, COLW - 36, 64, lgame_wide_experimental(v) ? C_WARN : C_DIM);
-    }
+    /* W632 LAUNCHER-POLISH: Feinabstimmung -> Display > Advanced, Bildformat -> Seite Display (Karte Breitbild) */
     /* W465 LOC-ENHANCED: Karte "SB look (Experimental)" (W459) entfernt - das Preset Enhanced ersetzt sie */
 }
 
@@ -2552,7 +2577,8 @@ void loctab_build(HWND w)
     /* Seite Spielen (LoC): Start, "Change" je Bereitschaftszeile (wie SB) */
     /* W555c: Split-Knopf wie Launch + Pfeil in der Fussleiste - Start 278 breit (DE-Text "Line of Contact spielen"
      * passt mit Rand), 2 Trennspalt, Pfeil 40; zusammen 320, bis zur Karte Multiplayer (CX0 + 340) bleiben 20 */
-    mk(w, K_BIG, ID_LOC_START, P_PLAY, CX0, CY0 + 84, 278, 56, LT("gui.loc_btn_start"), 0);
+    /* W629 (Nutzer 30.11.): Pfeilmenue entfaellt - Start ueber die ganzen 320 (Solo test unter Tools) */
+    mk(w, K_BIG, ID_LOC_START, P_PLAY, CX0, CY0 + 84, 320, 56, LT("gui.loc_btn_start"), 0);
     mk(w, K_BIG, ID_LOC_START_MENU, P_PLAY, CX0 + 280, CY0 + 84, 40, 56, "", 0);
     /* W571 (Nutzer 28.11.): VR wie bei SB als eigener Knopf darunter (SB: 308 x 40 bei CY0 + 146), bei LoC immer grau;
      * 320 breit = Start + Pfeil, 36 hoch, damit die Grundzeile (184) vor der Karte Bereitschaft (216) bleibt */
@@ -2564,25 +2590,17 @@ void loctab_build(HWND w)
         mk(w, K_BTN, ID_LOC_GO0 + i, P_PLAY, CX0 + CW - 18 - 104, LOC_SUM_Y + 36 + i * 36, 104, 28,
            LT("gui.play_change"), 0);
     }
-    /* W400: Sprung zum Zahnrad in der Zeile ueber "Bereit zum Spielen" (intern neben "LoC test partner",
-     * dort statt des dann ungenutzten "Stop") */
-#if defined(SB_HAVE_LOCTP) && SB_HAVE_LOCTP
-    mk(w, K_BTN, ID_LOC_GATE_GO, P_PLAY, CX0 + 158, LOC_SUM_Y - 32, 150, 28, LT("gui.loc_gate_go"), 0);
-    mk(w, K_BTN, ID_LOC_IMG_GO, P_PLAY, CX0 + 158, LOC_SUM_Y - 32, 150, 28, LT("gui.loc_img_go"), 0); /* W403 */
-    mk(w, K_BTN, ID_LOC_VER_GO, P_PLAY, CX0 + 158, LOC_SUM_Y - 32, 150, 28, LT("gui.lnet_verpage"), 0); /* W421 */
-#else
-    mk(w, K_BTN, ID_LOC_GATE_GO, P_PLAY, CX0, LOC_SUM_Y - 32, 150, 28, LT("gui.loc_gate_go"), 0);
-    mk(w, K_BTN, ID_LOC_IMG_GO, P_PLAY, CX0, LOC_SUM_Y - 32, 150, 28, LT("gui.loc_img_go"), 0); /* W403 */
+    /* W635: Sprungknoepfe steelnet/Disc (W400/W403) entfernt; Release-Seite (Version zu alt) bleibt als Aktion */
     mk(w, K_BTN, ID_LOC_VER_GO, P_PLAY, CX0, LOC_SUM_Y - 32, 150, 28, LT("gui.lnet_verpage"), 0); /* W421 */
-#endif
     /* W293: Seite Erweitert (LoC): Disc und Datenordner */
     mk(w, K_EDIT, ID_LOC_IMAGE, P_ADV, CX0 + 18, LOC_DISC_Y + 42, COLW - 36, 32, g_loc.loc_image, 0);
     mk(w, K_BTN, ID_LOC_CHECK, P_ADV, CX0 + 18, LOC_DISC_Y + 80, 122, 30, LT("gui.btn_check"), 0);
     mk(w, K_BTN, ID_LOC_BROWSE, P_ADV, CX0 + 18 + 130, LOC_DISC_Y + 80, 122, 30, LT("gui.btn_browse"), 0);
-    mk(w, K_BTN, ID_LOC_FOLDER, P_ADV, CX0 + 18, LOC_DATA_Y + 82, 150, 28, LT("gui.loc_open_folder"), 0);
-    /* W326 LOC-WIDE: Bildformat rechts (Auswahl ueber die Kartenbreite, Kolben im Kopf) */
-    mk(w, K_COMBO, ID_LOC_WIDE, P_ADV, COL2 + 18, LOC_WIDE_Y + 44, COLW - 36, 30, "", 0);
-    mk(w, K_ICON, ID_LOC_WIDE_XI, P_ADV, COL2 + COLW - 18 - XI_W, LOC_WIDE_Y + 12, XI_W, 24 /* XI_H */, "", 0);
+    mk(w, K_BTN, ID_LOC_FOLDER, P_ADV, LOC_DATA_X + 18, LOC_DATA_Y + 82, 150, 28, LT("gui.loc_open_folder"), 0);
+    /* W326 LOC-WIDE: Bildformat. W632: Seite Display, erste Zeile der Karte Breitbild (wie "Widescreen sides"),
+     * Kolben (nur mit 720p) links neben dem Kolben der Karte */
+    mk(w, K_COMBO, ID_LOC_WIDE, P_DISPLAY, COL2 + 120, CY0 + 44, COLW - 138, 30, "", 0);
+    mk(w, K_ICON, ID_LOC_WIDE_XI, P_DISPLAY, COL2 + COLW - 18 - 2 * XI_W - 6, CY0 + 12, XI_W, 24 /* XI_H */, "", 0);
     loctab_wide_fill();
     loctab_sblook_sync();
     onl_build(w); /* W334: Online (steelnet) auf LoC-Spielen */
@@ -2599,8 +2617,6 @@ void loctab_relabel(void)
     ui_settext(ctl(ID_GAME_LOC), LT("gui.loc_game_loc"));
     ui_settext(ctl(ID_LOC_START), LT("gui.loc_btn_start"));
     ui_settext(ctl(ID_LOC_VR), LT("gui.btn_vrstart")); /* W571 */
-    ui_settext(ctl(ID_LOC_GATE_GO), LT("gui.loc_gate_go")); /* W400 */
-    ui_settext(ctl(ID_LOC_IMG_GO), LT("gui.loc_img_go"));   /* W403 */
     ui_settext(ctl(ID_LOC_VER_GO), LT("gui.lnet_verpage")); /* W421 */
     ui_settext(ctl(ID_LOC_CHECK), LT("gui.btn_check"));
     ui_settext(ctl(ID_LOC_BROWSE), LT("gui.btn_browse"));
@@ -2658,6 +2674,7 @@ int loctab_apply_state(const char *name)
     g_loc_hostmig = 1; /* W520 */
     g_loc_autohost = 0;
     g_loc_ls_cu = g_loc_ls_calm = g_loc_ls_hold = 1; /* W577 */
+    g_loc_ls_il = 1; /* W613: Standard an */
     g_loc_menubg = 1; /* W518b */
     g_loc_menuov = 1; /* W541 */
     g_loc_arcade = 0; /* W440 */
@@ -2681,7 +2698,10 @@ int loctab_apply_state(const char *name)
     g_lnet_tab = strcmp(name, "loc_net_chat") == 0 || strcmp(name, "loc_net_chatoff") == 0 ||
                  strcmp(name, "loc_net_lanchat") == 0;
     if (strcmp(name, "loc_net_ls") == 0) g_lnet_tab = 2; /* W577: Reiter Lockstep */
+    if (strcmp(name, "loc_net_rb") == 0) g_lnet_tab = 3; /* W629: Reiter Rollback */
     g_loc_ls_cu = g_loc_ls_calm = g_loc_ls_hold = 1;      /* W577: Shots immer mit Standard */
+    g_loc_ls_il = 1;                                      /* W613: Standard an */
+    if (strcmp(name, "loc_net_lsil") == 0) g_lnet_tab = 2; /* W613: Reiter Lockstep */
     g_loc_lan = strncmp(name, "loc_net_lan", 11) == 0;
     if (g_loc_lan) {
         strcpy_s(g_loc_lan_room, sizeof g_loc_lan_room, "Party");
@@ -2694,7 +2714,13 @@ int loctab_apply_state(const char *name)
         camp_fixture(strcmp(name, "loc_net_live_campx") == 0 ? LCAMP_R_FAIL : LCAMP_R_OK);
         if (strcmp(name, "loc_net_live_campold") == 0) locver_fixture("0.3.3");
         g_camp_test = strcmp(name, "loc_net_live_campt") == 0;
-        if (g_camp_test) g_lnet_tab = 1;
+        if (g_camp_test) g_lnet_tab = 4; /* W629: Kampagne in der Karte "Lobbies you host" (Match) */
+    }
+    { /* W629: Unterseite je Shot-Zustand (Match: Verbindung/LAN/Live/Konto; Network: Netz-Zustaende; Lobby & chat) */
+        int lobby = g_lnet_tab == 1 || strcmp(name, "loc_net_priv") == 0;
+        int net = strcmp(name, "loc_net") == 0 || strcmp(name, "loc_net_off") == 0 || g_lnet_tab == 2 || g_lnet_tab == 3 ||
+                  strcmp(name, "loc_net_nrq") == 0;
+        g_mp_sub = lobby ? MPS_LOBBY : net ? MPS_NET : MPS_MATCH;
     }
     if (strcmp(name, "loc_net_chatoff") == 0) {
         g_loc_chat = g_loc_snchat = 0;
@@ -2720,6 +2746,7 @@ int loctab_apply_state(const char *name)
         strcpy_s(g_locfix_path, sizeof g_locfix_path, LOC_ISO);
         g_locfix.kind = LGAME_IMG_LOC;
         g_locfix.title_id = LGAME_TID_LOC;
+        g_locfix.startable = lgame_loc_client_ready(); /* W635: wie lgame_check_xbe (Shots zeigten "noch nicht startbar") */
     } else if (strcmp(name, "loc_sb") == 0) {
         strcpy_s(g_locfix_path, sizeof g_locfix_path, LOC_SB_ISO);
         g_locfix.kind = LGAME_IMG_SB;

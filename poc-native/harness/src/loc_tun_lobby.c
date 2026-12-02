@@ -1006,6 +1006,11 @@ static void hm_on_state(loctun *t, const char *lb, const char *lbe)
     t->hm_auto = hm_true(v, ve);
     v = js_get(lb, lbe, "suggest", &ve);
     t->hm_sugg = (js_num(v, ve, &x) && x > 0 && x <= 4294967295.0) ? (uint32_t)x : 0;
+    { /* W655: Match der Lobby laeuft (bzw. ist vorbei, bis zur naechsten Session) - "state":"started" */
+        char st[12] = "";
+        v = js_get(lb, lbe, "state", &ve);
+        t->hm_started = v && js_str(v, ve, st, sizeof st) && strcmp(st, "started") == 0;
+    }
     { /* W540 HOSTMIG-MEM: Regeln des Hosts (rules aus lobby_create/lobby_update; nur der Host setzt sie). Gilt nur, wenn
        * alle Spielfelder da und im Wertebereich des Originals sind; Spielzeit optional. */
         static const char *const k8[8] = {"fa", "fb", "ma", "mb", "tm", "ms", "cf", "op"};
@@ -1072,14 +1077,23 @@ static void hm_on_changed(loctun *t, const char *m, const char *e)
     ev.me_new = ev.host_cid == t->my_cid;
     ev.me_old = ev.old_cid != 0 && ev.old_cid == t->my_cid;
     ev.rules_seq = t->hm_rules_seq; /* W540: Regeln danach (lobby_state nach host_changed) gelten als frisch */
+    ev.live = t->live;              /* W655: Xbox-Live-Lobby (Free Mission/Kampagne) */
     t->hm_host = ev.host_cid;
     t->hm_gone_sent = 0;
     t->hm_hand_sent = 0;
     memset(t->hm_ru_sig, 0, sizeof t->hm_ru_sig); /* W540: ein neuer Host meldet die Regeln erneut */
     t->hm_ru_chg = 0;
-    if (t->pub) { /* W373: oeffentliche Lobby - der neue Host veroeffentlicht (lobby_update), der alte nicht mehr */
+    if (t->pub) { /* W373: oeffentliche Lobby bzw. Xbox Live - der neue Host veroeffentlicht (lobby_update), der alte nicht
+                   * mehr. W655 (#183): ein laufendes Match bleibt gestartet (kein zweites lobby_start), und die Regel
+                   * "Mitglied ohne Spielverbindung zum Host gibt den Platz frei" (pub_join_tick) gilt ab jetzt dem neuen
+                   * Host - sonst verliesse ein Mitglied 20 s nach dem Ende seines Stroms zum gegangenen Host die Lobby
+                   * und trennte damit alle Mitspieler. */
+        const tlink *H = ev.me_new ? NULL : tl_link_by_cid(t, ev.host_cid, 0);
         t->pub_host = ev.me_new;
-        t->pub_started = 0;
+        t->pub_started = t->hm_started;
+        t->pub_host_cid = ev.host_cid;
+        t->pub_host_vip = H ? H->vip : 0;
+        t->pub_idle_at = tl_now(t);
     }
     t->hm_ev = ev;
     t->hm_have = 1;
@@ -1987,14 +2001,15 @@ int loctun_test_resume(loctun *t, int op, uint32_t arg, char *out, int cap)
         _snprintf_s(out, (size_t)cap, _TRUNCATE,
                     "susp=%d st=%d cid=%u count=%d rx=%llu base=%llu qn=%d tok=%08x udp=%02x%02x%02x%02x bctr=%llu bound=%d "
                     "links=%d valid=%d sid=%08x ktx=%p pub=%02x%02x%02x%02x lobby=%d joined=%d dl=%d hint=%d relink=%d bye=%d "
-                    "gh=%d ntry=%d err=%s",
+                    "gh=%d ntry=%d err=%s phv=%u pst=%d ph=%d",
                     t->rs_susp, t->lb_state, t->my_cid, t->rs_count, (unsigned long long)t->rs_rx,
                     (unsigned long long)t->rs_base, t->rs_qn, w500_fnv(t->rs_tok), t->udp_key[0], t->udp_key[1], t->udp_key[2],
                     t->udp_key[3], (unsigned long long)t->bctr, t->bound, nl, nv, L0 ? L0->e2e.sid : 0,
                     L0 ? L0->e2e.ktx : NULL, t->my_pub[0], t->my_pub[1], t->my_pub[2], t->my_pub[3],
                     loctun_lobby_state(t), t->lb_joined, t->rs_susp ? (int)(t->rs_deadline - t->rs_since) : 0, t->rs_hint,
                     loctun_relink_state(t), t->lb_bye, L0 ? L0->gone_hint : -1,
-                    (int)((t->lb_next_try - now) / 1000.0), t->lb_err[0] ? t->lb_err : "-"); /* W545 */
+                    (int)((t->lb_next_try - now) / 1000.0), t->lb_err[0] ? t->lb_err : "-", /* W545 */
+                    (unsigned)t->pub_host_vip, t->pub_started, t->pub_host); /* W655 */
         break;
     case 5:
         t->rs_deadline = now - 1.0;
@@ -2035,6 +2050,12 @@ int loctun_test_resume(loctun *t, int op, uint32_t arg, char *out, int cap)
             }
             break;
         }
+        break;
+    case 14: /* W655: Beitritt (oeffentlich/Xbox Live) gilt als abgeschlossen - Spielverbindung zum Host ueber vip arg */
+        t->pub_joining = 0;
+        t->pub_host = 0;
+        t->pub_host_vip = arg;
+        t->pub_idle_at = now;
         break;
     default:
         break;

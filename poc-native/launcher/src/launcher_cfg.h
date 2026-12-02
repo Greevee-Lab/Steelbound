@@ -9,6 +9,11 @@ extern "C" {
 
 #include <stddef.h>
 
+/* W636 INPUT-ONE: Standard-Eingabeprofil. Die feste Legacy-Belegung (input_profile leer, "Classic (built-in)") ist
+ * entfernt; lcfg_profile_migrate bildet leer bzw. "(Legacy)" auf das Standardprofil ab, sonst den Wert selbst. */
+#define LCFG_PROFILE_DEFAULT "default_full"
+const char *lcfg_profile_migrate(const char *v);
+
 typedef struct {
     char xbe_path[512];
     char media_root[512];
@@ -27,7 +32,7 @@ typedef struct {
     int overlay_skin;     /* W564 OVERLAY-SKIN: [overlay] overlay_skin 0 = Steelbound (Standard), 1 = Steel Battalion, 2 = Chromatic (je Spiel, wie ESC) */
     int audio_hrtf;       /* W356 AUDIO-2: [audio] audio_hrtf 1 = Kopfhoerer (3D-Klang/HRTF wie die Konsole), 0 = Lautsprecher */
     int aspect_mode;     /* W47: 1 = Pillarbox + Hor+ (nie strecken, S3.10) */
-    char input_profile[64]; /* W78: Eingabe-Profil (profiles/<name>.ini), leer = Legacy-Tastatur */
+    char input_profile[64]; /* W78: Eingabe-Profil (profiles/<name>.ini), Standard default_full (W636) */
     int sbc_usb;            /* W78: 1 = Original-Controller per WinUSB lesen */
     int sbc_mouse_off;      /* W128: 1 = Maus-Achsen aus, solange der Controller aktiv ist */
     int aim_assist;         /* W236: Zielhilfe 0 = Original, 1 = Fadenkreuz am Rand dreht die Sicht, 2 = Waffenarm fest (Altwert aim_turn=1 -> 1) */
@@ -38,6 +43,8 @@ typedef struct {
     int cockpit_hide;       /* W268 COCKPIT-HIDE: 1 = Cockpit in der Mission ausblenden ([render] cockpit_hide, Standard 0) */
     int fx_wireframe;       /* W278 ORIG-FLAG: Spass-Effekte (W240, nur ESC-Menue); der Launcher kennt sie fuer Hinweis/Zuruecksetzen */
     int fx_vaporwave;
+    int fx_retro;           /* W666 SB-EXTRAS: 0 aus, 1 PS2-Look, 2 Game-Boy-Look (Launcher/ESC Extras; Look = hoechstens einer, retro>0 vor vaporwave) */
+    int fx_retro_flicker;   /* W666: 1 = PS2-Halbbild-Flimmern (nur mit fx_retro = 1) */
     int stick_aim;          /* W271: Stick auf dem Zielhebel 0 = Position (Original), 1 = relativ ("wie eine Maus") */
     int stick_aim_sens;     /* W271: Empfindlichkeit relativer Stick 1..16 (Standard 4) */
     int game_tick;          /* W234 PAL50: Spieltakt 30 (Standard) oder 25 (wie EU-Konsole am 50-Hz-TV) */
@@ -63,7 +70,9 @@ typedef struct {
     int fx_enhanced;        /* Platzhalter */
     int ultrawide;          /* Platzhalter */
     int postfx;             /* Platzhalter */
-    int monitor_quality;    /* W539 MONITOR-Q: Hauptmonitor-Bild 0 = Original, 1 = hochaufgeloest, 2 = + scharf, 3 = + Bildroehre ([render] monitor_quality, Experimental, je Spiel) */
+    int monitor_quality;    /* W539 MONITOR-Q: Hauptmonitor-Bild 0 = Original, 1 = hochaufgeloest, 2 = + scharf, 3 = + Bildroehre, 4 = klare Bildroehre (W646, nur SB) ([render] monitor_quality, Experimental, je Spiel) */
+    int monitor_grain_clock; /* W683 GRAIN-CLOCK: Korn-Takt 0 = je Bild (Standard), 1 = Spieltakt ([render] monitor_grain_clock, Experimental, je Spiel, nicht Teil der Presets; Stufen render_interp_grain.h) */
+    int monitor_sharp;      /* W676 MONQ-SHARP: 1 = Fokus-Unschaerfe des Monitorbilds in jeder Stufe aus ([render] monitor_sharp, Experimental, je Spiel, nicht Teil der Presets; Grau-Regel sb_monq_sharp.h) */
     int monitor_grain;      /* W105: Monitor-Korn/Scanlines 0..100 % ([render] monitor_grain, 100 = Original) */
     int monitor_glitch;     /* W105: Monitor-Signalstoerung 0..100 % ([render] monitor_glitch, 100 = Original) */
     int monitor_fx;         /* W252: Monitor-Effekte 1 = Original, 0 = aus ([render] monitor_fx; 2 = DIAG-Altpfad bleibt) */
@@ -112,7 +121,19 @@ typedef struct {
     int photo_cine_self;      /* W445 [photo] photo_cine_self: Reichweite eigene VT-Teile im Cinematic-Foto (Zehntel, 0 = aus) */
     int gfx_custom;           /* W476 [render] launcher_gfx_custom: 1 = Grafik-Preset "Custom" ausdruecklich gewaehlt (nur Launcher) */
     int loc_menu_glow;        /* W588 [render] loc_menu_glow (Client W581): 1 = Enhanced-Leuchten auch auf LoC-Menues (Standard), 0 = nur in der Mission */
+    int aa_msaa;              /* W592 [render] aa_msaa: MSAA 0 (aus, Original), 2, 4, 8 */
+    int aa_ss;                /* W592 [render] aa_ss: interne Aufloesung in Prozent 100 (aus, Original), 150, 200 */
+    int boombox_own;          /* W601 [audio] boombox_own: 1 = eigene Musik auf der BOOM BOX (Experimental, je Spiel), Standard 0 */
+    int boombox_radio;        /* W601 [audio] boombox_radio: 1 = VT-Funkklang auf eigener Musik, Standard 0 */
+    int view_dist;            /* W595 [render] view_dist: Sichtweite in % (100 = Original; SB und LoC bis 150 (W614), LoC nur Arcade) */
+    int gx[16];               /* W615 [render] Modern-Schluessel ohne eigenes Feld (Index = Zeile in kSbGpExt, sb_gfxpreset.h;
+                               * aa_ss/view_dist/monitor_quality stehen in ihren Feldern); bisher nur im ESC-Menue */
 } launcher_settings_t;
+/* W646 MONQ-CLEAR: Stufen "Monitor image" (monitor_quality, wie hcfg.h SB_MONQ_*): 0..4, 4 = klare Bildroehre
+ * (W664: auch Line of Contact, beide Spiele 5 Stufen) */
+#define LCFG_MONQ_CLEAR 4
+#define LCFG_MONQ_N_SB 5
+#define LCFG_MONQ_N_LOC 5
 /* W445 PHOTO-CINE-SELF: Standard und Raster wie der Client (hcfg.c, sb_photo.h SB_CSELF_*): 0 = aus, sonst LO..HI in STEP */
 #define LCFG_CSELF_DEF 40
 #define LCFG_CSELF_LO 10
@@ -136,6 +157,22 @@ static __inline int lcfg_cself_index(int v)
 /* W290: wirksame Aufnahmegroesse (photo_size geprueft, sonst 4K) */
 int lcfg_photo_size_eff(const launcher_settings_t *s);
 
+/* W666 SB-EXTRAS: Auswahl "Look" (hoechstens einer) <-> fx_vaporwave/fx_retro. Lesen wie der Client: fx_retro > 0 hat
+ * Vorrang (1 PS2, 2 Game Boy), sonst fx_vaporwave = 1 -> Vaporwave, sonst Aus. Schreiben immer exklusiv (die andere
+ * Seite 0), damit Datei, ESC-Menue und Launcher dasselbe zeigen. fx_wireframe ist Geometrie und bleibt unabhaengig. */
+enum { LCFG_LOOK_OFF, LCFG_LOOK_VAPOR, LCFG_LOOK_PS2, LCFG_LOOK_GB, LCFG_LOOK_N };
+static __inline int lcfg_look(const launcher_settings_t *s)
+{
+    if (s->fx_retro == 1) { return LCFG_LOOK_PS2; }
+    if (s->fx_retro == 2) { return LCFG_LOOK_GB; }
+    return s->fx_vaporwave ? LCFG_LOOK_VAPOR : LCFG_LOOK_OFF;
+}
+static __inline void lcfg_look_set(launcher_settings_t *s, int look)
+{
+    s->fx_vaporwave = look == LCFG_LOOK_VAPOR ? 1 : 0;
+    s->fx_retro = look == LCFG_LOOK_PS2 ? 1 : look == LCFG_LOOK_GB ? 2 : 0;
+}
+
 /* W131 SHADER-OPT2: Shader-Keys (Index in shx[]) */
 enum {
     LSHX_SHADING, LSHX_FOG, LSHX_CON, LSHX_GAM, LSHX_SHARP, LSHX_BLOOM, LSHX_GLOW, LSHX_SPILL,
@@ -150,101 +187,108 @@ int lcfg_shx_default(int i);
 enum { LFX_SOFT, LFX_EMBERS, LFX_LIGHT, LFX_LCKP, LFX_INTERP, LFX_N };
 const char *lcfg_fx_key(int i);
 
-/* W173 LAUNCHER-P4: EIN Grafik-Preset (UX-Konzept 3.3, PO 7.11.2026).
- * Es besitzt alle Optik-Schluessel: shading + 22 Shader-Werte + Schatten,
- * fx_* und HD-Texturen (Werte: harness/src/sb_gfxpreset.h, dieselbe Tabelle
- * wie im Client/ESC-Menue). Nicht dabei: hud_label_avoid (eigene Option
- * Grafik > HUD), Ausgabeformat, Cockpit-Monitor, Texturdetail.
- * W207: Bildrate, Welt-Aufloesung/Dynamik und Hz-Anpassung gehoeren dazu.
- * W266: Breitbild-Raender (edge_mode, edge_fade_width/-strength) ebenfalls.
- * Abgeleitet (kein eigener Schalter): remaster = hd_textures, fx_enhanced =
- * irgendein Effekt > 0, ultrawide/postfx = 0 (Platzhalter). */
-enum { LGP_ORIGINAL = 0, LGP_SUBTLE = 1, LGP_STRONG = 2, LGP_PERFORMANCE = 3, LGP_CLEAR = 4, LGP_ENHANCED = 5,
-       LGP_VIVID = 6, LGP_CUSTOM = 7 };
-/* W478 LOC-ENHANCED-VIVID: LGP_VIVID = Spalte SB_GP_VIVID ("Enhanced Vivid", nur Line of Contact, wie Enhanced
- * ohne Experimental-Hinweis). LGP_CUSTOM steht immer direkt hinter der letzten Tabellenspalte (Pruefung in
- * launcher_cfg.c). */
-/* W465 LOC-ENHANCED: LGP_ENHANCED = Spalte SB_GP_ENHANCED (nur Line of Contact). Sichtbar je Spiel
- * (sb_gp_visible): SB Original/Performance/Klare Sicht, LoC Original/Enhanced; Remastered (1/2) bleibt in der
- * Tabelle, ist aber nicht waehlbar. Erkennung (lcfg_gfx_preset) und Basis (lcfg_gfx_base) laufen nur ueber die
- * im aktiven Spiel sichtbaren Presets; das aktive Spiel setzt lcfg_gfx_set_loc (Standard SB) oder - in der
- * Oberflaeche - eine Bindung an g_game (lcfg_gfx_bind_game). */
-/* W252 CLEAR-VIEW: LGP_CLEAR = "Klare Sicht" (Original ohne Weltbeleuchtung
- * und ohne Monitor-Effekte); das Preset besitzt dazu monitor_fx (LGK_MFX). */
-/* Schluessel-Index k (0..LGK_N-1): 0..LSHX_N-1 = shx[] (LSHX_LABEL gehoert
- * nicht dazu), LGK_FX0.. = fx[], LGK_HD = HD-Texturen. */
+/* W173 LAUNCHER-P4: EIN Grafik-Preset (UX-Konzept 3.3, PO 7.11.2026); W626 GFX-SIMPLE (Nutzer 30.11., #171):
+ * Original / Enhanced / Remastered (+ Vivid-Schalter, nicht bei Original) / Custom in SB und LoC gleich. Werte:
+ * harness/src/sb_gfxpreset.h (dieselbe Tabelle wie im Client/ESC-Menue). Ein Preset-Code ist LGP_ORIGINAL..
+ * LGP_REMASTERED, bei Enhanced/Remastered optional | LGP_VIVID (sb_gp_code_ok). Es besitzt shading + Shader-Werte +
+ * Schatten, fx_*, monitor_fx, Breitbild-Raender, MSAA, Zusatzwerte (kSbGpExt) und in LoC loc_menu_glow. Nicht dabei:
+ * Bildrate, Aufloesung/Render-Skalierung, Hz-Anpassung, Texturen (Seite Packs), hud_label_avoid, Cockpit-Ansicht.
+ * Abgeleitet (kein eigener Schalter): remaster = hd_textures, fx_enhanced = irgendein Effekt > 0. */
+enum { LGP_ORIGINAL = 0, LGP_ENHANCED = 1, LGP_REMASTERED = 2, LGP_CUSTOM = 3, LGP_VIVID = 4 /* Bit */ };
+#define LGP_COL(c) ((c) & 3) /* Spalte des Preset-Codes (ohne Vivid-Bit) */
+/* Schluessel-Index k (0..LGK_N-1): 0..LSHX_N-1 = shx[] (LSHX_LABEL gehoert nicht dazu), LGK_FX0.. = fx[]. */
 #define LGK_FX0 LSHX_N
-#define LGK_HD (LSHX_N + LFX_N)
-#define LGK_FPS (LGK_HD + 1)
-#define LGK_RT (LGK_HD + 2)
-#define LGK_DYN (LGK_HD + 3)
-#define LGK_MATCH (LGK_HD + 4)
-#define LGK_MFX (LGK_HD + 5) /* W252: monitor_fx */
+#define LGK_NOPT (LSHX_N + LFX_N) /* Optik-Schluessel (Shader + Effekte) */
+#define LGK_MFX LGK_NOPT           /* W252: monitor_fx */
 /* W266 PRESET-EDGE: Breitbild-Raender (Seite Anzeige) gehoeren zum Preset */
-#define LGK_EDGE (LGK_HD + 6)  /* edge_mode */
-#define LGK_EDGEW (LGK_HD + 7) /* edge_fade_width */
-#define LGK_EDGES (LGK_HD + 8) /* edge_fade_strength */
-#define LGK_N (LGK_HD + 9)
+#define LGK_EDGE (LGK_NOPT + 1)  /* edge_mode */
+#define LGK_EDGEW (LGK_NOPT + 2) /* edge_fade_width */
+#define LGK_EDGES (LGK_NOPT + 3) /* edge_fade_strength */
+#define LGK_N (LGK_NOPT + 4)
 typedef unsigned long long lgp_mask_t; /* Bit k = Schluessel k */
 /* W588 LOC-MENU-GLOW-UI: "Menu glow" (loc_menu_glow) gehoert in Line of Contact zur Preset-Erkennung, ist aber kein
- * Tabellen-Schluessel (sb_gfxpreset.h) - darum ein Zusatzbit hinter LGK_N (keine der LGK_N-Schleifen sieht es).
- * Enhanced und Enhanced Vivid verlangen 1, in Original ist der Wert ohne Wirkung (zaehlt nicht). Auswahl eines
- * Presets in LoC setzt 1 (Enhanced/Vivid) bzw. 0 (Original). In Steel Battalion zaehlt/aendert sich nichts. */
+ * Tabellen-Schluessel - darum ein Zusatzbit hinter LGK_N. Enhanced/Remastered verlangen 1, in Original ohne Wirkung. */
 #define LGK_MGLOW LGK_N
 #define LGP_MASK_MGLOW ((lgp_mask_t)1 << LGK_MGLOW)
-/* Sollwert von loc_menu_glow im Preset p fuer LoC: 1/0, -1 = egal (ohne Wirkung) */
-int lcfg_mglow_want(int preset);
+/* W592 EDGE-AA: MSAA und interne Aufloesung sind ebenfalls Zusatzbits hinter LGK_N: jedes Preset verlangt
+ * aa_msaa = sb_gp_msaa(Preset) (Original 0, Enhanced/Remastered 4) und aa_ss laut kSbGpExt. */
+#define LGK_AAMS (LGK_N + 1)
+#define LGK_AASS (LGK_N + 2)
+#define LGP_MASK_AAMS ((lgp_mask_t)1 << LGK_AAMS)
+#define LGP_MASK_AASS ((lgp_mask_t)1 << LGK_AASS)
+/* W615 PRESET-MODERN: uebrige Zusatzwerte (kSbGpExt ohne aa_ss): Bit LGK_VIEW = Sichtweite, Bit LGK_MONQ = Monitorbild
+ * (Seite Anzeige), Bit LGK_GX = Remastered-Feinregler (ohne eigenes Element; ESC-Feinregler, W626 ausgeblendet). */
+#define LGK_VIEW (LGK_N + 3)
+#define LGK_MONQ (LGK_N + 4)
+#define LGK_GX (LGK_N + 5)
+#define LGP_MASK_VIEW ((lgp_mask_t)1 << LGK_VIEW)
+#define LGP_MASK_MONQ ((lgp_mask_t)1 << LGK_MONQ)
+#define LGP_MASK_GX ((lgp_mask_t)1 << LGK_GX)
+int *lcfg_gfx_ext_field(launcher_settings_t *s, int row); /* W615: Feld der Zusatzzeile row (kSbGpExt) */
+int lcfg_gfx_ext_value(const launcher_settings_t *s, int row);
+/* W615: Zahl der Zusatzwerte, die vom Preset p abweichen (Maske: Bits AASS/VIEW/MONQ/GX); *gx_n = davon ESC-only */
+int lcfg_gfx_ext_diff(const launcher_settings_t *s, int p, lgp_mask_t lock, lgp_mask_t *mask, int *gx_n);
+/* W592: Werte auf die Stufen der Oberflaeche abbilden (unbekannte landen auf der naechsten gueltigen Stufe) */
+int lcfg_aa_msaa_clamp(int v);  /* 0, 2, 4, 8 */
+int lcfg_aa_ss_clamp(int v);    /* 100, 150, 200 */
+int lcfg_view_max(void);         /* W595: Maximum der Sichtweite im aktiven Spiel (SBV_MAX_SB / SBV_MAX_LOC) */
+int lcfg_view_clamp(int v);      /* W595: 100..Maximum in 5er-Stufen */
+/* W592: Kantenglaettungs-Modus gueltig (0..4, 6)? Sonst 0. */
+int lcfg_aa_mode_ok(int v);
+/* W592: Combo-Index <-> Wert (nicht Index = Wert): Modus 0,1,2,3,4,6 (6 Eintraege), MSAA 0,2,4,8, interne Aufloesung 100,150,200.
+ * *_index: unbekannter Wert -> Eintrag 0 (Modus) bzw. naechste Stufe; *_value: ungueltiger Index -> Standard. */
+#define LCFG_AA_N 6
+#define LCFG_MSAA_N 4
+#define LCFG_AASS_N 3
+int lcfg_aa_mode_index(int v);
+int lcfg_aa_mode_value(int idx);
+int lcfg_aa_msaa_index(int v);
+int lcfg_aa_msaa_value(int idx);
+int lcfg_aa_ss_index(int v);
+int lcfg_aa_ss_value(int idx);
+/* Sollwert von loc_menu_glow im Preset-Code c fuer LoC: 1, -1 = egal (Original, ohne Wirkung) */
+int lcfg_mglow_want(int c);
 const char *lcfg_gfx_key(int k);              /* cfg-Name ("" = keiner) */
 int lcfg_gfx_owned(int k);                    /* 1 = gehoert zum Preset */
-int lcfg_gfx_value(const launcher_settings_t *s, int k); /* wirksam (HD: remaster && hd_textures) */
-int lcfg_gfx_preset_value(int preset, int k); /* Sollwert (0..2), -1 = nicht im Preset */
-int lcfg_gfx_preset_value_loc(int preset, int k, int loc); /* W471: dasselbe fuer ein Spiel (LoC-Original = Schatten an) */
-/* Effect-Pack-Ausnahme: Maske der Schluessel, die ein aktives Effect Pack
- * setzt (Name wie kSbFxParams, z. B. "color_sat"; fremde Namen ignoriert). */
+int lcfg_gfx_value(const launcher_settings_t *s, int k);
+int lcfg_gfx_preset_value(int c, int k);      /* Sollwert im Preset-Code c, -1 = nicht im Preset */
+int lcfg_gfx_preset_value_loc(int c, int k, int loc); /* W471: dasselbe fuer ein Spiel (LoC-Original = Schatten an) */
+/* Effect-Pack-Ausnahme: Maske der Schluessel, die ein aktives Effect Pack setzt (Name wie kSbFxParams). */
 void lcfg_gfx_lock_key(lgp_mask_t *m, const char *key);
-/* Erkanntes Preset (LGP_*); gesperrte Schluessel zaehlen nicht. */
+/* Erkanntes Preset (Code oder LGP_CUSTOM); gesperrte Schluessel zaehlen nicht. W476: LGP_CUSTOM auch, wenn
+ * s->gfx_custom (Custom ausdruecklich gewaehlt, cfg launcher_gfx_custom=1; der Client ignoriert "launcher_*").
+ * lcfg_gfx_match = Erkennung nur ueber die Werte. lcfg_gfx_apply mit einem Preset loescht die Wahl. */
 int lcfg_gfx_preset(const launcher_settings_t *s, lgp_mask_t lock);
-/* W476 LAUNCHER-CUSTOM-PRESET: lcfg_gfx_preset liefert LGP_CUSTOM auch, wenn s->gfx_custom (Custom
- * ausdruecklich gewaehlt, cfg launcher_gfx_custom=1; der Client ignoriert "launcher_*"). lcfg_gfx_match =
- * Erkennung nur ueber die Werte (ohne die Wahl). lcfg_gfx_apply mit einem Preset loescht die Wahl. */
 #define LCFG_KEY_GFX_CUSTOM "launcher_gfx_custom"
 int lcfg_gfx_match(const launcher_settings_t *s, lgp_mask_t lock);
-/* Abweichungen vom Preset p (Anzahl bzw. Maske; ohne gesperrte). */
-int lcfg_gfx_diff(const launcher_settings_t *s, int p, lgp_mask_t lock, lgp_mask_t *mask);
-/* Basis von Benutzerdefiniert: Preset mit den wenigsten Abweichungen. */
+/* Abweichungen vom Preset-Code c (Anzahl bzw. Maske; ohne gesperrte). */
+int lcfg_gfx_diff(const launcher_settings_t *s, int c, lgp_mask_t lock, lgp_mask_t *mask);
+/* Basis von Custom: Code mit den wenigsten Abweichungen (Gleichstand: erster in kSbGpCode). */
 int lcfg_gfx_base(const launcher_settings_t *s, lgp_mask_t lock);
-/* Preset 0..SB_GP_NPRE-1 anwenden (alle Schluessel + Ableitungen; hud_label_avoid
- * und hd_scale bleiben). */
-void lcfg_gfx_apply(launcher_settings_t *s, int preset);
-/* Ableitungen setzen: remaster = hd_textures = (remaster && hd_textures),
- * fx_enhanced = irgendein fx > 0, ultrawide = postfx = 0. */
+/* W626: Vivid im aktuellen Zustand (erkanntes Preset bzw. Custom-Basis) an? */
+int lcfg_gfx_vivid(const launcher_settings_t *s, lgp_mask_t lock);
+/* W626: Vivid-Schalter - setzt nur die Vivid-Zeilen (Wert der Basis mit/ohne Vivid); nicht bei Original. 1 = geaendert */
+int lcfg_gfx_vivid_set(launcher_settings_t *s, int on, lgp_mask_t lock);
+/* Preset-Code c anwenden (alle Schluessel + Ableitungen; hud_label_avoid, hd_scale, Bildrate, Aufloesung bleiben). */
+void lcfg_gfx_apply(launcher_settings_t *s, int c);
+/* Ableitungen setzen: remaster = hd_textures = (remaster && hd_textures), fx_enhanced = irgendein fx > 0. */
 void lcfg_gfx_normalize(launcher_settings_t *s);
-/* Alte Dateien: remaster=1 + fx_enhanced=1 ohne fx-Werte bedeutete im
- * Client "Effekte dezent" (render_fx_rem.c fx_cfg_once) -> explizit. */
+/* Alte Dateien: remaster=1 + fx_enhanced=1 ohne fx-Werte -> Effekte des Presets Remastered (bis W626 "dezent"). */
 void lcfg_gfx_migrate(launcher_settings_t *s);
-/* W296 PRESET-ORIG: alte Datei (gfx_preset_rev < SB_GP_REV) mit dem bisherigen
- * Original (alles Original, interp_fps=120, fs_interp_match=1) -> interp_fps
- * auto; jede andere Rate bleibt. Setzt danach gfx_preset_rev = SB_GP_REV.
- * 1 = umgestellt. */
+/* W296 PRESET-ORIG: alte Datei (gfx_preset_rev < SB_GP_REV) mit dem bisherigen Original (Original-Optik,
+ * interp_fps=120, fs_interp_match=1) -> interp_fps auto. Setzt danach gfx_preset_rev = SB_GP_REV. 1 = umgestellt. */
 int lcfg_gfx_migrate_fps(launcher_settings_t *s);
 /* W465 LOC-ENHANCED: aktives Spiel der Preset-Erkennung. set_loc = fester Wert (loest eine Bindung),
  * bind_game = folgt (*game == loc_value) (Oberflaeche: &g_game, LGAME_LOC). */
 void lcfg_gfx_set_loc(int loc);
 void lcfg_gfx_bind_game(const int *game, int loc_value);
 int lcfg_gfx_loc(void);
-int lcfg_gfx_visible(int preset); /* 1 = im aktiven Spiel waehlbar (sb_gp_visible) */
-/* W465: SB - exakt "Remastered dezent/stark" (Erkennung ueber alle Spalten, ohne Sperren) -> Original.
- * Benutzerdefiniert bleibt. 1 = umgestellt. */
-int lcfg_gfx_migrate_remaster(launcher_settings_t *s);
-/* W465: LoC - Optik-Schluessel (shx ohne LSHX_LABEL, fx[]; k < LGK_HD) auf die Enhanced-Spalte. Bildrate,
- * Skalierung, Raender, monitor_fx und HD bleiben. */
+/* W465: LoC - Optik-Schluessel (k < LGK_NOPT) auf die Enhanced-Spalte (Einmal-Umstellung alter user_loc.cfg). */
 void lcfg_gfx_apply_loc_look(launcher_settings_t *s);
-/* Effekt-Stufe allein (0..2, LGP_CUSTOM = eigene Werte), gesperrte zaehlen nicht. */
+/* Effekt-Stufe = Effekte eines Presets (0 Original, 1 Enhanced, 2 Remastered; LoC nur 0/1, weil LoC-Remastered die
+ * Effekte von Enhanced hat), LGP_CUSTOM = eigene Werte; gesperrte zaehlen nicht. */
 int lcfg_fx_level(const launcher_settings_t *s, lgp_mask_t lock);
-/* W466: Effekt-Liste je Spiel (LoC: 0 Original, 1 Enhanced, 2 Vivid = Enhanced-Effekte mit Vivid-Farbwerten (W478);
- * SB wie lcfg_fx_level), LGP_CUSTOM = eigene Werte. */
-int lcfg_fx_level_game(const launcher_settings_t *s, lgp_mask_t lock, int loc);
-void lcfg_fx_apply_sel(launcher_settings_t *s, int sel, int loc);
+int lcfg_fx_levels(void); /* Zahl der Stufen im aktiven Spiel (SB 3, LoC 2) */
 void lcfg_fx_apply_level(launcher_settings_t *s, int level);
 
 void lcfg_defaults(launcher_settings_t *s);void lcfg_defaults(launcher_settings_t *s);

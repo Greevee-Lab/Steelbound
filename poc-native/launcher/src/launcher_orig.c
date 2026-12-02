@@ -20,12 +20,19 @@ static int *lorig_field(launcher_settings_t *s, const char *k)
     for (i = 0; i < LFX_N; i++) {
         if (strcmp(lcfg_fx_key(i), k) == 0) { return &s->fx[i]; }
     }
+    if (strcmp(k, "aa_msaa") == 0) { return &s->aa_msaa; } /* W592 */
+    if (strcmp(k, "aa_ss") == 0) { return &s->aa_ss; }
+    if (strcmp(k, "view_dist") == 0) { return &s->view_dist; } /* W595 */
     if (strcmp(k, "fx_wireframe") == 0) { return &s->fx_wireframe; }
     if (strcmp(k, "fx_vaporwave") == 0) { return &s->fx_vaporwave; }
+    if (strcmp(k, "fx_retro") == 0) { return &s->fx_retro; } /* W666 */
+    if (strcmp(k, "fx_retro_flicker") == 0) { return &s->fx_retro_flicker; }
     if (strcmp(k, "monitor_fx") == 0) { return &s->monitor_fx; }
     if (strcmp(k, "monitor_grain") == 0) { return &s->monitor_grain; }
     if (strcmp(k, "monitor_glitch") == 0) { return &s->monitor_glitch; }
     if (strcmp(k, "monitor_quality") == 0) { return &s->monitor_quality; } /* W539 */
+    if (strcmp(k, "monitor_sharp") == 0) { return &s->monitor_sharp; } /* W676 */
+    if (strcmp(k, "monitor_grain_clock") == 0) { return &s->monitor_grain_clock; } /* W683 */
     if (strcmp(k, "hd_textures") == 0) { return &s->hd_textures; }
     if (strcmp(k, "edge_mode") == 0) { return &s->edge_mode; }
     if (strcmp(k, "edge_fade_width") == 0) { return &s->edge_fade_width; }
@@ -35,6 +42,7 @@ static int *lorig_field(launcher_settings_t *s, const char *k)
     if (strcmp(k, "cockpit_width") == 0) { return &s->cockpit_width; }
     if (strcmp(k, "cockpit_hide") == 0) { return &s->cockpit_hide; }
     if (strcmp(k, "monitor_view") == 0) { return &s->monitor_view; } /* W319 */
+    if (sb_gp_ext_find(k) >= 0) { return lcfg_gfx_ext_field(s, sb_gp_ext_find(k)); } /* W615: Modern-Schluessel (gx[]) */
     return NULL;
 }
 
@@ -46,6 +54,21 @@ int lorig_value(const launcher_settings_t *s, const char *key)
     return *p;
 }
 
+/* W626 GFX-SIMPLE (Nutzer 30.11.): Enhanced und Remastered tragen keinen Experimental-Hinweis (vorher W465/W478 nur
+ * LoC-Enhanced/Vivid). Ein Wert, den irgendein Preset-Code des Spiels fuer diesen Schluessel setzt (Tabelle, Vivid,
+ * Zusatzwerte, MSAA), zaehlt darum nicht; eigene Werte daneben bleiben markiert. */
+static int lorig_preset_value(const char *key, int v, int loc)
+{
+    int r = sb_gp_find(key), x = sb_gp_ext_find(key), i;
+    for (i = 0; i < SB_GP_NCODE; i++) {
+        int c = kSbGpCode[i];
+        if (r >= 0 && v == sb_gp_val(r, c, loc)) { return 1; }
+        if (x >= 0 && sb_gp_ext_val(x, c, loc) != SB_GP_FREE && v == sb_gp_ext_val(x, c, loc)) { return 1; }
+        if (strcmp(key, "aa_msaa") == 0 && v == sb_gp_msaa(c, loc)) { return 1; }
+    }
+    return 0;
+}
+
 unsigned lorig_mask(const launcher_settings_t *s, int fx_pack)
 {
     unsigned m = 0;
@@ -53,11 +76,7 @@ unsigned lorig_mask(const launcher_settings_t *s, int fx_pack)
     int loc = lcfg_gfx_loc();
     for (i = 0; i < SB_OF_NKEY; i++) {
         int v = lorig_value(s, kSbOrigFlag[i].key);
-        if (loc) { /* W465 LOC-ENHANCED: in LoC gilt der Wert der Enhanced-Spalte als "kein Experimental";
-                    * W478: ebenso der Wert der Spalte Vivid (Enhanced-Variante, ohne Hinweis) */
-            int r = sb_gp_find(kSbOrigFlag[i].key);
-            if (r >= 0 && (v == kSbGfxPreset[r].v[SB_GP_ENHANCED] || v == kSbGfxPreset[r].v[SB_GP_VIVID])) { continue; }
-        }
+        if (lorig_preset_value(kSbOrigFlag[i].key, v, loc)) { continue; } /* W626: Wert eines Presets = kein Experimental */
         if (v >= 0 && sb_of_dev(i, v, loc)) { m |= 1u << kSbOrigFlag[i].grp; } /* W471: LoC-Original mit Schatten */
     }
     if (fx_pack) { m |= 1u << SB_OFG_PACKS; }
@@ -139,6 +158,14 @@ static int st_has(const char *set, const char *kv)
     return 0;
 }
 
+/* W580/W589: Schluessel nur im ESC-Menue des Clients (Gruppe "Modern"). W615: seit dem Preset Modern hat der Launcher
+ * fuer alle ein Feld (gx[]) - "Back to original" setzt sie zurueck; die Liste ist leer. */
+static int lorig_client_only(const char *k)
+{
+    (void)k;
+    return 0;
+}
+
 void lorig_selftest(int *pass, int *fail)
 {
     char why[400] = "";
@@ -149,7 +176,7 @@ void lorig_selftest(int *pass, int *fail)
     for (i = 0; i < SB_OF_NKEY && !why[0]; i++) {
         launcher_settings_t t;
         lcfg_defaults(&t);
-        if (lorig_value(&t, kSbOrigFlag[i].key) < 0) {
+        if (lorig_value(&t, kSbOrigFlag[i].key) < 0 && !lorig_client_only(kSbOrigFlag[i].key)) {
             _snprintf_s(why, sizeof why, _TRUNCATE, "%s ohne Launcher-Feld", kSbOrigFlag[i].key);
         }
     }
@@ -163,39 +190,35 @@ void lorig_selftest(int *pass, int *fail)
             _snprintf_s(why, sizeof why, _TRUNCATE, "Gameplay-Schluessel %s steht als experimentell", kSbOrigGameplay[i]);
         }
     }
-    for (k = 0; k < SB_GP_NKEY && !why[0]; k++) { /* Preset-Schluessel: alles ausser Bildrate/Aufloesung */
+    for (k = 0; k < SB_GP_NKEY && !why[0]; k++) { /* Preset-Schluessel (W626: Bildrate/Aufloesung gehoeren nicht mehr dazu) */
         const char *key = kSbGfxPreset[k].key;
-        int neutral = k == SB_GP_FPS || k == SB_GP_RT || k == SB_GP_DYN || k == SB_GP_MATCH;
-        if (neutral != (sb_of_find(key) < 0)) {
+        if (sb_of_find(key) < 0) {
             _snprintf_s(why, sizeof why, _TRUNCATE, "Preset-Schluessel %s falsch eingeordnet", key);
-        } else if (!neutral && kSbGfxPreset[k].v[0] != kSbOrigFlag[sb_of_find(key)].orig) {
+        } else if (kSbGfxPreset[k].v[0] != kSbOrigFlag[sb_of_find(key)].orig) {
             _snprintf_s(why, sizeof why, _TRUNCATE, "Original-Preset %s=%d != Tabelle %d", key, kSbGfxPreset[k].v[0],
                         kSbOrigFlag[sb_of_find(key)].orig);
         }
     }
-    if (!why[0]) { /* Original/Performance original, Remastered/Klare Sicht experimentell */
-        /* W465: Enhanced ist in SB-Werten experimentell, in LoC (Standard) nicht */
-        static const int want[SB_GP_NPRE] = { 0, 1, 1, 0, 1, 1, 1 }; /* W478: Vivid wie Enhanced */
-        int p, g;
+    if (!why[0]) { /* W626: kein Preset ist experimentell (beide Spiele, alle Codes); eigene Abweichung bleibt markiert */
+        int i2, g;
         for (g = 0; g < 2 && !why[0]; g++) {
             lcfg_gfx_set_loc(g);
-            for (p = 0; p < SB_GP_NPRE && !why[0]; p++) {
+            for (i2 = 0; i2 < SB_GP_NCODE && !why[0]; i2++) {
                 launcher_settings_t t;
-                int w = (g && (p == LGP_ENHANCED || p == LGP_VIVID)) ? 0 : want[p];
                 lcfg_defaults(&t);
-                lcfg_gfx_apply(&t, p);
-                if ((lorig_mask(&t, 0) != 0) != w) {
-                    _snprintf_s(why, sizeof why, _TRUNCATE, "%s Preset %d: Maske 0x%X (erwartet %s)", g ? "LoC" : "SB", p,
-                                lorig_mask(&t, 0), w ? "experimentell" : "original");
+                lcfg_gfx_apply(&t, kSbGpCode[i2]);
+                if (lorig_mask(&t, 0) != 0) {
+                    _snprintf_s(why, sizeof why, _TRUNCATE, "%s Preset %d: Maske 0x%X (erwartet original)", g ? "LoC" : "SB",
+                                kSbGpCode[i2], lorig_mask(&t, 0));
                 }
             }
-            if (!why[0] && g) { /* LoC: Abweichung von Enhanced bleibt markiert */
+            if (!why[0]) {
                 launcher_settings_t t;
                 lcfg_defaults(&t);
                 lcfg_gfx_apply(&t, LGP_ENHANCED);
                 t.shx[LSHX_SSAO] = lcfg_gfx_preset_value(LGP_ENHANCED, LSHX_SSAO) + 25;
                 if (lorig_mask(&t, 0) == 0) {
-                    strcpy_s(why, sizeof why, "LoC: Abweichung von Enhanced nicht markiert");
+                    _snprintf_s(why, sizeof why, _TRUNCATE, "%s: Abweichung von Enhanced nicht markiert", g ? "LoC" : "SB");
                 }
             }
         }
@@ -231,8 +254,8 @@ void lorig_selftest(int *pass, int *fail)
             if (lorig_mask(&a, 1) != (1u << SB_OFG_PACKS)) { strcpy_s(why, sizeof why, "aktives Effect Pack nicht gemeldet"); }
         }
     }
-    st_res(!why[0], "W278 origflag: Einordnung (eine Tabelle, neutrale Schluessel nie, Presets Original/Performance original, "
-                    "Remastered/Klare Sicht experimentell, alle Gruppen)", why, pass, fail);
+    st_res(!why[0], "W278 origflag: Einordnung (eine Tabelle, neutrale Schluessel nie, W626: kein Preset experimentell, "
+                    "eigene Abweichung markiert, alle Gruppen)", why, pass, fail);
 
     /* --- 2: Standard 4:3 (Neuinstallation original, kein Hinweis) --- */
     why[0] = '\0';
@@ -272,8 +295,8 @@ void lorig_selftest(int *pass, int *fail)
     /* --- 4: Back to original setzt NUR Grafik zurueck --- */
     why[0] = '\0';
     lcfg_defaults(&a);
-    lcfg_gfx_apply(&a, LGP_STRONG);
-    lcfg_apply_set(&a, "edge_mode=0;cockpit_persp=50;cockpit_panini=20;cockpit_width=5;cockpit_hide=1;monitor_fx=0;"
+    lcfg_gfx_apply(&a, LGP_REMASTERED);
+    lcfg_apply_set(&a, "world_sharpen=60;edge_mode=0;cockpit_persp=50;cockpit_panini=20;cockpit_width=5;cockpit_hide=1;monitor_fx=0;"
                        "monitor_grain=40;hud_label_avoid=1;fx_wireframe=1;fx_vaporwave=1;edge_fade_width=20;"
                        "interp_fps=60;rt_scale=2;window_mode=2;width=1920;height=1080;aim_assist=1;auto_gear=1;"
                        "mouse_sens=9;audio=0;vr_preset=3;game_tick=25;hd_scale=2;lang=de;stick_aim=relative");
@@ -290,7 +313,7 @@ void lorig_selftest(int *pass, int *fail)
         strcpy_s(why, sizeof why, "Ton/VR/Takt/Texturdetail/Sprache veraendert");
     } else if (a.remaster || a.hd_textures || a.fx_enhanced) {
         strcpy_s(why, sizeof why, "HD/Effekte nicht aus");
-    } else if (lcfg_gfx_preset(&a, 0) != LGP_PERFORMANCE && lcfg_gfx_preset(&a, 0) != LGP_CUSTOM) {
+    } else if (lcfg_gfx_preset(&a, 0) != LGP_ORIGINAL && lcfg_gfx_preset(&a, 0) != LGP_CUSTOM) {
         strcpy_s(why, sizeof why, "Preset nach Zuruecksetzen unerwartet");
     }
     st_res(!why[0], "W278 origflag: Back to original setzt nur die experimentelle Grafik zurueck (FPS, Aufloesung, Fenster, "
@@ -345,8 +368,8 @@ void lorig_selftest(int *pass, int *fail)
             strcpy_s(why, sizeof why, "Kette enthaelt neutrale Schluessel");
         } else {
             lcfg_defaults(&t);
-            lcfg_gfx_apply(&t, LGP_STRONG);
-            lcfg_apply_set(&t, "edge_mode=2;cockpit_hide=1");
+            lcfg_gfx_apply(&t, LGP_REMASTERED);
+            lcfg_apply_set(&t, "world_sharpen=60;edge_mode=2;cockpit_hide=1");
             lcfg_apply_set(&t, set);
             if (lorig_mask(&t, 0) != 0) { _snprintf_s(why, sizeof why, _TRUNCATE, "Kette laesst 0x%X uebrig", lorig_mask(&t, 0)); }
         }

@@ -1,6 +1,7 @@
 /* loc_render.c - W285 LOC-RENDER: Renderer-Anpassungen nur fuer das LoC-Profil.
  * Alles hier wirkt nur bei g_sba_loc (Line of Contact, [expert] loc_boot=1). */
 #include "render_int.h"
+#include "render_aa.h" /* W592 EDGE-AA */
 #include "loc_render.h"
 #include "hooks_int.h"
 #include "hcfg.h"
@@ -120,6 +121,33 @@ int loc_render_census_go(unsigned f)
     return s_prev_draws >= (unsigned)g_cfg.loc_census_draws;
 }
 
+/* W664 MONQ-CLEAR2: Monitor-RT-Objekte (feste VAs des LoC-XBE, Zensus W664 Missionsbild mit geschlossener Luke):
+ * Hauptmonitor RT 512^2 (Welt, Komposition T0*T1.a + T1*(1-T1.a) + T2 + C0*T3 mit Weichbild 0x2FF9D0 und HUD im
+ * selben RT), Lock-On-Kamera RT 256^2 (gleich gebaut, Weichbild 0x2FFA04), Radar RT 128^2; das Spiel zeichnet alle
+ * drei als Cockpit-Netz in den Backbuffer. Rolle der Kamera wie FRONT VIEW bei SB (zweiter Monitor mit Weltbild). */
+int loc_render_mon_kind(unsigned xp)
+{
+    if (!xp) { return -1; }
+    if (xp == 0x2FF504u) { return 0; } /* Hauptmonitor */
+    if (xp == 0x2FF470u) { return 1; } /* Lock-On-Kamera */
+    if (xp == 0x300D40u) { return 2; } /* Radar */
+    return -1;
+}
+
+/* W678 MONFX-GRAIN (GitHub #201): Zeiger auf die Korn-Textur des Spiels (128^2 DXT1, POINT, WRAP; Retail-Code).
+ * Auf Stufe 3 setzen sie genau die drei Kompositionen FUN_00034B00 (Hauptmonitor/Welt, 0x34C98), Lock-On-Kamera
+ * (0x35462) und 0x4CF6B; alle drei geben Stufe 3 (Koordinatensatz 5) den waagrechten Ursprung rand() * 0,0001
+ * ([0x3071F8] bzw. [0x3067A0], je Spielbild neu, 0x2134E/0x2138B/0x28F34/0x291B4) und den Zeilenlauf +[0x306AF4].
+ * Stufe-0-Verwendungen derselben Textur (andere Effekte, teils mit festen Koordinaten) zaehlen nicht. */
+#define LOC_GRAIN_TEX 0x308F5Cu
+int loc_render_is_grain_tex(unsigned xp)
+{
+    unsigned g = 0;
+    if (!g_sba_loc || !xp) { return 0; }
+    __try { g = *(const volatile unsigned *)(uintptr_t)LOC_GRAIN_TEX; } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    return g != 0u && xp == g;
+}
+
 /* ---------------------------------------------------------------------------
  * Backbuffer als Textur (LoC-Glow/Bloom-Kette).
  *
@@ -219,7 +247,7 @@ static ID3D11ShaderResourceView *bbc_copy(void)
         dd.Width = bw; dd.Height = bh; dd.MipLevels = 1; dd.ArraySize = 1;
         dd.Format = bd.Format; dd.SampleDesc.Count = 1;
         dd.Usage = D3D11_USAGE_DEFAULT; dd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        if (g_cfg.loc_interp_copy) { dd.BindFlags |= D3D11_BIND_RENDER_TARGET; } /* W340: Interp-Schatten verlangt RT-Bindung */
+        dd.BindFlags |= D3D11_BIND_RENDER_TARGET; /* W340: Interp-Schatten verlangt RT-Bindung */
         if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &dd, NULL, &s_bbc_tex)) ||
             FAILED(ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)s_bbc_tex, NULL, &s_bbc_srv))) {
             bbc_release();
@@ -245,6 +273,7 @@ static ID3D11ShaderResourceView *bbc_copy(void)
             ID3D11DeviceContext_CopySubresourceRegion(g_ctx, (ID3D11Resource *)s_bbc_tex, 0, 0, 0, 0, (ID3D11Resource *)s_bbc_res, 0, &box);
         }
     } else {
+        aa_resolve_res(g_ctx, (ID3D11Resource *)bb); /* W592 EDGE-AA: MSAA-Zwilling des Backbuffers vor dem Lesen aufloesen */
         ID3D11DeviceContext_CopySubresourceRegion(g_ctx, (ID3D11Resource *)s_bbc_tex, 0, 0, 0, 0, (ID3D11Resource *)bb, 0, &box);
         /* W340 LOC-FRAMES: Kopie als Interp-Op, sonst zeigt das Kompositions-Quad in Zwischenbildern die Welt von Tick N */
         if (g_ip_recording) { sb_interp_rec_copy(g_rtv, s_bbc_srv, &box); }
@@ -449,13 +478,13 @@ int loc_render_vismap(unsigned surf, unsigned *host, unsigned *pitch)
  * Ohne gemeinsamen Speicher blieb das RT GPU-only: Schritt 1 loeschte es nie (jeder Stift-Abdruck blieb
  * stehen = Phantom-Spur entlang des Cursors), Schritt 3 las nur die CPU-Nullen (Stift setzte nichts).
  * Zweites RT dieser Art: 384x16 [obj+0x6BC] (Textur [obj+0x4FC], Speicher [obj+0x174], FUN_0009C720).
- * Rueckgabe 1 = surf ist eines dieser RTs (nur LoC-Profil, loc_insignia_rt).
+ * Rueckgabe 1 = surf ist eines dieser RTs (nur LoC-Profil).
  * ------------------------------------------------------------------------- */
 #define LINS_OBJ 0x57C6B8u
 int loc_render_insignia_rt(unsigned surf)
 {
     unsigned o = 0, a = 0, b = 0;
-    if (!g_sba_loc || !g_cfg.loc_insignia_rt || !surf) { return 0; }
+    if (!g_sba_loc || !surf) { return 0; }
     __try {
         o = *(volatile const unsigned *)(uintptr_t)LINS_OBJ;
         if (o) {
@@ -472,11 +501,11 @@ int loc_render_insignia_rt(unsigned surf)
  * Der Refresh-Hash des Textur-Caches prueft nur die ersten und letzten 4 KB (W168 tex_hash_fast) - bei
  * 64x64 die Zeilen 0-15 und 48-63. Striche in den Zeilen 16-47 erschienen daher nie (der Cursor sass etwa
  * bei Y:38 im Testerbild). Je Bild als geaendert markieren: der naechste Get vergleicht den vollen Inhalt
- * (W377 loc_text_cache) bzw. laedt neu. Nur solange der Editor existiert (nur LoC-Profil, loc_insignia_rt). */
+ * (W377 loc_text_cache) bzw. laedt neu. Nur solange der Editor existiert (nur LoC-Profil). */
 static void loc_render_insignia_frame(void)
 {
     unsigned o = 0, x[109], n = 0, k;
-    if (!g_sba_loc || !g_cfg.loc_insignia_rt) { return; }
+    if (!g_sba_loc) { return; }
     __try {
         o = *(volatile const unsigned *)(uintptr_t)LINS_OBJ;
         if (!o) { return; }
@@ -519,8 +548,8 @@ static void loc_ins_diag_frame(unsigned f)
             if (rm) { nr += *(volatile const unsigned *)(uintptr_t)(rm + i * 4u) != 0u; }
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) { return; }
-    HLOG_I("LOCINS f=%u zustand=%u.%u werkzeug=%u cursor=%.0f,%.0f stift=%u farbe=%u flaeche=%u ebene=%u rtspeicher=%u fix=%d",
-           f, st, sub, tool, cx, cy, (fl & 0x10000000u) ? 1u : 0u, col, nc, nl, nr, g_cfg.loc_insignia_rt);
+    HLOG_I("LOCINS f=%u zustand=%u.%u werkzeug=%u cursor=%.0f,%.0f stift=%u farbe=%u flaeche=%u ebene=%u rtspeicher=%u",
+           f, st, sub, tool, cx, cy, (fl & 0x10000000u) ? 1u : 0u, col, nc, nl, nr);
 }
 
 /* ---------------------------------------------------------------------------

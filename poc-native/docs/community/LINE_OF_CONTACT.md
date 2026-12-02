@@ -23,7 +23,7 @@ then, so everyone in a match has the same choice; pilots you already have get th
 
 ## Set up (once)
 
-1. Start `sb_launcher.exe` and switch to **Line of Contact** at the top.
+1. Start `Steelbound.exe` and switch to **Line of Contact** at the top.
 2. Under **Advanced → Your Line of Contact disc**, pick your image and press **Check**.
    A green line (*"Line of Contact found … Ready to play"*) means it is fine.
 3. If you want to play over the internet: open the **launcher settings** with the gear at the top right
@@ -134,7 +134,7 @@ On the Line of Contact pages of the launcher:
 
 | Option | What it does |
 |---|---|
-| **Picture format** – 4:3 (Original) / **16:9 (game mode)** | **16:9 is the default**: the console's own widescreen mode, never stretched, not marked as experimental. The widescreen sides default to *Fade out* (visible on screens wider than 16:9). Saved settings switch to 16:9 once; you can still choose 4:3 under Advanced. Takes effect on the next start. |
+| **Picture format** – 4:3 (Original) / **16:9 (game mode)** | **16:9 is the default**: the console's own widescreen mode, never stretched, not marked as experimental. The widescreen sides default to *Fade out* (visible on screens wider than 16:9). Saved settings switch to 16:9 once; you can still choose 4:3 on the *Display* page (card *Widescreen*). Takes effect on the next start. |
 | Frame rate | *Original rate* shows the mission exactly as the console (20 pictures per second, least graphics power); higher rates add in-between frames. |
 
 Your own looking around and crosshair react immediately, and corrections of your fellow pilots are
@@ -152,7 +152,7 @@ another corner. When you report lag, a screenshot with the panel open helps a lo
 - **Laptops with two graphics chips:** in Windows *Settings → System → Display → Graphics*, add
   `sb_ldr.exe` and choose *High performance*.
 - **Weaker PCs:** choose the frame rate *Original rate* and render scaling 1, or a window size of
-  1920 × 1080. On a weak graphics card you can also lower *Menu frame limit* (e.g. to 60).
+  1920 × 1080. On a weak graphics card you can also lower *Menu frame limit* under *Display › Advanced* (e.g. to 60).
 - **Short stutters in the first minute of your very first match** are normal: the game prepares its
   graphics programs once and keeps them for later.
 

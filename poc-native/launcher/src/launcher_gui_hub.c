@@ -127,7 +127,10 @@ static int hub_net_ready(void)
 int hub_visible(int id, int page)
 {
     int area = hub_area_of(page), ta;
-    if ((id >= ID_NAV0 && id < ID_NAV0 + P_N) || id == ID_NAVSUB_MATCH || id == ID_NAVSUB_ACC) {
+    if ((id >= ID_NAV0 && id < ID_NAV0 + P_N) || id == ID_NAVSUB_MATCH || id == ID_NAVSUB_ACC ||
+        (id >= ID_NAVSUB_GFX0 && id < ID_NAVSUB_GFX0 + GFX_NTAB) || /* W627: Unterpunkte von Graphics */
+        (id >= ID_NAVSUB_DISP0 && id < ID_NAVSUB_DISP0 + DISP_NTAB) || /* W632: Unterpunkte von Display */
+        (id >= ID_NAVSUB_PK0 && id < ID_NAVSUB_PK0 + PK_NTAB)) { /* W650: Unterpunkte von Packs */
         return area == HUB_GAME ? -1 : 0; /* Spiel-Navigation nur im Spielbereich */
     }
     if (id >= ID_HUBNAV0 && id < ID_HUBNAV_END) {

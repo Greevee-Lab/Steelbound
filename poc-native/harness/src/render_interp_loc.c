@@ -2,6 +2,7 @@
  * W463 RCORE: aus render_interp.c ausgegliedert (reines Verschieben); gemeinsamer Zustand in
  * render_interp_int.h, Modulkarte docs/RENDER_ARCH.md. */
 #include "render_interp_int.h"
+#include "render_interp_cam.h" /* W674: gemeinsame Schwellen des Kamera-Modells */
 
 /* Swap N (sb_render_present, vor dem Present). 1 = Present uebernommen. */
 
@@ -161,10 +162,9 @@ static struct {
 } wl_r;
 static unsigned wl_lists, wl_cam, wl_turn, wl_agree, wl_oppo, wl_errn[WL_SH];
 static double wl_lead_sum, wl_lead_abs, wl_rate_sum, wl_err[WL_SH], wl_lead_max;
-static unsigned wl_cls_n[7], wl_cls_v[7], wl_cls_ex[7], wl_cls_exv[7], wl_cls_cm[7]; /* Draws, Vertices, davon exakt, Kamera-Lerp */
+static unsigned wl_cls_n[7], wl_cls_v[7], wl_cls_ex[7], wl_cls_exv[7]; /* Draws, Vertices, davon exakt */
 static unsigned wl_cls_lists;
-static unsigned wl_why[4][IP_W_N + 2]; /* Welt mit K: Gruppe 0 Netz >= 1000 Vertices, 1 untexturiert <= 32 (Linien/Pfosten), 2 sonst, 3 Himmel (W435);
-                                         * Spalte IP_W_N = davon rzb (Tick-N-Vertices per Matrix), IP_W_N + 1 = rzm (mit der Kamera) */
+static unsigned wl_why[4][IP_W_N]; /* Welt mit K: Gruppe 0 Netz >= 1000 Vertices, 1 untexturiert <= 32 (Linien/Pfosten), 2 sonst, 3 Himmel (W435) */
 static double wl_cls_lagdeg[7]; /* Summe Versatz der Klasse gegen die gezeigte Kamera (Grad) */
 static LONGLONG wl_tlog;
 static double wl_yaw_of(const double e[3], const double f[3])
@@ -241,18 +241,13 @@ void li_wlag_after(const ip_list_t *L)
         wl_cls_n[c]++;
         wl_cls_v[c] += o->nv;
         if (!o->flag) { wl_cls_ex[c]++; wl_cls_exv[c] += o->nv; }
-        else if (o->rzm) { wl_cls_cm[c]++; }
         if (c == 2u || c == 3u || c == 5u) { wl_cls_lagdeg[c] += fabs(wl_last_lead) * 180.0 / 3.14159265358979; }
         if (c == 1u || c == 5u) {
             unsigned g = o->nv >= 1000u ? 0u : ((!o->has_tex && o->nv <= 32u) ? 1u : 2u);
             wl_why[g][o->why < IP_W_N ? o->why : 0]++;
-            if (o->flag && o->rzb) { wl_why[g][IP_W_N]++; }
-            if (o->flag && o->rzm) { wl_why[g][IP_W_N + 1]++; }
         }
         if (c == 6u || o->lsk) { /* W435: Himmel (mit K oder nur erkannt) */
             wl_why[3][o->why < IP_W_N ? o->why : 0]++;
-            if (o->flag && o->rzb) { wl_why[3][IP_W_N]++; }
-            if (o->flag && o->rzm) { wl_why[3][IP_W_N + 1]++; }
         }
     }
     if (any) { wl_cls_lists++; }
@@ -272,20 +267,20 @@ void li_wlag_after(const ip_list_t *L)
                "bester s=%+d",
                ip_ms(wl_tlog, now) / 1000.0, wl_lists, wl_cam, wl_turn, wl_rate_sum / tn * dg, wl_lead_sum / tn * dg,
                wl_lead_abs / tn * dg, wl_lead_max * dg, wl_agree, wl_oppo, eb, (int)best - 3);
-        HLOG_I("LOCWLAG klassen: Listen=%u je Liste Draws/Vertices/exakt/Kamera-Lerp | WeltK %.1f/%.0f/%.1f/%.1f | eigen %.1f/%.0f/%.1f/%.1f "
-               "(Versatz %.3f Grad) | nicht-affin %.1f/%.0f/%.1f/%.1f (Versatz %.3f Grad) | VT %.1f/%.0f/%.1f/%.1f | Welt-ohne-K %.1f/%.0f/%.1f/%.1f "
-               "| Himmel-mit-K %.1f/%.0f/%.1f/%.1f",
-               wl_cls_lists, wl_cls_n[1] / cl, wl_cls_v[1] / cl, wl_cls_ex[1] / cl, wl_cls_cm[1] / cl, wl_cls_n[2] / cl,
-               wl_cls_v[2] / cl, wl_cls_ex[2] / cl, wl_cls_cm[2] / cl, wl_cls_n[2] ? wl_cls_lagdeg[2] / wl_cls_n[2] : 0.0,
-               wl_cls_n[3] / cl, wl_cls_v[3] / cl, wl_cls_ex[3] / cl, wl_cls_cm[3] / cl,
+        HLOG_I("LOCWLAG klassen: Listen=%u je Liste Draws/Vertices/exakt | WeltK %.1f/%.0f/%.1f | eigen %.1f/%.0f/%.1f "
+               "(Versatz %.3f Grad) | nicht-affin %.1f/%.0f/%.1f (Versatz %.3f Grad) | VT %.1f/%.0f/%.1f | Welt-ohne-K %.1f/%.0f/%.1f "
+               "| Himmel-mit-K %.1f/%.0f/%.1f",
+               wl_cls_lists, wl_cls_n[1] / cl, wl_cls_v[1] / cl, wl_cls_ex[1] / cl, wl_cls_n[2] / cl,
+               wl_cls_v[2] / cl, wl_cls_ex[2] / cl, wl_cls_n[2] ? wl_cls_lagdeg[2] / wl_cls_n[2] : 0.0,
+               wl_cls_n[3] / cl, wl_cls_v[3] / cl, wl_cls_ex[3] / cl,
                wl_cls_n[3] ? wl_cls_lagdeg[3] / wl_cls_n[3] : 0.0, wl_cls_n[4] / cl, wl_cls_v[4] / cl, wl_cls_ex[4] / cl,
-               wl_cls_cm[4] / cl, wl_cls_n[5] / cl, wl_cls_v[5] / cl, wl_cls_ex[5] / cl, wl_cls_cm[5] / cl,
-               wl_cls_n[6] / cl, wl_cls_v[6] / cl, wl_cls_ex[6] / cl, wl_cls_cm[6] / cl);
+               wl_cls_n[5] / cl, wl_cls_v[5] / cl, wl_cls_ex[5] / cl,
+               wl_cls_n[6] / cl, wl_cls_v[6] / cl, wl_cls_ex[6] / cl);
         for (s = 0; s < 4u; s++) {
             const unsigned *w = wl_why[s];
-            HLOG_I("LOCWLAG why: Welt %s je Liste static=%.1f lerp=%.1f (rzb %.1f, rzm %.1f) rawlerp=%.1f nomatch=%.1f rawchg=%.1f reject=%.1f",
+            HLOG_I("LOCWLAG why: Welt %s je Liste static=%.1f lerp=%.1f rawlerp=%.1f nomatch=%.1f rawchg=%.1f reject=%.1f",
                    s == 0u ? "Netz>=1000" : (s == 1u ? "Linien/Pfosten" : (s == 2u ? "Objekte" : "Himmel")), w[IP_W_STATIC] / cl, w[IP_W_LERP] / cl,
-                   w[IP_W_N] / cl, w[IP_W_N + 1] / cl, w[IP_W_RAWLERP] / cl, w[IP_W_NOMATCH] / cl, w[IP_W_RAWCHG] / cl,
+                   w[IP_W_RAWLERP] / cl, w[IP_W_NOMATCH] / cl, w[IP_W_RAWCHG] / cl,
                    w[IP_W_REJECT] / cl);
         }
         memset(wl_why, 0, sizeof wl_why);
@@ -293,301 +288,57 @@ void li_wlag_after(const ip_list_t *L)
         wl_lead_sum = wl_lead_abs = wl_rate_sum = wl_lead_max = 0.0;
         memset(wl_err, 0, sizeof wl_err); memset(wl_errn, 0, sizeof wl_errn);
         memset(wl_cls_n, 0, sizeof wl_cls_n); memset(wl_cls_v, 0, sizeof wl_cls_v); memset(wl_cls_ex, 0, sizeof wl_cls_ex);
-        memset(wl_cls_exv, 0, sizeof wl_cls_exv); memset(wl_cls_cm, 0, sizeof wl_cls_cm); memset(wl_cls_lagdeg, 0, sizeof wl_cls_lagdeg);
+        memset(wl_cls_exv, 0, sizeof wl_cls_exv); memset(wl_cls_lagdeg, 0, sizeof wl_cls_lagdeg);
         wl_cls_lists = 0;
         wl_tlog = now;
     }
 }
-static float ls15_v[LS15_G][LS15_S][LS15_CAP];
-static unsigned ls15_n[LS15_G][LS15_S], ls15_nd[LS15_G][LS15_S], ls15_big[LS15_G][LS15_S];
-static double ls15_mx[LS15_G][LS15_S];
-static unsigned ls15_lists, ls15_turn, ls15_noterr, ls15_terr_raw, ls15_law, ls15_ncons, ls15_nocons, ls15_ln, ls15_pln;
-static double ls15_dev_sum[2], ls15_dev_max[2]; /* 0 = groesstes Netz, 1 = W410-Kamera (rzm) gegen die Mehrheits-Kamera, px */
-static unsigned ls15_dev_n[2], ls15_dev_big[2];
-static double ls15_cam_sum, ls15_cam_max;
-static LONGLONG ls15_tlog;
-static ls15_top_t ls15_top[8];
-static int ls15_fcmp(const void *x, const void *y)
-{
-    float a = *(const float *)x, b = *(const float *)y;
-    return a < b ? -1 : (a > b);
-}
-static int ls15_ndc(const float c[4], double *x, double *y)
-{
-    if (c[3] <= 1e-3f) { return 0; }
-    *x = (double)c[0] / (double)c[3];
-    *y = (double)c[1] / (double)c[3];
-    return 1;
-}
-static void ls15_vmul(float out[4], const float c[4], const double D[16])
-{
-    int j;
-    for (j = 0; j < 4; j++) {
-        out[j] = (float)(c[0] * D[0 * 4 + j] + c[1] * D[1 * 4 + j] + c[2] * D[2 * 4 + j] + c[3] * D[3 * 4 + j]);
-    }
-}
-/* Tickweg (waagrecht, px) der Bildmitte in Tiefe 0,99 unter D (Clip, Tick N -> N-1) */
-static float ls15_cmove(const double D[16], double hw)
-{
-    float c[4] = { 0.0f, 0.0f, 0.99f, 1.0f }, d[4];
-    ls15_vmul(d, c, D);
-    if (d[3] <= 1e-6f) { return -999.0f; }
-    return (float)((double)d[0] / (double)d[3] * hw);
-}
-void li_stat_after(const ip_list_t *A, const ip_list_t *B)
-{
-    static const float ts[5] = { 1.0f / 6.0f, 2.0f / 6.0f, 3.0f / 6.0f, 4.0f / 6.0f, 5.0f / 6.0f };
-    const double hw = 0.5 * (double)(g_bb_w ? g_bb_w : 640u), hh = 0.5 * (double)(g_bb_h ? g_bb_h : 480u);
-    const ip_op_t *tr = NULL;
-    double Di[16], cam = 0.0;
-    unsigned i, q, k, g, s;
-    int ti = -1;
-    LONGLONG now = ip_now();
-    if (A && B && B->pair_ok) {
-        for (i = 0; i < B->nops; i++) { /* Gelaende = groesster perspektivische Welt-Draw mit Tiefe */
-            const ip_op_t *o = &B->ops[i];
-            if (o->kind != IP_DRAW || !o->cls || !o->dsv || ip_mvp_affine(o->mvp) || o->nv < 1000u) { continue; }
-            if (!tr || o->nv > tr->nv) { tr = o; ti = (int)i; }
-        }
-        if (!tr) { ls15_noterr++; }
-        else {
-            /* Kamera = Mehrheit der Welt-Draws: fuer jeden ruhenden Welt-Draw (Matrix W*C*P) ist M_B^-1*M_A = P^-1*C_B^-1*C_A*P
-             * unabhaengig von seiner Weltmatrix W -> haeufigstes D unter den gelerpten, bewegten Matrix-Draws des Ziels
-             * (gezaehlt je eigener Matrix; Teile mit gleicher Matrix zaehlen einmal). */
-            enum { NC = 16 };
-            static double cD[NC][16];
-            unsigned cn[NC], ncl = 0, bestc = 0;
-            const float *clast[NC];
-            const ip_op_t *ta = (tr->match >= 0 && (unsigned)tr->match < A->nops) ? &A->ops[tr->match] : NULL;
-            double Dt[16], Dw[16], Dwc[16];
-            int dtok = 0, dwok = 0, wcok = 0;
-            static float mv[512];
-            unsigned nmv = 0;
-            for (i = 0; i < B->nops; i++) {
-                const ip_op_t *o = &B->ops[i];
-                const ip_op_t *a = (o->match >= 0 && (unsigned)o->match < A->nops) ? &A->ops[o->match] : NULL;
-                double Dx[16];
-                unsigned c;
-                if (o->kind != IP_DRAW || !o->cls || !o->dsv || o->rtv != tr->rtv || !o->flag || !a || o->why != IP_W_LERP ||
-                    o->rzb || o->rzm || ip_mvp_affine(o->mvp) || memcmp(a->mvp, o->mvp, sizeof o->mvp) == 0) { continue; }
-                if (!zc_dmat(Dx, o->mvp, a->mvp)) { continue; }
-                if (nmv < 512u) { mv[nmv++] = ls15_cmove(Dx, hw); }
-                for (c = 0; c < ncl; c++) { if (zc_derr(Dx, cD[c]) <= 1e-3) { break; } }
-                if (c == ncl) {
-                    if (ncl >= NC) { continue; }
-                    memcpy(cD[c], Dx, sizeof Dx); cn[c] = 0; clast[c] = NULL; ncl++;
-                }
-                if (!clast[c] || memcmp(clast[c], o->mvp, sizeof o->mvp) != 0) { cn[c]++; clast[c] = o->mvp; }
-            }
-            for (k = 1; k < ncl; k++) { if (cn[k] > cn[bestc]) { bestc = k; } }
-            if (tr->flag && ta) {
-                dtok = zc_dmat(Dt, tr->mvp, IP_AMVP(tr, ta)); /* M_B^-1 * M_A' des groessten Netzes */
-                if (tr->why == IP_W_RAWLERP && !tr->rzb) { ls15_terr_raw++; } /* Vertex-Lerp: Matrizen allein beschreiben es nicht */
-            } else if (!tr->flag) {
-                for (k = 0; k < 16; k++) { Dt[k] = (k % 5) == 0 ? 1.0 : 0.0; }
-                dtok = 1;
-            }
-            rz_cam_pre(A, B); /* W410-Kamera (haeufigstes Matrix-Paar, rzm) zum Vergleich */
-            dwok = w410_cam_inv(A, B, tr, Dw);
-            wcok = w415_world_cam(A, B, tr, Dwc, NULL); /* W415 Welt-Kamera (Bezug, auch ohne Fix) */
-            if ((g_cfg.loc_stat_diag & 16) && ls15_pln < 400u && (g_cfg.pf_ring <= 0 || sb_pf_active())) {
-                /* DIAG(W415): Tickweg der Bildmitte (waagrecht, px, Tick N-1 -> N gesehen von N) je Kamera-Kandidat */
-                float ca[16], cb2[16];
-                unsigned cnt = 0, sp = 0;
-                double Dl[16];
-                int lok = la_cam_of(A, ca, &cnt, &sp) && la_cam_of(B, cb2, &cnt, &sp) && zc_dmat(Dl, cb2, ca);
-                if (nmv) { qsort(mv, nmv, sizeof(float), ls15_fcmp); }
-                ls15_pln++;
-                HLOG_I("LOCSTAT paar: f=%u Welt=%.2f W410=%.2f Mehrheit=%.2f (%u) groesstes=%.2f (n=%u why=%s rzm=%d) la_cam=%.2f | gelerpte Matrix-Draws %u: "
-                       "p10 %.2f p50 %.2f p90 %.2f", B->frame, wcok ? ls15_cmove(Dwc, hw) : -999.0, dwok ? ls15_cmove(Dw, hw) : -999.0, ncl ? ls15_cmove(cD[bestc], hw) : -999.0,
-                       ncl ? cn[bestc] : 0u, dtok ? ls15_cmove(Dt, hw) : -999.0, tr->nv, pr_why(tr->why), tr->rzm,
-                       lok ? ls15_cmove(Dl, hw) : -999.0, nmv, nmv ? mv[nmv / 10u] : 0.0f, nmv ? mv[nmv / 2u] : 0.0f,
-                       nmv ? mv[(nmv * 9u) / 10u] : 0.0f);
-            }
-            /* Bezug: Kamera der Welt-Draws in Weltkoordinaten (haeufigstes gleiches Matrix-Paar, W410/W294; damit bewegt rzm
-             * das Gelaende). Bit 4: stattdessen die Mehrheit gleicher D (Messlauf W415_R2b: das sind die Teile des eigenen VT). */
-            if ((g_cfg.loc_stat_diag & 4) && ncl && cn[bestc] >= 3u) { memcpy(Di, cD[bestc], sizeof Di); ls15_ncons += cn[bestc]; }
-            else if (wcok) { memcpy(Di, Dwc, sizeof Di); ls15_ncons++; }
-            else if (dwok) { memcpy(Di, Dw, sizeof Di); ls15_nocons++; }
-            else if (dtok) { memcpy(Di, Dt, sizeof Di); ls15_nocons++; }
-            else { ls15_noterr++; tr = NULL; }
-            if (tr) { /* Abweichung groesstes Netz bzw. Mehrheits-D gegen den Bezug, Probepunkte im Bild (Tiefe 0,99) bei t = 1/6 */
-                int px, py, w;
-                for (w = 0; w < 2; w++) {
-                    const double *Dq = w ? cD[bestc] : Dt;
-                    double mx = 0.0;
-                    if (!(w ? (ncl > 0u) : dtok)) { continue; }
-                    for (px = -1; px <= 1; px++) {
-                        for (py = -1; py <= 1; py++) {
-                            float cb[4] = { 0.6f * (float)px, 0.6f * (float)py, 0.99f, 1.0f }, c1[4], c2[4], e1[4], e2[4];
-                            double x1, y1, x2, y2, d;
-                            ls15_vmul(c1, cb, Di); ls15_vmul(c2, cb, Dq);
-                            for (k = 0; k < 4; k++) { e1[k] = c1[k] + (cb[k] - c1[k]) * ts[0]; e2[k] = c2[k] + (cb[k] - c2[k]) * ts[0]; }
-                            if (!ls15_ndc(e1, &x1, &y1) || !ls15_ndc(e2, &x2, &y2)) { continue; }
-                            d = sqrt((x1 - x2) * (x1 - x2) * hw * hw + (y1 - y2) * (y1 - y2) * hh * hh);
-                            if (d > mx) { mx = d; }
-                        }
-                    }
-                    ls15_dev_sum[w] += mx; ls15_dev_n[w]++;
-                    if (mx > ls15_dev_max[w]) { ls15_dev_max[w] = mx; }
-                    if (mx > 0.5) { ls15_dev_big[w]++; }
-                }
-            }
-        }
-        if (tr) {
-            ls15_lists++;
-            { /* Kamerabewegung: Probepunkte bei t = 1/6 gegen Tick N (px) */
-                int px, py;
-                for (px = -1; px <= 1; px++) {
-                    for (py = -1; py <= 1; py++) {
-                        float cb[4] = { 0.6f * (float)px, 0.6f * (float)py, 0.99f, 1.0f }, cd[4], cc[4];
-                        double x0, y0, x1, y1, d;
-                        ls15_vmul(cd, cb, Di);
-                        for (k = 0; k < 4; k++) { cc[k] = cd[k] + (cb[k] - cd[k]) * ts[0]; }
-                        if (!ls15_ndc(cb, &x0, &y0) || !ls15_ndc(cc, &x1, &y1)) { continue; }
-                        d = sqrt((x1 - x0) * (x1 - x0) * hw * hw + (y1 - y0) * (y1 - y0) * hh * hh);
-                        if (d > cam) { cam = d; }
-                    }
-                }
-            }
-            ls15_cam_sum += cam;
-            if (cam > ls15_cam_max) { ls15_cam_max = cam; }
-            if (cam >= 0.5) { ls15_turn++; }
-            for (i = 0; i < B->nops; i++) {
-                const ip_op_t *o = &B->ops[i];
-                const ip_op_t *a = (o->match >= 0 && (unsigned)o->match < A->nops) ? &A->ops[o->match] : NULL;
-                double best = 0.0, bx = 0.0, by = 0.0;
-                int lerp, any = 0;
-                if (o->kind != IP_DRAW || !o->cls || !o->dsv || o->rtv != tr->rtv || ip_mvp_affine(o->mvp)) { continue; }
-                if (o->wlc == 2u || o->wlc == 4u) { continue; } /* eigener VT bzw. geglaetteter Gegner-VT (bewegt) */
-                lerp = o->flag && a != NULL;
-                g = o->nv >= 1000u ? 0u : ((!o->has_tex && o->nv <= 32u) ? 1u : ((o->has_tex && o->nv <= 12u) ? 3u : 2u)); /* W506: 3 = Billboards */
-                s = !lerp ? 0u : (o->rzm ? 3u : (o->rzb ? 2u : (o->why == IP_W_RAWLERP ? 4u : 1u)));
-                if (o->law != tr->law) { ls15_law++; }
-                for (q = 0; q < 4; q++) {
-                    float cb[4], ca[4], cd[4];
-                    ip_clip(o->pref[q], o->mvp, cb);
-                    if (cb[3] <= 1e-3f) { continue; }
-                    if (lerp) { ip_clip(o->rzb ? o->pref[q] : a->pref[q], IP_AMVP(o, a), ca); if (ca[3] <= 1e-3f) { continue; } }
-                    ls15_vmul(cd, cb, Di);
-                    if (cd[3] <= 1e-3f) { continue; }
-                    for (k = 0; k < 5; k++) {
-                        float cs[4], cg[4];
-                        double xs, ys, xg, yg, d;
-                        unsigned j;
-                        for (j = 0; j < 4; j++) {
-                            cs[j] = lerp ? ca[j] + (cb[j] - ca[j]) * ts[k] : cb[j];  /* gezeigt */
-                            cg[j] = cd[j] + (cb[j] - cd[j]) * ts[k];                 /* Gelaende an derselben Weltstelle */
-                        }
-                        if (!ls15_ndc(cs, &xs, &ys) || !ls15_ndc(cg, &xg, &yg)) { continue; }
-                        if (fabs(xg) > 1.2 || fabs(yg) > 1.2) { continue; } /* ausserhalb des Bildes */
-                        d = sqrt((xs - xg) * (xs - xg) * hw * hw + (ys - yg) * (ys - yg) * hh * hh);
-                        any = 1;
-                        if (d > best) { best = d; bx = xg; by = yg; }
-                    }
-                }
-                if (!any) { continue; }
-                if ((g_cfg.loc_stat_diag & 8) && s == 0u && best > 0.5 && ls15_ln < 600u && (g_cfg.pf_ring <= 0 || sb_pf_active())) {
-                    /* DIAG(W415): exakter Draw mit Versatz - Matrix gegen die Kamera (X = C_B^-1 * M_B: reine Verschiebung = Weltkoordinaten
-                     * mit eigenem Ursprung), Partner-Lage */
-                    const ip_op_t *cr = w415_cam_ref(B, o);
-                    double X[16], rot = -1.0;
-                    int xok = cr && zc_dmat(X, cr->mvp, o->mvp);
-                    if (xok) { rot = 0.0; for (k = 0; k < 12; k++) { if ((k & 3) != 3) { double d = fabs(X[k] - ((k % 5) == 0 ? 1.0 : 0.0)); if (d > rot) { rot = d; } } } }
-                    ls15_ln++;
-                    HLOG_I("LOCSTAT ex: f=%u i=%u n=%u tex=%u why=%s m=%d px=%.2f ndc=%.2f,%.2f w=%.0f gleich_kamera=%d rot=%.5f T=%.1f,%.1f,%.1f vs=%X ps=%X",
-                           B->frame, i, o->nv, o->has_tex, pr_why(o->why), o->match, best, bx, by, (double)o->rn[0][2],
-                           cr ? memcmp(cr->mvp, o->mvp, sizeof o->mvp) == 0 : -1, rot, xok ? X[12] : 0.0, xok ? X[13] : 0.0, xok ? X[14] : 0.0,
-                           o->pvs, o->pps);
-                }
-                if ((g_cfg.loc_stat_diag & 32) && g == 3u && best > 0.5 && ls15_ln < 1200u && (g_cfg.pf_ring <= 0 || sb_pf_active())) {
-                    /* DIAG(W506 ISSUE-105): Billboard (Baum?) mit Versatz - Art, Partner, Shader/Textur, Blend-/Tiefenzustand */
-                    ls15_ln++;
-                    HLOG_I("LOCSTAT bb: f=%u i=%u n=%u why=%s art=%u m=%d px=%.2f ndc=%.2f,%.2f w=%.0f vs=%X tx=%X ps=%X bs=%p ds=%p fxk=%u",
-                           B->frame, i, o->nv, pr_why(o->why), s, o->match, best, bx, by, (double)o->rn[0][2], o->pvs, o->pxp,
-                           o->pps, (void *)o->bs, (void *)o->ds, o->fxk);
-                }
-                ls15_nd[g][s]++;
-                if (ls15_n[g][s] < LS15_CAP) { ls15_v[g][s][ls15_n[g][s]++] = (float)best; }
-                if (best > ls15_mx[g][s]) { ls15_mx[g][s] = best; }
-                if (best > 0.5) { ls15_big[g][s]++; }
-                if ((g_cfg.loc_stat_diag & 2) && best > ls15_top[7].px) {
-                    ls15_top_t e;
-                    int p = 7;
-                    e.px = (float)best; e.f = B->frame; e.i = i; e.nv = o->nv; e.tex = o->has_tex; e.why = o->why; e.st = s;
-                    e.wlc = o->wlc; e.g = g; e.x = (float)bx; e.y = (float)by;
-                    while (p > 0 && ls15_top[p - 1].px < e.px) { ls15_top[p] = ls15_top[p - 1]; p--; }
-                    ls15_top[p] = e;
-                }
-            }
-        }
-    }
-    if (!ls15_tlog) { ls15_tlog = now; }
-    if (ip_ms(ls15_tlog, now) >= 10000.0) {
-        static const char *gn[LS15_G] = { "Netz>=1000", "Linien/Pfosten", "Objekte", "Billboards" };
-        static const char *sn[LS15_S] = { "exakt", "lerp", "rzb", "rzm", "vlerp" };
-        char b[900];
-        int n;
-        HLOG_I("LOCSTAT: %.1fs Paare=%u davon Kamera bewegt (>=0,5 px je Zwischenbild)=%u Kamera mittel %.2f max %.2f px "
-               "| ohne Gelaende-Bezug=%u Gelaende Vertex-Lerp=%u law-abweichend=%u | Bild %ux%u",
-               ip_ms(ls15_tlog, now) / 1000.0, ls15_lists, ls15_turn, ls15_lists ? ls15_cam_sum / ls15_lists : 0.0,
-               ls15_cam_max, ls15_noterr, ls15_terr_raw, ls15_law, g_bb_w, g_bb_h);
-        HLOG_I("LOCSTAT kamera: Bezug-Kamera %u Paare (Wert %.1f), ohne Bezug (groesstes Netz) %u | Abweichung bei t=1/6 "
-               "gegen den Bezug: groesstes Netz mittel %.2f max %.2f px (>0,5px %u/%u) | Mehrheits-D mittel %.2f max %.2f px (>0,5px %u/%u)",
-               ls15_lists - ls15_nocons, (ls15_lists > ls15_nocons) ? (double)ls15_ncons / (double)(ls15_lists - ls15_nocons) : 0.0,
-               ls15_nocons, ls15_dev_n[0] ? ls15_dev_sum[0] / ls15_dev_n[0] : 0.0, ls15_dev_max[0], ls15_dev_big[0], ls15_dev_n[0],
-               ls15_dev_n[1] ? ls15_dev_sum[1] / ls15_dev_n[1] : 0.0, ls15_dev_max[1], ls15_dev_big[1], ls15_dev_n[1]);
-        for (g = 0; g < LS15_G; g++) {
-            n = _snprintf_s(b, sizeof b, _TRUNCATE, "LOCSTAT %s:", gn[g]);
-            for (s = 0; s < LS15_S; s++) {
-                double p95 = 0.0;
-                if (ls15_n[g][s]) {
-                    qsort(ls15_v[g][s], ls15_n[g][s], sizeof(float), ls15_fcmp);
-                    p95 = ls15_v[g][s][(unsigned)((ls15_n[g][s] - 1u) * 0.95)];
-                }
-                n += _snprintf_s(b + n, sizeof b - (size_t)n, _TRUNCATE, " %s n=%u >0,5px=%u p95=%.2f max=%.2f |", sn[s],
-                                 ls15_nd[g][s], ls15_big[g][s], p95, ls15_mx[g][s]);
-            }
-            HLOG_I("%s", b);
-        }
-        if (g_cfg.loc_stat_diag & 2) {
-            for (k = 0; k < 8 && ls15_top[k].px > 0.0f; k++) {
-                const ls15_top_t *e = &ls15_top[k];
-                HLOG_I("LOCSTAT top %u: px=%.2f f=%u i=%u n=%u tex=%u gruppe=%s art=%s why=%s wlc=%u ndc=%.2f,%.2f", k, e->px, e->f, e->i,
-                       e->nv, e->tex, gn[e->g], sn[e->st], pr_why(e->why), e->wlc, e->x, e->y);
-            }
-        }
-        memset(ls15_n, 0, sizeof ls15_n); memset(ls15_nd, 0, sizeof ls15_nd); memset(ls15_big, 0, sizeof ls15_big);
-        memset(ls15_mx, 0, sizeof ls15_mx); memset(ls15_top, 0, sizeof ls15_top);
-        ls15_lists = ls15_turn = ls15_noterr = ls15_terr_raw = ls15_law = ls15_ncons = ls15_nocons = 0;
-        memset(ls15_dev_sum, 0, sizeof ls15_dev_sum); memset(ls15_dev_max, 0, sizeof ls15_dev_max);
-        memset(ls15_dev_n, 0, sizeof ls15_dev_n); memset(ls15_dev_big, 0, sizeof ls15_dev_big);
-        ls15_cam_sum = ls15_cam_max = 0.0;
-        ls15_tlog = now;
-    }
-}
-
 /* W412 LOC-WORLD-LAG: Draw in Weltkoordinaten mit eigener Tiefe (Himmel): Spalten x, y, w der mvp gleich der Kamera VP,
  * nur die Tiefenspalte z weicht ab (Messlauf W412_P6: Himmels-Quad n=6, Tiefe auf die Ferne gelegt). mvp * VP^-1 ist
  * dann nicht affin, die Bildlage aber dieselbe wie bei einem Welt-Draw -> Kamera K davor (K * mvp) ist exakt. */
-static int wl_same_view(const float mvp[16], const double VP[16])
+/* W645: ortsfeste Draws (ls_w_same) der zuletzt verschobenen Liste und Lage/Gier der VTs dazu (nur Render-Thread am Swap). */
+#define LS_STN 4096u
+typedef struct { unsigned sig, nv; int next, world; float w[12]; } ls_st_t; /* world: als ortsfest belegt */
+static ls_st_t ls_st[2][LS_STN];
+static int ls_st_head[2][256]; /* gueltig erst nach dem Fuellen (ls_st_cur) */
+static unsigned ls_st_n[2];
+static int ls_st_cur = -1;
+static struct { int ok; float p[3], yaw; } ls_st_vt[2][LS_MAXV];
+static unsigned ls_st_lists, ls_st_drop, ls_st_eye, ls_st_geo; /* Zeile LOCSMOOTH ortsfest */
+static void ls_st_pack(float w[12], const double W[16])
 {
-    static const int cols[3] = {0, 1, 3};
-    int r, k;
-    for (k = 0; k < 3; k++) {
-        for (r = 0; r < 4; r++) {
-            double a = (double)mvp[r * 4 + cols[k]], b = VP[r * 4 + cols[k]];
-            if (fabs(a - b) > 1e-4 * (1.0 + fabs(b))) { return 0; }
-        }
+    int r, c;
+    for (r = 0; r < 3; r++) { for (c = 0; c < 3; c++) { w[r * 3 + c] = (float)W[r * 4 + c]; } }
+    for (c = 0; c < 3; c++) { w[9 + c] = (float)W[12 + c]; }
+}
+/* 0 = in der Vorliste nicht unveraendert vorhanden, 1 = unveraendert, 2 = unveraendert und schon als ortsfest belegt */
+static int ls_st_find(int b, unsigned sig, unsigned nv, const float w[12])
+{
+    int k;
+    for (k = ls_st_head[b][sig & 255u]; k >= 0; k = ls_st[b][k].next) {
+        if (ls_st[b][k].sig == sig && ls_st[b][k].nv == nv && ls_w_same(w, ls_st[b][k].w)) { return 1 + ls_st[b][k].world; }
     }
-    return 1;
+    return 0;
+}
+static void ls_st_add(int b, unsigned sig, unsigned nv, const float w[12], int world)
+{
+    ls_st_t *e;
+    if (ls_st_n[b] >= LS_STN) { return; }
+    e = &ls_st[b][ls_st_n[b]];
+    e->sig = sig; e->nv = nv; e->world = world; memcpy(e->w, w, sizeof e->w);
+    e->next = ls_st_head[b][sig & 255u];
+    ls_st_head[b][sig & 255u] = (int)ls_st_n[b]++;
 }
 
 /* W385 LOC-SMOOTH: Rollback-Korrektur weich zeigen. Am Swap (vor der Zuordnung) die Welt-Draws dieser Liste mit dem
  * abklingenden Versatz des Spiel-Threads verschieben: Draws, deren Weltursprung (mvp * Kamera^-1, affin) einem anderen
  * VT am naechsten liegt (Radius), um dessen Versatz (W' = W * X); mit eigenem Versatz die ganze Welt ausser den Draws am
  * eigenen VT so, dass die Kamera vom vorhergesagten Stand aus sieht (W' = W * K). Danach Bezugs-NDC neu. Ohne Versatz
- * bleibt die Liste unberuehrt (bitgleich). Die Zwischenbilder interpolieren zwischen den so verschobenen Listen. */
+ * bleibt die Liste unberuehrt (bitgleich). Die Zwischenbilder interpolieren zwischen den so verschobenen Listen.
+ * W645: Zuordnung Draw -> VT nur, wenn auch die Geometrie (Bezugs-Vertices) im Radius liegt und der Draw nicht ortsfest ist
+ * (Weltmatrix wie in der Vorliste, waehrend der VT sich bewegt/gedreht hat, bzw. schon so belegt) - sonst bekamen Himmels-
+ * kuppel, Startgebaeude oder Gelaende am VT dessen Versatz bzw. keine Vorhersage-Kamera und schwammen gegen den Boden. Draws
+ * des eigenen VT ohne K sind im Augen-Rahmen gezeichnet (o->eye): das Kamera-Modell haelt/lerpt sie im Kameraraum. */
 void li_smooth_apply(ip_list_t *L)
 {
     loc_smooth_pub_t pb;
@@ -597,6 +348,7 @@ void li_smooth_apply(ip_list_t *L)
     unsigned hist[LS_MAXV][6], scnt[LS_MAXV];
     double sraw[LS_MAXV][3], sdisp[LS_MAXV][3], sbd[LS_MAXV]; /* Anker-Draw je VT (naechster Weltursprung) */
     int j, camon = 0, objon = 0, diag = (g_cfg.loc_rb_smooth_diag & 2) != 0, apply, haveye = 0;
+    int stmov[LS_MAXV], stnb = 0; /* W645: VT bewegt seit der Vorliste; Ablage dieser Liste */
     int meas = (g_cfg.loc_rb_smooth_diag & 8) != 0; /* DIAG(W385): sichtbare Lageaenderung je Liste messen */
     int wlag = (g_cfg.loc_wlag_diag & 1) != 0; /* DIAG(W412) */
     static unsigned s_dn, s_dl, s_pser;
@@ -630,6 +382,7 @@ void li_smooth_apply(ip_list_t *L)
         ls_cam_off_pivot(off, eye, c3, oc); /* W390: das Auge dreht mit dem VT um dessen Mittelpunkt */
         ls_cam_xform(K, eye, oc);
         camon = 1;
+        if (L->cam_ok) { ls_m4_mul(L->cam_vp, K, VP); } /* W618: Welt-Draws unten mit W * K * VP -> Kamera der Liste K * VP */
     }
     if (g_cfg.loc_hifps_diag & 2) { /* DIAG(W583): Listen ohne eigene Kamera K zwischen Listen mit K (Grund, Tick der Daten) */
         static int s_pcam;
@@ -710,6 +463,19 @@ void li_smooth_apply(ip_list_t *L)
     if (!camon && !objon && !diag && !meas && !wlag) { return; }
     memset(hist, 0, sizeof hist);
     r2 = (double)pb.radius * (double)pb.radius;
+    { /* W645: neue Ablage fuer diese Liste; VT bewegt/gedreht seit der Vorliste? */
+        const int nb = ls_st_cur < 0 ? 0 : ls_st_cur ^ 1;
+        ls_st_n[nb] = 0;
+        memset(ls_st_head[nb], 0xFF, sizeof ls_st_head[nb]);
+        for (j = 0; j < LS_MAXV; j++) {
+            ls_st_vt[nb][j].ok = pb.v[j].ok;
+            memcpy(ls_st_vt[nb][j].p, pb.v[j].p, sizeof ls_st_vt[nb][j].p);
+            ls_st_vt[nb][j].yaw = pb.v[j].yaw;
+            stmov[j] = ls_st_cur >= 0 && pb.v[j].ok && ls_st_vt[ls_st_cur][j].ok &&
+                       ls_vt_moved(ls_st_vt[ls_st_cur][j].p, ls_st_vt[ls_st_cur][j].yaw, pb.v[j].p, pb.v[j].yaw);
+        }
+        stnb = nb;
+    }
     for (i = 0; i < L->nops && i < sp; i++) {
         ip_op_t *o = &L->ops[i];
         double W[16], M[16], bd = -1.0;
@@ -719,7 +485,7 @@ void li_smooth_apply(ip_list_t *L)
             for (c = 0; c < 4; c++)
                 W[r * 4 + c] = (double)o->mvp[r * 4] * VPi[c] + (double)o->mvp[r * 4 + 1] * VPi[4 + c] +
                                (double)o->mvp[r * 4 + 2] * VPi[8 + c] + (double)o->mvp[r * 4 + 3] * VPi[12 + c];
-        if (fabs(W[3]) + fabs(W[7]) + fabs(W[11]) + fabs(W[15] - 1.0) >= 0.02) { /* kein Weltobjekt */
+        if (fabs(W[3]) + fabs(W[7]) + fabs(W[11]) + fabs(W[15] - 1.0) >= ICM_AFFINE_TOL) { /* kein Weltobjekt (Regel wie icm_cam_rel) */
             static unsigned s_wn;
             o->wlc = 3;
             if ((g_cfg.loc_wlag_diag & 2) && s_wn < 24u && (L->serial % 97u) == 0u) { /* DIAG(W412): Matrix nicht-affiner Draws */
@@ -731,7 +497,7 @@ void li_smooth_apply(ip_list_t *L)
                        o->mvp[13], o->mvp[14], o->mvp[15], VP[0], VP[1], VP[2], VP[3], VP[4], VP[5], VP[6], VP[7], VP[8], VP[9],
                        VP[10], VP[11], VP[12], VP[13], VP[14], VP[15]);
             }
-            if (camon && g_cfg.loc_wlag_fix && wl_same_view(o->mvp, VP)) { /* W412: Himmel mit derselben Kamera wie die Welt */
+            if (camon && wl_same_view(o->mvp, VP)) { /* W412: Himmel mit derselben Kamera wie die Welt */
                 double Md[16];
                 for (q = 0; q < 16; q++) { Md[q] = (double)o->mvp[q]; }
                 ls_m4_mul(Md, K, Md);
@@ -749,19 +515,45 @@ void li_smooth_apply(ip_list_t *L)
             continue;
         }
         nwd++;
-        for (j = 0; j < LS_MAXV; j++) {
-            double dx, dy, dz, d2;
-            if (!pb.v[j].ok) { continue; }
-            dx = W[12] - pb.v[j].p[0]; dy = W[13] - pb.v[j].p[1]; dz = W[14] - pb.v[j].p[2];
-            d2 = dx * dx + dy * dy + dz * dz;
-            if (diag) {
-                double d = sqrt(d2);
-                hist[j][d < 2000.0 ? 0 : (d < 4000.0 ? 1 : (d < 7000.0 ? 2 : (d < 10000.0 ? 3 : (d < 20000.0 ? 4 : 5))))]++;
+        {
+            float w12[12];
+            ls_st_pack(w12, W);
+            for (j = 0; j < LS_MAXV; j++) {
+                double dx, dy, dz, d2;
+                if (!pb.v[j].ok) { continue; }
+                dx = W[12] - pb.v[j].p[0]; dy = W[13] - pb.v[j].p[1]; dz = W[14] - pb.v[j].p[2];
+                d2 = dx * dx + dy * dy + dz * dz;
+                if (diag) {
+                    double d = sqrt(d2);
+                    hist[j][d < 2000.0 ? 0 : (d < 4000.0 ? 1 : (d < 7000.0 ? 2 : (d < 10000.0 ? 3 : (d < 20000.0 ? 4 : 5))))]++;
+                }
+                if (d2 <= r2 && (best < 0 || d2 < bd)) { best = j; bd = d2; }
             }
-            if (d2 <= r2 && (best < 0 || d2 < bd)) { best = j; bd = d2; }
+            if (best >= 0) { /* W645: auch die Geometrie (Bezugs-Vertices in der Welt) muss im VT-Radius liegen - sonst Himmels-
+                              * kuppel um das Auge, Gebaeude/Gelaende mit Ursprung am VT: Welt */
+                for (q = 0; q < 4 && best >= 0; q++) {
+                    double pw[3], d2 = 0.0;
+                    int k;
+                    for (k = 0; k < 3; k++) {
+                        pw[k] = o->pref[q][0] * W[k] + o->pref[q][1] * W[4 + k] + o->pref[q][2] * W[8 + k] + o->pref[q][3] * W[12 + k];
+                        if (fabs(o->pref[q][3]) > 1e-6f) { pw[k] /= o->pref[q][3]; }
+                        d2 += (pw[k] - pb.v[best].p[k]) * (pw[k] - pb.v[best].p[k]);
+                    }
+                    if (d2 > r2) { best = -1; ls_st_geo++; }
+                }
+            }
+            { /* W645: ortsfest (Weltmatrix wie in der Vorliste), waehrend der VT sich bewegt hat bzw. schon frueher so belegt -> Welt */
+                const int st = ls_st_cur >= 0 ? ls_st_find(ls_st_cur, o->sig, o->nv, w12) : 0; /* Ablage der Vorliste */
+                int world = st == 2;
+                if (st && best >= 0 && stmov[best]) { world = 1; }
+                if (world && best >= 0) { best = -1; ls_st_drop++; }
+                ls_st_add(stnb, o->sig, o->nv, w12, world);
+            }
         }
+        o->eye = 0;
         if (best >= 0 && best == pb.own) { /* bewegt sich mit der Kamera */
             o->wlc = 2; /* W412 */
+            if (camon) { o->eye = 1; ls_st_eye++; } /* W645: ohne K im Augen-Rahmen gezeichnet -> Kamera-Modell im Kameraraum */
             static unsigned s_own_ln;
             if ((g_cfg.loc_rb_smooth_diag & 16) && camon && s_own_ln < 600u && (g_cfg.pf_ring <= 0 || sb_pf_active())) { /* DIAG(W410) */
                 s_own_ln++;
@@ -792,11 +584,11 @@ void li_smooth_apply(ip_list_t *L)
             o->rn[q][1] = cc[3] > 1e-6f ? cc[1] / cc[3] : 0.0f;
         }
     }
-    if (nsky) { InterlockedIncrement(&wl_fix_lists); InterlockedExchangeAdd(&wl_fix_draws, (LONG)nsky); } /* W412 */
-    if (camon && (g_cfg.loc_wlag_diag & 4)) { /* DIAG(W435): Listen mit K, davon Himmel mit K, davon Himmel erkannt (li_aim_attach) */
-        InterlockedIncrement(&sk_klists);
-        if (nsky) { InterlockedIncrement(&sk_klists_sky); }
-        if (L->la_ok && L->la_nsk) { InterlockedIncrement(&sk_klists_has); }
+    ls_st_cur = stnb; /* W645 */
+    if (++ls_st_lists >= 1200u) {
+        HLOG_I("LOCSMOOTH ortsfest: listen=%u vt-zuordnung_verworfen/liste ortsfest=%.2f geometrie=%.2f augen-rahmen/liste=%.1f (W645)",
+               ls_st_lists, (double)ls_st_drop / ls_st_lists, (double)ls_st_geo / ls_st_lists, (double)ls_st_eye / ls_st_lists);
+        ls_st_lists = ls_st_drop = ls_st_eye = ls_st_geo = 0;
     }
     if (apply) {
         loc_smooth_render_note(nobj, ncam, nown, nvt);
@@ -879,53 +671,11 @@ void li_smooth_apply(ip_list_t *L)
 void li_aim_attach(ip_list_t *L)
 {
     loc_aim_pub_t pb;
-    float cam[16];
-    double VPi[16];
-    unsigned cnt = 0, sp = 0, i, nw = 0;
-    ID3D11RenderTargetView *wt;
+    unsigned nw = L->cam_nw;
     L->la_ok = 0;
     if (g_cfg.loc_local_aim) { if (!loc_aim_get(&pb)) { return; } }
     else if (!loc_aim_peek(&pb) || !pb.ok) { return; } /* DIAG(W376) Bit 32: Vergleichslauf mit Schalter aus */
-    if (!la_cam_of(L, cam, &cnt, &sp) || cnt < 8u) { return; }
-    wt = la_world_rtv(L, &sp);
-    for (i = 0; i < 16; i++) { L->la_vp[i] = cam[i]; }
-    if (!la_m4inv_d(VPi, L->la_vp)) { return; }
-    L->la_nsk = L->la_nskl = L->la_nna = 0;
-    for (i = 0; i < L->nops && i < sp; i++) {
-        ip_op_t *o = &L->ops[i];
-        double c3[4];
-        int k, j;
-        o->law = 0;
-        o->lsk = 0;
-        if (o->kind != IP_DRAW || o->rtv != wt || !o->cls) { continue; }
-        for (k = 0; k < 4; k++) {
-            c3[k] = 0.0;
-            for (j = 0; j < 4; j++) { c3[k] += (double)o->mvp[k * 4 + j] * VPi[j * 4 + 3]; }
-        }
-        if (fabs(c3[0]) + fabs(c3[1]) + fabs(c3[2]) + fabs(c3[3] - 1.0) < 0.02) { o->law = 1; nw++; }
-        else if (wl_same_view(o->mvp, L->la_vp)) {
-            /* W435 LOC-SKY-LAG-REG: Himmel (Spalten x, y, w = Kamera, eigene Tiefe; W412). Die Sicht-Korrektur C =
-             * VP^-1 * G * VP dreht um das Auge; ihre Zeile z ist (0, 0, 1, 0), d. h. x, y, w des Bildes haengen nur von
-             * x, y, w ab -> mvp * C zeigt den Himmel genau dort, wo die korrigierte Kamera ihn sieht (Selbsttest SKY435). */
-            o->lsk = 1;
-            L->la_nsk++;
-            if (g_cfg.loc_sky_fix) { o->law = 1; L->la_nskl++; }
-        } else if (o->dsv && !ip_mvp_affine(o->mvp)) { /* sonstige perspektivische Draws ohne affinen Weltbezug (DIAG) */
-            static unsigned s_nal;
-            L->la_nna++;
-            if ((g_cfg.loc_wlag_diag & 4) && s_nal < 24u && (L->serial % 97u) == 0u) {
-                s_nal++;
-                HLOG_I("LOCWLAG sicht-na: ser=%u i=%u n=%u tex=%u mvp=%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g "
-                       "VP=%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g",
-                       L->serial, i, o->nv, o->has_tex, o->mvp[0], o->mvp[1], o->mvp[2], o->mvp[3], o->mvp[4], o->mvp[5],
-                       o->mvp[6], o->mvp[7], o->mvp[8], o->mvp[9], o->mvp[10], o->mvp[11], o->mvp[12], o->mvp[13], o->mvp[14],
-                       o->mvp[15], L->la_vp[0], L->la_vp[1], L->la_vp[2], L->la_vp[3], L->la_vp[4], L->la_vp[5], L->la_vp[6],
-                       L->la_vp[7], L->la_vp[8], L->la_vp[9], L->la_vp[10], L->la_vp[11], L->la_vp[12], L->la_vp[13],
-                       L->la_vp[14], L->la_vp[15]);
-            }
-        }
-    }
-    if (L->la_nskl) { InterlockedIncrement(&sk_lists); InterlockedExchangeAdd(&sk_draws, (LONG)L->la_nskl); } /* W435 */
+    if (!L->cam_ok) { return; } /* Weltkamera und Welt-Draws: ic_cam_attach (W618) */
     L->la_d[0] = pb.dys; L->la_d[1] = pb.dps; L->la_d[2] = pb.dax; L->la_d[3] = pb.day;
     L->la_s[0] = pb.ys; L->la_s[1] = pb.ps; /* W394 */
     { /* Fadenkreuz (Messlauf W376_A9): Mitte im Weltziel x = -py tan(Arm_x - Sicht_x), y = -py tan(Arm_y + Sicht_y),
@@ -1197,11 +947,70 @@ void li_hud_census(const ip_list_t *L)
  *    ein ruhendes HUD-Element bzw. das Fadenkreuz -> nicht markiert; ohne Bewegung nur Linien mit 4/8/24 Vertices.
  *  - Kompassband: untexturierter Linien-Draw mit >= 100 Vertices, alle Bezugspunkte bei y -0,65..-0,48, Breite > 1.
  * Fadenkreuz-Draws (law 2) bleiben beim Fadenkreuz. */
+/* W653 LOC-OWNVT-HUDNUM: Sicht-Leiste - die kleinen Zahlen/Striche der Sicht-Gier (0/10/20 ...) unten im HUD. Das Spiel
+ * zeichnet sie als untexturierten Linienzug (>= 100 Vertices) in einem eigenen Teilfenster des Weltziels nach der Kopie,
+ * am simulierten Sicht-Stand der Liste; von Tick zu Tick verschiebt sich der ganze Zug waagerecht um k * Sicht-Schritt
+ * (Messung: Testpartner, Sicht drehen, alle 4 Bezuege gleich weit, k ~ 2,8 NDC je rad des Teilfensters). Die Kompass-Leiste
+ * (LA_LAW_CMP) folgt dagegen der Gier des VT, nicht der Sicht. Vorher: Vertex-Lerp, solange der Schritt klein war, sonst
+ * exakt aus Tick N (20-Hz-Stufen, 24 px je Tick in der Bildfolge), und ohne den Sicht-Vorgriff (W613) - die Zahlen hingen
+ * der Welt nach. Jetzt eine Regel wie fuer das Fadenkreuz: Inhalt Tick N (kein Vertex-Lerp ueber wandernde Zahlen), Lage
+ * aus der gezeigten Sicht dieses Bilds (ip_la_prep: k * (gezeigt - simuliert B)).
+ * Erkennung: k wird aus der Bewegung selbst geeicht (nur Paare mit gleicher Vertexzahl, alle Bezuege gleich weit
+ * verschoben, Sicht-Schritt 0,003..0,3 rad, Verhaeltnis innerhalb 25 % der laufenden Eichung); markiert wird erst nach
+ * LI_SIG_MIN gleichen Eichungen, und dann nur der Zug dieses Teilfensters und dieser Signatur (ohne Vertexzahl - die
+ * Zahl der Ziffern-Striche wechselt). Ruhende Zuege im selben Teilfenster bewegen sich nicht mit der Sicht und werden nie
+ * geeicht. */
+#define LI_SIG_MIN 6
+static lh_scale_t li_sig; /* Eichung (loc_hud_math.h lh_scale_step) */
+double li_sig_k;
+int li_sig_n;
+static unsigned li_sig_sig0;
+static unsigned short li_sig_vp[4];
+volatile LONG li_sig_lists, li_sig_rep;
+static int li_sig_subvp(const ip_op_t *o)
+{
+    return o->rtl[0] && o->rtl[1] && o->vpg[2] && o->vpg[3] &&
+           !(o->vpg[0] == 0 && o->vpg[1] == 0 && o->vpg[2] == o->rtl[0] && o->vpg[3] == o->rtl[1]);
+}
+static void li_sight_scale(ip_list_t *L, const ip_list_t *A)
+{
+    unsigned sp = 0, i, nsig = 0;
+    ID3D11RenderTargetView *wt;
+    if (!L->la_ok) { return; }
+    wt = la_world_rtv(L, &sp);
+    if (!wt || !sp) { return; }
+    for (i = sp + 1u; i < L->nops; i++) {
+        ip_op_t *o = &L->ops[i];
+        if (o->kind != IP_DRAW || o->cls || o->rtv != wt || o->law || o->has_tex || o->nv < 100u || !li_sig_subvp(o)) { continue; }
+        if (A && A->la_ok && o->match >= 0 && (unsigned)o->match < A->nops) { /* Eichung aus der Bewegung */
+            const ip_op_t *a = &A->ops[o->match];
+            if (a->nv == o->nv && a->sig0 == o->sig0) {
+                double d[4], dy = 0.0;
+                int q;
+                const int same = li_sig.n > 0 && o->sig0 == li_sig_sig0 && memcmp(o->vpg, li_sig_vp, sizeof li_sig_vp) == 0;
+                for (q = 0; q < 4; q++) { d[q] = (double)o->rn[q][0] - a->rn[q][0]; dy = fmax(dy, fabs((double)o->rn[q][1] - a->rn[q][1])); }
+                if (lh_scale_step(&li_sig, d, dy, la_wrap((double)L->la_s[0] - A->la_s[0]), same, LI_SIG_MIN) == 2) {
+                    li_sig_sig0 = o->sig0; memcpy(li_sig_vp, o->vpg, sizeof li_sig_vp); /* neue Eichung: dieses Teilfenster */
+                }
+                li_sig_k = li_sig.k; li_sig_n = li_sig.n;
+            }
+        }
+        if (li_sig_n >= LI_SIG_MIN && o->sig0 == li_sig_sig0 && memcmp(o->vpg, li_sig_vp, sizeof li_sig_vp) == 0) {
+            o->law = LA_LAW_SIG;
+            o->flag = 0; /* Inhalt Tick N: kein Vertex-Lerp ueber wandernde Ziffern */
+            nsig++;
+        }
+    }
+    L->hm_nsig = nsig;
+    if (nsig) { InterlockedIncrement(&li_sig_lists); }
+}
+
 void li_hud_mark(ip_list_t *L, const ip_list_t *A)
 {
     unsigned sp = 0, i, n = 0, ncmp = 0;
     int j;
     ID3D11RenderTargetView *wt;
+    li_sight_scale(L, A); /* W653: Sicht-Leiste (braucht nur die Sicht der Liste) */
     if (!L->hm_ok && !L->hm_gok) { return; }
     wt = la_world_rtv(L, &sp);
     if (!wt || !sp) { return; }

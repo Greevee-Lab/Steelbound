@@ -2,6 +2,7 @@
  * W463 RCORE: aus render_interp.c ausgegliedert (reines Verschieben); gemeinsamer Zustand in
  * render_interp_int.h, Modulkarte docs/RENDER_ARCH.md. */
 #include "render_interp_int.h"
+#include "render_aa.h" /* W592 EDGE-AA */
 static unsigned ip_ccap[IP_LISTS];
 float *ip_cw[IP_LISTS];
 float (*ip_cj[IP_LISTS])[2];
@@ -10,7 +11,6 @@ unsigned ip_cwcap[IP_LISTS];
 unsigned st_eyex_draws, st_eyex_verts, st_eyex_ln;
 /* W237: Vertex-Sprung-Statistik in zwischengerechneten Draws */
 unsigned st_p2x_draws, st_p2x_verts, st_p2x_hit, st_jmp_verts, st_jmp_fp, st_p2x_ln;
-unsigned st_p2rej; /* W406 interp_p2rej: P2-Draws statt reject gelerpt */
 unsigned st_p2hom[2]; /* W429 interp_p2hom: reject mit gleichen Eingangsdaten gelerpt [0] 3D, [1] P2 */
 unsigned st_jf[IP_W_N], st_jb[IP_W_N], st_jfd[IP_W_N]; /* W237: Sprung vor (beide w>0) / hinter der Kamera je why; Draws mit Sprung vorn */
 unsigned st_wwhy[IP_W_N];
@@ -46,7 +46,7 @@ static void ip_cw_rec(int li, unsigned vbcap, unsigned vstart, unsigned n, const
 ip_list_t g_ipl[IP_LISTS];
 static ID3D11Buffer *ip_hw_one; /* FIX(W237): w = 1 (Stride 0) */
 
-/* FIX(W237 LINE-FLICKER2) interp_hlerp: w der n Tick-VB-Vertices ab vstart merken. P2-Draws im RT
+/* FIX(W237 LINE-FLICKER2, W429): w der n Tick-VB-Vertices ab vstart merken. P2-Draws im RT
  * (render_im.c teilt dort schon durch w, Strom w = 1) liefern die echte Clip-w ihrer Quell-Vertices
  * (tw, Expansion wie im Tick-VB); alle anderen Draws tragen w schon im Strom -> 1.0. */
 static void ip_w_rec(ip_list_t *L, unsigned vstart, unsigned n, const float *tw, unsigned twn, unsigned twp)
@@ -130,7 +130,7 @@ int ip_init_done, ip_init_fail;
 ID3D11VertexShader *ip_vs2;
 ID3D11InputLayout *ip_lay2;
 
-/* FIX(W237) interp_hlerp: Strom 3/4 = Clip-w von Tick N (B, ab o->vstart) und N-1 (A, ab a->vstart);
+/* FIX(W237/W429): Strom 3/4 = Clip-w von Tick N (B, ab o->vstart) und N-1 (A, ab a->vstart);
  * ohne w-Puffer eines der beiden Ticks w = 1 fuer beide (alter Bildraum-Lerp). */
 ID3D11Buffer *ip_cb0, *ip_cb1;
 ID3D11Buffer *ip_cbl; /* W583: Bloom-Konstanten im Zwischenbild (Spiel-Thread) */
@@ -237,7 +237,6 @@ void ip_list_reset(ip_list_t *L)
     L->rqxpos = 0;
     L->rqcpos = 0;
     L->rqcm_ok = 0; /* W594 */
-    L->rqcp_ok = 0; /* W594: Verlauf N-2 */
     L->overflow = 0;
     L->ready = 0;
     L->snap_ok = 0;
@@ -269,7 +268,7 @@ static ip_op_t *ip_new_op(ip_list_t *L)
         L->ops = no;
         L->capops = nc;
     }
-    if (!L->nops && g_sba_loc && g_cfg.loc_interp_anchor) {
+    if (!L->nops && g_sba_loc) {
         /* W340 LOC-FRAMES: Tick-Anfang merken. Der Spiel-Render-Thread beginnt ~0,2 ms nach dem Feldwechsel, der den
          * Tick freigibt; am Swap (Renderdauer bis ~18 ms bei 3440x1440) ist oft schon das naechste Feld da -> die
          * Zustandszeit sprang um 16,7 ms (zustand_abw), die Zwischenbilder liefen ungleichmaessig. */
@@ -883,7 +882,7 @@ int sb_interp_vb_write(const im_vertex_t *v, unsigned n, ID3D11Buffer **vb, unsi
 
 /* Interp-VS (Stream 0 = Tick N, Stream 1 = Tick N-1), b0 wie IM-Pfad. */
 static const char *kIP_VS =
-    "cbuffer CB : register(b0) { row_major float4x4 mvp; uint has_tex; };\n"
+    IP_GRAIN_CB_HLSL /* W678: b0 mit Korn-Stufen/-Versatz */
     "cbuffer IP : register(b1) { row_major float4x4 mvp0; float ip_t; float ip_a; };\n" /* W594: ip_a = Farbe/UV zur Phase t */
     "struct VSIN { float4 pos : POSITION0; float4 col : COLOR0;\n"
     "              float2 uv : TEXCOORD0; float4 pos0 : POSITION1;\n"
@@ -894,146 +893,27 @@ static const char *kIP_VS =
     "};\n"
     "struct VSOUT { float4 pos : SV_Position; float4 col : COLOR0;\n"
     "               float2 uv : TEXCOORD0;\n"
-    "#ifdef IP_GUARD\n" /* FIX(W265 LINE-GUARD): Lagen fuer den Dreieck-Waechter (GS) */
-    "               float4 g1 : IPGA; float4 g0 : IPGB; float2 gw : IPGW;\n"
-    "#endif\n"
     "};\n"
     "VSOUT main(VSIN i) { VSOUT o;\n"
     "  float4 c0 = mul(i.pos0, mvp0), c1 = mul(i.pos, mvp);\n"
-    "#ifdef IP_GUARD\n"
-    "  o.g0 = c0; o.g1 = c1;\n" /* Strom-Lagen N-1/N (g1 = exakt die Tick-N-Ausgabe) */
-    "#endif\n"
     "  float ew0 = c0.w, ew1 = c1.w;\n" /* w fuer die W224-Pruefung */
-    "#ifdef IP_HW\n" /* FIX(W237 LINE-FLICKER2): P2 im RT (Strom w = 1): echte Clip-w aus Strom 3/4 */
+    "#ifdef IP_HW\n" /* FIX(W237/W429): P2 im RT (Strom w = 1): echte Clip-w aus Strom 3/4, homogener Lerp (SB, interp_p2hom) */
     "  ew0 *= i.hw0; ew1 *= i.hw1;\n"
-    "#ifdef IP_HWH\n" /* interp_hlerp=2: homogener Lerp im Clip-Raum */
     "  bool pre = (c0.w == 1.0 && c1.w == 1.0);\n" /* Strom schon durch w geteilt (wie das exakte Bild) */
     "  c0 *= i.hw0; c1 *= i.hw1;\n"
-    "#endif\n"
     "#endif\n"
     "  o.pos = c0 + ip_t * (c1 - c0);\n" /* gleiche Komponenten bleiben bitgenau (W73) */
     "#ifdef IP_EYE\n" /* FIX(W224 LINE-FLICKER): w-Wechsel -> Tick N (kein Lauf durch w=0) */
     "  if (ew0 * ew1 <= 0.0) { o.pos = c1; }\n"
-    "#ifdef IP_JUMP\n" /* FIX(W237): unplausibler Bildsprung vor der Kamera (Nahebene, Fehlpaarung) -> Tick N (nicht im W429-Modus 3) */
-    "  else if (ew0 > 0.0 && ew1 > 0.0) {\n"
-    "    float2 n0 = c0.xy / c0.w, n1 = c1.xy / c1.w;\n"
-    "    if (any(abs(n1 - n0) > IP_JUMP * (1.0 + max(abs(n0), abs(n1))))) { o.pos = c1; } }\n"
     "#endif\n"
-    "#endif\n"
-    "#ifdef IP_HWH\n" /* W237: wieder durch w teilen -> gleiche Rasterung (w = 1, affine Attribute) wie das Tick-Bild */
+    "#ifdef IP_HW\n" /* W237: wieder durch w teilen -> gleiche Rasterung (w = 1, affine Attribute) wie das Tick-Bild */
     "  if (pre) { o.pos = float4(o.pos.xyz / o.pos.w, 1.0); }\n"
-    "#endif\n"
-    "#ifdef IP_GUARD\n"
-    "  o.gw = float2(ew0, ew1);\n"
     "#endif\n"
     "  o.col = i.col; o.uv = i.uv;\n"
     "  if (ip_a > 0.5) { o.col = i.col0 + ip_t * (i.col - i.col0);\n" /* W594 INTERP-ALL: Farbe/UV zur Phase t */
     "    float2 du = i.uv - i.uv0; if (all(abs(du) <= 0.5)) { o.uv = i.uv0 + ip_t * du; } }\n" /* Wrap > 0,5: Tick N */
+    IP_GRAIN_IM_HLSL /* W678 MONFX-GRAIN (Korn-Draws sind sonst exakt; hier der Vollstaendigkeit halber gleich) */
     "  return o; }\n";
-
-/* FIX(W265 LINE-GUARD): Dreieck-Waechter fuer gelerpte Dreiecke im Zwischenbild (Geometry Shader).
- * Der Lerp-VS (IM bzw. Shading, IP_GUARD/Flag 16) liefert je Vertex zusaetzlich die Strom-Lagen
- * g0 (Tick N-1) und g1 (Tick N, bitgleich zur exakten Ausgabe) sowie die (echten) w beider Ticks.
- * Je Dreieck: Regel 1 = ein Vertex wechselt zwischen N-1 und N das w-Vorzeichen; liegen alle
- * Vertices in beiden Ticks vor der Kamera, Regel 2 = Bildflaeche bei t > k_A * max(Flaeche N-1,
- * Flaeche N) + A_min, Regel 4 = Umklappen (N-1 und N gleiche Orientierung, t umgekehrt),
- * Regel 8 = eine Kante bei t > k_E * max(Laenge N-1, Laenge N) + L_min (NDC). Trifft eine Regel
- * aus GMASK, wird das GANZE Dreieck in Tick-N-Lage gezeichnet (nicht verworfen: keine Loecher,
- * Sichtbarkeit/Umlauf wie im Tick-Bild). Flaechenverhaeltnisse sind unabhaengig vom
- * Seitenverhaeltnis. GDIAG: Treffer der Regelmaske als zusaetzliches, entartetes Dreieck ausserhalb
- * des Bildes (Pipeline-Statistik GSPrimitives - GSInvocations = Treffer, Bild unveraendert). */
-static const char *kIP_GS =
-    "#ifdef GS_SHADE\n"
-    "#define GSX float4 spec : COLOR1; float4 t0 : TEXCOORD1; float4 t1 : TEXCOORD2; float4 t2 : TEXCOORD3; float4 t3 : TEXCOORD4; float fog : TEXCOORD5;\n"
-    "#define GSCP(o, v) o.spec = v.spec; o.t0 = v.t0; o.t1 = v.t1; o.t2 = v.t2; o.t3 = v.t3; o.fog = v.fog;\n"
-    "#else\n"
-    "#define GSX\n"
-    "#define GSCP(o, v)\n"
-    "#endif\n"
-    "struct GSI { float4 pos : SV_Position; float4 col : COLOR0; float2 uv : TEXCOORD0; GSX\n"
-    "             float4 g1 : IPGA; float4 g0 : IPGB; float2 gw : IPGW; };\n"
-    "struct GSO { float4 pos : SV_Position; float4 col : COLOR0; float2 uv : TEXCOORD0; GSX };\n"
-    "float gar(float2 a, float2 b, float2 c) { return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x); }\n"
-    "uint grules(GSI i[3]) {\n"
-    "  uint r = 0u; int k;\n"
-    "  [unroll] for (k = 0; k < 3; k++) { if (i[k].gw.x * i[k].gw.y <= 0.0) r |= 1u; }\n"
-    "  float wm = min(min(min(i[0].g0.w, i[1].g0.w), i[2].g0.w), min(min(i[0].g1.w, i[1].g1.w), i[2].g1.w));\n"
-    "  float wt = min(min(i[0].pos.w, i[1].pos.w), i[2].pos.w);\n"
-    "  if (wm <= GW_EPS || wt <= GW_EPS) return r;\n"
-    "  float2 p0[3], p1[3], pt[3];\n"
-    "  [unroll] for (k = 0; k < 3; k++) { p0[k] = i[k].g0.xy / i[k].g0.w; p1[k] = i[k].g1.xy / i[k].g1.w;\n"
-    "    pt[k] = i[k].pos.xy / i[k].pos.w; }\n"
-    "  float a0 = gar(p0[0], p0[1], p0[2]), a1 = gar(p1[0], p1[1], p1[2]), at = gar(pt[0], pt[1], pt[2]);\n"
-    "  if (abs(at) > GK_A * max(abs(a0), abs(a1)) + GA_MIN) r |= 2u;\n"
-    "  if (a0 * a1 > 0.0 && at * a0 < 0.0 && abs(at) > GA_MIN) r |= 4u;\n"
-    "  [unroll] for (k = 0; k < 3; k++) { int j = k == 2 ? 0 : k + 1;\n"
-    "    float lt = length(pt[j] - pt[k]), lm = max(length(p0[j] - p0[k]), length(p1[j] - p1[k]));\n"
-    "    if (lt > GK_E * lm + GL_MIN) r |= 8u; }\n"
-    "  return r; }\n"
-    "[maxvertexcount(GMAXV)]\n"
-    "void main(triangle GSI i[3], inout TriangleStream<GSO> s) {\n"
-    "  uint r = grules(i);\n"
-    "  bool g = (r & GMASK) != 0u;\n"
-    "  [unroll] for (int k = 0; k < 3; k++) { GSO o; o.pos = g ? i[k].g1 : i[k].pos; o.col = i[k].col; o.uv = i[k].uv;\n"
-    "    GSCP(o, i[k]) s.Append(o); }\n"
-    "#if GDIAG\n"
-    "  if ((r & GDIAG) != 0u) { s.RestartStrip(); GSO z = (GSO)0; z.pos = float4(4.0, 4.0, 0.5, 1.0);\n"
-    "    s.Append(z); s.Append(z); s.Append(z); }\n"
-    "#endif\n"
-    "}\n";
-ID3D11GeometryShader *ip_gd_im, *ip_gd_sh; /* W265: IM- bzw. Shading-Ausgabe */
-ID3D11Query *ip_gd_q[IP_GD_Q];
-volatile int ip_gd_qbusy[IP_GD_Q]; /* 0 frei, sonst ip_gd_qi beim End (Verfall nach 4*IP_GD_Q Wiedergaben) */
-volatile unsigned ip_gd_qi;
-unsigned long long st_gd_tris, st_gd_hit;
-unsigned st_gd_frames, st_gd_fhit, st_gd_max, st_gd_lost;
-
-static ID3D11GeometryShader *ip_gd_make(int shade)
-{
-    char src[6144];
-    ID3DBlob *b = NULL;
-    ID3D11GeometryShader *gs = NULL;
-    int ge = g_cfg.interp_guard, dm = g_cfg.interp_guard_diag & 15;
-    unsigned gmask = ((ge & 1) ? 14u : 0u) | ((ge & 2) ? 1u : 0u);
-    _snprintf_s(src, sizeof src, _TRUNCATE,
-                "%s#define GW_EPS 1e-5\n#define GA_MIN 0.002\n#define GL_MIN 0.03\n#define GK_A %d.0\n#define GK_E %.2f\n"
-                "#define GMASK %uu\n#define GDIAG %du\n#define GMAXV %d\n%s",
-                shade ? "#define GS_SHADE 1\n" : "", g_cfg.interp_guard_ka > 0 ? g_cfg.interp_guard_ka : 4,
-                (g_cfg.interp_guard_ke > 0 ? g_cfg.interp_guard_ke : 20) / 10.0, gmask, dm, dm ? 6 : 3, kIP_GS);
-    if (!sb_im_compile(src, "gs_4_0", &b)) { HLOG_W("INTERP guard: GS (%s) nicht uebersetzbar", shade ? "Shading" : "IM"); return NULL; }
-    if (FAILED(ID3D11Device_CreateGeometryShader(g_dev, b->lpVtbl->GetBufferPointer(b), b->lpVtbl->GetBufferSize(b), NULL, &gs))) { gs = NULL; }
-    b->lpVtbl->Release(b);
-    return gs;
-}
-
-/* W265: GS nur fuer gelerpte Dreiecks-Draws (Liste/Strip) binden; *cur = gebundener GS (Cache). */
-void ip_gd_bind(ID3D11DeviceContext *c, ID3D11GeometryShader **cur, ID3D11GeometryShader *want)
-{
-    if (*cur != want) { ID3D11DeviceContext_GSSetShader(c, want, NULL, 0); *cur = want; }
-}
-
-void ip_gd_poll(void)
-{
-    unsigned k;
-    for (k = 0; k < IP_GD_Q; k++) {
-        D3D11_QUERY_DATA_PIPELINE_STATISTICS ps;
-        if (!ip_gd_qbusy[k]) { continue; }
-        if (ID3D11DeviceContext_GetData(g_ctx, (ID3D11Asynchronous *)ip_gd_q[k], &ps, sizeof ps,
-                                        D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) {
-            if (ip_gd_qi - (unsigned)ip_gd_qbusy[k] > 4u * IP_GD_Q) { ip_gd_qbusy[k] = 0; st_gd_lost++; } /* nie ausgefuehrt */
-            continue;
-        }
-        ip_gd_qbusy[k] = 0;
-        {
-            unsigned long long hit = ps.GSPrimitives > ps.GSInvocations ? ps.GSPrimitives - ps.GSInvocations : 0ull;
-            st_gd_tris += ps.GSInvocations;
-            st_gd_hit += hit;
-            st_gd_frames++;
-            if (hit) { st_gd_fhit++; }
-            if (hit > st_gd_max) { st_gd_max = (unsigned)hit; }
-        }
-    }
-}
 
 int ip_init(void)
 {
@@ -1051,12 +931,9 @@ int ip_init(void)
     {
         /* FIX(W224 LINE-FLICKER): interp_eyefix=1 -> Variante mit IP_EYE */
         char ipsrc[4096];
-        const int hl = sb_ip_hlerp(); /* W429: Modus 3 = homogen ohne Bildsprung-Regel */
-        _snprintf_s(ipsrc, sizeof ipsrc, _TRUNCATE, "%s%s%s%s%s",
-                    (g_cfg.interp_guard || g_cfg.interp_guard_diag) ? "#define IP_GUARD 1\n" : "", /* W265 */
+        _snprintf_s(ipsrc, sizeof ipsrc, _TRUNCATE, "%s%s%s",
                     g_cfg.interp_eyefix ? "#define IP_EYE 1\n" : "",
-                    hl == 3 ? "#define IP_HW 1\n" : (hl ? "#define IP_HW 1\n#define IP_JUMP 0.5\n" : ""),
-                    hl >= 2 ? "#define IP_HWH 1\n" : "", kIP_VS); /* W237 */
+                    sb_ip_hlerp() ? "#define IP_HW 1\n" : "", kIP_VS); /* W237/W429 */
         if (!sb_im_compile(ipsrc, "vs_4_0", &vsb)) { return 0; }
     }
     hr = ID3D11Device_CreateVertexShader(g_dev, vsb->lpVtbl->GetBufferPointer(vsb),
@@ -1111,7 +988,7 @@ int ip_init(void)
         bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     }
-    if (g_cfg.interp_diag >= 3 || sb_rp_want()) { /* W295: Draw-ID-Shader auch fuer interp_mode=reproj */
+    if (g_cfg.interp_diag >= 3) {
         static const char *kIP_DBG_PS =
             "cbuffer CB : register(b0) { row_major float4x4 mvp; uint has_tex; };\n"
             "cbuffer D : register(b1) { float4 dcol; };\n"
@@ -1130,7 +1007,7 @@ int ip_init(void)
         }
         bd.ByteWidth = 16;
         if (FAILED(ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &ip_dbg_cb))) { ip_dbg_cb = NULL; }
-        if (ip_dd_on() || sb_rp_want()) { /* DIAG(W251): passt zu jedem VS (liest nur SV_Position) */
+        if (ip_dd_on()) { /* DIAG(W251): passt zu jedem VS (liest nur SV_Position) */
             static const char *kIP_ID_PS =
                 "cbuffer D : register(b1) { float4 dcol; };\n"
                 "float4 main(float4 p : SV_Position) : SV_Target { return float4(dcol.rgb, 1.0); }\n";
@@ -1140,22 +1017,6 @@ int ip_init(void)
                 psb->lpVtbl->Release(psb);
             }
         }
-    }
-    if (g_cfg.interp_guard || g_cfg.interp_guard_diag) { /* FIX(W265 LINE-GUARD) */
-        ip_gd_im = ip_gd_make(0);
-        ip_gd_sh = ip_gd_make(1);
-        if (g_cfg.interp_guard_diag) {
-            D3D11_QUERY_DESC qd;
-            int k;
-            memset(&qd, 0, sizeof qd);
-            qd.Query = D3D11_QUERY_PIPELINE_STATISTICS;
-            for (k = 0; k < IP_GD_Q; k++) {
-                if (FAILED(ID3D11Device_CreateQuery(g_dev, &qd, &ip_gd_q[k]))) { ip_gd_q[k] = NULL; }
-            }
-        }
-        HLOG_I("INTERP guard: modus=%d k_A=%d k_E=%d diag=%d GS IM=%s Shading=%s", g_cfg.interp_guard,
-               g_cfg.interp_guard_ka, g_cfg.interp_guard_ke, g_cfg.interp_guard_diag,
-               ip_gd_im ? "ok" : "FEHLT", ip_gd_sh ? "ok" : "FEHLT");
     }
     ip_init_fail = 0;
     st_t0 = ip_now();
@@ -1172,6 +1033,7 @@ static void ip_snap(ip_op_t *o)
 {
     UINT n;
     ID3D11DeviceContext_OMGetRenderTargets(g_ctx, 1, &o->rtv, &o->dsv);
+    if (g_aa_on) { aa_unmap_views(&o->rtv, &o->dsv); } /* W592: Aufzeichnung kennt nur die Original-Ziele (Schatten, BB-Vergleiche) */
     ID3D11DeviceContext_OMGetBlendState(g_ctx, &o->bs, o->bf, &o->smask);
     ID3D11DeviceContext_OMGetDepthStencilState(g_ctx, &o->ds, &o->sref);
     ID3D11DeviceContext_RSGetState(g_ctx, &o->rs);
@@ -1204,10 +1066,10 @@ static void ip_rec_draw_core(const float pref[4][4], unsigned outhash, unsigned 
 static float s_prefw[4]; /* FIX(W429): echte w der Bezugs-Vertices des naechsten Draws (P2 im RT) */
 static int s_prefw_ok;
 
-/* W583 LOC-HIFPS-FX: rq_bind meldet je Shading-Draw, ob er ein W507-Bloom-Draw ist (pblk = PS-Konstanten, NULL = nein).
+/* W620 R6: rq_bind meldet je Shading-Draw, ob er ein Bloom-Draw mit Historie ist (pblk = PS-Konstanten, NULL = nein).
  * Der naechste aufgezeichnete Shading-Draw (derselbe Draw, rq_bind laeuft direkt davor) nimmt die Meldung mit. */
 static struct { int ok; unsigned cls; float a, k; float pc[IP_BL_NC * 4]; } s_blp;
-unsigned g_bl583_rec, g_bl583_full; /* Zaehler: aufgezeichnete Bloom-Draws, Tabelle voll */
+unsigned g_bl_rec, g_bl_full; /* Zaehler: aufgezeichnete Bloom-Draws, Tabelle voll */
 void sb_interp_bl_note(const float *pblk, unsigned cls, float a, float k)
 {
     s_blp.ok = 0;
@@ -1220,22 +1082,19 @@ static void ip_bl_attach(ip_list_t *L, const ip_op_t *o)
 {
     if (!s_blp.ok) { return; }
     s_blp.ok = 0;
-    if (L->nbl >= IP_BL_MAX) { g_bl583_full++; return; }
+    if (L->nbl >= IP_BL_MAX) { g_bl_full++; return; }
     L->bl[L->nbl].op = (unsigned)(o - L->ops);
     L->bl[L->nbl].cls = (unsigned char)s_blp.cls;
     L->bl[L->nbl].a = s_blp.a;
     L->bl[L->nbl].k = s_blp.k;
     memcpy(L->bl[L->nbl].pc, s_blp.pc, sizeof s_blp.pc);
     L->nbl++;
-    g_bl583_rec++;
+    g_bl_rec++;
 }
 
-/* FIX(W429 M3-ROAD-FIX): wirksamer interp_hlerp-Modus. interp_hlerp gesetzt -> dieser (1/2 wie W237); sonst mit
- * interp_p2hom (nur SB) Modus 3 = homogener Lerp der P2-Draws im RT mit echter Clip-w, W224-Regel mit echter w,
- * OHNE die W237-Bildsprung-Regel - also dieselbe Regel je Vertex wie beim 3D-Pass derselben Geometrie. */
+/* FIX(W237/W429 M3-ROAD-FIX): homogener Zwischenbild-Lerp (echte Clip-w je Vertex, Modus 3) nur fuer SB mit interp_p2hom. */
 int sb_ip_hlerp(void)
 {
-    if (g_cfg.interp_hlerp) { return g_cfg.interp_hlerp; }
     return (g_cfg.interp_p2hom && !g_sba_loc) ? 3 : 0;
 }
 
@@ -1275,7 +1134,7 @@ void sb_interp_rec_draw(const im_vertex_t *v, unsigned n, unsigned topo,
     }
     for (q = 0; q < 4u; q++) { memcpy(pref[q], v[(n - 1u) * q / 3u].pos, sizeof pref[q]); }
     s_ip_ah = IA_AHASH_ON() ? ip_ahash(v, n, 0, 0u, 0u) : 0u; /* W594 */
-    {   /* W237: echte Clip-w (P2 im RT) fuer interp_hlerp / Diagnose */
+    {   /* W237: echte Clip-w (P2 im RT) fuer den homogenen Lerp / Diagnose */
         const float *tw = g_ip_tw;
         unsigned twn = g_ip_tw_n, twp = g_ip_tw_prim;
         g_ip_tw = NULL;
@@ -1350,7 +1209,7 @@ void sb_interp_rec_draw_src(const im_vertex_t *src, unsigned prim, unsigned nsrc
         memcpy(pref[q], src[sb_im_exp_src(prim, nsrc, (n - 1u) * q / 3u)].pos, sizeof pref[q]);
     }
     s_ip_ah = IA_AHASH_ON() ? ip_ahash(src, n, 1, prim, nsrc) : 0u; /* W594 */
-    {   /* W237: echte Clip-w (P2 im RT) fuer interp_hlerp / Diagnose */
+    {   /* W237: echte Clip-w (P2 im RT) fuer den homogenen Lerp / Diagnose */
         const float *tw = g_ip_tw;
         unsigned twn = g_ip_tw_n, twp = g_ip_tw_prim;
         g_ip_tw = NULL;
@@ -1398,6 +1257,8 @@ static void ip_rec_draw_core(const float pref[4][4], unsigned outhash, unsigned 
     o->vstart = vstart;
     o->nv = n;
     o->ib1 = ib1; o->nsv = nsv; /* W264 DRAW-OPT2 */
+    o->aadir = (unsigned char)(g_ip_aadir ? 1 : 0); /* W642 */
+    g_ip_aadir = 0;
     o->lgs = g_line_gs_rec; /* FIX(ISSUE-EMP,W352) */
     {
         unsigned q;
@@ -1419,6 +1280,7 @@ static void ip_rec_draw_core(const float pref[4][4], unsigned outhash, unsigned 
     g_ip_sigparts[0] = g_ip_sigparts[1] = g_ip_sigparts[2] = 0;
     o->ta_smp = g_ta_smp; /* FIX(TEXADDR,W84) */
     o->nolerp = g_mfx_kind; /* MONITOR-FX (W105); W193: Art (MFX_WASH/MFX_LINES) fuer die Pause-Neuzeichnung */
+    o->grs = (unsigned char)sb_grain_stages(); /* W678 MONFX-GRAIN: Korn-Stufen (eigener Versatz je Zwischenbild) */
     o->fxk = g_fxr_reck; /* W133 REM-FX */
     if (has_tex & FXR_MASK) { memcpy(o->fxp, g_fxr_recp, sizeof o->fxp); }
     g_fxr_reck = 0;
@@ -1487,12 +1349,18 @@ void sb_interp_rec_clear(ID3D11RenderTargetView *rtv, const float c[4],
  * Textur, die sampelnden Draws bekommen dessen SRV (ip_list_snap). */
 void sb_interp_rec_copy(ID3D11RenderTargetView *src, ID3D11ShaderResourceView *dst, const D3D11_BOX *box)
 {
+    sb_interp_rec_copy_at(src, dst, box, 0u, 0u);
+}
+
+/* W642 RAIN-DROPS: wie sb_interp_rec_copy, Ausschnitt an (dx,dy) im Ziel (Nachkopie eines Rechtecks der Selbstkopie) */
+void sb_interp_rec_copy_at(ID3D11RenderTargetView *src, ID3D11ShaderResourceView *dst, const D3D11_BOX *box,
+                           unsigned dx, unsigned dy)
+{
     ip_list_t *L;
     ip_op_t *o;
     if (!src || !dst || ip_rec < 0) { return; }
     InterlockedIncrement(&li_cp_seen); /* W347 DIAG: Kopien waehrend der Aufzeichnung (auch mit Schalter aus) */
-    /* FIX(W347 GHOST): SB-Selbstkopien (W106-Ring) ebenso, eigener Schalter */
-    if (!(g_sba_loc ? g_cfg.loc_interp_copy : g_cfg.interp_selfcopy)) { return; }
+    /* FIX(W347 GHOST): SB-Selbstkopien (W106-Ring) ebenso */
     L = &g_ipl[ip_rec];
     if (L->overflow) { return; }
     o = ip_new_op(L);
@@ -1503,6 +1371,8 @@ void sb_interp_rec_copy(ID3D11RenderTargetView *src, ID3D11ShaderResourceView *d
     o->cpd = dst;
     ID3D11ShaderResourceView_AddRef(dst);
     if (box) { o->cpbox = *box; } else { o->cpbox.back = 0; } /* back = 0: ganze Ressource (CopyResource) */
+    o->cpdx = box ? dx : 0u;
+    o->cpdy = box ? dy : 0u;
     o->cp_es = o->cp_ed = -1;
     L->ncopy++;
     InterlockedIncrement(&li_cp_rec);

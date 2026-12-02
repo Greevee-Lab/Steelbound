@@ -6,19 +6,22 @@
 #include "sb_profile.h" /* W229 SBA() */
 #include "render_vsh.h" /* W518 ISSUE111: rqv_ui2d */
 #include "render_vsh_zadd.h" /* W563 LOC-LIGHTS: z-Versatz cK.xxxx */
+#include "render_interp_grain.h" /* W678 MONFX-GRAIN: b0-Korn-Felder */
 
 /* ---------- M2b-Geometriepfad (IM -> D3D11) ---------- */
 /* Fixed-Function-Ersatz: Spiel nutzt Vertex-Shader-PROGRAMME (kein FVF).
  * Heuristik pro Draw: Pixel-Koordinaten (RHW/UI) vs. Welt (3D). RHW wird
  * per Pixel->NDC-Matrix abgebildet, 3D per World*View*Proj (Hor+). */
 static const char *kIM_VS =
-    "row_major float4x4 mvp : register(b0);\n"
+    IP_GRAIN_CB_HLSL /* W678: b0 wie bisher (mvp), dazu Korn-Stufen/-Versatz der Wiedergabe */
     "struct VSIN { float4 pos : POSITION; float4 col : COLOR0;\n"
     "              float2 uv : TEXCOORD0; };\n"
     "struct VSOUT { float4 pos : SV_Position; float4 col : COLOR0;\n"
     "               float2 uv : TEXCOORD0; };\n"
     "VSOUT main(VSIN i) { VSOUT o; o.pos = mul(i.pos, mvp);\n"
-    "  o.col = i.col; o.uv = i.uv; return o; }\n";
+    "  o.col = i.col; o.uv = i.uv;\n"
+    IP_GRAIN_IM_HLSL /* W678 MONFX-GRAIN: SB-Monitor-Wash im IM-Pfad (Stufe 0) */
+    "  return o; }\n";
 /* IM-Pixelshader (einmalig beim Init): Vertexfarbe, mal Textur. */
 static char g_ps_src[2048];
 static void sb_im_ps_source(void)

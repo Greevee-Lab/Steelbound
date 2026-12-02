@@ -237,6 +237,9 @@ int au_wfx_ok(const wfx_t *w);
 int au_parse_desc(au32 kind, au32 desc, wfx_t *wfx, au32 *buflen, au32 *flags);
 au32 au_adpcm_decode(const uint8_t *src, au32 nbytes, int ch, float *dst, au32 dst_cap_frames);
 au32 au_pcm_convert(const uint8_t *src, au32 nbytes, int ch, int bits, au32 src_rate, float *dst, au32 dst_cap_frames);
+/* W597 (#163/#108): Ziel-Frames nach dem Resampling n Quell-Frames @rate -> MIXRATE (+16 Reserve), in 64 Bit gerechnet
+ * (vorher 32 Bit: ab n > 97391 uebergelaufen -> Puffer gekuerzt). old != NULL: alter 32-Bit-Wert (Log/Selbsttest). */
+au32 au_resample_frames(au32 n, au32 rate, au32 *old);
 au32 au_fifo_append(audio_voice_t *v, const float *s, au32 n);
 /* W356 AUDIO-2: 5.1-Quellen getrennt (x = C/LFE/SL/SR je Frame), s. audio_fmt.c */
 au32 au_fifo_append_x(audio_voice_t *v, const float *s, const float *x, au32 n);

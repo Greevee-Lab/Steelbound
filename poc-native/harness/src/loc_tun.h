@@ -189,8 +189,9 @@ int loctun_lobby_state(loctun *t);
 int loctun_relink_state(loctun *t);
 /* W520 HOSTMIG: Host-Wechsel der steelnet-Lobby (host_changed). Liefert ein Ereignis genau einmal (1), sonst 0.
  * me_new = 1: dieser Client ist der neue Host; me_old = 1: dieser Client war der Host (Auto-Host). reason 1 = Host
- * gegangen, 2 = Host verloren, 3 = Auto-Host. Namen druckbares ASCII (Anzeige), nie ins Log. */
-typedef struct { int me_new, me_old, reason; uint32_t host_cid, old_cid; char host[24], old[24]; unsigned rules_seq; } loctun_hostmig_ev; /* W540: rules_seq = Zaehler der Regeln beim Wechsel */
+ * gegangen, 2 = Host verloren, 3 = Auto-Host. Namen druckbares ASCII (Anzeige), nie ins Log. live = 1: Lobby einer
+ * Xbox-Live-Session (Free Mission/Kampagne, W655) - kein Neuaufbau ueber System-Link-Wege. */
+typedef struct { int me_new, me_old, reason; uint32_t host_cid, old_cid; char host[24], old[24]; unsigned rules_seq; int live; } loctun_hostmig_ev; /* W540: rules_seq = Zaehler der Regeln beim Wechsel */
 int loctun_hostmig_poll(loctun *t, loctun_hostmig_ev *ev);
 /* W540 HOSTMIG-MEM: Regeln des (ersten) Hosts aus dem letzten lobby_state mit gueltigen rules: s = S[0..7] (Lager A/B,
  * Sitze A/B, Modus, Mission, Bestaetigung, Option), hx = weitere Werte des Regel-Menues (rules.hx, loc_hostmig_rules.h),
@@ -258,7 +259,9 @@ int loctun_diag(loctun *t, char *buf, int cap);
 int loctun_test_line(loctun *t, uint32_t my_cid, const char *line, char *out, int cap);
 /* W500 LOBBY-RESUME TEST (loc_net_selftest): op 1 = wie nach dem TLS-Aufbau (Schluesselpaar, Konto arg), 2 = Abriss
  * der Steuerverbindung ("eof"), 3 = hello senden, 4 = Zustand als Text, 5 = Frist jetzt ablaufen lassen + lb_poll,
- * 6 = Zeitschritt lb_poll. out = gesendete Steuerzeilen (op 1-3, 5, 6) bzw. Zustand (op 4). 0 = ok, -1 = Fehler. */
+ * 6 = Zeitschritt lb_poll. out = gesendete Steuerzeilen (op 1-3, 5, 6) bzw. Zustand (op 4). 0 = ok, -1 = Fehler.
+ * W655: 14 = Beitritt (oeffentlich/Xbox Live) abgeschlossen mit Spielverbindung zum Host ueber vip arg; op 4 nennt
+ * zusaetzlich phv (vip des Hosts fuer die Freigabe-Regel), pst (Match gestartet gemeldet), ph (dieser Client ist Host). */
 int loctun_test_resume(loctun *t, int op, uint32_t arg, char *out, int cap);
 /* W373: Zahl der lokal vertretenen offenen oeffentlichen Spiele (Geister). */
 int loctun_pub_games(loctun *t);

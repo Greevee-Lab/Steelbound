@@ -388,6 +388,23 @@ int loclive_attrs_json(const loclive_attr *a, int n, char *out, int cap)
     return o;
 }
 
+int loclive_create_json(int kind, const uint32_t slots[4], const char *attrs, int host_mig, char *out, int cap)
+{
+    int n;
+    if (!out || cap < 1) return -1;
+    out[0] = 0;
+    if (!slots || !attrs) return -1;
+    n = _snprintf_s(out, (size_t)cap, _TRUNCATE,
+                    "{\"t\":\"live_create\",\"lv\":1,\"kind\":\"%s\",\"slots\":[%u,%u,%u,%u],\"attrs\":%s%s}",
+                    kind == 2 ? "chat" : "match", slots[0], slots[1], slots[2], slots[3], attrs,
+                    host_mig ? ",\"host_migration\":true" : "");
+    if (n < 0) {
+        out[0] = 0;
+        return -1;
+    }
+    return n;
+}
+
 void loclive_key_placeholder(const uint8_t sid[8], uint8_t key[16])
 {
     memcpy(key, "SBLIVEK", 7);

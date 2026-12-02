@@ -137,6 +137,12 @@ int sb_pack_write_cfg(const char *packs_json, const sb_pack_order_t *ord,
                       int n, const char *level, const sb_pack_cap_t *caps,
                       int nc, const sb_pack_over_t *overs, int nv);
 
+/* W650 PACK-MGR: Kurzinfo eines einzelnen Pakets (Ordner oder .sbpack) ohne packs.json, z. B. vor der
+ * Installation aus dem Pack-Manager: id, name, version, Spiel (game.family; fehlt sie, aus game.xbe_sha256
+ * bekannter Fassungen: "steel-battalion"/"line-of-contact", sonst ""). Rueckgabe 1 = Manifest lesbar. */
+typedef struct { char id[128], name[128], version[32], family[32]; } sb_pack_info_t;
+int sb_pack_info(const char *pkg_path, sb_pack_info_t *o);
+
 #ifdef __cplusplus
 }
 #endif

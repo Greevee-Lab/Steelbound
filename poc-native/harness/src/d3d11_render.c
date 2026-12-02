@@ -7,8 +7,11 @@
  * RTT in render_rtt.c, Zensus in render_diag.c (gemeinsam: render_int.h).
  */
 #include "render_int.h"
+#include "render_aa.h" /* W592 EDGE-AA */
 #include "sb_texhealth.h" /* W315 */
 #include "sb_profile.h" /* W229 SBA() */
+#include "sb_stage.h" /* W579 SB-ATMOS: stage_ab */
+#include "sb_view.h" /* W595 VIEW-DIST */
 #include "kernel_hle.h" /* W391: krnl_main_thread (test_render_slow_ms) */
 #include "render_fx_rem.h" /* W133 REM-FX */
 #include "render_post.h" /* W463 RCORE: Nachbearbeitungskette */
@@ -242,7 +245,8 @@ static void sb_create_views(void)
         HLOG_E("render: DSV fehlgeschlagen (hr=0x%lX)", (long)hr);
         ExitProcess(7);
     }
-    ID3D11DeviceContext_OMSetRenderTargets(g_ctx, 1, &g_rtv, g_dsv);
+    aa_cfg_apply(); /* W592 EDGE-AA: Stufe pruefen (Geraet steht) */
+    aa_om_set(g_ctx, g_rtv, g_dsv, AA_K_BB); /* W592 (ohne Schalter: OMSetRenderTargets) */
 }
 
 /* A6 CTXTHREAD/ctx_lock: Der D3D11-Immediate-Context (g_ctx) ist NICHT
@@ -1067,7 +1071,7 @@ void sb_render_clear(unsigned flags, unsigned color, float z, unsigned stencil)
     }
     rtt_note_clear(flags, color); /* RTT-Session (beide Modi) */
     if (g_cfg.bloom_diag) { bloom_diag_clear(flags, color); } /* DIAG(SHADE-BLOOM,W112) */
-    if (g_cfg.dlg_text_upload && rtt_active()) { rq_text_on_clear(g_rtt[g_rtt_bound].surf, flags, color); } /* FIX(DLGTEXT2,W97) */
+    if (rtt_active()) { rq_text_on_clear(g_rtt[g_rtt_bound].surf, flags, color); } /* FIX(DLGTEXT2,W97) */
     if (g_sba_loc && rtt_active()) { loc_render_on_clear(g_rtt[g_rtt_bound].surf, flags, color); } /* W297: LoC-Textebene */
     /* FIX(CLEAR-XB,W101/W177): Xbox-Clear-Flags (TARGET = 0xF0 je Kanal
      * R/G/B/A 0x10..0x80, ZBUFFER = 0x1, STENCIL = 0x2; Beleg W177: eigene
@@ -1088,7 +1092,7 @@ void sb_render_clear(unsigned flags, unsigned color, float z, unsigned stencil)
         sb_ctx_enter(); /* A6 ctx_lock */
         if (g_ip_recording) { WD_CALL("rec_clear", NULL, sb_interp_rec_clear(rtt_cur_rtv(), c, NULL, 0, 0.0f, 0)); } /* FPS-INTERP */
         { ID3D11RenderTargetView *wrtv; WD_CALL("rtt_cur_rtv", NULL, wrtv = rtt_cur_rtv()); /* DIAG(PERF-WARM,W139) */
-          WD_CALL("clear_rtv", NULL, ID3D11DeviceContext_ClearRenderTargetView(g_ctx, wrtv, c)); }
+          WD_CALL("clear_rtv", NULL, aa_clear_rtv(g_ctx, wrtv, c)); } /* W592: auch der MSAA-Zwilling */
         /* ASPECT (W18): Balken sofort nach Spiel-Clear (2D); 3D-Draws der
          * Mission uebermalen sie danach korrekt (Hor+). */
         if (g_cfg.aspect_mode && !rtt_active()) {
@@ -1106,7 +1110,7 @@ void sb_render_clear(unsigned flags, unsigned color, float z, unsigned stencil)
     if (ds) {
         sb_ctx_enter(); /* A6 ctx_lock */
         if (g_ip_recording) { WD_CALL("rec_clear_ds", NULL, sb_interp_rec_clear(NULL, NULL, rtt_cur_dsv(), ds, z, stencil)); } /* FPS-INTERP */
-        WD_CALL("clear_dsv", NULL, ID3D11DeviceContext_ClearDepthStencilView(g_ctx, rtt_cur_dsv(), ds, z,
+        WD_CALL("clear_dsv", NULL, aa_clear_dsv(g_ctx, rtt_cur_dsv(), ds, z, /* W592: auch die MSAA-Tiefe */
                                                   (unsigned char)stencil)); /* DIAG(PERF-WARM,W139) */
         sb_ctx_leave();
     }
@@ -1401,6 +1405,7 @@ static void sb_render_present_body(unsigned flags)
     n_present++;
     g_present_no = n_present;
     { extern void loc_lampdiag_frame(unsigned); loc_lampdiag_frame(n_present); } /* DIAG(W405) loc_lampdiag */
+    { extern void loc_raindiag_frame(unsigned); loc_raindiag_frame(n_present); } /* DIAG(W642) loc_raindiag */
     if (g_cfg.test_render_slow_ms > 0 && g_sba_loc && krnl_main_thread() &&
         GetCurrentThreadId() != GetThreadId((HANDLE)krnl_main_thread())) {
         /* TEST(W391) test_render_slow_ms: kuenstlich langsamer Renderer - Render-Thread des Spiels (LoC-Mission) rechnet je
@@ -1410,6 +1415,9 @@ static void sb_render_present_body(unsigned flags)
         QueryPerformanceCounter(&a);
         do { YieldProcessor(); QueryPerformanceCounter(&b); } while ((b.QuadPart - a.QuadPart) * 1000 < (LONGLONG)g_cfg.test_render_slow_ms * f.QuadPart);
     }
+    if (g_aa_on) { sb_ctx_enter(); aa_flush(g_ctx, 2); sb_ctx_leave(); } /* W592 EDGE-AA: MSAA-Zwilling vor allem Lesen (Aufzeichnung, Nachbearbeitung, Present) aufloesen; mit Zwischenbildern Samples angleichen (aa_bbsync) */
+    aa_frame(); /* W592: Aufraeumen, DIAG */
+    rq_ps_prewarm_tick(); /* W631 ESC-PRESET-FREEZE (Menue ohne Pause, Original-Taste) */
     sb_phud_tick_begin(g_im_frame_draws); /* W122 PERF-HUD: Taste/Tick (aus: nur Tests) */
     sb_rt_dyn_apply(); /* W146 rt_scale_dyn: gewuenschten RT-Faktor am Swap-Anfang umsetzen */
     if (g_cfg.present_decouple > 0 && g_swap_res) { sb_pd_start(); } /* W138 PERF-FIX: Present-Takt-Thread (startet einmal, prueft selbst Echtzeit) */
@@ -1421,10 +1429,11 @@ static void sb_render_present_body(unsigned flags)
         if (pdl) { sb_ctx_leave(); }
         sb_render_snap_tick(); /* W357 LOC-PAUSE-NET: Bild ohne Pause (nur bei Wunsch, sonst sofort zurueck) */
     }
-    if (g_cfg.vis_query_live && g_cfg.shading) { extern void xdk_visq_live(void); xdk_visq_live(); } /* FIX(SHADE-FX,W121): Shading per ESC-Menue */
+    if (g_cfg.shading) { extern void xdk_visq_live(void); xdk_visq_live(); } /* FIX(SHADE-FX,W121): Shading per ESC-Menue */
     if (g_cfg.sb_allied_squads && !g_sba_loc) { extern void sb_ally_live(void); sb_ally_live(); } /* W424: im ESC-Menue eingeschaltet */
-    sb_shfx_shading_watch(); /* FIX(SHADE-FX,W121) shade_live_reset: Bloom-Akkumulatoren beim Pfadwechsel leeren */
+    sb_shfx_shading_watch(); /* FIX(SHADE-FX,W121): Bloom-Akkumulatoren beim Pfadwechsel leeren */
     if (g_cfg.pf_ring > 0) { pf_present_tick(n_present); } /* DIAG(POPIN,W91) */
+    if (g_cfg.bh_diag > 0) { shfx_bh_diag(n_present); } /* DIAG(W625 #169) */
     if (g_cfg.tex_dump || g_cfg.remaster) { sb_rem_present(n_present); } /* W103 REM-FRAME */
     if (g_sba_loc) { loc_render_frame(n_present); } /* W285 LOC-RENDER (vor dem Zensus-Tick) */
     if (g_cfg.m3d_census > 0) { m3d_present_tick(n_present); }
@@ -1438,7 +1447,7 @@ static void sb_render_present_body(unsigned flags)
     if (g_cfg.mfx_diag || g_cfg.mfx_shots) { mfx_present(); } /* DIAG(MONITOR-FX,W105) */
     if (g_cfg.shot_mission || g_cfg.shfx_diag || g_cfg.shfx_ab) { sb_shfx_present(n_present); } /* DIAG(SHADE-FX,W121) */
     if (g_cfg.fxr_diag) { fxr_present(n_present); } /* DIAG(REM-FX,W133) */
-    if (g_cfg.dlg_text_upload) { rq_text_flush(); } /* FIX(DLGTEXT,W77) */
+    rq_text_flush(); /* FIX(DLGTEXT,W77) */
     if (g_cfg.drawdrop_diag && ((n_present % 1000u) == 0 || m3d_on)) { dd_sum(n_present); } /* DIAG(COCKPIT,W60) */
     rtt_present_restore(); /* RTT: nie mit Offscreen-RT presenten/screenshottieren */
     /* A6 CTXTHREAD: Render-Thread = Thread des ersten Presents. */
@@ -1581,9 +1590,14 @@ static void sb_render_present_body(unsigned flags)
                     if (post_game_get(&vt)) { sb_shfx_var_shots(vt.rtv, vt.res, vnm); }
                     post_game_put(&vt);
                 }
+            } else if (g_cfg.sbfx_ab && fxr_sbab_phase(n_present) >= 0) { /* TEST(W589) Option-Reihe +0..+10 */
+                sb_render_screenshot(n_present);
+            } else if (g_cfg.aa_ab && aa_ab_slot(n_present) > 0) { /* TEST(W592) aa_ab: Vergleichsbilder N+1.. */
+                sb_render_screenshot(n_present);
             } else if (((g_cfg.shade_ab && g_cfg.shading) || g_cfg.mfx_ab || g_cfg.shfx_ab || g_cfg.shadow_ab || g_cfg.psconst_ab) && /* W127 shadow_ab, ISSUE-LIGHT psconst_ab */ /* DIAG(RENDER-QA3,W100 / MONITOR-FX,W105 / SHADE-FX,W121): Partnerbild */
                        ((n_present - (unsigned)g_cfg.screenshot_frame) % (unsigned)g_cfg.screenshot_every == 1u ||
-                        (g_cfg.shfx_ab == 5 && (n_present - (unsigned)g_cfg.screenshot_frame) % (unsigned)g_cfg.screenshot_every == 2u) ||
+                        ((g_cfg.shfx_ab == 5 || g_cfg.shfx_ab == 8) && (n_present - (unsigned)g_cfg.screenshot_frame) % (unsigned)g_cfg.screenshot_every == 2u) || /* W580 SB-Tripel +2 */
+                        (g_cfg.shfx_ab == 9 && (n_present - (unsigned)g_cfg.screenshot_frame) % (unsigned)g_cfg.screenshot_every == 4u) || /* TEST(W615) Modern +4 */
                         (g_cfg.shfx_ab == 7 && (n_present - (unsigned)g_cfg.screenshot_frame) % (unsigned)g_cfg.screenshot_every - 2u < 2u)) && /* W131 Preset-Tripel: +2; TEST(W471) Quartett +2/+3 */
                        n_present <= (unsigned)g_cfg.screenshot_frame + 1u +
                            (unsigned)g_cfg.screenshot_max * (unsigned)g_cfg.screenshot_every) {
@@ -1597,6 +1611,8 @@ static void sb_render_present_body(unsigned flags)
         }
     }
     if (g_shot_census) { g_shot_census = 0; sb_render_screenshot(n_present); }
+    sb_view_present(n_present); /* W595 VIEW-DIST: Sichtweite/Nebel/Sonne (Standard: keine Zugriffe) */
+    if (g_cfg.stage_ab[0]) { sb_stage_ab_present(n_present); } /* TEST(W579) SB-ATMOS: Stage-Varianten im selben Lauf */
     if (g_cfg.loc_shot_tick_every > 0 && g_sba_loc && *(volatile unsigned *)(uintptr_t)0x306830u != 0u) {
         /* TEST(W391) loc_shot_tick_every=N: Bild der LoC-Mission je N Spielticks ([0x3070F4], Lockstep aktiv) ->
          * shots/loct_<Tick>.jpg (Vergleich vorher/nachher bei gleichem Spielstand). */
@@ -1707,6 +1723,7 @@ static void sb_render_present_body(unsigned flags)
     if (sb_interp_swap()) { /* FPS-INTERP (W69): Bilder zeigt der Interp-Takt */
         if (g_cfg.overlay) { sb_ovl_present_end(); } /* W118: Bildraten-Wechsel zwischen den Bildern */
         if (g_cfg.shfx_ab >= 4) { sb_shfx_present_end(n_present); } /* DIAG(SHADER-OPT2,W131) */
+        if (g_cfg.sbfx_ab) { fxr_sbab_present_end(n_present); } /* TEST(W589) */
         sb_winmode_tick(n_present); /* W81: Moduswechsel/Resize zwischen den Bildern */
         if (g_phud_meas) { sb_phud_tick_end(); } /* W122 PERF-HUD */
         return;
@@ -1756,6 +1773,7 @@ static void sb_render_present_body(unsigned flags)
         sb_ctx_leave();
     }
     if (g_cfg.shfx_ab >= 4) { sb_shfx_present_end(n_present); } /* DIAG(SHADER-OPT2,W131) */
+    if (g_cfg.sbfx_ab) { fxr_sbab_present_end(n_present); } /* TEST(W589) */
     sb_winmode_tick(n_present); /* W81: Moduswechsel/Resize zwischen den Bildern */
     if (g_phud_meas) { sb_phud_tick_end(); } /* W122 PERF-HUD */
 }
@@ -1771,6 +1789,7 @@ int sb_render_views_rebuild(const char *why)
     sb_ctx_enter();
     sb_interp_reset(why);
     ID3D11DeviceContext_OMSetRenderTargets(g_ctx, 0, NULL, NULL);
+    aa_forget_res(NULL); /* W592: Zwillinge/Referenzen vor Freigabe bzw. ResizeBuffers abgeben */
     if (g_rtv) { ID3D11RenderTargetView_Release(g_rtv); g_rtv = NULL; }
     if (g_dsv) { ID3D11DepthStencilView_Release(g_dsv); g_dsv = NULL; }
     if (g_bb_dsrv) { ID3D11ShaderResourceView_Release(g_bb_dsrv); g_bb_dsrv = NULL; }
@@ -1827,6 +1846,7 @@ int sb_render_resize(unsigned w, unsigned h, const char *why)
     sb_ctx_enter();
     sb_interp_reset(why);
     ID3D11DeviceContext_OMSetRenderTargets(g_ctx, 0, NULL, NULL);
+    aa_forget_res(NULL); /* W592: Zwillinge/Referenzen vor Freigabe bzw. ResizeBuffers abgeben */
     if (g_rtv) { ID3D11RenderTargetView_Release(g_rtv); g_rtv = NULL; }
     if (g_dsv) { ID3D11DepthStencilView_Release(g_dsv); g_dsv = NULL; }
     if (g_bb_dsrv) { ID3D11ShaderResourceView_Release(g_bb_dsrv); g_bb_dsrv = NULL; }
@@ -2255,6 +2275,7 @@ int sb_render_pause_begin(void)
 void sb_render_pause_frame(void)
 {
     if (!g_dev || !g_swap || !g_pause_snap) { return; }
+    rq_ps_prewarm_tick(); /* W631 ESC-PRESET-FREEZE: Schatten-Variante im ESC-Menue gewechselt -> vorab uebersetzen */
     sb_ctx_enter();
     if (g_swap_res) { /* FPS-INTERP: wie ein gezeigtes Bild (Nachbearbeitung, Menue, VR-Leinwand, Test-Bild) */
         if (g_pl_state) { /* W193 PAUSE-LIVE: Einstellungen geaendert -> neu zeichnen (gedrosselt) */
@@ -2807,6 +2828,7 @@ static void sb_aspect_bars(void)
     m = (float *)map.pData;
     for (k = 0; k < 16; k++) { m[k] = (k % 5 == 0) ? 1.0f : 0.0f; }
     *(unsigned *)((unsigned char *)map.pData + 64) = 0;
+    memset((unsigned char *)map.pData + 68, 0, 12); /* W678: Korn-Felder des IM-VS (render_interp_grain.h) = 0 */
     ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_im_cb, 0);
     sb_render_blend_state(&sbon, &sbs, &sbd);
     rs_bars = 1; /* W33: Balken immer deckend (Spiel-Maske gilt nicht) */
@@ -2937,7 +2959,7 @@ static void sb_render_screenshot_ex(unsigned frame, const char *name, ID3D11Reso
 static void sb_render_screenshot(unsigned frame)
 {
     sb_render_screenshot_ex(frame, NULL, NULL);
-    if (g_cfg.shfx_ab) { /* DIAG(SHADE-FX,W121): dasselbe Bild + Cockpit-Nachbearbeitung */
+    if (g_cfg.shfx_ab && g_cfg.shfx_ab != 8 && g_cfg.shfx_ab != 9) { /* DIAG(SHADE-FX,W121): dasselbe Bild + Cockpit-Nachbearbeitung (W580: nicht im SB-Tripel; W615: nicht im Modern-Paar) */
         char nm[32];
         _snprintf_s(nm, sizeof nm, _TRUNCATE, "shot_%06u", frame);
         sb_shfx_ab_shot(nm);

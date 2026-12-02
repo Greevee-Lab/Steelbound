@@ -15,6 +15,7 @@
 #include "loc_rbn.h" /* W562: RBN_WHY_AUTO_LS, RBN_PROF_AUTO_LS */
 #include "loc_smooth.h" /* W387 */
 #include "loc_lsarb_game.h" /* LOC-LOCKSTEP-ARBITER */
+#include "loc_aim.h" /* W613 */
 #include "loc_assist.h" /* W440 LOC-LOBBY-MODES */
 #include "loc_solo.h" /* W555 SOLO-MODE */
 #include <stdlib.h>
@@ -323,6 +324,14 @@ static void nh_sample(void)
                         nh_add(&x, 1, f, pace / 100, pace % 100);
                     }
                 }
+                { /* W613 LS-INSTANT-LOOK: Vorgriff von Sicht und Zielen (nur Anzeige) */
+                    int ims = 0, im = loc_aim_ls_hud(&ims);
+                    if (im) {
+                        nh_lw(im == 1 ? "ovl.nh_hv_on" : "ovl.nh_lsil_wait", a, 48);
+                        nh_lw("ovl.nh_lsil", f, 96);
+                        nh_add(&x, 0, f, a, im == 1 ? ims : 0);
+                    }
+                }
             }
         }
         /* Rollbacks/s, Tiefe, Vorhersage, Vorsprung (nur Rollback-Modus) */
@@ -414,6 +423,10 @@ void sb_nhud_test_log(void)
     }
     HLOG_I("NETHUD test W394: hud_marken=%d sicht_je_bild=%d", g_cfg.loc_hud_predict != 0,
            g_cfg.loc_view_perframe && g_cfg.loc_local_aim); /* W394: eigene Zeile */
+    { /* W613: eigene Zeile */
+        int ims = 0, im = loc_aim_ls_hud(&ims);
+        HLOG_I("NETHUD test W613: lockstep_vorgriff=%d voraus=%d ms", im, im == 1 ? ims : 0);
+    }
     { /* W440: eigene Zeile (Spielmodus, wirksame Hilfen; nur Einstellungen, keine Eingaben) */
         int lsrc = 0, lm = loc_net_assist_mode(&lsrc);
         HLOG_I("NETHUD test W440: lobby_modus=%s quelle=%s zielhilfe=%d gang_automatik=%d (eingestellt %d/%d)",

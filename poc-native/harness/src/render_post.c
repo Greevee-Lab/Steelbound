@@ -5,7 +5,9 @@
  *   2 fxr    W133 REM-FX: Explosions-Licht im Cockpit (render_fx_rem.c)                          SB, Remaster
  *   3 panini W191/W235 UW-PERSP: Panini-Projektion/Breite der Cockpit-Ansicht (render_cpanini.c) SB, Experimental
  *   4 vapor  W240 FX-EXPERIMENTAL: Vaporwave (render_xfx.c)                                      SB, Experimental
- *   5 edge   W107/W319/W326 Randmaske ausserhalb der 4:3-Box bzw. LoC-16:9 (render_edge.c)      beide
+ *   5 retro  W666 SB-EXTRAS: PS2-/Game-Boy-Look (render_retro.c)                                 SB, Experimental
+ *            (aktiv: shfx/fxr/vapor setzen aus - ein Look am Bildende, keine Remaster-Bildpaesse)
+ *   6 edge   W107/W319/W326 Randmaske ausserhalb der 4:3-Box bzw. LoC-16:9 (render_edge.c)      beide
  * Danach (nicht Teil der Kette, eigene Reihenfolge in d3d11_render.c): Wasserzeichen, Toast, Clip/Video-
  * Abgriff, Overlays (W461). Standard (Original-Look): nur edge, und nur bei edge_mode>0/Monitoransicht/
  * LoC breit - sonst laeuft kein Pass. */
@@ -13,12 +15,13 @@
 #include "render_post.h"
 #include "render_fx_rem.h" /* fxr_ckp_active, fxr_post */
 #include "sb_perfhud.h"    /* sb_gp_mark (W146 GPU-COST) */
+#include "render_retro.h"  /* W666 sb_retro_mode/sb_retro_apply */
 
 /* ---------- Passes: Aktiv-Bedingung und Anwendung (unveraendert aus d3d11_render.c) ---------- */
-static int pp_shfx_on(void) { return shfx_post_on(); }
+static int pp_shfx_on(void) { return shfx_post_on() && !sb_retro_mode(); /* W666: Retro-Look ohne Remaster-Bildpaesse */ }
 static void pp_shfx_apply(const sb_post_tgt_t *t) { sb_shfx_post(t->rtv, t->res); }
 
-static int pp_fxr_on(void) { return fxr_ckp_active() && !sb_mv_on(); /* W319: kein Cockpit-Licht ohne Cockpit */ }
+static int pp_fxr_on(void) { return fxr_ckp_active() && !sb_mv_on() && !sb_retro_mode(); /* W319: kein Cockpit-Licht ohne Cockpit; W666 */ }
 static void pp_fxr_apply(const sb_post_tgt_t *t) { fxr_post(t->rtv, t->res); }
 
 static int pp_panini_on(void)
@@ -28,8 +31,11 @@ static int pp_panini_on(void)
 }
 static void pp_panini_apply(const sb_post_tgt_t *t) { sb_cp_panini_apply(t->rtv, t->res, sb_cp_panini_d()); }
 
-static int pp_vapor_on(void) { return g_cfg.fx_vaporwave && sb_xfx_vapor_on(); }
+static int pp_vapor_on(void) { return g_cfg.fx_vaporwave && sb_xfx_vapor_on() && !sb_retro_mode(); /* W666: hoechstens ein Look */ }
 static void pp_vapor_apply(const sb_post_tgt_t *t) { sb_xfx_vapor_apply(t->rtv, t->res); }
+
+static int pp_retro_on(void) { return g_cfg.fx_retro > 0 && sb_retro_mode(); }
+static void pp_retro_apply(const sb_post_tgt_t *t) { sb_retro_apply(t->rtv, t->res); }
 
 static int pp_edge_on(void) { return g_cfg.edge_mode > 0 || sb_mv_on() || g_loc_wide; /* W326: LoC nativ 16:9 */ }
 static void pp_edge_apply(const sb_post_tgt_t *t) { sb_edge_apply(t->rtv); }
@@ -47,6 +53,7 @@ static const sb_post_pass_t kPOST[] = {
     { "fxr",    pp_fxr_on,    pp_fxr_apply,    GP_HUD },
     { "panini", pp_panini_on, pp_panini_apply, -1 },
     { "vapor",  pp_vapor_on,  pp_vapor_apply,  -1 },
+    { "retro",  pp_retro_on,  pp_retro_apply,  -1 },
     { "edge",   pp_edge_on,   pp_edge_apply,   -1 },
 };
 #define POST_N (sizeof kPOST / sizeof kPOST[0])

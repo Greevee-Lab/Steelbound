@@ -112,6 +112,49 @@ static int sbpk_id_ok(const char *s)
     return dots > 0 && *s == '\0';
 }
 
+/* W651 STUDIO-GB: links.gamebanana = ^https://gamebanana\.com/mods/[1-9][0-9]{0,9}$
+ * (wie Texture Studio und sbpack.py; PACK_FORMAT Abschnitt 3 "links", V15). */
+static int sbpk_gb_mod_ok(const char *s)
+{
+    static const char pre[] = "https://gamebanana.com/mods/";
+    size_t n = 0;
+    if (!s || strncmp(s, pre, sizeof pre - 1) != 0) {
+        return 0;
+    }
+    s += sizeof pre - 1;
+    if (*s < '1' || *s > '9') {
+        return 0;
+    }
+    while (s[n] >= '0' && s[n] <= '9') {
+        n++;
+    }
+    return n <= 10 && s[n] == '\0';
+}
+
+/* W651 STUDIO-GB: links.source = ^https?://[\x21\x23-\x3b\x3d\x3f-\x7e]{1,500}$
+ * (druckbares ASCII ohne Leerzeichen, Anfuehrungszeichen und spitze Klammern). */
+static int sbpk_link_ok(const char *s)
+{
+    size_t n = 0;
+    if (!s) {
+        return 0;
+    }
+    if (strncmp(s, "https://", 8) == 0) {
+        s += 8;
+    } else if (strncmp(s, "http://", 7) == 0) {
+        s += 7;
+    } else {
+        return 0;
+    }
+    for (; s[n]; n++) {
+        unsigned char c = (unsigned char)s[n];
+        if (c < 0x21 || c > 0x7e || c == '"' || c == '<' || c == '>') {
+            return 0;
+        }
+    }
+    return n >= 1 && n <= 500;
+}
+
 /* ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9a-zA-Z.-]+)?$ */
 static int sbpk_semver(const char *s)
 {
@@ -713,6 +756,22 @@ static void sbpk_validate(sbpk_pk_t *p, const char *xbe, sbpk_finds_t *f)
             if (!ha || strcmp(ha, "sbt1-fnv64") != 0) {
                 _snprintf_s(b, sizeof b, _TRUNCATE, "'%s'", ha ? ha : "none");
                 sbpk_add(f, 1, "V1", "bad_hash_algo", b);
+            }
+        }
+    }
+    /* W651 STUDIO-GB: V15 "links" (optional, nur Information, wird nie aufgerufen) - gelb, nie rot. */
+    {
+        const jnode_t *ln = jget(m, "links");
+        if (ln && ln->kind != 5) {
+            sbpk_add(f, 0, "V15", "bad_link", "links");
+        } else if (ln) {
+            const jnode_t *lg = jget(ln, "gamebanana");
+            const jnode_t *ls = jget(ln, "source");
+            if (lg && !(lg->kind == 4 && sbpk_gb_mod_ok(lg->s))) {
+                sbpk_add(f, 0, "V15", "bad_link", "gamebanana");
+            }
+            if (ls && !(ls->kind == 4 && sbpk_link_ok(ls->s))) {
+                sbpk_add(f, 0, "V15", "bad_link", "source");
             }
         }
     }
@@ -1447,6 +1506,56 @@ static void sbpk_meta(const char *full, sb_pack_scan_t *o)
     jfree(m);
     jfree(ef);
     sbpk_close(&p);
+}
+
+int sb_pack_info(const char *pkg_path, sb_pack_info_t *o)
+{
+    sbpk_pk_t p;
+    unsigned char *mj = NULL;
+    size_t mn = 0;
+    jnode_t *m;
+    memset(o, 0, sizeof *o);
+    if (!sbpk_open(pkg_path, &p)) {
+        return 0;
+    }
+    if (!sbpk_has(&p, "manifest.json") || !sbpk_read(&p, "manifest.json", &mj, &mn)) {
+        sbpk_close(&p);
+        return 0;
+    }
+    sbpk_close(&p);
+    m = jparse((const char *)mj, mn);
+    free(mj);
+    if (!m || m->kind != 5) {
+        jfree(m);
+        return 0;
+    }
+    {
+        const char *id = jstrv(m, "id"), *nm = jstrv(m, "name"), *vs = jstrv(m, "version");
+        const jnode_t *g = jget(m, "game");
+        const char *fam = (g && g->kind == 5) ? jstrv(g, "family") : NULL;
+        strncpy_s(o->id, sizeof o->id, id ? id : "", _TRUNCATE);
+        strncpy_s(o->name, sizeof o->name, nm ? nm : o->id, _TRUNCATE);
+        strncpy_s(o->version, sizeof o->version, vs ? vs : "", _TRUNCATE);
+        if (fam) {
+            strncpy_s(o->family, sizeof o->family, fam, _TRUNCATE);
+        } else if (g && g->kind == 5) {
+            const jnode_t *xl = jget(g, "xbe_sha256");
+            int k;
+            for (k = 0; xl && xl->kind == 6 && k < xl->n && !o->family[0]; k++) {
+                const jnode_t *x = xl->items[k];
+                if (!x || x->kind != 4) {
+                    continue;
+                }
+                if (sb_gamever_family_idx(x->s) >= 0) {
+                    strcpy_s(o->family, sizeof o->family, SB_GAMEVER_FAMILY);
+                } else if (sb_gamever_loc_variant(x->s)) {
+                    strcpy_s(o->family, sizeof o->family, SB_GAMEVER_LOC_FAMILY);
+                }
+            }
+        }
+    }
+    jfree(m);
+    return 1;
 }
 
 int sb_pack_scan(const char *packs_json, sb_pack_scan_t *out, int cap)

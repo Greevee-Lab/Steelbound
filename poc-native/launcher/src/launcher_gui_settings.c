@@ -1,6 +1,7 @@
 /* launcher_gui_settings.c - Einstellungen <-> Oberflaeche, Regelwerk + Tooltips (W171/W172), Speichern/Starten, Original-Optik-Hinweis (W278), Aufbau der Steuerelemente.
  * W462 LAUNCHER-SPLIT: aus launcher_gui.c verschoben (unveraendert), gemeinsamer Zustand
  * in launcher_gui_int.h. */
+#include "sb_view_calc.h" /* W595 */
 #include "launcher_gui_int.h"
 #include "sb_screen.h" /* W546 (#138) SCREEN-SELECT */
 /* Einstellungen <-> Oberflaeche                                     */
@@ -37,6 +38,16 @@ void lay_combo_fill(HWND c)
     }
     ComboBox_SetCurSel(c, g_lay.size);
     g_updating--;
+}
+
+/* W641 LAUNCHER-SPEED: Auswahl nur setzen, wenn sie sich aendert (CB_SETCURSEL meldet nichts, zeichnet aber neu und
+ * kostet einen Fensteraufruf; Laden/Spielwechsel setzten Dutzende Listen unveraendert). Ungueltiger Index:
+ * CB_SETCURSEL wie bisher (gleiche Wirkung). */
+void combo_sel(HWND c, int i)
+{
+    if (c && ComboBox_GetCurSel(c) != i) {
+        ComboBox_SetCurSel(c, i);
+    }
 }
 
 void combo_add(HWND cb, const char *u8)
@@ -204,6 +215,72 @@ static void scr_item_text(const sb_screen_t *s, char *b, size_t cap)
     }
 }
 
+/* W641 LAUNCHER-SPEED: Auswahlliste nur neu fuellen, wenn sich die Eintraege aendern. ui_from_settings (jeder
+ * Spielwechsel) leerte und fuellte Bildschirm- und Bildratenliste jedes Mal neu (je Eintrag ein Fensteraufruf, auf dem
+ * Nutzer-PC zusammen ~10-20 ms). Gleiche Eintraege -> nur die Auswahl setzen (Ergebnis wie Leeren + Fuellen + Wahl). */
+/* Platz fuer jede Liste, die so gefuellt wird (Bildschirme + Hauptbildschirm + nicht angeschlossener, Bildraten +
+ * eigener Wert, Packs-Grenzen 3) - sonst bricht der Build hier ab */
+typedef char cfill_size_ok[(SB_SCREEN_MAX + 2 <= CFILL_MAX && SB_FPS_LIST_MAX + 1 <= CFILL_MAX) ? 1 : -1];
+
+void cfill_begin(cfill_t *nw, HWND c)
+{
+    nw->c = c;
+    nw->n = 0;
+}
+
+void cfill_add(cfill_t *nw, const char *t)
+{
+    if (nw->n < CFILL_MAX) {
+        strncpy_s(nw->t[nw->n], sizeof nw->t[0], t, _TRUNCATE);
+    }
+    nw->n++;
+}
+
+/* Liste uebernehmen: gleich wie zuletzt gefuellt (und unveraendert) -> 1 (nichts getan), sonst leeren + fuellen -> 0 */
+int cfill_apply(cfill_t *last, const cfill_t *nw)
+{
+    int i, same = last->c == nw->c && last->n == nw->n && nw->n <= CFILL_MAX && ComboBox_GetCount(nw->c) == nw->n;
+    for (i = 0; same && i < nw->n; i++) {
+        same = strcmp(last->t[i], nw->t[i]) == 0;
+    }
+    if (same) {
+        return 1;
+    }
+    if (last->c == nw->c && last->n == nw->n && nw->n <= CFILL_MAX && ComboBox_GetCount(nw->c) == nw->n) {
+        /* gleiche Laenge, einzelne Eintraege anders (z. B. "30 (Original)" SB <-> "20 (Original)" LoC): nur diese
+         * ersetzen - gleiche Liste wie nach Leeren + Fuellen; die Auswahl setzt der Aufrufer (cfill_sel) */
+        for (i = 0; i < nw->n; i++) {
+            if (strcmp(last->t[i], nw->t[i]) != 0) {
+                wchar_t *w = u8_wdup(nw->t[i]);
+                ComboBox_DeleteString(nw->c, i);
+                SendMessageW(nw->c, CB_INSERTSTRING, (WPARAM)i, (LPARAM)(w ? w : L""));
+                free(w);
+            }
+        }
+        *last = *nw;
+        return 1;
+    }
+    ComboBox_ResetContent(nw->c);
+    for (i = 0; i < nw->n && i < CFILL_MAX; i++) {
+        combo_add(nw->c, nw->t[i]);
+    }
+    *last = *nw;
+    if (nw->n > CFILL_MAX) {
+        last->c = NULL; /* zu lang zum Merken: naechstes Mal wieder fuellen */
+    }
+    return 0;
+}
+
+/* Auswahl setzen wie nach dem Fuellen (Leeren = keine Auswahl, dann sel, falls es den Eintrag gibt - ein Index ausserhalb
+ * der Liste liess die Auswahl nach dem Leeren leer) */
+void cfill_sel(HWND c, int sel)
+{
+    int want = (sel >= 0 && sel < ComboBox_GetCount(c)) ? sel : -1;
+    if (ComboBox_GetCurSel(c) != want) {
+        ComboBox_SetCurSel(c, want);
+    }
+}
+
 /* Auswahl fuellen: Hauptbildschirm (Standard), alle Monitore, ggf. gespeicherter nicht angeschlossener.
  * Aendert sich der Startmonitor, folgen Raten und Bildratenliste (mon_detect_rates, ip_fill). */
 void scr_fill(const char *saved)
@@ -231,20 +308,29 @@ void scr_fill(const char *saved)
     k1 = sb_screen_find(g_scr, g_scr_n, g_scr_saved);
     if (!c) { return; }
     g_updating++;
-    ComboBox_ResetContent(c);
-    combo_add(c, LT("gui.scr_main"));
-    for (i = 0; i < g_scr_n; i++) {
-        scr_item_text(&g_scr[i], b, sizeof b);
-        combo_add(c, b);
+    { /* W641: nur bei geaenderten Eintraegen neu fuellen */
+        static cfill_t last, nw;
+        int same;
+        cfill_begin(&nw, c);
+        cfill_add(&nw, LT("gui.scr_main"));
+        for (i = 0; i < g_scr_n; i++) {
+            scr_item_text(&g_scr[i], b, sizeof b);
+            cfill_add(&nw, b);
+        }
+        if (k1 >= 0) {
+            sel = k1 + 1;
+        } else if (g_scr_saved[0]) { /* gespeichert, aber nicht angeschlossen: Wert bleibt, Spiel nimmt den Hauptbildschirm */
+            _snprintf_s(b, sizeof b, _TRUNCATE, LT("gui.scr_missing"), g_scr_saved);
+            cfill_add(&nw, b);
+            sel = g_scr_n + 1;
+        }
+        same = cfill_apply(&last, &nw);
+        if (same) {
+            cfill_sel(c, sel);
+        } else {
+            ComboBox_SetCurSel(c, sel);
+        }
     }
-    if (k1 >= 0) {
-        sel = k1 + 1;
-    } else if (g_scr_saved[0]) { /* gespeichert, aber nicht angeschlossen: Wert bleibt, Spiel nimmt den Hauptbildschirm */
-        _snprintf_s(b, sizeof b, _TRUNCATE, LT("gui.scr_missing"), g_scr_saved);
-        combo_add(c, b);
-        sel = g_scr_n + 1;
-    }
-    ComboBox_SetCurSel(c, sel);
     g_updating--;
     if (k0 != k1 || _stricmp(old, g_scr_saved) != 0) {
         if (k0 >= 0 || k1 >= 0) { /* Startmonitor gewechselt: Raten neu (sonst unveraendert, z. B. Sim-Tests) */
@@ -305,8 +391,9 @@ void ip_fill(HWND c)
 {
     int i, cur = ComboBox_GetCount(c) > 0 ? ip_val(ComboBox_GetCurSel(c), g_ip_keep) : g_ip_keep;
     char b[96];
+    static cfill_t last, nw; /* W641: nur bei geaenderten Eintraegen neu fuellen */
     g_ip_n = sb_fps_list(g_disp_hz, cur, g_ip, SB_FPS_LIST_MAX);
-    ComboBox_ResetContent(c);
+    cfill_begin(&nw, c);
     for (i = 0; i < g_ip_n; i++) {
         int v = g_ip[i].v, f = g_ip[i].flags;
         if (v == SB_FPS_AUTO) {
@@ -321,10 +408,14 @@ void ip_fill(HWND c)
         else if (v == 60) { strncpy_s(b, sizeof b, LT("gui.ip_60"), _TRUNCATE); }
         else if (v == 120) { strncpy_s(b, sizeof b, LT("gui.ip_120"), _TRUNCATE); }
         else { _snprintf_s(b, sizeof b, _TRUNCATE, "%d", v); }
-        combo_add(c, b);
+        cfill_add(&nw, b);
     }
     i = sb_fps_list_idx(g_ip, g_ip_n, cur);
-    if (i >= 0) { ComboBox_SetCurSel(c, i); }
+    if (cfill_apply(&last, &nw)) {
+        cfill_sel(c, i); /* gleiche Liste: Auswahl wie nach Leeren + Fuellen */
+    } else if (i >= 0) {
+        ComboBox_SetCurSel(c, i);
+    }
 }
 
 /* W309: Bildrate waehlen (Laden, Preset, Test). Ein Wert, der nicht (mehr)
@@ -378,7 +469,7 @@ void sync_preset(void)
         }
     }
     g_updating++;
-    ComboBox_SetCurSel(ctl(ID_PRESET), sel);
+    combo_sel(ctl(ID_PRESET), sel);
     g_updating--;
 }
 
@@ -477,9 +568,9 @@ void edge_from_settings(const launcher_settings_t *s)
 {
     edge_ui_set(s->edge_mode, s->edge_fade_width, s->edge_fade_strength);
     g_updating++;
-    ComboBox_SetCurSel(ctl(ID_CPERSP), cpersp_index(s->cockpit_persp)); /* W191 */
-    ComboBox_SetCurSel(ctl(ID_CPANINI), cpersp_index(s->cockpit_panini));
-    ComboBox_SetCurSel(ctl(ID_CWIDTH), (s->cockpit_width >= 0 && s->cockpit_width < KCWIDTH_N) ? s->cockpit_width
+    combo_sel(ctl(ID_CPERSP), cpersp_index(s->cockpit_persp)); /* W191 */
+    combo_sel(ctl(ID_CPANINI), cpersp_index(s->cockpit_panini));
+    combo_sel(ctl(ID_CWIDTH), (s->cockpit_width >= 0 && s->cockpit_width < KCWIDTH_N) ? s->cockpit_width
                                        : (s->cockpit_width < 0 ? 0 : KCWIDTH_N - 1)); /* W235 */
     g_updating--; /* W171: Freigabe Verlauf = Regel R11/R12 (ui_apply_rules) */
 }
@@ -545,32 +636,77 @@ void update_aspect_info(void)
     }
 }
 
+/* W632 LAUNCHER-POLISH: lesbare, lokalisierte Namen der Steuerungsprofile (Auswahl "Control layout", Zeile Steuerung
+ * auf Spielen). Die interne ID bleibt im cfg (input_profile); g_prof_ids haelt sie je Eintrag der Auswahl. */
+static char g_prof_ids[66][64]; /* Index wie die Auswahl: Profile, ggf. unbekannter Wert (W636: kein eingebauter Eintrag) */
+static int g_prof_n;
+
+const char *ctrl_prof_disp(const char *id, char *buf, size_t cap)
+{
+    static const struct { const char *id, *key; } kN[] = { /* mitgelieferte Profile (harness/profiles) */
+        { "default_full", "gui.prof_n_default_full" },
+        { "keyboard_default", "gui.prof_n_keyboard_default" },
+        { "xbox_pad_default", "gui.prof_n_xbox_pad_default" },
+    };
+    char rest[64];
+    int i;
+    if (!buf || cap < 2) {
+        return "";
+    }
+    if (!id || !id[0]) {
+        id = LCFG_PROFILE_DEFAULT; /* W636: leer = Standardprofil */
+    }
+    for (i = 0; i < (int)(sizeof kN / sizeof kN[0]); i++) {
+        if (_stricmp(id, kN[i].id) == 0) {
+            strcpy_s(buf, cap, LT(kN[i].key));
+            return buf;
+        }
+    }
+    if (lctrl_user_rest_of(id, rest, sizeof rest) && rest[0]) { /* eigene Belegung user_<name> */
+        _snprintf_s(buf, cap, _TRUNCATE, LT("gui.prof_n_user"), rest);
+        return buf;
+    }
+    strcpy_s(buf, cap, id); /* unbekannt: wie bisher roh */
+    return buf;
+}
+
+/* W632: interne ID des Eintrags i der Auswahl (NULL = kein Eintrag) */
+const char *ctrl_prof_id_at(int i)
+{
+    return i >= 0 && i < g_prof_n ? g_prof_ids[i] : NULL;
+}
+
 void refresh_ctrl_profiles(const char *keep)
 {
     HWND cb = ctl(ID_CTRL_PROF);
-    char names[64][64], cur[64] = { 0 };
-    int n, i, sel = 0;
+    char names[64][64], cur[64] = { 0 }, disp[160];
+    int n, i, sel = -1;
     if (keep) {
         strcpy_s(cur, sizeof cur, keep);
     } else {
         int s = ComboBox_GetCurSel(cb);
-        if (s > 0) {
-            ui_gettext(cb, cur, sizeof cur);
+        if (s >= 0 && ctrl_prof_id_at(s)) { /* W632: ID statt Anzeigetext */
+            strcpy_s(cur, sizeof cur, ctrl_prof_id_at(s));
         }
+    }
+    if (!cur[0]) {
+        strcpy_s(cur, sizeof cur, LCFG_PROFILE_DEFAULT); /* W636: leer = Standardprofil */
     }
     g_updating++;
     ComboBox_ResetContent(cb);
-    combo_add(cb, LT("gui.legacy_label"));
+    g_prof_n = 0;
     n = lctrl_input_profiles(g_client_dir, names, 64);
     for (i = 0; i < n; i++) {
-        combo_add(cb, names[i]);
-        if (cur[0] && strcmp(names[i], cur) == 0) {
-            sel = i + 1;
+        combo_add(cb, ctrl_prof_disp(names[i], disp, sizeof disp));
+        strcpy_s(g_prof_ids[g_prof_n++], sizeof g_prof_ids[0], names[i]);
+        if (strcmp(names[i], cur) == 0) {
+            sel = i;
         }
     }
-    if (cur[0] && sel == 0) {
-        combo_add(cb, cur); /* unbekannter Wert bleibt als Roheintrag */
-        sel = n + 1;
+    if (sel < 0) {
+        combo_add(cb, ctrl_prof_disp(cur, disp, sizeof disp)); /* unbekannter Wert bleibt als Eintrag (ID gemerkt) */
+        strcpy_s(g_prof_ids[g_prof_n++], sizeof g_prof_ids[0], cur);
+        sel = n;
     }
     ComboBox_SetCurSel(cb, sel);
     g_updating--;
@@ -580,19 +716,93 @@ void ctrl_profile_from_ui(char *out, size_t cap)
 {
     HWND cb = ctl(ID_CTRL_PROF);
     int sel = ComboBox_GetCurSel(cb);
-    out[0] = '\0';
-    if (sel <= 0) {
-        return;
+    strcpy_s(out, cap, LCFG_PROFILE_DEFAULT); /* W636: ohne Auswahl Standardprofil */
+    if (ctrl_prof_id_at(sel)) { /* W632: interne ID (Anzeige ist lokalisiert) */
+        strcpy_s(out, cap, ctrl_prof_id_at(sel));
     }
+}
+
+/* W629 (Nutzer 30.11.): Belegung als Nutzertext statt der rohen Profildatei (Kommentare waren deutsch/intern):
+ * Beschreibung je mitgeliefertem Profil (gui.prof_d_<name>, sonst eigenes Profil), dann je belegter Aktion
+ * "Tasten<TAB>Aktion" (Reihenfolge der Belegungsliste, Namen wie im Dialog "Assign", Tasten lesbar). u8text = UTF-8.
+ * Rueckgabe = Anzahl der Zeilen mit Belegung. */
+int ctrl_profile_pretty(const char *prof, const char *u8text, char *out, size_t cap)
+{
+    lctrl_bind_t *b;
+    char key[96], keys[400], t[120], part[128];
+    const char *desc;
+    size_t o;
+    int i, n = 0;
+    if (!out || cap < 2) {
+        return 0;
+    }
+    out[0] = '\0';
     {
-        wchar_t w[128];
-        if (SendMessageW(cb, CB_GETLBTEXT, (WPARAM)sel, (LPARAM)w) != CB_ERR) {
-            w_to_u8(w, out, (int)cap);
+        static const struct { const char *name, *key; } kDesc[] = { /* mitgelieferte Profile (harness/profiles) */
+            { "default_full", "gui.prof_d_default_full" },
+            { "keyboard_default", "gui.prof_d_keyboard_default" },
+            { "xbox_pad_default", "gui.prof_d_xbox_pad_default" },
+        };
+        desc = LT("gui.prof_d_user");
+        for (i = 0; prof && i < (int)(sizeof kDesc / sizeof kDesc[0]); i++) {
+            if (_stricmp(prof, kDesc[i].name) == 0) {
+                desc = LT(kDesc[i].key);
+            }
         }
     }
-    if (strcmp(out, LT("gui.legacy_label")) == 0) {
-        out[0] = '\0';
+    (void)key;
+    _snprintf_s(out, cap, _TRUNCATE, "%s\r\n\r\n", desc);
+    o = strlen(out);
+    b = (lctrl_bind_t *)calloc(1, sizeof *b);
+    if (!b) {
+        return 0;
     }
+    lctrl_bind_init(b);
+    lctrl_bind_load_text(u8text ? u8text : "", b);
+    for (i = 0; i < LCTRL_ELEM_N && o + 4 < cap; i++) {
+        const lctrl_row_t *r = &b->row[i];
+        int a;
+        if (r->n_alt <= 0 || !kCtrlElems[i].lkey) {
+            continue;
+        }
+        keys[0] = '\0';
+        for (a = 0; a < r->n_alt && a < LCTRL_ALT_N; a++) {
+            const char *p = r->alt[a], *plus;
+            if (a) {
+                strncat_s(keys, sizeof keys, " / ", _TRUNCATE);
+            }
+            for (;;) { /* Akkord "KEY:SHIFT+KEY:DELETE" -> "Shift + Delete" */
+                size_t pl;
+                plus = lctrl_chord_plus(p);
+                pl = plus ? (size_t)(plus - p) : strlen(p);
+                if (pl >= sizeof part) {
+                    pl = sizeof part - 1;
+                }
+                memcpy(part, p, pl);
+                part[pl] = '\0';
+                if (_strnicmp(part, "MOUSE:", 6) == 0) {
+                    int src;
+                    ks_atom(part, t, sizeof t, &src);
+                } else {
+                    lctrl_src_pretty(part, t, sizeof t);
+                }
+                strncat_s(keys, sizeof keys, t, _TRUNCATE);
+                if (!plus) {
+                    break;
+                }
+                strncat_s(keys, sizeof keys, " + ", _TRUNCATE);
+                p = plus + 1;
+            }
+        }
+        _snprintf_s(out + o, cap - o, _TRUNCATE, "%s\t%s\r\n", keys, LT(kCtrlElems[i].lkey));
+        o += strlen(out + o);
+        n++;
+    }
+    if (!n) {
+        _snprintf_s(out + o, cap - o, _TRUNCATE, "%s\r\n", LT("gui.prof_d_empty"));
+    }
+    free(b);
+    return n;
 }
 
 void update_ctrl_overview(void)
@@ -627,20 +837,15 @@ void update_ctrl_overview(void)
             return;
         }
         txt[n] = '\0';
-        o = 0;
-        for (i = 0; i < n && o + 3 < sizeof shown; i++) {
-            if (txt[i] == '\n' && (i == 0 || txt[i - 1] != '\r')) {
-                shown[o++] = '\r';
-            }
-            shown[o++] = txt[i];
-        }
-        shown[o] = '\0';
+        (void)i;
+        (void)o;
         {
-            /* Profil-Dateien sind ASCII/ANSI: ANSI -> UTF-8. W419: nur der Dateiteil (der Kopftext ist schon
-             * UTF-8; vorher doppelt umgewandelt, z. B. "1â€“5" statt "1–5"). */
-            static char u8[sizeof shown * 2], all[sizeof shown * 2 + 1024];
-            u8_from_acp(shown, u8, sizeof u8);
-            _snprintf_s(all, sizeof all, _TRUNCATE, "%s%s", LT("gui.ctl_always"), u8);
+            /* Profil-Dateien sind ASCII/ANSI: ANSI -> UTF-8. W629: statt der rohen Datei (Kommentare, Elementnamen)
+             * die Belegung als lokalisierter Nutzertext (ctrl_profile_pretty). */
+            static char u8[sizeof txt * 2], all[sizeof shown + 1024];
+            u8_from_acp(txt, u8, sizeof u8);
+            ctrl_profile_pretty(prof, u8, shown, sizeof shown);
+            _snprintf_s(all, sizeof all, _TRUNCATE, "%s%s", LT("gui.ctl_always"), shown);
             ui_settext(e, all);
         }
     }
@@ -834,23 +1039,57 @@ int play_setup_shown(void)
 
 /* W172: Sichtbarkeit der aktuellen Seite nachziehen (Zustand kann sich
  * durch Regeln/Packs aendern: Einrichtungskarte, leere Packs-Liste). */
-int ui_refresh_visibility(void)
+/* W641 LAUNCHER-SPEED: Sichtbarkeit aller Elemente des Hauptfensters fuer Seite p in einem Schritt. Nur Elemente, deren
+ * Sichtbarkeit sich aendert, und gesammelt (DeferWindowPos: ein Umbau der Fensterbereiche statt einer je Element; auf
+ * dem Nutzer-PC ~3x schneller als einzelne ShowWindow-Aufrufe). Das fokussierte Element wird wie bisher einzeln per
+ * ShowWindow versteckt (Windows gibt den Fokus dann an das Hauptfenster zurueck). Rueckgabe: Zahl der Aenderungen. */
+int ui_apply_visibility(int p)
 {
-    int i, n = 0;
+    static HWND hw[UI_MAX];
+    static unsigned char on[UI_MAX];
+    int i, n = 0, k, nf = 0;
+    HWND foc = GetFocus();
+    HDWP d;
     for (i = 0; i < g_ui_n; i++) {
         uictl_t *u = &g_ui[i];
         int want, has;
         if (u->parent != g_hwnd) {
             continue;
         }
-        want = ui_visible_on(u, g_page);
+        want = ui_visible_on(u, p) != 0;
         has = (GetWindowLongW(u->h, GWL_STYLE) & WS_VISIBLE) != 0;
-        if (want != has) {
-            ShowWindow(u->h, want ? SW_SHOWNA : SW_HIDE);
-            n++;
+        LPERF_INC(show_n); /* W641: Messzaehler (Test-Launcher) */
+        if (want == has) {
+            continue;
+        }
+        if (!want && foc && (foc == u->h || IsChild(u->h, foc))) {
+            ShowWindow(u->h, SW_HIDE);
+            nf++;
+            continue;
+        }
+        hw[n] = u->h;
+        on[n] = (unsigned char)want;
+        n++;
+    }
+    if (n == 0) {
+        return nf;
+    }
+    d = BeginDeferWindowPos(n);
+    for (k = 0; k < n && d; k++) {
+        d = DeferWindowPos(d, hw[k], NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                           (on[k] ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+    }
+    if (!d || !EndDeferWindowPos(d)) { /* Sammeln fehlgeschlagen: wie bisher einzeln (bereits richtige: ohne Wirkung) */
+        for (k = 0; k < n; k++) {
+            ShowWindow(hw[k], on[k] ? SW_SHOWNA : SW_HIDE);
         }
     }
-    return n;
+    return n + nf;
+}
+
+int ui_refresh_visibility(void)
+{
+    return ui_apply_visibility(g_page);
 }
 
 /* ------------------------------------------------------------------ */
@@ -867,7 +1106,7 @@ int ui_refresh_visibility(void)
 static const int kLocLock[] = { ID_PAL50, ID_CPERSP, ID_CPANINI, ID_CWIDTH, ID_CHIDE, ID_MONFX,
                                 ID_CTRL_ALLY, ID_RP_LABEL, ID_RP_LOGO, ID_WM_MEDIA,
                                 ID_GFX_TEX, ID_REM_SCALE, ID_VR, ID_VRPRESET, ID_VRRES, /* W556: Packs -> frei (LoC-Packs) */
-                                ID_EDGE, ID_EDGE_S, ID_EDGE_W, ID_SAVE_LOCK, ID_REM_LABEL /* W427 */ };
+                                ID_SAVE_LOCK, ID_REM_LABEL /* W427; W627: Raender auch bei 16:9 frei */ };
 #define KLOCLOCK_N (sizeof kLocLock / sizeof kLocLock[0])
 const char *loc_lock_key(int id) /* NULL = nicht gesperrt */
 {
@@ -883,8 +1122,8 @@ const char *loc_lock_key(int id) /* NULL = nicht gesperrt */
     case ID_RP_LABEL: case ID_RP_LOGO: case ID_WM_MEDIA: return "gui.loc_lock_replay";
     case ID_VR: case ID_VRPRESET: case ID_VRRES: return "gui.loc_lock_vr";
     case ID_SAVE_LOCK: return "gui.loc_lock_savelock";
-    case ID_EDGE: case ID_EDGE_S: case ID_EDGE_W:
-        return pergame_box_169() ? "gui.loc_lock_edge" : NULL; /* 4:3: Hor+-Raender wirken auch in LoC */
+    /* W627 (Nutzer 30.11.): Raender (ID_EDGE/_W/_S) auch bei 16:9 frei - der Client blendet ab der 16:9-Kante aus
+     * (Fade out mit edge_fade_width/-strength, render_edge.c) oder schneidet hart; bei 4:3 Hor+-Raender wie SB */
     default: return NULL;
     }
 }
@@ -1025,7 +1264,11 @@ void tips_build(void)
                 !(u->kind == K_ICON || (u->id >= ID_GP0 && u->id < ID_GP0 + LGP_CUSTOM) ||
                   u->id == ID_CHIDE || u->id == ID_REM_LABEL || /* W291: Erklaerung als Tooltip statt Textzeile */
                   u->id == ID_GFX_MGLOW || /* W588: Menue-Leuchten erklaert */
-                  u->id == ID_MONQ || /* W539 MONITOR-Q: Experimental + Wirkung je Spiel */
+                  u->id == ID_AAMODE || u->id == ID_AAMSAA || u->id == ID_AASS || /* W592: Kantenglaettung erklaert */
+                  u->id == ID_GFX_VIEW || /* W595: Sichtweite erklaert (LoC: nur Arcade) */
+                  (u->id >= ID_MONQ_R0 && u->id < ID_MONQ_R0 + MONQ_PV_N) || /* W539 MONITOR-Q (W683: Optionsfelder): Experimental + Wirkung je Spiel */
+                  u->id == ID_MONQ_SHARP || /* W676: Experimental + Wirkung */
+                  u->id == ID_GCLOCK || /* W683: Experimental + Stufen */
                   u->id == ID_GPUPREF || /* W551: Grafikchip erklaert */
                   u->id == ID_START_MENU || u->id == ID_LOC_START_MENU || /* W555b/c: LoC-Pfeil mit Solo practice (Testmodus) erklaert */
                   loc_tip_id(u->id) || /* W387: Gegner glaetten erklaert */
@@ -1106,9 +1349,21 @@ void ui_apply_rules(void)
         if (g_game == LGAME_LOC && g_loc.loc_sblook) {
             om |= 1u << SB_OFG_LIGHT; /* W459: SB look = Bloom/Glow-Pass im Cockpit (Licht und Shader), nicht original */
         }
-        if (om != g_orig_mask) {
+        int ex = g_game != LGAME_LOC && extras_on(&s) ? 1 : 0;
+        if (ex && (om & (1u << SB_OFG_FX))) { /* W666: Extras-Looks (Gruppe Effekte) - Warnsymbol auf Extras; Grafik
+                                                * nur, wenn ein anderer Effekt-Schluessel abweicht */
+            launcher_settings_t nx = s;
+            nx.fx_wireframe = 0;
+            nx.fx_vaporwave = 0;
+            nx.fx_retro = 0;
+            if (!(lorig_mask(&nx, 0) & (1u << SB_OFG_FX))) {
+                ex |= 2;
+            }
+        }
+        if (om != g_orig_mask || ex != g_orig_ext) {
             int p;
             g_orig_mask = om;
+            g_orig_ext = ex;
             xicon_texts(); /* W287: Warn-Tooltips/Namen, Navigation */
             for (p = 0; p < P_N; p++) {
                 if (ctl(ID_NAV0 + p)) {
@@ -1194,6 +1449,7 @@ void ui_apply_rules(void)
             redraw_rect(COL2, CY0, COLW, 520); /* Hinweiszeile "nur mit Enhanced" */
         }
     }
+    extras_sync_enable(); /* W666: PS2-Flimmern nur beim Look PS2 frei */
     { /* W445 PHOTO-CINE-SELF: Reichweite eigene VT-Teile nur bei Ansicht Cinematic (SB; LoC: Cinematic = Aussenwelt) */
         HWND cs = ctl(ID_PH_CSELF);
         int en = g_game != LGAME_LOC && ctl(ID_PH_VIEW) && ComboBox_GetCurSel(ctl(ID_PH_VIEW)) == 3;
@@ -1352,7 +1608,8 @@ int do_save(int complain)
          * 4:3) und die Markierung der Einmal-Umstellung, damit eine spaetere manuelle Wahl erhalten bleibt */
         if (lgame_cfg_save_ex(upath, &g_loc, LGAME_K_WIDE, LGAME_K_LAUNCHER) != 0 ||
             lgame_loc169_mark(upath, g_loc.loc_widescreen, 0) != 0 ||
-            lgame_loc_rev_mark(upath) != 0) { /* W465: Marke gfx_loc_rev - die Grafikwahl ist bewusst, auch Original */
+            lgame_loc_rev_mark(upath) != 0 || /* W465: Marke gfx_loc_rev - die Grafikwahl ist bewusst, auch Original */
+            lgame_loc_msaa_mark(upath) != 0) { /* W599: Marke gfx_msaa_rev - MSAA-Wahl ist bewusst */
             set_status_k(LT("gui.loc_save_err"), 2);
             return 1;
         }
@@ -1407,6 +1664,7 @@ void client_exit_poll(void)
         return;
     }
     if (WaitForSingleObject((HANDLE)g_client_proc, 0) != WAIT_OBJECT_0) {
+        xw_tick(0); /* W644 EXIT-WATCH: Fensterzustand je Sekunde */
         return;
     }
     GetExitCodeProcess((HANDLE)g_client_proc, &code);
@@ -1418,6 +1676,7 @@ void client_exit_poll(void)
         return;
     }
     nrq_crash_after_exit(code, SBCT_G_SB, g_client_t0); /* W522: Exitcode einordnen (nur mit Zustimmung) */
+    xw_end(0, code); /* W644 EXIT-WATCH: ungeordnetes Ende ohne Client-Bericht -> Launcher-Bericht */
     {
         /* W259: im ESC-Menue gespeicherte Werte sofort im Launcher zeigen */
         int n = disk_refresh();
@@ -1491,7 +1750,6 @@ int do_start_ex(int dry, int vr, const char *extra)
         strcat_s(set_args, sizeof set_args, ";");
         strcat_s(set_args, sizeof set_args, extra);
     }
-    texc_set_append(set_args, sizeof set_args, LGAME_SB); /* W582: Collect textures, nur dieser Start */
     strcpy_s(g_start_args, sizeof g_start_args, set_args); /* W171: Trockenlauf-Ausgabe */
     if (dry) {
         set_status_k(LT("gui.msg_dry"),
@@ -1508,12 +1766,12 @@ int do_start_ex(int dry, int vr, const char *extra)
             ui_msgbox(g_hwnd, err, LT("gui.btn_start"), MB_ICONERROR | MB_OK);
             return 1;
         }
-        texc_started(LGAME_SB); /* W582: gesammelt wird nur in dieser Sitzung */
         if (g_client_proc) { /* W231: aelteren Start nicht mehr beobachten */
             CloseHandle((HANDLE)g_client_proc);
         }
         g_client_proc = proc;
         g_client_t0 = GetTickCount64(); /* W522: Laufzeitklasse */
+        xw_begin(0, proc); /* W644 EXIT-WATCH */
         if (proc) {
             SetTimer(g_hwnd, 7, 1000, NULL); /* W231: Exitcode 5/8 deuten */
         }
@@ -1586,7 +1844,9 @@ void check_image_ex(int status)
         g_img_msg[0] = 0;
         g_img_ok = 0;
     } else {
-        g_img_ok = img_check(p, g_img_msg, sizeof g_img_msg) == 0;
+        /* W641: ohne "Pruefen" (status 0: Laden, Spielwechsel) eine unveraenderte Datei nicht erneut lesen */
+        g_img_ok = (status ? img_check(p, g_img_msg, sizeof g_img_msg)
+                           : img_check_cached(p, g_img_msg, sizeof g_img_msg)) == 0;
         if (status) {
             set_status_k(g_img_msg, g_img_ok ? 1 : 2);
         }
@@ -1762,7 +2022,6 @@ void browse_media(void)
  * settings are shared with Steel Battalion." (ohne Einmal-Start) */
 #define OB_BTN_ONCE_W 172
 #define OB_BTN_RESET_W 150
-#define XI_H 24
 
 int orig_banner_on(void)
 {
@@ -1792,11 +2051,25 @@ void xtip_text(int id, char *out, size_t cap)
         static const char *const kWhy[] = { "gui.exp_tip_wide", "gui.exp_tip_image", "gui.exp_tip_world",
                                             "gui.exp_tip_hud", "gui.exp_tip_packs" };
         _snprintf_s(out, cap, _TRUNCATE, "%s\n%s", LT("gui.exp_tip"), LT(kWhy[id - ID_XEXP_FIRST]));
-    } else if (id == ID_MONQ) { /* W539 MONITOR-Q */
+    } else if (id >= ID_MONQ_PV0 && id < ID_MONQ_PV0 + MONQ_PV_N) { /* W626: Vorschau - Name der Stufe */
+        strncpy_s(out, cap, LT(monq_key(id - ID_MONQ_PV0)), _TRUNCATE);
+    } else if (id >= ID_GPV0 && id < ID_GPV0 + LGP_CUSTOM) { /* W627: Preset-Kachel - Name + Hinweis Testbild */
+        _snprintf_s(out, cap, _TRUNCATE, "%s\n%s",
+                    LT(id == ID_GPV0 ? "gui.gfx_p_orig" : id == ID_GPV0 + 1 ? "gui.gfx_p_enh" : "gui.gfx_p_rem"),
+                    LT("gui.gfx_pv_tip"));
+    } else if (id == ID_MONQ_SHARP) { /* W676 MONQ-SHARP */
+        _snprintf_s(out, cap, _TRUNCATE, "%s\n%s", LT("gui.exp_tip"), LT("gui.monq_sharp_tip"));
+    } else if (id == ID_GCLOCK) { /* W683 GRAIN-CLOCK */
+        _snprintf_s(out, cap, _TRUNCATE, "%s\n%s", LT("gui.exp_tip"), LT("gui.grain_clock_tip"));
+    } else if (id >= ID_MONQ_R0 && id < ID_MONQ_R0 + MONQ_PV_N) { /* W539 MONITOR-Q (W683: Optionsfeld der Stufe) */
         _snprintf_s(out, cap, _TRUNCATE, "%s\n%s", LT("gui.exp_tip"),
                     LT(g_game == LGAME_LOC ? "gui.monq_tip_loc" : "gui.monq_tip"));
     } else if (id == ID_GFX_MGLOW) { /* W588 */
         strncpy_s(out, cap, LT("gui.mglow_txt"), _TRUNCATE);
+    } else if (id == ID_GFX_VIEW) { /* W595 */
+        _snprintf_s(out, cap, _TRUNCATE, "%s\n%s", LT("gui.exp_tip"), LT(g_game == LGAME_LOC ? "gui.view_tip_loc" : "gui.view_tip"));
+    } else if (id == ID_AAMODE || id == ID_AAMSAA || id == ID_AASS) { /* W592 */
+        _snprintf_s(out, cap, _TRUNCATE, "%s\n%s", LT("gui.aa_txt"), LT("gui.aa_ss_note"));
     } else if (id == ID_GPUPREF) { /* W551 */
         _snprintf_s(out, cap, _TRUNCATE, "%s\n%s", LT("gui.gpu_txt"), LT("gui.gpu_tip"));
     } else if (id == ID_START_MENU || id == ID_LOC_START_MENU) { /* W555b/c: nur LoC (SB: kein Tooltip am Pfeil) */
@@ -1811,6 +2084,10 @@ void xtip_text(int id, char *out, size_t cap)
         }
     } else if (id == ID_XEXP_PHOTO) { /* W290: breit (Aussenwelt), REPLAY/Logo aus */
         _snprintf_s(out, cap, _TRUNCATE, "%s\n%s", LT("gui.exp_tip"), LT("gui.exp_tip_photo"));
+    } else if (id == ID_XEXP_EXTRAS) { /* W666: Looks der Seite Extras */
+        _snprintf_s(out, cap, _TRUNCATE, "%s\n%s", LT("gui.exp_tip"), LT("gui.exp_tip_extras"));
+    } else if (id >= ID_EXT_PV0 && id < ID_EXT_PV0 + EXT_PV_N) { /* W666: Vorschau - Name des Looks + Hinweis Testbild */
+        _snprintf_s(out, cap, _TRUNCATE, "%s\n%s", LT(ext_look_key(id - ID_EXT_PV0)), LT("gui.ext_pv_tip"));
     } else if (id == ID_LOC_SMOOTH) { /* W387 LOC-SMOOTH-OPP */
         strncpy_s(out, cap, LT("gui.loc_smooth_tip"), _TRUNCATE);
     } else if (id == ID_LOC_VR) { /* W571: grauer VR-Knopf bei LoC erklaert */
@@ -1846,7 +2123,7 @@ void xtip_text(int id, char *out, size_t cap)
  * (zweite Zeile = Hinweis fuer Bildschirmleser, gezeichnet wird das Symbol). */
 void xicon_texts(void)
 {
-    static const int kNav[] = { P_DISPLAY, P_GFX, P_PACKS };
+    static const int kNav[] = { P_DISPLAY, P_GFX, P_PACKS, P_EXTRAS }; /* W666: + Extras */
     char t[700];
     int id, i;
     for (id = ID_XEXP_FIRST; id <= ID_XWARN_LOC; id++) {
@@ -1858,6 +2135,10 @@ void xicon_texts(void)
     if (ctl(ID_XEXP_PHOTO)) { /* W290 */
         xtip_text(ID_XEXP_PHOTO, t, sizeof t);
         ui_settext_if(ctl(ID_XEXP_PHOTO), t);
+    }
+    if (ctl(ID_XEXP_EXTRAS)) { /* W666 */
+        xtip_text(ID_XEXP_EXTRAS, t, sizeof t);
+        ui_settext_if(ctl(ID_XEXP_EXTRAS), t);
     }
     if (ctl(ID_LOC_WIDE_XI)) { /* W326 */
         xtip_text(ID_LOC_WIDE_XI, t, sizeof t);
@@ -2019,8 +2300,18 @@ void build_controls(void)
            NAV_W - 24, 38, LT(page_name_key(i)), 0); /* W392 */
     }
     /* W399: Unterpunkte von Multiplayer (nur LoC, nur solange Multiplayer offen ist; Lage setzt nav_sub_layout) */
+    /* W629: vier Unterpunkte Match / Network / Lobby & chat / Account (statt Reiterleiste der Netzwerk-Karte) */
     mk(w, K_NAV, ID_NAVSUB_MATCH, PG_ALL, 12, TITLE_H + 16, NAV_W - 24, NAVSUB_H, LT("gui.mp_sub_match"), 0);
+    mk(w, K_NAV, ID_NAVSUB_NET, PG_ALL, 12, TITLE_H + 16, NAV_W - 24, NAVSUB_H, LT("gui.mp_sub_net"), 0);
+    mk(w, K_NAV, ID_NAVSUB_LOBBY, PG_ALL, 12, TITLE_H + 16, NAV_W - 24, NAVSUB_H, LT("gui.mp_sub_lobby"), 0);
     mk(w, K_NAV, ID_NAVSUB_ACC, PG_ALL, 12, TITLE_H + 16, NAV_W - 24, NAVSUB_H, LT("gui.mp_sub_acc"), 0);
+    /* W627 GFX-NAV: Unterpunkte von Graphics (beide Spiele, nur solange Graphics offen ist; vorher Reiterleiste) */
+    mk(w, K_NAV, ID_NAVSUB_GFX0, PG_ALL, 12, TITLE_H + 16, NAV_W - 24, GFXSUB_H, LT("gui.gfx_tab_preset"), 0);
+    mk(w, K_NAV, ID_NAVSUB_GFX0 + 1, PG_ALL, 12, TITLE_H + 16, NAV_W - 24, GFXSUB_H, LT("gui.gfx_tab_adv"), 0);
+    mk(w, K_NAV, ID_NAVSUB_GFX0 + 2, PG_ALL, 12, TITLE_H + 16, NAV_W - 24, GFXSUB_H, LT("gui.gfx_tab_monq"), 0);
+    /* W632: Unterpunkte von Display (beide Spiele, nur solange Display offen ist) */
+    mk(w, K_NAV, ID_NAVSUB_DISP0, PG_ALL, 12, TITLE_H + 16, NAV_W - 24, GFXSUB_H, LT("gui.disp_tab_main"), 0);
+    mk(w, K_NAV, ID_NAVSUB_DISP0 + 1, PG_ALL, 12, TITLE_H + 16, NAV_W - 24, GFXSUB_H, LT("gui.disp_tab_adv"), 0);
     hub_build(w); /* W470: Reiter der Bereiche Optionen/steelnet (eigene Navigation) */
     /* W142: Sprachwahl (wirkt sofort); W397: von der Seitenleiste auf die Launcher-Einstellungen */
     mk(w, K_STATIC, ID_LANG_LBL, P_LSET, LSET_R_X + 18, LSET_LANG_Y + 46, 120, 24, LT("gui.lang_label"),
@@ -2044,8 +2335,8 @@ void build_controls(void)
     mk(w, K_EDIT, ID_IMAGE, P_PLAY, CX0 + 18, CY0 + 276, CW - 300, 32, "", 0);
     mk(w, K_BTN, ID_IMAGE_C, P_PLAY, CX0 + CW - 272, CY0 + 276, 122, 32, LT("gui.btn_check"), 0);
     mk(w, K_BTN, ID_IMAGE_B, P_PLAY, CX0 + CW - 140, CY0 + 276, 122, 32, LT("gui.btn_browse"), 0);
-    mk(w, K_BTN, ID_PLAY_FOLDER, P_PLAY, CX0 + CW - 18 - 230, CY0 + 396, 230, 30,
-       LT("gui.play_use_folder"), 0);
+    /* W635 LAUNCHER-CLEAN2: Sprungknopf "Use folder -> Advanced" entfernt (Ordner-Modus steht auf Advanced, die
+     * default.xbe des Ordners nimmt auch dieses Feld) */
     /* W172/P6: Bereitschaft: "Aendern" je Zeile springt zur Ursache */
     for (i = 0; i < SUM_GO_N; i++) {
         mk(w, K_BTN, ID_SUM_GO0 + i, P_PLAY, CX0 + CW - 18 - 104, CY0 + 252 + i * 36,
@@ -2083,28 +2374,21 @@ void build_controls(void)
            30, "", 0);
     ip_fill(c); /* W223 */
     /* W134 VR-PROTO, W159: Vorschau-Art (Reihenfolge = vr_from/to_settings) */
-    /* W539 MONITOR-Q: Monitor-Bild unter der Render-Skalierung (Reihenfolge = monitor_quality 0..3) */
-    c = mk(w, K_COMBO, ID_MONQ, P_DISPLAY, CX0 + 120, CY0 + 268, COLW - 138, 30, "", 0);
-    combo_add(c, LT("gui.monq_0"));
-    combo_add(c, LT("gui.monq_1"));
-    combo_add(c, LT("gui.monq_2"));
-    combo_add(c, LT("gui.monq_3"));
-    ComboBox_SetCurSel(c, 0);
-    SendMessageW(c, CB_SETDROPPEDWIDTH, (WPARAM)SX(300), 0);
-    c = mk(w, K_COMBO, ID_VR, P_DISPLAY, CX0 + 120, CY0 + 394, COLW - 138, 30, "", 0); /* W291; W539/W546: Karte tiefer */
+    /* W539 MONITOR-Q: Monitor-Bild unter der Render-Skalierung (Reihenfolge = monitor_quality; W646/W664: 0..4 in beiden Spielen) */
+    c = mk(w, K_COMBO, ID_VR, P_DISPLAY, CX0 + 120, CY0 + 362, COLW - 138, 30, "", 0); /* W291; W539/W546: Karte tiefer */
     combo_add(c, LT("gui.vr_prev_sbs"));
     combo_add(c, LT("gui.vr_prev_left"));
     combo_add(c, LT("gui.vr_prev_right"));
     combo_add(c, LT("gui.vr_prev_off"));
     ComboBox_SetCurSel(c, 1);
     /* W183 VR-FIX3: VR-Leistung (Preset) + Render-Aufloesung nebeneinander */
-    c = mk(w, K_COMBO, ID_VRPRESET, P_DISPLAY, CX0 + 120, CY0 + 428, COLW - 138 - 8 - EDGE_W1, 30, "", 0); /* W291 */
+    c = mk(w, K_COMBO, ID_VRPRESET, P_DISPLAY, CX0 + 120, CY0 + 396, COLW - 138 - 8 - EDGE_W1, 30, "", 0); /* W291 */
     combo_add(c, LT("gui.vrp_perf"));
     combo_add(c, LT("gui.vrp_bal"));
     combo_add(c, LT("gui.vrp_qual"));
     combo_add(c, LT("gui.vrp_custom"));
     ComboBox_SetCurSel(c, 1);
-    c = mk(w, K_COMBO, ID_VRRES, P_DISPLAY, CX0 + 120 + COLW - 138 - EDGE_W1, CY0 + 428,
+    c = mk(w, K_COMBO, ID_VRRES, P_DISPLAY, CX0 + 120 + COLW - 138 - EDGE_W1, CY0 + 396,
            EDGE_W1, 30, "", 0);
     vrres_fill(c); /* W227: "Res. 80 %" */
     ComboBox_SetCurSel(c, vrres_index(80));
@@ -2134,15 +2418,15 @@ void build_controls(void)
     }
     ComboBox_SetCurSel(c, KEDGES_N - 1);
     /* W191 UW-PERSP: Cockpit-Perspektive (Kamera vor, Hauptmonitor fest, nie gestreckt) */
-    c = mk(w, K_COMBO, ID_CPERSP, P_DISPLAY, COL2 + 120, CY0 + 186, COLW - 138, 30, "", 0);
+    c = mk(w, K_COMBO, ID_CPERSP, P_DISPLAY, DISP_FT_X, DISP_CAM_Y + 40, DISP_FT_CW, 30, "", 0); /* W635: Display > Advanced */
     cpersp_fill(c);
     ComboBox_SetCurSel(c, 0);
-    c = mk(w, K_COMBO, ID_CPANINI, P_DISPLAY, COL2 + 120, CY0 + 220,
-           COLW - 138, 30, "", 0); /* W191: Panini (W227: eigene Zeile mit Beschriftung) */
+    c = mk(w, K_COMBO, ID_CPANINI, P_DISPLAY, DISP_FT_X, DISP_CAM_Y + 74,
+           DISP_FT_CW, 30, "", 0); /* W191: Panini (W227: eigene Zeile mit Beschriftung) */
     cpersp_fill(c);
     ComboBox_SetCurSel(c, 0);
-    c = mk(w, K_COMBO, ID_CWIDTH, P_DISPLAY, COL2 + 120, CY0 + 254,
-           COLW - 138, 30, "", 0); /* W235 COCKPIT-WIDTH: Breite (gleiche Optik wie Kamera/Panini) */
+    c = mk(w, K_COMBO, ID_CWIDTH, P_DISPLAY, DISP_FT_X, DISP_CAM_Y + 108,
+           DISP_FT_CW, 30, "", 0); /* W235 COCKPIT-WIDTH: Breite (gleiche Optik wie Kamera/Panini) */
     cwidth_fill(c);
     ComboBox_SetCurSel(c, 0);
     /* W148: Render-Skalierung (Index: 0 = Auto dyn, 1 = Auto fest, 2..5 = 1..4) */
@@ -2155,32 +2439,70 @@ void build_controls(void)
     combo_add(c, "4");
     ComboBox_SetCurSel(c, 0);
 
-    /* --- Grafik (W173 LAUNCHER-P4, Konzept 4.3): links Preset (fuenf
-     * Optionsfelder, Zuruecksetzen, Sprung Packs) + Bild, rechts Welt + HUD.
-     * Anlage-Reihenfolge = Tab-Reihenfolge (links oben -> unten, dann rechts). --- */
-    for (i = 0; i <= LGP_CUSTOM; i++) {
-        /* W465: hoeher (48, zwei Hilfezeilen passen); die Lage setzt gfx_preset_layout (nur sichtbare Presets,
-         * ohne Luecken, Abstand GP_ROW_H) - hoechstens vier Zeilen statt sechs (W252: 40) */
-        mk(w, K_RADIO, ID_GP0 + i, P_GFX, CX0 + 18, CY0 + 42 + i * 40,
-           i == LGP_CUSTOM ? COLW - 36 - 92 : COLW - 36, 48, "", 0);
+    /* --- Grafik (W173 LAUNCHER-P4; W626 GFX-SIMPLE): Voreinstellung (Presets, Vivid), Erweitert (alle bisherigen
+     * Grafikoptionen, Lage: lay_gfx_apply) und Monitorbild. W627 GFX-NAV: die drei Teile sind Unterpunkte der Leiste
+     * (ID_NAVSUB_GFX0, oben bei der Navigation); Aufloesung/Bildrate nur noch auf der Seite Anzeige. --- */
+    for (i = 0; i < LGP_CUSTOM; i++) { /* W627: Preset-Kacheln (eigene Testszene, launcher_gui_monq.c), Klick waehlt */
+        mk(w, K_ICON, ID_GPV0 + i, P_GFX, CX0 + 18 + i * (GPV_W + 16), GPV_Y, GPV_W, GPV_H,
+           LT(i == LGP_ORIGINAL ? "gui.gfx_p_orig" : i == LGP_ENHANCED ? "gui.gfx_p_enh" : "gui.gfx_p_rem"), 0);
     }
-    mk(w, K_BTN, ID_GP_RESET, P_GFX, CX0 + COLW - 18 - 84, CY0 + 42 + LGP_CUSTOM * 40 + 4, 84, 26,
-       LT("gui.gfx_reset"), 0);
-    /* W551 SMALL-FIXES: Grafikchip (gpu_pref 0/1, je Spiel) unter den Presets - die Seite Anzeige ist voll (W539/W546);
-     * gehoert nicht zum Preset (kein Custom, kein Experimental). Hinweis als Tooltip und Textzeile darunter. */
-    c = mk(w, K_COMBO, ID_GPUPREF, P_GFX, CX0 + 120, GPU_ROW_Y, COLW - 138, 30, "", 0);
+    for (i = 0; i < MONQ_PV_N; i++) { /* W626: Vorschaubilder Monitorbild (eigene Testgrafik, launcher_gui_monq.c); W646: 3 x 2 */
+        mk(w, K_ICON, ID_MONQ_PV0 + i, P_GFX, MONQ_PV_X(i), MONQ_PV_Y(i), MONQ_PV_W, MONQ_PV_H, LT(monq_key(i)), 0);
+        mk(w, K_RADIO, ID_MONQ_R0 + i, P_GFX, MONQ_PV_X(i), MONQ_R_Y(i), MONQ_PV_W, MONQ_R_H, LT(monq_key(i)), 0); /* W683 */
+    }
+    /* W676 MONQ-SHARP: Schalter im freien 6. Feld des Rasters (Erklaerung darunter: paint_gfx) */
+    monq_set(0); /* W683: genau ein Optionsfeld gewaehlt */
+    /* W676/W683: Leiste unter dem Raster - Schalter Sharp monitor image links, Auswahl Grain timing rechts (paint_gfx) */
+    mk(w, K_TOGGLE, ID_MONQ_SHARP, P_GFX, MONQ_SHARP_X, MONQ_SHARP_Y, MONQ_SHARP_W, MONQ_SHARP_H, LT("gui.monq_sharp"), 0);
+    c = mk(w, K_COMBO, ID_GCLOCK, P_GFX, GCLOCK_X, GCLOCK_Y, GCLOCK_W, 30, "", 0);
+    gclock_fill_combo(c);
+    for (i = 0; i <= LGP_CUSTOM; i++) { /* W627: drei Spalten unter den Kacheln, Custom als Zeile (gfx_preset_layout) */
+        mk(w, K_RADIO, ID_GP0 + i, P_GFX, CX0 + 18 + (i < LGP_CUSTOM ? i * (GPV_W + 16) : 0),
+           i < LGP_CUSTOM ? GP_Y0 : GP_CUSTOM_Y, i == LGP_CUSTOM ? GP_GRID_W - 92 : GPV_W,
+           i == LGP_CUSTOM ? 48 : GP_TILE_H, "", 0);
+    }
+    mk(w, K_BTN, ID_GP_RESET, P_GFX, CX0 + 18 + GP_GRID_W - 84, GP_CUSTOM_Y + 4, 84, 26, LT("gui.gfx_reset"), 0);
+    /* W626; W629: Schalter in der Vivid-Leiste (links, mittig), Erklaerung rechts daneben (paint_gfx) */
+    mk(w, K_TOGGLE, ID_GFX_VIVID, P_GFX, CX0 + 18 + 12, GP_VIVID_Y + (GP_VIVID_H - 28) / 2, GP_VIVID_TW, 28,
+       LT("gui.gfx_vivid"), 0);
+    /* W551 SMALL-FIXES: Grafikchip (gpu_pref 0/1, je Spiel); gehoert nicht zum Preset. W626: Reiter Erweitert. */
+    c = mk(w, K_COMBO, ID_GPUPREF, P_GFX, COL2 + 120, GFX_Y0 + 44, COLW - 138, 30, "", 0);
     combo_add(c, LT("gui.gpu_0"));
     combo_add(c, LT("gui.gpu_1"));
     ComboBox_SetCurSel(c, 0);
-    mk(w, K_BTN, ID_GFX_PACKS, P_GFX, CX0 + COLW - 18 - 96, LAY_TEX_Y + 9, 96, 26,
-       LT("gui.gfx_to_packs"), 0); /* W291: Karte Texturen; W573: im Kartenkopf (beide Spiele) */
     c = mk(w, K_COMBO, ID_AAMODE, P_GFX, CX0 + 120, CY0 + 396, COLW - 138,
-           30, "", 0); /* W131: aa_mode 0..3 */
+           30, "", 0); /* W131: aa_mode 0..3; W592: Index -> Wert ueber lcfg_aa_mode_value (0,1,2,3,4,6) */
     combo_add(c, LT("gui.aa_off"));
     combo_add(c, LT("gui.aa_final"));
     combo_add(c, LT("gui.aa_world"));
     combo_add(c, LT("gui.aa_both"));
+    combo_add(c, LT("gui.aa_smaa"));
+    combo_add(c, LT("gui.aa_smaa_world"));
     ComboBox_SetCurSel(c, 0);
+    SendMessageW(c, CB_SETDROPPEDWIDTH, (WPARAM)SX(220), 0);
+    /* W592: MSAA und interne Aufloesung in einer Zeile unter dem Modus (Lage: lay_gfx_apply; Seite ist voll, W539/W546) */
+    c = mk(w, K_COMBO, ID_AAMSAA, P_GFX, COL2 + 62, CY0 + 432, 66, 30, "", 0);
+    combo_add(c, LT("gui.off"));
+    combo_add(c, "2\xC3\x97");
+    combo_add(c, "4\xC3\x97");
+    combo_add(c, "8\xC3\x97");
+    ComboBox_SetCurSel(c, 0);
+    c = mk(w, K_COMBO, ID_AASS, P_GFX, COL2 + 212, CY0 + 432, 110, 30, "", 0);
+    combo_add(c, LT("gui.aa_ss_off"));
+    combo_add(c, "150 %");
+    combo_add(c, "200 %");
+    ComboBox_SetCurSel(c, 0);
+    c = mk(w, K_COMBO, ID_GFX_VIEW, P_GFX, CX0 + 120, GFX_Y0, COLW - 138, 30, "", 0); /* W595: 100..150 %, Spiel kuerzt (Lage: lay_gfx_apply) */
+    {
+        int q;
+        combo_add(c, LT("gui.view_orig"));
+        for (q = 105; q <= SBV_MAX_LOC; q += 5) {
+            char t[16];
+            _snprintf_s(t, sizeof t, _TRUNCATE, "%d %%", q);
+            combo_add(c, t);
+        }
+        ComboBox_SetCurSel(c, 0);
+    }
     c = mk(w, K_COMBO, ID_MONFX, P_GFX, CX0 + 120, CY0 + 432, COLW - 138,
            30, "", 0); /* W105: Reihenfolge = kMonFx */
     combo_add(c, LT("gui.monfx_orig"));
@@ -2207,10 +2529,10 @@ void build_controls(void)
     ComboBox_SetCurSel(c, 1);
     c = mk(w, K_COMBO, ID_GFX_FX, P_GFX, COL2 + 120, CY0 + 152, COLW - 138, 30, "", 0);
     combo_add(c, LT("gui.gfx_fx_orig"));
-    combo_add(c, LT("gui.gfx_fx_subtle"));
-    combo_add(c, LT("gui.gfx_fx_strong"));
+    combo_add(c, LT("gui.gfx_p_enh")); /* W626: Effekte der Presets (LoC: gfx_sync_ui kuerzt) */
+    combo_add(c, LT("gui.gfx_p_rem"));
     ComboBox_SetCurSel(c, 0);
-    c = mk(w, K_COMBO, ID_GFX_TEX, P_GFX, CX0 + 120, LAY_TEX_Y + 44, COLW - 138, 30, "", 0); /* W291 */
+    c = mk(w, K_COMBO, ID_GFX_TEX, P_PACKS, CX0 + 120, CY0, COLW - 138, 30, "", 0); /* W291; W626: unsichtbarer Traeger (Band der Seite Packs) */
     combo_add(c, LT("gui.gfx_tex_o"));
     combo_add(c, LT("gui.gfx_tex_hd"));
     ComboBox_SetCurSel(c, 0);
@@ -2218,7 +2540,7 @@ void build_controls(void)
     /* W172/P5: Texturdetail nur auf Packs; die Kombi bleibt unsichtbar als
      * Traeger fuer hd_scale. */
     /* W539 LOC-TEXPACK: in LoC sichtbar statt "Packs ->" (Stufe 2x/4x der LoC-Pakete); in SB weiter unsichtbar */
-    c = mk(w, K_COMBO, ID_REM_SCALE, P_GFX, CX0 + COLW - 18 - 96, LAY_TEX_Y + 80,
+    c = mk(w, K_COMBO, ID_REM_SCALE, P_GFX, CX0 + COLW - 18 - 96, CY0,
            96, 30, "", 0);
     combo_add(c, LT("gui.pk_x2")); /* W539: kurz (sichtbar nur in LoC, 96 px) */
     combo_add(c, LT("gui.pk_x4"));
@@ -2231,8 +2553,7 @@ void build_controls(void)
     combo_add(c, LT("gui.cview_mon2"));
     ComboBox_SetCurSel(c, 0);
     SendMessageW(c, CB_SETDROPPEDWIDTH, (WPARAM)SX(300), 0);
-    /* W291 ESC-REWORK: Feinregler zeigen (Anzeige + Grafik, gemerkt in launcher_ui.cfg) */
-    mk(w, K_TOGGLE, ID_SHOWADV, PG_ALL, CX0 + 4, LAY_ADV_Y, COLW - 8, 28, LT("gui.show_adv"), 0);
+    /* W635 LAUNCHER-CLEAN2: Schalter "Show advanced settings" (W291) entfernt - Cockpit-Ansicht auf Display > Advanced */
 
     /* --- Packs (W172 LAUNCHER-P5): Liste links, Texturdetail links unten,
      * gewaehltes Pack rechts (Tab: Hinzufuegen, Liste, Fuss, Detail) --- */
@@ -2240,30 +2561,31 @@ void build_controls(void)
        LT("gui.pk_add"), 0);
     /* W573: Knopf im Hinweisband (nur bei Texturen = Original): schaltet Grafik > Texturen auf Packs */
     mk(w, K_BTN, ID_PK_USEHD, P_PACKS, CX0 + CW - 6 - 184, CY0 + 4, 184, PK_BAND_H - 8, LT("gui.pk_use"), 0);
-    c = mk(w, K_PKLIST, ID_PK_LIST, P_PACKS, CX0 + 18, CY0 + 58, PKL_W - 36, 180,
+    /* W629: Liste/Knoepfe 10 hoeher, damit die Kategorie-Listen der Karte Texturdetail die Einheitshoehe 30 haben */
+    c = mk(w, K_PKLIST, ID_PK_LIST, P_PACKS, CX0 + 18, CY0 + 58, PKL_W - 36, 170,
            "", 0);
     if (c) {
         SetWindowSubclass(c, pklist_proc, 2, 0);
     }
-    mk(w, K_BTN, ID_PK_UP, P_PACKS, CX0 + 18, CY0 + 246, 40, 28, "\xE2\x86\x91", 0);
-    mk(w, K_BTN, ID_PK_DOWN, P_PACKS, CX0 + 62, CY0 + 246, 40, 28, "\xE2\x86\x93", 0);
+    mk(w, K_BTN, ID_PK_UP, P_PACKS, CX0 + 18, CY0 + 236, 40, 28, "\xE2\x86\x91", 0);
+    mk(w, K_BTN, ID_PK_DOWN, P_PACKS, CX0 + 62, CY0 + 236, 40, 28, "\xE2\x86\x93", 0);
 #if !SB_EDITION_COMMUNITY
     mk(w, K_BTN, ID_PK_CREATOR, P_PACKS, CX0 + 18, CY0 + 118, 196, 30,
        LT("gui.pk_creator"), 0);
 #endif
-    mk(w, K_BTN, ID_PK_CHECKALL, P_PACKS, CX0 + PKL_W - 18 - 116 - 6 - 110, CY0 + 246,
+    mk(w, K_BTN, ID_PK_CHECKALL, P_PACKS, CX0 + PKL_W - 18 - 116 - 6 - 110, CY0 + 236,
        110, 28, LT("gui.pk_checkall"), 0);
-    mk(w, K_BTN, ID_PK_FOLDER, P_PACKS, CX0 + PKL_W - 18 - 116, CY0 + 246, 116, 28,
+    mk(w, K_BTN, ID_PK_FOLDER, P_PACKS, CX0 + PKL_W - 18 - 116, CY0 + 236, 116, 28,
        LT("gui.pk_folder"), 0);
-    mk(w, K_SEG, ID_PK_LVL2, P_PACKS, CX0 + PKL_W - 18 - 196, CY0 + 305, 98, 26,
+    mk(w, K_SEG, ID_PK_LVL2, P_PACKS, CX0 + PKL_W - 18 - 196, PK_TD_Y + 9, 98, 26,
        LT("gui.pk_x2"), 0);
-    mk(w, K_SEG, ID_PK_LVL4, P_PACKS, CX0 + PKL_W - 18 - 98, CY0 + 305, 98, 26,
+    mk(w, K_SEG, ID_PK_LVL4, P_PACKS, CX0 + PKL_W - 18 - 98, PK_TD_Y + 9, 98, 26,
        LT("gui.pk_x4best"), 0);
-    mk(w, K_BTN, ID_PK_CAPRESET, P_PACKS, CX0 + PKL_W - 18 - 112, CY0 + 352, 112, 23,
+    mk(w, K_BTN, ID_PK_CAPRESET, P_PACKS, CX0 + PKL_W - 18 - 112, PK_TD_Y + 52, 112, 26,
        LT("gui.pk_capreset"), 0);
-    for (i = 0; i < SB_PACK_NCAT; i++) {
+    for (i = 0; i < SB_PACK_NCAT; i++) { /* W629: Einheitshoehe 30 (vorher 23), Zeilenabstand 42 */
         mk(w, K_COMBO, ID_PK_CAT0 + i, P_PACKS, CX0 + 18 + (i % 3) * 122,
-           CY0 + 391 + (i / 3) * 37, 112, 23, "", 0);
+           PK_CAT_Y(i), 112, 30, "", 0);
     }
     mk(w, K_BTN, ID_PK_TOGGLE, P_PACKS, PKR_X + 18, CY0 + 452, 78, 30,
        LT("gui.pk_toggle"), 0);
@@ -2271,6 +2593,7 @@ void build_controls(void)
        LT("gui.pk_check"), 0);
     mk(w, K_BTN, ID_PK_DEL, P_PACKS, PKR_X + 18 + 166, CY0 + 452, 78, 30,
        LT("gui.pk_del"), 0);
+    gbc_build(w); /* W650 PACK-MGR: Unterpunkte Installed/Community + Reiter Community (GameBanana) */
 
     /* --- Steuerung: Eingabegeraet, Belegung, Tastenuebersicht/Maus --- */
     /* W185: Anleitung in der Titelzeile der Geraete-Karte (Titel links,
@@ -2353,8 +2676,12 @@ void build_controls(void)
     { /* W303 AUDIO-VOLUME: 2x2 Listen 100..0 % (Gesamt | Musik / Effekte | Sprache/Funk), wirken bei SB und LoC */
         int k, j;
         for (k = 0; k < 4; k++) {
-            c = mk(w, K_COMBO, kVolId[k], P_AUDIO, k & 1 ? CX0 + COLW - 18 - 72 : CX0 + 86, CY0 + 82 + (k >> 1) * 36,
-                   72, 30, "", 0);
+            if (PAL50_UI) {
+                c = mk(w, K_COMBO, kVolId[k], P_AUDIO, k & 1 ? CX0 + COLW - 18 - 72 : CX0 + 86, CY0 + 82 + (k >> 1) * 36,
+                       72, 30, "", 0);
+            } else { /* W629: eine Reihe ueber die volle Breite */
+                c = mk(w, K_COMBO, kVolId[k], P_AUDIO, AUD_VOL_X(k) + AUD_VOL_LW, AUD_VOL_Y, 72, 30, "", 0);
+            }
             for (j = 0; j < VOL_N; j++) {
                 char t[16];
                 _snprintf_s(t, sizeof t, _TRUNCATE, "%d %%", 100 - j * 5);
@@ -2371,7 +2698,7 @@ void build_controls(void)
         int j;
         c = mk(w, K_COMBO, ID_OVLSKIN, P_IFACE, CX0 + 140, CY0 + 44, COLW - 158, 30, "", 0);
         combo_add(c, "Steelbound"); /* Namen = Eigennamen, ohne Uebersetzung */
-        combo_add(c, "Steel Battalion");
+        combo_add(c, LT("ovl.v_skin_sb")); /* W612: "Original game" (uebersetzt; Wert 1 wie bisher) */
         combo_add(c, LT("ovl.v_skin_chroma"));
         ComboBox_SetCurSel(c, 0);
         SendMessageW(c, CB_SETDROPPEDWIDTH, (WPARAM)SX(200), 0);
@@ -2379,12 +2706,19 @@ void build_controls(void)
         for (j = 0; j < 6; j++) combo_add(c, LT(sch[j]));
         ComboBox_SetCurSel(c, 0);
     }
+    /* W648 INTRO-PLUS: Interface > Karte Launcher (unten): Schalter "Start sound" in der Kopfzeile, wie die Listen oben
+     * bei CX0 + 140 (Launcher-Einstellung fuer beide Spiele, launcher_ui.cfg start_sound) */
+    mk(w, K_TOGGLE, ID_IF_SNDSTART, P_IFACE, CX0 + 140, IF_LCARD_Y + 10, COLW - 158, 28, LT("gui.if_snd"), 0);
+    ui_set_checked(ID_IF_SNDSTART, g_start_sound);
+    /* W665: "Animations" rechts daneben (Spalte 2 wie "Colour scheme"), gilt fuer Startanimation und Menues */
+    mk(w, K_TOGGLE, ID_IF_ANIM, P_IFACE, COL2 + 140, IF_LCARD_Y + 10, COLW - 158, 28, LT("gui.if_anim"), 0);
+    ui_set_checked(ID_IF_ANIM, g_motion_on);
     /* W573: Seite Tools (nur LoC) - Werkzeug-Karten untereinander; erste Karte Abzeichen-Editor (W554), Knopf "Open..." */
     mk(w, K_ACCENT, ID_LOC_INSIG, P_TOOLS, CX0 + CW - 18 - 140, CY0 + 40, 140, 32, LT("gui.tool_open"), 0);
-    /* W582 TEX-DUMP-REAL: Karte "Collect textures" (beide Spiele); y setzt texc_layout je Spiel */
-    mk(w, K_BTN, ID_TEXC_ARM, P_TOOLS, CX0 + CW - 18 - 180, CY0 + 40, 180, 30,
-       LT(texc_armed(g_game) ? "gui.texc_btn_off" : "gui.texc_btn_on"), 0);
-    mk(w, K_BTN, ID_TEXC_OPEN, P_TOOLS, CX0 + CW - 18 - 180, CY0 + 78, 180, 30, LT("gui.texc_open"), 0);
+    /* W629: zweite Werkzeug-Karte "Solo test" (vorher Pfeilmenue am Start) */
+    mk(w, K_ACCENT, ID_LOC_SOLO, P_TOOLS, CX0 + CW - 18 - 140, CY0 + (TL_CARD_H + 12) + 40, 140, 32, LT("gui.tool_solo_btn"), 0);
+    music_build_controls(w); /* W601 BOOMBOX-OWN: Seite Music */
+    extras_build_controls(w); /* W666 SB-EXTRAS: Seite Extras (nur SB) */
     /* --- W195 PHOTO-MODE: Extras (Fotoordner, Aufnahme-Aufloesung, Format); W303: EXY tiefer --- */
     mk(w, K_EDIT, ID_PH_DIR, P_AUDIO, CX0 + 18, CY0 + 208 + EXY, CW - 36 - 250, 30, "", 0);
     mk(w, K_BTN, ID_PH_BROWSE, P_AUDIO, CX0 + CW - 18 - 242, CY0 + 208 + EXY, 112, 30, LT("gui.btn_browse"), 0);
@@ -2443,15 +2777,16 @@ void build_controls(void)
     mk(w, K_BTN, ID_PROF_DEL, P_ADV, CX0 + 226, CY0 + 420, 96, 30, LT("gui.btn_delete"), 0);
     mk(w, K_TOGGLE, ID_PROF_DFLT, P_ADV, CX0 + 18, CY0 + 452, COLW - 36, 28,
        LT("gui.adv_setup_auto"), 0);
-    c = mk(w, K_COMBO, ID_VSYNC, P_ADV, COL2 + 170, CY0 + 40, COLW - 188,
+    /* W632: Feinabstimmung auf Display > Advanced (Auswahl DISP_FT_CW breit, vorher COLW - 188 auf Erweitert) */
+    c = mk(w, K_COMBO, ID_VSYNC, P_DISPLAY, CX0 + 30 + DISP_FT_LBL_W, CY0 + 40, DISP_FT_CW,
            30, "", 0);
     combo_add(c, LT("gui.off"));
     combo_add(c, LT("gui.on"));
-    c = mk(w, K_COMBO, ID_PACING, P_ADV, COL2 + 170, CY0 + 108, COLW - 188, 30, "", 0); /* W468 PERF-PACING */
+    c = mk(w, K_COMBO, ID_PACING, P_DISPLAY, CX0 + 30 + DISP_FT_LBL_W, CY0 + 108, DISP_FT_CW, 30, "", 0); /* W468 PERF-PACING */
     combo_add(c, LT("gui.pacing_timer"));
     combo_add(c, LT("gui.pacing_monitor"));
     combo_add(c, LT("gui.pacing_vrr"));
-    c = mk(w, K_COMBO, ID_FPS, P_ADV, COL2 + 170, CY0 + 74, COLW - 188,
+    c = mk(w, K_COMBO, ID_FPS, P_DISPLAY, CX0 + 30 + DISP_FT_LBL_W, CY0 + 74, DISP_FT_CW,
            30, "", 0);
     combo_add(c, LT("gui.fps_off"));
     combo_add(c, "30");
@@ -2461,6 +2796,9 @@ void build_controls(void)
     mk(w, K_BTN, ID_DIAG, P_ADV, COL2 + COLW - 18 - 130, ADV_DIAG_Y + 9, 130, 28,
        LT(g_diag_open ? "gui.adv_diag_hide" : "gui.adv_diag_show"), 0);
     mk(w, K_TOGGLE, ID_LIVE, P_ADV, COL2 + 18, ADV_DIAG_Y + ADV_DIAG_DY + 164, COLW - 36, 28, LT("gui.ton_live"), 0);
+    /* W639: Log-Fenster (Konsole des Spiels) fuer Tester, unter Live-Ton und dessen Grundzeile (R27) */
+    mk(w, K_TOGGLE, ID_LOGWIN, P_ADV, COL2 + 18, ADV_DIAG_Y + ADV_DIAG_DY + 208, COLW - 36, 28, LT("gui.log_window"), 0);
+    ui_set_checked(ID_LOGWIN, g_log_window);
     /* W250 UPDATE-CHECK: Schalter + "Jetzt pruefen" (Launcher-Karte), Erstabfrage
      * und Hinweis rechts neben den Startknoepfen (Spielen) */
     /* W397 LAUNCHER-STRUCT: Schalter/Erstabfrage ersetzt durch die drei Stufen (lset_build); "Jetzt pruefen"
@@ -2482,14 +2820,14 @@ void build_controls(void)
     mk(w, K_BTN, ID_SAVE, PG_ALL, WIN_W - 28 - 150 - 12 - 130,
        WIN_H - BOT_H + 14, 130, 36, LT("gui.btn_save"), 0);
     mk(w, K_ACCENT, ID_START, PG_NOTPLAY, WIN_W - 28 - 150,
-       WIN_H - BOT_H + 14, 118, 36, LT("gui.btn_start"), 0);
+       WIN_H - BOT_H + 14, FOOT_START_W, 36, LT("gui.btn_start"), 0); /* W629: LoC 150 (loctab_nav_layout) */
     mk(w, K_ACCENT, ID_START_MENU, PG_NOTPLAY, WIN_W - 28 - 30,
        WIN_H - BOT_H + 14, 30, 36, "", 0);
     loctab_build(w); /* W276: Spielauswahl + LoC-Seite */
     orig_build(w); /* W278 ORIG-FLAG */
-    ui_set_checked(ID_SHOWADV, g_show_adv); /* W291 */
     lay_gfx_apply(); /* W291: Kartenlage der Grafik-Seite (Symbole aus orig_build) */
     keys_tabstops();
+    combo_heights_fix(); /* W629: alle Auswahllisten gleich hoch (CB_SETDROPPEDWIDTH setzte die Feldhoehe zurueck) */
 }
 
 /* ------------------------------------------------------------------ */

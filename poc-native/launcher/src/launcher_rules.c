@@ -223,7 +223,7 @@ void lrules_eval(const lr_env_t *e, lr_res_t out[LR_N])
     if (s->shx[LSHX_SHADING] != 1) {
         hit(&out[15], 15, LR_LVL_INFO);
         strncpy_s(out[15].text, sizeof out[15].text,
-                 LT((aa == 2 || aa == 3) ? "gui.rule_r15_aa" : "gui.rule_r15"), _TRUNCATE);
+                 LT((aa == 2 || aa == 3 || aa == 6) ? "gui.rule_r15_aa" : "gui.rule_r15"), _TRUNCATE);
     }
     /* R16: weiche Schatten nur mit Schatten (W173: Element im Launcher) */
     if (!s->shx[LSHX_SHADOW] && !out[15].active) {
@@ -281,8 +281,11 @@ void lrules_eval(const lr_env_t *e, lr_res_t out[LR_N])
         hit(&out[25], 25, LR_LVL_WARN);
         strncpy_s(out[25].text, sizeof out[25].text, LT("gui.rule_r25"), _TRUNCATE);
     }
-    /* R26: Tastatur-Starthilfe nur mit Standardbelegung ohne Controller */
-    if (s->sbc_usb || s->input_profile[0]) {
+    /* R26: Tastatur-Starthilfe nur mit mitgelieferter Belegung ohne Controller (W636: es gibt nur noch Profile -
+     * Hinweis bei eigener Belegung) */
+    if (s->sbc_usb || (s->input_profile[0] && strcmp(s->input_profile, LCFG_PROFILE_DEFAULT) != 0 &&
+                       strcmp(s->input_profile, "keyboard_default") != 0 &&
+                       strcmp(s->input_profile, "xbox_pad_default") != 0)) {
         hit(&out[26], 26, LR_LVL_INFO);
         strncpy_s(out[26].text, sizeof out[26].text,
                  LT(s->sbc_usb ? "gui.rule_r26_pad" : "gui.rule_r26_layout"), _TRUNCATE);
@@ -440,7 +443,7 @@ void lrules_selftest(int *pass, int *fail)
             lr_env_t e2;
             lr_res_t r2[LR_N];
             lcfg_defaults(&t);
-            lcfg_gfx_apply(&t, LGP_PERFORMANCE); /* W465: sichtbares Preset (Remastered nicht waehlbar) */
+            lcfg_gfx_apply(&t, LGP_ORIGINAL);
             t.shx[LSHX_SAT] = 140;
             lrules_env_default(&e2, &t);
             lrules_eval(&e2, r2);

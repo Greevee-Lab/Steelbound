@@ -98,6 +98,37 @@ static int rqv_writes_temp(const rqv_op_t *o, unsigned r)
     if (o->ilu != 0 && o->ilumask && (o->mac != 0 ? 1u : o->outr) == r) { return 1; } /* gepaarte ILU schreibt R1 */
     return 0;
 }
+/* W623 (GitHub #170): projektive Texgen oTk = DP4(v0, cA..cD) je Komponente (Schattenmatrix: Objektraum -> Schatten-Texel).
+ * tg[k][c] = Spiegel-Index der Konstante fuer oT(k).c (k 0..3, c = x,y,z,w), 0xFFFF = nicht dieses Muster. Gilt nur, wenn
+ * jede der vier Komponenten genau einmal geschrieben wird, und zwar per DP4 aus v0 (unveraendert) und einer Konstante
+ * (ohne a0). Rueckgabe Bit k = oTk vollstaendig erkannt. */
+int rqv_texgen(const rqv_prog_t *p, unsigned short tg[4][4])
+{
+    unsigned char nw[4][4];
+    int k, c, i, m = 0;
+    memset(nw, 0, sizeof nw);
+    for (k = 0; k < 4; k++) { for (c = 0; c < 4; c++) { tg[k][c] = 0xFFFFu; } }
+    if (p->rel) { return 0; }
+    for (i = 0; i < p->nops; i++) {
+        const rqv_op_t *o = &p->ops[i];
+        const unsigned a = o->oaddr & 0xFu;
+        int dp;
+        if (!o->omask || !o->orb || a < 9u || a > 12u) { continue; }
+        dp = !o->omux && o->mac == 7 && !o->a0x && o->vin == 0 && rqv_id_in(&o->in[0], 2) && rqv_id_in(&o->in[1], 3);
+        for (c = 0; c < 4; c++) {
+            if (!(o->omask & (8u >> c))) { continue; }
+            nw[a - 9u][c]++;
+            tg[a - 9u][c] = dp ? o->cidx : 0xFFFEu;
+        }
+    }
+    for (k = 0; k < 4; k++) {
+        int ok = 1;
+        for (c = 0; c < 4; c++) { if (nw[k][c] != 1u || tg[k][c] >= RQV_NCONST) { ok = 0; } }
+        if (ok) { m |= 1 << k; }
+        else { for (c = 0; c < 4; c++) { tg[k][c] = 0xFFFFu; } }
+    }
+    return m;
+}
 int rqv_ui2d_fullbleed_x(float minx, float maxx)
 {
     return minx < -64.0f && maxx > 704.0f;
@@ -552,6 +583,28 @@ int rqv_selftest(void (*logf)(const char *line))
             logf(line);
             fails += got == kFb[t].want ? 0 : 1;
         }
+    }
+    { /* W623 (#170): projektive Texgen oT1 = DP4(v0, c102..c105) erkannt; MOV in eine Komponente bzw. doppelter Schrieb nicht */
+        unsigned short tg[4][4];
+        int m1, m2, m3, ok;
+        char line[160];
+        for (i = 0; i < 4; i++) {
+            te_enc(&sl[i * 4], 7, 0, 102u + (unsigned)i, 0, TV(0), TC(SWI, 0), TN, 0, 0, 0, 8u >> i, 1, RQV_OT1, 0, 0, i == 3);
+        }
+        rqv_decode(sl, 4, &p);
+        m1 = rqv_texgen(&p, tg);
+        ok = m1 == 2 && tg[1][0] == 102u && tg[1][1] == 103u && tg[1][2] == 104u && tg[1][3] == 105u && tg[0][0] == 0xFFFFu;
+        te_enc(&sl[12], 1, 0, 105u, 0, TC(SWI, 0), TN, TN, 0, 0, 0, 1, 1, RQV_OT1, 0, 0, 1); /* oT1.w per MOV aus c */
+        rqv_decode(sl, 4, &p);
+        m2 = rqv_texgen(&p, tg);
+        te_enc(&sl[12], 7, 0, 105u, 0, TV(0), TC(SWI, 0), TN, 0, 0, 0, 1, 1, RQV_OT1, 0, 0, 0);
+        te_enc(&sl[16], 7, 0, 106u, 0, TV(0), TC(SWI, 0), TN, 0, 0, 0, 8, 1, RQV_OT1, 0, 0, 1); /* oT1.x zweimal */
+        rqv_decode(sl, 5, &p);
+        m3 = rqv_texgen(&p, tg);
+        ok = ok && m2 == 0 && m3 == 0 && tg[1][0] == 0xFFFFu;
+        snprintf(line, sizeof line, "VSH %-28s %s got=%d/%d/%d want=2/0/0", "texgen DP4 oT1 (W623)", ok ? "ok  " : "FAIL", m1, m2, m3);
+        logf(line);
+        fails += ok ? 0 : 1;
     }
     return fails;
 }

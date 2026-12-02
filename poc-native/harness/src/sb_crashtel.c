@@ -1,5 +1,5 @@
 /* sb_crashtel.c - W522 CRASH-TELEMETRY: Datensatz, Einordnung, Datei (Beschreibung s. sb_crashtel.h).
- * Gemeinsam fuer sb_emu.dll (Absturz-Handler, Netzbericht), sb_launcher.exe (Exitcode) und die Selbsttests.
+ * Gemeinsam fuer sb_emu.dll (Absturz-Handler, Netzbericht), Steelbound.exe (Exitcode) und die Selbsttests.
  * Alles hier ist im Absturz-Handler aufrufbar: keine Allokation, nur Stack-Puffer und Win32-Dateiaufrufe. */
 #include "sb_crashtel.h"
 #include <stdio.h>

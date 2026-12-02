@@ -1564,25 +1564,24 @@ static void w562_cases(void)
     CHECK(ok && a == RBN_ST_R2, "W562 Host Rollback manuell -> Rollback (%d/%d/%d)", ok, a, b);
     ok = w562_one(15, 1, 1, 0, &a, &b); /* Schwelle 0 = W447 (Direkt) */
     CHECK(ok && a == RBN_ST_R2, "W562 Schwelle 0 -> Verhalten W447 (Direkt) (%d/%d/%d)", ok, a, b);
-    /* W570: Standard-Schwelle 500 ms (Steuerer-Entscheid 28.11.): 450/490 ms Lockstep, 520/600 ms Rollback, einig */
-    CHECK(RBN_AUTO_LS_RTT_DEFAULT == 500 && rbn_auto_ls_pick(500, RBN_AUTO_LS_RTT_DEFAULT) &&
-              !rbn_auto_ls_pick(501, RBN_AUTO_LS_RTT_DEFAULT),
-          "W570 Standard-Schwelle 500 ms (%d)", RBN_AUTO_LS_RTT_DEFAULT);
-    ok = w562_one(225, 1, 1, RBN_AUTO_LS_RTT_DEFAULT, &a, &b); /* 450 ms */
+    /* W570: Schwelle 500 ms (Steuerer-Entscheid 28.11., bis W643 Standard; jetzt DIAG): 450/490 ms Lockstep, 520/600 ms
+     * Rollback, einig */
+    CHECK(rbn_auto_ls_pick(500, 500) && !rbn_auto_ls_pick(501, 500), "W570 Schwelle 500 ms");
+    ok = w562_one(225, 1, 1, 500, &a, &b); /* 450 ms */
     CHECK(ok && a == RBN_ST_LS, "W570 450 ms -> Lockstep (%d/%d/%d)", ok, a, b);
     /* 490 ms: nach 3 s Lobby liegt Mittel + 2 Schwankung noch knapp ueber 500 (Startwert Schwankung = RTT/2, klingt mit
      * 0,75 je Hallo ab) -> Rollback; nach 8 s Lobby Lockstep. Kein Wechsel im Match, jede Seite einig. */
-    ok = w562_one(245, 1, 1, RBN_AUTO_LS_RTT_DEFAULT, &a, &b);
+    ok = w562_one(245, 1, 1, 500, &a, &b);
     CHECK(ok && a == RBN_ST_R2, "W570 490 ms, 3 s Lobby -> Rollback (Schwankung noch nicht abgeklungen) (%d/%d/%d)", ok, a, b);
     s_w562_lobby_ms = 8000;
-    ok = w562_one(245, 1, 1, RBN_AUTO_LS_RTT_DEFAULT, &a, &b);
+    ok = w562_one(245, 1, 1, 500, &a, &b);
     CHECK(ok && a == RBN_ST_LS, "W570 490 ms, 8 s Lobby -> Lockstep (%d/%d/%d)", ok, a, b);
-    ok = w562_one(260, 1, 1, RBN_AUTO_LS_RTT_DEFAULT, &a, &b);
+    ok = w562_one(260, 1, 1, 500, &a, &b);
     CHECK(ok && a == RBN_ST_R2, "W570 520 ms, 8 s Lobby -> Rollback (%d/%d/%d)", ok, a, b);
     s_w562_lobby_ms = 3000;
-    ok = w562_one(260, 1, 1, RBN_AUTO_LS_RTT_DEFAULT, &a, &b); /* 520 ms */
+    ok = w562_one(260, 1, 1, 500, &a, &b); /* 520 ms */
     CHECK(ok && a == RBN_ST_R2, "W570 520 ms -> Rollback (%d/%d/%d)", ok, a, b);
-    ok = w562_one(300, 1, 1, RBN_AUTO_LS_RTT_DEFAULT, &a, &b); /* 600 ms */
+    ok = w562_one(300, 1, 1, 500, &a, &b); /* 600 ms */
     CHECK(ok && a == RBN_ST_R2, "W570 600 ms -> Rollback (%d/%d/%d)", ok, a, b);
     { /* Hallo: Auto-Lockstep geht als Grund 0 (aeltere Clients pruefen Gruende < 7), gilt als gueltige LS-Entscheidung */
         nnet_t N;
@@ -1599,13 +1598,60 @@ static void w562_cases(void)
         CHECK(n > 0 && (p[6] & 4) && p[24] == RBN_MODE_LS && p[27] == 0 && (p[6] & 8), "W562 Hallo: LS, Grund 0, Auto-Flag (%u/%u)",
               p[24], p[27]);
         CHECK(rbn_stats(N.n[0])->fallback[RBN_WHY_AUTO_LS] == 1 && rbn_stats(N.n[0])->decisions_ls == 1, "W562 Zaehler Auto-Lockstep");
-        /* Client mit Rollback manuell (kein Auto-Flag) haelt eine solche Entscheidung fuer "Host entschied Lockstep" */
+        /* Client wechselt nach der Host-Entscheidung auf Rollback manuell (kein Auto-Flag): folgt dem Lockstep des Hosts als
+         * "Host entschied Lockstep" (W562; Auto-Lockstep nur, wenn beide Auto wollen - Nutzer 1.12.) */
         rbn_set_want(N.n[1], 1, 0);
         rbn_mission_start(N.n[1], N.now, 1, 1);
         nn_step(&N, 500);
         CHECK(rbn_state(N.n[1]) == RBN_ST_LS && rbn_why(N.n[1]) == RBN_WHY_HOST_LS, "W562 Client ohne Auto: Host-Lockstep (%d/%d)",
               rbn_state(N.n[1]), rbn_why(N.n[1]));
         nn_free(&N);
+    }
+    /* W643 + Nutzerentscheid 1.12.: Auto ohne RTT-Grenze. Alle Auto -> Lockstep (auch weit ueber 500 ms), ein festes
+     * Rollback mit sonst Auto -> Rollback, ein festes Lockstep -> immer Lockstep; fester Takt (loc_rb_delay) bleibt Rollback. */
+    CHECK(RBN_AUTO_LS_RTT_DEFAULT == RBN_AUTO_LS_ALWAYS && rbn_auto_ls_pick(5000, RBN_AUTO_LS_ALWAYS) &&
+              rbn_auto_ls_pick(-1, RBN_AUTO_LS_ALWAYS), "W643 Standard: Auto ohne RTT-Grenze");
+    ok = w562_one(300, 1, 1, RBN_AUTO_LS_RTT_DEFAULT, &a, &b); /* 600 ms */
+    CHECK(ok && a == RBN_ST_LS, "W643 600 ms beide Auto -> Lockstep (%d/%d/%d)", ok, a, b);
+    ok = w562_one(600, 1, 1, RBN_AUTO_LS_RTT_DEFAULT, &a, &b); /* 1200 ms */
+    CHECK(ok && a == RBN_ST_LS, "W643 1200 ms beide Auto -> Lockstep (%d/%d/%d)", ok, a, b);
+    ok = w562_one(15, 1, 0, RBN_AUTO_LS_RTT_DEFAULT, &a, &b);
+    CHECK(ok && a == RBN_ST_R2 && b == RBN_ST_R2, "Nutzer 1.12.: Host Auto, Client Rollback -> Rollback (%d/%d/%d)", ok, a, b);
+    ok = w562_one(300, 0, 1, RBN_AUTO_LS_RTT_DEFAULT, &a, &b);
+    CHECK(ok && a == RBN_ST_R2 && b == RBN_ST_R2, "Nutzer 1.12.: Host Rollback, Client Auto -> Rollback (%d/%d/%d)", ok, a, b);
+    ok = w562_one(15, 0, 0, RBN_AUTO_LS_RTT_DEFAULT, &a, &b);
+    CHECK(ok && a == RBN_ST_R2, "W643 beide Rollback fest -> Rollback (experimentell) (%d/%d/%d)", ok, a, b);
+    {
+        nnet_t N;
+        nn_init(&N, 1, 1, 15, 0);
+        rbn_set_want(N.n[0], 1, 1);
+        rbn_set_want(N.n[1], 1, 1);
+        rbn_set_auto_ls(N.n[0], RBN_AUTO_LS_RTT_DEFAULT);
+        CHECK(rbn_auto_ls_now(N.n[0], N.now) && rbn_auto_ls_rtt(N.n[0]) == RBN_AUTO_LS_ALWAYS,
+              "W643 Auto allein (Lobby ohne Mitspieler) -> Lockstep-Vorschau");
+        rbn_set_auto_ls(N.n[0], -7);
+        CHECK(rbn_auto_ls_rtt(N.n[0]) == RBN_AUTO_LS_ALWAYS, "W643 jeder negative Wert = immer");
+        nn_free(&N);
+    }
+    {   /* Nutzer 1.12.: ein fest gewaehltes Lockstep (want = 0) gewinnt immer, auch gegen Auto bzw. Rollback */
+        nnet_t N;
+        int k;
+        for (k = 0; k < 2; k++) {
+            nn_init(&N, 1, 1, 15, 0);
+            rbn_set_want(N.n[0], 1, k); /* Host Rollback fest (k = 0) bzw. Auto (k = 1) */
+            rbn_set_want(N.n[1], 0, 0); /* Client Lockstep fest */
+            rbn_set_auto_ls(N.n[0], RBN_AUTO_LS_RTT_DEFAULT);
+            rbn_set_auto_ls(N.n[1], RBN_AUTO_LS_RTT_DEFAULT);
+            nn_step(&N, s_w562_lobby_ms);
+            rbn_mission_start(N.n[0], N.now, 0, 1);
+            nn_step(&N, 300);
+            rbn_mission_start(N.n[1], N.now, 1, 1);
+            nn_step(&N, 3000);
+            CHECK(rbn_state(N.n[0]) == RBN_ST_LS && rbn_state(N.n[1]) == RBN_ST_LS,
+                  "Nutzer 1.12.: Client Lockstep fest, Host %s -> Lockstep (%d/%d)", k ? "Auto" : "Rollback",
+                  rbn_state(N.n[0]), rbn_state(N.n[1]));
+            nn_free(&N);
+        }
     }
 }
 
@@ -1632,9 +1678,9 @@ static void w570_old_host_one(u32 owd, int expect_st, const char *what)
     rbn_set_want(N.n[0], 1, 1);
     rbn_set_want(N.n[1], 1, 1);
     rbn_set_want(old, 1, 1);
-    rbn_set_auto_ls(N.n[0], RBN_AUTO_LS_RTT_DEFAULT);
-    rbn_set_auto_ls(N.n[1], RBN_AUTO_LS_RTT_DEFAULT);
-    rbn_set_auto_ls(old, RBN_AUTO_LS_RTT_DEFAULT);
+    rbn_set_auto_ls(N.n[0], 500); /* W643: Schwelle explizit (Standard seit W643 immer Lockstep, Fall braucht R2) */
+    rbn_set_auto_ls(N.n[1], 500);
+    rbn_set_auto_ls(old, 500);
     /* frueheres Match des alten Hosts: Entscheidung Folge 1, Lockstep; er bleibt "in Mission" */
     CHECK(rbn_mission_start(old, N.now, 0, 1) == RBN_ST_LS, "W570 alter Host: Lockstep im frueheren Match");
     len = rbn_tx(old, N.now, 0, b, (int)sizeof b);

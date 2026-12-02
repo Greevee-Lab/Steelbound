@@ -649,6 +649,28 @@ void loc_smooth_tick(u32 gtick)
     ls_publish(&pb);
 }
 
+/* W643 (#177): Lockstep - nur die Weltanker (simulierte Lage je VT, kein Versatz). Ohne sie hatten die HUD-Marken
+ * (W394) im Lockstep keine Bildlage und blieben beim Sicht-Vorgriff (W613) an der simulierten Kamera haengen. */
+void loc_smooth_anchor_tick(u32 gtick)
+{
+    ls_vt_t cur[LS_MAXV];
+    loc_smooth_pub_t pb;
+    int own = -1, j, k;
+    if (!g_sba_loc) return;
+    memset(&pb, 0, sizeof pb);
+    if (!ls_read(cur, &own)) return;
+    pb.gtick = gtick;
+    pb.own = own;
+    pb.radius = (float)g_cfg.loc_rb_smooth_r;
+    for (j = 0; j < LS_MAXV; j++) {
+        if (!cur[j].ok) continue;
+        pb.v[j].ok = 1;
+        for (k = 0; k < 3; k++) pb.v[j].p[k] = (float)cur[j].p[k];
+        pb.v[j].yaw = (float)cur[j].yaw;
+    }
+    ls_publish(&pb);
+}
+
 int loc_smooth_get(loc_smooth_pub_t *out)
 {
     LONG q, q2;

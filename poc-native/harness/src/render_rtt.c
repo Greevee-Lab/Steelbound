@@ -3,8 +3,10 @@
  * SetRenderTarget-Umleitung, Lookup fuer das Sampling (sb_tex.c).
  * W68 SPLIT: 1:1 aus d3d11_render.c verschoben. */
 #include "render_int.h"
+#include "render_aa.h" /* W592 EDGE-AA */
 #include "loc_render.h" /* W285 */
 #include "sb_profile.h" /* W229 SBA() */
+#include "sb_view.h" /* W614 sb_viewmap_session */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,6 +46,11 @@ ID3D11RenderTargetView *rtt_cur_rtv(void)
 ID3D11DepthStencilView *rtt_cur_dsv(void)
 {
     return rtt_active() ? g_rtt[g_rtt_bound].dsv : g_dsv;
+}
+/* W614: Xbox-Oberflaeche der aktuellen RT-Sitzung (0 = keine) */
+unsigned rtt_cur_surf(void)
+{
+    return (g_rtt_cur >= 0 && g_rtt_cur < g_rtt_n) ? g_rtt[g_rtt_cur].surf : 0u;
 }
 void rtt_cur_dims(unsigned *w, unsigned *h)
 {
@@ -118,32 +125,47 @@ int rtt_dims(unsigned fmt, unsigned size, unsigned *w, unsigned *h)
  * die D3D11-Textur, der Tiefenpuffer und der D3D11-Viewport sind N-fach. */
 static unsigned g_rt_dyn; /* W146 rt_scale_dyn: aktueller Faktor (0 = statisch) */
 static int rtt_ensure(int idx);
-static unsigned rtt_scale_for(unsigned w, unsigned h, unsigned fmt, unsigned surf)
+/* W592 EDGE-AA: Eignung (aus rtt_scale_for herausgeloest, unveraendert): Welt-/Monitor-RT 256..512 ohne CPU-Lesen */
+static int rtt_scalable(unsigned w, unsigned h, unsigned fmt, unsigned surf)
 {
-    unsigned n, xf = (fmt >> 8) & 0xFFu, mn = (unsigned)(g_cfg.rt_scale_min > 0 ? g_cfg.rt_scale_min : 1);
-    int monq = g_cfg.monitor_quality >= 1; /* W539 MONITOR-Q: Monitor-RTs (256..512; SB Haupt-/Sub-Monitor, LoC Lock-on-Kamera) immer 4x */
-    if (g_cfg.rt_scale == 1 && !monq) { return 1u; }
-    if (loc_render_vismap(surf, NULL, NULL)) { return 1u; } /* W311: LoC-Sichtkarte liest die CPU (1:1) */
-    if (loc_render_insignia_rt(surf)) { return 1u; } /* W422: Stift-RT des Insignien-Editors (CPU liest/loescht, 1:1) */
-    if (w < mn || h < mn || w > 512u || h > 512u) { return 1u; }
+    unsigned xf = (fmt >> 8) & 0xFFu, mn = (unsigned)(g_cfg.rt_scale_min > 0 ? g_cfg.rt_scale_min : 1);
+    if (loc_render_vismap(surf, NULL, NULL)) { return 0; } /* W311: LoC-Sichtkarte liest die CPU (1:1) */
+    if (loc_render_insignia_rt(surf)) { return 0; } /* W422: Stift-RT des Insignien-Editors (CPU liest/loescht, 1:1) */
+    if (w < mn || h < mn || w > 512u || h > 512u) { return 0; }
     if (g_cfg.rtt_readback && (xf == 0x1Eu || (g_cfg.rtt_readback >= 2 && g_cfg.rtt_readback != 9 && xf == 0x12u))) {
         unsigned lim = (g_cfg.rtt_readback == 3) ? 512u : 128u;
-        if (w <= lim && h <= lim) { return 1u; } /* CPU liest den Inhalt (rtt_readback) */
+        if (w <= lim && h <= lim) { return 0; } /* CPU liest den Inhalt (rtt_readback) */
     }
-    if (g_cfg.rt_scale >= 2) { n = (unsigned)g_cfg.rt_scale; }
+    return 1;
+}
+
+static unsigned rtt_scale_for(unsigned w, unsigned h, unsigned fmt, unsigned surf)
+{
+    unsigned n;
+    int monq = sb_monq_active() >= 1; /* W596 Startwert; W539 MONITOR-Q: Monitor-RTs (256..512; SB Haupt-/Sub-Monitor, LoC Lock-on-Kamera) immer 4x */
+    if (g_cfg.rt_scale == 1 && !monq && aa_ss_active() <= 100) { return 1u; } /* W631: aa_ss Startwert */
+    if (!rtt_scalable(w, h, fmt, surf)) { return 1u; }
+    if (g_cfg.rt_scale == 1) { n = 1u; } /* nur mit aa_ss (W592) */
+    else if (g_cfg.rt_scale >= 2) { n = (unsigned)g_cfg.rt_scale; }
     else { n = (g_bb_h + 639u) / 640u; } /* auto: 1080 -> 2, 1440 -> 3, 2160 -> 4 */
     if (n < 1u) { n = 1u; }
     if (n > 4u) { n = 4u; }
     if (g_rt_dyn && n >= 2u) { n = g_rt_dyn; } /* W146 rt_scale_dyn: aktueller Faktor */
     if (monq) { n = 4u; } /* W539: Hauptmonitor/FRONT VIEW (Welt- und Kompositions-RT) in 4x, unabhaengig von rt_scale */
-    return n;
+    return aa_ss_factor(n); /* W592 aa_ss: interne Aufloesung 150/200 % darauf (Standard 100 = unveraendert) */
+}
+
+/* W592 EDGE-AA: AA-Art eines neuen Eintrags (MSAA-Zwilling/Mip-Kette nur fuer Welt-/Monitor-RTs) */
+static int rtt_aa_kind(unsigned w, unsigned h, unsigned fmt, unsigned surf)
+{
+    return rtt_scalable(w, h, fmt, surf) ? AA_K_WORLD : AA_K_NONE;
 }
 
 /* W146 GPU-COST rt_scale_dyn: Grundfaktor (auto bzw. rt_scale) und aktueller Faktor */
 unsigned sb_rtt_base_factor(void)
 {
     unsigned n;
-    if (g_cfg.monitor_quality >= 1) { return 4u; } /* W539 MONITOR-Q (wie rtt_scale_for) */
+    if (sb_monq_active() >= 1) { return 4u; } /* W539 MONITOR-Q (wie rtt_scale_for; W596: Startwert) */
     if (g_cfg.rt_scale == 1) { return 1u; }
     n = g_cfg.rt_scale >= 2 ? (unsigned)g_cfg.rt_scale : (g_bb_h + 639u) / 640u;
     return n < 1u ? 1u : (n > 4u ? 4u : n);
@@ -237,7 +259,7 @@ static void rtt_bind_bb(void)
     if (!g_dev) { g_rtt_cur = -1; g_rtt_bound = -1; return; }
     sb_ctx_enter();
     rtt_shadow_rs(0, 0.0f); /* W100 */
-    ID3D11DeviceContext_OMSetRenderTargets(g_ctx, 1, &g_rtv, g_dsv);
+    aa_om_set(g_ctx, g_rtv, g_dsv, AA_K_BB); /* W592 EDGE-AA (ohne Schalter: OMSetRenderTargets) */
     if (g_cfg.d3d_debug >= 2) { sb_d3ddbg_drain(g_present_no, "@bb"); } /* DIAG(AMD-ARTIFACTS,W302) */
     dvp.TopLeftX = 0.0f; dvp.TopLeftY = 0.0f;
     dvp.Width = (float)g_bb_w; dvp.Height = (float)g_bb_h;
@@ -520,6 +542,8 @@ void sb_rtt_rb_sync_resolve(int why)
 #define RBC_W 128u
 static unsigned *g_rbc_buf[2];           /* [0] = Standard, [1] = DIAG anderer Versatz */
 static int g_rbc_slot = -1;              /* Slot der Karte (aktuelle Session) */
+static unsigned *g_rbc_vm;               /* DIAG(W614) view_map_force=2: Karte ohne Versatz */
+static int g_rbc_vmdx, g_rbc_vmdy;       /* Versatz der Session (DIAG) */
 static unsigned g_rbc_imdraws, g_rbc_bad; /* IM-Draws / nicht abbildbar in der Session */
 static unsigned g_rbcd_n, g_rbcd_diff[2], g_rbcd_diffmax[2], g_rbcd_val, g_rbcd_bad;
 
@@ -545,6 +569,8 @@ static void rbc_session_begin(int idx)
     g_rbc_slot = idx;
     g_rbc_imdraws = 0;
     g_rbc_bad = 0;
+    g_rbc_vmdx = g_rbc_vmdy = 0;
+    if (g_cfg.view_map_force == 2 && !g_rbc_vm) { g_rbc_vm = (unsigned *)calloc(RBC_W * RBC_W, 4); }
 }
 
 static void rbc_clear(unsigned color)
@@ -554,6 +580,7 @@ static void rbc_clear(unsigned color)
         if (!g_rbc_buf[k]) { continue; }
         for (i = 0; i < RBC_W * RBC_W; i++) { g_rbc_buf[k][i] = color; }
     }
+    if (g_rbc_vm) { for (i = 0; i < RBC_W * RBC_W; i++) { g_rbc_vm[i] = color; } }
 }
 
 static int rbc_topleft(long long dx, long long dy)
@@ -564,11 +591,11 @@ static int rbc_topleft(long long dx, long long dy)
 /* Ein Dreieck; p = x,y in Xbox-Pixeln, col = Bytes B,G,R,A je Vertex. */
 static void rbc_tri(unsigned *buf, const float *p0, const float *p1, const float *p2,
                     const unsigned char *c0, const unsigned char *c1, const unsigned char *c2,
-                    unsigned mask, int ofs256)
-{
-    long long X0 = (long long)floor(p0[0] * 256.0 + 0.5) + ofs256, Y0 = (long long)floor(p0[1] * 256.0 + 0.5) + ofs256;
-    long long X1 = (long long)floor(p1[0] * 256.0 + 0.5) + ofs256, Y1 = (long long)floor(p1[1] * 256.0 + 0.5) + ofs256;
-    long long X2 = (long long)floor(p2[0] * 256.0 + 0.5) + ofs256, Y2 = (long long)floor(p2[1] * 256.0 + 0.5) + ofs256;
+                    unsigned mask, int ofs256, int ofy256)
+{ /* W614: ofs256/ofy256 getrennt je Achse (Kartenversatz in ganzen Pixeln x 256, exakt) */
+    long long X0 = (long long)floor(p0[0] * 256.0 + 0.5) + ofs256, Y0 = (long long)floor(p0[1] * 256.0 + 0.5) + ofy256;
+    long long X1 = (long long)floor(p1[0] * 256.0 + 0.5) + ofs256, Y1 = (long long)floor(p1[1] * 256.0 + 0.5) + ofy256;
+    long long X2 = (long long)floor(p2[0] * 256.0 + 0.5) + ofs256, Y2 = (long long)floor(p2[1] * 256.0 + 0.5) + ofy256;
     long long area = (X1 - X0) * (Y2 - Y0) - (Y1 - Y0) * (X2 - X0);
     long long minx, maxx, miny, maxy, px, py;
     int tl0, tl1, tl2;
@@ -622,8 +649,11 @@ void sb_rtt_rbc_im(unsigned prim, const float *verts, unsigned n, unsigned slots
     unsigned i, k, ntri = 0;
     unsigned char col[3][4];
     const float *v[3];
+    int vdx = 0, vdy = 0;
     if (g_rbc_slot < 0 || g_rbc_slot != g_rtt_cur) { return; }
     g_rbc_imdraws++;
+    sb_viewmap_cur_shift(&vdx, &vdy); /* W614: Kartenversatz exakt in Festkomma (Ecken bleiben hier unverschoben) */
+    if (vdx | vdy) { g_rbc_vmdx = vdx; g_rbc_vmdy = vdy; }
     if (colreg < 0 || (unsigned)colreg >= slots || n < 3u || (prim != 5u && prim != 6u && prim != 7u)) { g_rbc_bad++; return; }
     if (prim == 5u) { ntri = n / 3u; } else { ntri = n - 2u; }
     for (i = 0; i < ntri; i++) {
@@ -644,10 +674,46 @@ void sb_rtt_rbc_im(unsigned prim, const float *verts, unsigned n, unsigned slots
             }
         }
         for (k = 0; k < 2; k++) {
+            int o;
             if (!g_rbc_buf[k]) { continue; }
-            rbc_tri(g_rbc_buf[k], v[0], v[1], v[2], col[0], col[1], col[2], rs_cmask,
-                    k == 0 ? g_cfg.rtt_rb_cpu_ofs : (g_cfg.rtt_rb_cpu_ofs ? 0 : 128));
+            o = k == 0 ? g_cfg.rtt_rb_cpu_ofs : (g_cfg.rtt_rb_cpu_ofs ? 0 : 128);
+            rbc_tri(g_rbc_buf[k], v[0], v[1], v[2], col[0], col[1], col[2], rs_cmask, o - vdx * 256, o - vdy * 256);
         }
+        if (g_rbc_vm && (vdx | vdy)) { /* DIAG(W614) view_map_force=2: dieselbe Karte ohne Versatz */
+            rbc_tri(g_rbc_vm, v[0], v[1], v[2], col[0], col[1], col[2], rs_cmask, g_cfg.rtt_rb_cpu_ofs, g_cfg.rtt_rb_cpu_ofs);
+        }
+    }
+}
+
+/* DIAG(W614) view_map_force=2: Karte mit Versatz S gegen dieselbe Karte ohne Versatz U. Fuer jede Welt-Zelle, die
+ * beide abbilden, muss S[p - d] == U[p] gelten (dann sehen die Leser dieselbe Auswahl); "verloren" = in U gesetzt,
+ * aber mit Versatz ausserhalb der Karte; "neu" = in S gesetzt, ohne Versatz ausserhalb (nur ueber 63 Zellen). */
+static unsigned g_vmd_n, g_vmd_diff, g_vmd_lost, g_vmd_new, g_vmd_set;
+static void rbc_vm_compare(void)
+{
+    int x, y;
+    if (!g_rbc_vm || !(g_rbc_vmdx | g_rbc_vmdy) || !g_rbc_buf[0]) { return; }
+    for (y = 0; y < (int)RBC_W; y++) {
+        for (x = 0; x < (int)RBC_W; x++) {
+            unsigned u = g_rbc_vm[y * RBC_W + x] & 0x00FFFFFFu;
+            int sx = x - g_rbc_vmdx, sy = y - g_rbc_vmdy;
+            int in = sx >= 0 && sy >= 0 && sx < (int)RBC_W && sy < (int)RBC_W;
+            if (u) { g_vmd_set++; }
+            if (in) {
+                if ((g_rbc_buf[0][sy * RBC_W + sx] & 0x00FFFFFFu) != u) { g_vmd_diff++; }
+            } else if (u) {
+                g_vmd_lost++;
+            }
+            /* neu: S-Pixel, dessen Welt-Zelle ohne Versatz ausserhalb laege */
+            {
+                int ux = x + g_rbc_vmdx, uy = y + g_rbc_vmdy;
+                if ((ux < 0 || uy < 0 || ux >= (int)RBC_W || uy >= (int)RBC_W) && (g_rbc_buf[0][y * RBC_W + x] & 0x00FFFFFFu)) { g_vmd_new++; }
+            }
+        }
+    }
+    if (++g_vmd_n % 300u == 0u) {
+        HLOG_I("VIEWMAP-DIAG f=%u: %u Karten verglichen (Versatz %d/%d): abweichend %u, verloren %u, neu %u, gesetzt %u",
+               g_present_no, g_vmd_n, g_rbc_vmdx, g_rbc_vmdy, g_vmd_diff, g_vmd_lost, g_vmd_new, g_vmd_set);
     }
 }
 
@@ -665,6 +731,7 @@ static int rbc_session_end(int c, unsigned host, unsigned pitch)
         if (g_cfg.rtt_rb_diag > 0) { g_rbcd_bad++; }
         return 0;
     }
+    rbc_vm_compare(); /* DIAG(W614), nur mit view_map_force=2 */
     __try {
         for (y = 0; y < RBC_W; y++) {
             memcpy((void *)(uintptr_t)(host + y * pitch), g_rbc_buf[0] + y * RBC_W, RBC_W * 4u);
@@ -936,6 +1003,12 @@ static int rtt_ensure(int idx)
     dd.SampleDesc.Count = 1;
     dd.Usage = D3D11_USAGE_DEFAULT;
     dd.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (aa_ss_mips() && !e->isdepth && e->aak == AA_K_WORLD && (e->pw > e->w || e->ph > e->h)) {
+        /* W592 aa_ss: volle Mip-Kette -> beim verkleinerten Sampeln (Monitor im Cockpit) trilinear statt Treppen;
+         * GenerateMips nach dem Zeichnen (render_aa.c). Spiel-Koordinaten bleiben bei w/h. */
+        dd.MipLevels = 0;
+        dd.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+    }
     hr = ID3D11Device_CreateTexture2D(g_dev, &dd, NULL, &e->tex);
     if (FAILED(hr) || !e->tex) { return 0; }
     hr = ID3D11Device_CreateRenderTargetView(g_dev, (ID3D11Resource *)e->tex,
@@ -944,7 +1017,7 @@ static int rtt_ensure(int idx)
     memset(&vd, 0, sizeof vd);
     vd.Format = dd.Format;
     vd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-    vd.Texture2D.MipLevels = 1;
+    vd.Texture2D.MipLevels = dd.MipLevels == 0 ? (UINT)-1 : 1u; /* W592 aa_ss: alle Stufen */
     hr = ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)e->tex,
                                                &vd, &e->srv);
     if (FAILED(hr) || !e->srv) { return 0; }
@@ -1377,7 +1450,10 @@ static void rtt_session_end(unsigned surf, const char *why)
  * mit derselben Adresse ist der Puffer einer frueheren Szene (Titel-Demo, voriges Match), den das Spiel
  * freigegeben hat. W124 (veraltet bei gleicher Adresse) nimmt Tiefen-Eintraege aus; die Suche nahm den
  * ersten Treffer -> eingefrorene Tiefe einer anderen Szene gegen das aktuelle Sonnenlicht. Hier: alle
- * anderen Tiefen-Eintraege mit dieser Adresse freigeben. Nur LoC (SB unveraendert). Rueckgabe: Anzahl. */
+ * anderen Tiefen-Eintraege mit dieser Adresse freigeben. Rueckgabe: Anzahl.
+ * W638 US-PARITY: gilt auch fuer SB. Die US-Fassung legt den 2048^2-Schattenpuffer je Szene im selben Kopf mit
+ * neuer Datenadresse an; ohne Neuanlage blieb die alte Adresse im Eintrag, die Suche fand keinen Puffer und die
+ * Welt lag mit shade_shadow=1 ganz im Schatten (EU: neue Koepfe, dort zufaellig richtig). Ohne Schatten unveraendert. */
 unsigned g_rtt_shadow_dup, g_rtt_shadow_relabel; /* DIAG(W553): Zaehler fuer LOCSHADOW stat */
 unsigned g_trc_draw[2], g_trc_clr[2], g_trc_look[2], g_trc_k[2], g_trc_vp[2], g_trc_sfn[2], g_trc_sfv; /* DIAG(W553) loc_shadow_trace: je Bild, [0] = 1800^2, [1] = 512^2 */
 static char g_trc_seq[48]; static unsigned g_trc_seqn; /* DIAG(W553): Reihenfolge der Schatten-Ereignisse je Bild */
@@ -1386,7 +1462,7 @@ static unsigned rtt_shadow_dedupe(int idx, unsigned data)
 {
     unsigned n = 0;
     int j;
-    if (!g_sba_loc || !g_cfg.loc_shadow_dedupe || !data) { return 0; }
+    if (!g_cfg.loc_shadow_dedupe || !data) { return 0; } /* W638: auch SB (US: Kopf mit neuer Adresse, s. unten) */
     for (j = 0; j < g_rtt_n; j++) {
         if (j == idx || !g_rtt[j].isdepth || g_rtt[j].data != data) { continue; }
         {
@@ -1430,6 +1506,8 @@ void sb_rtt_on_set_target(unsigned surf, unsigned depth, unsigned caller)
     unsigned k;
     int idx;
     g_rtt_zsurf = depth; /* W313 P2-ZTEST */
+    if (g_cfg.world_ao > 0 || g_cfg.fx_glow > 0 || g_cfg.fx_plight > 0 || g_cfg.monitor_glass > 0 || g_cfg.world_rays > 0 ||
+        g_cfg.world_hfog > 0 || g_cfg.fx_haze > 0 || g_cfg.fx_ao_view == 4 || g_cfg.sbfx_ab) { extern void fxr_rt_leave(void); fxr_rt_leave(); } /* W580 SB-FX, W589 SB-FX2: Paesse vor dem Zielwechsel */
     if (m3d_on) { /* DIAG(FX-HOLE,W106): Zielwechsel im Zensus-Frame */
         unsigned hd3 = 0, hd1 = 0;
         __try { if (surf) { hd1 = *(unsigned *)(uintptr_t)(surf + 4u); hd3 = *(unsigned *)(uintptr_t)(surf + 12u); } }
@@ -1481,7 +1559,7 @@ void sb_rtt_on_set_target(unsigned surf, unsigned depth, unsigned caller)
         idx = rtt_find(depth);
         if (idx >= 0 && !g_rtt[idx].isdepth) { idx = -1; }
         if (idx >= 0 && rtt_shadow_duptest(idx)) { idx = -1; } /* TEST(W553) */
-        if (idx >= 0 && g_sba_loc && g_cfg.loc_shadow_dedupe &&
+        if (idx >= 0 && g_cfg.loc_shadow_dedupe && /* W638: auch SB - US legt den Schattenpuffer je Szene im selben Kopf neu an */
             (g_rtt[idx].data != data || g_rtt[idx].w != w || g_rtt[idx].h != h)) {
             /* FIX(W553): gleicher Kopf, neue Datenadresse bzw. Groesse (Spiel hat den Puffer neu angelegt, Kopf-Speicher
              * wiederverwendet) - wie W124 beim Farbziel neu anlegen. Vorher blieb die alte Adresse im Eintrag: die
@@ -1503,7 +1581,7 @@ void sb_rtt_on_set_target(unsigned surf, unsigned depth, unsigned caller)
         if (idx < 0) {
             if (fresh >= 0) { idx = fresh; }
             else if (g_rtt_n < RTT_MAX) { idx = g_rtt_n++; }
-            else if (g_cfg.rtt_stale) {
+            else {
                 /* FIX(W466): volle Tabelle (LoC: 64 Lobby-RTs) -> wie der normale Weg einen veralteten bzw.
                  * den am laengsten nicht gerenderten Eintrag verdraengen. Vorher: goto shadow_fail mit
                  * surf = depth -> Tiefenpass als normales Farb-RT 1800^2 (eigene D24-Tiefe), Schatten nie
@@ -1519,7 +1597,7 @@ void sb_rtt_on_set_target(unsigned surf, unsigned depth, unsigned caller)
                 if (g_rtt_bound == idx) { rtt_bind_bb(); }
                 if (g_rtt_cur == idx) { g_rtt_cur = -1; }
                 rtt_release_entry(idx);
-            } else { goto shadow_fail; }
+            }
             surf = depth;
             memset(&g_rtt[idx], 0, sizeof g_rtt[idx]);
             g_rtt[idx].surf = surf; g_rtt[idx].data = data;
@@ -1564,7 +1642,7 @@ shadow_fail:
         return;
     }
     idx = rtt_find(surf);
-    if (idx >= 0 && g_cfg.rtt_stale && !g_rtt[idx].isdepth && g_rtt[idx].data != data) {
+    if (idx >= 0 && !g_rtt[idx].isdepth && g_rtt[idx].data != data) {
         /* FIX(MAP-RETRY,W124): dieselbe Surface-Adresse, aber neue Daten
          * (Header nach Freigabe neu vergeben) -> Eintrag neu anlegen statt
          * die alte Datenadresse/Groesse weiterzufuehren. */
@@ -1580,11 +1658,11 @@ shadow_fail:
         g_rtt[idx].surf = surf; g_rtt[idx].data = data;
         rtt_data_note(data);
         g_rtt[idx].w = w; g_rtt[idx].h = h;
-        { unsigned sc = rtt_scale_for(w, h, fmt, surf); g_rtt[idx].pw = w * sc; g_rtt[idx].ph = h * sc; }
+        { unsigned sc = rtt_scale_for(w, h, fmt, surf); g_rtt[idx].pw = w * sc; g_rtt[idx].ph = h * sc; g_rtt[idx].aak = rtt_aa_kind(w, h, fmt, surf); }
     }
     if (idx < 0) {
         if (g_rtt_n < RTT_MAX) { idx = g_rtt_n++; }
-        else if (g_cfg.rtt_stale) {
+        else {
             /* FIX(MAP-RETRY,W124): volle Tabelle -> zuerst einen veralteten,
              * sonst den am laengsten nicht mehr gerenderten Eintrag verdraengen
              * (statt reihum, das traf auch lebende RTs). */
@@ -1606,24 +1684,18 @@ shadow_fail:
             if (g_rtt_bound == idx) { rtt_bind_bb(); }
             if (g_rtt_cur == idx) { g_rtt_cur = -1; }
             rtt_release_entry(idx);
-        } else {
-            static unsigned rep;
-            idx = (int)(rep++ % RTT_MAX);
-            if (g_rtt_bound == idx) { rtt_bind_bb(); }
-            if (g_rtt_cur == idx) { g_rtt_cur = -1; }
-            rtt_release_entry(idx);
         }
         g_rtt[idx].surf = surf; g_rtt[idx].data = data;
         rtt_data_note(data);
         g_rtt[idx].w = w; g_rtt[idx].h = h;
-        { unsigned sc = rtt_scale_for(w, h, fmt, surf); g_rtt[idx].pw = w * sc; g_rtt[idx].ph = h * sc; }
+        { unsigned sc = rtt_scale_for(w, h, fmt, surf); g_rtt[idx].pw = w * sc; g_rtt[idx].ph = h * sc; g_rtt[idx].aak = rtt_aa_kind(w, h, fmt, surf); }
         g_rtt[idx].tex = NULL; g_rtt[idx].rtv = NULL;
         g_rtt[idx].srv = NULL; g_rtt[idx].dsv = NULL;
     }
 have_entry:
-    g_rtt[idx].lastset = g_present_no + 1u; /* W124 rtt_stale */
+    g_rtt[idx].lastset = g_present_no + 1u; /* W124 veraltete RTs */
     g_rtt[idx].stale = 0;
-    if (g_cfg.rtt_stale && !g_rtt[idx].isdepth) {
+    if (!g_rtt[idx].isdepth) {
         /* FIX(MAP-RETRY,W124): zwei lebende RTs teilen sich keinen Speicher ->
          * andere Eintraege mit derselben Datenadresse sind veraltet (Mission
          * neu geladen, alte RT-Texturen ohne Release rc=0 verworfen). */
@@ -1649,6 +1721,7 @@ have_entry:
     g_rtt[idx].fprim = 0; g_rtt[idx].fn = 0; g_rtt[idx].frhw = 0;
     g_rtt[idx].fxptr = 0;
     g_rtt_cur = idx;
+    sb_viewmap_session(g_rtt[idx].surf); /* W614: Kartenversatz vor den Faechern (nur Sichtweite > 130 %) */
     rbc_session_begin(idx); /* W215 rtt_rb_sync=2 */
     g_rtt_dummy = 0; /* FIX(MONITORVIEW,W36): gueltiges RT = kein Dummy */
     for (k = 0; k < nseen && seen[k] != surf; k++) {}
@@ -1699,7 +1772,7 @@ have_entry:
         D3D11_VIEWPORT dvp;
         sb_ctx_enter();
         rtt_shadow_rs(g_rtt[idx].isdepth, g_rtt[idx].zscale); /* W100: Polygon-Offset nur im Schattenpuffer */
-        if (g_cfg.rt_hazard_unbind && g_rtt[idx].srv) {
+        if (g_rtt[idx].srv) {
             /* FIX(AMD-ARTIFACTS,W302): Ziel noch als PS-Textur gebunden (Debug-Layer id 9/7, rt 512x512:
              * Monitor-Komposition des Vorbilds) -> selbst loesen, statt es die Laufzeit erzwingen zu lassen.
              * Gleiche Wirkung wie die Laufzeit (Platz wird NULL), aber definiert und ohne Warnung. */
@@ -1717,8 +1790,7 @@ have_entry:
                 if (cur[k]) { ID3D11ShaderResourceView_Release(cur[k]); }
             }
         }
-        ID3D11DeviceContext_OMSetRenderTargets(g_ctx, 1, &g_rtt[idx].rtv,
-                                               g_rtt[idx].dsv);
+        aa_om_set(g_ctx, g_rtt[idx].rtv, g_rtt[idx].dsv, g_rtt[idx].isdepth ? AA_K_NONE : g_rtt[idx].aak); /* W592 EDGE-AA */
         if (g_cfg.d3d_debug >= 2) { /* DIAG(AMD-ARTIFACTS,W302): Hazard-Meldungen dem Ziel zuordnen */
             char w[48];
             _snprintf_s(w, sizeof w, _TRUNCATE, "@rt%d %ux%u%s", idx, g_rtt[idx].w, g_rtt[idx].h,
@@ -1742,13 +1814,52 @@ void rtt_present_restore(void)
 }
 
 int g_rtt_selfread = -1; /* W106 rtt_selfcopy: Slot, dessen Kopie der laufende Draw liest */
+extern unsigned g_rd_dump_at; /* W669 loc_raindiag.c */
+unsigned g_rtt_scopy_n; /* W642: angelegte Selbst-Sampling-Kopien inkl. Nachkopien (DIAG loc_raindiag) */
+static unsigned g_rtt_spart_n; /* W642: Nachkopien eines Rechtecks (Log) */
+/* W642 rtt_selfcopy_seq: Hinweise des laufenden IM-Draws (render_im.c rtt_self_hint): Abtastbereich der Stufe 0
+ * (UV) und gezeichnetes Rechteck (logische RT-Pixel). Gilt genau fuer einen Draw (rtt_note_draw loescht). */
+static float g_rtt_hint_uv[4], g_rtt_hint_px[4];
+static int g_rtt_hint_uv_ok, g_rtt_hint_px_ok;
+
+void rtt_self_hint(const float *uv, const float *px)
+{
+    g_rtt_hint_uv_ok = uv != NULL;
+    g_rtt_hint_px_ok = px != NULL;
+    if (uv) { memcpy(g_rtt_hint_uv, uv, sizeof g_rtt_hint_uv); }
+    if (px) { memcpy(g_rtt_hint_px, px, sizeof g_rtt_hint_px); }
+}
+void rtt_self_hint_uv_off(void) { g_rtt_hint_uv_ok = 0; }
+
+/* logisches Pixel-Rechteck bzw. UV-Huelle -> physische Pixel des Eintrags (mit Rand fuer Filter/Raster) */
+static int rtt_hint_box(const rtt_entry_t *e, int uv, scopy_box_t *b)
+{
+    const float *q = uv ? g_rtt_hint_uv : g_rtt_hint_px;
+    float sx, sy, x0, y0, x1, y1;
+    if (!(uv ? g_rtt_hint_uv_ok : g_rtt_hint_px_ok) || !e->w || !e->h || !e->pw || !e->ph) { return 0; }
+    if (uv) { sx = (float)e->pw; sy = (float)e->ph; }
+    else { sx = (float)e->pw / (float)e->w; sy = (float)e->ph / (float)e->h; }
+    x0 = q[0] * sx; y0 = q[1] * sy; x1 = q[2] * sx; y1 = q[3] * sy;
+    if (!(x0 == x0 && y0 == y0 && x1 == x1 && y1 == y1) || x0 < -1e6f || y0 < -1e6f || x1 > 1e6f || y1 > 1e6f) { return 0; }
+    /* Rand: 2 logische Pixel (Rasterregel, MSAA-Kanten, bilinearer Filter, Zwischenbild-Lerp) */
+    sx = 2.0f * (float)e->pw / (float)e->w; sy = 2.0f * (float)e->ph / (float)e->h;
+    b->x0 = (int)(x0 - sx) - 1; b->y0 = (int)(y0 - sy) - 1;
+    b->x1 = (int)(x1 + sx) + 2; b->y1 = (int)(y1 + sy) + 2;
+    scopy_box_clip(b, (int)e->pw, (int)e->ph);
+    return 1;
+}
 
 void rtt_note_draw(unsigned prim, unsigned n, int rhw, unsigned xptr)
 {
     int c = g_rtt_cur;
     if (c >= 0 && c < g_rtt_n) {
-        if (g_rtt_selfread != c) { g_rtt[c].wgen++; } /* W106: Kopie veraltet */
+        /* W106: fremder Schreibzugriff -> Kopie veraltet; W642: Rechteck eines Kopie-Lesers sammeln */
+        scopy_box_t fb;
+        const int fok = rtt_hint_box(&g_rtt[c], 0, &fb);
+        scopy_on_write(&g_rtt[c].wgen, &g_rtt[c].dbox, g_rtt_selfread == c, fok ? &fb : NULL, (int)g_rtt[c].pw,
+                       (int)g_rtt[c].ph, g_cfg.rtt_selfcopy_seq);
         g_rtt_selfread = -1;
+        g_rtt_hint_uv_ok = g_rtt_hint_px_ok = 0; /* W642: Hinweise gelten fuer genau diesen Draw */
         if (!g_rtt[c].draws) {
             g_rtt[c].fprim = prim; g_rtt[c].fn = n;
             g_rtt[c].frhw = rhw ? 1u : 0u; g_rtt[c].fxptr = xptr;
@@ -1797,7 +1908,7 @@ ID3D11ShaderResourceView *sb_rtt_depth_srv(unsigned xptr, unsigned *w, unsigned 
      * Farbtextur-Zugriff (Glow in der Komposition) bekam sonst die Tiefe -> Bild weiss. SB: Schattenpuffer
      * ist LIN_F16 0x31, Bedingung dort immer erfuellt. */
     if (g_sba_loc && (tf < 0x2Au || tf > 0x31u)) { g_rtt_dsrv_n[2]++; return NULL; }
-    if (g_sba_loc && g_cfg.loc_shadow_dedupe) {
+    if (g_cfg.loc_shadow_dedupe) { /* W638: auch SB */
         /* FIX(W553): bei mehreren Treffern den zuletzt gerenderten (vorher: kleinster Slot = ggf. Puffer einer
          * frueheren Szene, eingefroren). Nach rtt_shadow_dedupe gibt es normal nur einen. */
         int best = -1;
@@ -2013,20 +2124,67 @@ static ID3D11ShaderResourceView *rtt_self_copy(int i)
  * alter Pfad). Neue Kopie nur, wenn seit der letzten Kopie fremd geschrieben
  * wurde (wgen); jede neue Kopie in die naechste Ring-Textur, damit
  * aufgezeichnete Draws (Interp) ihren Stand behalten. */
+/* FIX(RAIN-DROPS,W642) rtt_selfcopy_seq: nur das Rechteck nachkopieren, in das Kopie-Leser seit der letzten Kopie
+ * gezeichnet haben (an Ort und Stelle in die aktuelle Ring-Textur, alle Mip-Stufen). Zwischenbilder: dieselbe
+ * Nachkopie als Op (mit Mip-Kette als volle Kopie, die Wiedergabe kopiert nur Stufe 0). */
+static void rtt_selfcopy_part(int i)
+{
+    rtt_entry_t *e = &g_rtt[i];
+    D3D11_TEXTURE2D_DESC td;
+    D3D11_BOX b0;
+    UINT lv;
+    ID3D11Resource *dst = (ID3D11Resource *)e->ctex[e->cring];
+    ID3D11Texture2D_GetDesc(e->tex, &td);
+    memset(&b0, 0, sizeof b0);
+    sb_ctx_enter();
+    aa_resolve_res(g_ctx, (ID3D11Resource *)e->tex); /* W592: MSAA-Zwilling/Mips vor dem Lesen aufloesen */
+    for (lv = 0; lv < td.MipLevels; lv++) {
+        const UINT mw = (td.Width >> lv) ? (td.Width >> lv) : 1u, mh = (td.Height >> lv) ? (td.Height >> lv) : 1u;
+        const UINT r = (1u << lv) - 1u;
+        D3D11_BOX b;
+        b.left = (UINT)e->dbox.x0 >> lv; b.top = (UINT)e->dbox.y0 >> lv;
+        b.right = ((UINT)e->dbox.x1 + r) >> lv; b.bottom = ((UINT)e->dbox.y1 + r) >> lv;
+        if (b.right > mw) { b.right = mw; }
+        if (b.bottom > mh) { b.bottom = mh; }
+        b.front = 0; b.back = 1;
+        if (b.right <= b.left || b.bottom <= b.top) { continue; }
+        if (lv == 0) { b0 = b; }
+        ID3D11DeviceContext_CopySubresourceRegion(g_ctx, dst, lv, b.left, b.top, 0, (ID3D11Resource *)e->tex, lv, &b);
+    }
+    if (g_ip_recording && e->rtv && b0.back) {
+        if (td.MipLevels > 1) { sb_interp_rec_copy(e->rtv, e->csrv[e->cring], NULL); }
+        else { sb_interp_rec_copy_at(e->rtv, e->csrv[e->cring], &b0, b0.left, b0.top); }
+    }
+    sb_ctx_leave();
+    g_rtt_scopy_n++;
+    g_rtt_spart_n++;
+    if (g_rtt_spart_n <= 4u || (g_rtt_spart_n % 50000u) == 0u || (g_cfg.loc_raindiag && g_rtt_spart_n <= 400u)) {
+        HLOG_I("RTT selfcopy-part #%u: slot %d %ux%u Rechteck %d,%d-%d,%d nachkopiert (Leser uv=%d %.3f,%.3f-%.3f,%.3f px=%d) f=%u",
+               g_rtt_spart_n, i, e->pw, e->ph, e->dbox.x0, e->dbox.y0, e->dbox.x1, e->dbox.y1, g_rtt_hint_uv_ok,
+               (double)g_rtt_hint_uv[0], (double)g_rtt_hint_uv[1], (double)g_rtt_hint_uv[2], (double)g_rtt_hint_uv[3],
+               g_rtt_hint_px_ok, g_present_no);
+    }
+    scopy_box_clear(&e->dbox);
+}
+
 static ID3D11ShaderResourceView *rtt_selfcopy_srv(int i)
 {
     rtt_entry_t *e = &g_rtt[i];
     unsigned k;
     static unsigned nlog;
+    scopy_box_t reg;
+    int act;
     if (!e->tex || !g_dev || !g_ctx) { return NULL; }
-    if (e->cgen == e->wgen + 1u && e->csrv[e->cring]) { return e->csrv[e->cring]; }
+    act = scopy_read_action(e->wgen, e->cgen, e->csrv[e->cring] != NULL, &e->dbox, rtt_hint_box(e, 1, &reg) ? &reg : NULL);
+    if (act == SCOPY_REUSE) { return e->csrv[e->cring]; }
+    if (act == SCOPY_PART) { rtt_selfcopy_part(i); return e->csrv[e->cring]; } /* W642 */
     k = (e->cgen ? e->cring + 1u : 0u) % RTT_SCOPY;
     if (!e->ctex[k]) {
         D3D11_TEXTURE2D_DESC td;
         HRESULT hr;
         ID3D11Texture2D_GetDesc(e->tex, &td);
         td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        if (g_sba_loc ? g_cfg.loc_interp_copy : g_cfg.interp_selfcopy) { td.BindFlags |= D3D11_BIND_RENDER_TARGET; } /* W340/W347: Interp-Schatten der Kopie */
+        td.BindFlags |= D3D11_BIND_RENDER_TARGET; /* W340/W347: Interp-Schatten der Kopie */
         td.Usage = D3D11_USAGE_DEFAULT;
         td.CPUAccessFlags = 0;
         td.MiscFlags = 0;
@@ -2039,15 +2197,25 @@ static ID3D11ShaderResourceView *rtt_selfcopy_srv(int i)
         }
     }
     sb_ctx_enter();
+    aa_resolve_res(g_ctx, (ID3D11Resource *)e->tex); /* W592: MSAA-Zwilling/Mips vor dem Lesen aufloesen */
     ID3D11DeviceContext_CopyResource(g_ctx, (ID3D11Resource *)e->ctex[k], (ID3D11Resource *)e->tex);
     /* W340 LOC-FRAMES: LoC-Glow-Kette (256er-RT sampelt sich selbst) -> Kopie als Interp-Op, sonst Glow in
      * Zwischenbildern auf dem Stand von Tick N.
-     * FIX(W347 GHOST): SB ebenso (interp_selfcopy). Der Hauptmonitor-RT (Slot 12, 512^2) sampelt sich jeden Tick
+     * FIX(W347 GHOST): SB ebenso. Der Hauptmonitor-RT (Slot 12, 512^2) sampelt sich jeden Tick
      * selbst; die Zwischenbilder lasen die Tick-N-Kopie und mischten sie ueber die gelerpte Welt -> doppelte
-     * Kanten beim Drehen (Steelbound#45). sb_interp_rec_copy prueft den Schalter je Profil. */
+     * Kanten beim Drehen (Steelbound#45). */
     if (g_ip_recording && e->rtv) { sb_interp_rec_copy(e->rtv, e->csrv[k], NULL); }
     sb_ctx_leave();
-    e->cring = k; e->cgen = e->wgen + 1u;
+    e->cring = k;
+    scopy_did_copy(e->wgen, &e->cgen, &e->dbox); /* W642: frische Kopie enthaelt alle bisherigen Schreibzugriffe */
+    g_rtt_scopy_n++;
+    if ((g_cfg.loc_raindiag >= 1000 && g_present_no == (unsigned)g_cfg.loc_raindiag) || (g_rd_dump_at && g_present_no == g_rd_dump_at)) { /* DIAG(W642/W669): Kopien eines Bildes */
+        static unsigned dseq;
+        char nm[48];
+        extern void rq_dump_srv_named(ID3D11ShaderResourceView *srv, unsigned xptr, const char *name);
+        _snprintf_s(nm, sizeof nm, _TRUNCATE, "w642_copy%02u_slot%d", dseq++, i);
+        rq_dump_srv_named(e->csrv[k], e->surf, nm);
+    }
     if (nlog < 8u) {
         nlog++;
         HLOG_I("RTT selfcopy #%u: slot %d %ux%u ring=%u f=%u", nlog, i, e->pw, e->ph, k, g_present_no);
@@ -2091,7 +2259,7 @@ int sb_rtt_lookup(unsigned xptr, ID3D11ShaderResourceView **srv,
         }
     }
 filter_fallback:
-    if (g_cfg.rtt_stale) {
+    {
         /* FIX(MAP-RETRY,W124): unter allen Daten-Treffern den zuletzt
          * gerenderten, nicht veralteten Eintrag mit passender Groesse waehlen
          * (alt: erster Treffer - nach Missions-Neustart ein alter RT). */
@@ -2133,35 +2301,7 @@ filter_fallback:
         }
         if (best < 0) { return 0; }
         i = best;
-        goto have_match;
     }
-    for (i = 0; i < g_rtt_n; i++) {
-        if (g_rtt[i].surf && g_rtt[i].data == data && !g_rtt[i].isdepth) { break; }
-    }
-    if (i >= g_rtt_n) { return 0; }
-    /* Plausibilitaet: Textur-Dims muessen den Surface-Dims entsprechen
-     * (Mip 0; sonst Puffer-Reuse -> CPU-Pfad statt stale SRV). c0-Klassen
-     * wie tex_lin_dims (0xC0002 = 640x480 legacy). */
-    {
-        unsigned c0 = 0, tfmt = 0, tsize = 0, tw = 0, th = 0;
-        __try {
-            c0 = *(unsigned *)(uintptr_t)xptr;
-            tfmt = *(unsigned *)(uintptr_t)(xptr + 12);
-            tsize = *(unsigned *)(uintptr_t)(xptr + 16);
-        } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
-        if (c0 == 0xC0002u) { tw = 640; th = 480; }
-        else if (!rtt_dims(tfmt, tsize, &tw, &th)) { tw = 0; th = 0; }
-        if (!tw || tw != g_rtt[i].w || th != g_rtt[i].h) {
-            static unsigned nrej;
-            if (nrej < 8) {
-                nrej++;
-                HLOG_I("TEX rt-reject #%u: xptr=0x%X data=0x%X tex=%ux%u RT=%ux%u",
-                       nrej, xptr, data, tw, th, g_rtt[i].w, g_rtt[i].h);
-            }
-            return 0;
-        }
-    }
-have_match:
     for (k = 0; k < nseen && seen[k] != xptr; k++) {}
     if (k == nseen && nseen < 16) {
         seen[nseen++] = xptr;
@@ -2346,7 +2486,7 @@ have_match:
     return 1;
 }
 
-/* FIX(CAMPAIGN-END,W310, rtt_lock_stale): Das Spiel sperrt eine Textur per
+/* FIX(CAMPAIGN-END,W310): Das Spiel sperrt eine Textur per
  * D3DTexture_LockRect zum Schreiben -> ihr Inhalt kommt von der CPU. Liegt
  * ein RT-Eintrag auf derselben Datenadresse, der im aktuellen/vorigen Bild
  * kein Ziel war, ist sein Speicher wiederverwendet (das Spiel gibt RT-
@@ -2360,7 +2500,7 @@ void sb_rtt_cpu_lock(unsigned xptr)
 {
     unsigned data = 0;
     int i;
-    if (!g_cfg.rtt_lock_stale || !g_cfg.rtt_stale || !xptr) { return; }
+    if (!xptr) { return; }
     __try { data = *(unsigned *)(uintptr_t)(xptr + 4); }
     __except (EXCEPTION_EXECUTE_HANDLER) { return; }
     if (!data) { return; }
@@ -2379,7 +2519,7 @@ void sb_rtt_cpu_lock(unsigned xptr)
     }
 }
 
-/* FIX(MAP-RETRY,W124, rtt_stale): Textur/Surface per Release rc=0 freigegeben
+/* FIX(MAP-RETRY,W124): Textur/Surface per Release rc=0 freigegeben
  * -> RT-Eintraege mit derselben Datenadresse (die RT-Surface selbst wird vom
  * Spiel nicht einzeln freigegeben, nur ihre Textur) als veraltet markieren.
  * Wird das RT danach wieder Ziel (SetRenderTarget), gilt es wieder. */
@@ -2387,7 +2527,7 @@ void sb_rtt_release_data(unsigned res)
 {
     unsigned data = 0;
     int i;
-    if (!g_cfg.rtt_stale || !res) { return; }
+    if (!res) { return; }
     __try { data = *(unsigned *)(uintptr_t)(res + 4); }
     __except (EXCEPTION_EXECUTE_HANDLER) { return; }
     if (!data) { return; }

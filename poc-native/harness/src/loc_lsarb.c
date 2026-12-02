@@ -28,6 +28,7 @@ void lsarb_cfg_default(lsarb_cfg *c)
     c->bf_all = 0;
     c->ep_gap = 1;
     c->ep_span = 0;
+    c->lsolo = 1;
 }
 
 static int cl(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -45,6 +46,7 @@ int lsarb_cfg_parse(lsarb_cfg *c, const char *s)
         {"add_eps", offsetof(lsarb_cfg, add_eps), 1, 10},     {"eps_win", offsetof(lsarb_cfg, eps_win), 20, 2400},
         {"low_hold", offsetof(lsarb_cfg, low_hold), 0, 200},  {"bf_all", offsetof(lsarb_cfg, bf_all), 0, 1},
         {"ep_gap", offsetof(lsarb_cfg, ep_gap), 1, 200},      {"ep_span", offsetof(lsarb_cfg, ep_span), 0, 600},
+        {"lsolo", offsetof(lsarb_cfg, lsolo), 0, 20},
     };
     int bad = 0;
     if (!s) return 0;
@@ -309,7 +311,18 @@ void lsarb_tk_step(const lsarb_cfg *c, lsarb_st *st, lsarb_ovars *ov, const lsar
     L = o->lead;
     r = o->r;
     if (o->qmax > LSARB_KICK_Q) st->n_spike++;
-    if (r < 0) return; /* allein: nichts zu regeln */
+    if (r < 0) { /* allein: kein Mitspieler-Ring zu regeln */
+        /* W643: Solo (ein Spielerplatz) - Start-Vorlauf auf lsolo abbauen (je fast_cd Ticks ein Rahmen, wie der Abbau
+         * eines Ueberhangs); mit Mitspielern (Platz frei geworden) bleibt es beim alten Verhalten */
+        if (c->lsolo > 0 && in->npl == 1 && L > c->lsolo) {
+            if (st->cd > 0) { st->cd--; return; }
+            o->flags_or |= LSARB_F_DROP;
+            st->cd = c->fast_cd;
+            st->n_solo++;
+            st->last_drop = in->tick;
+        }
+        return;
+    }
     st->hr[st->hn % LSARB_HIST] = (uint8_t)cl(r, 0, 255);
     st->hs[st->hn % LSARB_HIST] = (uint8_t)cl((int)(sd > 255u ? 255u : sd), 0, 255);
     if (sd) { /* W577: neue Stau-Phase, wenn der letzte Stau-Tick mehr als ep_gap Ticks zurueckliegt */

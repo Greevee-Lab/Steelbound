@@ -601,6 +601,61 @@ static void t_check_yellow(int *pass, int *fail)
     }
 }
 
+/* W651 STUDIO-GB: optionales "links" (PACK_FORMAT 3, V15) - gueltig gruen, ungueltig nur gelb, nie rot.
+ * Dieselben Faelle wie Texture Studio (tests/share.test.js) und tools/pack/tests/test_sbpack.py. */
+static void t_check_links(int *pass, int *fail)
+{
+    static const struct { const char *links; int want; const char *det; } kC[] = {
+        { "{ \"gamebanana\": \"https://gamebanana.com/mods/123456\", \"source\": \"https://example.org/p\", \"x\": 1 }", 2, "" },
+        { "{ }", 2, "" },
+        { "{ \"gamebanana\": \"https://www.gamebanana.com/mods/1\" }", 1, "V15 gamebanana" },
+        { "{ \"gamebanana\": \"http://gamebanana.com/mods/1\" }", 1, "V15 gamebanana" },
+        { "{ \"gamebanana\": \"https://gamebanana.com/mods/0\" }", 1, "V15 gamebanana" },
+        { "{ \"gamebanana\": \"https://gamebanana.com/mods/1\\n\" }", 1, "V15 gamebanana" },
+        { "{ \"gamebanana\": \"https://gamebanana.com/mods/12345678901\" }", 1, "V15 gamebanana" },
+        { "{ \"gamebanana\": 5 }", 1, "V15 gamebanana" },
+        { "{ \"source\": \"ftp://x\" }", 1, "V15 source" },
+        { "{ \"source\": \"https://example.org/a b\" }", 1, "V15 source" },
+        { "{ \"source\": \"https://ex\\u00e4mple.org/\" }", 1, "V15 source" },
+        { "\"https://gamebanana.com/mods/1\"", 1, "V15 links" },
+        { "[ ]", 1, "V15 links" },
+    };
+    char dir[1100], fp[1200], sha[65], mp[1200], t[4096], bad[300] = "";
+    char reason[64], detail[300];
+    int k, st;
+    for (k = 0; k < (int)(sizeof kC / sizeof kC[0]); k++) {
+        _snprintf_s(dir, sizeof dir, _TRUNCATE, "%s/ln_%d", pk_tmp, k);
+        CreateDirectoryA(dir, NULL);
+        _snprintf_s(fp, sizeof fp, _TRUNCATE, "%s/t.dds", dir);
+        pk_dds(fp, 4, 4, "DXT1");
+        pk_sha_of(fp, sha);
+        _snprintf_s(mp, sizeof mp, _TRUNCATE, "%s/manifest.json", dir);
+        _snprintf_s(t, sizeof t, _TRUNCATE,
+            "{ \"format\": \"sbpack\", \"format_version\": 1,\n"
+            "  \"id\": \"t.links\", \"name\": \"T\", \"version\": \"1.0.0\",\n"
+            "  \"author\": \"A\", \"license\": \"CC0-1.0\", \"type\": \"texture\",\n"
+            "  \"hash_algo\": \"sbt1-fnv64\",\n"
+            "  \"game\": { \"family\": \"steel-battalion\" },\n"
+            "  \"links\": %s,\n"
+            "  \"entries\": [ { \"hash\": \"7777777777777777\",\n"
+            "    \"variants\": { \"x2\": { \"file\": \"t.dds\", \"w\": 4, \"h\": 4,\n"
+            "      \"fmt\": \"BC1\", \"mips\": 1, \"sha256\": \"%s\" } } } ] }",
+            kC[k].links, sha);
+        pk_write(mp, t);
+        st = sb_pack_check(dir, NULL, reason, sizeof reason, detail, sizeof detail);
+        if (st != kC[k].want || (kC[k].want == 1 && (strcmp(reason, "bad_link") != 0 || strcmp(detail, kC[k].det) != 0))) {
+            if (!bad[0]) {
+                _snprintf_s(bad, sizeof bad, _TRUNCATE, "Fall %d: %d %s '%s'", k, st, reason, detail);
+            }
+        }
+    }
+    if (!bad[0]) {
+        P_OK("35c packs-check-links (V15 gelb)");
+    } else {
+        P_FAIL("35c packs-check-links (V15 gelb)", "%s", bad);
+    }
+}
+
 /* W582 TEX-DUMP-REAL: DXT3/DXT2 = BC2 (wie der Client laedt); BC3 fuer DXT3 = alter Werkzeugfehler -> gelb. */
 static void t_check_dxt3(int *pass, int *fail)
 {
@@ -1155,6 +1210,7 @@ void packs_selftest(int *pass, int *fail)
     t_check_red(pass, fail);
     t_check_red2(pass, fail);
     t_check_yellow(pass, fail);
+    t_check_links(pass, fail);
     t_check_dxt3(pass, fail);
     t_shadow(pass, fail);
     t_rtcfg(pass, fail);

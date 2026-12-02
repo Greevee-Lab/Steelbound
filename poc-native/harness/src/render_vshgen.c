@@ -16,8 +16,14 @@
  *   linear  f = p0 + d*p1 - 1          (Tabelle NONE: p0 = p1 = 1 -> f = d)
  *   exp     f = p0 + 2^(16*d*p1) - 1.5
  *   exp2    f = p0 + 2^(-32*d^2*p1^2) - 1.5,   danach f auf [0,1] geklemmt.
- * Ausgabefarben werden wie auf der NV2A auf [0,1] geklemmt. */
+ * Ausgabefarben werden wie auf der NV2A auf [0,1] geklemmt.
+ * W619 CAM-W2 (Kamera-Modell R4): Programme mit c98..c101 (WorldViewProj des Spiels) lesen im Zwischenbild die
+ * Matrix, mit der die Lage gezeichnet wird, aus einem kleinen Block b6 mit 2 Eintraegen je 8 float4 (Tick-N-Register
+ * R_N, Ersatz R_t; render_interp_audit.c). Ersetzt wird nur, wenn c98..c101 bitgleich R_N eines Eintrags sind - ein
+ * von einem anderen Draw liegengebliebener Block wirkt damit nie. Ohne Bindung (Tick-Bild, 20/30 FPS) liest b6 0;
+ * leere Eintraege (R_N = 0) gelten nicht. */
 #include "render_vsh.h"
+#include "render_interp_grain.h" /* W678 MONFX-GRAIN */
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -204,7 +210,7 @@ int rqv_hlsl_ex(const rqv_prog_t *p, int lerp, const rqv_raw_t *raw, char *buf, 
     rqs_t s;
     unsigned char cmap[RQV_NCONST];
     unsigned nc = 0, k, nv = 0;
-    int rel = p->rel ? 1 : 0, i;
+    int rel = p->rel ? 1 : 0, i, cms[4], cmon = 0;
     s.p = buf; s.n = bufn; s.o = 0; s.ovf = 0;
     memset(cmap, 0xFF, sizeof cmap);
     if (!rel) {
@@ -225,7 +231,13 @@ int rqv_hlsl_ex(const rqv_prog_t *p, int lerp, const rqv_raw_t *raw, char *buf, 
         nc = RQV_NCONST;
     }
     *ncmap = nc;
-    rqs(&s, "cbuffer CB : register(b0) { row_major float4x4 mvp; uint has_tex; };\n");
+    /* W619 CAM-W2 (R4): Slots der Spiel-Register c98..c101 (WorldViewProj des Programms -> oFog, Texgen im Bildraum). */
+    for (k = 0; k < 4u; k++) {
+        cms[k] = rel ? (int)(98u + k) : (cmap[98u + k] != 0xFF ? (int)cmap[98u + k] : -1);
+        if (cms[k] >= 0) { cmon = 1; }
+    }
+    rqs(&s, "%s", IP_GRAIN_CB_HLSL); /* W678: b0 mit Korn-Stufen/-Versatz (render_interp_grain.h) */
+    if (cmon) { rqs(&s, "cbuffer CM : register(b6) { float4 cm[16]; };\n"); } /* 2 Eintraege: R_N [0..3], R_t [4..7]; [8..15] */
     if (lerp) { rqs(&s, "cbuffer IP : register(b1) { row_major float4x4 mvp0; float ip_t; };\n"); }
     if (raw) {
         rqs(&s, "cbuffer VC : register(b3) { float4 vc[%u]; float4 rq_fog; float4 rq_misc; uint4 rq_raw; uint4 rq_raw2;"
@@ -259,7 +271,6 @@ int rqv_hlsl_ex(const rqv_prog_t *p, int lerp, const rqv_raw_t *raw, char *buf, 
             "struct VSOUT { float4 pos : SV_Position; float4 col : COLOR0; float2 uv : TEXCOORD0;\n"
             "  float4 spec : COLOR1; float4 t0 : TEXCOORD1; float4 t1 : TEXCOORD2;\n"
             "  float4 t2 : TEXCOORD3; float4 t3 : TEXCOORD4; float fog : TEXCOORD5;\n");
-    if (lerp & 16) { rqs(&s, "  float4 g1 : IPGA; float4 g0 : IPGB; float2 gw : IPGW;\n"); } /* FIX(W265 LINE-GUARD): Lagen fuer den Dreieck-Waechter (GS) */
     rqs(&s, "};\n"
             "float rq_rcp(float x) { return x == 1.0 ? 1.0 : 1.0 / x; }\n"
             "float rq_rcc(float x) { if (x == 1.0) return 1.0; float r = 1.0 / x;\n"
@@ -275,27 +286,18 @@ int rqv_hlsl_ex(const rqv_prog_t *p, int lerp, const rqv_raw_t *raw, char *buf, 
     if (lerp) {
         rqs(&s, "  float4 c0 = mul(i.pos0, mvp0), c1 = mul(i.pos, mvp);\n"
                 "  float ew0 = c0.w, ew1 = c1.w;\n");
-        if (lerp & 16) { rqs(&s, "  o.g0 = c0; o.g1 = c1;\n"); } /* FIX(W265): Strom-Lagen N-1/N (g1 = exakt die Tick-N-Ausgabe) */
-        if (lerp & 4) { /* FIX(W237 LINE-FLICKER2): P2 im RT (Strom w = 1): echte Clip-w aus Strom 3/4 */
-            rqs(&s, "  ew0 *= i.hw0; ew1 *= i.hw1;\n");
-        }
-        if (lerp & 8) { /* interp_hlerp=2: homogener Lerp im Clip-Raum */
-            rqs(&s, "  bool pre = (c0.w == 1.0 && c1.w == 1.0);\n"
+        if (lerp & 4) { /* FIX(W237/W429): P2 im RT (Strom w = 1): echte Clip-w aus Strom 3/4, homogener Lerp im Clip-Raum */
+            rqs(&s, "  ew0 *= i.hw0; ew1 *= i.hw1;\n"
+                    "  bool pre = (c0.w == 1.0 && c1.w == 1.0);\n"
                     "  c0 *= i.hw0; c1 *= i.hw1;\n");
         }
         rqs(&s, "  o.pos = c0 + ip_t * (c1 - c0);\n");
         if ((lerp & 3) == 2) { /* FIX(W224 LINE-FLICKER): w-Wechsel N-1/N -> Tick N */
             rqs(&s, "  if (ew0 * ew1 <= 0.0) { o.pos = c1; }\n");
-            if ((lerp & 4) && !(lerp & 32)) { /* FIX(W237): unplausibler Bildsprung vor der Kamera (Nahebene, Fehlpaarung) -> Tick N; W429 Modus 3 ohne */
-                rqs(&s, "  else if (ew0 > 0.0 && ew1 > 0.0) {\n"
-                        "    float2 n0 = c0.xy / c0.w, n1 = c1.xy / c1.w;\n"
-                        "    if (any(abs(n1 - n0) > 0.5 * (1.0 + max(abs(n0), abs(n1))))) { o.pos = c1; } }\n");
-            }
         }
-        if (lerp & 8) { /* W237: wieder durch w teilen -> gleiche Rasterung (w = 1) wie das Tick-Bild */
+        if (lerp & 4) { /* W237: wieder durch w teilen -> gleiche Rasterung (w = 1) wie das Tick-Bild */
             rqs(&s, "  if (pre) { o.pos = float4(o.pos.xyz / o.pos.w, 1.0); }\n");
         }
-        if (lerp & 16) { rqs(&s, "  o.gw = float2(ew0, ew1);\n"); } /* W265 */
     } else {
         rqs(&s, "  o.pos = mul(i.pos, mvp);\n");
     }
@@ -317,6 +319,19 @@ int rqv_hlsl_ex(const rqv_prog_t *p, int lerp, const rqv_raw_t *raw, char *buf, 
             "  float4 oT0 = float4(0,0,0,1), oT1 = float4(0,0,0,1), oT2 = float4(0,0,0,1), oT3 = float4(0,0,0,1);\n"
             "  float4 c[%u]; [unroll] for (int ci = 0; ci < %u; ci++) { c[ci] = vc[ci]; }\n"
             "  int a0 = 0;\n", nc, nc);
+    if (cmon) { /* W619 R4: Ersatz nur fuer genau die Register, fuer die er berechnet wurde (b6 kann veraltet/leer sein) */
+        unsigned e;
+        for (e = 0; e < 2u; e++) {
+            const unsigned b = e * 8u;
+            rqs(&s, "  %sif ((false", e ? "else " : "");
+            for (k = 0; k < 4u; k++) { if (cms[k] >= 0) { rqs(&s, " || any(cm[%u] != 0)", b + k); } }
+            rqs(&s, ")");
+            for (k = 0; k < 4u; k++) { if (cms[k] >= 0) { rqs(&s, " && all(c[%d] == cm[%u])", cms[k], b + k); } }
+            rqs(&s, ") {");
+            for (k = 0; k < 4u; k++) { if (cms[k] >= 0) { rqs(&s, " c[%d] = cm[%u];", cms[k], b + 4u + k); } }
+            rqs(&s, " }\n");
+        }
+    }
     for (i = 0; i < p->nops; i++) {
         const rqv_op_t *o = &p->ops[i];
         char mb[6];
@@ -373,6 +388,7 @@ int rqv_hlsl_ex(const rqv_prog_t *p, int lerp, const rqv_raw_t *raw, char *buf, 
             "  o.spec = rq_misc.z != 0.0 ? saturate(oD1) : float4(0, 0, 0, 0);\n"
             "  o.t0 = rq_misc.y != 0.0 ? oT0 : float4(i.uv, 0.0, 1.0);\n"
             "  o.t1 = oT1; o.t2 = oT2; o.t3 = oT3;\n"
+            IP_GRAIN_RQ_HLSL /* W678 MONFX-GRAIN: Korn-Versatz je Zwischenbild (gr_st = 0 im Tick-Bild -> unberuehrt) */
             "  float fd = oFog.x, ff = 1.0;\n"
             "  if (rq_fog.x == 1.0) ff = rq_fog.y + fd * rq_fog.z - 1.0;\n"
             "  else if (rq_fog.x == 2.0) ff = rq_fog.y + exp2(fd * rq_fog.z * 16.0) - 1.5;\n"

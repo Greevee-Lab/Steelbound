@@ -5879,6 +5879,98 @@ static void t_hostmig_mem(void)
     }
 }
 
+/* W655 HOSTMIG-CAMP (#183): Host-Wechsel in einer Xbox-Live-Lobby mit laufendem Match. Entscheidung (nie ein Neuaufbau
+ * ueber System-Link-Wege), Ereignis traegt live, die Freigabe-Regel "Mitglied ohne Spielverbindung zum Host" zeigt auf
+ * den neuen Host, ein neuer Host sendet kein zweites lobby_start; lobby_closed trennt weiter alle (Gegenprobe). */
+static void t_hostmig_live(void)
+{
+    static const char peer[] = "{\"t\":\"peer_info\",\"peer\":77,\"pair_nonce\":\"00112233445566778899aabbccddeeff\",\"e2e\":{\"suite\":1,"
+                               "\"pub\":\"9f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0\"},\"account\":12,"
+                               "\"lobby_id\":3,\"pilot\":\"Peer\",\"local_eps\":[]}";
+    static const char state[] = "{\"t\":\"lobby_state\",\"lobby\":{\"id\":3,\"state\":\"started\",\"visibility\":\"live\","
+                                "\"host_migration\":true,\"members\":[{\"client_id\":5,\"pilot\":\"Alpha\",\"host\":true},"
+                                "{\"client_id\":9,\"pilot\":\"Me\",\"host\":false},{\"client_id\":77,\"pilot\":\"Peer\","
+                                "\"host\":false}]}}";
+    const char *d = "";
+    locnet G;
+    loctun_cfg c;
+    loctun_hostmig_ev ev;
+    char out[16384], a[1024];
+    int ok = 1, ls, r;
+    /* Entscheidung (rein): Match/Debriefing -> Mission laeuft weiter + Hinweis danach; ausserhalb -> nur Hinweis; nie
+     * Ablauf/Speicher-Wechsel, unabhaengig von der Rolle; abgebender Host nichts */
+    for (ls = 0; ls <= 0x50; ls++) {
+        r = hm_decide_live(ls, 0, 0, &d);
+        ok = ok && (ls >= 0x4E ? r == HM_ACT_HINT_AFTER && strcmp(d, "loc.hostmig_live_inmatch_d") == 0
+                               : r == HM_ACT_NONE && strcmp(d, "loc.hostmig_live_d") == 0);
+        r = hm_decide_live(ls, 1, 0, &d);
+        ok = ok && r != HM_ACT_PEND && r != HM_ACT_MEM && r != HM_ACT_LEAVE &&
+             (ls >= 0x4E || strcmp(d, "loc.hostmig_live_new_d") == 0);
+        ok = ok && hm_decide_live(ls, 0, 1, &d) == HM_ACT_NONE;
+    }
+    CHECK(ok, "W655: Xbox-Live-Wechsel -> Mission laeuft weiter (Hinweis danach), nie Menue-/Speicher-Neuaufbau");
+    SetEnvironmentVariableA("SB_STEELNET_SPKI", NULL); /* kein Pin -> keine echte Verbindung (nur Einspeisung) */
+    if (!locnet_init(&G, "127.0.0.66", 49600, "none", 10, lg)) {
+        CHECK(0, "W655: Instanz startet");
+        return;
+    }
+    loctun_cfg_default(&c);
+    c.port = 49690;
+    c.proxy_base = 49700;
+    c.live = 1;
+    c.host_mig = 1;
+    strcpy_s(c.lobby, sizeof c.lobby, "127.0.0.1:44996");
+    strcpy_s(c.pilot, sizeof c.pilot, "Me");
+    G.tun = loctun_start(&c, &G, NULL, lg);
+    if (!G.tun) {
+        CHECK(0, "W655: Transport startet");
+        locnet_shutdown(&G);
+        return;
+    }
+    loctun_test_resume(G.tun, 1, 4243, out, sizeof out);
+    loctun_live_mode(G.tun, 1);
+    r = loctun_test_line(G.tun, 9, "{\"t\":\"welcome\",\"v\":2,\"client_id\":9,\"udp_key\":\"aaaaaaaa00000000000000000000000000"
+                         "000000000000000000000000000000\",\"udp_port\":47000,\"pilot\":\"Me\",\"guest\":false,\"relays\":[]}",
+                         out, sizeof out);
+    CHECK(r == 1, "W655: Transport im Xbox-Live-Modus");
+    loctun_test_line(G.tun, 0, state, out, sizeof out);
+    loctun_test_line(G.tun, 0, peer, out, sizeof out);
+    loctun_test_resume(G.tun, 12, 0x7F40014Du, out, sizeof out); /* Verbindung zu c77 steht (vip 127.64.1.77) */
+    loctun_test_resume(G.tun, 14, 0x7F400105u, out, sizeof out); /* beigetreten: Spielverbindung zum Host c5 */
+    loctun_test_resume(G.tun, 4, 0, a, sizeof a);
+    CHECK(w500_num(a, "joined") == 1 && w500_num(a, "links") == 1 && w500_num(a, "phv") == 0x7F400105LL &&
+              w500_num(a, "ph") == 0, "W655: Mitglied einer gestarteten Live-Lobby, Freigabe-Regel zeigt auf den Host c5");
+    /* Host c5 geht im Match (Dienst bewegt den Host, W655-Dienst) -> c77 ist Host */
+    loctun_test_line(G.tun, 0, "{\"t\":\"host_changed\",\"lobby_id\":3,\"host\":77,\"pilot\":\"Peer\",\"old\":5,"
+                     "\"old_pilot\":\"Alpha\",\"reason\":\"left\"}", out, sizeof out);
+    memset(&ev, 0, sizeof ev);
+    CHECK(loctun_hostmig_poll(G.tun, &ev) && ev.live == 1 && ev.me_new == 0 && ev.host_cid == 77 && ev.old_cid == 5,
+          "W655: host_changed in der Live-Lobby -> Ereignis mit live = 1 (Mitspieler)");
+    loctun_test_resume(G.tun, 4, 0, a, sizeof a);
+    CHECK(w500_num(a, "phv") == 0x7F40014DLL && w500_num(a, "pst") == 1 && w500_num(a, "ph") == 0 &&
+              w500_num(a, "joined") == 1 && w500_num(a, "links") == 1 && !strstr(out, "lobby_leave"),
+          "W655: Freigabe-Regel zeigt danach auf den neuen Host c77 (nicht auf den gegangenen), Lobby und Verbindung bleiben");
+    /* naechster Wechsel: dieser Client wird Host, Match laeuft (0x34 gerade gesendet) -> kein zweites lobby_start */
+    InterlockedExchange(&G.st.last34_ms, (LONG)GetTickCount());
+    loctun_test_line(G.tun, 0, "{\"t\":\"host_changed\",\"lobby_id\":3,\"host\":9,\"pilot\":\"Me\",\"old\":77,"
+                     "\"old_pilot\":\"Peer\",\"reason\":\"lost\"}", out, sizeof out);
+    loctun_test_line(G.tun, 0, NULL, a, sizeof a);
+    memset(&ev, 0, sizeof ev);
+    CHECK(loctun_hostmig_poll(G.tun, &ev) && ev.live == 1 && ev.me_new == 1 && ev.reason == 2,
+          "W655: Wechsel auf diesen Client (Host verloren) -> Ereignis live, neuer Host");
+    CHECK(!strstr(out, "lobby_start") && !strstr(a, "lobby_start"), "W655: neuer Host im laufenden Match sendet kein zweites lobby_start");
+    loctun_test_resume(G.tun, 4, 0, a, sizeof a);
+    CHECK(w500_num(a, "ph") == 1 && w500_num(a, "pst") == 1 && w500_num(a, "phv") == 0,
+          "W655: als Host keine Freigabe-Regel (kein Host-Strom noetig)");
+    /* Gegenprobe: lobby_closed (alter Dienst bzw. Lobby vor dem Match) trennt weiter alle Verbindungen */
+    InterlockedExchange(&G.st.last34_ms, 0);
+    loctun_test_line(G.tun, 0, "{\"t\":\"lobby_closed\",\"lobby_id\":3,\"reason\":\"host_left\"}", out, sizeof out);
+    loctun_test_resume(G.tun, 4, 0, a, sizeof a);
+    CHECK(w500_num(a, "links") == 0 && w500_num(a, "joined") == 0,
+          "W655: Gegenprobe lobby_closed -> alle Verbindungen getrennt (so endete #183 fuer die anderen)");
+    locnet_shutdown(&G);
+}
+
 /* W520 HOSTMIG: lobby_state (host_migration, auto_host, suggest, Host) und host_changed -> Ereignis fuer das Spiel genau
  * einmal, Namen bereinigt, ungueltige Zeilen ohne Wirkung; lobby_closed loescht den Zustand. */
 static void t_hostmig(void)
@@ -6399,6 +6491,7 @@ int main(int argc, char **argv)
     t_crashtel(); /* W522 CRASH-TELEMETRY */
     t_netrep(); /* W496 NET-TELEMETRY */
     t_hostmig(); /* W520 HOSTMIG */
+    t_hostmig_live(); /* W655 HOSTMIG-CAMP: Host-Wechsel in Xbox-Live-Lobbys */
     t_hostmig_prog(); /* W520: Neuaufbau-Ablaeufe */
     t_hostmig_mem(); /* W540 HOSTMIG-MEM: Treiber im Lobby-Verteiler */
 

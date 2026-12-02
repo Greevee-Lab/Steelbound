@@ -8,6 +8,7 @@
 #include <stdarg.h>
 #include <string.h>
 #include <stdlib.h>
+#include <signal.h> /* W644: SIGABRT -> Absturzbericht */
 #include <windows.h>
 #include <dbghelp.h>
 #include <intrin.h> /* __readfsdword (SEH-Kette in DIAG NULLCALL) */
@@ -144,12 +145,12 @@ static void crash_report(EXCEPTION_POINTERS *ep, const char *why)
     }
     n = crash_add(n, "cfg: %ux%u window_mode=%d window_hidden=%d win_resize=%d dpi_aware=%d "
                      "fps_limit=%d present_interval=%d vblank_hz=%d interp_fps=%d rt_scale=%d "
-                     "shading=%d aspect_mode=%d audio_live=%d hdr_hybrid=%d (aktiv=%d)\r\n",
+                     "shading=%d aspect_mode=%d audio_live=%d hdr_hybrid aktiv=%d\r\n",
                   g_cfg.width, g_cfg.height, g_cfg.window_mode, g_cfg.window_hidden,
                   g_cfg.win_resize, g_cfg.dpi_aware, g_cfg.fps_limit,
                   g_cfg.present_interval, g_cfg.vblank_hz, g_cfg.interp_fps,
                   g_cfg.rt_scale, g_cfg.shading, g_cfg.aspect_mode, g_cfg.audio_live,
-                  g_cfg.hdr_hybrid, xbe_hdr_hybrid_active());
+                  xbe_hdr_hybrid_active());
     /* letzte Logzeilen (Datei wird ungepuffert geschrieben) */
     if (g_log_path[0]) {
         HANDLE lf = CreateFileA(g_log_path, GENERIC_READ,
@@ -203,7 +204,7 @@ static void crash_report(EXCEPTION_POINTERS *ep, const char *why)
 
 /* DIAG(HDRSWAP,W94): Race-Reproduktion. Erzeugt in den ersten
  * hdr_race_test Sekunden laufend Leer-Threads ueber krnl_CreateThread
- * (wie Audio-Mixer/Spiel-Threads). Im alten Tausch-Pfad (hdr_hybrid=0)
+ * (wie Audio-Mixer/Spiel-Threads). Im alten Tausch-Pfad (vor W94, bzw. wenn der Hybrid-Header scheitert)
  * sieht das Spiel dabei immer wieder die Loader-PE-Bytes. */
 static DWORD WINAPI hdr_race_empty(LPVOID p)
 {
@@ -674,7 +675,7 @@ static void veh_tbl_fix(PEXCEPTION_POINTERS ep, DWORD tls,
                     { /* W321: Seite nicht anlegbar -> Diagnose (erste 8) + FIX(OOB-CMP) */
                         static unsigned nbf;
                         DWORD gle = GetLastError();
-                        unsigned ilen = g_cfg.veh_oob_cmp ? veh_oob_cmp(ep->ContextRecord, rip0) : 0u;
+                        unsigned ilen = veh_oob_cmp(ep->ContextRecord, rip0);
                         if (nbf < 8u) {
                             nbf++;
                             HLOG_W("VEH commit fehlgeschlagen (W321): RIP=0x%X Fault=0x%p qr=%u state=0x%X prot=0x%X type=0x%X "
@@ -946,6 +947,65 @@ static LONG WINAPI last_chance(EXCEPTION_POINTERS *ep)
     hlog_close();
     ExitProcess(1);
     return EXCEPTION_EXECUTE_HANDLER; /* unreachable */
+}
+
+/* W644 CRASH-ALTTAB (GitHub #178): Fatale Fehler der C-Laufzeit (ungueltiger Parameter, reiner virtueller Aufruf,
+ * abort) beendeten den Prozess bisher per __fastfail (0xC0000409) - am VEH und an last_chance vorbei, also ohne
+ * Logzeile und ohne Bericht. Jetzt: Logzeile + Absturzbericht wie bei einer Ausnahme (Kontext dieses Aufrufs),
+ * dann Ende mit Exitcode 3 (CRT-Abbruch, Launcher-Einordnung). Das Verhalten bleibt "Prozess endet". */
+#define CRT_FATAL_EXIT 3u
+static __declspec(noinline) void crt_fatal(const char *what, const char *en, DWORD code, void *at)
+{
+    static volatile LONG once;
+    EXCEPTION_RECORD er;
+    CONTEXT cx;
+    EXCEPTION_POINTERS ep;
+    char why[160];
+    if (InterlockedCompareExchange(&once, (LONG)GetCurrentThreadId(), 0) != 0) {
+        if ((DWORD)once == GetCurrentThreadId()) { TerminateProcess(GetCurrentProcess(), CRT_FATAL_EXIT); } /* Folgefehler im Bericht */
+        for (;;) { Sleep(1000); } /* zweiter Thread waehrend des Berichts: anhalten, bis TerminateProcess greift */
+    }
+    memset(&er, 0, sizeof er);
+    memset(&cx, 0, sizeof cx);
+    RtlCaptureContext(&cx);
+    er.ExceptionCode = code;
+    er.ExceptionFlags = EXCEPTION_NONCONTINUABLE;
+    er.ExceptionAddress = at;
+    ep.ExceptionRecord = &er;
+    ep.ContextRecord = &cx;
+    HLOG_E("FATAL: C-Laufzeit meldet %s (%s, Aufrufer 0x%p, Thread T%04lx) - Bericht, Abbruch", what, en, at,
+           GetCurrentThreadId());
+    _snprintf_s(why, sizeof why, _TRUNCATE, "fatal C runtime error: %s", en); /* Bericht (info.txt) englisch */
+    crash_report(&ep, why);
+    hlog_close();
+    TerminateProcess(GetCurrentProcess(), CRT_FATAL_EXIT);
+}
+
+static void __cdecl crt_invalid_param(const wchar_t *expr, const wchar_t *func, const wchar_t *file, unsigned line,
+                                      uintptr_t res)
+{
+    (void)expr; (void)func; (void)file; (void)line; (void)res;
+    crt_fatal("ungueltiger Parameter", "invalid parameter", 0xC0000417u /* STATUS_INVALID_CRUNTIME_PARAMETER */,
+              _ReturnAddress());
+}
+
+static void __cdecl crt_purecall(void)
+{
+    crt_fatal("reiner virtueller Aufruf", "pure virtual call", 0xC0000409u, _ReturnAddress());
+}
+
+static void __cdecl crt_sigabrt(int sig)
+{
+    (void)sig;
+    crt_fatal("abort()", "abort()", 0x40000015u /* STATUS_FATAL_APP_EXIT */, _ReturnAddress());
+}
+
+static void crt_fatal_install(void)
+{
+    _set_invalid_parameter_handler(crt_invalid_param);
+    _set_purecall_handler(crt_purecall);
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT); /* kein Meldungsfenster, kein __fastfail */
+    signal(SIGABRT, crt_sigabrt);
 }
 
 /* W339 SEC-A3 "Absturz = Ende" (SECURITY.md §6.6 Punkt 3): Im LoC-Netzspiel darf eine Ausnahme im Gastcode nie an
@@ -1272,7 +1332,7 @@ static void wd_holder_stacks(void)
 /* DIAG(VR-FIX3,W183): Stack eines Host-Threads (VR-Thread steht ausserhalb eines
  * OpenXR-Aufrufs). Nur Suspendieren + CONTEXT + Stack-Kopie, Symbolisieren danach
  * (wie wd_holder_stacks). Aufruf aus dem Watchdog. */
-void sb_wd_thread_stack(unsigned long tid, const char *label)
+static void wd_thread_stack_tag(unsigned long tid, const char *tag, const char *label)
 {
     HANDLE h;
     CONTEXT cx;
@@ -1280,7 +1340,7 @@ void sb_wd_thread_stack(unsigned long tid, const char *label)
     STACKFRAME64 sf;
     int di, ok = 0;
     h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, tid);
-    if (!h) { HLOG_W("DIAG(VR-FIX3): %s T%04x - OpenThread scheitert", label, (unsigned)(tid & 0xFFFFu)); return; }
+    if (!h) { HLOG_W("%s: %s T%04x - OpenThread scheitert", tag, label, (unsigned)(tid & 0xFFFFu)); return; }
     if (!wd_snap) { wd_snap = (unsigned char *)VirtualAlloc(NULL, WD_SNAP_MAX, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); }
     wd_sym_init();
     wd_snap_n = 0;
@@ -1327,15 +1387,36 @@ void sb_wd_thread_stack(unsigned long tid, const char *label)
             si->SizeOfStruct = sizeof(SYMBOL_INFO);
             si->MaxNameLen = 64;
             if (SymFromAddr(GetCurrentProcess(), sf.AddrPC.Offset, &disp, si)) {
-                HLOG_W("DIAG(VR-FIX3): %s T%04x #%d: 0x%08X %s!%s+0x%X", label, (unsigned)(tid & 0xFFFFu), di,
+                HLOG_W("%s: %s T%04x #%d: 0x%08X %s!%s+0x%X", tag, label, (unsigned)(tid & 0xFFFFu), di,
                        (unsigned)sf.AddrPC.Offset, bn, si->Name, (unsigned)disp);
             } else {
-                HLOG_W("DIAG(VR-FIX3): %s T%04x #%d: 0x%08X %s", label, (unsigned)(tid & 0xFFFFu), di,
+                HLOG_W("%s: %s T%04x #%d: 0x%08X %s", tag, label, (unsigned)(tid & 0xFFFFu), di,
                        (unsigned)sf.AddrPC.Offset, bn);
             }
         }
     }
     CloseHandle(h);
+}
+
+void sb_wd_thread_stack(unsigned long tid, const char *label)
+{
+    wd_thread_stack_tag(tid, "DIAG(VR-FIX3)", label);
+}
+
+/* W644 CRASH-ALTTAB (GitHub #178): Stacks der Host-Threads mit Fenster-/Bildbezug ins Log - UI-Thread (Fenster-
+ * Nachrichten, Alt+Tab/Minimieren) und Present-Takt. Bisher sahen STALL-Forensik und Haenger-Bericht nur Xbox-Threads
+ * und Sperr-Halter; ein haengendes Fenster blieb ohne Ort. Aufruf aus dem Watchdog (STALL) bzw. hang_report. */
+HWND sb_render_hwnd(void); /* d3d11_render.c */
+void sb_wd_host_stacks(const char *why)
+{
+    extern volatile DWORD g_pd_tid;
+    HWND w = sb_render_hwnd();
+    DWORD ui = w ? GetWindowThreadProcessId(w, NULL) : 0, pd = g_pd_tid, me = GetCurrentThreadId();
+    HLOG_W("DIAG(W644): Host-Threads (%s): UI-Thread T%04x, Fenster %s%s, Present-Takt T%04x", why ? why : "?",
+           (unsigned)(ui & 0xFFFFu), !w ? "fehlt" : IsHungAppWindow(w) ? "reagiert nicht (Windows)" : "reagiert",
+           w && IsIconic(w) ? ", minimiert" : "", (unsigned)(pd & 0xFFFFu));
+    if (ui && ui != me) { wd_thread_stack_tag(ui, "DIAG(W644)", "UI-Thread"); }
+    if (pd && pd != ui && pd != me) { wd_thread_stack_tag(pd, "DIAG(W644)", "Present-Takt"); }
 }
 
 /* W145: Test-Export fuer die Mock-Runtime (SB_VR_MOCK_BLOCK=n, "Compositor
@@ -1345,12 +1426,64 @@ unsigned sb_test_frame_count(void)
     return hooks_frame_count();
 }
 
+/* W644 CRASH-ALTTAB (GitHub #178): Frueh-Forensik bei ploetzlichem Stillstand. Im Nutzerlog standen die Spiel-Threads
+ * still und ~4 s spaeter war der Prozess weg - die STALL-Forensik unten greift erst 5-10 s nach dem letzten Bild (ein
+ * Takt von 5 s ohne neues Bild). Hier: je Sekunde pruefen; liefen die Bilder davor >= 10 s stetig und kommt seit 3 s
+ * kein neues (nicht pausiert, keine bekannte Lade-Pause), einmal je Stillstand die Stacks aller Spiel-Threads und der
+ * Host-Threads mit Fenster-/Bildbezug ins Log (Kopie des Stacks, Symbolisieren nach dem Fortsetzen). Hoechstens zwei
+ * Mal je Prozess, mindestens 60 s Abstand. Nur Diagnose, kein Eingriff. */
+static void wd_early_stall(void)
+{
+    extern volatile LONG g_sb_paused;
+    extern int krnl_xb_thread_count(void);
+    extern int krnl_xb_thread_get(int, void **, unsigned *);
+    static unsigned last_f;
+    static ULONGLONG t_change, t_run0, t_last_rep;
+    static int reported, n_rep;
+    ULONGLONG now = GetTickCount64();
+    unsigned f = hooks_frame_count();
+    int i, n;
+    if (f != last_f || g_sb_paused) {
+        if (!t_run0 || reported || g_sb_paused) { t_run0 = now; }
+        last_f = f;
+        t_change = now;
+        reported = 0;
+        return;
+    }
+    if (reported || n_rep >= 2 || !t_change || now - t_change < 3000u || t_change - t_run0 < 10000u ||
+        (t_last_rep && now - t_last_rep < 60000u)) {
+        return;
+    }
+    if (g_cfg.stall_loadpause && w32_main_in_audiopoll()) { return; } /* W32: bekannte Lade-Pause (SB) */
+    reported = 1;
+    n_rep++;
+    t_last_rep = now;
+    HLOG_W("watchdog: STILLSTAND seit %.1f s (Frames=%u, davor %.0f s stetig) - Frueh-Forensik #%d (W644)",
+           (double)(now - t_change) / 1000.0, f, (double)(t_change - t_run0) / 1000.0, n_rep);
+    sb_wd_host_stacks("Stillstand");
+    n = krnl_xb_thread_count();
+    for (i = 0; i < n; i++) {
+        void *h = NULL;
+        unsigned rt = 0;
+        char lb[48];
+        DWORD tid;
+        if (!krnl_xb_thread_get(i, &h, &rt) || !h || (tid = GetThreadId((HANDLE)h)) == 0) { continue; }
+        _snprintf_s(lb, sizeof lb, _TRUNCATE, "Spiel-Thread %d (start 0x%X)", i, rt);
+        wd_thread_stack_tag(tid, "DIAG(W644)", lb);
+    }
+    hlog_flush();
+}
+
 static DWORD WINAPI watchdog(LPVOID unused)
 {
     int waited = 0;
     (void)unused;
     for (;;) {
-        Sleep(5000);
+        int sub;
+        for (sub = 0; sub < 5; sub++) { /* W644: 5 s Takt wie bisher, dazwischen je Sekunde die Frueh-Forensik */
+            Sleep(1000);
+            wd_early_stall();
+        }
         waited += 5;
         InterlockedExchange(&g_wd_waited, waited); /* W186 */
         HLOG_I("watchdog: %.0fs, Frames=%u", (double)waited, hooks_frame_count());
@@ -1386,6 +1519,7 @@ static DWORD WINAPI watchdog(LPVOID unused)
                     krnl_lock_diag(); /* DIAG(SUSPSAFE): Sperren-Owner beim STALL */
                     if (g_sba_loc) { extern void loc_rb_stall_diag(void); loc_rb_stall_diag(); } /* W411 */
                     wd_holder_stacks(); /* W145 DIAG(LOADLOCK): Stack fremder Halter (VR/Takt) */
+                    sb_wd_host_stacks("STALL"); /* W644: UI-Thread + Present-Takt */
                 }
                 if (!loadpause && stall_n <= 6) {
                     for (i = 0; i < n; i++) {
@@ -1910,6 +2044,7 @@ __declspec(dllexport) void __stdcall sb_emulate(void)
     AddVectoredExceptionHandler(1, veh);
     AddVectoredExceptionHandler(0, loc_netcrash_veh); /* W339: letzter VEH, wirkt nur im LoC-Netzspiel */
     SetUnhandledExceptionFilter(last_chance);
+    crt_fatal_install(); /* W644: CRT-Abbrueche mit Bericht statt stummem __fastfail */
     if (g_cfg.game_image[0]) { /* W384 (GH #52): .xbe-Datei/entpackter Ordner als game_image */
         char d[512], x[512];
         if (emu_image_as_folder(g_cfg.game_image, d, sizeof d, x, sizeof x)) {
@@ -2002,11 +2137,7 @@ __declspec(dllexport) void __stdcall sb_emulate(void)
         ExitProcess(1);
     }
     /* FIX(HDRSWAP,W94): PE+XBE-Hybrid-Header statt Tausch je CreateThread. */
-    if (g_cfg.hdr_hybrid) {
-        xbe_hdr_hybrid(&img);
-    } else {
-        HLOG_I("HDRSWAP: hdr_hybrid=0 -> alter Header-Tausch je CreateThread");
-    }
+    xbe_hdr_hybrid(&img);
     /* Dateipuffer NICHT freigeben: XeLoadSection braucht ihn (M1). */
 
     krnl_init(&img);

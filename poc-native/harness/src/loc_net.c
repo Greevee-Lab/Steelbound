@@ -667,6 +667,26 @@ void loc_net_test_rearm(void)
     s_tst_con0 = g_ln.st.connects;
 }
 
+/* W643 (Solo-Test): Mission laeuft = Spieltick [0x3070F4] hat sich in der letzten Sekunde geaendert (steht in Lobby und
+ * Menues). Allein im System Link (Solo) sendet das Spiel keinen 0x34-Rahmen ueber das Netz - ohne dieses Merkmal
+ * blieben Pfeil hoch/runter die ganze Mission beim Menue-Pad (Zielhebel y fest, W297). */
+static int ln_tick_running(DWORD now)
+{
+    static volatile LONG s_tk, s_tk_ms;
+    LONG tk = 0, at;
+    __try {
+        tk = (LONG)*(volatile const u32 *)(uintptr_t)0x3070F4u;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+    if (tk != s_tk) {
+        InterlockedExchange(&s_tk, tk);
+        InterlockedExchange(&s_tk_ms, tk ? (LONG)(now | 1u) : 0);
+    }
+    at = s_tk_ms;
+    return at && (LONG)(now - (DWORD)at) < 1000;
+}
+
 int loc_net_test_state(long *accepts, long *connects, int out, unsigned typ)
 {
     if (!g_ln.ready) {
@@ -677,9 +697,11 @@ int loc_net_test_state(long *accepts, long *connects, int out, unsigned typ)
     if (typ < 256) {
         return (g_ln.st.typ_seen[out ? 1 : 0][typ >> 5] >> (typ & 31)) & 1 ? 2 : 1;
     }
-    if (typ == 512) { /* Lockstep aktiv: eigener 0x34-Rahmen in der letzten Sekunde gesendet */
+    if (typ == 512) { /* Lockstep aktiv: eigener 0x34-Rahmen bzw. (W643) Spieltick in der letzten Sekunde */
         LONG t = g_ln.st.last34_ms;
-        return (t && (LONG)(GetTickCount() - (DWORD)t) < 1000) ? 3 : 1;
+        DWORD now = GetTickCount();
+        if (t && (LONG)(now - (DWORD)t) < 1000) return 3;
+        return ln_tick_running(now) ? 3 : 1;
     }
     return 1;
 }
@@ -1318,6 +1340,7 @@ int loc_net_hostmig_poll(loc_hostmig_ev *ev)
     strcpy_s(ev->host, sizeof ev->host, e.host);
     strcpy_s(ev->old, sizeof ev->old, e.old);
     ev->rules_seq = e.rules_seq; /* W540 */
+    ev->live = e.live;           /* W655 */
     return 1;
 }
 int loc_net_hostmig_info(int *mig, int *autoh, int *sugg_me, int *am_host)

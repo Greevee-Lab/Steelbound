@@ -158,6 +158,11 @@ int loclive_proc_ids(uint32_t proc, const uint32_t **ids);
 int loclive_kind(const loclive_attr *a, int n);
 /* JSON-Liste [[id,wert],...] (Strings UTF-8, JSON-maskiert; is_null -> null). Laenge oder -1 (zu klein). */
 int loclive_attrs_json(const loclive_attr *a, int n, char *out, int cap);
+/* W655 HOSTMIG-CAMP: Anfrage live_create ohne ref/vip (die setzt der Transport). kind 2 = Chatraum, sonst Match; slots
+ * in der Reihenfolge des Dienstes (oeffentlich belegt/offen, privat belegt/offen); attrs = loclive_attrs_json;
+ * host_mig = 1 -> "host_migration":true (Lobby darf ihren Host im laufenden Match wechseln, Schalter
+ * loc_host_migration; ein aelterer Dienst ignoriert das Feld). Laenge oder -1 (Puffer zu klein). */
+int loclive_create_json(int kind, const uint32_t slots[4], const char *attrs, int host_mig, char *out, int cap);
 /* XNKEY im Suchergebnis: oeffentlicher Platzhalter "SBLIVEK" + 0 + XNKID (der echte Schluessel geht nur an
  * Eigentuemer/Mitglieder; das XNet-HLE prueft keine Schluessel, Spielverkehr ist SBT2-verschluesselt). */
 void loclive_key_placeholder(const uint8_t sid[8], uint8_t key[16]);

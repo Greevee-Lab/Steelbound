@@ -280,7 +280,7 @@ u32 __stdcall hook_GPU_readywait2(void)
  * Host-Takt (~GHz), das Spiel teilt durch Xbox-733,5 MHz (0x191250) -> alle
  * RDTSC/733-Nutzer (Film-Player 0x046xxx, Bink, Frame-Loop 0x0E2xxx) liefen
  * ~4,8x zu schnell (45-s-Filmabbruch: Bink-Timer erreicht 182 s nach 45 s).
- * Mit tsc_freq=1 melden wir die echte Host-Frequenz (alle 1x, Xbox-treu). */
+ * Wir melden die echte Host-Frequenz (alle 1x, Xbox-treu). */
 static uint64_t g_tsc_hz;
 
 static void w22_tsc_calibrate(void)
@@ -309,14 +309,6 @@ static void w22_tsc_calibrate(void)
 
 u32 __stdcall hook_PerfFrequency(u32 out)
 {
-    if (!g_cfg.tsc_freq) {
-        /* alt: Xbox-733,5 MHz (RDTSC-Nutzer laufen ~4,8x schnell) */
-        if (out) {
-            *(u32 *)(uintptr_t)out = 733500005u;
-            *(u32 *)(uintptr_t)(out + 4) = 0;
-        }
-        return 1;
-    }
     w22_tsc_calibrate();
     if (out) {
         *(u32 *)(uintptr_t)out = (u32)(g_tsc_hz & 0xFFFFFFFFu);
@@ -459,7 +451,7 @@ void sb_timing_speed_tick(void)
     dt = (double)(t - s_sp.t0) / 1000.0;
     rq = dt > 0.5 ? dq / dt : 1.0;
     if (g_cfg.speed_test_qpc > 0) { rq *= (double)g_cfg.speed_test_qpc / 100.0; } /* TEST: falsche QPC-Rate vorspielen */
-    if (g_tsc_hz && g_cfg.tsc_freq) { rtsc = ((double)(__rdtsc() - s_sp.tsc0) / (double)g_tsc_hz) / dq; }
+    if (g_tsc_hz) { rtsc = ((double)(__rdtsc() - s_sp.tsc0) / (double)g_tsc_hz) / dq; }
     fr = g_frames - s_sp.f0;
     fps = (double)fr / dq;
     if (inm && s_sp.cd0 > cd) {

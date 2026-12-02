@@ -4,6 +4,7 @@
  * D3D11-Draw). Schnitt fuer FPS-INTERP: hier entsteht jeder Draw, Present/
  * Backbuffer bleiben in d3d11_render.c. W68 SPLIT: 1:1 aus d3d11_render.c. */
 #include "render_int.h"
+#include "render_aa.h" /* W592 EDGE-AA */
 #include "sb_profile.h" /* W229 SBA() */
 #include "loc_render.h" /* W285 LOC-RENDER */
 #include "render_fx_rem.h" /* W133 REM-FX */
@@ -12,7 +13,9 @@
 #include "render_qa.h"
 #include <math.h> /* W561 DIAG fmaxf/fabsf */
 #include "sb_texhealth.h" /* W315 */
+#include "render_fbclip.h" /* W657 rhw_fbclip */
 #include "render_vsh.h" /* W518b rqv_ui2d_fullbleed_x */
+#include "sb_view.h" /* W595 VIEW-DIST */
 
 /* ---------- Immediate-Mode (Xbox Begin/End, M2b-Geometrie) ----------
  * Semantik (Cxbx XbVertexBuffer.cpp): Register -1 (VERTEX) -> Slot 0
@@ -99,9 +102,10 @@ void sb_render_im_color(unsigned reg, unsigned color)
 void sb_render_im_end_nolock(void)
 {
     g_submit_vb = 0; /* DIAG(MOVIE): IM-Pfad */
-    if (g_cfg.rtt_rb_sync == 2) { /* W215: Zellenkarte zusaetzlich auf der CPU rastern */
+    if (g_cfg.rtt_rb_sync == 2) { /* W215: Zellenkarte zusaetzlich auf der CPU rastern (W614: Versatz dort in Festkomma) */
         sb_rtt_rbc_im(g_im_prim, &g_im_buf[0][0][0], (unsigned)g_im_nverts, IM_SLOTS, g_im_col_last);
     }
+    sb_viewmap_im(&g_im_buf[0][0][0], (unsigned)g_im_nverts, IM_SLOTS); /* W614: Kartenversatz fuer die GPU (sonst ohne Wirkung) */
     sb_im_submit();
     /* FIX(EDGE,W64): End() schliesst den Batch (Xbox/cxbx: nach End ist kein
      * Vertex mehr offen). Ohne Reset blieb g_im_nverts stehen; der naechste
@@ -109,7 +113,7 @@ void sb_render_im_end_nolock(void)
      * State erneut ("Interleave-Flush", sb_render_vb_draw). Mission: Wash-Quad
      * FUN_000174d0 (0..256 px, fuer RT41) wurde mit Face-VS AB7D8B1 + S40 auf
      * den Backbuffer wiederholt -> Riesen-Quad oben rechts (Hor+-Rand hell). */
-    if (g_cfg.im_end_reset) { g_im_nverts = 0; }
+    g_im_nverts = 0;
 }
 
 /* A6 ctx_lock: IM-Submit unter Context-Lock (Rumpf in _nolock). */
@@ -284,13 +288,12 @@ static void sb_vb_uv(float out[2], const unsigned char *v,
          * /(w,h) macht der lin_tex_rect-Pfad in sb_im_submit. Alt (/32767)
          * ergab UV 0..0.016 -> jede Face sampelte eine Ecke (Einfarbflaeche,
          * "Mitte leer", W38-R1/W58). */
-        if (g_cfg.short2_raw) {
-            const short *s = (const short *)(v + f->off);
-            out[0] = (float)s[0];
-            out[1] = (float)s[1];
-            break;
-        }
-        /* fall through: alt wie NORMSHORT2 */
+    {
+        const short *s = (const short *)(v + f->off);
+        out[0] = (float)s[0];
+        out[1] = (float)s[1];
+        break;
+    }
     case 0x21u: { /* NORMSHORT2 */
         const short *s = (const short *)(v + f->off);
         out[0] = (float)s[0] / 32767.0f;
@@ -531,12 +534,12 @@ static void sb_mat4_mul(float out[16], const float a[16], const float b[16])
 /* FIX(WORLDVIEW,W65): 1 = aktueller Pixel-Shader liest Textur-Stufe 0 nicht
  * (D3DPIXELSHADERDEF.PSTextureModes, Bits 0-4 = Stufe 0, 0 = NONE). PS-Handle
  * = Struct mit Zeiger auf die Definition an +8 (TEX3D-Dump: raw[2]),
- * PSTextureModes an Def+0xD8. Ohne PS (Fixed Function), unlesbar oder
- * Schalter aus -> 0 (alter Pfad: Stage-0-Textur wird gesampelt). */
+ * PSTextureModes an Def+0xD8. Ohne PS (Fixed Function) oder unlesbar
+ * -> 0 (Stage-0-Textur wird gesampelt). */
 static int ps_stage0_none(void)
 {
     int none = 0;
-    if (!g_cfg.ps_texmode || !g_im_pshader) { return 0; }
+    if (!g_im_pshader) { return 0; }
     __try {
         unsigned base = g_im_pshader & ~1u;
         unsigned pdef = *(unsigned *)(uintptr_t)(base + 8u);
@@ -607,19 +610,52 @@ static int rtt_self_sample(void)
     return (g_rtt_bound == i) ? 1 : 0;
 }
 
-/* SIDESMEAR: Clip an/aus (nur um den Draw, stellt exakt wieder her). */
-static void sb_selfclip_begin(void)
+/* SIDESMEAR: Clip an/aus (nur um den Draw, stellt exakt wieder her).
+ * rc = NULL: Aspect-Box (Selbst-Sampling), sonst das uebergebene Rechteck (W657 rhw_fbclip). */
+static void sb_selfclip_begin(const D3D11_RECT *rcin)
 {
     unsigned bx, by, bw, bh;
     D3D11_RECT rc;
     if (!g_rs_scis) { return; }
-    sb_aspect_box(&bx, &by, &bw, &bh);
+    if (rcin) {
+        rc = *rcin;
+    } else {
+        sb_aspect_box(&bx, &by, &bw, &bh);
+        rc.left = (LONG)bx; rc.top = (LONG)by;
+        rc.right = (LONG)(bx + bw); rc.bottom = (LONG)(by + bh);
+    }
     sb_ctx_enter();
     ID3D11DeviceContext_RSSetState(g_ctx, g_rs_scis);
-    rc.left = (LONG)bx; rc.top = (LONG)by;
-    rc.right = (LONG)(bx + bw); rc.bottom = (LONG)(by + bh);
     ID3D11DeviceContext_RSSetScissorRects(g_ctx, 1, &rc);
     sb_ctx_leave();
+}
+
+/* W657 FIX(ISSUE191) rhw_fbclip: 2D-Draw (RHW) mit Vertices ausserhalb des Xbox-Framebuffers auf dessen Bild unter
+ * der fertigen 2D-MVP clippen (inkl. Cockpit-Zoom W191, LoC-Komposition); Rechnung + Begruendung render_fbclip.h.
+ * Draws ganz im Framebuffer bleiben unberuehrt (kein Zustandswechsel). 1 = Clip noetig, rc gesetzt. */
+static unsigned g_fbclip_n;
+static int rhw_fbclip_rect(const float *mvp, const float *pb, size_t pst, unsigned n, float vw, float vh,
+                           D3D11_RECT *rc)
+{
+    float mnx = 1e30f, mxx = -1e30f, mny = 1e30f, mxy = -1e30f;
+    long r[4];
+    unsigned q;
+    if (!pb || !n) { return 0; }
+    for (q = 0; q < n; q++) {
+        const float *p = pb + (size_t)q * pst; /* pst in floats (wie IMPOS) */
+        if (p[0] < mnx) { mnx = p[0]; }
+        if (p[0] > mxx) { mxx = p[0]; }
+        if (p[1] < mny) { mny = p[1]; }
+        if (p[1] > mxy) { mxy = p[1]; }
+    }
+    if (!sb_fbclip_calc(mvp, mnx, mxx, mny, mxy, vw, vh, g_bb_w, g_bb_h, r)) { return 0; }
+    rc->left = (LONG)r[0]; rc->top = (LONG)r[1]; rc->right = (LONG)r[2]; rc->bottom = (LONG)r[3];
+    g_fbclip_n++;
+    if (g_fbclip_n <= 4u || (g_fbclip_n % 5000u) == 0u) {
+        HLOG_I("RHW fbclip #%u (W657): f=%u x=%.1f..%.1f y=%.1f..%.1f (Xbox %gx%g) -> Scissor %ld,%ld-%ld,%ld", g_fbclip_n,
+               g_present_no, mnx, mxx, mny, mxy, vw, vh, r[0], r[1], r[2], r[3]);
+    }
+    return 1;
 }
 static void sb_selfclip_end(void)
 {
@@ -943,11 +979,8 @@ static void im_fast_check_decode(unsigned n)
         int zero_fb = (c[3] == 0.0f && c[0] == 0.0f && c[1] == 0.0f && c[2] == 0.0f);
         float cc[4];
         memcpy(r.pos, g_im_buf[i][0], 16);
-        if (g_cfg.im_zero_explicit && g_im_col_written) { zero_fb = 0; }
+        if (g_im_col_written) { zero_fb = 0; }
         memcpy(cc, g_imf[i].col, 16);
-        if (!g_cfg.im_zero_explicit && cc[3] == 0.0f && cc[0] == 0.0f && cc[1] == 0.0f && cc[2] == 0.0f) {
-            cc[0] = cc[1] = cc[2] = cc[3] = 1.0f; /* = Fast-Fallback in sb_im_submit_body */
-        }
         if (zero_fb) { r.col[0] = r.col[1] = r.col[2] = r.col[3] = 1.0f; } else { memcpy(r.col, c, 16); }
         r.uv[0] = g_im_buf[i][uvs][0]; r.uv[1] = g_im_buf[i][uvs][1];
         if (memcmp(r.pos, g_imf[i].pos, 16) || memcmp(r.col, cc, 16) || memcmp(r.uv, g_imf[i].uv, 8)) { bad++; }
@@ -1245,13 +1278,15 @@ static void sb_im_submit_body(void)
     unsigned sbon = 0, sbs = 5, sbd = 6; /* W2B-FIX Blend-Save */
     int vsh_em = 0, vsh_p2bb = 0; /* VSH2D: 0 = alter Pfad, 1 = P1, 2 = P2 */
     int self_clip = 0; /* SIDESMEAR: 1 = diesen Draw auf Aspect-Box clippen */
+    float fb_vw = 0.0f, fb_vh = 0.0f; /* W657 rhw_fbclip: Xbox-Framebuffer dieses 2D-Draws (0 = kein Box-2D) */
+    D3D11_RECT fb_rc;
     const vsh_prog_t *vsh_p = NULL;
     float vsh_mat[4][4]; float vsh_zadd[4];
     unsigned stride = sizeof(im_vertex_t), offset = 0;
     unsigned ip_raw = 0, ip_tex = 0; /* FPS-INTERP (W69): Eingangs-Hash, has_tex */
     ID3D11Buffer *ip_vb = NULL;      /* FPS-INTERP (W69): Tick-VB statt IM-Ring */
     ID3D11ShaderResourceView *rq_srv0 = NULL; /* RENDER-QA (W77) */
-    unsigned imcbd[17]; int cb_slot = -1; /* W253 DRAW-OPT im_cb_ring */
+    unsigned imcbd[20]; int cb_slot = -1; /* W253 DRAW-OPT im_cb_ring; W678: 80 Byte, Korn-Felder @68..@79 = 0 (Tick-Bild) */
     unsigned ibf = 0xFFFFFFFFu, nvb; /* W264 DRAW-OPT2: Indexpuffer-Abschnitt (0xFFFFFFFF = Liste auf der CPU), Vertices im VB */
     HRESULT hr;
     /* PERF(IM-PERF,W99): fast = VB-Draw kompakt in g_imf (Positionen dort,
@@ -1265,6 +1300,7 @@ static void sb_im_submit_body(void)
     int xw_on = 0; ID3D11RasterizerState *xw_saved = NULL; /* W240 FX-EXPERIMENTAL: Drahtgitter */
     ID3D11GeometryShader *lgs = NULL; /* FIX(ISSUE-EMP,W352) line_scale: Linien-Band in skalierten Spiel-RTs */
     int vq_zskip = 0; /* FIX(SB-SUN-WHITEOUT,W477) vis_zfar: Testpunkt hinter der hinteren Ebene nicht zeichnen */
+    ID3D11RenderTargetView *aad_r = NULL; ID3D11DepthStencilView *aad_d = NULL; ID3D11Resource *aad_t = NULL; /* W642 */
 #define IMPOS(i) (pb + (size_t)(i) * pst)
 #define IMP_MARK(k) do { if (RQP_FULL || g_iml_on) { long long t_ = rq_qpc(); if (RQP_FULL) { g_imp_q[k] += t_ - imq; } g_iml_ph[k] += t_ - imq; imq = t_; } } while (0)
     if (!g_dev || n == 0) {
@@ -1310,6 +1346,10 @@ static void sb_im_submit_body(void)
                    g_cfg.rtt_selfcopy ? " (Kopie, Ziel bleibt)" : self_clip ? " (clip)" : " (alt: Vollbild)");
         }
     }
+    if (g_cfg.loc_raindiag) { /* DIAG(W642/W669) loc_raindiag: Linsen-Draws der Regentropfen zaehlen (LoC und SB) */
+        extern void loc_raindiag_draw(unsigned, unsigned, unsigned, int, int);
+        loc_raindiag_draw(sb_tex_xptr(), g_im_prim, n, rtt_self_sample(), g_rtt_bound);
+    }
     /* RTT-Zaehler steht nach Draw (s.u., nur ausgefuehrte Draws). */
     g_fix_blend = 0;
     g_rtt_selfread = -1; /* W106 rtt_selfcopy: Lese-Markierung je Draw */
@@ -1322,7 +1362,7 @@ static void sb_im_submit_body(void)
     /* RENDER-QA (W77): Shading-Pfad - Eingaenge vor allen Positions-
      * Umrechnungen packen (shading=0: g_rq_active bleibt 0). */
     g_rq_active = 0;
-    if (g_cfg.dlg_text_upload) { rq_text_flush(); } /* FIX(DLGTEXT): CPU-Text einmal hochladen */
+    rq_text_flush(); /* FIX(DLGTEXT): CPU-Text einmal hochladen */
     if (g_cfg.shading) {
         long long q0 = RQP_FULL ? rq_qpc() : 0;
         rq_begin(g_submit_vb ? (g_rq_vb_ok ? (const float (*)[16][4])rq_vb_vin() : NULL)
@@ -1364,7 +1404,7 @@ static void sb_im_submit_body(void)
                * rechten Menuerand (Hilfeleiste, Spielerzeilen) endeten 48 Einheiten vor ihrem Platz, rechts blieb ein
                * schwarzer Streifen (GitHub #137). Jetzt wie die Xbox: x = (v0.x*cS.x + cO.x) / Supersampling,
                * y = v0.y*cS.y + cO.y. Nur IM-Draws (SetVertexData*, eigener Puffer je Draw), Werte plausibel. */
-              if (wide && g_cfg.loc_ui2d_xform && !g_submit_vb && !fast) {
+              if (wide && !g_submit_vb && !fast) {
                   float cs[4], co[4];
                   if (vsh_read_ui2d(up, cs, co) && cs[0] > 0.25f && cs[0] < 16.0f && cs[1] > 0.25f && cs[1] < 16.0f &&
                       co[0] > -4096.0f && co[0] < 4096.0f && co[1] > -4096.0f && co[1] < 4096.0f) {
@@ -1394,7 +1434,7 @@ static void sb_im_submit_body(void)
     if (g_im_force3d) { rhw = 0; } /* VB: FLOAT3/4 -> 3D */
     /* VSH2D (W38): P1/P2-Programme emulieren (exakte oPos statt Heuristik).
      * Matrixfehler -> alter Pfad (kein degenerierter Draw). */
-    if (g_cfg.vsh_emul && g_im_shader) {
+    if (g_im_shader) {
         vsh_p = vsh_program(g_im_shader);
         if (vsh_p && vsh_p->kind == 1) { vsh_em = 1; }
         else if (vsh_p && vsh_p->kind == 2 && vsh_read_mat(vsh_p, vsh_mat, vsh_zadd)) { vsh_em = 2; }
@@ -1402,6 +1442,7 @@ static void sb_im_submit_body(void)
          * Pixelbereich, der alte Pfad nahm sie als Bildschirmpixel (Ecke oben links). Nur IM-Draws mit rhw. */
         else if (vsh_p && vsh_p->p2x && rhw && !g_submit_vb && g_sba_loc && g_cfg.loc_fx_zadd &&
                  vsh_read_mat(vsh_p, vsh_mat, vsh_zadd)) { vsh_em = 2; }
+        if (vsh_em == 2) { sb_view_zclip(vsh_mat, vsh_zadd); } /* W595 VIEW-DIST: Himmelskuppel an der Original-Fernebene */
         /* DIAG(W567 LOC-MONFX, #151) loc_lampdiag>=2: dieselben Sprites je Ziel (Backbuffer/Haupt-RT/Untermonitor-RT) zaehlen */
         if (vsh_p && vsh_p->p2x && rhw && !g_submit_vb && g_sba_loc && g_cfg.loc_lampdiag >= 2) {
             extern void loc_lampdiag_p2x(int rt, unsigned w, unsigned h, int exact);
@@ -1637,7 +1678,7 @@ static void sb_im_submit_body(void)
              * 640er-Raum; die Backbuffer-Kopie bleibt nach der Komposition (P1-Quad 0..1440) oft als Textur
              * gebunden, auch fuer die folgenden Kaesten ohne Textur (WEAPON SETTING) -> diese sassen sonst im
              * 1440er-Raum auf halber Breite links. Nur LoC; SB ohne Wirkung. */
-            if (loc_comp && g_cfg.loc_ui2d_bbtex && g_im_shader >= 0x10000u) {
+            if (loc_comp && g_im_shader >= 0x10000u) {
                 const vsh_prog_t *ub = vsh_program(g_im_shader);
                 if (ub && ub->ui2d) {
                     static unsigned nub;
@@ -1667,6 +1708,7 @@ static void sb_im_submit_body(void)
                 }
                 if (mnx <= 1.0f && mxx >= vw - 1.0f) { nL = -1.0f; nR = 1.0f; }
             }
+            fb_vw = vw; fb_vh = vh; /* W657 rhw_fbclip */
         }
         memset(mvp, 0, sizeof mvp);
         mvp[0] = (nR - nL) / vw;
@@ -1705,7 +1747,7 @@ static void sb_im_submit_body(void)
             float vk = g_game_disp_aspect / (oa > 0.0f ? oa : 1.0f); /* W326: SB 4:3 */
             memset(mvp, 0, sizeof mvp);
             mvp[0] = vk; mvp[5] = 1.0f; mvp[10] = 1.0f; mvp[15] = 1.0f;
-        } else if (g_cfg.rt_vp_clip && rtt_active()) {
+        } else if (rtt_active()) {
             /* FIX(WORLDVIEW,W65): Clip-Raum ins RT ueber den SPIEL-Viewport
              * abbilden (Xbox: Viewport-Tail c-38/c-37), nicht ueber das
              * ganze RT (D3D11-Viewport = RT-Groesse, s. sb_rtt_on_set_target).
@@ -1739,6 +1781,9 @@ static void sb_im_submit_body(void)
     if (!rtt_active() && !sb_mv_on() && sb_cp_frame()) { /* W264: indiziert liegen die Quell-Vertices 1:1 im Tick-VB (wie Liste) */
         sb_cp_draw(mvp, vsh_p2bb ? 1 : (rhw ? 2 : 0), rhw ? NULL : pb, pst, n, ibf != 0xFFFFFFFFu ? 5u : g_im_prim);
     }
+    if (rhw && fb_vw > 0.0f && !self_clip && g_cfg.rhw_fbclip && rhw_fbclip_rect(mvp, pb, pst, n, fb_vw, fb_vh, &fb_rc)) {
+        self_clip = 2; /* W657 FIX(ISSUE191): auf den Xbox-Framebuffer clippen */
+    }
     if (g_cfg.shadow_diag) { extern float g_im_diag_mvp[16]; memcpy(g_im_diag_mvp, mvp, sizeof g_im_diag_mvp); } /* DIAG(SHADOWBUF,W127) */
     IMP_MARK(IMP_P1); /* DIAG(IM-PERF,W99): RHW-Heuristik, VSH-Emulation, MVP */
     /* UV-Slot: 9 (TEXCOORD0), Fallback 2 (Shader mappt frei).
@@ -1770,7 +1815,7 @@ static void sb_im_submit_body(void)
      * oT0-Quellregister des Programms (Effekte: MOV oT0, v3) statt fest
      * Slot 9 / Fallback 2 (dort steht die Farbe v2 -> Textur an falscher
      * Stelle gesampelt, Effekte als Einfarb-Kleckse). */
-    if (g_cfg.fx_im_uv && !g_submit_vb && g_im_shader) {
+    if (!g_submit_vb && g_im_shader) {
         const vsh_prog_t *vt = vsh_program(g_im_shader);
         if (vt && vt->kind == 2 && vt->ot0 > 0 && vt->ot0 < IM_SLOTS) { uvslot = vt->ot0; }
     }
@@ -1778,7 +1823,7 @@ static void sb_im_submit_body(void)
      * Mission, oT0 = v3 per ILU-MOV) nahmen Slot 9/Fallback 2 = Vertexfarbe v2
      * als UV (Werte k/255 -> Bodentextur entlang der Farbverlaeufe gestreckt,
      * "Marmor/Wellen", Nutzer-Playtest 3.11.). Jetzt das oT0-Quellregister. */
-    if (g_cfg.im_uv_ot0 && !g_submit_vb && g_im_shader >= 0x10000u) {
+    if (!g_submit_vb && g_im_shader >= 0x10000u) {
         const vsh_prog_t *vt = vsh_program(g_im_shader);
         int src = vt ? (vt->ot0 > 0 ? vt->ot0 : vt->ot0i) : -1;
         if (src > 0 && src < IM_SLOTS) { uvslot = src; }
@@ -1786,17 +1831,9 @@ static void sb_im_submit_body(void)
     g_ta_uvslot = uvslot; /* DIAG(TEXADDR,W84) */
     /* Verts konvertieren (pos=Slot0, col=Color-Slot/weiss, uv=Slot).
      * PERF(IM-PERF,W99): fast -> g_imf ist schon umgewandelt (VB: Slot 3,
-     * Farbe explizit, uv Slot 9); nur der Weiss-Fallback fuer (0,0,0,0) bei
-     * im_zero_explicit=0 (mon_color_default greift bei VB nie: written=1). */
-    if (fast) {
-        if (!g_cfg.im_zero_explicit) {
-            for (i = 0; i < n && i < IM_VB_MAX; i++) {
-                if (ov[i].col[3] == 0.0f && ov[i].col[0] == 0.0f && ov[i].col[1] == 0.0f && ov[i].col[2] == 0.0f) {
-                    ov[i].col[0] = ov[i].col[1] = ov[i].col[2] = ov[i].col[3] = 1.0f;
-                }
-            }
-        }
-    } else
+     * Farbe explizit, uv Slot 9; kein Weiss-Fallback, VB-Farben sind immer
+     * geschrieben). */
+    if (!fast)
     for (i = 0; i < n && i < IM_VB_MAX; i++) {
         int c, zero_fb;
         out[i].pos[0] = g_im_buf[i][0][0];
@@ -1804,11 +1841,11 @@ static void sb_im_submit_body(void)
         out[i].pos[2] = g_im_buf[i][0][2];
         out[i].pos[3] = g_im_buf[i][0][3];
         c = (g_im_col_slot >= 0) ? g_im_col_slot : 3;
-        /* W50 WASH (vsh_color): IM-Draw ohne Color-Call nimmt Diffuse aus
+        /* W50 WASH: IM-Draw ohne Color-Call nimmt Diffuse aus
          * dem oD0-Quellregister seines VSH-Programms (P1/P2-Comps: v1,
          * belegt per VSH-Dump + IM-Reg-Trace) statt stale Slot 3 (VB-Slot).
          * Explizite Color-Calls und VB-Draws unveraendert (alter Pfad). */
-        if (g_im_col_slot < 0 && !g_submit_vb && g_cfg.vsh_color && g_im_shader) {
+        if (g_im_col_slot < 0 && !g_submit_vb && g_im_shader) {
             const vsh_prog_t *vc = vsh_program(g_im_shader);
             if (vc && vc->od0 >= 0 && vc->od0 < IM_SLOTS) { c = vc->od0; }
         }
@@ -1818,12 +1855,13 @@ static void sb_im_submit_body(void)
         /* Leerer Slot (nie geschrieben) -> weiss (alle 0 + a=0 -> a=1?).
          * FIX(TITLEBG2,W54): mit Color-Call (written) ist (0,0,0,0) eine
          * explizite transparente Farbe (Titel-Overlay, Vollbild, geblendet),
-         * kein leerer Slot: kein Weiss-Fallback (Schalter im_zero_explicit).
-         * Ohne Color-Call (stale/leer, od0-Pfad) unveraendert. */
+         * kein leerer Slot: kein Weiss-Fallback.
+         * Ohne Color-Call (stale/leer, od0-Pfad) unveraendert.
+         * FIX(MONITORVIEW,W36): ohne Color-Call Rohwert > 1.0 (stale) -> Weiss. */
         zero_fb = (g_im_buf[i][c][3] == 0.0f && g_im_buf[i][c][0] == 0.0f &&
             g_im_buf[i][c][1] == 0.0f && g_im_buf[i][c][2] == 0.0f);
-        if (g_cfg.im_zero_explicit && g_im_col_written) { zero_fb = 0; }
-        if (zero_fb || (g_cfg.mon_color_default && !g_im_col_written && (g_im_buf[i][c][0] > 1.0f || g_im_buf[i][c][1] > 1.0f || g_im_buf[i][c][2] > 1.0f))) {
+        if (g_im_col_written) { zero_fb = 0; }
+        if (zero_fb || (!g_im_col_written && (g_im_buf[i][c][0] > 1.0f || g_im_buf[i][c][1] > 1.0f || g_im_buf[i][c][2] > 1.0f))) {
             out[i].col[0] = out[i].col[1] = out[i].col[2] = 1.0f;
             out[i].col[3] = 1.0f;
         } else {
@@ -1839,7 +1877,7 @@ static void sb_im_submit_body(void)
     n = (n > IM_VB_MAX) ? IM_VB_MAX : n;
     /* FIX(FX-ORIG,W90): Effekt-PS R0 = (V0 + C0) * T0 im Standardpfad (C0 je
      * Vertex addieren, geklemmt wie der Combiner); Shading-Pfad rechnet selbst. */
-    if (g_cfg.fx_ps_c0 && !g_rq_active && g_im_pshader) {
+    if (!g_rq_active && g_im_pshader) {
         float fc[4];
         if (fx_ps_add_c0(fc)) {
             unsigned q, k2;
@@ -1853,7 +1891,7 @@ static void sb_im_submit_body(void)
     }
     /* FIX(LOAD-VT-COLOR,W257): PS-Muster Farbe = V0 * C0 im Standardpfad
      * (Drahtgitter-VT: Vertex weiss, VT-Farbe aus c0); Shading-Pfad rechnet selbst. */
-    if (g_cfg.ps_mul_c0 && !g_rq_active && g_im_pshader) {
+    if (!g_rq_active && g_im_pshader) {
         float fc[4];
         if (fx_ps_mul_c0(fc)) {
             unsigned q, k2;
@@ -2027,6 +2065,7 @@ static void sb_im_submit_body(void)
      * Treiber muss pro Draw umbenennen; bei Draw-Stuermen (bootFCS1: ~82k
      * Draws/Frame) blockierte Map bis 116 ms -> 1 Frame/35 s. */
     { extern int g_visq_on; if (g_visq_on && rhw) { extern int sb_visq_zfar(im_vertex_t *v, unsigned n, int rhw, unsigned prim); vq_zskip = sb_visq_zfar(ov, n, rhw, g_im_prim); } } /* W477 vor dem Hochladen */
+    if ((g_cfg.world_rays > 0 || g_cfg.sbfx_ab) && rhw && g_im_prim == 1u) { extern int sb_visq_in_test(void); if (sb_visq_in_test()) { fxr_sun_point(ov, n); } } /* W589 SB-FX2: Sonnen-Testpunkt (Sonnenstrahlen) */
     IMP_MARK(IMP_PRE); /* DIAG(IM-PERF,W99) */
     if (fast && g_cfg.im_fast == 2) { im_fast_check_expand(ov, g_im_prim, n, nout); } /* DIAG(IM-PERF,W99) */
     if (fast) { /* PERF(IM-PERF,W99): Expansion direkt in Tick-VB bzw. IM-Ring */
@@ -2096,10 +2135,35 @@ static void sb_im_submit_body(void)
                    rhw, sb_tex_xptr());
         }
     }
+    if (g_cfg.rtt_selfcopy_seq && rtt_active()) {
+        /* FIX(RAIN-DROPS,W642) rtt_selfcopy_seq: Abtastbereich der Stufe 0 (UV-Huelle) und gezeichnetes Rechteck
+         * (Pixel des RT, nur bei rhw mit w = 1) fuer die Selbst-Sampling-Kopie (render_rtt.c rtt_selfcopy_srv /
+         * rtt_note_draw). UV ausserhalb 0..1 (WRAP) oder kein rhw -> unbekannt = ganzes RT. */
+        float hu[4] = { 1e30f, 1e30f, -1e30f, -1e30f }, hp[4] = { 1e30f, 1e30f, -1e30f, -1e30f };
+        int okp = rhw && n > 0, oku = n > 0;
+        for (i = 0; i < n && i < IM_VB_MAX; i++) {
+            const float *pp = IMPOS(i);
+            const float u = ov[i].uv[0], v = ov[i].uv[1];
+            if (pp[3] < 0.999f || pp[3] > 1.001f) { okp = 0; }
+            if (pp[0] < hp[0]) { hp[0] = pp[0]; }
+            if (pp[1] < hp[1]) { hp[1] = pp[1]; }
+            if (pp[0] > hp[2]) { hp[2] = pp[0]; }
+            if (pp[1] > hp[3]) { hp[3] = pp[1]; }
+            if (u < hu[0]) { hu[0] = u; }
+            if (v < hu[1]) { hu[1] = v; }
+            if (u > hu[2]) { hu[2] = u; }
+            if (v > hu[3]) { hu[3] = v; }
+        }
+        if (hu[0] < -0.01f || hu[1] < -0.01f || hu[2] > 1.01f || hu[3] > 1.01f) { oku = 0; }
+        rtt_self_hint(oku ? hu : NULL, okp ? hp : NULL);
+    } else {
+        rtt_self_hint(NULL, NULL);
+    }
     {
         long long tq0 = g_iml_on ? rq_qpc() : 0; /* DIAG(LOC-IM-LOCK): Texturabruf eigens */
         struct ID3D11ShaderResourceView *srv = sb_tex_get();
         unsigned has_tex = (srv != NULL) ? 1u : 0u;
+        rtt_self_hint_uv_off(); /* W642: UV-Huelle gilt nur fuer Stufe 0 */
         if (tq0) { g_iml_ph[IMP_N] += rq_qpc() - tq0; }
         /* FIX(WORLDVIEW,W65): Pixel-Shader ohne Textur-Stufe 0
          * (PSTextureModes Stufe 0 = NONE) sampelt auf der Xbox nichts –
@@ -2164,7 +2228,7 @@ static void sb_im_submit_body(void)
          * Ring (im_cb_ring=1) oder wie bisher Map(DISCARD) des 80-B-Puffers. */
         /* FIX(FX-ORIG,W90): Alpha-Test im has_tex-Wort (Bit 0 bleibt has_tex,
          * die Interp-Wiedergabe uebernimmt das Wort unveraendert). */
-        if (g_cfg.fx_alphatest && fx_nv(0x300u, 0u)) {
+        if (fx_nv(0x300u, 0u)) {
             unsigned af = fx_nv(0x33Cu, 0x207u) & 0xFFFFu;
             if (af >= 0x200u && af <= 0x206u) {
                 has_tex |= ((af - 0x1FFu) << 8) | ((fx_nv(0x340u, 0u) & 0xFFu) << 16);
@@ -2194,6 +2258,7 @@ static void sb_im_submit_body(void)
         if (fxr_cls) { unsigned fb = fxr_draw_bits(); if (fb) { has_tex |= fb; ip_tex = has_tex; } } /* W133 REM-FX: weicher Partikel */
         memcpy(imcbd, mvp, sizeof mvp);
         imcbd[16] = has_tex;
+        imcbd[17] = imcbd[18] = imcbd[19] = 0u; /* W678 MONFX-GRAIN: kein Korn-Versatz im Spielbild (render_interp_grain.h) */
         cb_slot = g_cfg.im_cb_ring ? imcb_put(imcbd) : -1;
         if (cb_slot < 0) {
         { static LARGE_INTEGER qpf;
@@ -2241,7 +2306,7 @@ static void sb_im_submit_body(void)
     { int rhw_ds = rhw; /* W304 FLARE-OCCL: Testpunkt im Sichtbarkeitstest (P2 ins RT) mit Tiefentest wie NV2A */
       if (rhw && g_im_prim == 1u && vsh_em == 2 && rtt_active()) { extern int sb_visq_ztest(void); if (sb_visq_ztest()) { rhw_ds = 0; } }
       g_im_p2zt = 0; /* W313 P2-ZTEST: P2-Pixel ins Spiel-RT mit Tiefenflaeche -> Tiefenzustand des Spiels wie NV2A */
-      if (rhw_ds && vsh_em == 2 && rtt_active() && g_cfg.p2_ztest && p2z_ztest()) { rhw_ds = 0; g_im_p2zt = 1; }
+      if (rhw_ds && vsh_em == 2 && rtt_active() && p2z_ztest()) { rhw_ds = 0; g_im_p2zt = 1; }
       rs_apply_states(rhw_ds); }
     g_im_submits++;
     /* SHADE-PERF (W80): Shading-Draws (shade_gpuvb=1) setzen Layout/Stream 0/
@@ -2487,7 +2552,7 @@ static void sb_im_submit_body(void)
     }
     if (g_cfg.rq_diag) { rq_census_draw(rhw, nout); rq_dlg_draw(out, nout, rhw, rq_srv0, g_im_prim); } /* DIAG(RENDER-QA,W77) */
     /* SIDESMEAR: Selbst-Sampling-Draw auf Aspect-Box clippen. */
-    if (self_clip) { sb_selfclip_begin(); }
+    if (self_clip) { sb_selfclip_begin(self_clip == 2 ? &fb_rc : NULL); }
     if (g_cfg.fx_wireframe) { xw_on = sb_xfx_wire_begin(rhw, &xw_saved); } /* W240: vor der FPS-INTERP-Aufzeichnung (ip_snap liest den RS) */
     IMP_MARK(IMP_ST); /* DIAG(IM-PERF,W99): Zustaende + Diagnosen */
     lgs = sb_line_gs_for_draw(topo, g_rq_active); /* FIX(ISSUE-EMP,W352) */
@@ -2574,7 +2639,6 @@ static void sb_im_submit_body(void)
         } __except (EXCEPTION_EXECUTE_HANDLER) { vw = wr = job = 0xFFFFFFFFu; }
         if (g_present_no != lastf3) {
             lastf3 = g_present_no; vw0 = vw; nfr++;
-            if (g_cfg.loc_trs_delay > 0 && g_cfg.loc_trs_delay <= 200) { Sleep((DWORD)g_cfg.loc_trs_delay); } /* TEST(W561): Zeichnen verzoegern */
             if (!tid0) { tid0 = tid; }
             if (nfr >= 200u && nlr < 200u) {
                 nlr++;
@@ -2603,6 +2667,12 @@ static void sb_im_submit_body(void)
                    mvp[14], mvp[15]);
         }
     }
+    /* FIX(RAIN-DROPS,W642) rtt_selfcopy_seq: Draw liest sein gebundenes RT ueber die Selbstkopie -> direkt in T statt in
+     * den MSAA-Zwilling (aa_direct_begin), damit die Nachkopie der Rechtecke ohne Aufloesen des ganzen RT auskommt. */
+    const int aadir = g_cfg.rtt_selfcopy_seq && g_aa_on && g_rtt_selfread >= 0 && g_rtt_selfread == g_rtt_bound &&
+                      aa_direct_begin(g_ctx, &aad_r, &aad_d, &aad_t);
+    if (g_aa_on && !aadir) { extern int g_aa_a2c_draw; aa_predraw(g_ctx, g_rq_active && g_aa_a2c_draw); } /* W592 EDGE-AA: Laden + A2C vor der Aufzeichnung */
+    g_ip_aadir = aadir; /* W642: Zwischenbilder zeichnen diesen Draw ebenso direkt */
     if (g_ip_recording) { /* FPS-INTERP (W69): Draw samt Zustand aufzeichnen */
         long long q0 = RQP_ON ? rq_qpc() : 0;
         g_phud_in_cap = 1; /* W125: Zwischenbilder hier stecken in cap */
@@ -2643,6 +2713,7 @@ static void sb_im_submit_body(void)
     }
     else { WD_CALL("draw_im", g_ctx, ID3D11DeviceContext_Draw(g_ctx, nout, vb_start)); }
     if (lgs) { ID3D11DeviceContext_GSSetShader(g_ctx, NULL, NULL, 0); g_line_gs_rec = NULL; } /* FIX(ISSUE-EMP,W352): Spiel-Draws sonst ohne GS */
+    if (aadir) { aa_direct_end(g_ctx, aad_r, aad_d, aad_t); } /* W642: Zwilling wieder binden, T gilt als neuer */
     if (fxr_cls) { fxr_after(fast ? ov : out, fast ? n : nout); } /* W133 REM-FX: Glut/Licht, Energie */
     if (g_cfg.bloom_diag) { bloom_diag_post(); } /* DIAG(SHADE-BLOOM,W112) */
     fx_draw_post(fxq); /* DIAG(FX-ORIG,W90) */
@@ -2676,6 +2747,25 @@ static void sb_im_submit_body(void)
     if (g_sba_loc && g_cfg.loc_shadow_trace && rtt_active() && g_rtt[g_rtt_bound].isdepth) { /* DIAG(W553): grosse Tiefenpass-Draws */
         extern void sb_rtt_shtrc_draw(const im_vertex_t *v, unsigned n, unsigned prim, int rhw);
         sb_rtt_shtrc_draw(fast ? ov : out, fast ? n : nout, g_im_prim, rhw);
+    }
+    if (g_cfg.loc_raindiag && !g_sba_loc && g_im_prim == 7u) { /* DIAG(W669): SB-Tropfen-Linsen im Dump-Bild */
+        extern unsigned g_rd_dump_at;
+        extern int rtt_cur_slot(void);
+        static unsigned nl;
+        unsigned lx = 0;
+        __try { lx = *(volatile unsigned *)(uintptr_t)SBA(0x351644u); } __except (EXCEPTION_EXECUTE_HANDLER) { lx = 0; }
+        if (g_rd_dump_at && g_present_no == g_rd_dump_at && lx && sb_tex_xptr() == lx && nl < 40u) {
+            const im_vertex_t *q = fast ? ov : out;
+            nl++;
+            HLOG_I("SBRAIND draw #%u n=%u nout=%u rhw=%d vsh=%d rq=%d zskip=%d slot=%d cur=%d vp=%u,%u %ux%u "
+                   "p0=(%.1f %.1f %.3f %.3f) p1=(%.1f %.1f) uv0=(%.3f %.3f) uv1=(%.3f %.3f) col0=(%.2f %.2f %.2f %.2f) ps=0x%X",
+                   nl, n, nout, rhw, vsh_em, g_rq_active, vq_zskip, g_rtt_bound, rtt_cur_slot(), g_vp_game.x, g_vp_game.y,
+                   g_vp_game.w, g_vp_game.h, (double)q[0].pos[0], (double)q[0].pos[1], (double)q[0].pos[2], (double)q[0].pos[3],
+                   (double)q[1].pos[0], (double)q[1].pos[1], (double)q[0].uv[0], (double)q[0].uv[1], (double)q[1].uv[0],
+                   (double)q[1].uv[1], (double)q[0].col[0], (double)q[0].col[1], (double)q[0].col[2], (double)q[0].col[3],
+                   g_im_pshader);
+            if (nl == 1u || nl == 29u) { mon_dump_slot(g_rtt_bound, g_present_no, 900u + nl, 1); }
+        }
     }
     rtt_note_draw(g_im_prim, nout, rhw, sb_tex_xptr());
     if (g_cfg.tex_dump) { sb_rem_note_draw(rhw, sb_tex_xptr()); } /* DIAG(REM-FRAME,W103) */

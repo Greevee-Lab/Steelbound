@@ -1,27 +1,16 @@
-/* render_interp_replay.c - FPS-INTERP Wiedergabe: Ruhe-Cache (cc_*), VR-Augen, Draw-Ausfuehrung, Foto-Abweichungen, LoC-Sicht-Vorbereitung, ip_replay_ex.
+/* render_interp_replay.c - FPS-INTERP Wiedergabe: VR-Augen, Draw-Ausfuehrung, Foto-Abweichungen, LoC-Sicht-Vorbereitung, ip_replay_ex.
  * W463 RCORE: aus render_interp.c ausgegliedert (reines Verschieben); gemeinsamer Zustand in
  * render_interp_int.h, Modulkarte docs/RENDER_ARCH.md. */
 #include "render_interp_int.h"
-#include "render_bloomlag.h" /* W583: Bloom-Bruchteil im Zwischenbild */
+#include "render_aa.h" /* W592 EDGE-AA */
+#include "loc_ls_il.h" /* W613 */
 
 /* Tick B in die Schatten wiedergeben (Anfangsstand aus A bzw. B);
  * 0<t<1 und gueltiges Paar -> Welt-Draws mit flag=1 lerpen. */
 static const float kIP_DBG_COL[IP_W_N][3] = {
     { 1, 1, 1 }, { 0.5f, 0.5f, 0.5f }, { 0, 1, 0 }, { 0, 1, 1 }, { 1, 0, 0 },
     { 1, 1, 0 }, { 1, 0, 1 }, { 1, 1, 1 }, { 0, 0, 1 }, { 1, 0.5f, 0 } };
-static ID3D11Texture2D *cc_col, *cc_dep;
-static unsigned cc_ser_a, cc_ser_b, cc_scan_ser;
-static int cc_valid, cc_pfx = -1, cc_dep_e = -1, cc_why, cc_bbe = -1;
-static unsigned cc_npfx, cc_nbb, cc_nskip, cc_nquiet;
-static ID3D11DepthStencilView *cc_bdsv;
-static unsigned char cc_skip[CC_MAXOPS];   /* 1 = Op schreibt nur ruhige Ziele */
-static signed char cc_ent[CC_MAXOPS][3];   /* Eintrag rtv/dsv/srv (-1) */
-static unsigned char cc_dirty[IP_SH_MAX], cc_wr[IP_SH_MAX];
-static unsigned char cc_nosc[IP_SH_MAX];   /* 1 = keine Startkopie noetig (erste Beruehrung = Clear bzw. ruhig) */
-static unsigned cc_nnosc, cc_st_nosc;
-static unsigned cc_st_built, cc_st_used, cc_st_off, cc_st_why[8], cc_st_pfx, cc_st_bb, cc_st_n, cc_st_skip, cc_st_q,
-    cc_st_ops, cc_st_rep;
-
+/* Schatten-Eintrag einer View der Liste (q: 0 rtv, 1 dsv, 2 srv), -1 = keiner */
 static int cc_ent_of(const ip_list_t *B, const void *v, int q)
 {
     int j;
@@ -32,236 +21,6 @@ static int cc_ent_of(const ip_list_t *B, const void *v, int q)
             (q == 2 && (const void *)e->srv == v)) { return B->refs[j]; }
     }
     return -1;
-}
-
-static int cc_op_exact(const ip_op_t *o)
-{
-    if (o->kind != IP_DRAW) { return 1; }
-    return !o->flag && !(o->has_tex & FXR_MASK);
-}
-
-/* liest die Op ein unruhiges Ziel (Schatten-SRV, auch Stufen 1..3)? */
-static int cc_reads_dirty(const ip_list_t *B, unsigned i)
-{
-    const ip_op_t *o = &B->ops[i];
-    int k, e;
-    if (o->kind != IP_DRAW) { return 0; }
-    if (cc_ent[i][2] >= 0 && cc_dirty[cc_ent[i][2]]) { return 1; }
-    if (o->rq) {
-        for (k = 1; k < 4; k++) {
-            if (o->rq_shsrv[k] && o->rq_shsrv[k] != o->rqr.srv[k]) {
-                e = cc_ent_of(B, o->rq_shsrv[k], 2);
-                if (e < 0 || cc_dirty[e]) { return 1; }
-            }
-        }
-    }
-    return 0;
-}
-
-static void cc_scan(ip_list_t *B, int bi)
-{
-    unsigned i, it, k;
-    unsigned lastw[IP_SH_MAX];
-    int changed;
-    cc_scan_ser = B->serial;
-    cc_pfx = 0; cc_why = 0; cc_npfx = cc_nbb = cc_nskip = cc_nquiet = 0;
-    cc_bdsv = NULL; cc_dep_e = -1; cc_bbe = B->bbref;
-    memset(cc_dirty, 0, sizeof cc_dirty);
-    memset(cc_wr, 0, sizeof cc_wr);
-    memset(lastw, 0, sizeof lastw);
-    if (B->nops > CC_MAXOPS) { cc_why = 6; cc_pfx = 0; memset(cc_skip, 0, sizeof cc_skip); return; }
-    for (i = 0; i < B->nops; i++) {
-        const ip_op_t *o = &B->ops[i];
-        cc_ent[i][0] = (signed char)cc_ent_of(B, o->sh_rtv, 0);
-        cc_ent[i][1] = (signed char)cc_ent_of(B, o->sh_dsv, 1);
-        cc_ent[i][2] = (signed char)((o->kind == IP_DRAW && o->sh_srv != o->srv) ? cc_ent_of(B, o->sh_srv, 2) : -1);
-        if (o->kind == IP_DRAW && o->sh_srv != o->srv && cc_ent[i][2] < 0) { cc_ent[i][2] = -2; } /* unbekannt */
-        for (k = 0; k < 2; k++) {
-            int e = cc_ent[i][k];
-            if (e >= 0) { cc_wr[e] = 1; lastw[e] = i + 1u; if (!cc_op_exact(o)) { cc_dirty[e] = 1; } }
-        }
-        if (!cc_bdsv && o->rtv == g_rtv && o->dsv) { cc_bdsv = o->dsv; cc_dep_e = cc_ent[i][1]; }
-    }
-    /* gelesene Ziele: Lesen vor dem letzten Schreiben -> Endstand passt nicht */
-    for (i = 0; i < B->nops; i++) {
-        int r = cc_ent[i][2];
-        if (r >= 0 && cc_wr[r] && i < lastw[r]) { cc_dirty[r] = 1; }
-    }
-    if (cc_bbe >= 0) { cc_dirty[cc_bbe] = 1; } /* BB nie ganz ueberspringen (Anfangs-Cache b) */
-    if (cc_dep_e >= 0) { cc_dirty[cc_dep_e] = 1; }
-    for (it = 0; it < 16u; it++) { /* Ausbreitung: liest unruhig / gemeinsames Ziel+Tiefe */
-        changed = 0;
-        for (i = 0; i < B->nops; i++) {
-            const ip_op_t *o = &B->ops[i];
-            int e0 = cc_ent[i][0], e1 = cc_ent[i][1];
-            int dyn = (cc_ent[i][2] == -2) || cc_reads_dirty(B, i) || (e0 >= 0 && cc_dirty[e0]) || (e1 >= 0 && cc_dirty[e1]);
-            if (o->rtv && e0 < 0) { dyn = 1; }
-            if (o->dsv && e1 < 0) { dyn = 1; }
-            if (dyn) {
-                if (e0 >= 0 && !cc_dirty[e0]) { cc_dirty[e0] = 1; changed = 1; }
-                if (e1 >= 0 && !cc_dirty[e1]) { cc_dirty[e1] = 1; changed = 1; }
-            }
-        }
-        if (!changed) { break; }
-    }
-    for (k = 0; k < IP_SH_MAX; k++) {
-        if (cc_wr[k] && !cc_dirty[k]) {
-            if (g_ish[k].bakser[bi] == B->serial && g_ish[k].bak[bi]) { cc_nquiet++; }
-            else { cc_dirty[k] = 1; } /* ohne Sicherung kein Endstand */
-        }
-    }
-    for (i = 0; i < B->nops; i++) {
-        int e0 = cc_ent[i][0], e1 = cc_ent[i][1];
-        cc_skip[i] = (unsigned char)((e0 >= 0 || e1 >= 0) && (e0 < 0 || !cc_dirty[e0]) && (e1 < 0 || !cc_dirty[e1]));
-        if (cc_skip[i]) { cc_nskip++; }
-    }
-    /* c) Startkopie unnoetig: erste Beruehrung des Eintrags (Schreiben/Lesen) ist ein
-     *    Clear, der ihn ganz ueberschreibt (D3D11-Clear = ganze View; Tiefe nur mit
-     *    Tiefe + Stencil), oder der Eintrag ist ruhig (bekommt bak[B]). */
-    {
-        unsigned char seen[IP_SH_MAX];
-        memset(seen, 0, sizeof seen);
-        memset(cc_nosc, 0, sizeof cc_nosc);
-        cc_nnosc = 0;
-        for (i = 0; i < B->nops; i++) {
-            const ip_op_t *o = &B->ops[i];
-            int e0 = cc_ent[i][0], e1 = cc_ent[i][1], e2 = cc_ent[i][2];
-            if (o->kind == IP_CLR_RTV && e0 >= 0 && !seen[e0]) { seen[e0] = 1; cc_nosc[e0] = 1; continue; }
-            if (o->kind == IP_CLR_DSV && e1 >= 0 && !seen[e1]) { seen[e1] = 1; cc_nosc[e1] = (o->dsflags & 3u) == 3u; continue; }
-            if (e0 >= 0) { seen[e0] = 1; }
-            if (e1 >= 0) { seen[e1] = 1; }
-            if (e2 >= 0) { seen[e2] = 1; }
-            if (o->kind == IP_DRAW && o->rq) {
-                for (k = 1; k < 4; k++) {
-                    if (o->rq_shsrv[k] && o->rq_shsrv[k] != o->rqr.srv[k]) {
-                        int e = cc_ent_of(B, o->rq_shsrv[k], 2);
-                        if (e >= 0) { seen[e] = 1; }
-                    }
-                }
-            }
-        }
-        for (k = 0; k < IP_SH_MAX; k++) {
-            if (cc_wr[k] && !cc_dirty[k] && (g_cfg.interp_cockpit_cache & 1)) { cc_nosc[k] = 1; }
-            if (cc_nosc[k]) { cc_nnosc++; }
-        }
-    }
-    /* b) BB-Anfang */
-    for (i = 0; i < B->nops; i++) {
-        const ip_op_t *o = &B->ops[i];
-        int bb = (o->rtv == g_rtv) || (cc_bdsv && o->dsv == cc_bdsv);
-        int r = cc_ent[i][2];
-        if (o->kind == IP_DRAW && (r == cc_bbe || (cc_dep_e >= 0 && r == cc_dep_e))) { cc_why = 1; break; }
-        if (!bb) { continue; }
-        if (o->kind != IP_DRAW) { cc_pfx = (int)i + 1; continue; }
-        if (o->rtv != g_rtv) { cc_why = 2; break; }
-        if (o->flag) { cc_why = 3; break; }
-        if (o->has_tex & FXR_MASK) { cc_why = 4; break; }
-        if (r == -2 || cc_reads_dirty(B, i)) { cc_why = 5; break; }
-        cc_pfx = (int)i + 1;
-        cc_npfx++;
-    }
-    for (i = 0; i < B->nops; i++) {
-        if (B->ops[i].kind == IP_DRAW && B->ops[i].rtv == g_rtv) { cc_nbb++; }
-    }
-}
-
-static int cc_mk(ID3D11Texture2D **dst, ID3D11Texture2D *like)
-{
-    D3D11_TEXTURE2D_DESC d, h;
-    ID3D11Texture2D_GetDesc(like, &d);
-    if (*dst) {
-        ID3D11Texture2D_GetDesc(*dst, &h);
-        if (h.Width == d.Width && h.Height == d.Height && h.Format == d.Format && h.SampleDesc.Count == d.SampleDesc.Count) {
-            return 1;
-        }
-        ID3D11Texture2D_Release(*dst);
-        *dst = NULL;
-    }
-    d.MiscFlags = 0;
-    d.CPUAccessFlags = 0;
-    d.Usage = D3D11_USAGE_DEFAULT;
-    if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &d, NULL, dst))) { *dst = NULL; return 0; }
-    return 1;
-}
-
-/* Stand nach dem BB-Anfang sichern (Modus 1) */
-static void cc_store(ip_list_t *A, ip_list_t *B, const ip_cx_t *x)
-{
-    ID3D11Texture2D *bc = g_ish[B->bbref].sh, *bd = cc_dep_e >= 0 ? g_ish[cc_dep_e].sh : NULL;
-    if (!bc || !cc_mk(&cc_col, bc) || (bd && !cc_mk(&cc_dep, bd))) { cc_valid = 0; return; }
-    ID3D11DeviceContext_CopyResource(x->c, (ID3D11Resource *)cc_col, (ID3D11Resource *)bc);
-    if (bd) { ID3D11DeviceContext_CopyResource(x->c, (ID3D11Resource *)cc_dep, (ID3D11Resource *)bd); }
-    cc_valid = 1;
-    cc_ser_a = A->serial;
-    cc_ser_b = B->serial;
-    cc_st_built++;
-}
-
-/* Vor ip_sh_start: Scan (einmal je Tick) und Startkopie-Maske. 1 = Cache aktiv. */
-static int cc_prep(ip_list_t *B, int bi, int lerp_ok)
-{
-    int mode = g_cfg.interp_cockpit_cache;
-    ip_sh_noskip = NULL;
-    if (mode <= 0 || !lerp_ok || B->bbref < 0) { return 0; }
-    if (B->ncopy) { return 0; } /* W340: Kopier-Ops kennt die Ruhe-/Anfangs-Analyse nicht -> ohne Cache */
-    if (cc_scan_ser != B->serial) {
-        cc_scan(B, bi);
-        cc_st_n++;
-        cc_st_why[cc_why & 7]++;
-        cc_st_pfx += cc_npfx;
-        cc_st_bb += cc_nbb;
-        cc_st_skip += cc_nskip;
-        cc_st_q += cc_nquiet;
-        cc_st_ops += B->nops;
-        cc_st_nosc += cc_nnosc;
-    }
-    if (mode & 4) { ip_sh_noskip = cc_nosc; } /* Bit 3: Startkopien sparen */
-    return 1;
-}
-
-/* Rueckgabe: Bit 0..1 = BB-Anfang (0 aus, 1 aufbauen, 2 nutzen), Bit 4 = ruhige Ziele ueberspringen */
-static int cc_begin(ip_list_t *B, int bi, ip_list_t *A, int lerp_ok, const ip_cx_t *x)
-{
-    int m = 0, k;
-    int mode = g_cfg.interp_cockpit_cache;
-    ip_sh_noskip = NULL;
-    if (mode <= 0 || !lerp_ok || B->bbref < 0 || cc_scan_ser != B->serial || B->ncopy) { return 0; }
-    cc_st_rep++;
-    if ((mode & 1) && cc_nskip) { /* a) ruhige Ziele: Tick-Endstand */
-        for (k = 0; k < IP_SH_MAX; k++) {
-            if (cc_wr[k] && !cc_dirty[k]) {
-                ID3D11DeviceContext_CopyResource(x->c, (ID3D11Resource *)g_ish[k].sh, (ID3D11Resource *)g_ish[k].bak[bi]);
-            }
-        }
-        m |= 16;
-    }
-    if ((mode & 2) && cc_pfx > 0 &&
-        cc_npfx >= (unsigned)(g_cfg.interp_cockpit_cache_min > 0 ? g_cfg.interp_cockpit_cache_min : 1)) {
-        if (cc_valid && cc_ser_a == A->serial && cc_ser_b == B->serial) {
-            ID3D11DeviceContext_CopyResource(x->c, (ID3D11Resource *)g_ish[B->bbref].sh, (ID3D11Resource *)cc_col);
-            if (cc_dep_e >= 0 && cc_dep) {
-                ID3D11DeviceContext_CopyResource(x->c, (ID3D11Resource *)g_ish[cc_dep_e].sh, (ID3D11Resource *)cc_dep);
-            }
-            cc_st_used++;
-            m |= 2;
-        } else {
-            cc_valid = 0;
-            m |= 1;
-        }
-    } else if (mode & 2) {
-        cc_st_off++;
-    }
-    if ((cc_st_rep % 1200u) == 1199u) {
-        HLOG_I("INTERP ccache: bilder=%u ticks=%u ops/tick=%.0f ohne-startkopie/tick=%.1f ruhig: ziele/tick=%.1f ops/tick=%.0f | bb-anfang: aufgebaut=%u "
-               "genutzt=%u aus=%u bb-draws/tick=%.0f davon im Anfang=%.0f | ende: alle=%u liest-bb=%u fremd-ziel=%u lerp=%u "
-               "fx=%u liest-unruhig=%u gross=%u",
-               cc_st_rep, cc_st_n, cc_st_n ? (double)cc_st_ops / cc_st_n : 0.0, cc_st_n ? (double)cc_st_nosc / cc_st_n : 0.0,
-               cc_st_n ? (double)cc_st_q / cc_st_n : 0.0,
-               cc_st_n ? (double)cc_st_skip / cc_st_n : 0.0, cc_st_built, cc_st_used, cc_st_off,
-               cc_st_n ? (double)cc_st_bb / cc_st_n : 0.0, cc_st_n ? (double)cc_st_pfx / cc_st_n : 0.0, cc_st_why[0],
-               cc_st_why[1], cc_st_why[2], cc_st_why[3], cc_st_why[4], cc_st_why[5], cc_st_why[6]);
-    }
-    return m;
 }
 
 /* ---------- W134 VR-PROTO: Augen-Durchgang ----------
@@ -293,9 +52,6 @@ static const char *kIP_VR_VS =
     "};\n"
     "struct VSOUT { float4 pos : SV_Position; float4 col : COLOR0;\n"
     "               float2 uv : TEXCOORD0;\n"
-    "#if defined(VR_LERP) && defined(IP_GUARD)\n" /* FIX(W265 LINE-GUARD): Lagen N/N-1 im Augenraum fuer den GS */
-    "               float4 g1 : IPGA; float4 g0 : IPGB; float2 gw : IPGW;\n"
-    "#endif\n"
     "};\n"
     "float4 vrpos(float4 c) {\n" /* Spiel-Clip -> Augen-Clip (je Draw-Klasse, s. oben) */
     "  float2 n = c.xy / c.w; float zn = c.z / c.w; float3 v; float md = 0.0; float4 p;\n"
@@ -315,9 +71,6 @@ static const char *kIP_VR_VS =
     "#ifdef IP_EYE\n" /* FIX(W224) wie kIP_VS */
     "  if (c0.w * cn.w <= 0.0) { c = cn; }\n"
     "#endif\n"
-    "#ifdef IP_GUARD\n"
-    "  o.g0 = vrpos(c0); o.g1 = vrpos(cn); o.gw = float2(c0.w, cn.w);\n"
-    "#endif\n"
     "#endif\n"
     "  o.pos = vrpos(c);\n"
     "  o.col = i.col; o.uv = i.uv; return o; }\n";
@@ -334,9 +87,8 @@ static int ip_vr_init(void)
         b->lpVtbl->Release(b);
         b = NULL;
     }
-    _snprintf_s(src, sizeof src, _TRUNCATE, "#define VR_LERP 1\n%s%s%s",
-                g_cfg.interp_eyefix ? "#define IP_EYE 1\n" : "", /* W224 */
-                (g_cfg.interp_guard || g_cfg.interp_guard_diag) ? "#define IP_GUARD 1\n" : "", kIP_VR_VS); /* W265 */
+    _snprintf_s(src, sizeof src, _TRUNCATE, "#define VR_LERP 1\n%s%s",
+                g_cfg.interp_eyefix ? "#define IP_EYE 1\n" : "", kIP_VR_VS); /* W224 */
     if (sb_im_compile(src, "vs_4_0", &b)) {
         ID3D11Device_CreateVertexShader(g_dev, b->lpVtbl->GetBufferPointer(b), b->lpVtbl->GetBufferSize(b), NULL, &ip_vr_vs2);
         b->lpVtbl->Release(b);
@@ -352,21 +104,6 @@ static int ip_vr_init(void)
 }
 
 /* P2 im BB: render_im.c setzt mvp = diag(vk, 1, 1, 1) (Clip liegt per CPU vor). */
-/* FIX(W265 LINE-GUARD): braucht dieser gelerpte Dreiecks-Draw den Waechter? Nicht noetig ist er nur
- * fuer einen Matrix-Lerp gleicher Objektraum-Vertices mit echter Perspektive (IP_W_LERP, Matrizen
- * verschieden, w haengt von der Lage ab): dort ist der Clip-Lerp exakt die Transformation mit der
- * Zwischenmatrix M_t (ein Dreieck bleibt ein Dreieck, die Rasterung clippt an der Nahebene). Alles
- * andere - neue Eingangsdaten (Vertex i <-> i), gleiche Matrix mit neuem Strom, vorab durch w
- * geteilte P2-/2D-Stroeme (w-Spalte 0, Lerp im Bildraum) - bekommt den GS. interp_guard Bit 4: alle. */
-static int ip_gd_need(const ip_op_t *o, const ip_op_t *a)
-{
-    if (o->topo != 4u && o->topo != 5u) { return 0; } /* GS nur fuer Dreiecks-Liste/Strip */
-    if (g_cfg.interp_guard & 4) { return 1; }
-    if (o->why != IP_W_LERP || !a) { return 1; }
-    if (!memcmp(a->mvp, o->mvp, sizeof o->mvp)) { return 1; }
-    return o->mvp[3] == 0.0f && o->mvp[7] == 0.0f && o->mvp[11] == 0.0f;
-}
-
 static int ip_vr_isp2(const float m[16])
 {
     return m[1] == 0.0f && m[2] == 0.0f && m[3] == 0.0f && m[4] == 0.0f && m[5] == 1.0f && m[6] == 0.0f &&
@@ -406,8 +143,7 @@ static void ip_vr_eye_target(const ip_cx_t *x, const sb_vr_pass_t *p, int e, con
     v.MinDepth = o->vp.MinDepth; v.MaxDepth = o->vp.MaxDepth; /* Tiefenbereich des Spiels (Schichtung) */
     r.left = (LONG)p->vp[e][0]; r.top = (LONG)p->vp[e][1];
     r.right = (LONG)(p->vp[e][0] + p->vp[e][2]); r.bottom = (LONG)(p->vp[e][1] + p->vp[e][3]);
-    ID3D11DeviceContext_OMSetRenderTargets(x->c, 1, (ID3D11RenderTargetView *const *)&p->rtv,
-                                           o->dsv ? (ID3D11DepthStencilView *)p->dsv : NULL);
+    aa_om_set(x->c, (ID3D11RenderTargetView *)p->rtv, o->dsv ? (ID3D11DepthStencilView *)p->dsv : NULL, 0); /* W592: vorigen Zwilling aufloesen */
     ID3D11DeviceContext_RSSetViewports(x->c, 1, &v);
     ID3D11DeviceContext_RSSetScissorRects(x->c, 1, &r);
 }
@@ -438,21 +174,26 @@ static void ip_vr_cb_write(const ip_cx_t *x, const sb_vr_pass_t *p, int e, int k
  * (0, wenn die Stroeme per Versatz gebunden sind). */
 static void ip_draw_op(ID3D11DeviceContext *c, const ip_op_t *o, unsigned n, unsigned base)
 {
-    /* FIX(ISSUE-EMP,W352) line_scale: Linie als Band wie im Tick-Bild (GS je Draw an/aus; Linien-Draws
-     * haben nie den W265-Waechter, mit interp_guard traegt der Lerp-VS Zusatzausgaben -> dann alt). */
-    if (o->lgs && !g_cfg.interp_guard) {
+    ID3D11RenderTargetView *dsr = NULL;
+    ID3D11DepthStencilView *dsd = NULL;
+    ID3D11Resource *dtr = NULL;
+    /* W642 rtt_selfcopy_seq: Selbst-Sampling-Draw wie im Tick-Bild direkt in den Schatten T (nicht in dessen Zwilling) */
+    const int adir = o->aadir && g_aa_on && aa_direct_begin(c, &dsr, &dsd, &dtr);
+    if (g_aa_on && !adir) { aa_predraw(c, -1); } /* W592: MSAA-Zwilling ggf. aus der Schattenkopie laden (A2C steckt im Blend-Zustand) */
+    /* FIX(ISSUE-EMP,W352) line_scale: Linie als Band wie im Tick-Bild (GS je Draw an/aus), auch in Zwischenbildern
+     * (W616; der Dreieck-Waechter W265 ist seit W618 entfernt). */
+    if (o->lgs) {
         ID3D11DeviceContext_GSSetShader(c, o->lgs, NULL, 0);
         if (o->ib1) { sb_im_ib_bind(c); ID3D11DeviceContext_DrawIndexed(c, n, o->ib1 - 1u, (INT)base); }
         else { ID3D11DeviceContext_Draw(c, n, base); }
         ID3D11DeviceContext_GSSetShader(c, NULL, NULL, 0);
-        return;
-    }
-    if (o->ib1) {
+    } else if (o->ib1) {
         sb_im_ib_bind(c);
         ID3D11DeviceContext_DrawIndexed(c, n, o->ib1 - 1u, (INT)base);
     } else {
         ID3D11DeviceContext_Draw(c, n, base);
     }
+    if (adir) { aa_direct_end(c, dsr, dsd, dtr); }
 }
 
 static void ip_vr_draw(const ip_cx_t *x, sb_vr_pass_t *p, const ip_op_t *o, const ip_op_t *a, int kind,
@@ -465,7 +206,7 @@ static void ip_vr_draw(const ip_cx_t *x, sb_vr_pass_t *p, const ip_op_t *o, cons
     ID3D11DeviceContext_VSSetShader(x->c, lerp ? ip_vr_vs2 : ip_vr_vs1, NULL, 0);
     cbs[0] = x->cb0; cbs[1] = x->cb1; cbs[2] = ip_vr_cb;
     ID3D11DeviceContext_VSSetConstantBuffers(x->c, 0, 3, cbs);
-    if (lerp) { ip_cb_write(x, x->cb1, IP_AMVP(o, a), 0, t, 1); }
+    if (lerp) { ip_cb_write(x, x->cb1, a->mvp, 0, t, 1); }
     *mode = -1;
     for (e = 0; e < p->neyes; e++) {
         ip_vr_eye_target(x, p, e, o);
@@ -562,6 +303,12 @@ static void vt_scan(const ip_list_t *B, int bi)
  * Nur waehrend sb_interp_pause_render (Spiel-Thread in der Pause, ctx_lock) gesetzt; alle
  * anderen Wiedergaben (Zwischenbilder, Verify, VR) sehen ip_pl_on = 0 -> unveraendert. */
 int ip_pl_on;                   /* 1 = laufende Wiedergabe ist eine Pause-Neuzeichnung */
+/* W674 (Nebenbefund W667): 1 = die naechste Wiedergabe des Spiel-Threads ist die Pruef-Wiedergabe (interp_verify, t = 1);
+ * sie reist als ip_cx_t.vfy mit (Render-Thread: im Auftrag). Die Pruef-Wiedergabe zeigt das Tick-Bild, wie das Spiel es
+ * gezeichnet hat (KONZEPT_KAMERA_MODELL 4.3 "Tick-Bild: t = 1, D = I") - ohne die Verschiebungen je gezeigtem Bild (Sicht-
+ * Korrektur C, HUD-Marken/Leisten aus der gezeigten Sicht, W376/W394/W613/W653), die gehaltene Bilder bewusst bekommen.
+ * Vorher wich der Abgleich ab dem ersten Sicht-Vorgriff (Testmaus) um das ganze Monitorbild ab (W667: ~720k px). */
+int ip_vfy_on;
 int ip_pl_noshade;              /* Shading-Draws mit IM-PS-Ersatz (shading jetzt aus, wie VR vr_shading=0) */
 unsigned ip_pl_mfx;             /* Bit 0: Korn-Wash auslassen, Bit 1: Stoerzeilen auslassen (monitor_fx) */
 ID3D11Buffer *ip_pl_cbsrc;      /* Konstanten-Fenster der Liste (Aufzeichnung) ... */
@@ -822,13 +569,7 @@ void ip_dead_purge(void)
 static const double LA_TURN_K = -1.0, LA_NICK_K = 1.0, LA_MAXANG = 0.6;
 volatile LONG li_la_rep, li_la_on; /* Wiedergaben mit Liste gueltig / mit Korrektur (LOCAIM-Zeile) */
 volatile LONG li_la_lists, li_la_draws, li_la_rets; /* Listen mit Vorhersage, Welt-/Fadenkreuz-Draws darin */
-void ip_la_mul(float out[16], const float m[16], const float *C)
-{
-    int i, j;
-    for (i = 0; i < 4; i++)
-        for (j = 0; j < 4; j++)
-            out[i * 4 + j] = m[i * 4] * C[j] + m[i * 4 + 1] * C[4 + j] + m[i * 4 + 2] * C[8 + j] + m[i * 4 + 3] * C[12 + j];
-}
+/* (mvp * C rechnet ic_mats seit W656 in einer double-Kette mit der Kamera-Abbildung, icm_draw_mat) */
 /* DIAG(W376) loc_aim_diag Bit 32: je Wiedergabe Zeit, Tick, t, Drehung (angewandt bzw. mit Schalter aus: berechnet) */
 static CRITICAL_SECTION li_la_cs;
 static volatile LONG li_la_cs_init;
@@ -849,13 +590,12 @@ static void li_la_note(const ip_list_t *B, float t, double dy, double dp, int on
 }
 /* W394 LOC-VIEW-PERFRAME: angezeigte Sicht/Arm (absolut, rad) fuer diese Wiedergabe. Basis = juengste Vorhersage (D eigene
  * Saetze), dazu ein Zusatz-Schritt mit dem Satz, den der naechste Poll jetzt liefern wuerde (Maus-Akku nur gelesen),
- * gewichtet mit der Phase bis zu diesem Poll (w 0 -> 1). Zwischen Poll und naechster Vorhersage (der Satz ist schon
- * abgeholt, aber noch nicht in der Vorhersage) gilt der letzte volle Zusatz-Schritt. Rueckgabe 0 = nichts (alter Weg),
- * 1 = Basis ohne Zusatz-Schritt, 2 = mit Zusatz-Schritt, 3 = gehalten. */
+ * gewichtet mit der Phase bis zu diesem Poll (w 0 -> 1); der wiederholte Satz (W505) gilt auch zwischen Poll und
+ * naechster Vorhersage. Rueckgabe 0 = nichts (alter Weg), 1 = Basis ohne Zusatz-Schritt, 2 = mit Zusatz-Schritt
+ * (3 = gehalten gab es nur mit der Legacy-Vorschau, W636 entfernt; Zaehler bleibt fuer die LOCVPF-Zeile). */
 static SRWLOCK li_vpf_lk = SRWLOCK_INIT;
-static la_state_t li_vpf_full;
-static uint32_t li_vpf_full_seq;
 volatile LONG li_vpf_n[4]; /* LOCVPF-Zeile: Wiedergaben je Rueckgabe */
+volatile LONG li_vpf_busy; /* W613: Wiedergaben, die sonst auf die Basis zurueckfielen (Poll im Gang bzw. naechster Poll schon da) */
 /* W505 ISSUE-106: Gleichmaessigkeit der gezeigten Sicht-Gier je Bild (Zeile LOCVPF-GLATT, nur Zaehler) */
 static SRWLOCK li_sm_lk = SRWLOCK_INIT;
 static lh_smooth_t li_sm;
@@ -877,48 +617,65 @@ static void li_vpf_smooth_note(const ip_list_t *A, const ip_list_t *B, int lerp_
     lh_smooth_add(&li_sm, ts * 1000.0 / (double)ip_qpf.QuadPart, yaw);
     ReleaseSRWLockExclusive(&li_sm_lk);
 }
+/* Bahn der gezeigten Sicht zur Bildzeit fw fuer eine Vorhersage P mit Zusatz-Schritt s1. W618 Kamera-Modell: EINE Zeitbasis -
+ * Gewicht aus der Bildzeit (Zustandszeit + Latenz, wie t der Welt), nicht aus dem Zeitpunkt der Wiedergabe (der Render-Thread
+ * bereitet Bilder vorab vor). Linear auch etwas ueber 0..1 hinaus: beim Wechsel der Vorhersage gilt w_neu = w_alt - 1 (W505). */
+static void li_vpf_eval(const loc_aim_pub_t *P, const la_state_t *s1, int mode, LONGLONG fw, double v[4])
+{
+    const double ms = (double)(fw - P->tq) * 1000.0 / (double)ip_qpf.QuadPart;
+    lh_blend(&P->pst, s1, mode == 1 ? 0.0 : lh_rep_weight(ms, P->tick_ms), v);
+    if (P->lsde[0] != 0.0f || P->lsde[1] != 0.0f || P->lsde[2] != 0.0f || P->lsde[3] != 0.0f) {
+        /* W613: Abbau des Lockstep-Versatzes ueber den Tick ausblenden (Bildzeit wie W505), sonst Stufe je Tick */
+        double wt = P->tick_ms > 1.0f ? ms / (double)P->tick_ms : 1.0;
+        int k;
+        wt = wt < 0.0 ? 0.0 : (wt > 1.0 ? 1.0 : wt);
+        for (k = 0; k < 4; k++) v[k] += (1.0 - wt) * (double)P->lsde[k];
+    }
+}
+static lh_cont_t li_vc;     /* W621 F10: Versatz der gezeigten Sicht (unter li_vpf_lk) */
+static LONGLONG li_vc_fw;   /* Bildzeit des letzten Bildes */
+static uint32_t li_vc_seq;  /* W634: Vorhersage des letzten Bildes */
 static int li_vpf_view(double v[4], LONGLONG fw)
 {
     loc_aim_pub_t P;
     uint8_t F[14];
     uint32_t q = 0;
     la_state_t s1;
-    LARGE_INTEGER now;
     int r, mode;
-    double w;
-    if (!loc_aim_get(&P) || !P.have_pst) { InterlockedIncrement(&li_vpf_n[0]); return 0; }
+    if (!loc_aim_get(&P) || !P.have_pst) { li_vc.have = 0; InterlockedIncrement(&li_vpf_n[0]); return 0; }
     r = loc_vpf_preview(P.last_in, F, &q);
     if (r) (void)loc_aimassist_preview(&P.pst, P.last_in, F); /* W442: naechster Poll mit Zielhilfe (sonst Sicht-Ruckeln) */
-    QueryPerformanceCounter(&now);
     AcquireSRWLockExclusive(&li_vpf_lk);
+    { /* W613: Poll gerade im Gang (Seqlock, r = 0) - Vorschau-Satz dieser Vorhersage weiter nutzen statt fuer ein Bild auf die
+       * Basis zurueckzufallen (Lauf LSIL1: einzelne Bilder ~1 Tick-Schritt zurueck, Modus 1 mitten im Tick) */
+        static uint8_t s_F[14];
+        static uint32_t s_F_seq, s_F_q;
+        static int s_F_r;
+        if (r) { memcpy(s_F, F, 14); s_F_seq = P.seq; s_F_q = q; s_F_r = r; }
+        else if (s_F_r && s_F_seq == P.seq) { memcpy(F, s_F, 14); q = s_F_q; r = s_F_r; InterlockedIncrement(&li_vpf_busy); }
+    }
     if (r == 2 && (q == P.poll || q == P.poll + 1u)) {
-        /* W505 ISSUE-106: Eingabeprofil - der wiederholte Satz haengt nicht am Maus-Akku, gilt also auch zwischen Poll und
-         * naechster Vorhersage. Rampe ueber den ganzen Abstand zweier Vorhersagen (statt bis zum Poll und dann halten):
-         * sonst stand je Tick ein Bild still und das naechste sprang (Bildfolge J2: 5/5/5/5/9/1 px). */
+        /* Zusatz-Schritt mit dem Vorschau-Satz (W505: der wiederholte Satz haengt nicht am Maus-Akku und gilt auch
+         * zwischen Poll und naechster Vorhersage) */
         s1 = P.pst;
         if (!la_step(&s1, F)) { s1 = P.pst; }
-        /* Zeit = Bildzeit fw (Zustandszeit + Latenz), nicht der Zeitpunkt der Wiedergabe: ein Bild wird teils zweimal
-         * wiedergegeben (vorab und nach einer neuen Liste), dann mit schon neuer Vorhersage. Linear auch etwas ueber 0..1
-         * hinaus: beim Wechsel der Vorhersage gilt w_neu = w_alt - 1 (stetig), spaete Ticks drehen weiter statt zu halten. */
-        w = lh_rep_weight((double)(fw - P.tq) * 1000.0 / (double)ip_qpf.QuadPart, P.tick_ms);
-        lh_blend(&P.pst, &s1, w, v);
-        li_vpf_full = s1;
-        li_vpf_full_seq = P.seq;
+        lsil_freeze_apply(&s1, &P.pst, P.lsfrz); /* W613: eingefrorene Gruppe ohne Vorschau-Schritt */
         mode = 2;
-    } else if (r == 1 && q == P.poll) {
-        s1 = P.pst;
-        if (!la_step(&s1, F)) { s1 = P.pst; }
-        w = lh_weight((double)(now.QuadPart - P.tq) * 1000.0 / (double)ip_qpf.QuadPart, P.wspan_ms);
-        lh_blend(&P.pst, &s1, w, v);
-        li_vpf_full = s1;
-        li_vpf_full_seq = P.seq;
-        mode = 2;
-    } else if (r == 1 && q == P.poll + 1u && li_vpf_full_seq == P.seq) {
-        v[0] = li_vpf_full.ys; v[1] = li_vpf_full.ps; v[2] = li_vpf_full.ax; v[3] = li_vpf_full.ay;
-        mode = 3;
     } else {
-        v[0] = P.pst.ys; v[1] = P.pst.ps; v[2] = P.pst.ax; v[3] = P.pst.ay;
+        s1 = P.pst;
         mode = 1;
+    }
+    li_vpf_eval(&P, &s1, mode, fw, v);
+    { /* W621 F10: Spruenge der Bahn bei einem Vorhersage-Wechsel (naechster Satz anders als vorgezeichnet: Wiederholung,
+       * Korrektur) ueber einen Tick Bildzeit verteilen (lh_cont_apply). W634: Innerhalb derselben Vorhersage aendert sich die
+       * Bahn nur durch den Vorschau-Satz, also durch neue eigene Eingabe - Zugabe gilt sofort, Ruecknahme gegen die gezeigte
+       * Bewegung klingt weich ab (lh_cont_frame). */
+        double vp[4] = { 0.0, 0.0, 0.0, 0.0 };
+        const double tms = (double)fw * 1000.0 / (double)ip_qpf.QuadPart;
+        const int same = li_vc.have && P.seq == li_vc_seq;
+        if (li_vc.have) { li_vpf_eval(&P, &s1, mode, li_vc_fw, vp); } /* neue Bahn zur Bildzeit des letzten Bildes */
+        lh_cont_frame(&li_vc, same, tms, v, vp, P.tick_ms, v);
+        if (li_vc.t == tms) { li_vc_fw = fw; li_vc_seq = P.seq; }
     }
     ReleaseSRWLockExclusive(&li_vpf_lk);
     InterlockedIncrement(&li_vpf_n[mode]);
@@ -936,6 +693,25 @@ static void li_vpf_note(const ip_list_t *B, float t, int mode, double yaw, doubl
     r.syaw = (float)syaw; r.sx = (float)sx;
     AcquireSRWLockExclusive(&lk);
     if (!f) { f = (FILE *)loc_aim_diag_file("locvpf_rep.bin"); }
+    if (f) { fwrite(&r, sizeof r, 1, f); }
+    ReleaseSRWLockExclusive(&lk);
+}
+/* DIAG(W634) loc_hud_diag Bit 8: je Wiedergabe Bildzeit (Faelligkeit = Present-Zeitpunkt, QPC), Zeit der Wiedergabe,
+ * gezeigte und simulierte Sicht-Gier/-Nick und Fadenkreuz-Mitte (nur Testfolge, nur Werte, keine Eingaben) - Messung
+ * Eingabe -> Bild gegen locvpf_onset.bin (Test-Hook) bzw. Testfolge */
+static void li_vpf_lat_note(LONGLONG fw, int mode, double yaw, double pit, double rcx, double rcy, double syaw, double spit,
+                            double sx, double sy)
+{
+    static FILE *f;
+    static SRWLOCK lk = SRWLOCK_INIT;
+    struct { LONGLONG fw, q; int mode, pad; float yaw, pit, rcx, rcy, syaw, spit, sx, sy; } r;
+    LARGE_INTEGER q;
+    QueryPerformanceCounter(&q);
+    r.fw = fw; r.q = q.QuadPart; r.mode = mode; r.pad = 0;
+    r.yaw = (float)yaw; r.pit = (float)pit; r.rcx = (float)rcx; r.rcy = (float)rcy;
+    r.syaw = (float)syaw; r.spit = (float)spit; r.sx = (float)sx; r.sy = (float)sy;
+    AcquireSRWLockExclusive(&lk);
+    if (!f) { f = (FILE *)loc_aim_diag_file("locvpf_lat.bin"); }
     if (f) { fwrite(&r, sizeof r, 1, f); }
     ReleaseSRWLockExclusive(&lk);
 }
@@ -967,6 +743,9 @@ static void li_ret_note(const ip_list_t *B, const ip_list_t *A, int lerp_ok, flo
     double gx = 0.0, gy = 0.0, gx2 = 0.0, gy2 = 0.0;
     int n = 0, nl = 0, nlost = 0;
     unsigned i;
+    /* DIAG(W652) loc_ret_diag Bit 8: je Teil Vertexzahl, Lage ohne und mit Verschiebung (erster Bezugs-Vertex) */
+    struct { unsigned nv; float sx, sy, dx, dy; } pp[LRM_MAXP];
+    int npp = 0;
     if (!g_sba_loc) { return; }
     memset(&r, 0, sizeof r);
     r.rn0x = r.rn0y = 9.0f;
@@ -980,7 +759,9 @@ static void li_ret_note(const ip_list_t *B, const ip_list_t *A, int lerp_ok, flo
             lp = lerp_ok && o->flag && o->match >= 0 && A && (unsigned)o->match < A->nops;
             px = o->rn[0][0]; py = o->rn[0][1];
             if (lp) { const ip_op_t *a = &A->ops[o->match]; px = a->rn[0][0] + (px - a->rn[0][0]) * (double)t; py = a->rn[0][1] + (py - a->rn[0][1]) * (double)t; nl++; }
+            if (npp < LRM_MAXP) { pp[npp].nv = o->nv; pp[npp].sx = (float)px; pp[npp].sy = (float)py; }
             if (LA_ON(on, o->law)) { px += M[o->law - 1][12]; py += M[o->law - 1][13]; } /* angewandte Verschiebung */
+            if (npp < LRM_MAXP) { pp[npp].dx = (float)px; pp[npp].dy = (float)py; npp++; }
             gx += px - ((double)o->rn[0][0] - B->la_rc[0]);
             gy += py - ((double)o->rn[0][1] - B->la_rc[1]);
             { /* W444: Soll je Teil = eigener Versatz zur simulierten Mitte (gelerpt wie der Draw) + Soll-Mitte */
@@ -1062,6 +843,16 @@ static void li_ret_note(const ip_list_t *B, const ip_list_t *A, int lerp_ok, flo
         }
         ReleaseSRWLockExclusive(&lk);
     }
+    if ((g_cfg.loc_ret_diag & 8) && npp && (g_cfg.loc_replay_tick[0] || g_cfg.loc_steps[0])) { /* DIAG(W652), nur Testfolge */
+        static FILE *fp;
+        struct { LONGLONG q; unsigned ser, aser; float t; int lerp_ok, mode, npp; float tx, ty, bx, by; } h;
+        h.q = q.QuadPart; h.ser = B->serial; h.aser = A ? A->serial : 0u; h.t = t; h.lerp_ok = lerp_ok; h.mode = rr->mode;
+        h.npp = npp; h.tx = (float)rr->tx; h.ty = (float)rr->ty; h.bx = (float)rr->bx; h.by = (float)rr->by;
+        AcquireSRWLockExclusive(&lk);
+        if (!fp) { fp = (FILE *)loc_aim_diag_file("locret_parts.bin"); }
+        if (fp) { fwrite(&h, sizeof h, 1, fp); fwrite(pp, sizeof pp[0], (size_t)npp, fp); }
+        ReleaseSRWLockExclusive(&lk);
+    }
     if (!(g_cfg.loc_ret_diag & 1) || (!g_cfg.loc_replay_tick[0] && !g_cfg.loc_steps[0])) { return; }
     r.q = q.QuadPart; r.ser = B->serial; r.aser = A ? A->serial : 0u; r.t = t; r.lerp_ok = lerp_ok; r.stage = rr->stage;
     r.mode = rr->mode; r.on = on; r.retB = B->la_ret; r.retA = A ? A->la_ret : 0; r.nret = n; r.nlerp = nl; r.nlost = nlost;
@@ -1116,183 +907,82 @@ static int ip_hm_prep(const ip_list_t *B, const ip_list_t *A, float t, const flo
 }
 
 static int ip_la_prep0(const ip_list_t *B, const ip_list_t *A, int lerp_ok, float t, int dbg, int vr, float M[LA_NM][16],
-                       li_ret_t *rr);
+                       li_ret_t *rr, const double Kf[16], double Cd[16]);
 
-/* W583 LOC-HIFPS-FX (#157): W507-Bloom-Draw im Zwischenbild mit dem Bruchteil des Abkling-Schritts (render_bloomlag.h,
- * bloomlag_frac). Bindet eine Kopie der aufgezeichneten PS-Konstanten mit sfx2.x = k t (Abklingen) bzw. sfx2.y = c(t)
- * (additiv). 1 = gebunden, 0 = Draw unveraendert (kein Bloom-Draw, Puffer fehlt, t ausserhalb). Nur Konstanten des
- * Bloom-Ziels, Spielzustand und Tick-Bilder unberuehrt. */
-LONG g_bl583_rep, g_bl583_miss; /* Zaehler LOCINTERP bloom583 */
+/* W620 CAM-W4 R6 (#157): Bloom-Draw (LoC W507, SB W112) im Zwischenbild fuehrt die Bloom-Historie je gezeigtem Bild
+ * weiter (render_shfx.c shfx_bh_pre/post, Regeln render_bloomlag.h). 1 = Draw geht in die Historie (danach
+ * shfx_bh_post), 0 = Draw unveraendert. */
+LONG g_bh_impure; /* Bloom-Ziele mit weiteren Draws/Clears im Tick (Tick-Schritt statt Historie) */
+static int ip_bl_pure(const ip_list_t *B, const ip_op_t *o)
+{
+    static struct { unsigned ser; const void *rtv; int pure; } c[4];
+    static unsigned nc;
+    unsigned k, j;
+    int pure = 1;
+    for (k = 0; k < 4u; k++) { if (c[k].ser == B->serial && c[k].rtv == (const void *)o->rtv) { return c[k].pure; } }
+    for (k = 0; k < B->nops && pure; k++) { /* nur die Historien-Draws schreiben das Ziel */
+        const ip_op_t *q = &B->ops[k];
+        if ((q->kind != IP_DRAW && q->kind != IP_CLR_RTV) || q->rtv != o->rtv) { continue; }
+        for (j = 0; j < B->nbl && (q->kind != IP_DRAW || B->bl[j].op != k); j++) {}
+        if (j == B->nbl) { pure = 0; }
+    }
+    if (!pure) { InterlockedIncrement(&g_bh_impure); }
+    k = nc++ & 3u;
+    c[k].ser = B->serial; c[k].rtv = (const void *)o->rtv; c[k].pure = pure;
+    return pure;
+}
+/* DIAG(W625 #169): Spiel-Ressource zum Schatten sh (bh_diag paart R6-Eintrag und Spielziel), NULL = keine. */
+ID3D11Resource *ip_bl_game_res(ID3D11Resource *sh)
+{
+    unsigned k;
+    for (k = 0; k < IP_SH_MAX && sh; k++) {
+        if (g_ish[k].gen && (ID3D11Resource *)g_ish[k].sh == sh) { return g_ish[k].res; }
+    }
+    return NULL;
+}
 static int ip_bl_bind(const ip_cx_t *x, const ip_list_t *B, unsigned i, float t)
 {
     unsigned j;
-    float kt = 0.0f, c = 0.0f;
-    D3D11_MAPPED_SUBRESOURCE m;
-    UINT first = 0, num = IP_BL_NC;
     for (j = 0; j < B->nbl && B->bl[j].op != i; j++) {}
-    if (j == B->nbl) { return 0; }
-    if (!bloomlag_frac(B->bl[j].a, B->bl[j].k, t, &kt, &c)) { return 0; }
-    if (!x->cbl || !x->c1 ||
-        FAILED(ID3D11DeviceContext_Map(x->c, (ID3D11Resource *)x->cbl, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
-        InterlockedIncrement(&g_bl583_miss);
-        return 0;
-    }
-    {
-        float *p = (float *)m.pData;
-        memcpy(p, B->bl[j].pc, sizeof B->bl[j].pc);
-        if (B->bl[j].cls == BLOOMLAG_DECAY) { p[26u * 4u + 0u] = kt; } /* sfx2.x: a'(t) = 1 - (1 - a)^(k t) im PS */
-        else { p[26u * 4u + 1u] = c; }                                 /* sfx2.y: RGB * c(t) */
-    }
-    ID3D11DeviceContext_Unmap(x->c, (ID3D11Resource *)x->cbl, 0);
-    ID3D11DeviceContext1_PSSetConstantBuffers1(x->c1, 4, 1, (ID3D11Buffer *const *)&x->cbl, &first, &num);
-    InterlockedIncrement(&g_bl583_rep);
-    return 1;
+    if (j == B->nbl || !x->cbl || !ip_bl_pure(B, &B->ops[i])) { return 0; }
+    return shfx_bh_pre(x->c, x->c1, x->cbl, B->ops[i].sh_rtv, B->bl[j].cls, B->bl[j].a, B->bl[j].k, B->bl[j].pc, i,
+                       B->serial, t);
 }
 /* Rueckgabe Bitmaske: 1 = Kamera-Korrektur M[0] (o->law 1), 2 = Fadenkreuz-Verschiebung M[1] (o->law 2),
- * 4 << j = Marken des VT j (W394). */
-/* DIAG(W569 LOC-ZFIGHT, loc_zft_diag Bit 4): Mehrlagen-Paare im Zwischenbild. Zwei Welt-Draws mit Tiefe, gleichem
- * Geometrie-Schluessel, Ziel und bitgleicher Tick-N-Matrix (derselbe Gegenstand in zwei Durchgaengen) liegen im Tick-
- * Bild bitgleich uebereinander. Im Zwischenbild zaehlt, ob beide gleich wiedergegeben werden (Lerp-Flag, Matrix N-1,
- * Strom N-1, Kamera-Korrektur W376); sonst die Tiefe der vier Bezugs-Vertices wie im Lerp-VS (float) in D24-Schritten. */
-static void zft_rep_mat(float out[16], const float *m, int law, int la_on, float la_M[LA_NM][16])
-{
-    if (LA_ON(la_on, law)) { ip_la_mul(out, m, la_M[law - 1]); } else { memcpy(out, m, 16u * sizeof(float)); }
-}
-static void zft_rep_note(const ip_list_t *B, const ip_list_t *A, unsigned i, int lerp, float t, int la_on, float la_M[LA_NM][16])
-{
-    typedef struct { const ip_op_t *o; unsigned i; int lerp; float z[4]; float m0[16]; } zr_t;
-    static zr_t tab[1024];
-    static unsigned ntab, nfr, npair, neq, nne, nlerpmix, nm0, nstr, nlaw, nlog, lastsum;
-    static const ip_list_t *lastB;
-    static float lastt = -1.0f;
-    const ip_op_t *o = &B->ops[i];
-    float M1[16], M0[16], z[4];
-    unsigned q, k;
-    if (B != lastB || t != lastt || i == 0u) { lastB = B; lastt = t; ntab = 0; nfr++; }
-    if (o->kind != IP_DRAW || !o->cls || !o->dsv || !o->nv || ip_mvp_affine(o->mvp)) { return; } /* nur perspektivische Welt-Draws */
-    zft_rep_mat(M1, o->mvp, o->law, la_on, la_M);
-    for (q = 0; q < 4u; q++) {
-        const float *p = o->pref[q];
-        float c1[4], c[4];
-        for (k = 0; k < 4u; k++) { c1[k] = p[0] * M1[k] + p[1] * M1[4 + k] + p[2] * M1[8 + k] + p[3] * M1[12 + k]; }
-        memcpy(c, c1, sizeof c);
-        if (lerp && A) {
-            const ip_op_t *a = &A->ops[o->match];
-            const float *p0 = o->rzb ? o->pref[q] : a->pref[q];
-            float c0[4];
-            if (q == 0u) { zft_rep_mat(M0, IP_AMVP(o, a), o->law, la_on, la_M); }
-            for (k = 0; k < 4u; k++) { c0[k] = p0[0] * M0[k] + p0[1] * M0[4 + k] + p0[2] * M0[8 + k] + p0[3] * M0[12 + k]; }
-            for (k = 0; k < 4u; k++) { c[k] = c0[k] + t * (c1[k] - c0[k]); }
-        }
-        z[q] = c[3] > 1e-6f ? c[2] / c[3] * 16777215.0f : -1.0f;
-    }
-    for (k = 0; k < ntab; k++) {
-        const ip_op_t *u = tab[k].o;
-        if (u->gkey != o->gkey || u->dsv != o->dsv || u->rtv != o->rtv || u->nv != o->nv ||
-            memcmp(u->mvp, o->mvp, sizeof o->mvp) != 0 || memcmp(u->pref, o->pref, sizeof o->pref) != 0) { continue; }
-        {
-            float dmax = 0.0f;
-            for (q = 0; q < 4u; q++) { float d = fabsf(z[q] - tab[k].z[q]); if (d > dmax) { dmax = d; } }
-            npair++;
-            if (dmax == 0.0f) { neq++; break; }
-            nne++;
-            if (tab[k].lerp != lerp) { nlerpmix++; }
-            else if (lerp && u->law != o->law) { nlaw++; }
-            else if (lerp && u->rzb != o->rzb) { nstr++; }
-            else { nm0++; }
-            if (nlog < 60u) {
-                nlog++;
-                HLOG_I("LOCZFT rep f=%u t=%.3f i=%u/%u n=%u dz24=%.2f z24=%.1f A:lerp=%d why=%u rzb=%d rzm=%d law=%u wlc=%u vs=0x%X tex=0x%X B:lerp=%d why=%u rzb=%d rzm=%d law=%u wlc=%u vs=0x%X tex=0x%X",
-                       B->frame, (double)t, tab[k].i, i, o->nv, (double)dmax, (double)z[0], tab[k].lerp, u->why, u->rzb, u->rzm,
-                       (unsigned)u->law, (unsigned)u->wlc, u->pvs, u->pxp, lerp, o->why, o->rzb, o->rzm, (unsigned)o->law,
-                       (unsigned)o->wlc, o->pvs, o->pxp);
-            }
-        }
-        break;
-    }
-    if (ntab < 1024u) {
-        tab[ntab].o = o; tab[ntab].i = i; tab[ntab].lerp = lerp; memcpy(tab[ntab].z, z, sizeof z);
-        memcpy(tab[ntab].m0, lerp && A ? M0 : M1, sizeof M0);
-        ntab++;
-    }
-    { /* Gleiche Instanz (bitgleiche Tick-N-Matrix, gleiches Ziel), andere Geometrie: liegen beide im Zwischenbild gleich?
-       * Beide Wiedergaben (Lerp-Flag, Matrix N-1) auf die Bezugs-Vertices von o angewandt, Abstand in Pixeln und D24. */
-        static unsigned ninst, ninst_ok, ninst_vis, ninst_lx, nilog;
-        static double vis_max;
-        const float *m0o = lerp && A ? M0 : M1;
-        for (k = 0; k + 1u < ntab; k++) {
-            const ip_op_t *u = tab[k].o;
-            double dpx = 0.0, dz = 0.0, hw = 0.5 * (double)o->vp.Width, hh = 0.5 * (double)o->vp.Height;
-            if (u == o || u->mvp[12] != o->mvp[12] || u->mvp[13] != o->mvp[13] || u->dsv != o->dsv || u->rtv != o->rtv ||
-                memcmp(u->mvp, o->mvp, sizeof o->mvp) != 0 ||
-                (u->gkey == o->gkey && memcmp(u->pref, o->pref, sizeof o->pref) == 0)) { continue; }
-            ninst++;
-            for (q = 0; q < 4u; q++) {
-                const float *p = o->pref[q];
-                float c1[4], ca[4], cb[4], x0[4], x1[4];
-                {
-                    unsigned j;
-                    for (j = 0; j < 4u; j++) {
-                        c1[j] = p[0] * M1[j] + p[1] * M1[4 + j] + p[2] * M1[8 + j] + p[3] * M1[12 + j];
-                        x0[j] = p[0] * m0o[j] + p[1] * m0o[4 + j] + p[2] * m0o[8 + j] + p[3] * m0o[12 + j];
-                        x1[j] = p[0] * tab[k].m0[j] + p[1] * tab[k].m0[4 + j] + p[2] * tab[k].m0[8 + j] + p[3] * tab[k].m0[12 + j];
-                        ca[j] = lerp ? x0[j] + t * (c1[j] - x0[j]) : c1[j];
-                        cb[j] = tab[k].lerp ? x1[j] + t * (c1[j] - x1[j]) : c1[j];
-                    }
-                }
-                if (ca[3] > 1e-3f && cb[3] > 1e-3f) {
-                    double ax = ca[0] / ca[3], ay = ca[1] / ca[3], bx = cb[0] / cb[3], by = cb[1] / cb[3];
-                    double d = sqrt((ax - bx) * (ax - bx) * hw * hw + (ay - by) * (ay - by) * hh * hh);
-                    double e = fabs((double)ca[2] / ca[3] - (double)cb[2] / cb[3]) * 16777215.0;
-                    if (d > dpx) { dpx = d; }
-                    if (e > dz) { dz = e; }
-                }
-            }
-            if (dpx <= 0.25 && dz <= 2.0) { ninst_ok++; break; }
-            ninst_vis++;
-            if (tab[k].lerp != lerp) { ninst_lx++; }
-            if (dpx > vis_max) { vis_max = dpx; }
-            if (nilog < 300u && (ninst_vis % 499u) == 1u) {
-                nilog++;
-                HLOG_I("LOCZFT inst f=%u t=%.3f i=%u/%u px=%.2f dz24=%.0f A:n=%u lerp=%d why=%u exr=%u m=%d rzb=%d rzm=%d tex=0x%X vs=0x%X B:n=%u lerp=%d why=%u exr=%u m=%d rzb=%d rzm=%d tex=0x%X vs=0x%X ndc=%.2f,%.2f w=%.0f",
-                       B->frame, (double)t, tab[k].i, i, dpx, dz, u->nv, tab[k].lerp, u->why, (unsigned)u->exr, u->match, u->rzb,
-                       u->rzm, u->pxp, u->pvs, o->nv, lerp, o->why, (unsigned)o->exr, o->match, o->rzb, o->rzm, o->pxp, o->pvs,
-                       (double)o->rn[0][0], (double)o->rn[0][1], (double)o->rn[0][2]);
-            }
-            break;
-        }
-        if (nfr - lastsum >= 1200u) {
-            HLOG_I("LOCZFT instsum Wiedergaben=%u Instanz-Paare=%u gleich=%u sichtbar_verschoben=%u (davon exakt/lerp=%u) max=%.1fpx",
-                   nfr, ninst, ninst_ok, ninst_vis, ninst_lx, vis_max);
-            vis_max = 0.0;
-        }
-    }
-    if (nfr - lastsum >= 1200u) {
-        lastsum = nfr;
-        HLOG_I("LOCZFT repsum Wiedergaben=%u Paare=%u gleich=%u ungleich=%u (exakt/lerp=%u Kamera-Korrektur=%u Strom=%u Matrix-N-1=%u)",
-               nfr, npair, neq, nne, nlerpmix, nlaw, nstr, nm0);
-    }
-}
-
-static int ip_la_prep(const ip_list_t *B, const ip_list_t *A, int lerp_ok, float t, int dbg, int vr, float M[LA_NM][16])
+ * 4 << j = Marken des VT j (W394). vr = Tick-Bild ohne Verschiebung je Bild (VR-Tickweg, W674 Pruef-Wiedergabe). */
+static int ip_la_prep(int ctx, const ip_list_t *B, const ip_list_t *A, int lerp_ok, float t, int dbg, int vr, float M[LA_NM][16])
 {
     li_ret_t rr;
+    double Kf[16], Cd[16];
     int on;
     memset(&rr, 0, sizeof rr);
-    on = ip_la_prep0(B, A, lerp_ok, t, dbg, vr, M, &rr);
+    ic_frame_cam(ctx, B, Kf); /* W645: C um die Kamera dieses Bilds (nach ic_prep) */
+    on = ip_la_prep0(B, A, lerp_ok, t, dbg, vr, M, &rr, Kf, Cd);
+    ic_set_corr(ctx, (on & 1) ? Cd : NULL); /* W656: C in double fuer ic_mats (eine Rundung je Zeichenmatrix) */
     if (rr.stage) { li_ret_note(B, A, lerp_ok, t, on, &rr, M); } /* W439: Fadenkreuz-Zeitreihe/Sprung-Zaehler */
-    if (g_sba_loc && (g_cfg.loc_wlag_diag & 4) && !dbg && !vr && B->la_ok) { /* DIAG(W435): Himmel in Wiedergaben mit Sicht-Korrektur */
-        InterlockedIncrement(&sk_rep);
-        if (on & 1) {
-            InterlockedIncrement(&sk_rep_on);
-            InterlockedExchangeAdd(&sk_rep_sky, (LONG)B->la_nsk);
-            InterlockedExchangeAdd(&sk_rep_skyc, (LONG)B->la_nskl);
-            InterlockedExchangeAdd(&sk_rep_na, (LONG)B->la_nna);
-            sk_ang_sum += sk_last_ang; /* nur Anzeige-Statistik */
-            if (sk_last_ang > sk_ang_max) { sk_ang_max = sk_last_ang; }
+    if (g_sba_loc && (g_cfg.loc_hud_diag & 64) && !dbg && !vr && sb_pf_active()) { /* DIAG(W645): Kamera je Wiedergabe */
+        static FILE *f;
+        static SRWLOCK lk = SRWLOCK_INIT;
+        struct { LONGLONG q; unsigned bs, as, bseq, aseq; float t; int lok, on, bok, aok; float C[16], bc[16], bl[16], ac[16], al[16], bsv[2], asv[2]; } r;
+        LARGE_INTEGER q;
+        int k;
+        memset(&r, 0, sizeof r);
+        QueryPerformanceCounter(&q);
+        r.q = q.QuadPart; r.bs = B->serial; r.as = A ? A->serial : 0u; r.bseq = B->la_seq; r.aseq = A ? A->la_seq : 0u;
+        r.t = t; r.lok = lerp_ok && A; r.on = on; r.bok = B->cam_ok; r.aok = A ? A->cam_ok : 0;
+        for (k = 0; k < 16; k++) {
+            r.C[k] = (on & 1) ? M[0][k] : (k % 5 == 0 ? 1.0f : 0.0f);
+            r.bc[k] = (float)B->cam_vp[k]; r.bl[k] = (float)B->la_vp[k];
+            r.ac[k] = A ? (float)A->cam_vp[k] : 0.0f; r.al[k] = A ? (float)A->la_vp[k] : 0.0f;
         }
+        r.bsv[0] = B->la_s[0]; r.bsv[1] = B->la_s[1];
+        if (A) { r.asv[0] = A->la_s[0]; r.asv[1] = A->la_s[1]; }
+        AcquireSRWLockExclusive(&lk);
+        if (!f) { f = (FILE *)loc_aim_diag_file("rbgfx_rep.bin"); }
+        if (f) { fwrite(&r, sizeof r, 1, f); }
+        ReleaseSRWLockExclusive(&lk);
     }
-    if (g_sba_loc && g_cfg.loc_hud_predict && !dbg && !vr && !ip_ph.on && !ip_pl_on && g_cfg.interp_mode != 1) {
+    if (g_sba_loc && g_cfg.loc_hud_predict && !dbg && !vr && !ip_ph.on && !ip_pl_on) {
         if (B->hm_ok && B->hm_vt) { on |= ip_hm_prep(B, lerp_ok ? A : NULL, t, (on & 1) ? M[0] : NULL, M); }
         if (B->hm_ncmp && fabs(B->hm_dyaw) > 1e-6) { /* Kompassband: eigene Gier angezeigt - simuliert (W390) */
             float *m = M[LA_LAW_CMP - 1];
@@ -1308,17 +998,31 @@ static int ip_la_prep(const ip_list_t *B, const ip_list_t *A, int lerp_ok, float
             m[0] = (float)cs; m[1] = (float)sn; m[4] = (float)-sn; m[5] = (float)cs; m[10] = m[15] = 1.0f;
             on |= 1 << (LA_LAW_RAD - 1);
         }
+        if (B->hm_nsig && B->la_ok) { /* W653: Sicht-Leiste - Inhalt Tick N, Lage aus der gezeigten Sicht-Gier dieses Bilds */
+            double vy = B->la_s[0], dx;
+            if (rr.stage == 2) { vy = rr.vy; } /* gezeigte Sicht (Bildzeit, W613-Vorgriff), wie Welt und Fadenkreuz */
+            else if (lerp_ok && A && A->la_ok) { vy = la_wrap(A->la_s[0] + la_wrap((double)B->la_s[0] - A->la_s[0]) * (double)t); }
+            dx = li_sig_k * la_wrap(vy - B->la_s[0]);
+            if (fabs(dx) > 1e-6) {
+                float *m = M[LA_LAW_SIG - 1];
+                memset(m, 0, 64);
+                m[0] = m[5] = m[10] = m[15] = 1.0f;
+                m[12] = (float)la_clamp(dx, -2.0, 2.0);
+                on |= 1 << (LA_LAW_SIG - 1);
+                InterlockedIncrement(&li_sig_rep);
+            }
+        }
     }
     return on;
 }
 static int ip_la_prep0(const ip_list_t *B, const ip_list_t *A, int lerp_ok, float t, int dbg, int vr, float M[LA_NM][16],
-                       li_ret_t *rr)
+                       li_ret_t *rr, const double Kf[16], double Cd[16])
 {
     static const double up[3] = {0.0, 1.0, 0.0};
-    double dy, dp, Cd[16], rx, ry;
+    double dy, dp, rx, ry;
     int i, apply, on = 0;
-    if (!g_sba_loc || dbg || vr || ip_ph.on || ip_pl_on || g_cfg.interp_mode == 1 || !B->la_ok) {
-        if (g_sba_loc && !dbg && !vr && !ip_ph.on && !ip_pl_on && g_cfg.interp_mode != 1 && g_cfg.loc_local_aim) { rr->stage = 1; }
+    if (!g_sba_loc || dbg || vr || ip_ph.on || ip_pl_on || !B->la_ok) {
+        if (g_sba_loc && !dbg && !vr && !ip_ph.on && !ip_pl_on && g_cfg.loc_local_aim) { rr->stage = 1; }
         return 0;
     }
     apply = g_cfg.loc_local_aim != 0;
@@ -1349,8 +1053,12 @@ static int ip_la_prep0(const ip_list_t *B, const ip_list_t *A, int lerp_ok, floa
             bx = A->la_rc[0] + (B->la_rc[0] - A->la_rc[0]) * (double)t;
             by = A->la_rc[1] + (B->la_rc[1] - A->la_rc[1]) * (double)t;
         }
-        LONGLONG fw = (lerp_ok && A ? A->tstate + (LONGLONG)((double)t * (double)(B->tstate - A->tstate)) : B->tstate) + ip_lat; /* W505: Bildzeit */
-        if (g_cfg.loc_view_perframe && !loc_vpf_test_off() && (mode = li_vpf_view(v, fw)) != 0) {
+        /* W505/W618: Bildzeit = Zeitbasis von t (ip_pair_at): Zustandszeit(t) + Latenz. Ohne Paar (Halten, naechster Tick fehlt)
+         * die Faelligkeit des Bildes selbst - sonst lag die Sicht im gehaltenen Bild vor der juengsten Vorhersage (Gewicht < 0,
+         * Sprung bis 70 px, Lauf N3_E). Gehaltene Bilder werden nie vorab vorbereitet (ip_rt_prefetch). */
+        LONGLONG fw = (lerp_ok && A ? A->tstate + (LONGLONG)((double)t * (double)(B->tstate - A->tstate)) : B->tstate) + ip_lat_frame;
+        if (!(lerp_ok && A) && ip_due_frame > fw) { fw = ip_due_frame; }
+        if (g_cfg.loc_view_perframe && (mode = li_vpf_view(v, fw)) != 0) {
             dy = la_clamp(la_wrap(v[0] - sy) * LA_TURN_K, -LA_MAXANG, LA_MAXANG);
             dp = la_clamp(la_wrap(v[1] - sp) * LA_NICK_K, -LA_MAXANG, LA_MAXANG);
             if (B->la_ret) {
@@ -1361,15 +1069,17 @@ static int ip_la_prep0(const ip_list_t *B, const ip_list_t *A, int lerp_ok, floa
         if ((g_cfg.loc_hud_diag & 4) && (g_cfg.loc_replay_tick[0] || g_cfg.loc_steps[0])) {
             li_vpf_note(B, t, mode, sy + dy / LA_TURN_K, bx + rx, by + ry, sy, bx);
         }
+        if ((g_cfg.loc_hud_diag & 8) && (g_cfg.loc_replay_tick[0] || g_cfg.loc_steps[0])) { /* DIAG(W634) */
+            li_vpf_lat_note(fw, mode, sy + dy / LA_TURN_K, sp + dp / LA_NICK_K, bx + rx, by + ry, sy, sp, bx, by);
+        }
         rr->stage = 2; rr->mode = mode; rr->tx = bx + rx; rr->ty = by + ry; rr->bx = bx; rr->by = by; /* W439 */
         rr->vy = sy + dy / LA_TURN_K; rr->vp = sp + dp / LA_NICK_K; rr->rx = rx; rr->ry = ry;
         li_vpf_smooth_note(A, B, lerp_ok, t, rr->vy); /* W505: gezeigte Sicht-Gier dieses Bildes */
     }
     if (g_cfg.loc_aim_diag & 32) { li_la_note(B, t, dy, dp, apply, rx, ry); }
-    sk_last_ang = sqrt(dy * dy + dp * dp); /* DIAG(W435): Winkel der Sicht-Korrektur dieser Wiedergabe (rad) */
     if (!apply) { return 0; }
     InterlockedIncrement(&li_la_rep);
-    if (fabs(dy) + fabs(dp) >= 1e-6 && la_cam_corr(Cd, B->la_vp, up, dy, dp)) {
+    if (fabs(dy) + fabs(dp) >= 1e-6 && la_cam_corr(Cd, Kf, up, dy, dp)) {
         for (i = 0; i < 16; i++) { M[0][i] = (float)Cd[i]; }
         on |= 1;
     }
@@ -1401,7 +1111,133 @@ static int ip_la_prep0(const ip_list_t *B, const ip_list_t *A, int lerp_ok, floa
     return on;
 }
 
+/* DIAG(W634) loc_hud_diag Bit 16 (nur mit input_test_hook, auch SB): je Wiedergabe Bildzeit (Faelligkeit), Zeit der
+ * Wiedergabe, Spielbild-Zaehler und Weltkamera Gier/Nick der Listen A/B mit Phase t (gezeigt = lerp) - Messung Eingabe ->
+ * Bild fuer Spiele ohne Sicht-Vorgriff (SB). Nur Kamerawerte, keine Eingaben. */
+static void ip_camlat_note(const ip_list_t *B, const ip_list_t *A, int lerp_ok, float t)
+{
+    static FILE *f;
+    static SRWLOCK lk = SRWLOCK_INIT;
+    struct { LONGLONG fw, q; unsigned gframe, bser; float t, ya, pa, yb, pb; int ok; } r;
+    LARGE_INTEGER q;
+    double y, p;
+    memset(&r, 0, sizeof r);
+    QueryPerformanceCounter(&q);
+    r.q = q.QuadPart;
+    r.fw = (lerp_ok && A ? A->tstate + (LONGLONG)((double)t * (double)(B->tstate - A->tstate)) : B->tstate) + ip_lat_frame;
+    if (!(lerp_ok && A) && ip_due_frame > r.fw) { r.fw = ip_due_frame; }
+    r.gframe = hooks_frame_count();
+    r.bser = B->serial;
+    r.t = lerp_ok && A ? t : 1.0f;
+    /* ya/yb: Gier aus der w-Spalte (LoC, Zeilenvektor), pa/pb: Gier aus der w-Zeile (SB: c98..c101 spaltenweise) */
+    if (B->cam_ok) {
+        la_cam_yawpitch(B->cam_vp, &y, &p); r.yb = (float)y;
+        r.pb = (float)atan2(B->cam_vp[12], B->cam_vp[14]); r.ok |= 2;
+    }
+    if (lerp_ok && A && A->cam_ok) {
+        la_cam_yawpitch(A->cam_vp, &y, &p); r.ya = (float)y;
+        r.pa = (float)atan2(A->cam_vp[12], A->cam_vp[14]); r.ok |= 1;
+    }
+    (void)p;
+    AcquireSRWLockExclusive(&lk);
+    if (!f) {
+        char path[600];
+        sprintf_s(path, sizeof path, "%s/camlat.bin", hcfg_out_dir());
+        f = _fsopen(path, "ab", _SH_DENYNO);
+    }
+    if (f) { fwrite(&r, sizeof r, 1, f); }
+    ReleaseSRWLockExclusive(&lk);
+}
+
+/* DIAG(W653) loc_hud_diag Bit 32 (nur Testfolge): je Wiedergabe die gezeichnete Lage (NDC der 4 Bezugs-Vertices, nach
+ * Paarung, Kamera-Modell und Sicht-/HUD-Verschiebung) (a) der Welt-Draws im Weltziel vor der Kopie mit einem Bezug nahe am
+ * Auge (Clip-w < 3000: eigener VT, Waffenarm) und (b) aller 2D-Draws nach der Weltkopie (HUD, u. a. Dreh-/Kompassleisten;
+ * pad Bit 1 = Weltziel, Bit 2 = Backbuffer). Messbank fuer #198/#195 (Arm/VT) und die HUD-Leisten; nur
+ * Lagen, keine Eingaben. Datei lochud_parts.bin: Kopf, dann je Draw ein Eintrag. */
+static void li_parts_note(int ctx, const ip_list_t *B, const ip_list_t *A, int lerp_ok, float t, int la_on, float (*la_M)[16])
+{
+    static FILE *f;
+    static SRWLOCK lk = SRWLOCK_INIT;
+    enum { NP = 400 };
+    struct { LONGLONG q, fw; unsigned ser, aser; float t; int lerp_ok, la_on, np; float m0x, m0y, mcx, gier, sy, cy, pad; } h;
+    static struct { unsigned short i, nv; unsigned char why, flag, kfix, law, rule, cls, tex, pad; int match; unsigned sig;
+                    float x[4], y[4], w[4]; unsigned short vpg[4]; float od; } p[NP];
+    unsigned i, sp = 0;
+    int np = 0;
+    LARGE_INTEGER q;
+    ID3D11RenderTargetView *wt = la_world_rtv(B, &sp);
+    if (!wt) { return; }
+    AcquireSRWLockExclusive(&lk); /* p ist statisch (zwei Wiedergabe-Threads) */
+    for (i = 0; i < B->nops && np < NP; i++) {
+        const ip_op_t *o = &B->ops[i];
+        int k, lp, own = 0, hud = 0;
+        float m[16];
+        if (o->kind != IP_DRAW) { continue; }
+        if (o->cls && o->rtv == wt && i < sp && o->law == 1u) { /* Welt-Draw mit einem Bezug naeher als 3000 Einheiten (Clip-w) */
+            for (k = 0; k < 4; k++) {
+                float c[4];
+                ip_clip(o->pref[k], o->mvp, c);
+                if (fabsf(c[3]) < 3000.0f) { own = 1; }
+            }
+        }
+        if (!o->cls && i > sp) { hud = 1; } /* 2D nach der Kopie (Weltziel, Backbuffer, weitere Ziele) */
+        if (!own && !hud) { continue; }
+        memset(&p[np], 0, sizeof p[np]);
+        p[np].pad = (unsigned char)((o->rtv == wt ? 1 : 0) | (o->rtv == g_rtv ? 2 : 0));
+        p[np].i = (unsigned short)i; p[np].nv = (unsigned short)(o->nv > 65535u ? 65535u : o->nv);
+        p[np].why = o->why; p[np].flag = o->flag; p[np].kfix = o->kfix; p[np].law = o->law; p[np].cls = o->cls;
+        p[np].tex = (unsigned char)(o->has_tex != 0); p[np].match = o->match; p[np].sig = o->sig;
+        memcpy(p[np].vpg, o->vpg, sizeof p[np].vpg);
+        p[np].od = own ? ip_ph_org_dist(o) : 0.0f;
+        lp = lerp_ok && o->flag && o->match >= 0 && A && (unsigned)o->match < A->nops;
+        if (own) {
+            float m1[16];
+            int ln = ic_lerp(ctx, B, A, i, lerp_ok);
+            p[np].rule = (unsigned char)(ic_mats(ctx, B, A, i, ln, la_on, la_M, m, m1) + (ln ? 10 : 0));
+            if (ln) { for (k = 0; k < 16; k++) { m[k] = m1[k] + t * (m[k] - m1[k]); } }
+            for (k = 0; k < 4; k++) {
+                float c[4];
+                ip_clip(o->pref[k], m, c);
+                p[np].w[k] = c[3];
+                p[np].x[k] = fabsf(c[3]) > 1e-6f ? c[0] / c[3] : 99.0f;
+                p[np].y[k] = fabsf(c[3]) > 1e-6f ? c[1] / c[3] : 99.0f;
+            }
+        } else {
+            const ip_op_t *a = lp ? &A->ops[o->match] : NULL;
+            p[np].rule = (unsigned char)(lp ? 11 : 0);
+            for (k = 0; k < 4; k++) {
+                float x = o->rn[k][0], y = o->rn[k][1];
+                if (a) { x = a->rn[k][0] + (x - a->rn[k][0]) * t; y = a->rn[k][1] + (y - a->rn[k][1]) * t; }
+                if (LA_ON(la_on, o->law)) { x += la_M[o->law - 1][12]; y += la_M[o->law - 1][13]; }
+                p[np].x[k] = x; p[np].y[k] = y; p[np].w[k] = 1.0f;
+            }
+        }
+        np++;
+    }
+    QueryPerformanceCounter(&q);
+    h.q = q.QuadPart;
+    h.fw = (lerp_ok && A ? A->tstate + (LONGLONG)((double)t * (double)(B->tstate - A->tstate)) : B->tstate) + ip_lat_frame;
+    if (!(lerp_ok && A) && ip_due_frame > h.fw) { h.fw = ip_due_frame; }
+    h.ser = B->serial; h.aser = A ? A->serial : 0u; h.t = t; h.lerp_ok = lerp_ok; h.la_on = la_on; h.np = np;
+    h.m0x = (la_on & 1) ? la_M[0][12] : 0.0f; h.m0y = (la_on & 1) ? la_M[0][13] : 0.0f;
+    h.mcx = LA_ON(la_on, LA_LAW_CMP) ? la_M[LA_LAW_CMP - 1][12] : 0.0f;
+    { /* Eichung der Leisten: eigene Gier (loc_smooth), simulierte Sicht-Gier, Gier der Weltkamera der Liste B */
+        double cy = 0.0, cp = 0.0;
+        if (B->cam_ok) { la_cam_yawpitch(B->cam_vp, &cy, &cp); }
+        h.gier = B->hm_gier; h.sy = B->la_ok ? B->la_s[0] : 0.0f; h.cy = (float)cy; h.pad = 0.0f;
+    }
+    if (!f) { f = (FILE *)loc_aim_diag_file("lochud_parts.bin"); }
+    if (f) { fwrite(&h, sizeof h, 1, f); if (np) { fwrite(p, sizeof p[0], (size_t)np, f); } }
+    ReleaseSRWLockExclusive(&lk);
+}
+
+static void ip_replay_body(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, const ip_cx_t *x);
 void ip_replay_ex(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, const ip_cx_t *x)
+{
+    ip_replay_body(B, bi, A, ai, t, dbg, x); /* W657: Aufloesen des Schatten-Zwillings am Ende des Bodys, vor ip_state_restore */
+}
+
+static void ip_replay_body(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, const ip_cx_t *x)
 {
     int cps = -1; /* DIAG: 1 = Diagnose-PS gebunden */
     unsigned cwhy = 0xFFFFFFFFu;
@@ -1427,54 +1263,60 @@ void ip_replay_ex(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, 
     fxr_rep_t fxs; /* W133 REM-FX: Effekt-PS/Tiefen-Kopie der Wiedergabe */
     sb_vr_pass_t *vrp = (ip_vrp && !x->deferred && !dbg) ? ip_vrp : NULL; /* W134 VR-PROTO */
     int vrbb = 0, vrkind = -1; /* W134 VR-PROTO */
-    int ccm = 0; /* W146 GPU-COST: Cockpit-Cache 0 aus, 1 aufbauen, 2 nutzen */
     int vtk = 0; /* W183 VR-FIX3: 1 = RT-Ops uebersprungen (Tick-Endstand) */
     ip_rc_t rc; /* DIAG(PERF-M2,W174) ip_gdiag */
-    unsigned var = 0u, rcur[3] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu }; /* W174: Variante, gebundene Ring-Plaetze VS b0/b1, PS b0 */
+    unsigned rcur[3] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu }; /* W174: gebundene Ring-Plaetze VS b0/b1, PS b0 */
     int ring = 0, vbgB = 0, vbgA = 0; /* PERF(PERF-M2,W174) */
     unsigned *rofs = NULL;
     ID3D11Buffer *bvb, *avb = NULL; /* W174: Tick-VB von B/A (GPU-Kopie oder DYNAMIC) */
-    ID3D11GeometryShader *cgd = NULL; /* FIX(W265 LINE-GUARD): gebundener Waechter-GS */
-    int gdon, gdq = -1;
-    ID3D11RenderTargetView *rpw = NULL; /* W295 WORLD-REPROJ: Welt-Schatten (Welt-Ops bis rplast durch den Warp ersetzen) */
-    ID3D11DepthStencilView *rpd = NULL;
-    unsigned rplast = 0xFFFFFFFFu;
-    float la_M[LA_NM][16], la_tmp[16]; /* W376 LOC-LOCAL-AIM, W394 */
-    int la_on = ip_la_prep(B, A, lerp_ok, t, dbg, vrp != NULL, la_M);
-#define IP_LAM(o, m) (LA_ON(la_on, (o)->law) ? (ip_la_mul(la_tmp, (m), la_M[(o)->law - 1]), (const float *)la_tmp) : (const float *)(m))
+    float la_M[LA_NM][16], mt0[16], mt1[16]; /* W376 LOC-LOCAL-AIM, W394; W618 Matrizen N/N-1 des Draws */
+    int la_on;
+    ic_prep(x->deferred, B, A, lerp_ok, t, !dbg && !vrp && !ip_pl_on && !ip_ph.on); /* W618 Kamera-Modell */
+    la_on = ip_la_prep(x->deferred, B, A, lerp_ok, t, dbg, vrp != NULL || x->vfy, la_M); /* W645: danach, C um K(t); W674 Pruefbild */
+    if (g_sba_loc && (g_cfg.loc_hud_diag & 128) && !dbg && !vrp && sb_pf_active()) { /* DIAG(W645): Matrix je Welt-Draw */
+        static FILE *df;
+        static unsigned dn;
+        static SRWLOCK dlk = SRWLOCK_INIT; /* W682: df/dn statisch, zwei Wiedergabe-Threads (wie rbgfx_rep.bin, lochud_parts.bin) */
+        unsigned i;
+        AcquireSRWLockExclusive(&dlk);
+        if (dn < 1300u) {
+            dn++;
+            if (!df) { df = (FILE *)loc_aim_diag_file("rbgfx_draw.bin"); }
+            for (i = 0; df && i < B->nops; i++) {
+                const ip_op_t *o = &B->ops[i];
+                struct { unsigned bs, as; float t; int i, match, law, xc, why, kfix, lerp, nv, wlc; float p[4], M[16], m[16]; } r;
+                if (o->kind != IP_DRAW || (o->law != 1u && !o->xc)) { continue; }
+                r.bs = B->serial; r.as = A ? A->serial : 0u; r.t = t; r.i = (int)i; r.match = o->match; r.law = o->law; r.xc = o->xc;
+                r.why = o->why; r.kfix = o->kfix; r.lerp = ic_lerp(x->deferred, B, A, i, lerp_ok); r.nv = (int)o->nv; r.wlc = o->wlc;
+                memcpy(r.p, o->pref[0], sizeof r.p); memcpy(r.m, o->mvp, sizeof r.m);
+                (void)ic_draw_matrix(x->deferred, B, A, i, t, la_on, la_M, r.M);
+                fwrite(&r, sizeof r, 1, df);
+            }
+        }
+        ReleaseSRWLockExclusive(&dlk);
+    }
+    if ((g_cfg.loc_hud_diag & 16) && g_cfg.input_test_hook && !dbg && !vrp) { ip_camlat_note(B, A, lerp_ok, t); } /* DIAG(W634) */
+    if (g_sba_loc && (g_cfg.loc_hud_diag & 32) && (g_cfg.loc_replay_tick[0] || g_cfg.loc_steps[0]) && !dbg && !vrp && !ip_pl_on &&
+        !ip_ph.on && (g_cfg.pf_ring <= 0 || sb_pf_active())) { li_parts_note(x->deferred, B, A, lerp_ok, t, la_on, la_M); } /* DIAG(W653) */
     (void)ip_list_refs_check(B, bi, "B"); /* W361 */
     if (A) { (void)ip_list_refs_check(A, ai, "A"); }
     fxr_rep_begin(&fxs);
     memset(&rc, 0, sizeof rc);
     if (!dbg && !vrp) {
-        unsigned ab = (unsigned)g_cfg.ip_ablate;
-        var = ip_var_pick(B, t);
-        ring = (ab & 80u) ? (var == 16u || var == 64u) : (g_cfg.ip_cb_ring > 0);
-        vbgB = (ab & 96u) ? (var == 32u || var == 64u) : (g_cfg.ip_vb_gpu > 0);
-        if (ip_pl_on) { ring = 0; var = 0u; } /* W193: Konstanten je Draw (MVP-Haken), keine Diagnose-Varianten */
+        ring = g_cfg.ip_cb_ring > 0 && !ip_pl_on; /* W193: Pause-Neuzeichnung mit Konstanten je Draw (MVP-Haken) */
+        vbgB = g_cfg.ip_vb_gpu > 0;
     }
     vbgA = vbgB && A && (A->gpu_ok & 1u);
     vbgB = vbgB && (B->gpu_ok & 1u);
     bvb = (ip_pl_on && ip_pl_vb) ? ip_pl_vb : ip_vbsel(B, vbgB);
     if (A) { avb = ip_vbsel(A, vbgA); }
     if ((g_cfg.interp_rhash & 1) && lerp_ok && !dbg) { ip_rh_inputs(B, bi, A, ai, t, x, vbgA, vbgB, ring); } /* DIAG(W273) */
-    rc.var = var;
     rc.nops = B->nops;
     rc.nverts = B->nverts;
     rc.rqxb = B->rqxpos;
     rc.vbg = (unsigned)vbgB;
     memset(&cvp, 0xFF, sizeof cvp);
     memset(&csc, 0xFF, sizeof csc);
-    gdon = lerp_ok && (ip_gd_im || ip_gd_sh); /* W265: Waechter nur in Zwischenbildern (t < 1) */
-    if (gdon && g_cfg.interp_guard_diag && !dbg) { /* DIAG(W265): Pipeline-Statistik dieser Wiedergabe (auch Deferred) */
-        unsigned q = ip_gd_qi % IP_GD_Q;
-        if (!x->deferred) { ip_gd_poll(); }
-        if (ip_gd_q[q] && !ip_gd_qbusy[q]) {
-            gdq = (int)q;
-            ID3D11DeviceContext_Begin(x->c, (ID3D11Asynchronous *)ip_gd_q[gdq]);
-        } else { st_gd_lost++; }
-        ip_gd_qi++;
-    }
     if (!x->deferred) {
         ip_state_save(&sv);
         if (!dbg) { ip_gs_begin(t); } /* DIAG(TICK-PERF,W125) */
@@ -1484,13 +1326,6 @@ void ip_replay_ex(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, 
          * eigenen Sampler) -> s0 des Spiels beim Aufnahme-Start von B. */
         ID3D11DeviceContext_PSSetSamplers(x->c, 0, 1, &B->smp0);
     }
-    if (lerp_ok && !dbg && !vrp && !ip_pl_on && !ip_ph.on && g_cfg.interp_mode == 1 && ip_rp_ser[bi] == B->serial &&
-             ip_rp_we[bi] >= 0 && sb_rp_ready(bi, B->serial)) {
-        rpw = g_ish[ip_rp_we[bi]].rtv;
-        rpd = ip_rp_wd[bi] >= 0 ? g_ish[ip_rp_wd[bi]].dsv : NULL;
-        rplast = ip_rp_last[bi];
-    }
-    if (!x->deferred && !vrp && !dbg && !ip_rp_prep) { cc_prep(B, bi, lerp_ok); } /* W146 GPU-COST: Scan + Startkopie-Maske */
     if (vrp && vrp->wtick) { /* W183 VR-FIX3: Aussenwelt im Spieltakt (Tick-Endstand), nur BB-Ops je Auge */
         static int vt_have;
         if (!vt_have || vt_ser != B->serial) { vt_scan(B, bi); vt_have = 1; }
@@ -1501,15 +1336,13 @@ void ip_replay_ex(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, 
     }
     ip_sh_start(B, bi, A, ai, x);
     ip_sh_noskip = NULL;
-    if (ip_rp_prep == 2 && ip_rp_idrtv) { static const float k0[4] = { 0, 0, 0, 0 }; ID3D11DeviceContext_ClearRenderTargetView(x->c, ip_rp_idrtv, k0); } /* W295: ID 0 */
     if (ip_ph.on && ip_ph.init && ip_ph.tgt >= 0) { ip_ph.init(ip_ph.ctx, g_ish[ip_ph.tgt].sh); } /* W195: Kachel vorbelegen */
     if (vtk) {
         int k;
         for (k = 0; k < IP_SH_MAX; k++) {
-            if (vt_wr[k]) { ID3D11DeviceContext_CopyResource(x->c, (ID3D11Resource *)g_ish[k].sh, (ID3D11Resource *)g_ish[k].bak[bi]); }
+            if (vt_wr[k]) { ID3D11DeviceContext_CopyResource(x->c, (ID3D11Resource *)g_ish[k].sh, (ID3D11Resource *)g_ish[k].bak[bi]); aa_note_write((ID3D11Resource *)g_ish[k].sh); } /* W592 */
         }
     }
-    if (!x->deferred && !vrp && !dbg && !ip_rp_prep) { ccm = cc_begin(B, bi, A, lerp_ok, x); } /* W146 GPU-COST */
     if (ip_gs_n >= 0) { ip_gs_mark((ID3D11RenderTargetView *)2); } /* DIAG(TICK-PERF,W125): Kopien fertig */
     if (ring) { /* PERF(PERF-M2,W174) ip_cb_ring: alle Draw-Konstanten in einem Map */
         ring = ip_ring_fill(x, B, A, lerp_ok, t, &rc, la_on, la_M);
@@ -1519,7 +1352,7 @@ void ip_replay_ex(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, 
     { /* W594 INTERP-ALL: Audit (DIAG) und Konstanten-Phase t (nur echte Zwischenbilder) */
         const int ia_ok = lerp_ok && !dbg && !vrp && !ip_pl_on && !ip_ph.on;
         if (g_cfg.interp_audit && ia_ok) { ia_audit_replay(B, A, lerp_ok, t); }
-        clp = ia_ok && g_cfg.interp_clerp ? ia_clerp_prep(x, B, A, lerp_ok, t) : 0;
+        clp = ia_ok && g_cfg.interp_clerp ? ia_clerp_prep(x, B, A, lerp_ok, t, la_on, la_M) : 0; /* W617: Kamera-Modell im Plan */
     }
     ID3D11DeviceContext_PSSetShader(x->c, g_im_ps, NULL, 0);
     if (!ring) { ID3D11DeviceContext_PSSetConstantBuffers(x->c, 0, 1, &x->cb0); }
@@ -1527,23 +1360,6 @@ void ip_replay_ex(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, 
         ip_op_t *o = &B->ops[i];
         int lerp;
         int phred = 0; /* W195: Viewport/Scissor dieser Op schon umgelenkt gesetzt */
-        if ((ccm & 16) && cc_skip[i]) { continue; } /* W146 GPU-COST: ruhiges Ziel (Tick-Endstand kopiert) */
-        if (ip_rp_prep && i > ip_rp_stop) { break; } /* W295: Vorbereitung nur bis zur letzten Welt-Op vor der Komposition */
-        if (rpw && i <= rplast) { /* W295 WORLD-REPROJ: Welt-Ops bis zur Komposition durch die Reprojektion ersetzen */
-            if (IP_RP_ISW(o, rpw, rpd)) {
-                if (i == rplast) {
-                    sb_rp_warp(x->c, bi, rpw, g_ish[ip_rp_we[bi]].sh, t);
-                    crtv = (ID3D11RenderTargetView *)1; cdsv = (ID3D11DepthStencilView *)1; cbs = (ID3D11BlendState *)1;
-                    cds = (ID3D11DepthStencilState *)1; csref = 0xFFFFFFFFu; crs = (ID3D11RasterizerState *)1;
-                    csrv = (ID3D11ShaderResourceView *)1; csmp = (ID3D11SamplerState *)1; ctopo = 0xFFFFFFFFu;
-                    memset(&cvp, 0xFF, sizeof cvp); memset(&csc, 0xFF, sizeof csc);
-                    mode = -1; rq_dirty = 1; fxs.dirty = 1; cgd = NULL;
-                    rcur[0] = rcur[1] = rcur[2] = 0xFFFFFFFFu;
-                    if (!ring) { ID3D11DeviceContext_PSSetConstantBuffers(x->c, 0, 1, &x->cb0); }
-                }
-                continue;
-            }
-        }
         if (ip_pl_on && o->nolerp && (ip_pl_mfx & (o->nolerp == MFX_WASH ? 1u : 2u))) { ip_pl_nmfx++; continue; } /* W193: monitor_fx aus */
         if (ip_ph.on && ip_ph.hud_off && ip_ph_is_hud(o)) { ip_ph_nhud++; continue; } /* W290: HUD aus (nur Foto) */
         if (ip_ph.on && ip_ph.cine && o->kind == IP_DRAW) { /* W428 PHOTO-CINEMATIC (nur Foto-Wiedergabe) */
@@ -1553,12 +1369,6 @@ void ip_replay_ex(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, 
         }
         if (vtk && vt_skip[i]) { continue; } /* W183 VR-FIX3: RT-Op, Ziel hat den Tick-Endstand */
         if ((g_cfg.loc_interp_dbg & 1) && g_sba_loc && lerp_ok && !dbg && o->kind == IP_DRAW && o->cls && !o->flag) { continue; } /* DIAG(W349) */
-        if ((ccm & 3) && i < (unsigned)cc_pfx) { /* W146 GPU-COST: BB-Anfang aus dem Cockpit-Cache */
-            if ((ccm & 3) == 2 && (o->rtv == g_rtv || (cc_bdsv && o->dsv == cc_bdsv))) { continue; }
-        } else if ((ccm & 3) == 1 && i == (unsigned)cc_pfx) {
-            cc_store(A, B, x);
-            ccm &= ~3;
-        }
         if (g_gp_open && !x->deferred) { /* DIAG(GPU-COST,W146) perf_gpass: Kategorie je Op */
             int gc;
             if (o->kind == IP_DRAW && (o->has_tex & FXR_MASK)) { gc = GP_FX; }
@@ -1573,8 +1383,10 @@ void ip_replay_ex(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, 
                 ID3D11Resource *dr = (ID3D11Resource *)g_ish[o->cp_ed].sh, *sr = (ID3D11Resource *)g_ish[o->cp_es].sh;
                 if (vrp) { /* W134 VR: BB-Draws gingen ins Augenziel -> Textur bleibt Tick-Stand */ }
                 else {
-                    if (o->cpbox.back) { ID3D11DeviceContext_CopySubresourceRegion(x->c, dr, 0, 0, 0, 0, sr, 0, &o->cpbox); }
+                    aa_resolve_res(x->c, sr); /* W592: BB-Schatten-Zwilling vor dem Lesen aufloesen */
+                    if (o->cpbox.back) { ID3D11DeviceContext_CopySubresourceRegion(x->c, dr, 0, o->cpdx, o->cpdy, 0, sr, 0, &o->cpbox); } /* W642: Zielversatz */
                     else { ID3D11DeviceContext_CopyResource(x->c, dr, sr); }
+                    aa_note_write(dr);
                     InterlockedIncrement(&li_cp_rep);
                 }
             }
@@ -1604,7 +1416,7 @@ void ip_replay_ex(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, 
             }
             if (o->sh_rtv) {
                 static const float kz[4] = { 0, 0, 0, 0 }; /* DIAG(W251) dbg=2: ID 0 = geloescht */
-                WD_CALL("ip_clear_rtv", NULL, ID3D11DeviceContext_ClearRenderTargetView(x->c, o->sh_rtv, dbg == 2 ? kz : o->col));
+                WD_CALL("ip_clear_rtv", NULL, aa_clear_rtv(x->c, o->sh_rtv, dbg == 2 ? kz : o->col)); /* W592 */
             }
             rc.nclr++;
             continue;
@@ -1630,7 +1442,7 @@ void ip_replay_ex(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, 
                 continue;
             }
             if (o->sh_dsv) {
-                WD_CALL("ip_clear_dsv", NULL, ID3D11DeviceContext_ClearDepthStencilView(x->c, o->sh_dsv, o->dsflags, o->z,
+                WD_CALL("ip_clear_dsv", NULL, aa_clear_dsv(x->c, o->sh_dsv, o->dsflags, o->z, /* W592 */
                                                           (UINT8)o->stencil));
             }
             continue;
@@ -1690,7 +1502,7 @@ void ip_replay_ex(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, 
                 }
             }
             if (wr != crtv || wd != cdsv) {
-                ID3D11DeviceContext_OMSetRenderTargets(x->c, 1, &wr, wd);
+                aa_om_set(x->c, wr, wd, (wr && wr == o->sh_rtv) ? aa_kind_of(o->rtv) : 0); /* W592: Schatten erben die AA-Art des Ziels */
                 crtv = wr;
                 cdsv = wd;
                 rc.nrtv++;
@@ -1711,13 +1523,7 @@ void ip_replay_ex(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, 
             crs = o->rs;
         }
         if (!phred && memcmp(&o->vp, &cvp, sizeof cvp) != 0) {
-            if (var == 1u) { /* DIAG(PERF-M2,W174) ip_ablate 1: Viewport 1x1 (keine Pixelarbeit) */
-                D3D11_VIEWPORT v1 = o->vp;
-                v1.Width = 1.0f; v1.Height = 1.0f;
-                ID3D11DeviceContext_RSSetViewports(x->c, 1, &v1);
-            } else {
-                ID3D11DeviceContext_RSSetViewports(x->c, 1, &o->vp);
-            }
+            ID3D11DeviceContext_RSSetViewports(x->c, 1, &o->vp);
             cvp = o->vp;
         }
         if (!phred && memcmp(&o->sc, &csc, sizeof csc) != 0) {
@@ -1733,6 +1539,11 @@ void ip_replay_ex(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, 
         if (o->topo != ctopo) {
             ID3D11DeviceContext_IASetPrimitiveTopology(x->c, (D3D11_PRIMITIVE_TOPOLOGY)o->topo);
             ctopo = o->topo;
+        }
+        lerp = ic_lerp(x->deferred, B, A, i, lerp_ok); /* W618: Paarung; Welt-Draws im Rueckfall exakt */
+        {
+            const int km = ic_mats(x->deferred, B, A, i, lerp, la_on, la_M, mt0, mt1); /* W618 R1/R2/R3 + C */
+            ic_radar_note(x->deferred, B, A, i, lerp, km, t); /* W674 Radar, W675 Merkmal auge */
         }
         if (ring) { ip_ring_bind(x, rofs[2u * i], 0, rcur, &rc); } /* PERF(PERF-M2,W174) */
         else if (ip_ph.on && (ip_ph.cam || (ip_ph.wcx > 0.0f && ip_ph.wcx != 1.0f)) && ip_ph_is_world(o)) {
@@ -1750,7 +1561,7 @@ void ip_replay_ex(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, 
             ip_cb_write(x, x->cb0, ip_pl_mvp[i], o->has_tex, 0.0f, 0);
             rc.nmap++;
         }
-        else if (var != 4u) { ip_cb_write(x, x->cb0, IP_LAM(o, o->mvp), o->has_tex, 0.0f, 0); rc.nmap++; } /* W376 */
+        else { ip_cb_write_g(x, x->cb0, mt0, o->has_tex, B, i, t); rc.nmap++; } /* W678 Korn je Bild */
         if (dbg == 2 && ip_id_ps && ip_dbg_cb) {
             /* DIAG(W251 INTERP-GROUND): Draw-ID-Bild - R/G = Op-Index+1, B = 255 gelerpt / 64 exakt;
              * Mischen aus (ausser reinen Tiefen-/Stencil-Draws ohne Farbschreiben) */
@@ -1797,9 +1608,6 @@ void ip_replay_ex(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, 
                 cwhy = o->why;
             }
         }
-        lerp = lerp_ok && o->flag && o->match >= 0 && (unsigned)o->match < A->nops;
-        if (g_sba_loc && (g_cfg.loc_zft_diag & 4) && !dbg && !vrp) { zft_rep_note(B, A, i, lerp, t, la_on, la_M); } /* DIAG(W569) */
-        if ((g_cfg.loc_zft_diag & 16) && lerp && o->z569) { continue; } /* DIAG(W569) Bit 16: Folger im Zwischenbild auslassen (wo liegen sie?) */
         rc.ndraw++; /* DIAG(PERF-M2,W174) */
         if (lerp) { rc.nlerp++; }
         rc.vbytes += (unsigned long long)o->nv * sizeof(im_vertex_t) * (lerp ? 2u : 1u);
@@ -1854,15 +1662,13 @@ void ip_replay_ex(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, 
             ID3D11ShaderResourceView *sv[4];
             ID3D11Buffer *rcb = (ip_pl_on && ip_pl_cb && r->cbuf == ip_pl_cbsrc) ? ip_pl_cb : r->cbuf; /* W193 */
             UINT st2 = stride, o0 = o->vstart * stride;
+            int blh; /* W620 R6: Draw in die Bloom-Historie */
             sv[0] = IP_PL_SRV(o->sh_srv); sv[1] = IP_PL_SRV(o->rq_shsrv[1]); sv[2] = IP_PL_SRV(o->rq_shsrv[2]); sv[3] = IP_PL_SRV(o->rq_shsrv[3]);
             ID3D11DeviceContext_PSSetShader(x->c, (dbg == 2 && ip_id_ps) ? ip_id_ps : r->ps, NULL, 0); /* DIAG(W251) */
             ID3D11DeviceContext1_VSSetConstantBuffers1(x->c1, 3, 1, &rcb, &r->vfirst, &r->vnum);
             ID3D11DeviceContext1_PSSetConstantBuffers1(x->c1, 4, 1, &rcb, &r->pfirst, &r->pnum);
-            if (clp && lerp && !vrbb) { (void)ia_clerp_bind(x, B, i); } /* W594 INTERP-ALL: Fenster zur Phase t */
-            if (B->nbl && lerp_ok && g_cfg.loc_bloom_frac && g_sba_loc && !dbg && !vrbb && !ip_pl_on && !ip_ph.on &&
-                (g_cfg.loc_bloom_frac != 2 || (B->frame & 1u))) { /* W583; TEST 2 = nur Ticks mit ungerader Nummer */
-                (void)ip_bl_bind(x, B, i, t);
-            }
+            if (clp && !vrbb) { (void)ia_clerp_bind(x, B, i, lerp); } /* W594: Fenster zur Phase t (nur gelerpt); W619 R4: Kamera-Register jedes Draws mit Block */
+            blh = B->nbl && lerp_ok && !dbg && !vrbb && !ip_pl_on && !ip_ph.on && ip_bl_bind(x, B, i, t); /* W620 R6 */
             ID3D11DeviceContext_PSSetShaderResources(x->c, 0, 4, sv);
             ID3D11DeviceContext_PSSetSamplers(x->c, 0, 4, (ID3D11SamplerState *const *)r->smp);
             { /* PERF(PERF-M2,W174) ip_vb_gpu Bit 2: Stream 2/Roh-Eingaenge aus der GPU-Kopie (gleicher Versatz) */
@@ -1878,19 +1684,17 @@ void ip_replay_ex(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, 
             if (lerp) {
                 const ip_op_t *a = &A->ops[o->match];
                 ID3D11Buffer *cbs2[2];
-                UINT o1 = (o->rzb ? o->vstart : a->vstart) * stride; /* W284 rzb: Strom N-1 = Tick-N-Vertices */
+                UINT o1 = a->vstart * stride;
                 if (ring) { ip_ring_bind(x, rofs[2u * i + 1u], 1, rcur, &rc); }
-                else if (var != 4u) { ip_cb_write(x, x->cb1, IP_LAM(o, IP_AMVP(o, a)), 0, t, 1); rc.nmap++; } /* W376 */
+                else { ip_cb_write(x, x->cb1, mt1, 0, t, 1); rc.nmap++; }
                 ID3D11DeviceContext_IASetInputLayout(x->c, r->layl);
                 ID3D11DeviceContext_VSSetShader(x->c, r->vsl, NULL, 0);
                 cbs2[0] = x->cb0; cbs2[1] = x->cb1;
                 if (!ring) { ID3D11DeviceContext_VSSetConstantBuffers(x->c, 0, 2, cbs2); }
                 ID3D11DeviceContext_IASetVertexBuffers(x->c, 0, 1, &bvb, &st2, &o0);
-                ID3D11DeviceContext_IASetVertexBuffers(x->c, 1, 1, o->rzb ? &bvb : &avb, &st2, &o1);
-                ip_hw_bind(x->c, B, o->rzb ? B : A, o->vstart, o->rzb ? o->vstart : a->vstart); /* FIX(W237) interp_hlerp */
-                if (gdon) { ip_gd_bind(x->c, &cgd, ip_gd_need(o, a) ? ip_gd_sh : NULL); } /* FIX(W265) */
+                ID3D11DeviceContext_IASetVertexBuffers(x->c, 1, 1, &avb, &st2, &o1);
+                ip_hw_bind(x->c, B, A, o->vstart, a->vstart); /* FIX(W237/W429) */
             } else {
-                if (cgd) { ip_gd_bind(x->c, &cgd, NULL); } /* W265 */
                 ID3D11DeviceContext_IASetInputLayout(x->c, r->lay);
                 ID3D11DeviceContext_VSSetShader(x->c, r->vs, NULL, 0);
                 if (!ring) { ID3D11DeviceContext_VSSetConstantBuffers(x->c, 0, 1, &x->cb0); }
@@ -1909,8 +1713,9 @@ void ip_replay_ex(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, 
                 crtv = (ID3D11RenderTargetView *)1; cdsv = (ID3D11DepthStencilView *)1;
                 memset(&cvp, 0xFF, sizeof cvp); memset(&csc, 0xFF, sizeof csc);
             } else {
-                if (var != 8u) { WD_CALL("ip_draw_rq", x->c, ip_draw_op(x->c, o, var == 2u && o->nv > 3u ? 3u : o->nv, 0)); } /* DIAG(PERF-WARM,W139); W174 ip_ablate */
+                WD_CALL("ip_draw_rq", x->c, ip_draw_op(x->c, o, o->nv, 0)); /* DIAG(PERF-WARM,W139) */
             }
+            if (blh) { shfx_bh_post(x->c, o->nv, o->ib1); } /* W620 R6: Spiel-Schritt in G/E, Ergebnis in den Schatten, Bindung zurueck */
             mode = -1;      /* naechster alter Draw bindet VS/Layout/Streams neu */
             rq_dirty = 1;   /* ... und PS/Sampler/Stufen */
             fxs.bound = 0; fxs.dirty = 1; /* W133: PS ersetzt, Tiefe evtl. geschrieben */
@@ -1934,7 +1739,7 @@ void ip_replay_ex(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, 
             csmp = (ID3D11SamplerState *)1;
         }
         if (!dbg && ((o->has_tex & FXR_MASK) || fxs.bound)) { /* W133 REM-FX: Effekt-PS + Tiefen-Kopie des Schatten-Ziels */
-            fxr_rep_op(x->c, &fxs, o->has_tex, o->fxp, o->sh_dsv, x->deferred);
+            fxr_rep_op(x->c, &fxs, o->has_tex, o->fxp, o->sh_dsv, o->sh_rtv, x->deferred); /* W589 rtv */
         } else if (o->kind == IP_DRAW) { fxs.dirty = 1; }
         if (g_cfg.tex_addr || o->ta_smp || /* FIX(TEXADDR,W84): s0 wie beim Spiel-Draw; MONITOR-FX (W105): Wash-WRAP auch bei tex_addr=0 */
             (csmp != (ID3D11SamplerState *)1 && csmp != sb_ta_sampler(0, 0))) {
@@ -1946,7 +1751,7 @@ void ip_replay_ex(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, 
             ID3D11Buffer *vbs[2];
             UINT strides[2], offs[2];
             if (ring) { ip_ring_bind(x, rofs[2u * i + 1u], 1, rcur, &rc); } /* PERF(PERF-M2,W174) */
-            else if (var != 4u) { ip_cb_write_a(x, x->cb1, IP_LAM(o, IP_AMVP(o, a)), t, (dbg || vrbb) ? 0.0f : ia_alerp_a(B, o, a)); rc.nmap++; } /* W376; W594 Farbe/UV */
+            else { ip_cb_write_a(x, x->cb1, mt1, t, (dbg || vrbb) ? 0.0f : ia_alerp_a(B, o, a)); rc.nmap++; } /* W594 Farbe/UV */
             if (mode != 1) {
                 ID3D11Buffer *cbs2[2];
                 ID3D11DeviceContext_IASetInputLayout(x->c, ip_lay2);
@@ -1956,21 +1761,19 @@ void ip_replay_ex(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, 
                 if (!ring) { ID3D11DeviceContext_VSSetConstantBuffers(x->c, 0, 2, cbs2); }
                 mode = 1;
             }
-            vbs[0] = bvb; vbs[1] = o->rzb ? bvb : avb; /* W284 rzb */
+            vbs[0] = bvb; vbs[1] = avb;
             strides[0] = stride; strides[1] = stride;
-            offs[0] = o->vstart * stride; offs[1] = (o->rzb ? o->vstart : a->vstart) * stride;
+            offs[0] = o->vstart * stride; offs[1] = a->vstart * stride;
             ID3D11DeviceContext_IASetVertexBuffers(x->c, 0, 2, vbs, strides, offs);
-            ip_hw_bind(x->c, B, o->rzb ? B : A, o->vstart, o->rzb ? o->vstart : a->vstart); /* FIX(W237) interp_hlerp */
-            if (gdon) { ip_gd_bind(x->c, &cgd, ip_gd_need(o, a) ? ip_gd_im : NULL); } /* FIX(W265); VR: Lagen im Augenraum */
+            ip_hw_bind(x->c, B, A, o->vstart, a->vstart); /* FIX(W237/W429) */
             if (vrbb) { /* W134 VR-PROTO */
                 ip_vr_draw(x, vrp, o, a, vrkind, t, 1, &mode);
                 crtv = (ID3D11RenderTargetView *)1; cdsv = (ID3D11DepthStencilView *)1;
                 memset(&cvp, 0xFF, sizeof cvp); memset(&csc, 0xFF, sizeof csc);
             } else {
-                if (var != 8u) { WD_CALL("ip_draw_lerp", x->c, ip_draw_op(x->c, o, var == 2u && o->nv > 3u ? 3u : o->nv, 0)); } /* W174 ip_ablate */
+                WD_CALL("ip_draw_lerp", x->c, ip_draw_op(x->c, o, o->nv, 0));
             }
         } else {
-            if (cgd) { ip_gd_bind(x->c, &cgd, NULL); } /* W265 */
             if (mode != 0) {
                 ID3D11Buffer *nb = NULL;
                 ID3D11DeviceContext_IASetInputLayout(x->c, g_im_layout);
@@ -1985,21 +1788,25 @@ void ip_replay_ex(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, int dbg, 
                 crtv = (ID3D11RenderTargetView *)1; cdsv = (ID3D11DepthStencilView *)1;
                 memset(&cvp, 0xFF, sizeof cvp); memset(&csc, 0xFF, sizeof csc);
             } else {
-                if (var != 8u) { WD_CALL("ip_draw", x->c, ip_draw_op(x->c, o, var == 2u && o->nv > 3u ? 3u : o->nv, o->vstart)); } /* W174 ip_ablate */
+                WD_CALL("ip_draw", x->c, ip_draw_op(x->c, o, o->nv, o->vstart));
             }
         }
     }
-    if ((ccm & 3) == 1) { cc_store(A, B, x); } /* W146: BB-Anfang = alle BB-Ops */
-    if (cgd) { ip_gd_bind(x->c, &cgd, NULL); } /* W265: Spiel-Draws nie mit GS */
-    if (gdq >= 0) { ID3D11DeviceContext_End(x->c, (ID3D11Asynchronous *)ip_gd_q[gdq]); ip_gd_qbusy[gdq] = (int)ip_gd_qi; } /* DIAG(W265) */
     if (cps >= 0) {
         ID3D11Buffer *nb = NULL;
         ID3D11DeviceContext_PSSetConstantBuffers(x->c, 1, 1, &nb);
     }
     fxr_rep_end(x->c, &fxs); /* W133 REM-FX */
     ip_rc_ctx[x->deferred ? 1 : 0] = rc; /* DIAG(PERF-M2,W174) */
+    /* W592 EDGE-AA: zuletzt gebundenen Schatten-Zwilling aufloesen, solange er noch gebunden ist.
+     * W657 FIX(ISSUE190): stand bisher in ip_replay_ex NACH diesem Body - auf dem Immediate-Context (render_thread=0,
+     * AMD-Weg W302) hatte ip_state_restore dann schon das Spielziel zurueckgebunden: aufgeloest wurde der Zwilling des
+     * Spiel-Backbuffers, die Draws seit dem letzten Zielwechsel der Wiedergabe (Monitor, Instrumente, HUD) blieben im
+     * Schatten-Zwilling und fehlten im gezeigten Bild (grauer Schirm in den Zwischenbildern/der Pausen-Neuzeichnung). */
+    if (g_aa_on && x->c) { aa_flush(x->c, 0); }
     if (!x->deferred) {
         ip_state_restore(&sv);
+        aa_ctx_rebound(x->c); /* W657: Spielziel wieder gebunden */
         ip_gs_end(B->nops); /* DIAG(TICK-PERF,W125) */
     }
 }

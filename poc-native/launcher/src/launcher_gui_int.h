@@ -42,6 +42,7 @@
 #include "sb_version.h" /* W301 BETA-VERSION: Phase-Badge, Fenstertitel */
 #include "launcher_assist.h" /* W143 CTRL-ASSIST: Controller-Test-Dialog */
 #include "sb_pack.h" /* W148 PACK-LAUNCHER: Seite "Packs" (Scan/Pruefen/packs.json) */
+#include "launcher_gbanana.h" /* W650 PACK-MGR: GameBanana-Client */
 #include "sb_gamever.h"
 #include "iso_vfs.h"
 #include "sb_sha256.h" /* W148: XBE-Hash fuer V2 */
@@ -70,10 +71,11 @@
 
 #define printf cli_printf
 #define WIN_W 960
-#define WIN_H 656                  /* W401 LAUNCHER-HEADER-POLISH: 640 -> 656 (Kopf +16, Inhalt gleich hoch) */
+#define WIN_H 696                  /* W401 LAUNCHER-HEADER-POLISH: 640 -> 656 (Kopf +16, Inhalt gleich hoch); W665: 656 -> 696
+                                    * (Seitenleiste LoC mit offenem Multiplayer bei vollem Abstand, gleich fuer SB/LoC) */
 #define TITLE_H 72                 /* W397: 48 -> 56; W401: 56 -> 72 (Untertitel, Wortmarken, Balken mit Luft) */
 #define NAV_W 208
-#define NAVSUB_H 30                /* W399: Unterpunkt der Seitenleiste (Multiplayer > Match & network / Account) */
+#define NAVSUB_H 27                /* W399: Unterpunkt der Seitenleiste (Multiplayer > ...); W629: 30 -> 27 (vier Unterpunkte) */
 #define BOT_H 64
 #define HDR_GAME_X 22                                  /* Wortmarke SB (Text bei x = 26 = Symbolspalte der Navigation) */
 #define HDR_GAME_Y 30
@@ -101,7 +103,7 @@
 #define PKR_X (CX0 + PKL_W + 16)   /* rechte Karte (gewaehltes Pack) */
 #define PKR_W (CW - PKL_W - 16)    /* 280 */
 #define PK_ROW_H 38                /* Listenzeile (zwei Textzeilen) */
-enum { P_PLAY, P_DISPLAY, P_GFX, P_PACKS, P_CTRL, P_AUDIO, P_ADV, P_ALPHA, P_LMP, P_IFACE, P_TOOLS, P_N }; /* W272: + Alpha Test; W572: + LoC Multiplayer; W573: + Interface, Tools */
+enum { P_PLAY, P_DISPLAY, P_GFX, P_PACKS, P_CTRL, P_AUDIO, P_ADV, P_ALPHA, P_LMP, P_IFACE, P_TOOLS, P_MUSIC, P_EXTRAS, P_N }; /* W272: + Alpha Test; W572: + LoC Multiplayer; W573: + Interface, Tools; W601: + Music; W666: + Extras (nur SB) */
 /* W392 LAUNCHER-NETTAB: LoC-Seite Netzwerk (W397: Multiplayer). W572 LOC-PACKS-PAGE: eigene Seitennummer (vorher der
  * Packs-Platz), Packs ist jetzt in beiden Spielen die Seite P_PACKS. */
 #define P_LNET P_LMP
@@ -114,9 +116,29 @@ enum { HUB_GAME, HUB_OPTS, HUB_NET, HUB_N };
 #define ID_HUBNAV0 2960   /* Reiter der Bereiche Optionen/steelnet (2960..2979, Lage = Tabelle) */
 #define ID_HUBNAV_END 2980
 #define ID_HUB_GOOPT 2980 /* steelnet > Info ohne Stufe steelnet: "Open options" */
-#define ID_MONQ 2982 /* W539 MONITOR-Q: Auswahl Monitor-Bild (Anzeige, je Spiel, Experimental) */
+/* 2982 frei (bis W683 Auswahl "Monitor image"; seitdem Optionsfelder ID_MONQ_R0 unter den Kacheln) */
 #define ID_GPUPREF 2983 /* W551 SMALL-FIXES: Grafikchip (Seite Grafik, Karte Voreinstellung unten, je Spiel), [display] gpu_pref */
-#define GPU_ROW_Y (CY0 + 252) /* W551: Zeile unter hoechstens vier Presets (42 + 4 * GP_ROW_H 50 = 242), Hinweis darunter */
+/* W626 GFX-SIMPLE: Seite Grafik mit drei Teilen (Voreinstellung / Erweitert / Monitorbild). W627 GFX-NAV: die Teile
+ * sind Unterpunkte der Seitenleiste (keine Reiterzeile mehr), Karten beginnen oben. Voreinstellung: drei Bildkacheln
+ * (eigenes Testbild, launcher_gui_monq.c) mit dem Optionsfeld darunter, dann Custom (Zeile) und Vivid. */
+#define GFX_Y0 CY0                   /* erste Kartenzeile */
+#define GPV_W ((CW - 36 - 2 * 16) / 3) /* Preset-Kachel (209) */
+#define GPV_H 116
+#define GPV_Y (GFX_Y0 + 62)          /* Kacheln unter Titel + Hinweis "Testbild" */
+#define GP_TILE_H 62                 /* Optionsfeld unter einer Kachel (Titel + zwei Hilfezeilen) */
+#define GP_Y0 (GPV_Y + GPV_H + 6)    /* Optionsfelder Original/Enhanced/Remastered */
+/* W629 (Nutzer 30.11.: "Toggle sieht verloren aus, alles buendig"): Vivid als schmale Leiste direkt unter den Kacheln,
+ * so breit wie das Kachelraster (Schalter links, Erklaerung rechts in derselben Zeile), darunter Custom; Zuruecksetzen
+ * an der rechten Rasterkante. */
+#define GP_GRID_W (3 * GPV_W + 2 * 16)          /* Breite des Kachelrasters */
+#define GP_VIVID_Y (GP_Y0 + GP_TILE_H + 6)      /* Leiste Vivid */
+#define GP_VIVID_H 40
+#define GP_VIVID_TW 132                          /* Schalter "Vivid" in der Leiste */
+#define GP_CUSTOM_Y (GP_VIVID_Y + GP_VIVID_H + 12) /* Zeile Custom (Zuruecksetzen rechts am Raster) */
+#define GFX_PRESET_CARD_H (GP_CUSTOM_Y + 48 + 10 - GFX_Y0)
+#define GFXSUB_H 28                  /* W627: Unterpunkt Graphics (3 Stueck, passt unter LoC-Leiste; Multiplayer 30) */
+#define GFXSUB_PITCH 29
+#define GFXSUB_OPEN_H (GFX_NTAB * GFXSUB_PITCH) /* so weit ruecken die Punkte unter Graphics bei offener Seite */
 #define ID_HUB_GOACC 2981 /* W472: steelnet > Info ohne (gueltige) Anmeldung: Weg zur Konto-Seite */
 #define PG_ALL (-1)
 #define PG_NOTPLAY (-2)
@@ -125,6 +147,21 @@ enum { HUB_GAME, HUB_OPTS, HUB_NET, HUB_N };
 #define ID_NAV0 1000
 #define ID_NAVSUB_MATCH 2870 /* W399: Multiplayer > Match & network (Unterpunkt der Leiste, nur LoC auf Multiplayer) */
 #define ID_NAVSUB_ACC 2871   /* W399: Multiplayer > Account */
+#define ID_NAVSUB_NET 2872   /* W629: Multiplayer > Network (Netzmodus, Rollback, Lockstep) */
+#define ID_NAVSUB_LOBBY 2873 /* W629: Multiplayer > Lobby & chat */
+/* W629 (Nutzer 30.11.): Unterseiten von Multiplayer statt Reiterleiste: Match (Verbindung, Konto, eigene Lobbys),
+ * Network, Lobby & chat, Account (Verwaltungsansicht g_acc_view) */
+enum { MPS_MATCH = 0, MPS_NET = 1, MPS_LOBBY = 2, MPS_ACC = 3 };
+extern int g_mp_sub;
+void mp_nav_sub(int sub);    /* W629: Unterpunkt waehlen (MPS_*) */
+int mp_sub_cur(void);        /* W629: gewaehlte Unterseite inkl. Account */
+void lnet_sub_layout(void);  /* W629: Knopf "Restore defaults" je Unterseite */
+void lnet_sub_bounds(int sub, int *content_bottom, int *limit); /* W629: Selbsttest Ueberlauf (W658: knappste Zeile, Grenze) */
+int lnet_ctl_sub(int id);    /* W629: Unterseite eines Elements (-1 alle, 99 nie) */
+const char *gfx_adv_layout_check(void); /* W629: Graphics > Advanced, Elemente in ihren Karten (NULL = ok) */
+int acc_view_active(void);
+#define MPSUB_PITCH 28       /* W629: Abstand der vier Unterpunkte (W665: Hauptpunkte behalten NAV_PITCH, Fenster hoeher) */
+#define NAV_PITCH 44
 #define ID_MIN 1018   /* W573: 1010 -> 1018 (Navigation ID_NAV0 + P_N reicht jetzt bis 1010) */
 #define ID_CLOSE 1019 /* W573: 1011 -> 1019 */
 #define ID_START_BIG 1020
@@ -192,7 +229,7 @@ enum { HUB_GAME, HUB_OPTS, HUB_NET, HUB_N };
 #define ID_IMAGE_C 187
 #define ID_SUM_GO0 1050    /* Spielen: "Aendern" je Bereitschaftszeile (5) */
 #define SUM_GO_N 5
-#define ID_PLAY_FOLDER 1055 /* Einrichtungskarte: "Ordner verwenden" */
+/* 1055 frei: ID_PLAY_FOLDER (Sprung "Ordner verwenden -> Erweitert"), W635 entfernt */
 #define ID_HDD_OPEN 1056   /* Erweitert: Spielstaende oeffnen */
 #define ID_DATA_OPEN 1057  /* Erweitert: Datenort oeffnen */
 #define ID_PK_LVL2 1058    /* Packs: Texturdetail 2x (Segment) */
@@ -200,8 +237,8 @@ enum { HUB_GAME, HUB_OPTS, HUB_NET, HUB_N };
 #define ID_PK_CAT0 1060    /* Packs: Grenze je Kategorie (SB_PACK_NCAT Kombis) */
 #define ID_PK_CREATOR 1069 /* Packs: Pack Creator oeffnen */
 #define ID_PK_CHECKALL 1070
-#define ID_GFX_PACKS 1071  /* Grafik: Sprung zur Seite Packs (Texturdetail) */
-#define ID_GP0 1180        /* Original/dezent/stark/Performance/Klare Sicht/Enhanced/Vivid/Custom (1180..1187, W252, W465, W478) */
+/* 1071: bis W626 ID_GFX_PACKS (Grafik: Sprung zur Seite Packs), entfallen */
+#define ID_GP0 1180        /* W626: Original/Enhanced/Remastered/Custom (1180..1183) */
 #define ID_GP_RESET 1084   /* Benutzerdefiniert: auf die Basis zuruecksetzen */
 #define ID_GFX_LIGHT 1085  /* Weltbeleuchtung (shading) */
 #define ID_GFX_SHADOW 1086 /* Schatten (shade_shadow) */
@@ -217,6 +254,7 @@ enum { HUB_GAME, HUB_OPTS, HUB_NET, HUB_N };
 #define ID_SAVES_REPLAYS 1197 /* W254 REPLAY-LAUNCHER: Replays abspielen (experimentell) */
 #define ID_SAVES_RESET 1094 /* W187 KIA-LOAD: Spielstaende zuruecksetzen (mit Sicherung) */
 #define ID_SAVE_LOCK 1095  /* W190 SAVE-LOCK: Spielstaende schuetzen (Testhilfe) */
+#define ID_LOGWIN 3690     /* W639 LAUNCHER-POLISH2: Erweitert > Diagnose "Log-Fenster anzeigen" (launcher_ui.cfg) */
 #define ID_PH_DIR 1096     /* W195 PHOTO-MODE: Extras - Fotoordner (Feld) */
 #define ID_PH_BROWSE 1097  /* W195: Fotoordner durchsuchen */
 #define ID_PH_OPEN 1098    /* W195: Fotoordner oeffnen */
@@ -233,6 +271,12 @@ enum { HUB_GAME, HUB_OPTS, HUB_NET, HUB_N };
 #define ID_CTRL_IMPORT 2931 /* W419: .sbcontrols importieren (als neues Profil) */
 #define ID_CTRL_DESPIKE 2932 /* W439 LOC-RETICLE-JUMP: Ausreisser-Filter analoger Achsen (Standard an) */
 #define ID_PAL50 1108 /* W234 PAL50: Spieltakt 25 (wie EU-Konsole am 50-Hz-TV) */
+/* W629: Lautstaerke-Regler in einer Reihe (Karte Ton ueber die volle Breite): je Regler Beschriftung + Liste 72 */
+#define AUD_VOL_SLOT ((CW - 36) / 4)
+#define AUD_VOL_X(k) (CX0 + 18 + (k) * AUD_VOL_SLOT)
+#define AUD_VOL_Y (CY0 + 96)
+#define AUD_VOL_LW (AUD_VOL_SLOT - 72 - 14)
+#define PAL50_UI 0 /* W629 (Nutzer 30.11.): Schalter 50-Hz-Tempo ausgeblendet, Wert immer Standard 30; Code bleibt (1 = wieder zeigen) */
 #define ID_CHIDE 1109 /* W268 COCKPIT-HIDE: Cockpit ausblenden (Grafik > HUD & Cockpit); W319: Auswahl Cockpit / Vollbild-Ansicht / Monitoransicht (+ Felder) */
 #define ID_STICK_AIM 1111  /* W271 (Merge: 1109 belegt durch W268) STICK-RELATIVE: Stick-Zielen Position / wie eine Maus */
 #define ID_STICK_SENS 1112 /* W271: Empfindlichkeit relativer Stick 1..16 */
@@ -264,9 +308,14 @@ enum { HUB_GAME, HUB_OPTS, HUB_NET, HUB_N };
 #define ID_LSET_OPEN 2900  /* Zahnrad (Kopf, rechts): Launcher-Einstellungen */
 #define ID_NETM0 2901      /* ... 2903: Auswahl steelnet / Nur Version / Offline (Seite P_LSET) */
 #define ID_NETQ0 2904      /* ... 2906: Erstabfrage, gleiche drei Antworten (Karte auf Spielen, SB und LoC) */
-#define ID_MP_GOSET 2908   /* LoC > Multiplayer: Hinweis "nicht verbunden" -> Launcher-Einstellungen */
-#define ID_LOC_MP_GO 2909  /* LoC > Spielen: Karte Multiplayer -> Seite Multiplayer */
+/* 2908 frei: ID_MP_GOSET (Sprung Multiplayer -> Launcher-Einstellungen), W635 entfernt */
+/* 2909 frei: ID_LOC_MP_GO (Sprung Karte Multiplayer -> Seite Multiplayer), W635 entfernt */
 #define ID_LOC_START_MENU 2912 /* W555c: LoC > Spielen, Pfeil rechts am grossen Start (Menue Spielen / Solo practice) */
+#define ID_LOC_SOLO 2913       /* W629: LoC > Tools, Werkzeug-Karte "Solo test": Knopf "Start solo test" */
+#define ID_SBCQ_YES 2914       /* W629: Ersteinrichtung "Original-Controller einrichten?" -> Anleitung */
+#define ID_SBCQ_NO 2915        /* W629: ... "Not now" (gemerkt) */
+#define FOOT_START_W 118       /* Fussleiste: Launch (SB, daneben der Pfeil 30 + 2) */
+#define LOC_FOOT_START_W 150   /* W629: LoC ohne Launch-Menue - Launch ueber die ganze Breite */
 #define ID_LSET_RELPAGE 2910 /* Seite P_LSET: Release-Seite oeffnen (nur bei neuerer Version) */
 #define LSET_LANG_Y CY0    /* Seite P_LSET: Karte Sprache & Fenster (rechts oben) */
 #define LSET_R_X COL2
@@ -309,8 +358,10 @@ typedef struct {
     int x, y, w, h_; /* logisch */
     int checked;
     int hover;
+    int ph; /* W641: Combobox - zuletzt per ui_place gesetzte Fensterhoehe (inkl. Liste), 0 = noch nie */
+    int cut; /* W665: oben verdeckter Teil (logisch) beim Aus-/Einfahren eines Unterpunkts der Seitenleiste, 0 = ganz */
 } uictl_t;
-#define UI_MAX 384 /* W287: + Symbole; W373: 240 war voll (letzter Knopf des Belegungsdialogs fehlte); W487: 288 voll (+4 Gamertag); W546: 320 voll (Ganghebel-Dialog ueber dem Belegungsdialog) */
+#define UI_MAX 448 /* W650: 384 war voll (16 Elemente Packs > Community, Testpartner-Dialog verlor sein Profilfeld); W287: + Symbole; W373: 240 war voll (letzter Knopf des Belegungsdialogs fehlte); W487: 288 voll (+4 Gamertag); W546: 320 voll (Ganghebel-Dialog ueber dem Belegungsdialog) */
 #define EDGE_W1 88
 /* W278 ORIG-FLAG: Hinweis "nicht die Original-Optik" (Block "W278 ORIGFLAG" vor build_controls) */
 #define ID_ORIG_RESET 2780     /* Spielen: "Back to original" (nur Grafik) */
@@ -327,7 +378,7 @@ typedef struct {
 #define ID_XEXP_LAST ID_XEXP_PACKS
 #define ID_LAYOUT_LBL 2790 /* W287: Beschriftung "Groesse" vor der Layout-Kombi */
 #define ID_XEXP_PHOTO 2791 /* W290: Kolben an der Karte "Fotos & Screenshots" (breit, REPLAY/Logo aus) */
-#define ID_SHOWADV 2792    /* W291 ESC-REWORK: "Erweiterte Einstellungen zeigen" (Anzeige + Grafik) */
+/* 2792 frei: W291 ID_SHOWADV ("Erweiterte Einstellungen zeigen"), W635 entfernt */
 #define HDR_TIP_ID0 0x7F40              /* W403: Tooltip-Werkzeuge der Kopf-Chips (+ HDR_CHIP_ST/UPD) */
 /* Schriften */
 enum { F_BODY, F_SMALL, F_SEMI, F_CARD, F_BRAND, F_HERO, F_BIG, F_ICON,
@@ -371,8 +422,6 @@ static const int kEdgeS[] = { 60, 80, 90, 100 };
 #define KEDGES_N ((int)(sizeof kEdgeS / sizeof kEdgeS[0]))
 #define ID_LAYOUT 1290 /* W281: Layout-Vorschau (Navigation unten, nur a/b) */
 #define XI_W 30 /* W287: Experimentell-Symbol in der Kartenkopfzeile (wie unten) */
-#define LAY_TEX_Y (CY0 + 316)  /* W291: Karte Texturen (links unter der Voreinstellung) */
-#define LAY_ADV_Y (CY0 + 470)  /* W291: Schalter "Erweiterte Einstellungen zeigen" */
 /* Seite Spielen: Kurzstatus (Zeilen) */
 typedef struct {
     const char *label;
@@ -380,7 +429,8 @@ typedef struct {
     COLORREF col;
 } sumrow_t;
 #define SUM_N 5
-enum { PSR_TXT, PSR_MSG, PSR_DISC, PSR_FOLDERQ, PSR_N };
+enum { PSR_TXT, PSR_MSG, PSR_DISC, PSR_N }; /* W635: PSR_FOLDERQ entfaellt */
+#define PLAY_SETUP_H 196 /* W635: Einrichtungskarte ohne Ordner-Zeile (vorher 232) */
 typedef struct {
     const char *text;
     int font, x, y, w, h, single, reason;
@@ -393,10 +443,14 @@ typedef struct {
 static const int kVrRes[] = { 50, 60, 65, 70, 80, 85, 90, 100, 120 };
 #define KVRRES_N ((int)(sizeof kVrRes / sizeof kVrRes[0]))
 /* W178 COMM-BG: beide Editionen haben die Launcher-Karte (Hintergrundbild). */
-#define ADV_DIAG_Y (CY0 + 160) /* W468: +24 (Zeile Bildtakt); W250: +32 (Launcher-Karte mit Update-Schalter); W397: Karte weg, -120 */
+#define ADV_DIAG_Y CY0 /* W468: +24 (Zeile Bildtakt); W250: +32 (Launcher-Karte mit Update-Schalter); W397: Karte weg, -120;
+                        * W632: Karte Feinabstimmung -> Display > Advanced, Diagnose oben (vorher CY0 + 160) */
 #define ADV_DIAG_DY 34 /* W190: Diagnose-Zeilen unter dem Schalter "Spielstaende schuetzen" */
-#define ADV_PLAY_Y (CY0 + 420) /* W546 (#136): Karte "Spielablauf" unter Diagnose (SB, Erweitert) */
-/* Standardbelegung (Legacy) = keyboard_default (input_map.c eingebaut). */
+#define ADV_PLAY_Y (ADV_DIAG_Y + (g_diag_open ? 292 : 260)) /* W546 (#136): Karte "Spielablauf" unter Diagnose (SB,
+                                                          * Erweitert); W632: folgt ihr; W639: aufgeklappt +32 (Zeile
+                                                          * "Log-Fenster anzeigen"), eingeklappt wie bisher */
+#define ADV_PLAY_H 76                  /* W632: fest (vorher bis CY0 + 496) */
+/* Eingebaute Ersatzbelegung (ohne Profil/Datei) = keyboard_default (input_map.c eingebaut, W636). */
 static const char ks_legacy_text[] =
     "[buttons]\n"
     "bi0 = KEY:SPACE, MOUSE:LEFT\n"
@@ -643,7 +697,7 @@ static const char kCxFixture[] =
     "orig_view = KEY:SHIFT+KEY:F8\n"
     "\n[end]\n";
 #define PK_MAXN 32
-#define NAV_ORDER_N 10 /* W573: hoechstens (LoC 10: + Interface, Tools; SB 8: + Interface), Laenge je Spiel = nav_order_n() */
+#define NAV_ORDER_N 11 /* W573: hoechstens (LoC 10: + Interface, Tools; SB 8: + Interface), Laenge je Spiel = nav_order_n(); W601: + Music (LoC 11, SB 9); W666: + Extras (SB 10) */
 #define ID_GAME_SB 2760
 #define ID_GAME_LOC 2761
 #define ID_LOC_START 2762
@@ -692,6 +746,8 @@ static const char kCxFixture[] =
 #define ID_LNET_LSCU 2822   /* W577: Schalter "Smooth catch-up" (loc_ls_catchup: an = Standard 125, aus = 200 = Original x2) */
 #define ID_LNET_LSCALM 2823 /* W577: Schalter "Calm buffer" (loc_ls_calm, Standard an) */
 #define ID_LNET_LSHOLD 2824 /* W577: Schalter "Ride out short dropouts" (loc_stall_hold: an = Standard 60 s, aus = 0) */
+#define ID_LNET_LSIL 2825   /* W613: Schalter "Experimental: instant look & aim" (loc_ls_instant_look, Standard aus) */
+#define ID_LNET_TAB3 2826   /* W629: Reiter "Rollback" (eigene Optionen des Rollback-Modus; vorher im Reiter Network) */
 /* W496 (launcher_gui_netrep.c) */
 extern int g_nrq_cfg, g_nrq_dismiss, g_nrq_open, g_nrq_asked_now;
 int nrq_should_ask(int cfg, int dismiss, int steel, int upd_ask);
@@ -700,6 +756,12 @@ void nrq_set_append(char *set, size_t cap, int onl);
 __declspec(noinline) void w496_gui_selftest(int *pass, int *fail);
 void nrq_load(void);
 void nrq_eval(void);
+/* W629 SBC-ASK: Ersteinrichtung "Original-Controller einrichten?" (launcher_gui_netrep.c) */
+extern int g_sbcq_cfg, g_sbcq_open, g_sbcq_asked_now, g_sbcq_test;
+int sbcq_should_ask(int answered, int sbc_on, int upd_ask, int nrq_open);
+void sbcq_load(void);
+void sbcq_eval(void);
+void sbcq_answer(int guide);
 void nrq_set(int yes);
 void nrq_dismiss(void);
 void nrq_build(HWND w);
@@ -715,12 +777,19 @@ void nrq_ct_watch(void *proc);
 void nrq_ct_tick(void);
 int nrq_sb_set_append(char *set, size_t cap);
 extern ULONGLONG g_client_t0;
+/* W644 EXIT-WATCH (launcher_gui_netrep.c, Logik launcher_diag.c): gestartetes Spiel beobachten (game 0 = SB,
+ * 1 = LoC); ungeordnetes Ende ohne Client-Bericht -> Launcher-Bericht im Absturz-Ordner, Karte sofort. */
+void xw_begin(int game, void *proc);
+void xw_tick(int game);
+void xw_end(int game, unsigned long code);
+void dg_after_exit(void); /* launcher_diag.inc: Absturz-Karte neu pruefen */
 __declspec(noinline) void w522_gui_selftest(int *pass, int *fail);
 #define LOC_SUM_Y (CY0 + 216) /* Karte "Ready to play" (wie SB) */
 #define LOC_SUM_H 220         /* 8 px Luft bis zum Band (OB_Y_LOC) */
 #define LOC_DISC_Y CY0        /* Erweitert: Disc-Karte */
 #define LOC_DISC_H 220
-#define LOC_DATA_Y (CY0 + 232)
+#define LOC_DATA_X COL2         /* W635 LAUNCHER-CLEAN2: Spielstaende & Daten rechts neben der Disc (rechte Spalte war leer) */
+#define LOC_DATA_Y CY0
 #define LOC_DATA_H 118
 #define LOC_ONL_Y CY0 /* W397: Karte Account auf LoC > Multiplayer rechts oben (frueher Erweitert unten links) */
 #define LOC_ONL_H 184 /* W473: +34 (Match: Zeile Verbindung; Konto: Zustand + Erklaerung) */
@@ -732,7 +801,10 @@ __declspec(noinline) void w522_gui_selftest(int *pass, int *fail);
 #define LOC_NET_X UPD_X
 #define LOC_NET_Y UPD_Y
 #define LOC_NET_W UPD_W
-#define LOC_NET_H 138 /* W373: drei Zeilen (Schalter + Sichtbarkeit, Raumcode, Hinweis), Vertrauenshinweis in der Karte */
+#define LOC_NET_H 104 /* W629: kompakt - Kopf mit Knopf, Punktzeile, optional eine Zeile (Raumcode/Warnung); vorher 138 */
+#define MP_CARD_L1 44 /* W629: Punktzeile (Kontostand bzw. LAN) */
+#define MP_CARD_L2 66 /* W629: zweite Zeile nur bei Raumcode/LAN-Stand/Warnung (2 Zeilen klein) */
+#define MP_CARD_BTN_W 150 /* W629: ein Knopf rechts im Kopf (Create account ... bzw. Multiplayer ...) */
 #define ONL_TIMER 26 /* W334: loc_net_status.txt nachlesen (2 s, nur LoC-Spielen) */
 #define LOC_ISO "D:\\Games\\Line of Contact.iso"
 #define LOC_SB_ISO "D:\\Games\\Steel Battalion (Europe).iso"
@@ -754,8 +826,8 @@ static const char *const kOnlErr[][2] = {
     { "replaced", "gui.loc_onl_err_replaced" }, /* W545: Konto an anderer Stelle angemeldet (zweite Instanz) */
 };
 #define ONL_ERR_N ((int)(sizeof kOnlErr / sizeof kOnlErr[0]))
-#define ID_LOC_GATE_GO 2920 /* LoC > Spielen: "steelnet waehlen" -> Launcher-Einstellungen */
-#define ID_LOC_IMG_GO 2921 /* LoC > Spielen: "Disc-Image waehlen" -> LoC > Erweitert */
+/* 2920 frei: ID_LOC_GATE_GO (Sprung "steelnet waehlen"), W635 entfernt - Zeile Online "Change" fuehrt dorthin */
+/* 2921 frei: ID_LOC_IMG_GO (Sprung "Disc-Abbild waehlen"), W635 entfernt - Zeile Spiel "Change" fuehrt dorthin */
 #ifndef SB_NET_VERSION
 #define SB_NET_VERSION ""
 #endif
@@ -840,6 +912,7 @@ typedef struct {
 #define OB_Y_LOC (CY0 + 444)
 #define OB_H_LOC 52
 #define XI_W 30 /* W287: Experimentell-Symbol in der Kartenkopfzeile */
+#define XI_H 24 /* W666: vorher nur in launcher_gui_settings.c (jetzt auch Seite Extras) */
 #define SNP_FAST_MS (60 * 1000)      /* Fenster sichtbar: Timertakt und Abstand */
 #define SNP_SLOW_MS (5 * 60 * 1000)  /* minimiert/verborgen */
 #define HDR_SUB_SEP " \xC2\xB7 "
@@ -873,7 +946,24 @@ typedef struct {
 extern const char *const kPageKey[P_N];
 extern const wchar_t kPageIcon[P_N];
 extern int g_alpha_tools;
-extern int g_show_adv;
+extern int g_gfx_tab; /* W626: Teil der Seite Grafik (0 Voreinstellung, 1 Erweitert, 2 Monitorbild; Sitzung) */
+void gfx_tab_open(int tab); /* W627 GFX-NAV: Unterpunkt der Leiste unter Graphics waehlen (oeffnet die Seite) */
+/* launcher_gui_monq.c: eigene Testbilder (keine Spielbilder) fuer Monitorbild-Stufen (W626) und Preset-Kacheln (W627) */
+void monq_preview_paint(canvas_t *c, int w, int h, int level, int sel, int dis);
+int monq_preview_diff(int a, int b); /* W626: Selbsttest - mittlere Abweichung zweier Vorschaustufen */
+void monq_preview_set_sharp(int sharp); /* W676: Vorschau mit/ohne Fokus-Unschaerfe (Schalter Sharp monitor image) */
+void monq_sharp_sync(void);          /* W676: Schalter grau bei Stufen, die schon scharf sind (sb_monq_sharp.h) */
+void gclock_fill_combo(HWND c);      /* W683: Auswahl "Grain timing" (Reihenfolge = monitor_grain_clock) fuellen, Auswahl bleibt */
+int monq_preview_sharp_diff(int level, int w, int h); /* W676: Selbsttest - Vorschau ohne/mit Schalter */
+const char *monq_key(int level);     /* W646: Sprachschluessel der Stufe (gui.monq_0..4) */
+int monq_count(void);                /* W646: angebotene Stufen im aktuellen Spiel (SB 5, LoC 4) */
+int monq_sel(void);                  /* W683: gewaehlte Stufe (Optionsfelder ID_MONQ_R0.., monitor_quality) */
+void monq_set(int level);            /* W683: Stufe waehlen (genau ein Optionsfeld, ungueltig -> Original) */
+void monq_pick(int level);           /* W683: Wahl durch Kachel/Optionsfeld: setzen, Grau-Regel, Preset-Erkennung, Status */
+/* W627: Kachel des Presets p (LGP_ORIGINAL..LGP_REMASTERED), sel 0 = nein, 1 = gewaehlt, 2 = Basis von Custom;
+ * vivid = Vivid-Schalter (wirkt live, nicht bei Original) */
+void gfx_preview_paint(canvas_t *c, int w, int h, int p, int sel, int dis, int vivid);
+int pv_px_diff(const uint32_t *a, int astride, const uint32_t *b, int bstride, int w, int h); /* mittlere Abw. 0..255 */
 extern int g_loctp_mode_cfg;
 int gui_page_count(void);
 const char *gui_page_key(int p);
@@ -922,6 +1012,7 @@ extern int g_bg_on;
 extern lr_res_t g_rr[LR_N];
 extern const lr_env_t *g_env_fix;
 extern int g_diag_open;
+extern int g_log_window; /* W639: Log-Fenster (Konsole) beim Spielstart zeigen (launcher_ui.cfg log_window, Standard 0) */
 extern int g_sbc_rc;
 extern int g_disp_hz;
 extern int g_disp_hz_max;
@@ -946,6 +1037,7 @@ extern int g_tex_src;
 extern int g_game;
 const char *page_name_key(int p);
 extern unsigned g_orig_mask;
+extern int g_orig_ext; /* W666: Bit 0 = Extras-Look/Wireframe aktiv (SB), Bit 1 = Effekte-Gruppe nur durch Extras */
 extern int g_rem_pkg;
 int cfg_read_key(const char *path, const char *key, char *out,
                         size_t cap);
@@ -967,6 +1059,25 @@ int ui_checked(int id);
 void ui_set_checked(int id, int on);
 int ui_msgbox(HWND owner, const char *text, const char *title,
                      UINT flags);
+/* W632 LAUNCHER-DIALOG: eigener Dialog im Launcher-Stil statt MessageBox (launcher_gui_msg.c) */
+typedef struct {
+    const char *text, *title;
+    const char *lbl[3]; /* Knopftexte (gui.dlg_*) */
+    int id[3];          /* IDYES/IDNO/IDOK/IDCANCEL */
+    int n, def, focus, hot, down, esc, icon, clipped;
+    int w, h;           /* Pixel */
+    int tx, ty, tw, th; /* Textflaeche */
+    int bx[3], bw[3], by, btn_w_sum;
+} sbdlg_t;
+int sbdlg_layout(sbdlg_t *d, const char *text, const char *title, UINT flags, int max_h);
+int sbdlg_hit(const sbdlg_t *d, int x, int y);
+int sbdlg_key(sbdlg_t *d, int vk, int shift);
+void sbdlg_paint(canvas_t *c, const sbdlg_t *d, int ox, int oy);
+int sbdlg_modal(HWND owner, const char *text, const char *title, UINT flags);
+extern int g_dlg_auto;
+extern int g_dlg_count;
+extern UINT g_dlg_last_flags;
+extern char g_dlg_last_title[160];
 extern canvas_t g_base;
 extern canvas_t g_bb;
 void cv_free(canvas_t *c);
@@ -1036,6 +1147,11 @@ HWND mk(HWND parent, int kind, int id, int page, int x, int y, int w,
                int h, const char *text, DWORD extra);
 void ui_px_rect(const uictl_t *u, RECT *r);
 void ui_place(uictl_t *u);
+/* W687 NAV-GHOST: Flags fuer jedes Verschieben eines Elements - an der neuen Lage neu zeichnen statt den alten Inhalt
+ * mitzukopieren (kein WS_CLIPSIBLINGS, Grund der owner-drawn Elemente haengt an der Lage; s. ui_setpos) */
+#define UI_MOVE_FLAGS (SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS)
+void combo_heights_fix(void); /* W629: alle Auswahllisten des Hauptfensters gleich hoch */
+int combo_field_h(HWND c);    /* W629: Hoehe des Auswahlfelds (Selbsttest) */
 int disp_preview_y(void);
 void lay_gfx_apply(void);
 void gfx_preset_layout(void); /* W465: sichtbare Preset-Optionsfelder ohne Luecken */
@@ -1063,6 +1179,7 @@ extern int g_imgfix_rc;
 extern char g_imgfix_msg[600];
 extern int g_imgfix_ed;
 int img_check(const char *path, char *msg, size_t cap);
+int img_check_cached(const char *path, char *msg, size_t cap); /* W641: unveraenderte Datei nicht erneut lesen */
 void imgfix_set(const char *path, int rc, const char *msg);
 void play_setup_rows(psrow_t *rw);
 void upd_tag_disp(const char *tag, char *out, size_t cap);
@@ -1123,7 +1240,10 @@ void edge_to_settings(launcher_settings_t *s);
 void update_aspect_info(void);
 void refresh_ctrl_profiles(const char *keep);
 void ctrl_profile_from_ui(char *out, size_t cap);
+const char *ctrl_prof_disp(const char *id, char *buf, size_t cap); /* W632: lesbarer Profilname (lokalisiert) */
+const char *ctrl_prof_id_at(int i);                                  /* W632: interne ID des Auswahl-Eintrags i */
 void update_ctrl_overview(void);
+int ctrl_profile_pretty(const char *prof, const char *u8text, char *out, size_t cap); /* W629: Belegung als Nutzertext */
 int ctrl_profile_load(const char *prof, char *buf, size_t cap,
                              size_t *n_out);
 void keyshtml_escape(const char *s, char *out, size_t cap);
@@ -1164,6 +1284,22 @@ int creator_path(char *out, size_t cap);
 int rem_avail(void);
 int play_setup_shown(void);
 int ui_refresh_visibility(void);
+int ui_apply_visibility(int p); /* W641: Sichtbarkeit fuer Seite p, nur Aenderungen, gesammelt */
+/* W641: Auswahlliste nur bei geaenderten Eintraegen neu fuellen (launcher_gui_settings.c) */
+#define CFILL_MAX 24
+typedef struct {
+    HWND c;
+    int n;
+    char t[CFILL_MAX][200];
+} cfill_t;
+void cfill_begin(cfill_t *nw, HWND c);
+void cfill_add(cfill_t *nw, const char *t);
+int cfill_apply(cfill_t *last, const cfill_t *nw); /* 1 = Liste schon richtig (Auswahl per cfill_sel), 0 = neu gefuellt */
+void cfill_sel(HWND c, int sel);
+void combo_sel(HWND c, int i); /* W641: CB_SETCURSEL nur bei Aenderung */
+void ui_batch_begin(void); /* W641: Neuzeichnen sammeln (verschachtelbar) */
+void ui_batch_end(void);   /* W641: am Ende einmal zusammensetzen/zeichnen */
+void ui_batch_paint(void); /* W641: vor jedem Zeichnen waehrend des Sammelns */
 const char *loc_lock_key(int id) /* NULL = nicht gesperrt */;
 void tip_text(int id, char *out, size_t cap);
 void tips_place(void);
@@ -1235,29 +1371,318 @@ int gearz_dialog_modal(HWND owner, lctrl_bind_t *b);
 #define ID_PK_USEHD 3559
 /* W588 LOC-MENU-GLOW-UI: Grafik > Effekte "Menu glow" (loc_menu_glow, nur LoC; frei nur mit Cockpit-Leuchten im Preset) */
 #define ID_GFX_MGLOW 3566
+/* W592 EDGE-AA: Grafik > Effekte, Abschnitt Kantenglaettung: MSAA (aa_msaa) und interne Aufloesung (aa_ss) neben/unter dem Modus (ID_AAMODE) */
+#define ID_AAMSAA 3567
+#define ID_AASS 3568
+#define ID_GFX_VIEW 3569 /* W595 VIEW-DIST: Grafik, eigene Karte "Sichtweite (Experimental)" links unter Texturen */
 #define PK_BAND_H 36  /* Hoehe des Hinweisbands */
 #define PK_BAND_S 44  /* Versatz der Karten darunter (Band + Abstand) */
+/* W629: Karte Texturdetail 10 hoeher und 10 hoeher (286..496), Kategorie-Listen in Einheitshoehe 30, Abstand 42 */
+#define PK_LIST_CARD_H 274 /* Karte "Installierte Packs" (vorher 284) */
+#define PK_TD_Y (CY0 + 286)
+#define PK_TD_H 210
+#define PK_CAT_LBL_Y(i) (PK_TD_Y + 74 + ((i) / 3) * 42)
+#define PK_CAT_Y(i) (PK_CAT_LBL_Y(i) + 14)
 int packs_inactive(void);       /* 1 = Grafik > Texturen = Original (Packs verwaltbar, aber ohne Wirkung) */
+/* W650 PACK-MGR: Packs-Seite mit Unterpunkten in der Leiste (wie Graphics/Display): 0 Installed (bisherige Seite),
+ * 1 Community (GameBanana, launcher_gui_gbanana.c). Netz nur im Reiter Community bzw. auf Knopfdruck. */
+#define ID_NAVSUB_PK0 3696
+#define PK_NTAB 2
+#define ID_GB_FIRST 3700
+#define ID_GB_REFRESH 3700
+#define ID_GB_SEARCH 3701
+#define ID_GB_GO 3702
+#define ID_GB_SORT 3703
+#define ID_GB_LIST 3704
+#define ID_GB_PREV 3705
+#define ID_GB_NEXT 3706
+#define ID_GB_UPDCHK 3707
+#define ID_GB_FILE 3708
+#define ID_GB_INSTALL 3709
+#define ID_GB_CANCEL 3710
+#define ID_GB_VIEW 3711
+#define ID_GB_REPORT 3712
+#define ID_GB_HOWTO 3713
+#define ID_GB_LAST 3713
+#define WM_APP_GB (WM_APP + 51)  /* Ergebnis eines GameBanana-Auftrags (l = Auftrag, w = 1: Fortschritt) */
+#define GB_ROW_H 52              /* Listenzeile Community (Vorschaubild + drei Textzeilen) */
+#define GB_THUMB_W 64
+#define GB_LIST_H (6 * GB_ROW_H)
+#define GB_CARD_H 460            /* Karten unter dem Band (bis zur Fussleiste) */
+#define GB_FOOT_Y 404            /* Seitenknoepfe unter der Liste (relativ zur Kartenoberkante) */
+#define GB_FILE_Y 246            /* Dateiauswahl im Detail */
+#define GB_LINK_Y 394            /* Ansehen, darunter Melden (volle Breite) */
+extern int g_pk_tab;
+extern int g_gbc_sync;
+void pk_tab_open(int tab);
+int pk_tab_of(int id);                  /* 1 = Element des Reiters Community, 0 = Installed */
+int gbc_visible(const uictl_t *u, int page); /* -1 = keine Vorgabe */
+void gbc_build(HWND w);
+void gbc_page_shown(void);
+int gbc_command(int id, int code);      /* 1 = behandelt */
+void gbc_msg(WPARAM wp, LPARAM lp);     /* WM_APP_GB */
+void paint_gbc(void);
+void gbc_draw_row(const DRAWITEMSTRUCT *d);
+void gbc_lang(void);
+int gbc_update_for_mod(int mod_id);     /* 1 = Update bekannt (nur nach Pruefung im Reiter Community) */
+void gbhelp_open(void);                 /* Hilfe: Packs auf GameBanana teilen / Community-Seite anlegen */
+uint32_t *img_decode_mem(const void *p, size_t n, int *w, int *h, int maxdim); /* WIC, 32bpp BGR, free() */
+/* Packs-Seite (launcher_gui_content.c) fuer den Pack-Manager */
+const sb_pack_scan_t *packs_scan_at(int i);
+const char *packs_file_at(int i);
+void packs_dir_u8(char *out, size_t cap);
+void packs_full_path(int i, char *out, size_t cap);
+int packs_is_local_file(int i);         /* 1 = Datei im Packs-Ordner (nicht verknuepfter Ordner) */
+int packs_put_file(const char *name, int replace_idx); /* eintragen bzw. ersetzen (Position/Aktiv bleiben) */
+int packs_gb_mod(int i);                /* GameBanana-Mod-ID aus der Herkunftsdatei, 0 = keine */
+int packs_gb_origin(int i, lgb_origin_t *o); /* 1 = Herkunftsdatei vorhanden */
 int packs_effect_ctl(int id);   /* Bedienung, die nur mit aktiven Packs wirkt (Texturdetail, Grenzen) */
 void packs_layout(void);        /* Lage der Packs-Elemente zum Band (in show_page/ui_apply_rules) */
 /* W573: Seiten Interface (Vorschau) und Tools (Werkzeug-Karten), launcher_gui_iface.c */
 void paint_iface(void);
 void paint_tools(void);
 #define IF_CARD_H 156 /* Karte "Overlays" (oben, volle Breite) */
+/* W648: Karte "Launcher" (unten, volle Breite, Schalter "Start sound" in der Kopfzeile); die Vorschau-Karte endet davor */
+#define IF_LCARD_H 56
+#define IF_LCARD_Y (CY0 + 496 - IF_LCARD_H)
+#define IF_PV_H 176 /* Vorschaubild (vorher 244; Hinweiszeile darunter mit 14 px Rand wie bisher) */
 #define TL_CARD_H 112 /* Hoehe einer Werkzeug-Karte */
-/* W582 TEX-DUMP-REAL: Tools-Karte "Collect textures" (beide Spiele, launcher_gui_iface.c) */
-#define ID_TEXC_ARM 3561  /* naechste Sitzung sammeln / nicht sammeln */
-#define ID_TEXC_OPEN 3562 /* Ordner oeffnen */
-#define TEXC_CARD_H 132
-void texc_dir(char *out, size_t cap);
-int texc_armed(int game);
-int texc_set_append(char *set, size_t cap, int game);
-void texc_started(int game);
-void texc_arm(int game, int on);
-void texc_layout(void);
-void texc_relabel(void);
-void texc_paint(int y);
-int texc_command(int id, int code);
+/* W666 SB-EXTRAS: Seite "Extras" (nur SB, launcher_gui_iface.c). W681 EXTRAS-PAGE: eine Karte "Look (Experimental)" -
+ * vier Bildkacheln (eigene Testszene, keine Spielbilder) mit Optionsfeld darunter wie die Grafik-Presets (Kachel oder
+ * Optionsfeld waehlt den Look), darunter eine Leiste mit den Schaltern Wireframe und PS2-Flimmern. Schluessel [render]
+ * fx_wireframe/fx_vaporwave/fx_retro/fx_retro_flicker (gleiche Datei wie ESC > Extras). */
+/* 3740 frei (bis W681 Auswahl "Look") */
+#define ID_EXT_WIRE 3741   /* Schalter Wireframe ([render] fx_wireframe) */
+#define ID_EXT_FLICK 3742  /* Schalter PS2: Halbbild-Flimmern ([render] fx_retro_flicker, nur bei PS2 frei) */
+#define ID_XEXP_EXTRAS 3743 /* Experimentell-Symbol in der Kopfzeile der Karte */
+#define ID_EXT_PV0 3744    /* Vorschaubilder 3744..3747 (Index = LCFG_LOOK_*), Klick waehlt den Look */
+#define ID_EXT_R0 3748     /* W681: Optionsfelder unter den Kacheln 3748..3751 (Index = LCFG_LOOK_*) */
+#define ID_EXT_FIRST ID_EXT_WIRE
+#define ID_EXT_LAST (ID_EXT_R0 + EXT_PV_N - 1)
+#define EXT_PV_N 4         /* LCFG_LOOK_N */
+#define EXT_PV_W ((CW - 36 - (EXT_PV_N - 1) * 16) / EXT_PV_N) /* 153 */
+#define EXT_PV_H (EXT_PV_W * 3 / 4) /* 4:3 wie das Spielbild */
+#define EXT_PV_X(i) (CX0 + 18 + (i) * (EXT_PV_W + 16))
+#define EXT_PS2_COLS 64    /* Vorschau: Rasterspalten PS2 (Zellen, Nearest) */
+#define EXT_GB_COLS 40     /* Vorschau: Rasterspalten Game Boy */
+#define EXT_PV_Y (CY0 + 62)        /* Kacheln unter Titel + Hinweis "Testszene" (wie GPV_Y) */
+#define EXT_R_Y (EXT_PV_Y + EXT_PV_H + 6) /* Optionsfelder (Titel + kurze Hilfe, wie GP_Y0) */
+#define EXT_R_H 62
+#define EXT_GRID_W (EXT_PV_N * EXT_PV_W + (EXT_PV_N - 1) * 16) /* Breite des Kachelrasters */
+#define EXT_BAR_Y (EXT_R_Y + EXT_R_H + 6) /* Leiste mit den beiden Schaltern (wie die Vivid-Leiste) */
+#define EXT_BAR_H 40
+#define EXT_HINT_Y (EXT_BAR_Y + EXT_BAR_H + 10) /* eine Zeile Hinweis (Missionen, Esc > Extras, VR) */
+#define EXT_CARD_H (EXT_HINT_Y + 18 + 14 - CY0) /* Karte Look */
+void paint_extras(void);
+void extras_build_controls(HWND w);
+int extras_command(int id, int code);
+void extras_relabel(void);
+int extras_visible(const uictl_t *u, int page); /* -1 = keine Regel */
+void extras_from_settings(const launcher_settings_t *s);
+void extras_to_settings(launcher_settings_t *s);
+void extras_sync_enable(void);  /* Flimmern nur bei PS2 frei */
+const char *ext_look_key(int look); /* Sprachschluessel des Looks (Optionsfeld, Tooltip) */
+int ext_look_sel(void);     /* W681: gewaehlter Look (Optionsfelder ID_EXT_R0.., LCFG_LOOK_*) */
+void ext_look_set(int look); /* W681: Look waehlen (genau ein Optionsfeld) */
+const uint32_t *pv_motif_px(int w, int h); /* W681: Testszene mit HUD-Linien fuer die Extras-Kacheln (monq.c) */
+int extras_on(const launcher_settings_t *s); /* 1 = ein Extras-Look/Wireframe aktiv (nur SB) */
+void ext_preview_paint(canvas_t *c, int w, int h, int look, int sel);
+const uint32_t *ext_preview_px(int look, int w, int h); /* Selbsttest: berechnetes Vorschaubild (0x00RRGGBB) */
+__declspec(noinline) void w666_gui_selftest(int *pass, int *fail); /* W666 SB-EXTRAS (Fall 74x) */
+/* W601 BOOMBOX-OWN (#159): Seite "Music" (eigene Musik auf der BOOM BOX, beide Spiele), launcher_gui_music.c */
+#define ID_MUS_ON 3601      /* Schalter "Own music on the BOOM BOX (Experimental)" ([audio] boombox_own, je Spiel) */
+#define ID_MUS_RADIO 3602   /* Schalter "VT radio sound" ([audio] boombox_radio, je Spiel) */
+#define ID_MUS_STLIST 3603  /* Liste Soundtracks */
+#define ID_MUS_NAME 3604    /* Name des gewaehlten Soundtracks */
+#define ID_MUS_STNEW 3605
+#define ID_MUS_STREN 3606
+#define ID_MUS_STDEL 3607
+#define ID_MUS_STUP 3608
+#define ID_MUS_STDN 3609
+#define ID_MUS_TAPE 3610    /* SB: Soundtrack fuer die 8 Kassetten */
+#define ID_MUS_TRLIST 3611  /* Liste Lieder */
+#define ID_MUS_ADDF 3612
+#define ID_MUS_ADDD 3613
+#define ID_MUS_TRDEL 3614
+#define ID_MUS_TRUP 3615
+#define ID_MUS_TRDN 3616
+#define ID_MUS_RENOK 3630   /* W629: Umbenennen bestaetigen (Save) - Namensfeld nur beim Umbenennen sichtbar */
+#define ID_MUS_RENCANCEL 3631 /* W629: Umbenennen abbrechen */
+#define ID_GFX_VIVID 3617  /* W626 GFX-SIMPLE: Schalter Vivid (Seite Grafik, Reiter Voreinstellung) */
+#define ID_NAVSUB_GFX0 3618 /* W627 GFX-NAV: Unterpunkte von Graphics in der Leiste 3618 Preset, 3619 Advanced, 3620 Monitor
+                             * image (vorher Reiterleiste W626; nur solange die Seite Grafik offen ist, beide Spiele) */
+#define GFX_NTAB 3
+/* W632 LAUNCHER-POLISH: Unterpunkte von Display in der Leiste (3632 Display, 3633 Advanced; beide Spiele, nur solange
+ * die Seite Anzeige offen ist). Advanced = Karte "Display fine-tuning" (VSync, Menue-Bildgrenze, Bildtakt), vorher auf
+ * der Seite Erweitert. */
+#define ID_NAVSUB_DISP0 3632
+#define DISP_NTAB 2
+extern int g_disp_tab;          /* 0 Display, 1 Advanced */
+void disp_tab_open(int tab);    /* Unterpunkt waehlen (wie gfx_tab_open) */
+int disp_tab_of(int id);        /* Teil der Seite Anzeige je Element (0/1, -1 = kein Element der Seite) */
+void lay_disp_apply(void);
+const char *disp_layout_check(void); /* W632: Selbsttest Lage Karte Breitbild (NULL = ok) */      /* W632: Lage der Karte Breitbild je Spiel (LoC: Zeile Bildformat oben) */
+#define DISP_WIDE_H (g_game == LGAME_LOC ? 496 : 488) /* W632: Karte Breitbild (LoC 8 hoeher, bis zur Kartenunterkante links) */
+#define DISP_LOC_DY 32         /* W632: LoC - so weit ruecken die Breitbild-Zeilen unter die Zeile Bildformat */
+#define DISP_FT_LBL_W 180       /* W632: Display > Advanced, Beschriftungsspalte */
+#define DISP_FT_CW 300          /* W632: Display > Advanced, Breite der Auswahlfelder ("Monitor sync (recommended)") */
+#define DISP_FT_X (CX0 + 30 + DISP_FT_LBL_W) /* W635: Auswahlfelder auf Display > Advanced (wie ID_VSYNC) */
+#define DISP_CAM_Y (CY0 + 160)  /* W635: Display > Advanced, Karte Cockpit-Ansicht (vorher "Show advanced settings") */
+#define DISP_CAM_H 172          /* W635: drei Zeilen + Sperrzeile R34 */
+#define ID_GPV0 3621       /* W627: Preset-Kacheln Original/Enhanced/Remastered 3621..3623 (Klick waehlt das Preset) */
+/* W626/W646 Karte Graphics > Monitor image. W683 (Nutzer 2.12.): ohne Auswahlliste - die Stufe (monitor_quality) waehlen nur
+ * noch die Kacheln, mit Optionsfeld (Name) darunter wie die Grafik-Presets/Extras W681 (Kachel oder Optionsfeld waehlt,
+ * genau eins gewaehlt). Raster 3 x 2: 5 Kacheln, im 6. Feld die Erklaerung der Stufen. Darunter eine Leiste (wie Vivid)
+ * mit dem Schalter "Sharp monitor image" (W676) links und der Auswahl "Grain timing" (W683) rechts, darunter je eine
+ * kurze Erklaerung. */
+#define ID_MONQ_PV0 3625   /* Vorschaubilder 3625..3629 (Index = monitor_quality, Klick waehlt die Stufe) */
+#define ID_MONQ_R0 3652    /* W683: Optionsfelder unter den Kacheln 3652..3656 (Index = monitor_quality) */
+#define MONQ_PV_N LCFG_MONQ_N_SB /* W646: Anzahl Vorschaubilder (W664: in beiden Spielen alle 5) */
+#define MONQ_PV_W GPV_W    /* W646: Vorschau 3 Spalten x 2 Zeilen, Breite wie die Preset-Kacheln */
+#define MONQ_PV_H 130
+#define MONQ_R_H 26        /* W683: Optionsfeld (Name der Stufe) unter der Kachel */
+#define MONQ_PV_X(i) (CX0 + 18 + ((i) % 3) * (MONQ_PV_W + 16)) /* W646: Lage des Vorschaubilds i */
+#define MONQ_PV_Y(i) (GFX_Y0 + 62 + ((i) / 3) * (MONQ_PV_H + 4 + MONQ_R_H + 10)) /* W683: wie GPV_Y (ohne Auswahlzeile) */
+#define MONQ_R_Y(i) (MONQ_PV_Y(i) + MONQ_PV_H + 4)
+#define MONQ_BAR_Y (MONQ_R_Y(3) + MONQ_R_H + 10) /* W683: Leiste Sharp monitor image | Grain timing */
+#define MONQ_BAR_H 40
+#define MONQ_BAR_HALF (GP_GRID_W / 2) /* Breite einer Haelfte der Leiste */
+#define MONQ_HINT_Y (MONQ_BAR_Y + MONQ_BAR_H + 6) /* Erklaerungen unter der Leiste (je Haelfte) */
+#define MONQ_HINT_H 34
+#define MONQ_CARD_H (MONQ_HINT_Y + MONQ_HINT_H + 10 - GFX_Y0)
+/* W676 MONQ-SHARP: Schalter "Sharp monitor image" (W683: linke Haelfte der Leiste) */
+#define ID_MONQ_SHARP 3650 /* W676; 3650 statt 3649 (3649 = ID_IF_ANIM aus W665, Merge-Kollision) */
+#define MONQ_SHARP_X (CX0 + 18 + 12)
+#define MONQ_SHARP_Y (MONQ_BAR_Y + (MONQ_BAR_H - MONQ_SHARP_H) / 2)
+#define MONQ_SHARP_W (MONQ_BAR_HALF - 24)
+#define MONQ_SHARP_H 28
+/* W683 GRAIN-CLOCK: Auswahl "Grain timing" (cfg monitor_grain_clock, Experimental), rechte Haelfte der Leiste:
+ * Beschriftung (gemalt) + Auswahl */
+#define ID_GCLOCK 3651
+#define GCLOCK_LBL_X (CX0 + 18 + MONQ_BAR_HALF + 12)
+#define GCLOCK_LBL_W 104
+#define GCLOCK_X (GCLOCK_LBL_X + GCLOCK_LBL_W + 6)
+#define GCLOCK_W (CX0 + 18 + GP_GRID_W - 12 - GCLOCK_X)
+#define GCLOCK_Y (MONQ_BAR_Y + (MONQ_BAR_H - 30) / 2)
+void paint_music(void);
+void music_build_controls(HWND w);
+int music_command(int id, int code);
+int music_key(HWND focus, WPARAM vk); /* W629: Enter/Esc beim Umbenennen, F2 in der Soundtrack-Liste (1 = verbraucht) */
+int music_renaming(void);             /* W629: Umbenennen laeuft (Selbsttest) */
+void music_shot_rename(int on);       /* W629: --state music_rename */
+__declspec(noinline) void w629_gui_selftest(int *pass, int *fail); /* W629 LAUNCHER-REVIEW (Fall 74o) */
+__declspec(noinline) void w632_gui_selftest(int *pass, int *fail); /* W632 LAUNCHER-POLISH (Fall 74p) */
+__declspec(noinline) void w633_gui_selftest(int *pass, int *fail); /* W633 ESC-SIMPLE (Fall 74q) */
+__declspec(noinline) void w635_gui_selftest(int *pass, int *fail); /* W635 LAUNCHER-CLEAN2 (Fall 74r) */
+const char *w635_page_check(void); /* W635: Seitenpruefung des Layout-Pruefers (74o), NULL = ok */
+__declspec(noinline) void w639_gui_selftest(int *pass, int *fail); /* W639 LAUNCHER-POLISH2 (Fall 74s) */
+/* W641 LAUNCHER-SPEED: Messzaehler der Oberflaeche (nur Test-Launcher: --ui-shot play --state perf, Fall 74t).
+ * Zaehlen/Zeit nur, keine Wirkung auf Ablauf oder Bild; im ausgelieferten Launcher leer. */
+typedef struct {
+    long compose_n, draw_n, show_n;
+    LONGLONG compose_t, draw_t;
+} lperf_t;
+#if SB_LAUNCHER_SELFTEST
+extern lperf_t g_lperf;
+#define LPERF_T0(v) LARGE_INTEGER v; QueryPerformanceCounter(&v)
+#define LPERF_ADD(n, t, v) do { LARGE_INTEGER e_; QueryPerformanceCounter(&e_); g_lperf.n++; \
+                                g_lperf.t += e_.QuadPart - (v).QuadPart; } while (0)
+#define LPERF_INC(n) (g_lperf.n++)
+int w641_perf_bench(double t_build_ms);
+__declspec(noinline) void w641_gui_selftest(int *pass, int *fail); /* W641 LAUNCHER-SPEED (Fall 74t) */
+__declspec(noinline) void w646_gui_selftest(int *pass, int *fail); /* W646 MONQ-CLEAR (Fall 74u) */
+__declspec(noinline) void w650_gui_selftest(int *pass, int *fail); /* W650 PACK-MGR (Fall 74w) */
+void w650_shot_state(const char *st); /* W650: Belege --ui-shot packs --state gb_* (nur Test-Launcher) */
+__declspec(noinline) void w648_gui_selftest(int *pass, int *fail); /* W648 INTRO-PLUS (Fall 74v) */
+__declspec(noinline) void w665_gui_selftest(int *pass, int *fail); /* W665 LAUNCHER-MOTION (Fall 74z) */
+#else
+#define LPERF_T0(v) (void)0
+#define LPERF_ADD(n, t, v) (void)0
+#define LPERF_INC(n) (void)0
+#endif
+/* W639 LAUNCHER-POLISH2: Startanimation (launcher_intro.c). ~0,5 s, eigene GDI-Zeichnung ueber dem fertig
+ * aufgebauten Fenster (eigenes Popup oben, schrumpfende Fensterregion gibt die Oberflaeche frei). */
+#define INTRO_MS 500
+#define INTRO_REAL_MS 1500 /* Nutzer 1.12.: echte Laufzeit 1,5 s (Zeichnung in Entwurfszeit 0..INTRO_MS) */
+int intro_wanted(void);              /* 1 = abspielen (kein --no-intro/SB_NO_INTRO, Windows-Animationen an) */
+int intro_reduced_motion(void);      /* 1 = Windows "Animationseffekte" aus (SPI_GETCLIENTAREAANIMATION) */
+int intro_begin(HWND parent);        /* startet (1) oder nicht (0, z. B. abgeschaltet) */
+int intro_active(void);              /* laeuft gerade */
+void intro_skip(void);               /* sofort beenden (Klick/Taste, Ende, Fenster zu) */
+int intro_door_gap(int h, int t_ms); /* rein: halbe Oeffnung der Schotttueren in Pixeln bei t (0..h/2) */
+void intro_render(HDC dc, int w, int h, int t_ms); /* rein: Bild bei t (geschlossene Flaeche, ohne Region) */
+int intro_compose(canvas_t *ui, int t_ms); /* Bild bei t ueber ein Fensterbild legen (Shot), 0 = ok */
+HWND intro_hwnd(void);                     /* Fenster der laufenden Animation (Selbsttest), sonst NULL */
+extern int g_intro_force_reduced;          /* Selbsttest: -1 = Windows fragen, 0/1 = "Animationen reduzieren" setzen */
+/* W648 INTRO-PLUS: Vorspann vor der Startanimation (echte Zeit 0..INTRO_PRE_MS): aus dem Nichts spannt sich das
+ * Launcher-Rechteck auf (Punkt -> Linie -> Flaeche, CRT-Einschalten); das Launcher-Fenster ist so lange per DWM
+ * verborgen (DWMWA_CLOAK). Gesamtdauer INTRO_PRE_MS + INTRO_REAL_MS. */
+#define INTRO_PRE_MS 500
+#define INTRO_PRE_DOT 90   /* Ende "Punkt" (Vorspann-Zeit) */
+#define INTRO_PRE_LINE 250 /* Ende "Linie", danach oeffnet sich die Flaeche */
+int intro_pre_shape(int w, int h, int p_ms, RECT *r); /* rein: 0 = nichts, 1 = Ellipse (Punkt/Linie), 2 = Rechteck */
+void intro_pre_render(canvas_t *cv, int p_ms);       /* rein: Bild des Vorspanns bei p (sichtbar nur in der Form) */
+int intro_pre_compose(canvas_t *ui, int p_ms);       /* Shot: Vorspann ueber Platzhalter-Desktop, 0 = ok */
+int intro_in_pre(void);                              /* laeuft gerade der Vorspann (Launcher noch verborgen) */
+int intro_owner_cloaked(void);                       /* Selbsttest: Launcher-Fenster gerade per DWM verborgen */
+/* W665 LAUNCHER-MOTION (launcher_motion.c): Unterpunkte der Seitenleiste fahren aus/ein (Fenster je Bild an der
+ * Zwischenlage, oben abgeschnitten), Seiten-/Bereichs-/Spielwechsel mit Amber-Scanlinie ueber einem mausdurchlaessigen
+ * Popup mit dem alten Bild (Balken unter dem Spielnamen gleitet). Aus mit Windows "Animationseffekte" oder dem
+ * Launcher-Schalter "Animations" (launcher_ui.cfg animations, gilt auch fuer die Startanimation); Shots/Selbsttest ohne. */
+#define MOTION_NAV_MS 200
+#define MOTION_PAGE_MS 220
+#define MOTION_GAME_MS 300
+enum { NG_DISP, NG_GFX, NG_PK, NG_MP, NG_N }; /* Gruppen von Unterpunkten */
+enum { MW_NONE = 0, MW_PAGE, MW_AREA, MW_GAME }; /* Wechsel: Seite, Bereich (Optionen/steelnet), Spiel */
+extern int g_motion_on;    /* launcher_ui.cfg animations (Standard 1) */
+extern int g_motion_force; /* Selbsttest: -1 = normal, 0/1 = Animationen erzwingen */
+int motion_enabled(void);
+double motion_nav_frac(int g, int target); /* offener Anteil der Gruppe (0..1), startet bei Zielwechsel die Fahrt */
+int motion_nav_glow(int g);                /* 0..255 Aufleuchten der Fuehrungslinie beim Ausfahren */
+int motion_nav_visible(int g);             /* Gruppe faehrt noch (Unterpunkte sichtbar lassen) */
+int motion_nav_running(int g);             /* Gruppe faehrt gerade (auf oder zu) */
+void motion_nav_snap(int on);              /* 1 = Zielwechsel ohne Fahrt (Spielwechsel) */
+int motion_nav_group(int id);              /* NG_* eines Unterpunkts, sonst -1 */
+int motion_cmd_begin(int id, int code);    /* vor on_command: Navigation -> altes Bild oben (Rueckgabe Merker) */
+void motion_cmd_end(int tok);              /* nach on_command: gewechselt -> Wischen, sonst Popup weg */
+int motion_switch_active(void);            /* Wechsel laeuft (Popup sichtbar) */
+int motion_active(void);                   /* irgendeine Animation laeuft */
+void motion_cancel(void);                  /* sofort Endzustand (Fenster bewegt, zu, DPI) */
+int motion_timer(WPARAM id);               /* WM_TIMER, 1 = eigener Takt */
+HWND motion_hwnd(void);                    /* Popup des laufenden Wechsels (Selbsttest), sonst NULL */
+void motion_frame(int kind, double u);
+int motion_compose(const canvas_t *old_img, int kind, int dir, const RECT *wr, double u, canvas_t *out); /* Beleg */
+void motion_shutdown(void);
+int motion_shot(const char *out_dir); /* --ui-shot <seite> --state motion: Bildfolgen motion_*_tNNN.png */
+extern double g_motion_clock;        /* Bildfolge/Selbsttest: feste Uhr (> 0) */
+/* W648: Startsound (launcher_intro_snd.c) - zur Laufzeit synthetisiert (tiefes Hochfahren, Einrasten der
+ * Verriegelung, Schotttueren), leise, PlaySound aus dem Speicher (asynchron). Launcher-Einstellung "Start sound"
+ * (Seite Interface, launcher_ui.cfg start_sound, Standard an). */
+#define ID_IF_SNDSTART 3648 /* W648: Interface > Karte Launcher, Schalter "Start sound" */
+#define ID_IF_ANIM 3649     /* W665: Interface > Karte Launcher, Schalter "Animations" (Start + Menues) */
+extern int g_start_sound;      /* 1 = Startsound (launcher_ui.cfg start_sound, Standard 1) */
+extern int g_intro_snd_test;   /* Selbsttest: -1 = normal, 0/1 = gewuenscht erzwingen, Wiedergabe nur simuliert */
+#define INTRO_SND_RATE 22050
+#define INTRO_SND_MS 1450      /* Laenge des Tons (endet vor dem Ende der Hauptanimation) */
+#define INTRO_SND_PEAK 0.053   /* Spitzenpegel (Anteil Vollaussteuerung, ~ -25,5 dBFS): seit dem Wegfall des Einrastens (war die Spitze, -16,5 dBFS) so gewaehlt, dass Hochfahren/Woosh/Anschlag gleich laut bleiben wie vorher (RMS je Abschnitt +-0,1 dB) */
+int intro_snd_wanted(void);    /* Schalter an, Startanimation gewollt, kein Selbsttest/Shot */
+int intro_snd_make(unsigned char **wav, size_t *len); /* rein: WAV (RIFF, PCM 16 bit mono) erzeugen, 0 = ok, free() */
+int intro_snd_prepare(void);   /* Ton fuer diesen Start erzeugen (1 = bereit) */
+void intro_snd_start(void);    /* Wiedergabe starten (zu Beginn der Hauptanimation) */
+void intro_snd_stop(void);     /* Wiedergabe sofort beenden (Ueberspringen; natuerliches Ende: Ton klingt aus) */
+int intro_snd_playing(void);   /* laeuft (bzw. im Testbetrieb: simuliert laufend) */
+int intro_snd_write(const char *path); /* Test-Haken: WAV-Datei schreiben, 0 = ok */
+int loc_void_ctl(int id); /* W635: Element einer Karte, die es in LoC nicht gibt (bei LoC ausgeblendet) */
+void music_relabel(void);
+void music_page_shown(void);
+void music_drop(HDROP hd);
+int music_visible(const uictl_t *u, int page); /* -1 = keine Regel */
+void music_from_settings(const launcher_settings_t *s);
+void music_to_settings(launcher_settings_t *s);
+void music_lib_path(char *out, size_t cap); /* <Datenordner>/music/boombox.txt (UTF-8) */
+int music_add_paths_u8(const char *const *paths, int n); /* Dateien/Ordner zum gewaehlten Soundtrack, Anzahl */
+void music_shot_fixture(int on); /* Shots: bereinigte Beispielbibliothek statt der echten */
+__declspec(noinline) void w601_music_gui_selftest(int *pass, int *fail); /* W601: Seite Music (launcher_gui_music.c) */
 void insig_dialog_modal(HWND owner);
 void insig_hdd_dir(wchar_t *out, size_t cap);
 void insig_gui_selftest(int *pass, int *fail);
@@ -1342,6 +1767,7 @@ LRESULT CALLBACK pklist_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp,
                                     UINT_PTR sid, DWORD_PTR ref);
 void paint_packs(void);
 void show_page(int p);
+void adv_diag_layout(void); /* W639: Karte Spielablauf folgt der auf-/zugeklappten Diagnose */
 const int *nav_order(void);
 int nav_order_n(void); /* W572: Zahl der Navigationspunkte des aktiven Spiels */
 int nav_next(int page, int dir);
@@ -1378,6 +1804,7 @@ extern int g_loc_menubg; /* W518b MENUBG */
 extern int g_loc_menuov; /* W541 MENU-WIDGET */
 extern int g_loc_hostmig, g_loc_autohost; /* W520 */
 extern int g_loc_ls_cu, g_loc_ls_calm, g_loc_ls_hold; /* W577 NET-JITTER: Lockstep-Schalter */
+extern int g_loc_ls_il; /* W613 LS-INSTANT-LOOK: Vorgriff Sicht/Zielen im Lockstep (Experimental, Standard an) */
 extern int g_loc_arcade;
 extern int g_loc_lan;        /* W454 LOC-LAN-MODE: 1 = Multiplayer nur im LAN (ohne steelnet) */
 extern char g_loc_lan_room[17];
@@ -1472,6 +1899,13 @@ void lnet_tab_pick(int tab);     /* W473 */
 int lnet_tab_hidden(int id);     /* W473 */
 void lnet_mission_flush(void);   /* W473 */
 int lnet_hint_rect(int i, RECT *rc, const char **txt, int *id); /* W473: Selbsttest */
+const char *lnet_rule_key(int k);       /* W658: Regel des Netzmodus, Feld k (0..2) */
+void lnet_rule_rect(int k, RECT *rc);   /* W658: Lage des Regelfelds k (logisch) */
+void lnet_net_card(int k, RECT *rc);    /* W658: Karte k der Unterseite Network (0 Modus, 1 LS, 2 RB, 3 Online) */
+__declspec(noinline) void w658_gui_selftest(int *pass, int *fail); /* W658 LNET-LAYOUT (Fall 74y) */
+__declspec(noinline) void w676_gui_selftest(int *pass, int *fail); /* W676 MONQ-SHARP (Fall 75a) */
+__declspec(noinline) void w683_gui_selftest(int *pass, int *fail); /* W683 GRAIN-CLOCK (Fall 75f) */
+__declspec(noinline) void w687_gui_selftest(int *pass, int *fail); /* W687 NAV-GHOST (Fall 75g) */
 int lnet_label_rect(int i, RECT *rc, char *txt, size_t cap);    /* W473: Selbsttest */
 int lnet_row_count(void);        /* W473 */
 int hub_acc_value(char *t, size_t cap, COLORREF *c); /* W473 */
@@ -1552,6 +1986,7 @@ extern char g_acc_fmsg[200];
 extern int g_acc_fmsg_id;
 extern COLORREF g_acc_fmsg_col;
 void mp_card_dot(char *t, size_t cap, COLORREF *col); /* W571: "● Signed in as ..." */
+int mp_card_acc_btn(void); /* W629: Karte Multiplayer zeigt den Kontoknopf (kein Konto) statt "Multiplayer ..." */
 void mp_card_acc_line(char *t, size_t cap);
 int acc_state(void);
 void acc_geo(acc_geo_t *g);
@@ -1657,6 +2092,7 @@ void lset_build(HWND w);
 void lset_relabel(void);
 int lset_visible(int id, int page);
 void on_command(int id, int code);
+void on_command_nomotion(int id, int code); /* W665: Befehl ohne Wechselanimation (Bildfolge) */
 extern int g_lay_work_h;
 extern int g_lay_work_w;
 void lay_switch(int id, int size);
@@ -1680,6 +2116,7 @@ void paint_alpha(void);
 void alpha_build_controls(HWND w);
 void alpha_relabel(void);
 int dg_ctl_visible(int id);
+void alpha_game_layout(void); /* W632: Lage Problem reports (Test tools) je Spiel */
 int dg_paint_play(void);
 void dg_build_controls(HWND w);
 void dg_relabel(void);
@@ -1722,7 +2159,6 @@ __declspec(noinline) void w478_gui_selftest(int *pass, int *fail); /* W478 */
 __declspec(noinline) void w588_gui_selftest(int *pass, int *fail); /* W588 LOC-MENU-GLOW-UI */
 __declspec(noinline) void w486_gui_selftest(int *pass, int *fail); /* W486 */
 __declspec(noinline) void w556_lpk_gui_selftest(int *pass, int *fail); /* W556 LTX: LoC-Packs (launcher_gui_test_lpk.c) */
-__declspec(noinline) void w582_texc_gui_selftest(int *pass, int *fail); /* W582: Tools > Collect textures (launcher_gui_test_lpk.c) */
 __declspec(noinline) void loc169_gui_selftest(int *pass, int *fail);
 __declspec(noinline) void fpsmon_gui_selftest(int *pass, int *fail);
 void porig_gui_selftest(int *pass, int *fail);

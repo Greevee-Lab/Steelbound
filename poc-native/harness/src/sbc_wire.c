@@ -260,8 +260,9 @@ static uint32_t sbc_fix_memread(uint32_t addr)
 {
     uint32_t v = 0;
     __try {
-        /* W230: Fixture-Anker sind EU-Adressen -> Profil */
-        v = *(volatile uint32_t *)(uintptr_t)SBA(addr);
+        /* W230: Fixture-Anker sind EU-Adressen -> Profil. W680: im LoC-Profil LoC-Adressen direkt (SBA lenkt dort
+         * unbekannte SB-Adressen auf die Null-Seite, Anker feuerten nie) - z. B. mem:0x727988=0x8 (Szene 8.0). */
+        v = *(volatile uint32_t *)(uintptr_t)(g_sba_loc ? addr : SBA(addr));
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
     return v;
 }

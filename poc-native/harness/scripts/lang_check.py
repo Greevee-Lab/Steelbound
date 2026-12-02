@@ -33,6 +33,10 @@ SRC = [
     "launcher/src/launcher_gui_loc.c",  # W462 LAUNCHER-SPLIT
     "launcher/src/launcher_gui_hub.c",  # W470 LAUNCHER-HUB
     "launcher/src/launcher_gui_iface.c",  # W573 LAUNCHER-TIDY (Interface, Tools)
+    "launcher/src/launcher_gui_monq.c",  # W683: Monitor image (Wahl per Kachel/Optionsfeld, Statuszeile)
+    "launcher/src/launcher_gui_music.c",  # W601 BOOMBOX-OWN (Seite Music, gui.mus_*)
+    "launcher/src/launcher_gui_msg.c",  # W632 LAUNCHER-DIALOG (gui.dlg_*)
+    "launcher/src/launcher_gui_gbanana.c",  # W650 PACK-MGR (gui.gb_*, gui.gbh_*, gui.pk_tab_*)
     "launcher/src/launcher_gui_netrep.c",  # W496 NET-TELEMETRY
     "launcher/src/launcher_gui_account.c",  # W462 LAUNCHER-SPLIT
     "launcher/src/launcher_gui_test_loc.c",  # W462 LAUNCHER-SPLIT

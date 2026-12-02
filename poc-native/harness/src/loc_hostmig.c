@@ -49,6 +49,7 @@ static int s_ho_sent;
 static int s_hint_pend;     /* W523: HM_ACT_HINT_AFTER/_31 - Hinweis „von Hand weiter“ nach der Mission bzw. zur Meldung 0x31 */
 static unsigned s_hint_at;
 static int s_hint_new;
+static int s_hint_live;     /* W655: Hinweis fuer eine Xbox-Live-Lobby (kein Raumcode, Quick Match/OptiMatch) */
 static char s_hint_host[24];
 static int s_watch;         /* W523: Lobby-Zustaende nach einem Wechsel protokollieren (Diagnose, keine Eingaben) */
 static int s_mem_on;         /* W540: Wechsel im Spielspeicher beauftragt */
@@ -538,7 +539,9 @@ void loc_hostmig_frame(unsigned f)
     }
     if (s_hint_pend == HM_ACT_HINT_31 && f - s_hint_at > 60u * 60u) s_hint_pend = 0; /* kein 0x31 binnen 60 s */
     if ((s_hint_pend == HM_ACT_HINT_AFTER && ls >= 0 && ls < HM_LS_INGAME) || (s_hint_pend == HM_ACT_HINT_31 && ls == HM_LS_EXPELLED)) {
-        hm_toast("loc.hostmig_now_t", s_hint_new ? "loc.hostmig_hand_new_d" : "loc.hostmig_hand_d", s_hint_host, NULL, 15000u);
+        hm_toast("loc.hostmig_now_t", s_hint_live ? (s_hint_new ? "loc.hostmig_live_new_d" : "loc.hostmig_live_d")
+                                                  : (s_hint_new ? "loc.hostmig_hand_new_d" : "loc.hostmig_hand_d"),
+                 s_hint_host, NULL, 15000u);
         HLOG_I("LOCHOSTMIG: %s (Lobby-Zustand 0x%02X) - Hinweis: Match von Hand %s (kein Neuaufbau, Bild %u)",
                s_hint_pend == HM_ACT_HINT_31 ? "Meldung des Spiels" : "Mission verlassen", ls & 0xFF,
                s_hint_new ? "erstellen" : "suchen", f);
@@ -548,16 +551,17 @@ void loc_hostmig_frame(unsigned f)
         const char *kt = ev.reason == 3 ? "loc.hostmig_auto_t" : ev.reason == 2 ? "loc.hostmig_lost_t" : "loc.hostmig_left_t";
         int rb = g_cfg.loc_hostmig_rebuild;
         const char *kd = "";
-        int act = s_hmm_ok ? hm_decide_mem(rb, g_cfg.loc_hostmig_mem, ls, ev.me_new, ev.me_old, ev.reason, s_run, &kd) /* W540 */
-                           : hm_decide(rb, ls, ev.me_new, ev.me_old, ev.reason, s_run, &kd); /* W523 (loc_hostmig_prog.h) */
+        int act = ev.live ? hm_decide_live(ls, ev.me_new, ev.me_old, &kd) /* W655: Xbox Live, nie System-Link-Wege */
+                  : s_hmm_ok ? hm_decide_mem(rb, g_cfg.loc_hostmig_mem, ls, ev.me_new, ev.me_old, ev.reason, s_run, &kd) /* W540 */
+                             : hm_decide(rb, ls, ev.me_new, ev.me_old, ev.reason, s_run, &kd); /* W523 (loc_hostmig_prog.h) */
         if (ev.reason == 3) hm_toast(kt, kd, ev.host, NULL, 9000u);
-        else hm_toast(kt, kd, ev.old, ev.host, rb || ls >= HM_LS_INGAME ? 9000u : 15000u);
-        HLOG_I("LOCHOSTMIG: Host-Wechsel erhalten (%s, %s, Lobby-Zustand 0x%02X)%s",
+        else hm_toast(kt, kd, ev.old, ev.host, (rb && !ev.live) || ls >= HM_LS_INGAME ? 9000u : 15000u);
+        HLOG_I("LOCHOSTMIG: Host-Wechsel erhalten (%s, %s, Lobby-Zustand 0x%02X)%s%s",
                ev.reason == 3 ? "Auto-Host" : ev.reason == 2 ? "Host verloren" : "Host gegangen",
-               ev.me_new ? "neuer Host" : ev.me_old ? "bisheriger Host" : "Mitspieler", ls & 0xFF,
+               ev.me_new ? "neuer Host" : ev.me_old ? "bisheriger Host" : "Mitspieler", ls & 0xFF, ev.live ? " - Xbox Live" : "",
                act == HM_ACT_MEM ? (ls >= HM_LS_INGAME ? " - Mission laeuft weiter, danach Wechsel im Spielspeicher"
                                                        : " - Wechsel im Spielspeicher")
-               : rb ? "" : ls >= HM_LS_INGAME ? " - Mission laeuft weiter, kein Neuaufbau" : " - kein Neuaufbau (von Hand weiter)");
+               : rb && !ev.live ? "" : ls >= HM_LS_INGAME ? " - Mission laeuft weiter, kein Neuaufbau" : " - kein Neuaufbau (von Hand weiter)");
         s_ho_sent = 0;
         s_watch = 24;
         s_hint_pend = 0;
@@ -566,6 +570,7 @@ void loc_hostmig_frame(unsigned f)
             s_hint_pend = act;
             s_hint_at = f;
             s_hint_new = ev.me_new;
+            s_hint_live = ev.live;
             strcpy_s(s_hint_host, sizeof s_hint_host, ev.host);
         } else if (act == HM_ACT_MEM) { /* W540: Auftrag an den Treiber im Lobby-Verteiler (Spiel-Thread) */
             EnterCriticalSection(&s_hmm_cs);

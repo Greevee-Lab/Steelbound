@@ -342,6 +342,43 @@ static void steal_model(las_cue_t *c, int with_rule)
     c[5].state = 0; /* Tastendruck: Stop(Cue -1, h2) */
 }
 
+/* W597 (#163/#108): Ziel-Frames ohne 32-Bit-Ueberlauf; lange 5.1-Welle (wie Stream.xwb STRM03) wird ganz dekodiert. */
+static void long_buffer_tests(void)
+{
+    static const au32 rates[] = {11025, 22050, 32000, 44100, 48000};
+    au32 old, w, k, n, bad = 0;
+    w = au_resample_frames(341245, 44100, &old); /* STRM03: 4094940 B / 12 */
+    CHECK(w == 341261 && old == 49086, "STRM03 Ziel-Frames %u (alt %u)", w, old);
+    w = au_resample_frames(356601, 44100, &old); /* STRM04: 4279212 B / 12 */
+    CHECK(w == 356617 && old == 64442, "STRM04 Ziel-Frames %u (alt %u)", w, old);
+    w = au_resample_frames(129472, 11025, &old); /* ADPCM 11025 Hz, 11,74 s */
+    CHECK(w == 129472u * 4u + 16u && old != w, "ADPCM 11025 lang %u (alt %u)", w, old);
+    for (k = 0; k < sizeof rates / sizeof rates[0]; k++) /* bis zur Ueberlaufgrenze bitgleich zum alten Wert */
+        for (n = 0; n <= 97391u; n += (n < 64 ? 1u : 977u)) {
+            w = au_resample_frames(n, rates[k], &old);
+            bad += w != old;
+        }
+    w = au_resample_frames(97391, 44100, &old);
+    bad += w != old;
+    CHECK(bad == 0, "kurze Puffer unveraendert (%u Abweichungen)", bad);
+    CHECK(au_resample_frames(0xFFFFFFFFu, 11025, NULL) == 0xFFFFFFF0u, "Kappung");
+    {
+        const au32 fr = 341245, ch = 6;
+        int16_t *src = (int16_t *)calloc((size_t)fr * ch, sizeof(int16_t));
+        au32 cap = au_resample_frames(fr, 44100, NULL), got = 0;
+        float *dst = (float *)malloc((size_t)cap * 2 * sizeof(float));
+        if (src && dst) {
+            for (n = 0; n < fr; n++)
+                src[(size_t)n * ch] = 16384; /* FL */
+            got = au_pcm_convert_x((const uint8_t *)src, fr * ch * 2u, (int)ch, 16, 44100, dst, NULL, cap, 1);
+        }
+        CHECK(got == fr && dst && dst[(size_t)(got - 1) * 2] > 0.1f, "5.1 7,74 s ganz dekodiert (%u von %u Frames)", got, fr);
+        printf("W597 langer Puffer: STRM03 %u Frames (vorher 49086), STRM04 356617 (vorher 64442)\n", got);
+        free(src);
+        free(dst);
+    }
+}
+
 static void steal_tests(void)
 {
     las_cue_t c[8];
@@ -792,6 +829,7 @@ int main(int argc, char **argv)
     wma_tests(); /* W367 */
     scope_tests(); /* W375 */
     steal_tests(); /* W379 */
+    long_buffer_tests(); /* W597 */
     if (g_fail) {
         printf("loc_audio_selftest: %d FEHLER\n", g_fail);
     } else {

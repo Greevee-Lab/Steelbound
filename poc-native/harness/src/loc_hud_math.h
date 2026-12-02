@@ -35,13 +35,6 @@ static void lh_frame(const uint8_t base[14], const uint8_t fin[4], int ax, int a
     if (have[3]) out[13] = (uint8_t)lh_s8((int8_t)base[13] - (sy - (int8_t)fin[3]));
 }
 
-/* Gewicht des Zusatz-Schritts: Zeit seit der Vorhersage / Spanne bis zum naechsten Poll, 0..1. */
-static double lh_weight(double ms_since_pub, double span_ms)
-{
-    if (!(span_ms > 1.0)) span_ms = 50.0;
-    return la_clamp(ms_since_pub / span_ms, 0.0, 1.0);
-}
-
 /* Angezeigte Sicht/Arm: p + w * (s1 - p) je Winkel (mit Umbruch); v = {Sicht-Gier, -Nick, Arm x, y}. */
 static void lh_blend(const la_state_t *p, const la_state_t *s1, double w, double v[4])
 {
@@ -95,6 +88,101 @@ static double lh_rep_weight(double ms_since_pub, double tick_ms)
     return la_clamp(ms_since_pub / tick_ms, -0.5, 1.5);
 }
 
+/* W621 F10: gezeigte Sicht je Bild ohne Sprung. Die Vorschau zieht einen Tick voraus (Legacy: Hebel aus dem Maus-Akku,
+ * Eingabeprofil: letzter Satz wiederholt). Aendert sich der Hebel mitten im Tick bzw. liefert der naechste Tick einen anderen
+ * Satz (Beginn/Umkehr eines Maus-Stosses), springt diese Bahn um bis zu einen Tick Weg - die Simulation wendet den Hebel je
+ * ganzen Tick an, eine sofortige UND stetige Anzeige gibt es dafuer nicht. Regel: Bildlage = Bahn + Versatz; jeder Sprung der
+ * Bahn (Vergleich der neuen und der alten Bahn zur Zeit des letzten Bildes, keine Bewegung) geht in den Versatz, der ueber
+ * einen Tick Bildzeit weich (smoothstep: ohne Knick am Anfang und Ende) auf 0 abklingt. Grosse Spruenge (Neustart, Sicht-
+ * wechsel, >= LH_CONT_SNAP rad) und Luecken (> 250 ms) gelten sofort. Zeiten in ms (Bildzeit). */
+#define LH_CONT_SNAP 0.3
+typedef struct {
+    int have;
+    double t, t0;    /* Bildzeit des letzten Bildes, Beginn des Abklingens */
+    double raw[4];   /* Bahn des letzten Bildes (ohne Versatz) */
+    double e0[4];    /* Versatz zu Beginn des Abklingens */
+    double v[4], dv[4]; /* W634: gezeigte Lage des letzten Bildes und ihr Bildschritt (Bewegungsrichtung) */
+    int have_v;
+} lh_cont_t;
+static double lh_cont_fade(double t, double t0, double T)
+{
+    double u = T > 0.0 ? (t - t0) / T : 1.0;
+    if (u <= 0.0) return 1.0;
+    if (u >= 1.0) return 0.0;
+    return 1.0 - u * u * (3.0 - 2.0 * u);
+}
+/* raw = neue Bahn zur Bildzeit t, rawp = dieselbe (neue) Bahn zur Bildzeit des letzten Bildes c->t (nur gelesen, wenn c->have),
+ * T = Tick (ms). v = gezeigte Lage (darf raw sein). */
+static void lh_cont_apply(lh_cont_t *c, double t, const double raw[4], const double rawp[4], double T, double v[4])
+{
+    double r[4], f;
+    int k;
+    for (k = 0; k < 4; k++) r[k] = raw[k];
+    if (!(T > 1.0)) T = 50.0;
+    if (c->have && t < c->t && t > c->t - 250.0) { /* aelteres Bild (zwei Wiedergabe-Threads): Versatz lesen, Zustand bleibt */
+        f = lh_cont_fade(t, c->t0, T);
+        for (k = 0; k < 4; k++) v[k] = la_wrap(r[k] + c->e0[k] * f);
+        return;
+    }
+    if (c->have && t >= c->t && t - c->t < 250.0) {
+        double e[4], fp = lh_cont_fade(c->t, c->t0, T), big = 0.0;
+        int chg = 0;
+        for (k = 0; k < 4; k++) {
+            const double d = la_wrap(rawp[k] - c->raw[k]); /* Sprung der Bahn (ohne Bewegung) */
+            if (d != 0.0) chg = 1;
+            e[k] = c->e0[k] * fp - d;
+            if (fabs(e[k]) > big) big = fabs(e[k]);
+        }
+        if (big >= LH_CONT_SNAP) {
+            for (k = 0; k < 4; k++) c->e0[k] = 0.0;
+        } else if (chg) {
+            for (k = 0; k < 4; k++) c->e0[k] = e[k];
+            c->t0 = c->t;
+        }
+    } else {
+        for (k = 0; k < 4; k++) c->e0[k] = 0.0;
+        c->t0 = t;
+    }
+    f = lh_cont_fade(t, c->t0, T);
+    for (k = 0; k < 4; k++) {
+        c->raw[k] = r[k];
+        v[k] = la_wrap(r[k] + c->e0[k] * f);
+    }
+    c->t = t;
+    c->have = 1;
+}
+
+/* W634 LS-DIRECT: ein Bild der gezeigten Sicht. same = 1: dieselbe Vorhersage wie im letzten Bild - die Bahn aendert sich
+ * dann nur durch den Vorschau-Satz, also durch neue eigene Eingabe. Je Achse gilt: was die Bewegung beginnt oder in ihrer
+ * Richtung verstaerkt, gilt sofort (kein Abklingen ueber einen Tick); was gegen die gezeigte Bewegung zuruecknimmt (Loslassen,
+ * Umkehr: der schon gezeigte Teil des naechsten Satzes entfaellt), geht wie eine Korrektur in den Versatz und klingt ueber einen
+ * Tick weich ab (W621 F10) - kein Zuruckspringen. Die neue Geschwindigkeit gilt in beiden Faellen sofort. same = 0:
+ * Vorhersage-Wechsel (naechster Satz anders als vorgezeichnet, Korrektur) wie W621. rawp = neue Bahn zur Bildzeit c->t. */
+#define LH_DIR_REST 1e-6 /* rad je Bild: darunter gilt die gezeigte Lage als ruhend (Beginn = Zugabe) */
+static void lh_cont_frame(lh_cont_t *c, int same, double t, const double raw[4], const double rawp[4], double T, double v[4])
+{
+    double rp[4], out[4];
+    int k;
+    if (!c->have) c->have_v = 0; /* Neubeginn: keine Bewegungsrichtung */
+    for (k = 0; k < 4; k++) rp[k] = rawp[k];
+    if (same && c->have) {
+        for (k = 0; k < 4; k++) {
+            const double d = la_wrap(rawp[k] - c->raw[k]); /* Sprung der Bahn durch neue Eingabe */
+            const int back = c->have_v && fabs(c->dv[k]) > LH_DIR_REST && d * c->dv[k] < 0.0;
+            if (!back) rp[k] = c->raw[k]; /* Zugabe: kein Versatz, gilt im selben Bild */
+        }
+    }
+    lh_cont_apply(c, t, raw, rp, T, out);
+    if (c->t == t) { /* neues Bild (ein aelteres aus dem zweiten Wiedergabe-Thread aendert die Richtung nicht) */
+        for (k = 0; k < 4; k++) {
+            c->dv[k] = c->have_v ? la_wrap(out[k] - c->v[k]) : 0.0;
+            c->v[k] = out[k];
+        }
+        c->have_v = 1;
+    }
+    for (k = 0; k < 4; k++) v[k] = out[k];
+}
+
 /* W505: Gleichmaessigkeit der gezeigten Sicht-Gier je Bild in Drehphasen (Zaehler fuer LOCVPF-GLATT und Selbsttest).
  * Ring der letzten 7 Bilder (~1 Tick bei 120 FPS): Drehrate ueber den Ring; bewertet wird der mittlere Schritt gegen
  * Rate * Bildabstand: stehend < 20 %, Sprung > 200 %. Bilder mit Abstand < 2 ms ersetzen das letzte (doppelte Wiedergabe). */
@@ -131,4 +219,28 @@ static void lh_smooth_add(lh_smooth_t *s, double ms, double yaw)
             else if (d > 2.0 * exp) s->jump++;
         }
     }
+}
+
+/* W653 LOC-OWNVT-HUDNUM: Eichung einer HUD-Leiste, die einem Winkel folgt (Sicht-Leiste: Lage = k * Sicht-Gier im eigenen
+ * Teilfenster). Ein Listen-Paar mit gleicher Vertexzahl liefert die x-Schritte d[4] der 4 Bezuege, den groessten y-Schritt dy
+ * und den Winkel-Schritt da (rad). Messung nur, wenn alle Bezuege gleich weit waagerecht wandern (reine Verschiebung,
+ * < 0,002), der Zug sich merklich bewegt (> 0,002) und der Winkel 0,003..0,3 rad schritt. same = Paar gehoert zur laufenden
+ * Eichung (Teilfenster/Signatur). Rueckgabe 0 = keine Messung, 1 = bestaetigt (k nachgefuehrt), 2 = Neubeginn (Aufrufer
+ * merkt sich das Teilfenster), 3 = Ausreisser bei bestaetigter Eichung (verworfen). */
+typedef struct { double k; int n; } lh_scale_t;
+static int lh_scale_step(lh_scale_t *s, const double d[4], double dy, double da, int same, int nmin)
+{
+    double dmin = d[0], dmax = d[0], r;
+    int q;
+    for (q = 1; q < 4; q++) { if (d[q] < dmin) { dmin = d[q]; } if (d[q] > dmax) { dmax = d[q]; } }
+    if (fabs(da) <= 0.003 || fabs(da) >= 0.3 || dmax - dmin >= 0.002 || dy >= 0.002 || fabs(dmin + dmax) <= 0.004) { return 0; }
+    r = 0.5 * (dmin + dmax) / da;
+    if (same && s->n > 0 && fabs(r - s->k) < 0.25 * fabs(s->k)) {
+        s->k += 0.2 * (r - s->k);
+        if (s->n < 1000) { s->n++; }
+        return 1;
+    }
+    if (s->n >= nmin) { return 3; } /* bestaetigte Eichung bleibt */
+    s->k = r; s->n = 1;
+    return 2;
 }

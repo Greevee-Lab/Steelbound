@@ -347,7 +347,7 @@ static void set_ls(rbn_t *n, int why)
 static void client_follow_ls(rbn_t *n, const rbn_peer *H)
 {
     n->host_why = H->dec_why;
-    if (!H->dec_why && H->want_auto && n->want_auto) set_ls(n, RBN_WHY_AUTO_LS);
+    if (!H->dec_why && H->want_auto && n->want_auto) set_ls(n, RBN_WHY_AUTO_LS); /* alle Auto = Auto-Lockstep (Nutzer 1.12.) */
     else set_ls(n, RBN_WHY_HOST_LS);
 }
 
@@ -837,17 +837,33 @@ int rbn_profile(const rbn_t *n) { return (n && n->st == RBN_ST_R2) ? n->prof : 0
 /* ---- W562 NET-DEFAULT (Beschreibung in loc_rbn.h) ---- */
 void rbn_set_auto_ls(rbn_t *n, int ls_rtt)
 {
-    if (n) n->auto_ls_rtt = (ls_rtt > 0 && ls_rtt <= 5000) ? ls_rtt : 0;
+    if (n) n->auto_ls_rtt = ls_rtt < 0 ? RBN_AUTO_LS_ALWAYS : (ls_rtt <= 5000 ? ls_rtt : 0);
 }
 int rbn_auto_ls_rtt(const rbn_t *n) { return n ? n->auto_ls_rtt : 0; }
 int rbn_auto_ls_pick(int rtt_eff, int ls_rtt)
 {
-    if (ls_rtt <= 0) return 0;
+    if (ls_rtt < 0) return 1; /* W643: Auto = immer Lockstep */
+    if (ls_rtt == 0) return 0;
     return rtt_eff < 0 || rtt_eff <= ls_rtt;
+}
+/* Nutzerentscheid 1.12. (ersetzt W643 "ein Auto genuegt"): Auto-Lockstep nur, wenn der Host und jeder frische Mitspieler
+ * Auto wollen. Ein fest gewaehltes Lockstep (want = 0) entscheidet schon vorher (RBN_WHY_PEER_NO/SELF_OFF), ein fest
+ * gewaehltes Rollback zusammen mit Auto ergibt Rollback. Ohne Mitspieler (Lobby-Vorschau) zaehlt der eigene Wunsch. */
+static int rbn_auto_all(const rbn_t *n, uint32_t now)
+{
+    int i;
+    if (!n->want || !n->want_auto) return 0;
+    for (i = 0; i < RBN_MAXPEER; i++) {
+        const rbn_peer *P = &n->p[i];
+        if (fresh(P, now) && P->want && !P->want_auto) return 0;
+    }
+    return 1;
 }
 int rbn_auto_ls_now(const rbn_t *n, uint32_t now)
 {
-    if (!n || n->auto_ls_rtt <= 0 || n->dfix || !rbn_auto_agreed(n, now)) return 0;
+    if (!n || !n->auto_ls_rtt || n->dfix) return 0;
+    if (n->auto_ls_rtt < 0) return rbn_auto_all(n, now); /* W643: keine RTT-Grenze; alle Auto (Nutzer 1.12.) */
+    if (!rbn_auto_agreed(n, now)) return 0;
     return rbn_auto_ls_pick(rbn_rtt_max(n, now), n->auto_ls_rtt);
 }
 void rbn_set_direct_start(rbn_t *n, int start1)

@@ -132,12 +132,16 @@ int rbn_profile(const rbn_t *n);
  * ms ist oder noch unbekannt; sonst R2 mit dem W447-Profil. Kein Wechsel im Match. Eine Vorab-Einigung (W475) gibt es
  * dann nicht (Vorschlag zurueckgenommen, beim Start nicht genutzt). ls_rtt = 0: aus (Verhalten W447). */
 void rbn_set_auto_ls(rbn_t *n, int ls_rtt);
-/* W570: Standard der Schwelle (loc_auto_ls_rtt, ms); Steuerer-Entscheid 28.11. (vorher 400, W562). */
-#define RBN_AUTO_LS_RTT_DEFAULT 500
+/* W643 (Nutzerentscheid 1.12.): ls_rtt < 0 = RBN_AUTO_LS_ALWAYS: Auto ist ein Lockstep-Wunsch ohne RTT-Grenze. Der Host
+ * entscheidet Lockstep (RBN_WHY_AUTO_LS), wenn er selbst und alle frischen Mitspieler Auto wollen (Nutzer 1.12.: alle Auto
+ * -> Lockstep, ein festes Rollback mit sonst Auto -> Rollback, ein festes Lockstep -> immer Lockstep). Hallo/Protokoll unveraendert. Standard seit W643 (vorher W570: 500 ms, W562: 400 ms). */
+#define RBN_AUTO_LS_ALWAYS (-1)
+#define RBN_AUTO_LS_RTT_DEFAULT RBN_AUTO_LS_ALWAYS
 int rbn_auto_ls_rtt(const rbn_t *n);
-/* 1 = Auto-Regel waehlt jetzt Lockstep (alle wollen Auto, RTT <= Schwelle oder unbekannt). */
+/* 1 = Auto-Regel waehlt jetzt Lockstep (ALWAYS: einer will Auto; Schwelle > 0: alle wollen Auto, RTT <= Schwelle oder
+ * unbekannt). */
 int rbn_auto_ls_now(const rbn_t *n, uint32_t now);
-/* Reine Regel (fuer Lobby-Anzeige/Selbsttest): rtt_eff < 0 (unbekannt) oder <= ls_rtt -> 1; ls_rtt <= 0 -> 0. */
+/* Reine Regel (fuer Selbsttest): ls_rtt < 0 -> 1 (W643); ls_rtt == 0 -> 0; sonst rtt_eff < 0 (unbekannt) oder <= ls_rtt. */
 int rbn_auto_ls_pick(int rtt_eff, int ls_rtt);
 /* Lobby: Auto mit allen frischen Mitspielern vereinbart (alle wollen Auto)? 1 = ja. */
 int rbn_auto_agreed(const rbn_t *n, uint32_t now);

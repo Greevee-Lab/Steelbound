@@ -342,3 +342,16 @@ static int hm_decide_mem(int rb, int mem, int ls, int me_new, int me_old, int re
         *desc = me_new ? "loc.hostmig_mem_new_d" : "loc.hostmig_mem_d";
     return HM_ACT_MEM;
 }
+
+/* W655 HOSTMIG-CAMP (#183): Wechsel in einer Xbox-Live-Lobby (Free Mission, Kampagne). Die Live-Session (XNKID) gehoert
+ * ihrem Ersteller; steelnet bewegt den Host deshalb nur im laufenden Match (bzw. danach, bis zur naechsten Session).
+ * Die Mission laeuft weiter (der Host hat im Match keine Spielrolle, W520 Stufe 2); danach erstellt der neue Host das
+ * naechste Match ueber Xbox Live, die anderen suchen es. Nie ein Neuaufbau ueber Menue-Pad (W520) oder Spielspeicher
+ * (W540): beide fahren System-Link-Wege (Suche Typ 1 bindet UDP 1201 = Spiel verlaesst Xbox Live, W501). Gilt
+ * unabhaengig von loc_hostmig_rebuild/_mem. HM_ACT_HINT_AFTER: zweiter Hinweis, sobald das Spiel die Mission verlaesst. */
+static int hm_decide_live(int ls, int me_new, int me_old, const char **desc)
+{
+    int ingame = ls >= 0x4E; /* im Match bzw. Ergebnis/Debriefing (0x4F/0x50) */
+    *desc = ingame ? "loc.hostmig_live_inmatch_d" : me_new ? "loc.hostmig_live_new_d" : "loc.hostmig_live_d";
+    return me_old || !ingame ? HM_ACT_NONE : HM_ACT_HINT_AFTER;
+}

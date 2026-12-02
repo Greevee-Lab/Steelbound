@@ -22,11 +22,11 @@ hardware. No game content is included. See also [Controls](CONTROLS.md),
 2. For a portable setup (USB stick), place an empty file named
    `portable.txt` next to the exe. Everything then stays in the program
    folder.
-3. Start `sb_launcher.exe`. If Windows Defender SmartScreen warns
+3. Start `Steelbound.exe`. If Windows Defender SmartScreen warns
    (*“Windows protected your PC”*), click **More info → Run anyway**:
    Steelbound is an unsigned hobby project; code signing is planned.
 
-3. Start `sb_launcher.exe` from the unpacked folder (not from inside the
+3. Start `Steelbound.exe` from the unpacked folder (not from inside the
    ZIP – the launcher then reports missing program files).
 
 On the very first start the launcher picks the language of your Windows

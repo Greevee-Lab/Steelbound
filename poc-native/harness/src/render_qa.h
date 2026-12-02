@@ -60,6 +60,8 @@ typedef struct {
     unsigned char sfx_fl; /* Bit 0 3D (kind 0, kein RHW), Bit 1 Nebel im Spiel-PS, Bit 2 Stufe 0 ist RT,
                            * Bit 3/4 W507 LoC-Bloom-Klasse (render_bloomlag.h) */
     unsigned char sfx_nst;
+    unsigned char cm_slot[4]; /* W617/W619 Kamera-Modell R4: Fenster-Index (vc[]) der Spiel-Register c98..c101 (WorldViewProj), 0xFF = nicht benutzt */
+    unsigned char tg_slot[4][4]; /* W623 (#170): Fenster-Index der Texgen-Spalten von oTk = DP4(v0, c..) (Schattenmatrix), 0xFF = keine */
 } rq_rec_t;
 
 extern int g_rq_active;   /* 1 = aktueller Draw im Shading-Pfad */

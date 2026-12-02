@@ -45,6 +45,8 @@ int rqv_decode(const unsigned *slots, unsigned n, rqv_prog_t *p);
 int rqv_ui2d(const rqv_prog_t *p);
 /* W546 (GitHub #137): wie rqv_ui2d, dazu die Spiegel-Indizes (0..191) von cS und cO (NULL = nicht gebraucht). */
 int rqv_ui2d_ex(const rqv_prog_t *p, unsigned *cs, unsigned *co);
+/* W623 (#170): projektive Texgen oTk = DP4(v0, c..) je Komponente; tg[k][c] Spiegel-Index (0xFFFF = keins), Bit k = erkannt. */
+int rqv_texgen(const rqv_prog_t *p, unsigned short tg[4][4]);
 /* W518b MENUBG: 1 = x-Ausdehnung eines ui2d-Draws ragt auf BEIDEN Seiten ueber -64..704 hinaus (bildfuellende Ebene);
  * die gezoomte Karte ragt nur in y hinaus und zaehlt nicht. */
 int rqv_ui2d_fullbleed_x(float minx, float maxx);

@@ -40,7 +40,7 @@ au32 audio_lock(au32 v, au32 off, au32 bytes, au32 pp1, au32 pb1, au32 pp2,
 au32 audio_unlock(au32 v, au32 p1, au32 b1, au32 p2, au32 b2);
 /* Datenpfad Stream (Vtable-Slots 2/3/4) */
 void audio_get_info(au32 v, au32 pInfo);
-void audio_process(au32 v, au32 pInPkt, au32 pOutPkt); /* nimmt immer an (Xbox); Vollzug async (audio_process_async) */
+void audio_process(au32 v, au32 pInPkt, au32 pOutPkt); /* nimmt immer an (Xbox); Vollzug async (W34) */
 /* Setter (werden gespeichert, beeinflussen den Mixer) */
 void audio_set_volume(au32 v, int db100); /* Hundertstel-dB, 0 = max */
 void audio_set_format(au32 v, au32 pwfx);
@@ -119,6 +119,9 @@ const char *audio_spatial_mode(void);
 /* Statistik fuers Log (einmalig pro Lauf bei Bedarf). */
 void audio_log_stats(void);
 au32 audio_output_latency_ms(void);
+/* W630 AUDIO-ALTTAB (#174): Fensterwechsel (nur Diagnose) und F11-Zeile "audio:" (Fuellstand/Latenz). */
+void audio_focus_event(int active);
+int audio_lat_diag_line(char *o, int cap);
 
 #ifdef __cplusplus
 }

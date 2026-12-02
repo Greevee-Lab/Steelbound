@@ -309,6 +309,7 @@ void sb_visq_end(unsigned index)
 {
     unsigned ix = index & (VISQ_NIDX - 1u);
     if (!g_ctx || !g_vq_cur) { return; }
+    if (g_cfg.world_rays > 0 || g_cfg.sbfx_ab) { extern void fxr_sun_end(unsigned index); fxr_sun_end(index); } /* W589 SB-FX2 */
     sb_ctx_enter();
     ID3D11DeviceContext_End(g_ctx, (ID3D11Asynchronous *)g_vq_cur);
     if (g_vq_q[ix]) { visq_give(g_vq_q[ix]); g_vq_q[ix] = NULL; }

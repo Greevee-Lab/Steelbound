@@ -413,3 +413,22 @@ static void ls_own_leadchg(const float plast[4], const float pprev[4], int dlead
     for (i = 0; i < 3; i++) c[i] = -(double)dlead * ((double)plast[i] - (double)pprev[i]);
     c[3] = -(double)dlead * ls_wrap((double)plast[3] - (double)pprev[3]);
 }
+
+/* W645: Zuordnung Draw -> VT nur fuer Draws, die sich mit dem VT bewegen. Ein Draw, dessen Weltmatrix (affin, 3 x 4 ohne
+ * Spalte 3: w[0..2] Zeile 0, ...) gegenueber der Vorliste unveraendert ist, waehrend der VT sich bewegt oder gedreht hat, ist
+ * ortsfest (Gebaeude, Startgebaeude, Gelaende nahe dem VT) und gehoert zur Welt - nie zum VT (sonst bekaeme er den
+ * VT-Versatz bzw. bliebe als "eigener VT" ohne Vorhersage-Kamera und schwaemme gegen den Boden). */
+static int ls_vt_moved(const float p0[3], float y0, const float p1[3], float y1)
+{
+    double dx = (double)p1[0] - p0[0], dy = (double)p1[1] - p0[1], dz = (double)p1[2] - p0[2];
+    return dx * dx + dy * dy + dz * dz > 1.0 || fabs(ls_wrap((double)y1 - (double)y0)) > 1e-4;
+}
+static int ls_w_same(const float a[12], const float b[12])
+{
+    int k;
+    for (k = 0; k < 12; k++) {
+        const double tol = (k >= 9) ? 2.0 : 1e-4 * (1.0 + fabs((double)b[k])); /* Lage (Spieleinheiten) bzw. Drehung/Skala */
+        if (fabs((double)a[k] - (double)b[k]) > tol) return 0;
+    }
+    return 1;
+}

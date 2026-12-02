@@ -561,6 +561,7 @@ static u32 __stdcall ll_XOnlineMatchSessionCreate(u32 a, u32 b, u32 c, u32 d, u3
 {
     loclive_attr at_[LOCLIVE_MAX_ATTR];
     char js[TUN_LIVE_JSON_HLE], attrs[TUN_LIVE_JSON_HLE - 200];
+    uint32_t sl[4];
     int na, kind;
     (void)hev;
     na = ll_read_attrs(at, n, 0, at_);
@@ -569,10 +570,15 @@ static u32 __stdcall ll_XOnlineMatchSessionCreate(u32 a, u32 b, u32 c, u32 d, u3
         return LOCLIVE_E_INVALIDARG;
     }
     kind = loclive_kind(at_, na);
-    _snprintf_s(js, sizeof js, _TRUNCATE,
-                "{\"t\":\"live_create\",\"lv\":1,\"kind\":\"%s\",\"slots\":[%u,%u,%u,%u],\"attrs\":%s}",
-                kind == 2 ? "chat" : "match", ll_clamp_slot(b), ll_clamp_slot(a), ll_clamp_slot(d), ll_clamp_slot(c),
-                attrs);
+    sl[0] = ll_clamp_slot(b);
+    sl[1] = ll_clamp_slot(a);
+    sl[2] = ll_clamp_slot(d);
+    sl[3] = ll_clamp_slot(c);
+    /* W655 (#183): mit dem Schalter darf die Lobby ihren Host im laufenden Match wechseln (Kampagne/Free Mission) */
+    if (loclive_create_json(kind, sl, attrs, g_cfg.loc_host_migration ? 1 : 0, js, (int)sizeof js) < 0) {
+        HLOG_W("LOCLIVE: XOnlineMatchSessionCreate - Anfrage zu lang -> E_INVALIDARG");
+        return LOCLIVE_E_INVALIDARG;
+    }
     HLOG_I("LOCLIVE: XOnlineMatchSessionCreate (%s, %d Attribute, Plaetze %u/%u offen) -> steelnet",
            kind == 2 ? "Chatraum" : "Match", na, b, d);
     return ll_net_task(LLO_CREATE, js, 1, ph);

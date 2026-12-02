@@ -56,6 +56,9 @@ typedef struct lsarb_cfg {
     int bf_all;                  /* W577 DIAG: Sperrzeit fuer Rahmen weg waechst nach jedem Hin und Her (auch Zusatzrahmen wegen der
                                   * Untergrenze, Fenster 30 s), nicht nur nach Stau-Zusatzrahmen (0 = alt, Standard; 1 liess
                                   * den Vorlauf im Labor bis zur Kappe steigen) */
+    int lsolo;                   /* W643: Vorlauf allein (Solo-Test, ein Spielerplatz, kein Mitspieler-Ring): der Taktgeber baut
+                                  * den Start-Vorlauf (delay0 + 2, meist 4..5) bis hierher ab - kein Netz, also kein Puffer
+                                  * noetig. 0 = alt (allein nichts regeln). Standard 1 */
     int ep_gap, ep_span;         /* W577: Stau-Ticks mit weniger als ep_gap Ticks Abstand gehoeren zu einer Phase (Standard 1 =
                                   * nur direkt aufeinander folgende; loc_ls_calm=1: 20 = 1 s - ein kurzer Aussetzer staut beim
                                   * Nachliefern mehrmals, Lauf Z_NSP). Die Zwei-Phasen-Regel haelt nur Phasen bis ep_span Ticks
@@ -101,6 +104,7 @@ typedef struct lsarb_st {
     int low_n;                   /* W577: Taktgeber-Ticks am Stueck mit L unter der Untergrenze */
     uint32_t n_low_held;         /* W577: kurze Unterschreitungen ohne Zusatzrahmen */
     uint32_t n_bf;               /* W577: Sperrzeit verdoppelt (Hin und Her erkannt) */
+    uint32_t n_solo;             /* W643: Rahmen weg allein (Vorlauf auf lsolo) */
 } lsarb_st;
 
 /* W577 NET-JITTER: Aufholen (Original 0x1D232: [0x306944] = 2, wenn qmax-qmin > 1 und der eigene Ring der knappste ist)

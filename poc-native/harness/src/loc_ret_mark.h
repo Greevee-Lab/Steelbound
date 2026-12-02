@@ -11,8 +11,8 @@
  * relativ zum ersten, +-LRM_SHAPE) wie ein Fadenkreuz-Teil der Vorlage ist dasselbe Teil; jedes Vorlagen-Teil hoechstens
  * einmal, zuerst eindeutige Paare, dann nach Bewegung (passend zu einem schon erkannten Teil, die Teile bewegen sich in
  * starren Gruppen). (2) Teile, deren Form sich aendert (Einblend-Animation): Partner der Zuordnung, wenn die Bewegung zu
- * einem erkannten Teil passt. (3) Kandidaten der alten Pruefung (Kasten + Formel-Bewegung) wie bisher, ausser ein weiterer
- * Draw eines schon vergebenen Teil-Typs (Gruppe + Vertexzahl) = fremd.
+ * einem erkannten Teil passt. (3) Kandidaten der alten Pruefung (Kasten + Formel-Bewegung): ohne Vorlage wie bisher; mit
+ * Vorlage nur fuer ein fehlendes Teil eines bekannten Typs (Gruppe + Vertexzahl frei), nie ein neuer Teil-Typ (W652).
  * Vorlage = Fadenkreuz-Teile der Vorliste, ergaenzt um Teile aus dem Gedaechtnis (zuletzt erkannte Teile, hoechstens
  * LRM_MEMT Ticks alt), die in der Vorliste fehlten. */
 #pragma once
@@ -125,17 +125,19 @@ static int lrm_mark(const lrm_part_t *prev, int np, const lrm_cand_t *c, int nc,
         if (!ok) { continue; }
         why[i] = LRM_PAIR; used[j] = 1; mvx[nmv] = dx; mvy[nmv] = dy; nmv++; n++;
     }
-    for (i = 0; i < nc; i++) { /* (3) alte Pruefung; mit Vorlage nur deren Gruppe, weiterer Draw eines vergebenen Typs = fremd */
-        int same_type = 0, free_type = 0, same_grp = 0;
+    for (i = 0; i < nc; i++) { /* (3) alte Pruefung; mit Vorlage nur fuer ein fehlendes Teil eines bekannten Typs */
+        int free_type = 0;
         if (why[i] || !c[i].seed) { continue; }
         for (j = 0; j < np; j++) {
-            if (prev[j].grp != c[i].d.grp) { continue; }
-            same_grp = 1;
-            if (prev[j].nv != c[i].d.nv) { continue; }
-            same_type = 1;
-            if (!used[j]) { free_type = 1; }
+            if (prev[j].grp == c[i].d.grp && prev[j].nv == c[i].d.nv && !used[j]) { free_type = 1; }
         }
-        if (np > 0 && (!same_grp || (same_type && !free_type))) { continue; }
+        /* W652 (#197): Mit Vorlage (Fadenkreuz aus Vorliste/Gedaechtnis bekannt) bringt die Start-Regel keine neuen
+         * Teil-Typen mehr ins Fadenkreuz. Vorher (W444) genuegte dieselbe Gruppe: ein fremdes HUD-Element derselben
+         * Zeichengruppe, ueber dem das Fadenkreuz kurz ruhte (Kasten, keine Bewegungspruefung), wurde Teil der Vorlage, per
+         * Form-Identitaet gehalten und je Bild um den Vorsprung des Fadenkreuzes verschoben (wanderte mit der Maus, exakt
+         * aus Tick N gezeichnet -> Saegezahn je Tick). Ein neuer Teilesatz entsteht nur ohne Vorlage (Start, nach Ablauf
+         * des Gedaechtnisses, z. B. anderes Fadenkreuz nach Waffenwechsel). */
+        if (np > 0 && !free_type) { continue; }
         why[i] = LRM_SEED;
         n++;
     }

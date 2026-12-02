@@ -495,7 +495,7 @@ void open_bind_dialog(void)
     const char *base = NULL;
     const char *name;
     ctrl_profile_from_ui(prof, sizeof prof);
-    name = prof[0] ? prof : "keyboard_default"; /* Legacy-Basis */
+    name = prof[0] ? prof : LCFG_PROFILE_DEFAULT; /* W636: leer = Standardprofil */
     if (lctrl_input_profile_path(g_client_dir, name, path, sizeof path) == 0 &&
         u8_GetFileAttributes(path) != INVALID_FILE_ATTRIBUTES) {
         base = path;
@@ -504,7 +504,7 @@ void open_bind_dialog(void)
 }
 
 /* ---- W419 CTRL-EXPORT: Steuerung exportieren / importieren (.sbcontrols) ----
- * Export: aktives Profil (Legacy = keyboard_default, bitgleich) + Steuerungswerte der Seite + Kalibrierung/
+ * Export: aktives Profil + Steuerungswerte der Seite + Kalibrierung/
  * Totzonen aus user.cfg (dort schreiben Assistent und HOTAS-Dialog). Import: Datei streng pruefen
  * (lcx_parse), Rueckfrage "als neues Profil", dann wie der Belegungsdialog: Profildatei profiles/user_<x>.ini
  * schreiben (nie ueberschreiben) und auswaehlen; Seitenwerte in die Oberflaeche (gespeichert erst mit
@@ -524,7 +524,7 @@ int cx_export_to(const char *path, char *msg, size_t cap)
     ui_to_settings(&cur);
     memset(&g_cx, 0, sizeof g_cx);
     ctrl_profile_from_ui(prof, sizeof prof);
-    strcpy_s(g_cx.profile, sizeof g_cx.profile, prof[0] ? prof : "keyboard_default");
+    strcpy_s(g_cx.profile, sizeof g_cx.profile, prof[0] ? prof : LCFG_PROFILE_DEFAULT);
     if (lctrl_input_profile_path(g_client_dir, g_cx.profile, pp, sizeof pp) != 0 ||
         u8_GetFileAttributes(pp) == INVALID_FILE_ATTRIBUTES || lctrl_bind_load_file(pp, &g_cx.bind) != 0) {
         _snprintf_s(msg, cap, _TRUNCATE, LT("gui.cx_noprof"), g_cx.profile);
@@ -687,7 +687,7 @@ void ctrl_export(void)
 {
     char prof[64], def[96], path[1200], msg[400];
     ctrl_profile_from_ui(prof, sizeof prof);
-    _snprintf_s(def, sizeof def, _TRUNCATE, "%s.sbcontrols", prof[0] ? prof : "keyboard_default");
+    _snprintf_s(def, sizeof def, _TRUNCATE, "%s.sbcontrols", prof[0] ? prof : LCFG_PROFILE_DEFAULT);
     if (!cx_file_dialog(1, def, path, sizeof path)) {
         return;
     }
@@ -821,6 +821,7 @@ sb_pack_cov_t g_pk_cov[PK_MAXN];  /* W172: Abdeckung je Kategorie */
 int g_pk_covby[PK_MAXN * PK_MAXN]; /* W172: [i * N + w] = verdeckt durch w */
 int g_pk_fx_hit[SB_FXN], g_pk_fx_val[SB_FXN]; /* W172: Effektwerte (Gewinner) */
 static char g_pk_fx_src[SB_FXN][128];
+static int g_pk_gbmod[PK_MAXN]; /* W650 PACK-MGR: GameBanana-Mod-ID aus der Herkunftsdatei (lokal gelesen, kein Netz) */
 int g_pk_sel = -1;
 static char g_pk_pj[1100]; /* packs.json (UTF-8, Anzeige + Dialoge) */
 static int g_pk_have;      /* 1 = packs.json lesbar */
@@ -1085,7 +1086,8 @@ static const char *packs_reason_text(const char *code)
         { "size_mismatch", "gui.pkv_dds" }, { "dds_not_stored", "gui.pkv_dds" },
         { "dup_hash", "gui.pkv_dup" },
         { "size_not_factor", "gui.pkv_minor" }, { "mips_mismatch", "gui.pkv_minor" },
-        { "unknown_category", "gui.pkv_minor" }, { "fmt_dxt3_bc3", "gui.pkv_minor" }, /* W582 */
+        { "unknown_category", "gui.pkv_minor" },
+        { "bad_link", "gui.pkv_minor" }, /* W651 STUDIO-GB: V15 gelb */
         { "unknown_param", "gui.pkv_fx" }, { "params_ignored", "gui.pkv_fx" },
         { "param_range", "gui.pkv_fx" }, { "params_bad_value", "gui.pkv_fx" },
         { "params_not_int", "gui.pkv_fx" },
@@ -1231,6 +1233,10 @@ void packs_load(void)
     if (g_pk_sel < 0 && g_pk_n > 0) {
         g_pk_sel = 0;
     }
+    for (i = 0; i < g_pk_n; i++) { /* W650: Herkunft GameBanana (Herkunftsdatei neben dem Pack) */
+        lgb_origin_t o;
+        g_pk_gbmod[i] = packs_gb_origin(i, &o) ? o.mod_id : 0;
+    }
 }
 
 void packs_save(void)
@@ -1277,7 +1283,13 @@ static void packs_row2(int i, char *out, size_t cap)
     if (nt < 0) {
         nt = 0;
     }
-    _snprintf_s(out, cap, _TRUNCATE, "%s", g_pk_scan[i].version);
+    out[0] = '\0';
+    if (g_pk_gbmod[i] > 0) { /* W650: Herkunftszeichen; "Update verfuegbar" nur nach Pruefung im Reiter Community */
+        _snprintf_s(out, cap, _TRUNCATE, "%s \xC2\xB7 ",
+                    LT(gbc_update_for_mod(g_pk_gbmod[i]) ? "gui.gb_upd_avail" : "gui.gb_src"));
+    }
+    n = strlen(out);
+    _snprintf_s(out + n, cap - n, _TRUNCATE, "%s", g_pk_scan[i].version);
     n = strlen(out);
     if (packs_is_fx(i)) {
         _snprintf_s(out + n, cap - n, _TRUNCATE, " \xC2\xB7 %s",
@@ -1398,15 +1410,23 @@ static void packs_refresh_lists(void)
         if (!cb) {
             continue;
         }
-        ComboBox_ResetContent(cb);
-        combo_add(cb, LT("gui.pk_orig"));
-        if (lv >= 2) {
-            combo_add(cb, LT("gui.pk_x2"));
+        { /* W641: nur bei geaenderten Eintraegen neu fuellen (je Kategorie gemerkt) */
+            static cfill_t last[SB_PACK_NCAT], nw;
+            int sel = cap <= 0 ? 0 : cap <= 2 ? 1 : 2;
+            cfill_begin(&nw, cb);
+            cfill_add(&nw, LT("gui.pk_orig"));
+            if (lv >= 2) {
+                cfill_add(&nw, LT("gui.pk_x2"));
+            }
+            if (lv >= 4) {
+                cfill_add(&nw, LT("gui.pk_x4"));
+            }
+            if (cfill_apply(&last[c], &nw)) {
+                cfill_sel(cb, sel);
+            } else {
+                ComboBox_SetCurSel(cb, sel);
+            }
         }
-        if (lv >= 4) {
-            combo_add(cb, LT("gui.pk_x4"));
-        }
-        ComboBox_SetCurSel(cb, cap <= 0 ? 0 : cap <= 2 ? 1 : 2);
     }
     g_updating--;
 }
@@ -1670,7 +1690,10 @@ void packs_del(void)
         return;
     }
     if (is_file) {
+        char org[1500];
         u8_DeleteFile(full);
+        lgb_origin_path(full, org, sizeof org); /* W650: Herkunftsdatei (GameBanana) mit entfernen */
+        u8_DeleteFile(org);
     }
     for (k = i; k + 1 < g_pk_n; k++) {
         g_pk_ord[k] = g_pk_ord[k + 1];
@@ -1684,6 +1707,100 @@ void packs_del(void)
     g_pk_n--;
     packs_save();
     packs_refresh(1);
+}
+
+/* ------------------------------------------------------------------ */
+/* W650 PACK-MGR: Zugriff fuer den Reiter Community (GameBanana)       */
+/* ------------------------------------------------------------------ */
+static int packs_abs(const char *f)
+{
+    return (strlen(f) > 1 && f[1] == ':') || f[0] == '/' || f[0] == '\\';
+}
+
+const sb_pack_scan_t *packs_scan_at(int i)
+{
+    return i >= 0 && i < g_pk_n ? &g_pk_scan[i] : NULL;
+}
+
+const char *packs_file_at(int i)
+{
+    return i >= 0 && i < g_pk_n ? g_pk_ord[i].file : "";
+}
+
+void packs_dir_u8(char *out, size_t cap)
+{
+    packs_dir_of(out, cap);
+}
+
+void packs_full_path(int i, char *out, size_t cap)
+{
+    char dir[1100];
+    out[0] = '\0';
+    if (i < 0 || i >= g_pk_n) {
+        return;
+    }
+    if (packs_abs(g_pk_ord[i].file)) {
+        strncpy_s(out, cap, g_pk_ord[i].file, _TRUNCATE);
+        return;
+    }
+    packs_dir_of(dir, sizeof dir);
+    _snprintf_s(out, cap, _TRUNCATE, "%s/%s", dir, g_pk_ord[i].file);
+}
+
+int packs_is_local_file(int i)
+{
+    char p[1400];
+    if (i < 0 || i >= g_pk_n || packs_abs(g_pk_ord[i].file)) {
+        return 0;
+    }
+    packs_full_path(i, p, sizeof p);
+    return u8_GetFileAttributes(p) != INVALID_FILE_ATTRIBUTES && !is_dir_u8(p);
+}
+
+int packs_gb_origin(int i, lgb_origin_t *o)
+{
+    char p[1400];
+    memset(o, 0, sizeof *o);
+    if (!packs_is_local_file(i)) {
+        return 0; /* verknuepfte Ordner gehoeren dem Nutzer, nie eine Herkunft */
+    }
+    packs_full_path(i, p, sizeof p);
+    return lgb_origin_read(p, o);
+}
+
+int packs_gb_mod(int i)
+{
+    return i >= 0 && i < g_pk_n ? g_pk_gbmod[i] : 0;
+}
+
+/* Datei name (liegt schon im Packs-Ordner) eintragen: replace_idx >= 0 ersetzt diesen Eintrag (Position und
+ * Aktiv-Status bleiben, auch bei einem vorher manuell hinzugefuegten Pack - nur nach Rueckfrage im Pack-Manager),
+ * sonst anhaengen (aktiv). Danach sofort pruefen wie "+ Add pack...". 0 = ok. */
+int packs_put_file(const char *name, int replace_idx)
+{
+    if (replace_idx >= 0 && replace_idx < g_pk_n) {
+        strncpy_s(g_pk_ord[replace_idx].file, sizeof g_pk_ord[replace_idx].file, name, _TRUNCATE);
+        strcpy_s(g_pk_ord[replace_idx].id, sizeof g_pk_ord[replace_idx].id, "?");
+        g_pk_chk[replace_idx] = -2;
+        g_pk_sel = replace_idx;
+    } else {
+        if (g_pk_n >= PK_MAXN) {
+            set_status_k(LT("gui.rule_r31"), 2);
+            return 1;
+        }
+        strncpy_s(g_pk_ord[g_pk_n].file, sizeof g_pk_ord[g_pk_n].file, name, _TRUNCATE);
+        strcpy_s(g_pk_ord[g_pk_n].id, sizeof g_pk_ord[g_pk_n].id, "?");
+        g_pk_ord[g_pk_n].enabled = 1;
+        g_pk_n++;
+        g_pk_sel = g_pk_n - 1;
+    }
+    packs_save();
+    packs_fix_id(g_pk_sel);
+    packs_save();
+    packs_load();
+    packs_check_idx(g_pk_sel, 1);
+    packs_refresh(0);
+    return 0;
 }
 
 /* W172: Eintrag from an Stelle to (0..n, to = vor diesem Eintrag). */
@@ -2134,23 +2251,35 @@ void paint_packs(void)
 {
     int i = (g_pk_sel >= 0 && g_pk_sel < g_pk_n) ? g_pk_sel : -1;
     int x = PKR_X + 18, w = PKR_W - 36, y, ymax = CY0 + 426;
-    int off = packs_inactive(), s = off ? PK_BAND_S : 0, y0 = CY0 + s; /* W573: Band bei Texturen = Original */
+    int off = packs_inactive(), s = PK_BAND_S, y0 = CY0 + s; /* W626: Band immer (Texturen Original <-> Packs) */
     COLORREF cdim = off ? C_FAINT : C_DIM;
     char t[700];
     if (off) { /* W573: Hinweisband ueber beiden Spalten, Knopf "Use texture packs" (ID_PK_USEHD) rechts */
         L_fill(CX0, CY0, CW, PK_BAND_H, C_WARN, 34, 8);
         L_ring(CX0, CY0, CW, PK_BAND_H, C_WARN, 120, 8);
         label1(F_SMALL, LT("gui.pk_inactive"), CX0 + 14, CY0, CW - 14 - 196, PK_BAND_H, C_WARN);
+    } else { /* W626: Texturen = Packs - neutrales Band mit Stufe/Quellen, Knopf "Use original textures" */
+        char b[240];
+        if (g_rr[30].active) {
+            strcpy_s(b, sizeof b, g_rr[30].text);
+        } else {
+            _snprintf_s(b, sizeof b, _TRUNCATE, LT("gui.gfx_tex_on"),
+                        g_game == LGAME_LOC ? LT(g_cur.hd_scale == 2 ? "gui.pk_x2" : "gui.pk_x4") : packs_level_word(),
+                        g_tex_src);
+        }
+        L_fill(CX0, CY0, CW, PK_BAND_H, C_ACCENT, 26, 8);
+        L_ring(CX0, CY0, CW, PK_BAND_H, C_ACCENT, 90, 8);
+        label1(F_SMALL, b, CX0 + 14, CY0, CW - 14 - 196, PK_BAND_H, C_TEXT);
     }
     /* --- links oben: installierte Packs --- */
-    card(CX0, y0, PKL_W, 284 - s, LT(g_game == LGAME_LOC ? "gui.pk_list_loc" : "gui.pk_list")); /* W556 */
+    card(CX0, y0, PKL_W, PK_LIST_CARD_H - s, LT(g_game == LGAME_LOC ? "gui.pk_list_loc" : "gui.pk_list")); /* W556; W629 */
     /* W287: Packs experimentell = Symbol ID_XEXP_PACKS */
     if (g_game == LGAME_LOC && g_pk_n == 0) { /* W556: leere LoC-Liste - wohin, welche Pakete (kein Pack Creator) */
         label(F_SEMI, LT("gui.pk_loc_empty"), CX0 + 18, y0 + 52, PKL_W - 36, 48, C_TEXT);
         /* W572: eigene bzw. von Freunden erhaltene .sbpack-Datei hinzufuegen (keine Links, keine Downloads) */
         label(F_SMALL, LT("gui.pk_loc_friends"), CX0 + 18, y0 + 84, PKL_W - 36, 40, C_TEXT);
         label(F_TINY, LT("gui.pk_loc_note"), CX0 + 18, y0 + 128, PKL_W - 36, 60 - s / 2, C_DIM);
-        label(F_TINY, LT("gui.pk_drop_hint"), CX0 + 18, y0 + 192 - s / 2, PKL_W - 36, 44, C_FAINT);
+        label(F_TINY, LT("gui.pk_drop_hint"), CX0 + 18, y0 + 182 - s / 2, PKL_W - 36, 44, C_FAINT); /* W629: -10 */
     } else if (g_pk_n > 0) {
         if (!paint_reason(31, CX0 + 18, y0 + 38, PKL_W - 36, 16)) {
             label1(F_TINY, LT("gui.pk_list_hint"), CX0 + 18, y0 + 38, PKL_W - 36,
@@ -2168,27 +2297,27 @@ void paint_packs(void)
             paint_reason(32, CX0 + 18, y0 + 118, PKL_W - 36, 64 - s / 2);
         }
 #endif
-        label(F_TINY, LT("gui.pk_drop_hint"), CX0 + 18, y0 + 192 - s / 2, PKL_W - 36, 44,
+        label(F_TINY, LT("gui.pk_drop_hint"), CX0 + 18, y0 + 182 - s / 2, PKL_W - 36, 44, /* W629: -10 */
               C_FAINT);
     }
     /* --- links unten: Texturdetail + Grenzen je Kategorie (W573: bei Texturen = Original grau, ohne Wirkung) --- */
-    card(CX0, CY0 + 296, PKL_W, 200, LT("gui.pk_level"));
+    card(CX0, PK_TD_Y, PKL_W, PK_TD_H, LT("gui.pk_level")); /* W629: 10 hoeher, 10 groesser (Listen in Einheitshoehe) */
     if (off) {
-        label1(F_TINY, LT("gui.pk_level_off"), CX0 + 18, CY0 + 334, PKL_W - 36, 16, C_FAINT);
-    } else if (!paint_reason(18, CX0 + 18, CY0 + 334, PKL_W - 36, 16)) {
+        label1(F_TINY, LT("gui.pk_level_off"), CX0 + 18, PK_TD_Y + 34, PKL_W - 36, 16, C_FAINT);
+    } else if (!paint_reason(18, CX0 + 18, PK_TD_Y + 34, PKL_W - 36, 16)) {
         label1(F_TINY, LT(packs_level_num() == 0 ? "gui.pk_level_orig"
                                                  : "gui.pk_level_hint"),
-               CX0 + 18, CY0 + 334, PKL_W - 36, 16,
+               CX0 + 18, PK_TD_Y + 34, PKL_W - 36, 16,
                packs_level_num() == 0 ? C_WARN : C_DIM);
     }
-    if (off || !paint_reason(19, CX0 + 18, CY0 + 354, PKL_W - 36 - 118, 18)) {
-        label1(F_SMALL, LT("gui.pk_caps"), CX0 + 18, CY0 + 354, PKL_W - 36 - 118,
+    if (off || !paint_reason(19, CX0 + 18, PK_TD_Y + 56, PKL_W - 36 - 118, 18)) {
+        label1(F_SMALL, LT("gui.pk_caps"), CX0 + 18, PK_TD_Y + 56, PKL_W - 36 - 118,
                18, cdim);
     }
     {
         int c;
         for (c = 0; c < SB_PACK_NCAT; c++) {
-            int cx = CX0 + 18 + (c % 3) * 122, cy = CY0 + 377 + (c / 3) * 37;
+            int cx = CX0 + 18 + (c % 3) * 122, cy = PK_CAT_LBL_Y(c);
             label1(F_TINY, LT(kPkCatKey[c]), cx, cy, 112, 14, cdim);
         }
     }
@@ -2392,11 +2521,12 @@ int lpk_visible(const uictl_t *u, int page)
     return -1;
 }
 
-/* W573 LAUNCHER-TIDY: Packs wirken nur mit Grafik > Texturen = Packs (hd_textures, beide Spiele). Bei "Original" bleibt
- * die Seite Packs verwaltbar (Hinzufuegen, Pruefen, Entfernen, Liste), Texturdetail und Grenzen sind grau, oben ein Band. */
+/* W573 LAUNCHER-TIDY: Packs wirken nur mit Texturen = Packs (hd_textures, beide Spiele). Bei "Original" bleibt die Seite
+ * Packs verwaltbar (Hinzufuegen, Pruefen, Entfernen, Liste), Texturdetail und Grenzen sind grau. W626 GFX-SIMPLE: die
+ * Wahl Original <-> Packs steht nur noch hier (Band oben, Knopf ID_PK_USEHD), nicht mehr auf der Seite Grafik. */
 int packs_inactive(void)
 {
-    return !lcfg_gfx_value(&g_gfx, LGK_HD);
+    return !(g_gfx.remaster && g_gfx.hd_textures);
 }
 
 int packs_effect_ctl(int id)
@@ -2420,36 +2550,53 @@ static void pk_move(int id, int y, int h)
 /* Mit Band ruecken Liste und gewaehltes Pack um PK_BAND_S nach unten (Liste kuerzer, Unterkanten bleiben). */
 void packs_layout(void)
 {
-    int s = packs_inactive() ? PK_BAND_S : 0;
+    int s = PK_BAND_S; /* W626: Band immer (Texturen Original <-> Packs) */
     pk_move(ID_PK_ADD, CY0 + 9 + s, 0);
     pk_move(ID_XEXP_PACKS, CY0 + 12 + s, 0); /* Experimental-Symbol links neben "Pack hinzufuegen" */
-    pk_move(ID_PK_LIST, CY0 + 58 + s, 180 - s);
+    pk_move(ID_PK_LIST, CY0 + 58 + s, 170 - s); /* W629: 180 -> 170 (Karte Texturdetail groesser) */
     pk_move(ID_PK_CREATOR, CY0 + 118 + s, 0);
 }
 
-/* "Packs ->" der Karte Texturen: W573 in beiden Spielen im Kartenkopf (die Stufe 2x/4x steht nur noch auf Packs). */
 static void lpk_layout(void)
 {
-    uictl_t *u = ui_find(ID_GFX_PACKS);
-    int y = LAY_TEX_Y + 9;
-    if (u && u->y != y) {
-        u->y = y;
-        ui_place(u);
-    }
     packs_layout();
 }
 
+/* W639: Lage des Schalters "Spielablauf" (Karte unter der Diagnose) je nach auf-/zugeklappter Diagnose */
+void adv_diag_layout(void)
+{
+    uictl_t *u = ui_find(ID_CTRL_ALLY);
+    if (u && u->y != ADV_PLAY_Y + 40) {
+        u->y = ADV_PLAY_Y + 40;
+        ui_place(u);
+    }
+}
+
+static void show_page_body(int p);
+/* W641 LAUNCHER-SPEED: Seite zeigen mit gesammeltem Neuzeichnen (einmal zusammensetzen und zeichnen) */
 void show_page(int p)
 {
-    int i;
+    ui_batch_begin();
+    show_page_body(p);
+    ui_batch_end();
+}
+
+static void show_page_body(int p)
+{
     lpk_layout();
+    adv_diag_layout(); /* W639 */
     if (p < 0 || p > P_HUB_LAST) { /* W397: P_LSET = Launcher-Einstellungen (Zahnrad); W470: P_NETI = steelnet */
         p = P_PLAY;
     }
     if (p == P_LMP && g_game != LGAME_LOC) { /* W572: Multiplayer nur LoC; SB an derselben Stelle wie bisher Packs */
         p = P_PACKS;
     }
-    texc_layout(); /* W582: Tools gibt es jetzt in beiden Spielen (Collect textures); Lage der Knoepfe je Spiel */
+    if (p == P_TOOLS && g_game != LGAME_LOC) { /* W573: Tools vorerst nur LoC (Abzeichen-Editor); SB: Erweitert */
+        p = P_ADV;
+    }
+    if (p == P_EXTRAS && g_game == LGAME_LOC) { /* W666: Extras nur SB (die Looks wirken nur in der SB-Mission) */
+        p = P_ADV;
+    }
     if (p == P_ALPHA && !g_alpha_tools) { /* W272: Seite ausgeblendet */
         p = P_ADV;
     }
@@ -2464,13 +2611,7 @@ void show_page(int p)
     if (g_game == LGAME_LOC) {
         loc_gate_sync(); /* W403: Disc geprueft/geaendert -> Startknopf passend (nie aus dem Zeichnen) */
     }
-    for (i = 0; i < g_ui_n; i++) {
-        uictl_t *u = &g_ui[i];
-        if (u->parent != g_hwnd) {
-            continue;
-        }
-        ShowWindow(u->h, ui_visible_on(u, p) ? SW_SHOWNA : SW_HIDE);
-    }
+    ui_apply_visibility(p); /* W641: nur Aenderungen, gesammelt (vorher ShowWindow je Element) */
     if (p == P_CTRL) {
         static int once;
         if (!once) {
@@ -2489,15 +2630,23 @@ void show_page(int p)
     }
     if (p == P_PACKS) { /* W148 (W572: beide Spiele, Liste des aktiven Spiels) */
         packs_refresh(1);
+        gbc_page_shown(); /* W650: Netz nur, wenn der Reiter Community offen ist */
     }
     if (p == P_LNET && g_game == LGAME_LOC) {
         onl_sync_ui(); /* W392: Schalter/Grau zum gemerkten Stand */
+        lnet_sub_layout(); /* W629: Standard wiederherstellen ans Ende der Karte der Unterseite */
     }
     if (p == P_ADV) {
         refresh_profiles();
     }
     if (p == P_ALPHA) {
         alpha_page_shown(); /* W272: VT-Liste, A/B-Werte */
+    }
+    if (p == P_MUSIC) {
+        music_page_shown(); /* W601: Bibliothek laden, Listen fuellen */
+    }
+    if (p == P_EXTRAS) {
+        extras_sync_enable(); /* W666: Flimmern nur bei PS2 frei */
     }
     if (p == P_LNET && g_game == LGAME_LOC) {
         acc_page_shown(); /* W328: Konto laden, Status holen (W397: Multiplayer statt Erweitert) */
@@ -2517,8 +2666,7 @@ void show_page(int p)
                 RECT q; /* W281: Layout b am rechten Rand */
                 u->x = x0 + dx;
                 ui_px_rect(u, &q);
-                SetWindowPos(u->h, NULL, q.left, q.top, 0, 0,
-                             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                SetWindowPos(u->h, NULL, q.left, q.top, 0, 0, SWP_NOSIZE | UI_MOVE_FLAGS);
             }
         }
     }
@@ -2533,9 +2681,10 @@ void show_page(int p)
  * Begruendung: erst das Bild (Anzeige, Grafik, Packs = was die Texturen-Auswahl auf Grafik schaltet), dann das, was
  * man im Spiel sieht und bedient (Interface = Einblendungen, Steuerung, Ton), danach Online (nur LoC), Werkzeuge
  * ausserhalb des Spiels und zuletzt Erweitert. Beide Leisten gleich bis Ton & Extras. */
-static const int kNavSb[NAV_ORDER_N] = { P_PLAY, P_DISPLAY, P_GFX, P_PACKS, P_IFACE, P_CTRL, P_AUDIO, P_TOOLS, P_ADV,
-                                         -1 }; /* W582: + Tools (Collect textures) */
-static const int kNavLoc[NAV_ORDER_N] = { P_PLAY, P_DISPLAY, P_GFX, P_PACKS, P_IFACE, P_CTRL, P_AUDIO, P_LNET,
+static const int kNavSb[NAV_ORDER_N] = { P_PLAY, P_DISPLAY, P_GFX, P_PACKS, P_IFACE, P_CTRL, P_AUDIO, P_MUSIC, P_EXTRAS,
+                                         P_ADV, -1 }; /* W610: Tools wieder nur LoC; W601: + Music nach Audio (beide Spiele);
+                                                       * W666: + Extras vor Erweitert (nur SB) */
+static const int kNavLoc[NAV_ORDER_N] = { P_PLAY, P_DISPLAY, P_GFX, P_PACKS, P_IFACE, P_CTRL, P_AUDIO, P_MUSIC, P_LNET,
                                           P_TOOLS, P_ADV };
 const int *nav_order(void)
 {
@@ -2544,7 +2693,7 @@ const int *nav_order(void)
 
 int nav_order_n(void)
 {
-    return g_game == LGAME_LOC ? NAV_ORDER_N : NAV_ORDER_N - 1; /* W573: LoC 10; W582: SB 9 (+ Tools) */
+    return g_game == LGAME_LOC ? NAV_ORDER_N : NAV_ORDER_N - 1; /* W573: LoC 10, SB 8; W601: + Music (LoC 11, SB 9); W666: SB 10 */
 }
 
 /* W171: Strg+Tab / Strg+Umschalt+Tab = naechste/vorige Seite (zyklisch, W397: in der Reihenfolge der Leiste;
@@ -2603,12 +2752,12 @@ void ui_apply_language(void)
     static const char *const kWinmode[] = { "gui.wm_win", "gui.wm_borderless", "gui.wm_excl" };
     static const char *const kMonfx[] = { "gui.monfx_orig", "gui.monfx_grain", "gui.monfx_glitch", "gui.off" };
     static const char *const kCview[] = { "gui.cview_orig", "gui.cview_flat", "gui.cview_mon", "gui.cview_mon2" }; /* W319 */
-    static const char *const kAa[] = { "gui.aa_off", "gui.aa_final", "gui.aa_world", "gui.aa_both" };
+    static const char *const kAa[] = { "gui.aa_off", "gui.aa_final", "gui.aa_world", "gui.aa_both", "gui.aa_smaa",
+                                       "gui.aa_smaa_world" }; /* W592: Index -> Wert lcfg_aa_mode_value */
     static const char *const kLight[] = { "gui.gfx_light_on", "gui.gfx_light_off" }; /* W173 */
     static const char *const kOnOff[] = { "gui.off", "gui.on" };
-    static const char *const kFxl[] = { "gui.gfx_fx_orig", "gui.gfx_fx_subtle", "gui.gfx_fx_strong" };
-    static const char *const kFxlLoc[] = { "gui.gfx_fx_orig", "gui.gfx_p_enh", "gui.gfx_p_vivid" }; /* W466: LoC Original/Enhanced, W478: Vivid */
-    int nfx = 3, fxloc = g_game == LGAME_LOC;
+    static const char *const kFxl[] = { "gui.gfx_fx_orig", "gui.gfx_p_enh", "gui.gfx_p_rem" }; /* W626: Effekte der Presets */
+    int nfx = lcfg_fx_levels();
     static const char *const kTex[] = { "gui.gfx_tex_o", "gui.gfx_tex_hd" };
     static const char *const kGpu[] = { "gui.gpu_0", "gui.gpu_1" }; /* W551 */
     static const char *const kScale[] = { "gui.pk_x2", "gui.pk_x4" }; /* W539: kurz (LoC-Stufe, 96 px) */
@@ -2628,6 +2777,8 @@ void ui_apply_language(void)
     }
     ui_settext(ctl(ID_NAVSUB_MATCH), LT("gui.mp_sub_match")); /* W399 */
     ui_settext(ctl(ID_NAVSUB_ACC), LT("gui.mp_sub_acc"));
+    ui_settext(ctl(ID_NAVSUB_NET), LT("gui.mp_sub_net")); /* W629 */
+    ui_settext(ctl(ID_NAVSUB_LOBBY), LT("gui.mp_sub_lobby"));
     ui_settext(ctl(ID_MIN), LT("gui.win_min"));
     ui_settext(ctl(ID_CLOSE), LT("gui.btn_close"));
     ui_settext(ctl(ID_START_BIG), LT("gui.btn_bigstart"));
@@ -2671,8 +2822,25 @@ void ui_apply_language(void)
     if (ctl(ID_IPFPS)) { /* W223; W309: ip_fill behaelt die Wahl */
         ip_fill(ctl(ID_IPFPS));
     }
+    ui_settext(ctl(ID_NAVSUB_GFX0), LT("gui.gfx_tab_preset")); /* W626; W627: Unterpunkte der Leiste */
+    ui_settext(ctl(ID_NAVSUB_GFX0 + 1), LT("gui.gfx_tab_adv"));
+    ui_settext(ctl(ID_NAVSUB_GFX0 + 2), LT("gui.gfx_tab_monq"));
+    ui_settext(ctl(ID_NAVSUB_DISP0), LT("gui.disp_tab_main")); /* W632 */
+    ui_settext(ctl(ID_NAVSUB_DISP0 + 1), LT("gui.disp_tab_adv"));
+    ui_settext(ctl(ID_GPV0 + LGP_ORIGINAL), LT("gui.gfx_p_orig")); /* W627: Kacheln (zugaenglicher Name) */
+    ui_settext(ctl(ID_GPV0 + LGP_ENHANCED), LT("gui.gfx_p_enh"));
+    ui_settext(ctl(ID_GPV0 + LGP_REMASTERED), LT("gui.gfx_p_rem"));
+    ui_settext(ctl(ID_GFX_VIVID), LT("gui.gfx_vivid"));
+    ui_settext(ctl(ID_MONQ_SHARP), LT("gui.monq_sharp")); /* W676 */
+    {
+        int mi;
+        for (mi = 0; mi < MONQ_PV_N; mi++) { ui_settext(ctl(ID_MONQ_R0 + mi), LT(monq_key(mi))); } /* W683: Optionsfelder */
+    }
+    gclock_fill_combo(ctl(ID_GCLOCK)); /* W683 */
     combo_refill(ID_MONFX, kMonfx, 4);
-    combo_refill(ID_AAMODE, kAa, 4);
+    combo_refill(ID_AAMODE, kAa, 6);
+    combo_set0(ID_AAMSAA, "gui.off"); /* W592: Eintraege 1.. sind feste Stufen (2x, 4x, 8x bzw. 150 %, 200 %) */
+    combo_set0(ID_AASS, "gui.aa_ss_off");
     combo_refill(ID_REM_SCALE, kScale, 2);
     combo_refill(ID_GFX_LIGHT, kLight, 2); /* W173 */
     combo_refill(ID_GFX_SHADOW, kOnOff, 2);
@@ -2680,7 +2848,7 @@ void ui_apply_language(void)
     while (ctl(ID_GFX_FX) && ComboBox_GetCount(ctl(ID_GFX_FX)) > nfx) { /* "Benutzerdefiniert" setzt gfx_sync_ui */
         ComboBox_DeleteString(ctl(ID_GFX_FX), ComboBox_GetCount(ctl(ID_GFX_FX)) - 1);
     }
-    combo_refill(ID_GFX_FX, fxloc ? kFxlLoc : kFxl, nfx);
+    combo_refill(ID_GFX_FX, kFxl, nfx);
     combo_refill(ID_GFX_TEX, kTex, 2);
     { /* W573: Seite Interface (Skin-Namen sind Eigennamen, Farbschema uebersetzt) */
         static const char *const kSkin[] = { "ovl.v_skin_steelbound", "ovl.v_skin_sb", "ovl.v_skin_chroma" };
@@ -2737,13 +2905,17 @@ void ui_apply_language(void)
     /* Ton */
     ui_settext(ctl(ID_AUDIO), LT("gui.ton_on"));
     ui_settext(ctl(ID_LIVE), LT("gui.ton_live"));
+    ui_settext(ctl(ID_LOGWIN), LT("gui.log_window")); /* W639 */
+    ui_settext(ctl(ID_IF_SNDSTART), LT("gui.if_snd")); /* W648 */
+    ui_settext(ctl(ID_IF_ANIM), LT("gui.if_anim")); /* W665 */
     ui_settext(ctl(ID_HRTF), LT("gui.hrtf")); /* W356 */
     ui_settext(ctl(ID_SAVE_LOCK), LT("gui.save_lock")); /* W190 */
     ui_settext(ctl(ID_PH_BROWSE), LT("gui.btn_browse")); /* W195 */
     ui_settext(ctl(ID_PH_OPEN), LT("gui.extras_open"));
     ui_settext(ctl(ID_LOC_INSIG), LT("gui.tool_open")); /* W554; W573: Knopf der Werkzeug-Karte */
-    texc_relabel(); /* W582 */
-    ui_settext(ctl(ID_PK_USEHD), LT("gui.pk_use")); /* W573 */
+    music_relabel(); /* W601 */
+    extras_relabel(); /* W666 */
+    ui_settext(ctl(ID_PK_USEHD), LT(packs_inactive() ? "gui.pk_use" : "gui.pk_use_orig")); /* W573, W626 */
     {
         HWND c = ctl(ID_PH_RES); /* W290: Fenster, 4K, 8K, x2, x4, x8 */
         if (c) {
@@ -2780,7 +2952,7 @@ void ui_apply_language(void)
     ui_settext(ctl(ID_DIAG), LT(g_diag_open ? "gui.adv_diag_hide" : "gui.adv_diag_show"));
     ui_settext(ctl(ID_UNDO), LT("gui.undo"));
     /* Steuerung */
-    combo_set0(ID_CTRL_PROF, "gui.legacy_label");
+    refresh_ctrl_profiles(NULL); /* W632: alle Profilnamen in der neuen Sprache (Wahl bleibt per ID) */
     ui_settext(ctl(ID_CTRL_REFRESH), LT("gui.ctl_reload"));
     ui_settext(ctl(ID_CTRL_BIND), LT("gui.ctl_bind"));
     ui_settext(ctl(ID_CTRL_JOY), LT("gui.joy_btn")); /* W221 */
@@ -2813,7 +2985,6 @@ void ui_apply_language(void)
     for (i = 0; i < SUM_GO_N; i++) {
         ui_settext(ctl(ID_SUM_GO0 + i), LT("gui.play_change"));
     }
-    ui_settext(ctl(ID_PLAY_FOLDER), LT("gui.play_use_folder"));
     ui_settext(ctl(ID_HDD_OPEN), LT("gui.adv_open"));
     ui_settext(ctl(ID_DATA_OPEN), LT("gui.adv_open_folder"));
     ui_settext(ctl(ID_SAVES_IMPORT), LT("gui.si_import"));
@@ -2822,7 +2993,6 @@ void ui_apply_language(void)
     alpha_relabel(); /* W272 */
     dg_relabel(); /* W279 */
     ui_settext(ctl(ID_SAVES_RESET), LT("gui.saves_reset"));
-    ui_settext(ctl(ID_GFX_PACKS), LT("gui.gfx_to_packs"));
     ui_settext(ctl(ID_PK_UP), "\xE2\x86\x91");
     ui_settext(ctl(ID_PK_DOWN), "\xE2\x86\x93");
     ui_settext(ctl(ID_PK_TOGGLE), LT("gui.pk_toggle"));
@@ -2830,6 +3000,7 @@ void ui_apply_language(void)
     ui_settext(ctl(ID_PK_DEL), LT("gui.pk_del"));
     ui_settext(ctl(ID_PK_CHECK), LT("gui.pk_check"));
     ui_settext(ctl(ID_PK_CHECKALL), LT("gui.pk_checkall"));
+    gbc_lang(); /* W650 PACK-MGR */
     ui_settext(ctl(ID_PK_FOLDER), LT("gui.pk_folder"));
     ui_settext(ctl(ID_PK_CAPRESET), LT("gui.pk_capreset"));
     ui_settext(ctl(ID_PK_LVL2), LT("gui.pk_x2"));

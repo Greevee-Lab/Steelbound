@@ -30,6 +30,10 @@ DC = {  # IMAGE_DLLCHARACTERISTICS_*
 # Soll: required = muss gesetzt sein; forbidden = darf nicht gesetzt sein (bewusste Ausnahme);
 # base = feste Basis; dlf = Bits in DependentLoadFlags; sdl = mind. ein Objekt mit /sdl.
 POLICY = {
+    # W639: Launcher heisst Steelbound.exe (Schluessel klein, Abgleich per basename().lower()); alter Name fuer
+    # aeltere Pakete
+    "steelbound.exe": dict(required={"DYNAMICBASE", "NXCOMPAT", "GUARD_CF", "GS", "CETCOMPAT"},
+                            forbidden=set(), dlf=0x800, sdl=True),
     "sb_launcher.exe": dict(required={"DYNAMICBASE", "NXCOMPAT", "GUARD_CF", "GS", "CETCOMPAT"},
                             forbidden=set(), dlf=0x800, sdl=True),
     # W537 LAUNCHER-SLIM: Konto-Hilfsprogramm, gleiche Haertung wie der Launcher

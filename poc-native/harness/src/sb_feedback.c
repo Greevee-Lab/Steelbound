@@ -311,7 +311,7 @@ int sb_feedback_finish(sb_fb_pkg_t *p, const wchar_t *text)
                 g_cfg.window_mode, g_cfg.interp_fps, g_cfg.vblank_hz, fb_monitor_hz(), state, g_present_no, sb_pause_count(),
                 g_cfg.shading, g_cfg.monitor_fx, g_cfg.edge_mode, g_cfg.aa_mode, g_cfg.ssao, g_cfg.remaster,
                 g_cfg.hd_textures, g_cfg.hd_scale, g_cfg.vr_enable, g_cfg.lang[0] ? g_cfg.lang : "en",
-                g_cfg.input_profile[0] ? g_cfg.input_profile : "(legacy)", g_cfg.menu_pause);
+                g_cfg.input_profile, g_cfg.menu_pause);
     {
         size_t used = strlen(info);
         _snprintf_s(info + used, sizeof info - used, _TRUNCATE,
@@ -319,6 +319,23 @@ int sb_feedback_finish(sb_fb_pkg_t *p, const wchar_t *text)
                     p->clip == 1 ? "clip.mp4 (H264)" : p->clip == 2 ? "clip_000.jpg..clip_049.jpg (MP4 unavailable)" :
                     p->clip < 0 ? "failed" : "none", p->clip_bytes, p->clip_w, p->clip_h,
                     p->clip > 0 ? "5 seconds; see clip.txt" : "not attached");
+    }
+    { /* W630 AUDIO-ALTTAB (#174): Ausgabe, Fuellstand/Latenz, Drift, Ruecksetzen (nur Zahlen) */
+        extern int audio_lat_diag_line(char *o, int cap);
+        size_t used = strlen(info);
+        char ad[600];
+        if (audio_lat_diag_line(ad, (int)sizeof ad))
+            _snprintf_s(info + used, sizeof info - used, _TRUNCATE, "audio: %s\r\n", ad);
+    }
+    { /* W680 INPUT-MENUSND (#188): Menuetoene - Spiel (SB: Anforderungen/gespielt, LoC: s. "loc audio") und Overlay */
+        extern int ui_sfx_diag_line(char *o, int cap);
+        extern unsigned ovs_au_sfx_count(void);
+        size_t used = strlen(info);
+        char md[200];
+        if (g_cfg.loc_boot || !ui_sfx_diag_line(md, (int)sizeof md))
+            strcpy_s(md, sizeof md, "game: see loc audio");
+        _snprintf_s(info + used, sizeof info - used, _TRUNCATE, "menu sounds: %s; overlay played %u (style %d)\r\n", md,
+                    ovs_au_sfx_count(), g_cfg.overlay_skin);
     }
     if (g_cfg.sbc_usb) { /* W305: Original-Controller-Pfad (nur Zustaende/Anzahlen) */
         size_t used = strlen(info);

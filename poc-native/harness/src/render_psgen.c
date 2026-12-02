@@ -91,6 +91,24 @@ static void rp_outmap(rps_t *s, unsigned map, const char *v)
 /* W285 LOC-RENDER: 1 = Texturmodus 6 (BUMPENVMAP) wie PROJECT2D abtasten (ohne
  * du/dv-Verschiebung). Nur im LoC-Profil gesetzt (loc_render.c, loc_bumpenv). */
 int g_rqp_bump_as_2d;
+int g_rqp_shadow_hq; /* W589 SB-FX2: 1 = PCSS-Zweig in rq_shadow erzeugen (render_shade.c setzt ihn je Erzeugung) */
+
+/* W589 SB-FX2 shadow_hq (sfx3.z = 2): weiche Schatten mit Kontakthaertung (PCSS-artig, eigene Umsetzung):
+ * Blockersuche 16 Abgriffe (Vogel-Scheibe, Radius 3,5 Texel), mittlerer Abstand Empfaenger - Blocker in
+ * gespeicherten Tiefeneinheiten (r / izs) -> Halbschatten 0,75..5 Texel, dann 16 bilineare Vergleiche auf
+ * derselben Scheibe (feste Lage, kein Rauschen -> kein Flimmern). */
+static const char kRQ_PCSS[] =
+    "  if (sfx3.z > 1.5) { float bs = 0.0, bn = 0.0;\n"
+    "    [unroll] for (int kb = 0; kb < 16; kb++) { float an = 2.3999632 * (float)kb, rr = sqrt(((float)kb + 0.5) / 16.0) * 3.5;\n"
+    "      float dq = rq_sdep(t, (int2)floor(p + 0.5 + float2(cos(an), sin(an)) * rr), mx, bz);\n"
+    "      if (rq_cmp(r, dq) < 0.5) { bs += abs(r - dq); bn += 1.0; } }\n"
+    "    if (bn < 0.5) { return float4(1, 1, 1, 1); }\n"
+    "    float pen = clamp(bs / bn / max(izs, 1e-9) * 0.5, 0.75, 5.0), acc2 = 0.0;\n"
+    "    [unroll] for (int kp = 0; kp < 16; kp++) { float an = 2.3999632 * (float)kp + 0.7, rr = sqrt(((float)kp + 0.5) / 16.0) * pen;\n"
+    "      float2 q = p + float2(cos(an), sin(an)) * rr; float2 fq = frac(q); int2 bq = (int2)floor(q);\n"
+    "      acc2 += lerp(lerp(rq_cmp(r, rq_sdep(t, bq, mx, bz)), rq_cmp(r, rq_sdep(t, bq + int2(1, 0), mx, bz)), fq.x),\n"
+    "                   lerp(rq_cmp(r, rq_sdep(t, bq + int2(0, 1), mx, bz)), rq_cmp(r, rq_sdep(t, bq + int2(1, 1), mx, bz)), fq.x), fq.y); }\n"
+    "    return (acc2 / 16.0).xxxx; }\n";
 
 int rqp_hlsl(const unsigned *d, unsigned stage_tex, char *buf, size_t bufn, rqp_info_t *info)
 {
@@ -136,7 +154,7 @@ int rqp_hlsl(const unsigned *d, unsigned stage_tex, char *buf, size_t bufn, rqp_
             "float rq_sdep(Texture2D t, int2 c, int2 mx, float bz) {\n"
             "  if (bz >= 2.0 && (any(c < int2(0, 0)) || any(c > mx))) { return bz - 2.0; }\n"
             "  return t.Load(int3(clamp(c, int2(0, 0), mx), 0)).r; }\n"
-            "float4 rq_shadow(Texture2D t, float2 uv, float r, float2 idim, float bz) {\n"
+            "float4 rq_shadow(Texture2D t, float2 uv, float r, float2 idim, float bz, float izs) {\n" /* W589 izs = tsc.w */
             "  float2 dim = 1.0 / idim; float2 p = uv * dim - 0.5; float2 f = frac(p); int2 b = (int2)floor(p);\n"
             "  int2 mx = (int2)dim - 1;\n"
             "  float s00 = rq_cmp(r, rq_sdep(t, b, mx, bz));\n"
@@ -151,7 +169,54 @@ int rqp_hlsl(const unsigned *d, unsigned stage_tex, char *buf, size_t bufn, rqp_
             "    float acc = 0.0; [unroll] for (int yy = 0; yy < 4; yy++) { [unroll] for (int xx = 0; xx < 4; xx++) {\n"
             "      acc += wx[xx] * wy[yy] * rq_cmp(r, rq_sdep(t, b + int2(xx - 1, yy - 1), mx, bz)); } }\n"
             "    return acc.xxxx; }\n"
+            "%s" /* W589 shadow_hq: kRQ_PCSS nur, wenn beim Erzeugen eingeschaltet (rq_shade: Neuerzeugung beim Umschalten) */
             "  return lerp(lerp(s00, s10, f.x), lerp(s01, s11, f.x), f.y).xxxx; }\n"
+            /* W589 SB-FX2 world_detail (sfx0.x Bit 0x40000, Staerke Bits 20..27 in %): Feindetail auf nahen Flaechen -
+             * Wertrauschen (2 Oktaven 1,7/3,9 Zellen je Texel, Ganzzahl-Hash) in Texelkoordinaten der Stufe 0, nur wo die
+             * Textur nicht verkleinert ist (Texel >= 0,5..1 Pixel, aus den Ableitungen) -> wirkt nur nah, ohne Texturpakete. */
+            "uint rq_h2(int2 q) { uint h = ((uint)q.x * 1597334677u) ^ ((uint)q.y * 3812015801u); h = (h ^ (h >> 16)) * 2246822519u; return h ^ (h >> 13); }\n"
+            "float rq_vn(float2 x) { float2 i = floor(x), f = frac(x); f = f * f * (3.0 - 2.0 * f); int2 b = (int2)i;\n"
+            "  float a = (float)rq_h2(b) * 2.3283064e-10, c = (float)rq_h2(b + int2(1, 0)) * 2.3283064e-10;\n"
+            "  float d = (float)rq_h2(b + int2(0, 1)) * 2.3283064e-10, e = (float)rq_h2(b + int2(1, 1)) * 2.3283064e-10;\n"
+            "  return lerp(lerp(a, c, f.x), lerp(d, e, f.x), f.y); }\n"
+            "float3 rq_detail(Texture2D t, float2 uv, float3 c) { uint w, h; t.GetDimensions(w, h);\n"
+            "  float k = (float)((asuint(sfx0.x) >> 20) & 255u) / 100.0;\n"
+            "  float2 tp = uv * float2((float)w, (float)h); float2 g = max(abs(ddx(tp)), abs(ddy(tp)));\n"
+            "  float fd = saturate(2.0 - max(g.x, g.y));\n"
+            "  float n = rq_vn(tp * 1.7) * 0.6 + rq_vn(tp * 3.9 + 19.7) * 0.4;\n"
+            "  if ((asuint(sfx0.x) & 0x80000u) != 0u) { return float3(fd, n * fd, saturate(max(g.x, g.y) / 8.0)); }\n" /* DIAG fx_ao_view=5 */
+            "  if (fd <= 0.0) { return c; }\n"
+            "  return saturate(c * (1.0 + (n - 0.5) * 0.40 * k * fd)); }\n"
+            /* W646 MONQ-CLEAR (sfx0.x Bit 0x10000000, nur Stufe 0 = Monitor-RT beim Zeichnen in den Backbuffer, render_monq.c):
+             * Verkleinerung mit 4 Abtastungen im Pixel-Fussabdruck (gedrehtes Raster, je halber Gradient -> passende Mip-Stufe,
+             * falls vorhanden) statt eines bilinearen Punkts; vergroessert faellt es auf bilinear zurueck. Dann sehr feines
+             * Roehrenmuster in Bildschirmpixeln: jede 2. Zeile um sfx2.x dunkler, Lochmaske je 3 Spalten (ein Kanal + sfx2.y,
+             * die anderen - sfx2.y/2), Mittelwert der Helligkeit unveraendert.
+             * W664: zwei Schritte - rq_crt4 (Verkleinerung) direkt nach dem Abtasten, rq_crtm (Muster) nach dem Schaerfen des
+             * Welt-RTs (rq_sfx, Bit 2): in LoC ist der Hauptmonitor zugleich Welt-RT und bekommt beim Zeichnen world_sharpen;
+             * das Muster darf nicht mitgeschaerft werden. SB (ohne Bit 2 auf diesem Draw) rechnet wie bisher. */
+            "float3 rq_crt4(Texture2D t, SamplerState s, float2 uv) {\n"
+            "  float2 dx = ddx(uv), dy = ddy(uv), hx = dx * 0.5, hy = dy * 0.5;\n"
+            "  float3 c = t.SampleGrad(s, uv + dx * 0.125 + dy * 0.375, hx, hy).rgb + t.SampleGrad(s, uv + dx * 0.375 - dy * 0.125, hx, hy).rgb\n"
+            "           + t.SampleGrad(s, uv - dx * 0.125 - dy * 0.375, hx, hy).rgb + t.SampleGrad(s, uv - dx * 0.375 + dy * 0.125, hx, hy).rgb;\n"
+            "  return c * 0.25; }\n"
+            "float3 rq_crtm(float3 c, float2 sp) {\n"
+            "  float row = fmod(floor(sp.y), 2.0), col = fmod(floor(sp.x), 3.0);\n"
+            "  float sl = (row > 0.5 ? 1.0 - sfx2.x : 1.0) / (1.0 - 0.5 * sfx2.x);\n"
+            "  float3 m = (1.0 - 0.5 * sfx2.y) + 1.5 * sfx2.y * float3(col < 0.5 ? 1.0 : 0.0, (col > 0.5 && col < 1.5) ? 1.0 : 0.0, col > 1.5 ? 1.0 : 0.0);\n"
+            "  return saturate(c * sl * m); }\n"
+            /* W664 MONQ-CLEAR2 (sfx0.x Bit 0x20000000, nur Stufe 3 der LoC-Monitor-Komposition T0*T1.a + T1*(1-T1.a) + T2 +
+             * C0*T3): das Korn ist dort additiv - nur seine Schwankung um den Mittelwert wird auf sfx2.x gedaempft, der
+             * Mittelwert (Helligkeitsanteil) bleibt: T3' = m + k * (T3 - m). Gemessen W664: einfaches Skalieren machte den
+             * Hauptmonitor 15 % dunkler. m = Mittel von 4 x 4 Abtastungen der kleinsten Mip-Stufe (ohne Mips der ganzen Textur,
+             * genaehert); alle Pixel lesen dieselben Texel einer kleinen Stufe (Cache), gemessen helligkeitsgleich. Eine einzelne
+             * Abtastung der kleinsten Stufe reicht NICHT (Versuch W664: Hauptmonitor 67,7 -> 64,1 - die Kette endet nicht in einem
+             * repraesentativen 1x1-Texel). */
+            "float3 rq_grain(Texture2D t, SamplerState s, float3 c) {\n"
+            "  uint w, h, nl; t.GetDimensions(0, w, h, nl); float lod = (float)(nl - 1u); float3 m = 0;\n"
+            "  [unroll] for (int j = 0; j < 16; j++) { m += t.SampleLevel(s, (float2(j & 3, j >> 2) + 0.5) * 0.25, lod).rgb; }\n"
+            "  m *= 1.0 / 16.0;\n"
+            "  return m + (c - m) * sfx2.x; }\n"
             /* SHADE-FX (W121): Optionen beim Lesen der Welt-RTs (sfx0.x Bit 1+k):
              * kontrastadaptives Schaerfen (sfx0.z), Kontrast (sfx1.x um sfx1.z),
              * Gamma (sfx1.y). Alle Bits 0 = Original (Zweig wird nie betreten). */
@@ -209,8 +274,8 @@ int rqp_hlsl(const unsigned *d, unsigned stage_tex, char *buf, size_t bufn, rqp_
              * so kommen ueberstrahlte Details zurueck. Nebelfarbe bleibt. */
             "  if ((asuint(sfx0.x) & 0xA00u) != 0u) { V0.rgb = saturate(i.col.rgb * sfx2.z); V1.rgb = saturate(i.spec.rgb * sfx2.z); }\n"
             "  float4 T0 = 0, T1 = 0, T2 = 0, T3 = 0;\n"
-            "  float SHV = 1.0, SHN = 0.0;\n", /* W466: Schattenwert (1 = Sonne) fuer shadow_sun */
-            g_rqp_bump_as_2d == 2 ? " float4 bm[4];" : "");
+            "  float SHV = 1.0, SHN = 0.0, AKC = 1.0;\n", /* W466: Schattenwert (1 = Sonne) fuer shadow_sun */
+            g_rqp_bump_as_2d == 2 ? " float4 bm[4];" : "", g_rqp_shadow_hq ? kRQ_PCSS : "");
     for (i = 0; i < 4u; i++) {
         static const char *tn[4] = { "tx0", "tx1", "tx2", "tx3" };
         static const char *sn[4] = { "sm0", "sm1", "sm2", "sm3" };
@@ -223,20 +288,26 @@ int rqp_hlsl(const unsigned *d, unsigned stage_tex, char *buf, size_t bufn, rqp_
             /* RENDER-QA3 (W100): tsc[i].w != 0 = Schattenpuffer (Tiefe als SRV,
              * Vergleich mit r = z/w * tsc[i].w, s. rq_shadow). */
             rps(&s, "  if (tsc[%u].z != 0.0) { float iw%u = %s.w != 0.0 ? 1.0 / %s.w : 1.0; float2 uv%u = %s.xy * iw%u * tsc[%u].xy;\n"
-                    "    if (tsc[%u].w != 0.0) { T%u = rq_shadow(%s, uv%u, %s.z * iw%u * tsc[%u].w, tsc[%u].xy, tsc[%u].z); SHV = min(SHV, T%u.r); SHN = 1.0; } else {\n"
-                    "    T%u = %s.Sample(%s, uv%u);\n"
-                    "    if ((asuint(sfx0.x) & %uu) != 0u) { T%u.rgb = rq_sfx(%s, %s, uv%u, T%u.rgb); }\n"
+                    "    if (tsc[%u].w != 0.0) { T%u = rq_shadow(%s, uv%u, %s.z * iw%u * tsc[%u].w, tsc[%u].xy, tsc[%u].z, tsc[%u].w); SHV = min(SHV, T%u.r); SHN = 1.0; } else {\n"
+                    "    T%u = %s.Sample(%s, uv%u);%s\n"
+                    "    if ((asuint(sfx0.x) & %uu) != 0u) { T%u.rgb = rq_sfx(%s, %s, uv%u, T%u.rgb); }%s\n"
                     "    if ((asuint(sfx0.x) & %uu) != 0u) { T%u.rgb = max(T%u.rgb - sfx1.w, 0.0) / (1.0 - sfx1.w) * sfx0.w; }\n"
-                    "    if ((asuint(sfx0.x) & %uu) != 0u) { T%u.a = 1.0 - (1.0 - T%u.a) * sfx3.x; }\n"
-                    "    if ((asuint(pflags.z) & %uu) != 0u && T%u.a < (0.5 / 255.0)) { discard; } }\n"
+                    "    if ((asuint(sfx0.x) & %uu) != 0u) { T%u.a = saturate(1.0 - (1.0 - T%u.a) * sfx3.x); }\n" /* W595: sfx3.x > 1 = weicher als Original */
+                    "    if ((asuint(pflags.z) & %uu) != 0u) { if ((asuint(pflags.x) & 512u) != 0u) {\n" /* W592: A2C fuer ALPHAKILL */
+                    "      AKC = min(AKC, saturate((T%u.a - 0.5 / 255.0) / max(fwidth(T%u.a), 1.0 / 255.0) + 0.5)); }\n"
+                    "      else if (T%u.a < (0.5 / 255.0)) { discard; } } }\n"
                     "  } else { T%u = float4(1, 1, 1, 1); }\n",
                 i, i, cn[i], cn[i], i, cn[i], i, i,
-                i, i, tn[i], i, cn[i], i, i, i, i, i,
+                i, i, tn[i], i, cn[i], i, i, i, i, i, i,
                 i, tn[i], sn[i], i,
+                i == 0u ? " if ((asuint(sfx0.x) & 0x40000u) != 0u) { T0.rgb = rq_detail(tx0, uv0, T0.rgb); }" /* W589 */
+                          " if ((asuint(sfx0.x) & 0x10000000u) != 0u) { T0.rgb = rq_crt4(tx0, sm0, uv0); }" : /* W646 */
+                i == 3u ? " if ((asuint(sfx0.x) & 0x20000000u) != 0u) { T3.rgb = rq_grain(tx3, sm3, T3.rgb); }" : "", /* W664: LoC-Korn (C0*T3), Mittel bleibt */
                 2u << i, i, tn[i], sn[i], i, i,
+                i == 0u ? " if ((asuint(sfx0.x) & 0x10000000u) != 0u) { T0.rgb = rq_crtm(T0.rgb, i.pos.xy); }" : "", /* W664 */
                 0x20u << i, i, i,
                 0x1000u << i, i, i,
-                1u << i, i, i);
+                1u << i, i, i, i, i);
             info->sample_mask |= 1u << i;
             break;
         case 6u: { /* W297 LOC-MISSION: BUMPENVMAP - uv += M * T(src).rg (V8U8 als SNORM),
@@ -407,7 +478,13 @@ int rqp_hlsl(const unsigned *d, unsigned stage_tex, char *buf, size_t bufn, rqp_
         }
     }
     rps(&s, ""
-            "  { uint af = asuint(pflags.x); if (af != 0u) { uint a8 = (uint)(res.a * 255.0 + 0.5); uint r8 = asuint(pflags.y);\n"
+            "  { uint af = asuint(pflags.x); float aaw = fwidth(res.a);\n" /* W592 EDGE-AA: Bit 8 = Alpha-to-Coverage */
+            "    if ((af & 256u) != 0u) { float ar = ((float)asuint(pflags.y) + (((af & 255u) == 5u) ? 0.5 : -0.5)) / 255.0;\n"
+            "      res.a = saturate((res.a - ar) / max(aaw, 1.0 / 255.0) + 0.5); }\n"
+            /* W592: Bit 9 = Alpha-to-Coverage fuer ALPHAKILL (Abdeckung aus der Kante des Textur-Alphas, AKC) */
+            "    if ((af & 512u) != 0u) { res.a = min((af & 256u) != 0u ? res.a : 1.0, AKC); }\n"
+            "    if ((af & 768u) != 0u) { if (res.a <= 0.0) { discard; } }\n"
+            "    else if (af != 0u) { uint a8 = (uint)(res.a * 255.0 + 0.5); uint r8 = asuint(pflags.y);\n"
             "    bool ok = (af == 2u) ? (a8 < r8) : (af == 3u) ? (a8 == r8) : (af == 4u) ? (a8 <= r8) :\n"
             "              (af == 5u) ? (a8 > r8) : (af == 6u) ? (a8 != r8) : (af == 7u) ? (a8 >= r8) : (af == 8u);\n"
             "    if (!ok) { discard; } } }\n"

@@ -3,7 +3,7 @@
  * W68 SPLIT: 1:1 aus xdk_hooks.c verschoben. */
 #include "hooks_int.h"
 #include "sbc_wire.h" /* W75 CTRL-SBC: Original-Controller (sbc_usb=1) */
-#include "input_map.h" /* W76 CTRL-MAP: Legacy-Abbildung + Profile */
+#include "input_map.h" /* W76 CTRL-MAP: Eingabeprofile */
 #include "input_mouse.h" /* W79 INPUT-REAL: Maus fangen + Fokus-Gatter */
 #include "sb_overlay.h" /* W118 REM-OVERLAY: Eingabesperre */
 #include "sb_nethud.h" /* W374 LOC-NET-OVERLAY: Belegung net_hud */
@@ -27,13 +27,11 @@ unsigned g_last_pstate;
 uint8_t g_last_sbc[24]; /* OUTWRITE: letzter SBC-Block (f. Present-Hook) */
 static uint32_t g_packet;
 
-/* W76: Eingabe-Zustand (Gang/Tuner/Toggles/Flanken/Maus) je Pfad.
- * g_leg = Legacy (input_profile leer), g_prof_st = Profil-Pfad. */
-static imap_state_t g_leg;
-static int g_leg_init;
+/* W76: Eingabe-Zustand (Gang/Tuner/Toggles/Flanken/Maus) des Eingabeprofils. W636 INPUT-ONE: es gibt nur noch
+ * den Profilweg (die feste Legacy-Belegung ist entfernt; Testketten fahren das Profil keyboard_default). */
 static imap_state_t g_prof_st;
 static imap_profile_t g_prof;
-static int g_prof_init, g_prof_load_rc, g_pad_logged;
+static int g_prof_init, g_pad_logged;
 
 /* Layout-Gleichheit imap_block_t <-> sbc_in_t (Hook castet). */
 _Static_assert(sizeof(imap_block_t) == sizeof(sbc_in_t), "imap_block 24");
@@ -42,12 +40,81 @@ _Static_assert((unsigned)(uintptr_t)&((imap_block_t *)0)->aiming_x == 7,
 _Static_assert((unsigned)(uintptr_t)&((imap_block_t *)0)->gear == 23,
                "imap gear");
 
-/* Aktiver Gang (f. sbc_merge-Init + DIAG): Profil- oder Legacy-Pfad. */
+/* Aktiver Gang (f. sbc_merge-Init + DIAG). */
 static uint8_t active_gear(void)
 {
-    if (g_cfg.input_profile[0] && g_prof_init && g_prof_load_rc >= 0)
-        return g_prof_st.gear;
-    return g_leg.gear;
+    return g_prof_st.gear;
+}
+
+/* W636 INPUT-ONE: Eingabeprofil einmal laden (erster Poll bzw. erste LoC-Menue-Pad-Abfrage). Gewaehltes Profil,
+ * sonst default_full, sonst das eingebaute keyboard_default - es gibt immer eine Belegung. */
+static void prof_ensure(void)
+{
+    const char *name = g_cfg.input_profile[0] ? g_cfg.input_profile : IMAP_PROFILE_DEFAULT;
+    int rc;
+    if (g_prof_init) return;
+    imap_state_init(&g_prof_st);
+    rc = imap_profile_load(name, &g_prof);
+    g_prof_init = 1;
+    if (rc < 0) {
+        HLOG_W("INPUT: Profil '%s' unbekannt -> %s", name, IMAP_PROFILE_DEFAULT);
+        name = IMAP_PROFILE_DEFAULT;
+        rc = imap_profile_load(name, &g_prof);
+    }
+    if (rc < 0) { /* default_full fehlt (keine Datei): eingebaute Tastaturbelegung */
+        name = "keyboard_default";
+        (void)imap_profile_builtin(name, &g_prof);
+        rc = 1;
+    }
+    if (rc == 0)
+        HLOG_I("INPUT: Profil '%s' aus Datei", name);
+    else
+        HLOG_I("INPUT: Profil '%s' eingebaut (Datei fehlt)", name);
+    if (g_cfg.overlay) {
+        /* W188 GAME-MENU: Tasten der Aktion "pause" ans
+         * Fenster (wirkt auch, waehrend das Spiel steht). */
+        int pvk[4];
+        unsigned pm = 0;
+        int pn = imap_bind_keys(&g_prof.pause, pvk, 4, &pm);
+        sb_ovl_set_pause_binding(pvk, pn, pm);
+        /* W195 PHOTO-MODE: Tasten der Aktion "photo" (W290: Standard Shift+F12, mit Zusatztasten) */
+        {
+            int cvk[4], cmod[4], cn;
+            (void)imap_bind_keys(&g_prof.photo, pvk, 4, &pm);
+            cn = imap_bind_key_combos(&g_prof.photo, cvk, cmod, 4);
+            sb_ovl_set_photo_binding(cvk, cmod, cn, pm);
+            /* W290 QUICK-SHOT: Aktion "quick_shot" (Standard F12; leere Zeile = aus) */
+            (void)imap_bind_keys(&g_prof.quick_shot, pvk, 4, &pm);
+            cn = imap_bind_key_combos(&g_prof.quick_shot, cvk, cmod, 4);
+            sb_ovl_set_qshot_binding(cvk, cmod, cn, pm);
+        }
+        pn = imap_bind_keys(&g_prof.feedback_shot, pvk, 4, &pm);
+        sb_ovl_set_feedback_binding(0, pvk, pn);
+        pn = imap_bind_keys(&g_prof.feedback_clip, pvk, 4, &pm);
+        sb_ovl_set_feedback_binding(1, pvk, pn);
+    }
+    {
+        /* W374 LOC-NET-OVERLAY: Tasten der Aktion "net_hud" (Standard F3; leere Zeile = aus) */
+        int nvk[4], nmod[4], nn;
+        nn = imap_bind_key_combos(&g_prof.net_hud, nvk, nmod, 4);
+        sb_nhud_set_binding(nvk, nmod, nn);
+        /* W437 LOC-CHAT: Tasten der Aktion "chat" (Standard Enter, falls frei; leere Zeile = aus) */
+        nn = imap_bind_key_combos(&g_prof.chat, nvk, nmod, 4);
+        loc_chat_set_binding(nvk, nmod, nn);
+        loc_rpc_set_profile(&g_prof); /* W457: Tastennamen der Replay-Bedienhilfe */
+    }
+    {
+        /* W283 ORIG-KEY-BIND: Aktion "orig_view" (Standard
+         * Shift+F8) oder Rueckfall [overlay] orig_key. */
+        if (imap_orig_view_resolve(&g_prof, g_cfg.orig_key)) {
+            int ovk[4], omod[4], on;
+            on = imap_bind_key_combos(&g_prof.orig_view, ovk, omod, 4);
+            sb_ov_set_keys(ovk, omod, on, g_prof.orig_view.n > on);
+        } else {
+            HLOG_I("ORIGFLAG: Profil ohne eigene orig_view-Zeile "
+                   "(oder Standard bei geaendertem orig_key) -> orig_key");
+        }
+    }
 }
 
 static int hook_key_down(int vk, void *ctx)
@@ -56,17 +123,11 @@ static int hook_key_down(int vk, void *ctx)
     return key_down(vk);
 }
 
-/* W438 CTRL-RESET-040: Tasten des LoC-Menue-Pads (loc_pad.c). Ohne Profil bzw. bei Ladefehler Legacy
- * (Enter = START, SPACE = A, Backspace = B), mit Profil dessen Belegung (START = bi6, A = bi0, B = menu_back);
- * Profil gewaehlt, aber noch nicht geladen -> nichts gedrueckt. */
+/* W438 CTRL-RESET-040: Tasten des LoC-Menue-Pads (loc_pad.c): Belegung des Profils (START = bi6, A = bi0,
+ * B = menu_back); laedt das Profil bei Bedarf (erste Abfrage vor dem ersten Poll). */
 unsigned hooks_loc_pad_bits(void)
 {
-    if (!g_cfg.input_profile[0] || (g_prof_init && g_prof_load_rc < 0)) {
-        return imap_loc_pad_bits(NULL, hook_key_down, NULL);
-    }
-    if (!g_prof_init) {
-        return 0;
-    }
+    prof_ensure();
     return imap_loc_pad_bits(&g_prof, hook_key_down, NULL);
 }
 
@@ -294,7 +355,7 @@ static void sbc_merge(sbc_in_t *s)
     if (!sbc_poll_hold(&u)) {
         return; /* kein Geraet/Fixture: Tastatur pur */
     }
-    if (g_prof_load_rc >= 0 && g_prof.has_sbc && sb_vr_active()) {
+    if (g_prof_init && g_prof.has_sbc && sb_vr_active()) {
         /* W560: allein auf vr_recenter belegte Tasten nur bei aktivem VR
          * aus dem Spiel nehmen (der Knopf zentriert dann nur). */
         uint16_t vm[3];
@@ -314,8 +375,7 @@ static void sbc_merge(sbc_in_t *s)
         static imap_arb_t arb;
         imap_arb_in_t in;
         int out[IMAP_ARB_N];
-        const imap_state_t *as = (g_cfg.input_profile[0] &&
-                                  g_prof_load_rc >= 0) ? &g_prof_st : &g_leg;
+        const imap_state_t *as = &g_prof_st;
         memset(&in, 0, sizeof in);
         in.cur[0] = s->aiming_x; in.cur[1] = s->aiming_y;
         in.cur[2] = s->sight_x;  in.cur[3] = s->sight_y;
@@ -892,7 +952,7 @@ u32 __stdcall hook_XInputGetState(u32 h, u32 pState)
           HLOG_W("PORTLOG: frame=%u mapper_port=%u", g_frames, mp);
       } }
     s = (sbc_in_t *)(uintptr_t)(pState + 4);
-    { /* W76: Snapshot bauen, Legacy- oder Profil-Abbildung fahren. */
+    { /* W76: Snapshot bauen, Profil-Abbildung fahren. */
         imap_snap_t snap;
         memset(&snap, 0, sizeof snap);
         snap.key = g_sba_loc ? hook_key_down_loc : hook_key_down; /* W297 */
@@ -955,7 +1015,7 @@ u32 __stdcall hook_XInputGetState(u32 h, u32 pState)
                            g_cfg.input_focus_only,
                            g_cfg.key_toggles,
                            g_cfg.input_profile[0] ? g_cfg.input_profile
-                                                  : "Legacy");
+                                                  : IMAP_PROFILE_DEFAULT);
             }
             /* W341 TEST: LoC-Testmodus -> Maus ueber den echten Fenster-/Raw-Pfad trotz Testfolge
              * (Tasten bleiben bei der Testfolge). Ohne loc_mouse_test bitgleich wie bisher. */
@@ -1001,81 +1061,17 @@ u32 __stdcall hook_XInputGetState(u32 h, u32 pState)
                 w299_last = rp;
             }
         }
-        if (!g_leg_init) {
-            imap_state_init(&g_leg);
-            g_leg_init = 1;
-        }
         if (g_sba_loc) { /* W341 LOC-MOUSE: Maus-Hebel beim Wechsel Mission <-> Menue zentrieren */
             static int lm_prev;
             int lm = g_cfg.loc_mouse && loc_mouse_mission();
             if (lm != lm_prev) {
-                imap_mouse_center(&g_leg); /* W396: inkl. Sicht-Akku (mouse_sight=1) */
-                imap_mouse_center(&g_prof_st);
+                imap_mouse_center(&g_prof_st); /* W396: inkl. Sicht-Akku (mouse_sight=1) */
                 lm_prev = lm;
             }
         }
-        if (g_cfg.input_profile[0]) {
-            if (!g_prof_init) {
-                imap_state_init(&g_prof_st);
-                g_prof_load_rc =
-                    imap_profile_load(g_cfg.input_profile, &g_prof);
-                g_prof_init = 1;
-                if (g_prof_load_rc == 0)
-                    HLOG_I("INPUT: Profil '%s' aus Datei",
-                           g_cfg.input_profile);
-                else if (g_prof_load_rc == 1)
-                    HLOG_I("INPUT: Profil '%s' eingebaut (Datei fehlt)",
-                           g_cfg.input_profile);
-                else
-                    HLOG_W("INPUT: Profil '%s' unbekannt -> Legacy",
-                           g_cfg.input_profile);
-                if (g_prof_load_rc >= 0 && g_cfg.overlay) {
-                    /* W188 GAME-MENU: Tasten der Aktion "pause" ans
-                     * Fenster (wirkt auch, waehrend das Spiel steht). */
-                    int pvk[4];
-                    unsigned pm = 0;
-                    int pn = imap_bind_keys(&g_prof.pause, pvk, 4, &pm);
-                    sb_ovl_set_pause_binding(pvk, pn, pm);
-                    /* W195 PHOTO-MODE: Tasten der Aktion "photo" (W290: Standard Shift+F12, mit Zusatztasten) */
-                    {
-                        int cvk[4], cmod[4], cn;
-                        (void)imap_bind_keys(&g_prof.photo, pvk, 4, &pm);
-                        cn = imap_bind_key_combos(&g_prof.photo, cvk, cmod, 4);
-                        sb_ovl_set_photo_binding(cvk, cmod, cn, pm);
-                        /* W290 QUICK-SHOT: Aktion "quick_shot" (Standard F12; leere Zeile = aus) */
-                        (void)imap_bind_keys(&g_prof.quick_shot, pvk, 4, &pm);
-                        cn = imap_bind_key_combos(&g_prof.quick_shot, cvk, cmod, 4);
-                        sb_ovl_set_qshot_binding(cvk, cmod, cn, pm);
-                    }
-                    pn = imap_bind_keys(&g_prof.feedback_shot, pvk, 4, &pm);
-                    sb_ovl_set_feedback_binding(0, pvk, pn);
-                    pn = imap_bind_keys(&g_prof.feedback_clip, pvk, 4, &pm);
-                    sb_ovl_set_feedback_binding(1, pvk, pn);
-                }
-                if (g_prof_load_rc >= 0) {
-                    /* W374 LOC-NET-OVERLAY: Tasten der Aktion "net_hud" (Standard F3; leere Zeile = aus) */
-                    int nvk[4], nmod[4], nn;
-                    nn = imap_bind_key_combos(&g_prof.net_hud, nvk, nmod, 4);
-                    sb_nhud_set_binding(nvk, nmod, nn);
-                    /* W437 LOC-CHAT: Tasten der Aktion "chat" (Standard Enter, falls frei; leere Zeile = aus) */
-                    nn = imap_bind_key_combos(&g_prof.chat, nvk, nmod, 4);
-                    loc_chat_set_binding(nvk, nmod, nn);
-                    loc_rpc_set_profile(&g_prof); /* W457: Tastennamen der Replay-Bedienhilfe */
-                }
-                if (g_prof_load_rc >= 0) {
-                    /* W283 ORIG-KEY-BIND: Aktion "orig_view" (Standard
-                     * Shift+F8) oder Rueckfall [overlay] orig_key. */
-                    if (imap_orig_view_resolve(&g_prof, g_cfg.orig_key)) {
-                        int ovk[4], omod[4], on;
-                        on = imap_bind_key_combos(&g_prof.orig_view, ovk, omod, 4);
-                        sb_ov_set_keys(ovk, omod, on, g_prof.orig_view.n > on);
-                    } else {
-                        HLOG_I("ORIGFLAG: Profil ohne eigene orig_view-Zeile "
-                               "(oder Standard bei geaendertem orig_key) -> orig_key");
-                    }
-                }
-            }
-            if (g_prof_load_rc >= 0 && g_prof.has_pad &&
+        prof_ensure();
+        {
+            if (g_prof.has_pad &&
                 g_cfg.pad_replay_gate && snap.replay_active) {
                 /* W83: Replay aktiv -> echtes Pad ignorieren wie Tastatur/
                  * Maus (M2b): Tests duerfen nicht von einem angeschlossenen
@@ -1084,7 +1080,7 @@ u32 __stdcall hook_XInputGetState(u32 h, u32 pState)
                     g_pad_logged = 1;
                     HLOG_I("INPUT: gamepad ignoriert (Replay aktiv, pad_replay_gate=1)");
                 }
-            } else if (g_prof_load_rc >= 0 && g_prof.has_pad) {
+            } else if (g_prof.has_pad) {
                 short tlx, tly;
                 unsigned short tbt;
                 snap.pad_present = imap_pad_poll(g_frames, &snap.pad);
@@ -1105,7 +1101,7 @@ u32 __stdcall hook_XInputGetState(u32 h, u32 pState)
                                             : "inaktiv (kein XInput-Geraet)");
                 }
             }
-            if (g_prof_load_rc >= 0 && g_prof.has_sbc && g_cfg.sbc_usb) {
+            if (g_prof.has_sbc && g_cfg.sbc_usb) {
                 /* W159: Original-Controller-Tasten als Belegungs-Quellen
                  * (SBC:<taste>): Cache lesen (nie blockierend), nur wenn
                  * das Profil sie nutzt. sbc_merge() liest spaeter denselben
@@ -1118,7 +1114,7 @@ u32 __stdcall hook_XInputGetState(u32 h, u32 pState)
                     snap.sbc_present = 1;
                 }
             }
-            if (g_prof_load_rc >= 0 && g_prof.joy_used) {
+            if (g_prof.joy_used) {
                 /* W221 HOTAS (experimentell): DirectInput-Geraete der Slots
                  * JOY0..3 - nur wenn das Profil JOY-Quellen hat (sonst wird
                  * dinput8 nie geladen). Hintergrund-Thread liest, hier nur
@@ -1168,9 +1164,10 @@ u32 __stdcall hook_XInputGetState(u32 h, u32 pState)
             }
             if (chat_blocks_all()) imap_snap_block_ui(&snap); /* W437 (alt): Chatzeile offen -> Spiel ohne Eingabe */
             else if (loc_chat_typing()) imap_snap_block_keys(&snap); /* W558: nur die Tastatur pausiert */
-            if (g_prof_load_rc >= 0) {
+            {
                 imap_profile_apply((imap_block_t *)s, &g_prof_st, &g_prof,
                                    &snap);
+                if (g_sba_loc) loc_vpf_profile(&g_prof, s); /* W634: Bezug der Profil-Vorschau je Bild */
                 { /* W299 REPLAY: Aktion replay_exit -> Hauptwaffe, nur waehrend der Wiedergabe */
                     static int re_prev;
                     int lvl = !snap.replay_active && imap_action_replay_exit(&g_prof, &snap) &&
@@ -1198,7 +1195,7 @@ u32 __stdcall hook_XInputGetState(u32 h, u32 pState)
                                g_frames);
                 }
                 /* W159: Aktions-Bindung "vr_recenter" (Flanke) -> Blick
-                 * zentrieren. Legacy-Pfad: nur die cfg-Taste (vr.c). */
+                 * zentrieren (dazu die cfg-Taste, vr.c). */
                 if (imap_action_vr_recenter(&g_prof, &g_prof_st, &snap)) {
                     sb_vr_recenter("Belegung");
                 }
@@ -1222,23 +1219,17 @@ u32 __stdcall hook_XInputGetState(u32 h, u32 pState)
                 if (g_cfg.overlay && imap_action_orig_view(&g_prof, &g_prof_st, &snap)) {
                     sb_ov_request();
                 }
-            } else
-                imap_legacy_apply((imap_block_t *)s, &g_leg, &snap);
-        } else {
-            if (chat_blocks_all()) imap_snap_block_ui(&snap); /* W437 (alt) */
-            else if (loc_chat_typing()) imap_snap_block_keys(&snap); /* W558 */
-            imap_legacy_apply((imap_block_t *)s, &g_leg, &snap);
+            }
         }
         if (g_cfg.key_toggles && (!snap.replay_active || g_cfg.toggle_test)) { /* W451: toggle_test = TEST */
             /* W79: Kippschalter als Rastschalter (Tasten 1-5 / Profil). */
             static const char *const tn[5] = {
                 "FILT CONTROL", "OXYGEN SUPPLY", "FUEL FLOW",
                 "BUFFER MATERIAL", "VT-LOCATION" };
-            imap_state_t *ts = (g_cfg.input_profile[0] &&
-                                g_prof_load_rc >= 0) ? &g_prof_st : &g_leg;
+            imap_state_t *ts = &g_prof_st;
             unsigned chg;
             int i;
-            if (ts == &g_prof_st && g_cfg.toggle_dev_hold) {
+            if (g_cfg.toggle_dev_hold) {
                 /* W552 (GitHub #127): Geraete-Schalter (Joystick/HOTAS, Pad, SBC) ueber Fokusverlust, Minimieren,
                  * Menue/Chat und Geraeteausfall halten; Belegungsart Schalter (Zustand) gleicht ab. */
                 snap.tog_blind = g_cfg.input_focus_only && !imouse_has_focus();
@@ -1262,35 +1253,25 @@ u32 __stdcall hook_XInputGetState(u32 h, u32 pState)
         }
         if (g_sba_loc && (loc_assist_gate(g_cfg.auto_gear) || g_cfg.input_diag)) { /* W440+W441: Sim-Gate */
             /* W441 LOC-AUTOGEAR: Gang-Automatik in LoC (eigene VAs, ein Schritt je Spieltick). */
-            imap_state_t *gs = (g_cfg.input_profile[0] &&
-                                g_prof_load_rc >= 0) ? &g_prof_st : &g_leg;
-            loc_autogear_poll((imap_block_t *)s, &gs->gear, g_cfg.input_profile[0] &&
-                                                             g_prof_load_rc >= 0 &&
-                                                             g_prof_st.gear_direct_hit);
+            loc_autogear_poll((imap_block_t *)s, &g_prof_st.gear, g_prof_st.gear_direct_hit);
         } else if (loc_assist_gate(g_cfg.auto_gear)) { /* W440 */
             /* W218 SIMPLE-CONTROLS: Gang-Automatik. */
-            imap_state_t *gs = (g_cfg.input_profile[0] &&
-                                g_prof_load_rc >= 0) ? &g_prof_st : &g_leg;
-            w218_simple_controls(s, gs, g_cfg.input_profile[0] &&
-                                            g_prof_load_rc >= 0 &&
-                                            g_prof_st.gear_direct_hit);
+            w218_simple_controls(s, &g_prof_st, g_prof_st.gear_direct_hit);
         }
         if (loc_assist_gate(g_cfg.aim_assist)) { /* W440: in LoC-Sim-Lobbys wirksam 0 */
             /* W236 AIM-ASSIST: vor der absoluten Vorsteuerung (sieht den
              * Hebel = Arm-Soll, nicht die Vorsteuer-Spitzen). */
-            imap_state_t *gs = (g_cfg.input_profile[0] &&
-                                g_prof_load_rc >= 0) ? &g_prof_st : &g_leg;
+            imap_state_t *gs = &g_prof_st;
             if (g_sba_loc) loc_aimassist_poll(s, gs->m_aim_src & 3u); /* W442: LoC-Sicht/Arm-Modell */
             else w236_aim_assist(s, gs);
         }
         {
             /* W87: absolute Maus (Vorsteuerung auf die Spielglaettung);
              * W271: ebenso Achsen mit relativem Stick. */
-            imap_state_t *as = (g_cfg.input_profile[0] &&
-                                g_prof_load_rc >= 0) ? &g_prof_st : &g_leg;
+            imap_state_t *as = &g_prof_st;
             unsigned ffm = w271_ff_mask(as);
             if (ffm) w87_aim_abs(s, as, ffm);
-            if (g_sba_loc) loc_vpf_mapped(as, &snap, s, !(g_cfg.input_profile[0] && g_prof_load_rc >= 0)); /* W394 */
+            if (g_sba_loc) loc_vpf_mapped(as, &snap, s); /* W394 */
         }
     }
     /* W75: USB/Fixture als Zweitquelle (sbc_usb=1). W437 (alt, chat_kbd_only=0): nicht beim Tippen.
@@ -1357,7 +1338,7 @@ u32 __stdcall hook_XInputGetState(u32 h, u32 pState)
  * Umkehr-Schalter des Spiels (Zielhebel/Sicht) und die Ziel-Einstellungen. 1 = Zeile geschrieben (nur SB). */
 int sb_input_aim_diag_line(char *o, int cap)
 {
-    const imap_state_t *gs = (g_cfg.input_profile[0] && g_prof_load_rc >= 0) ? &g_prof_st : &g_leg;
+    const imap_state_t *gs = &g_prof_st;
     const sbc_in_t *ls = (const sbc_in_t *)g_last_sbc;
     float arm_x = 0.0f, arm_y = 0.0f, vyaw = 0.0f, vpit = 0.0f;
     u32 lock = 0, online = 0;

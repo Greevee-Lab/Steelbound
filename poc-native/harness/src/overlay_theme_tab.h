@@ -14,6 +14,11 @@
 #define F_SBG      { OVS_GF_NAME_SB, NULL, 0, VARIABLE_PITCH | FF_SWISS, FW_NORMAL, FW_NORMAL }
 #define F_LOC      { OVS_GF_NAME_LOC_BODY, OVS_GF_NAME_LOC_HEAD, FW_SEMIBOLD, VARIABLE_PITCH | FF_SWISS, FW_NORMAL, FW_BOLD }
 #define F_LOC_CHAT { L"Segoe UI", OVS_GF_NAME_LOC_HEAD, FW_BOLD, VARIABLE_PITCH | FF_SWISS, 0, FW_BOLD }
+/* W612 SKIN-AUTHENTIC (Stil "Original game"): Menueschriften wie im Spiel - SB Beschreibungszeilen ARI16, LoC Menuezeilen
+ * und Tastenhilfe aus dem Zeichensatz in TEXTURE.bin (Kopfzeilen bleiben "Reporter"). Rolle 7 = OVS_FACE_HELP. */
+#define F_SB16     { OVS_GF_NAME_SB16, NULL, 0, VARIABLE_PITCH | FF_SWISS, FW_NORMAL, FW_NORMAL }
+#define F_LOCM     { OVS_GF_NAME_LOC_MENU, OVS_GF_NAME_LOC_HEAD, FW_SEMIBOLD, VARIABLE_PITCH | FF_SWISS, FW_NORMAL, FW_BOLD }
+#define F_LOCS     { OVS_GF_NAME_LOC_SMALL, NULL, 0, VARIABLE_PITCH | FF_SWISS, FW_NORMAL, FW_NORMAL }
 
 /* Pfeile: ESC-Werte "<- Wert ->" und Klappzeile; die LoC-Textschrift (JIS) hat keine U+25C4/25BA, aber U+2190/2192/25BC */
 #define AR_STD L"\x25C4", L"\x25BA", L"\x25BC"
@@ -52,34 +57,43 @@ static const ovs_theme_t kSteelbound = {
     AR_STD,
 };
 
-/* ------------------------------------------------------------------ Steel Battalion: SB-Menues */
+/* ------------------------------------------------------------------ Original game: SB-Menues
+ * W612 vermessen (Golden menue-piloten/-campaign, 4:3-Box): Hintergrund schwarz, Auswahl Lavendel (112,112,255), andere
+ * Eintraege dunkelgrau, Titelkasten Rahmen (60,60,60) mit grauem Quadrat (117) und Text (170), Tastenhilfe (162),
+ * Eintragsfeld diagonaler Verlauf schwarz -> (66,66,66) mit hellerer Kante rechts/unten. */
 static const ovs_theme_t kSbSb = {
     "sb-sb",
-    RGB(6, 6, 8), RGB(206, 206, 212), RGB(104, 104, 112), RGB(72, 72, 80), RGB(44, 44, 52), RGB(236, 236, 240),
-    RGB(150, 150, 255), RGB(28, 28, 72), RGB(136, 136, 255), RGB(150, 150, 255), RGB(110, 110, 120), RGB(2, 2, 4),
-    RGB(150, 150, 255), RGB(255, 176, 64), RGB(255, 100, 100), RGB(24, 8, 8),
-    0.86f, 1.0f, 0,
+    RGB(2, 2, 3), RGB(170, 170, 172), RGB(104, 104, 108), RGB(66, 66, 68), RGB(44, 44, 52), RGB(236, 236, 240),
+    RGB(112, 112, 255), RGB(28, 28, 72), RGB(112, 112, 255), RGB(112, 112, 255), RGB(117, 117, 117), RGB(2, 2, 4),
+    RGB(112, 112, 255), RGB(255, 176, 64), RGB(255, 100, 100), RGB(24, 8, 8),
+    0.94f, 1.0f, 0, /* Spielmenues stehen auf Schwarz: fast deckend */
     0x78DC8Cu, 0xFFD21Eu, 0xFFA028u, 0xCECED4u, 0x86868Eu, 0x060608u, 0x9696FFu, 0x101014u, 0x1C1C48u, 0x2E2E78u,
     0x9A9AA2u, 0x55555Cu, 0xD8D8FFu, 0x9696FFu, 0x3C6E9Bu, 0xD2780Fu, 0xFFFFFFu, 0xB4B4BCu, 0xFFDEA0u, 0x48484Fu,
     0x2C2C34u, 0xECECF0u,
     0.92f, 0.86f, 0.66f, 0.9f, 1,
-    { F_SBG, F_SBG, F_SBG, F_SBG, F_ICON, F_SBG },
+    { F_SBG, F_SBG, F_SBG, F_SBG, F_ICON, F_SBG, F_SB16 },
     AR_STD,
+    1, /* W612: Zeichenweg SB-Menues */
 };
 
-/* ------------------------------------------------------------------ Steel Battalion: LoC-Menues */
+/* ------------------------------------------------------------------ Original game: LoC-Menues
+ * W612 vermessen (MatchMaking-Menue 640x480, W482): Rahmen hellgelb 1 px, Titelbalken (182,154,29) mit schwarzer
+ * "Reporter"-Schrift, Zeilenfelder dunkelblau (18,20,40), Auswahl orange umrandet (blinkt), Text gelb (232,218,128) bzw.
+ * gedimmt, Tastenhilfe hell (210,210,214) mit Pad-Symbolen, Fusszeile schwarz mit grauem Text (204), Hintergrund
+ * Streifenrauschen (TEXTURE.bin) abgedunkelt. Menue- und Hilfeschrift aus dem Zeichensatz der Disc. */
 static const ovs_theme_t kSbLoc = {
     "sb-loc",
-    RGB(6, 6, 12), RGB(222, 206, 150), RGB(130, 120, 90), RGB(190, 160, 48), RGB(178, 148, 30), RGB(14, 12, 4),
-    RGB(226, 190, 64), RGB(24, 24, 62), RGB(232, 146, 84), RGB(244, 218, 120), RGB(190, 160, 48), RGB(2, 2, 6),
+    RGB(10, 11, 16), RGB(222, 206, 150), RGB(130, 120, 90), RGB(240, 222, 150), RGB(182, 154, 29), RGB(6, 5, 0),
+    RGB(226, 190, 64), RGB(18, 20, 40), RGB(232, 138, 72), RGB(232, 218, 128), RGB(240, 222, 150), RGB(2, 2, 6),
     RGB(232, 146, 84), RGB(255, 150, 60), RGB(255, 100, 100), RGB(24, 8, 8),
-    0.86f, 1.0f, 0,
-    0x78DC8Cu, 0xFFD21Eu, 0xFFA028u, 0xE2DAB8u, 0xA09A84u, 0x06060Cu, 0xE2BE40u, 0x12121Eu, 0x18183Eu, 0x4A3C10u,
+    0.94f, 1.0f, 0,
+    0x78DC8Cu, 0xFFD21Eu, 0xFFA028u, 0xE2DAB8u, 0xA09A84u, 0x0A0B10u, 0xF0DE96u, 0x12121Eu, 0x121428u, 0x4A3C10u,
     0xB4AA8Au, 0x5C5848u, 0xFFEEB4u, 0x8CC8FFu, 0x3C6E9Bu, 0xD2780Fu, 0xFFFFFFu, 0xC8C0A0u, 0xFFDEA0u, 0x6A5E2Au,
-    0xB2941Eu, 0x0E0C04u,
+    0xB69A1Du, 0x060500u,
     0.92f, 0.86f, 0.66f, 0.9f, 1,
-    { F_LOC, F_LOC, F_LOC, F_LOC_CHAT, F_ICON, F_LOC },
-    AR_JIS,
+    { F_LOC, F_LOCM, F_LOC, F_LOC_CHAT, F_ICON, F_LOCM, F_LOCS },
+    AR_STD, /* W612: Dreiecke aus dem Zeichensatz der Disc (vorher AR_JIS) */
+    2, /* W612: Zeichenweg LoC-Menues */
 };
 
 /* ------------------------------------------------------------------ Farbschemata (W564b)
@@ -140,6 +154,9 @@ static void scheme_apply(ovs_theme_t *t, const ovs_theme_t *b, const ovs_scheme_
     } else if (sk == OVS_SKIN_SB) { /* Spielmenues: Titelbalken = Farbe x 0,71 (so zeichnet das Spiel), Auswahlrahmen [4] */
         unsigned head = c_mul(M, 0.71f);
         t->c_head = CR(head); t->c_line = CR(c_mul(M, 0.78f)); t->c_bracket = t->c_line; t->c_title = CR(M);
+        if (b->authentic == 2) { /* W612: Rahmen der LoC-Menues heller als der Balken (Messung MatchMaking-Menue) */
+            t->c_line = CR(c_mix(M, 0xFFFFFFu, 0.45f)); t->c_bracket = t->c_line;
+        }
         t->c_mark = CR(S); t->c_seltxt = CR(c_mix(M, 0xFFFFFFu, 0.35f)); t->c_accent = CR(M);
         t->rgb_accent = M; t->rgb_headbar = head; t->rgb_tab_act = c_mix(M, P, 0.75f); t->rgb_tab_hot = c_mix(M, P, 0.55f);
         t->rgb_tab_sel = c_mix(M, 0xFFFFFFu, 0.6f); t->rgb_rule = c_mul(M, 0.45f); t->rgb_info = c_mix(M, 0xFFFFFFu, 0.3f);

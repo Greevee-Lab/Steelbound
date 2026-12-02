@@ -33,6 +33,9 @@ typedef struct {
 void loc_smooth_rb_pre(uint32_t gtick);
 void loc_smooth_rb_post(uint32_t gtick, uint32_t cause, uint32_t ticks);
 void loc_smooth_tick(uint32_t gtick);
+/* W643 (#177): Lockstep-Tick (vor dem Feld-Warten wie loc_smooth_tick): nur Lage je VT veroeffentlichen, kein Versatz
+ * (any = 0, loc_smooth_get bleibt 0) - Weltanker der HUD-Marken (W394 li_hud_plain) fuer den Sicht-Vorgriff W613. */
+void loc_smooth_anchor_tick(uint32_t gtick);
 /* W387: Ende eines Neurechen-Ticks (Lagen-Historie auf den korrigierten Stand). */
 void loc_smooth_replay_tick(uint32_t gtick);
 /* W387: F3-Netz-Overlay: Modus (0 aus, 1 auto, 2 fest) und aktuelle Anzeige-Verzoegerung in ms. 1 = Wert vorhanden. */

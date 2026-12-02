@@ -12,7 +12,7 @@ The Windows program files in every official Steelbound release are signed:
 
 | File | What it is |
 |---|---|
-| `sb_launcher.exe` | launcher (setup, settings, controller setup, optional steelnet account, game start) |
+| `Steelbound.exe` | launcher (setup, settings, controller setup, optional steelnet account, game start) |
 | `sb_ldr.exe` | client loader |
 | `sb_emu.dll` | client core |
 

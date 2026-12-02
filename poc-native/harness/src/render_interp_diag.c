@@ -91,8 +91,8 @@ void ip_rh_inputs(const ip_list_t *B, int bi, const ip_list_t *A, int ai, float 
         hB = ip_rh_fnv(hB, v, sizeof v);
         hB = ip_rh_fnv(hB, o->mvp, sizeof o->mvp);
         if (o->kind != IP_DRAW) { continue; }
-        v[0] = o->flag; v[1] = o->why; v[2] = (unsigned)o->match; v[3] = (unsigned)o->rzb;
-        hM = ip_rh_fnv(hM, v, (o->rzb ? 4 : 3) * sizeof v[0]); /* W284: rzb nur wenn gesetzt (Pruefsumme sonst wie bisher) */
+        v[0] = o->flag; v[1] = o->why; v[2] = (unsigned)o->match;
+        hM = ip_rh_fnv(hM, v, 3 * sizeof v[0]);
         if (o->flag && o->match >= 0 && (unsigned)o->match < A->nops) {
             const ip_op_t *a = &A->ops[o->match];
             v[0] = a->vstart; v[1] = a->nv; v[2] = a->ib1; v[3] = a->nsv; v[4] = a->outhash;
@@ -117,15 +117,6 @@ void ip_rh_inputs(const ip_list_t *B, int bi, const ip_list_t *A, int ai, float 
     HLOG_I("INTERP rhash f=%u t=%.3f ctx=%d ops=%u lerp=%u hB=%08X hM=%08X hA=%08X hS=%08X", B->frame, (double)t,
            x->deferred, B->nops, nl, hB, hM, hA, hS);
 }
-
-/* W295 WORLD-REPROJ (interp_mode=reproj): je Liste Welt-Schatten-Eintrag, Tiefe, letzte Welt-Op; waehrend der
- * Vorbereitung am Swap: Teil-Wiedergaben bis zur letzten Welt-Op (ip_rp_prep, ip_rp_stop). */
-int ip_rp_we[IP_LISTS] = { -1, -1, -1, -1 }, ip_rp_wd[IP_LISTS] = { -1, -1, -1, -1 };
-unsigned ip_rp_last[IP_LISTS], ip_rp_ser[IP_LISTS];
-unsigned st_rp_skip[4]; /* W295 DIAG: Ticks ohne Reprojektion (kein Welt-RT, keine Tiefe, kein Durchgang, Ressourcen) */
-ID3D11RenderTargetView *ip_rp_idrtv; /* Welt-Schatten waehrend der Vorbereitung (ID-Durchgang: auf 0 loeschen) */
-int ip_rp_prep;      /* Vorbereitung am Swap: 1 = exakte Teil-Wiedergabe (Farbe/Tiefe), 2 = Draw-ID */
-unsigned ip_rp_stop; /* ... nur Ops 0..ip_rp_stop (bis zur letzten Welt-Op vor der Komposition) */
 
 /* W361 LOC-INTERP-CRASH: Sind die Schatten-Eintraege der Liste noch die beim Sichern? (Generation je Eintrag.)
  * Nach Entwurf nie verletzt (Verdraengung nur ohne lebende Sicherung, vorher ip_rt_quiesce); falls doch, bleiben
@@ -391,12 +382,12 @@ static float sd_rj_max[2], sd_rj_dy[2];
 static double sd_rj_sum[2];
 static double sd_maxs;
 /* DIAG(W410 LOC-GFX-JITTER): falsche Vertex-Partner ("Keile"). Fuer jeden gelerpten Welt-Draw (flag) wird je
- * Vertex k die Vortick-Lage c0_k (wie in der Wiedergabe: Vortick-Vertex bzw. Tick-N-Vertex bei rzb, Matrix N-1)
- * mit der Kamerabewegung D = M_A^-1 * M_B des Ziels (rz_cam, beste von bis zu 8) nach Tick N gebracht und mit
+ * Vertex k die Vortick-Lage c0_k (wie in der Wiedergabe: Vortick-Vertex, Matrix N-1)
+ * mit der Kamerabewegung D = VP_A^-1 * VP_B der Weltkamera (W618 ic_tick_cam) nach Tick N gebracht und mit
  * c1_k verglichen (Pixel). Ruhende Welt mit richtigem Partner: Fehler ~0. Ein falscher Partner (anderer Weltpunkt
  * je Vertex) zieht im Zwischenbild Dreiecke von der alten zur neuen Lage = Keil. Gezaehlt: Draws mit einem Vertex
  * > 8 px UND > 4x Median des Draws (starr bewegte Objekte wie VTs haben gleichmaessigen Fehler). Nur Diagnose. */
-static unsigned kd_ticks, kd_draws[IP_W_N], kd_bad[IP_W_N], kd_badrzb, kd_lines;
+static unsigned kd_ticks, kd_draws[IP_W_N], kd_bad[IP_W_N], kd_lines;
 static float kd_max[IP_W_N];
 static float *kd_e;
 static unsigned kd_ecap;
@@ -409,15 +400,14 @@ static void ip_wedge_diag(ip_list_t *A, float (*PA)[4], ip_list_t *B, float (*PB
 {
     double D[8][16];
     unsigned i, k;
-    rz_cam_pre(A, B);
     for (i = 0; i < B->nops; i++) {
         const ip_op_t *o = &B->ops[i];
         const ip_op_t *a = (o->match >= 0 && (unsigned)o->match < A->nops) ? &A->ops[o->match] : NULL;
         int nD, x, bestx = -1;
         float best = 1e30f, bmed = 0.0f;
         unsigned bkmax = 0, bnbad = 0, bnv = 0, w = o->why < IP_W_N ? o->why : 0;
-        if (o->kind != IP_DRAW || !o->cls || !o->flag || !a || (!o->rzb && a->nv != o->nv) || !o->nv) { continue; }
-        nD = rz_cam(A, B, o, D);
+        if (o->kind != IP_DRAW || !o->cls || !o->flag || !a || a->nv != o->nv || !o->nv) { continue; }
+        nD = ic_tick_cam(A, B, o->rtv, D[0]); /* W618: Kamera-Schritt der Welt aus den Listenkameras */
         if (!nD) { continue; }
         if (kd_ecap < o->nv * 2u) {
             float *ne = (float *)realloc(kd_e, (size_t)o->nv * 2u * sizeof *kd_e);
@@ -430,7 +420,7 @@ static void ip_wedge_diag(ip_list_t *A, float (*PA)[4], ip_list_t *B, float (*PB
             for (k = 0; k < o->nv; k++) {
                 float c0[4], c1[4], p[4], px1, py1, px0, py0, dx, dy, e;
                 int j;
-                ip_clip(o->rzb ? PB[o->vstart + k] : PA[a->vstart + k], IP_AMVP(o, a), c0);
+                ip_clip(PA[a->vstart + k], a->mvp, c0);
                 ip_clip(PB[o->vstart + k], o->mvp, c1);
                 if (c0[3] <= 1e-6f || c1[3] <= 1e-6f) { continue; }
                 px1 = (c1[0] / c1[3] * 0.5f + 0.5f) * o->vp.Width; py1 = (0.5f - c1[1] / c1[3] * 0.5f) * o->vp.Height;
@@ -458,21 +448,20 @@ static void ip_wedge_diag(ip_list_t *A, float (*PA)[4], ip_list_t *B, float (*PB
         kd_draws[w]++;
         if (bnbad) {
             kd_bad[w]++;
-            if (o->rzb) { kd_badrzb++; }
             if (best > kd_max[w]) { kd_max[w] = best; }
             if (kd_lines < (unsigned)g_cfg.seam_diag) {
                 kd_lines++;
-                HLOG_I("KEIL f=%u i=%u n=%u/%u %s rzb=%u m=%d raw=%s max=%.1fpx (Vertex %u) median=%.2fpx keil_vertices=%u/%u",
-                       B->frame, i, o->nv, a->nv, kIP_WHY[w], o->rzb, o->match, a->rawhash == o->rawhash ? "gleich" : "neu",
+                HLOG_I("KEIL f=%u i=%u n=%u/%u %s m=%d raw=%s max=%.1fpx (Vertex %u) median=%.2fpx keil_vertices=%u/%u",
+                       B->frame, i, o->nv, a->nv, kIP_WHY[w], o->match, a->rawhash == o->rawhash ? "gleich" : "neu",
                        (double)best, bkmax, (double)bmed, bnbad, bnv);
             }
         }
     }
     if (++kd_ticks >= 100u) {
-        HLOG_I("KEILSUM ticks=%u lerp=%u/%u(max %.1f) rawlerp=%u/%u(max %.1f) rt2dlerp=%u/%u davon_rzb=%u (keil/gepruefte Draws)",
+        HLOG_I("KEILSUM ticks=%u lerp=%u/%u(max %.1f) rawlerp=%u/%u(max %.1f) rt2dlerp=%u/%u (keil/gepruefte Draws)",
                kd_ticks, kd_bad[IP_W_LERP], kd_draws[IP_W_LERP], (double)kd_max[IP_W_LERP], kd_bad[IP_W_RAWLERP],
-               kd_draws[IP_W_RAWLERP], (double)kd_max[IP_W_RAWLERP], kd_bad[IP_W_RT2DLERP], kd_draws[IP_W_RT2DLERP], kd_badrzb);
-        kd_ticks = 0; kd_badrzb = 0;
+               kd_draws[IP_W_RAWLERP], (double)kd_max[IP_W_RAWLERP], kd_bad[IP_W_RT2DLERP], kd_draws[IP_W_RT2DLERP]);
+        kd_ticks = 0;
         memset(kd_draws, 0, sizeof kd_draws); memset(kd_bad, 0, sizeof kd_bad); memset(kd_max, 0, sizeof kd_max);
     }
 }
@@ -520,37 +509,27 @@ void ip_seam_diag(ip_list_t *A, int ai, ip_list_t *B, int bi)
             if (px < o->vp.TopLeftX || px > o->vp.TopLeftX + o->vp.Width || py < o->vp.TopLeftY || py > o->vp.TopLeftY + o->vp.Height) { continue; } /* nur sichtbare Ecken */
             memcpy(c, c1, sizeof c);
             c0[0] = c0[1] = c0[2] = 0.0f; c0[3] = -1.0f;
-            if (o->flag && a && (o->rzb || k < a->nv)) {
-                /* W429: wie der Zwischenbild-VS - echte w (interp_hlerp-Strom), homogener Lerp (Modus >= 2),
-                 * W224-Regel mit echter w, Bildsprung-Regel nur in den W237-Modi 1/2 */
+            if (o->flag && a && k < a->nv) {
+                /* W429: wie der Zwischenbild-VS - echte w (Strom 3/4), homogener Lerp (SB, interp_p2hom), W224-Regel mit echter w */
                 float hw0 = 1.0f, hw1 = 1.0f, ew0, ew1, h0[4], h1[4];
                 const int hl = sb_ip_hlerp();
                 int pre = 0;
-                ip_clip(o->rzb ? PB[o->vstart + k] : PA[a->vstart + k], IP_AMVP(o, a), c0);
-                if (hl && A->wb_ok && B->wb_ok && A->ipw && B->ipw && o->vstart + k < B->ipwcap &&
-                    (o->rzb || a->vstart + k < A->ipwcap)) {
+                ip_clip(PA[a->vstart + k], a->mvp, c0);
+                if (hl && A->wb_ok && B->wb_ok && A->ipw && B->ipw && o->vstart + k < B->ipwcap && a->vstart + k < A->ipwcap) {
                     hw1 = B->ipw[o->vstart + k];
-                    hw0 = o->rzb ? hw1 : A->ipw[a->vstart + k];
+                    hw0 = A->ipw[a->vstart + k];
                 }
                 ew0 = c0[3] * hw0; ew1 = c1[3] * hw1;
                 sew0 = ew0; sew1 = ew1;
                 memcpy(h0, c0, sizeof h0); memcpy(h1, c1, sizeof h1);
-                if (hl >= 2 && c0[3] == 1.0f && c1[3] == 1.0f) {
+                if (hl && c0[3] == 1.0f && c1[3] == 1.0f) {
                     pre = 1;
                     for (q = 0; q < 4; q++) { h0[q] *= hw0; h1[q] *= hw1; }
                 }
                 if (!(g_cfg.interp_eyefix && ew0 * ew1 <= 0.0f)) {
-                    int jmp = 0;
-                    if (g_cfg.interp_eyefix && hl && hl != 3 && ew0 > 0.0f && ew1 > 0.0f) {
-                        float nx0 = c0[0] / c0[3], ny0 = c0[1] / c0[3], nx1 = c1[0] / c1[3], ny1 = c1[1] / c1[3];
-                        jmp = fabsf(nx1 - nx0) > 0.5f * (1.0f + fmaxf(fabsf(nx0), fabsf(nx1))) ||
-                              fabsf(ny1 - ny0) > 0.5f * (1.0f + fmaxf(fabsf(ny0), fabsf(ny1)));
-                    }
-                    if (!jmp) {
-                        for (q = 0; q < 4; q++) { c[q] = (1.0f - T) * h0[q] + T * h1[q]; }
-                        if (pre && c[3] != 0.0f) { c[0] /= c[3]; c[1] /= c[3]; c[2] /= c[3]; c[3] = 1.0f; }
-                        lerp = 1;
-                    }
+                    for (q = 0; q < 4; q++) { c[q] = (1.0f - T) * h0[q] + T * h1[q]; }
+                    if (pre && c[3] != 0.0f) { c[0] /= c[3]; c[1] /= c[3]; c[2] /= c[3]; c[3] = 1.0f; }
+                    lerp = 1;
                 }
             }
             if (c[3] <= 1e-6f) { continue; }
@@ -561,7 +540,7 @@ void ip_seam_diag(ip_list_t *A, int ai, ip_list_t *B, int bi)
             sd_e[ne].nx = px; sd_e[ne].ny = py;
             sd_e[ne].tx = o->vp.TopLeftX + (c[0] / c[3] * 0.5f + 0.5f) * o->vp.Width;
             sd_e[ne].ty = o->vp.TopLeftY + (0.5f - c[1] / c[3] * 0.5f) * o->vp.Height;
-            if (lerp && !o->rzb && c0[3] > 1e-6f) {
+            if (lerp && c0[3] > 1e-6f) {
                 sd_e[ne].ax = o->vp.TopLeftX + (c0[0] / c0[3] * 0.5f + 0.5f) * o->vp.Width;
                 sd_e[ne].ay = o->vp.TopLeftY + (0.5f - c0[1] / c0[3] * 0.5f) * o->vp.Height;
             } else {
@@ -569,7 +548,6 @@ void ip_seam_diag(ip_list_t *A, int ai, ip_list_t *B, int bi)
             }
             sd_e[ne].why = (unsigned char)(o->why < IP_W_N ? o->why : 0);
             sd_e[ne].flag = (unsigned char)(lerp ? 1 : 0);
-            sd_e[ne].rzb = (unsigned char)(o->rzb != 0);
             sd_e[ne].rt = (unsigned char)r;
             sd_e[ne].ew0 = sew0; sd_e[ne].ew1 = sew1; sd_e[ne].k = k;
             ne++;
@@ -658,8 +636,8 @@ void ip_seam_diag(ip_list_t *A, int ai, ip_list_t *B, int bi)
                         memmove(&worst[x + 1], &worst[x], (2u - x) * sizeof worst[0]);
                         worst[x].s = best; worst[x].dy = bdy;
                         worst[x].i0 = sd_e[bx].op; worst[x].i1 = sd_e[by].op;
-                        worst[x].w0 = sd_e[bx].why | ((unsigned)sd_e[bx].flag << 8) | ((unsigned)sd_e[bx].rzb << 9);
-                        worst[x].w1 = sd_e[by].why | ((unsigned)sd_e[by].flag << 8) | ((unsigned)sd_e[by].rzb << 9);
+                        worst[x].w0 = sd_e[bx].why | ((unsigned)sd_e[bx].flag << 8);
+                        worst[x].w1 = sd_e[by].why | ((unsigned)sd_e[by].flag << 8);
                         worst[x].x = sd_e[bx].nx; worst[x].y = sd_e[bx].ny;
                         worst[x].e[0] = sd_e[bx].ew0; worst[x].e[1] = sd_e[bx].ew1; worst[x].k0 = sd_e[bx].k;
                         worst[x].e[2] = sd_e[by].ew0; worst[x].e[3] = sd_e[by].ew1; worst[x].k1 = sd_e[by].k;
@@ -679,10 +657,10 @@ void ip_seam_diag(ip_list_t *A, int ai, ip_list_t *B, int bi)
                B->frame, (double)T, gtick, gbad05, gbad2, tmax, gbadA);
         for (k = 0; k < 3 && worst[k].s > 0.0f; k++) {
             const ip_op_t *o0 = &B->ops[worst[k].i0], *o1 = &B->ops[worst[k].i1];
-            HLOG_I("SEAMW f=%u #%u s=%.2fpx dy=%.2f bei=%.1f,%.1f A: i=%u n=%u %s flag=%u rzb=%u m=%d | B: i=%u n=%u %s flag=%u rzb=%u m=%d",
+            HLOG_I("SEAMW f=%u #%u s=%.2fpx dy=%.2f bei=%.1f,%.1f A: i=%u n=%u %s flag=%u m=%d | B: i=%u n=%u %s flag=%u m=%d",
                    B->frame, k, (double)worst[k].s, (double)worst[k].dy, (double)worst[k].x, (double)worst[k].y,
-                   worst[k].i0, o0->nv, kIP_WHY[worst[k].w0 & 0xFF], (worst[k].w0 >> 8) & 1u, (worst[k].w0 >> 9) & 1u, o0->match,
-                   worst[k].i1, o1->nv, kIP_WHY[worst[k].w1 & 0xFF], (worst[k].w1 >> 8) & 1u, (worst[k].w1 >> 9) & 1u, o1->match);
+                   worst[k].i0, o0->nv, kIP_WHY[worst[k].w0 & 0xFF], (worst[k].w0 >> 8) & 1u, o0->match,
+                   worst[k].i1, o1->nv, kIP_WHY[worst[k].w1 & 0xFF], (worst[k].w1 >> 8) & 1u, o1->match);
             if (o0->exr == 1 && o0->exj >= 0 && (unsigned)o0->exj < B->nops) { /* W429 DIAG: ausloesender exakter Durchgang */
                 const ip_op_t *e = &B->ops[o0->exj];
                 HLOG_I("SEAMP f=%u i=%u -> j=%d %s m=%d n=%u p2w=%u gleiche_lage=%d", B->frame, worst[k].i0, o0->exj,
@@ -803,8 +781,8 @@ static void gd_poll(void)
             if (!gd_f) { gd_fail = 1; HLOG_W("IPGPU: %s nicht schreibbar", path); }
             else {
                 fprintf(gd_f, "ser,t,var,ms,nops,ndraw,nlerp,nrq,nclr,nverts,vb_mb,rqx_kb,nmap,ncb,slots,nrtv,nsrv,ring,vbg,qpc_s\n");
-                HLOG_I("IPGPU: Messung je Wiedergabe nach %s (ip_gdiag=%d, ip_ablate=%d, ip_cb_ring=%d, ip_vb_gpu=%d)", path,
-                       g_cfg.ip_gdiag, g_cfg.ip_ablate, g_cfg.ip_cb_ring, g_cfg.ip_vb_gpu);
+                HLOG_I("IPGPU: Messung je Wiedergabe nach %s (ip_gdiag=%d, ip_cb_ring=%d, ip_vb_gpu=%d)", path,
+                       g_cfg.ip_gdiag, g_cfg.ip_cb_ring, g_cfg.ip_vb_gpu);
             }
         }
         if (gd_f) {
@@ -956,11 +934,6 @@ void li_sh_dump(const ip_list_t *B, float t)
 
 void ip_stat_log(void)
 {
-    if (g_cfg.interp_mode == 1) { /* W295 WORLD-REPROJ */
-        if (g_cfg.reproj_diag >= 1) { HLOG_I("REPROJ ohne: welt=%u tiefe=%u durchgang=%u ressourcen=%u", st_rp_skip[0], st_rp_skip[1], st_rp_skip[2], st_rp_skip[3]); }
-        memset(st_rp_skip, 0, sizeof st_rp_skip);
-        sb_rp_stat_log();
-    }
     LONGLONG now = ip_now();
     double secs = ip_ms(st_t0, now) / 1000.0;
     if (secs <= 0.0) { secs = 1e-3; }
@@ -977,60 +950,13 @@ void ip_stat_log(void)
            st_verify - st_verify_bad, st_verify);
     HLOG_I("INTERP stat2: geo=%u (Geometrie-Partner, in lerp enthalten)", st_geo);
     if (!g_sba_loc) { /* W347 GHOST: RT-Selbstkopien (gesehen / als Op aufgezeichnet / mit Schatten / wiedergegeben) */
-        HLOG_I("INTERP selfcopy: gesehen=%ld ops=%ld schatten=%ld wiedergabe=%ld (interp_selfcopy=%d)",
-               li_cp_seen, li_cp_rec, li_cp_ok, li_cp_rep, g_cfg.interp_selfcopy);
+        HLOG_I("INTERP selfcopy: gesehen=%ld ops=%ld schatten=%ld wiedergabe=%ld",
+               li_cp_seen, li_cp_rec, li_cp_ok, li_cp_rep);
         li_cp_seen = li_cp_rec = li_cp_ok = li_cp_rep = 0;
-        HLOG_I("INTERP bbcam: gepaart=%u ohne_partner=%u ungeeignet=%u raster=%u zeit=%.2fms (interp_bbcam=%d, Billboards per Kamera-Schwerpunkt)",
-               st_bb_ok, st_bb_far, st_bb_no, st_bb_build, st_bb_ms, g_cfg.interp_bbcam);
-        st_bb_ok = st_bb_far = st_bb_no = st_bb_build = 0;
-        st_bb_ms = 0.0;
     }
     if (sb_ip_hlerp()) { /* FIX(W237) */
         HLOG_I("INTERP hlerp: ticks=%u fehl=%u draws=%u ersatz=%u (homogener Zwischenbild-Lerp, w-Puffer je Tick)",
                st_hw_up, st_hw_fail, st_hw_draws, st_hw_one);
-    }
-    if (g_cfg.interp_guard_diag) { /* DIAG(W265 LINE-GUARD) */
-        ip_gd_poll();
-        HLOG_I("INTERP guard: modus=%d maske=%d bilder=%u dreiecke=%llu treffer=%llu (%.4f%%) bilder_mit_treffer=%u max_je_bild=%u ohne_abfrage=%u",
-               g_cfg.interp_guard, g_cfg.interp_guard_diag, st_gd_frames, st_gd_tris, st_gd_hit,
-               st_gd_tris ? 100.0 * (double)st_gd_hit / (double)st_gd_tris : 0.0, st_gd_fhit, st_gd_max, st_gd_lost);
-    }
-    if (g_cfg.interp_zcons) { /* FIX(W251 INTERP-GROUND) */
-        HLOG_I("INTERP zcons: modus=%d relerp=%u ohne_partner=%u kamera_abw=%u ziele_ok=%u ticks_exakt=%u draws_exakt=%u (Tiefen-Konsistenz)",
-               g_cfg.interp_zcons, st_zc_rel, st_zc_nocand, st_zc_cam, st_zc_tgt, st_zc_ticks, st_zc_draws);
-    }
-    if (g_cfg.interp_rawzc) { /* FIX(W284 INTERP-RAWCHG) */
-        HLOG_I("INTERP rawzc: relerp_welt=%u relerp_versatz=%u ohne_versatz=%u kamera_abw=%u ohne_kamera=%u sonst=%u zeit=%.3fms(max %.3f, n=%u) (verschobene Eingangsdaten)",
-               st_rz_relw, st_rz_rel, st_rz_noofs, st_rz_cam, st_rz_nocam, st_rz_other,
-               st_rz_n ? st_rz_ms / st_rz_n : 0.0, st_rz_max, st_rz_n);
-        st_rz_ms = st_rz_max = 0.0; st_rz_n = 0;
-        if (g_cfg.interp_rawzc >= 2) {
-            HLOG_I("INTERP rawzc nomatch: relerp_welt=%u ohne_kandidat=%u kamera_abw=%u", st_rz_nm, st_rz_nmno, st_rz_nmcam);
-            st_rz_nm = st_rz_nmno = st_rz_nmcam = 0;
-        }
-        st_rz_relw = st_rz_rel = st_rz_noofs = st_rz_cam = st_rz_nocam = st_rz_other = 0;
-    }
-    if (g_cfg.interp_pair || g_cfg.interp_pair_diag) { /* W317 INTERP-PAIR */
-        HLOG_I("INTERP pair2: modus=%d ticks=%u menge=%u partner=%u vertex=%u ruhend=%u alt_frei=%u kamera=%u folge=%u geaendert=%u zeit=%.3fms(max %.3f; kamera+A %.3f, kandidaten %.3f, zuordnung %.3f)",
-               g_cfg.interp_pair, st_pr_ticks, st_pr_set, st_pr_pair, st_pr_raw, st_pr_still, st_pr_keep, st_pr_cam, st_pr_follow, st_pr_chg,
-               st_pr_ticks ? st_pr_ms / st_pr_ticks : 0.0, st_pr_max, st_pr_ticks ? st_pr_ms1 / st_pr_ticks : 0.0,
-               st_pr_ticks ? st_pr_ms2 / st_pr_ticks : 0.0, st_pr_ticks ? st_pr_ms3 / st_pr_ticks : 0.0);
-        if (g_cfg.interp_pair_diag) {
-            int c;
-            for (c = 0; c < PR_NC; c++) {
-                const unsigned *z = st_pz[c];
-                HLOG_I("INTERP pairz: klasse=%s ok=%u falsch=%u verpasst=%u neu=%u bewegt=%u exakt=%u statisch=%u",
-                       kPR_CLS[c], z[0], z[1], z[2], z[3], z[4], z[5], z[6]);
-            }
-            memset(st_pz, 0, sizeof st_pz);
-        }
-        st_pr_ticks = st_pr_set = st_pr_pair = st_pr_raw = st_pr_still = st_pr_keep = st_pr_cam = st_pr_follow = st_pr_chg = 0;
-        st_pr_ms = st_pr_max = st_pr_ms1 = st_pr_ms2 = st_pr_ms3 = 0.0;
-    }
-    if (g_cfg.interp_streak) { /* FIX(W294 LINE-STREAK) */
-        HLOG_I("INTERP streak: modus=%d rawlerp_versatz=%u davon_welt=%u kamera_abw=%u rawchg_ohne_tiefe=%u",
-               g_cfg.interp_streak, st_sk_rlofs, st_sk_rl, st_sk_rlcam, st_sk_nod);
-        st_sk_rlofs = st_sk_rl = st_sk_rlcam = st_sk_nod = 0;
     }
     if (g_cfg.interp_p2hom && !g_sba_loc) { /* FIX(W429) */
         HLOG_I("INTERP p2hom: hlerp=%d reject_gelerpt_3d=%u reject_gelerpt_p2=%u (gleiche Eingangsdaten, Bezugs-Vertices im Bild springen wenig)"
@@ -1043,10 +969,6 @@ void ip_stat_log(void)
         st_p2hom[0] = st_p2hom[1] = 0;
         memset(st_p2c, 0, sizeof st_p2c); memset(st_p2e, 0, sizeof st_p2e); memset(st_p2ok, 0, sizeof st_p2ok);
         memset(st_rr, 0, sizeof st_rr);
-    }
-    if (g_cfg.interp_p2rej) { /* OPTION(W406) */
-        HLOG_I("INTERP p2rej: gelerpt=%u (P2-Draws mit gleichen Eingangsdaten, sonst reject)", st_p2rej);
-        st_p2rej = 0;
     }
     if (g_cfg.interp_eyediag > 0) { /* DIAG(W224) */
         HLOG_I("INTERP eyesum: draws=%u verts=%u (w-Wechsel in zwischengerechneten Draws, eyefix=%d)",
@@ -1062,12 +984,8 @@ void ip_stat_log(void)
         st_p2x_draws = st_p2x_verts = st_p2x_hit = st_jmp_verts = st_jmp_fp = 0;
         memset(st_wwhy, 0, sizeof st_wwhy);
     }
-    HLOG_I("INTERP inst: multi=%u wrong=%u amb=%u pass=%u (interp_inst=%d interp_pass=%d)", st_imulti,
-           st_iwrong, st_iamb, st_ipass, g_cfg.interp_inst, g_cfg.interp_pass); /* POPIN (W91) */
-    if (g_cfg.interp_pass && g_cfg.interp_pass_exact > 0) { /* W273 */
-        HLOG_I("INTERP pass_exact: Fehltreffer der 16-Bit-Maske verworfen=%u", st_ipass_false);
-        st_ipass_false = 0;
-    }
+    HLOG_I("INTERP inst: multi=%u wrong=%u amb=%u pass=%u (interp_inst=%d)", st_imulti,
+           st_iwrong, st_iamb, st_ipass, g_cfg.interp_inst); /* POPIN (W91) */
     if (ip_rt_ok) { /* W126 RENDER-THREAD */
         HLOG_I("INTERP rt: auftraege=%u vorbereitet=%u nachgefordert=%u gewartet=%u verworfen=%u fehl=%u aufzeichnung=%.2fms(max %.2f, Render-Thread) spiel: holen=%.2fms ausfuehren=%.2fms je Bild",
                st_rt_n, st_rt_hit, st_rt_miss, st_rt_wait, st_rt_stale, st_rt_fail,

@@ -7,6 +7,7 @@
  * 1..63 = Mehrlagen-Paar mit Rundungsunterschied (Z-Fighting-Kandidat), groesser = andere Lage.
  * Zeilen LOCZFT pair (erste Kandidaten) und LOCZFT sum (alle 300 Spielbilder). */
 #include "render_int.h"
+#include "render_interp_cam.h" /* W656: icm_mul */
 #include "sb_profile.h" /* g_sba_loc */
 #include <math.h>
 
@@ -102,3 +103,100 @@ void zft_note(const im_vertex_t *v, unsigned n, const float *raw, unsigned strid
                g_present_no, g_zft_pairs, g_zft_eq, g_zft_le1, g_zft_le8, g_zft_le63, g_zft_far, g_zft_mix);
     }
 }
+
+/* ---------- W656 LOC-ZFIGHT (#192), loc_zft_diag Bit 8: Tiefenrauschen der Zeichenmatrizen im Zwischenbild ----------
+ * Je Welt-Draw mit Kamera-Abbildung (ic_mats: mvp * X * Y, X = D/E des Kamera-Modells, Y = Sicht-Korrektur C) die Tiefe der
+ * vier Bezugs-Vertices (pref, Objektraum) unter
+ *   exakt : mvp * X * Y in double (Bezug),
+ *   neu   : der gezeichneten Matrix (eine Rundung, icm_draw_mat),
+ *   alt   : der float-Kette bis W655 (mvp * X in float, dann * Y in float).
+ * Mass fuer Z-Fighting: Tiefenfehler als relativer Abstandsfehler dw/w = dz / (A - z) (z = A - B/w entlang des Sehstrahls,
+ * A = Grenzwert der Tiefe in der Ferne aus der Matrix). Zwei Flaechen im Abstand s kippen ab s/d < dw/w. Getrennt nach
+ * Entfernung in Nahebenen-Einheiten k = 1/(A - z): nah < 100, mittel 100..1000, fern >= 1000 (LoC Near 50: 5 000 / 50 000 Einheiten).
+ * Zeile LOCZFT zprec je 4000 Draws: je Klasse Punkte, Mittel und p99 in ppm (1e-6), alt gegen neu. */
+#define ZP_NB 96 /* Klassen 2^(b/4 - 10) ppm, b = 0..95: 0,001 .. ~16 000 ppm */
+static struct { unsigned n[3], h[3][2][ZP_NB]; double s[3][2]; } g_zp;
+static unsigned g_zp_draws;
+static SRWLOCK g_zp_lk = SRWLOCK_INIT;
+
+static void zp_f32mul(float r[16], const float a[16], const double *b)
+{
+    float bf[16];
+    int i, j;
+    for (i = 0; i < 16; i++) { bf[i] = (float)b[i]; }
+    for (i = 0; i < 4; i++) {
+        for (j = 0; j < 4; j++) {
+            r[i * 4 + j] = a[i * 4 + 0] * bf[0 * 4 + j] + a[i * 4 + 1] * bf[1 * 4 + j] + a[i * 4 + 2] * bf[2 * 4 + j] +
+                           a[i * 4 + 3] * bf[3 * 4 + j];
+        }
+    }
+}
+static double zp_zw(const double v[4], const double *M, const float *Mf)
+{
+    double z = 0.0, w = 0.0;
+    int k;
+    for (k = 0; k < 4; k++) {
+        const double mz = M ? M[k * 4 + 2] : (double)Mf[k * 4 + 2], mw = M ? M[k * 4 + 3] : (double)Mf[k * 4 + 3];
+        z += v[k] * mz; w += v[k] * mw;
+    }
+    return w > 1e-9 ? z / w : -1.0;
+}
+static int zp_bin(double ppm)
+{
+    int b = ppm > 0.0 ? (int)floor(4.0 * (log(ppm) / log(2.0) + 10.0)) : 0;
+    return b < 0 ? 0 : (b >= ZP_NB ? ZP_NB - 1 : b);
+}
+static double zp_p99(const unsigned *h, unsigned n)
+{
+    unsigned k, c = 0, lim = (unsigned)(0.99 * (double)n);
+    for (k = 0; k < (unsigned)ZP_NB; k++) { c += h[k]; if (c > lim) { return pow(2.0, (double)(k + 1) / 4.0 - 10.0); } }
+    return pow(2.0, (double)ZP_NB / 4.0 - 10.0);
+}
+
+void zft_prec_note(const float mvp[16], const double *X, const double *Y, const float drawn[16], const float pref[4][4])
+{
+    double ex[16], v[4], A;
+    float old[16], t1[16];
+    unsigned q, k;
+    int r, rb = 0;
+    if (!g_sba_loc || !(g_cfg.loc_zft_diag & 8) || (!X && !Y)) { return; }
+    for (k = 0; k < 16; k++) { ex[k] = (double)mvp[k]; }
+    if (X) { icm_mul(ex, ex, X); }
+    if (Y) { icm_mul(ex, ex, Y); }
+    for (r = 1; r < 3; r++) { if (fabs(ex[r * 4 + 3]) > fabs(ex[rb * 4 + 3])) { rb = r; } }
+    if (fabs(ex[rb * 4 + 3]) < 1e-12) { return; } /* ohne Perspektive kein Abstandsmass */
+    A = ex[rb * 4 + 2] / ex[rb * 4 + 3];
+    if (X) { zp_f32mul(t1, mvp, X); } else { memcpy(t1, mvp, sizeof t1); }
+    if (Y) { zp_f32mul(old, t1, Y); } else { memcpy(old, t1, sizeof old); }
+    AcquireSRWLockExclusive(&g_zp_lk);
+    for (q = 0; q < 4u; q++) {
+        double ze, g, d[2];
+        int j, c;
+        for (j = 0; j < 4; j++) { v[j] = (double)pref[q][j]; }
+        ze = zp_zw(v, ex, NULL);
+        g = A - ze;
+        if (!(ze > 0.0 && ze < 1.0) || !(g > 1e-9)) { continue; } /* nur sichtbare Tiefe vor der Fernebene */
+        c = (1.0 / g < 100.0) ? 0 : (1.0 / g < 1000.0 ? 1 : 2);
+        d[0] = fabs(zp_zw(v, NULL, old) - ze) / g * 1e6;
+        d[1] = fabs(zp_zw(v, NULL, drawn) - ze) / g * 1e6;
+        for (j = 0; j < 2; j++) { g_zp.h[c][j][zp_bin(d[j])]++; g_zp.s[c][j] += d[j]; }
+        g_zp.n[c]++;
+    }
+    if (++g_zp_draws >= 4000u) {
+        double mo[3], mn[3], po[3], pn[3];
+        int c;
+        for (c = 0; c < 3; c++) {
+            const double n = g_zp.n[c] ? (double)g_zp.n[c] : 1.0;
+            mo[c] = g_zp.s[c][0] / n; mn[c] = g_zp.s[c][1] / n;
+            po[c] = g_zp.n[c] ? zp_p99(g_zp.h[c][0], g_zp.n[c]) : 0.0; pn[c] = g_zp.n[c] ? zp_p99(g_zp.h[c][1], g_zp.n[c]) : 0.0;
+        }
+        HLOG_I("LOCZFT zprec Draws=%u | relativer Abstandsfehler ppm alt (float-Kette) -> neu (eine Rundung), Mittel/p99: "
+               "nah n=%u %.2f/%.2f -> %.2f/%.2f | mittel n=%u %.2f/%.2f -> %.2f/%.2f | fern n=%u %.2f/%.2f -> %.2f/%.2f",
+               g_zp_draws, g_zp.n[0], mo[0], po[0], mn[0], pn[0], g_zp.n[1], mo[1], po[1], mn[1], pn[1], g_zp.n[2], mo[2], po[2],
+               mn[2], pn[2]);
+        memset(&g_zp, 0, sizeof g_zp);
+        g_zp_draws = 0;
+    }
+    ReleaseSRWLockExclusive(&g_zp_lk);
+}
+

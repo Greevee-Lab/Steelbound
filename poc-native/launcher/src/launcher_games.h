@@ -132,6 +132,11 @@ int lgame_loc_rev(const char *loccfg);
 int lgame_loc_gfx_migrate(const char *loccfg);
 /* Marke setzen (jedes Speichern der LoC-Datei durch den Launcher). Datei fehlt: nicht anlegen (1). 0 = ok. */
 int lgame_loc_rev_mark(const char *loccfg);
+/* W599 LOC-ENH-MSAA: Einmal-Umstellung (Marke gfx_msaa_rev): Datei mit genau Enhanced/Vivid-Optik und ohne eigenen
+ * MSAA-Wert bekommt aa_msaa=4, sonst nur die Marke. 1 = MSAA gesetzt, 0 = nur Marke bzw. nichts, -1 = Schreibfehler.
+ * Idempotent. lgame_loc_msaa_mark: Marke beim Speichern mitschreiben (Datei fehlt: 1). */
+int lgame_loc_msaa_migrate(const char *loccfg);
+int lgame_loc_msaa_mark(const char *loccfg);
 
 /* W438 CTRL-RESET-040 (Nutzerentscheid 22.11.): In 0.4.0 wird die Steuerung einmalig fuer alle auf
  * "default_full" gestellt (START auf Backspace, Enter frei fuer den LoC-Chat). Markierung
@@ -146,7 +151,7 @@ int lgame_ctrl040_marked(const char *usercfg);
 int lgame_ctrl040_mark(const char *usercfg);
 /* Einmal-Reset: user.cfg fehlt (neue Installation) oder ist markiert -> 0, nichts geschrieben. Sonst
  * input_profile=default_full in user.cfg und, falls vorhanden, in loccfg (user_loc.cfg); danach die Markierung.
- * prev_sb/prev_loc: bisheriges Profil je Spiel ("" = Standard/Legacy bzw. LoC-Datei fehlt). Rueckgabe:
+ * prev_sb/prev_loc: bisheriges Profil je Spiel ("" = ohne Zeile bzw. LoC-Datei fehlt). Rueckgabe:
  * Bit 0 = SB umgestellt, Bit 1 = LoC umgestellt (je nur, wenn vorher ein anderes Profil galt), 0x100 =
  * nur markiert (galt schon default_full), -1 = Schreibfehler (keine Markierung, naechster Start versucht es
  * erneut). Idempotent; laeuft genau einmal je user.cfg. */

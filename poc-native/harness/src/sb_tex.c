@@ -24,6 +24,7 @@ void sb_ctx_reacquire(int r);
 #include <string.h>
 #include <stdlib.h>
 #include "sb_tex_budget.h" /* W383 LOC-GH-DATA (#60) */
+#include "render_retro.h" /* W666 SB-EXTRAS: sb_retro_tex */
 
 static ID3D11Device *g_tdev;
 static unsigned g_stage0_xptr;
@@ -45,10 +46,10 @@ typedef struct {
     unsigned lastuse; /* W63: letzter Zugriff (Get-Zaehler) fuer LRU */
     unsigned hfmt;    /* W63 tex_hdr_check: Format-Feld (+0xC) beim Upload */
     unsigned gets;    /* W63 tex_hdr_check: Gets je Eintrag (Refresh-Takt) */
-    unsigned lw_frame, lw_hash; /* W98 tex_lockwatch: letzter Pruef-Frame, Voll-Hash */
+    unsigned lw_frame, lw_hash; /* W98 Lock-Beobachtung: letzter Pruef-Frame, Voll-Hash */
     int relive; /* W118 REM-OVERLAY: neu hochladen (HD live an/aus), bleibt bis zum Erfolg */
-    int reuse;  /* FIX(WASH-TEX,W244) tex_reuse_inval: Block wiederverwendet -> neu laden, bleibt bis zum Erfolg */
-    int thr;    /* FIX(TEX-WHITE-UI,W307) tex_throttle_retry: noch nie hochgeladen, letzter Versuch an der Drossel gescheitert */
+    int reuse;  /* FIX(WASH-TEX,W244): Block wiederverwendet -> neu laden, bleibt bis zum Erfolg */
+    int thr;    /* FIX(TEX-WHITE-UI,W307): noch nie hochgeladen, letzter Versuch an der Drossel gescheitert */
     unsigned nnull; /* DIAG(TEX-WHITE-UI,W307): Gets ohne SRV in Folge (Log ab 90) */
     unsigned long long txh; /* PERF(W377) loc_text_cache: 64-Bit-Hash des zuletzt hochgeladenen Inhalts (0 = unbekannt) */
 } tex_entry_t;
@@ -130,7 +131,7 @@ static unsigned sb_tex_hostaddr_x(unsigned xptr, unsigned data)
     unsigned xl, cand, res = 0, old;
     g_vqm_addr = 0;
     if (!data) { return 0; }
-    if (!g_cfg.tex_inline_data || xptr < 0x10000u) { return sb_tex_hostaddr(data); }
+    if (xptr < 0x10000u) { return sb_tex_hostaddr(data); }
     xl = xptr & 0x0FFFFFFFu;
     cand = (xptr & 0xF0000000u) | (data & 0x0FFFFFFFu);
     if (data > xl && data - xl < 0x01000000u) {
@@ -445,8 +446,7 @@ int sb_tex_lockbits(unsigned xptr, unsigned *pitch, unsigned *bits,
         if (!tex_range_ok(data, row * (h / 4))) {
             return 0;
         }
-        if (g_cfg.tex_lock_guard && !(flags & TEX_D3DLOCK_READONLY) &&
-            !tex_range_writable(data, row * (h / 4))) {
+        if (!(flags & TEX_D3DLOCK_READONLY) && !tex_range_writable(data, row * (h / 4))) {
             lock_guard_note(xptr, data, row * (h / 4));
             return 0;
         }
@@ -464,8 +464,7 @@ int sb_tex_lockbits(unsigned xptr, unsigned *pitch, unsigned *bits,
             }
             return 0;
         }
-        if (g_cfg.tex_lock_guard && !(flags & TEX_D3DLOCK_READONLY) &&
-            !tex_range_writable(data, lpitch * h)) {
+        if (!(flags & TEX_D3DLOCK_READONLY) && !tex_range_writable(data, lpitch * h)) {
             lock_guard_note(xptr, data, lpitch * h);
             return 0;
         }
@@ -684,11 +683,11 @@ static ID3D11ShaderResourceView *tex_upload(unsigned xptr,
         last_ok = xptr;
     }
     if (g_present_no != up_frame) { up_frame = g_present_no; up_count = 0; }
-    /* FIX(LOC-GH-DATA,W383) tex_fmt_first: Versuche, die ohnehin am Format scheitern, belegen keinen
+    /* FIX(LOC-GH-DATA,W383): Versuche, die ohnehin am Format scheitern, belegen keinen
      * Drossel-Platz (sb_tex_budget.h; sonst frassen nie ladbare LoC-Bump-Karten das Budget, #60). */
     unsigned up_pf = 0, up_hfmt = 0;
     int up_fmt_ok = 1;
-    if (g_cfg.tex_fmt_first) {
+    {
         unsigned hdata = 0, hb = 0, hw = 0, hh = 0;
         DXGI_FORMAT hd;
         int rd = 1;
@@ -700,7 +699,7 @@ static ID3D11ShaderResourceView *tex_upload(unsigned xptr,
         }
         if (rd) { up_fmt_ok = hdata ? (tex_decode_fmt(up_hfmt, &hd, &hb, &hw, &hh) != 0) : 0; }
     }
-    if (!tex_budget_admit(up_fmt_ok, g_cfg.tex_fmt_first, &up_count,
+    if (!tex_budget_admit(up_fmt_ok, 1, &up_count,
                           g_cfg.tex_up_budget > 0 ? (unsigned)g_cfg.tex_up_budget : 12u, /* W307: tex_up_budget (DIAG, Standard 12) */
                           g_tex_pause_up != 0, &up_pf)) {
         if (up_pf == 4u) {
@@ -925,7 +924,7 @@ static ID3D11ShaderResourceView *tex_upload(unsigned xptr,
         if (nlev > maxlev) { nlev = maxlev; }
         if (nlev > 13u) { nlev = 13u; }
         memset(mbuf, 0, sizeof mbuf);
-        if (g_cfg.tex_mips && nlev > 1u) {
+        if (nlev > 1u) {
             for (lv = 0; lv < nlev; lv++) {
                 unsigned lw = (w >> lv) ? (w >> lv) : 1u, lh = (h >> lv) ? (h >> lv) : 1u;
                 total += (kind3 == 3) ? lw * lh * 4u : (kind3 == 4) ? lw * lh * 2u : ((lw + 3u) / 4u) * ((lh + 3u) / 4u) * blk;
@@ -996,7 +995,7 @@ static ID3D11ShaderResourceView *tex_upload(unsigned xptr,
     memset(&vd, 0, sizeof vd);
     vd.Format = dfmt;
     vd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-    vd.Texture2D.MipLevels = dd.MipLevels; /* FIX(TEXMIP,W84): 1 ohne tex_mips */
+    vd.Texture2D.MipLevels = dd.MipLevels; /* FIX(TEXMIP,W84) */
     hr = ID3D11Device_CreateShaderResourceView(g_tdev,
                                                (ID3D11Resource *)tex,
                                                &vd, &srv);
@@ -1284,7 +1283,7 @@ static void tex_dump_xp(unsigned xptr, unsigned data, unsigned w, unsigned h)
     HLOG_W("TEXDUMP W368: xptr=0x%X %ux%u pitch=%u f=%u alpha!=0: %u", xptr, w, h, pitch, g_present_no, nz);
 }
 
-/* FIX(STARTSEQ-BARS,W98) tex_lockwatch: Texturen, die das Spiel per
+/* FIX(STARTSEQ-BARS,W98): Texturen, die das Spiel per
  * D3DTexture_LockRect gesperrt hat, beschreibt es oft spaeter ueber den
  * behaltenen Zeiger weiter (Xbox: Unlock ist ein No-Op). Beispiel: der
  * Instrumenten-Atlas wird nur beim Missionsladen gesperrt (FUN_00093210,
@@ -1300,7 +1299,7 @@ extern unsigned g_present_no;
 void sb_tex_lockwatch_note(unsigned xptr)
 {
     int k;
-    if (!g_cfg.tex_lockwatch || !xptr) { return; }
+    if (!xptr) { return; }
     for (k = 0; k < g_lw_n; k++) { if (g_lw_xptr[k] == xptr) { return; } }
     if (g_lw_n < 64) {
         g_lw_xptr[g_lw_n++] = xptr;
@@ -1353,15 +1352,15 @@ void sb_tex_diag_info(unsigned xptr, char *buf, size_t n)
                 (cur && g_cache[i].lw_hash && cur != g_cache[i].lw_hash) ? " ALT" : "");
 }
 
-/* FIX(HUDFREEZE,W345) [render] tex_hud_guard=1: Die Cockpit-Anzeigen (Gang, Tacho, Lebens-
+/* FIX(HUDFREEZE,W345) [render]: Die Cockpit-Anzeigen (Gang, Tacho, Lebens-
  * und Waffenanzeige) rastert das Spiel per CPU in dauerhaft gesperrte Texturen (Lock einmal je
  * Load, FUN_00093210; Zeiger in [0x3B78FC]/[0x3B7D24]/[0x3B791C]/[0x3B7914]/[0x3B7900], BERICHT
- * W243). Aktuell bleiben sie nur ueber tex_lockwatch (W98) - faellt eine dieser Texturen aus der
+ * W243). Aktuell bleiben sie nur ueber die Lock-Beobachtung (W98) - faellt eine dieser Texturen aus der
  * Beobachtung (Release rc=0 einer frueheren Textur an derselben Kopfadresse, Liste voll, Lock vor
  * dem Wiederbeleben der Kopfadresse), sieht nur noch der Stichproben-Hash jedes 16. Get die Aenderungen
  * und trifft die Ziffern-/Balkenzeilen kaum: Anzeige steht. Je Bild werden die gerade gesetzten
  * Anzeige-Texturen deshalb wieder in die Beobachtung genommen (nur SB, nicht LoC). Sind sie schon
- * beobachtet (Normalfall), aendert sich nichts. tex_hud_guard=0 = alt. */
+ * beobachtet (Normalfall), aendert sich nichts. */
 static const unsigned g_hud_tex[5] = { 0x3B78FCu, 0x3B7D24u, 0x3B791Cu, 0x3B7914u, 0x3B7900u };
 static unsigned hud_ptr(unsigned eu_va)
 {
@@ -1383,7 +1382,6 @@ void sb_tex_hud_tick(void)
         }
         if (nd && ndrop++ < 16u) { HLOG_I("TEX lw-drop-test #%u: %u Anzeige-Texturen aus der Beobachtung (f=%u)", ndrop, nd, g_present_no); }
     }
-    if (!g_cfg.tex_hud_guard || !g_cfg.tex_lockwatch) { return; }
     for (i = 0; i < 5u; i++) {
         if (!(x = hud_ptr(g_hud_tex[i])) || lw_has(x)) { continue; }
         if (g_lw_n >= 64) { g_lw_xptr[--g_lw_n] = 0; g_lw_full++; } /* Platz fuer die Anzeige (juengster Eintrag geht) */
@@ -1403,8 +1401,8 @@ void sb_tex_hud_format(char *o, size_t cap)
     size_t u;
     if (!o || !cap) { return; }
     __try { mode = *(volatile unsigned *)(uintptr_t)SBA(0x354F3Cu); } __except (EXCEPTION_EXECUTE_HANDLER) { mode = 0; }
-    _snprintf_s(o, cap, _TRUNCATE, "cockpit displays (W345): mode=%u lockwatch=%d/64 forgotten=%u full=%u guard_added=%u guard=%d",
-                g_sba_loc ? 0u : mode, g_lw_n, g_lw_forgot, g_lw_full, g_lw_hudadd, g_cfg.tex_hud_guard);
+    _snprintf_s(o, cap, _TRUNCATE, "cockpit displays (W345): mode=%u lockwatch=%d/64 forgotten=%u full=%u guard_added=%u",
+                g_sba_loc ? 0u : mode, g_lw_n, g_lw_forgot, g_lw_full, g_lw_hudadd);
     if (g_sba_loc) { return; }
     /* W425 SUPPLY-HUD: Ansicht und Replay dazuschreiben. Ausserhalb der Cockpit-Ansicht (Vollbild/
      * Aussenkamera, eng=[0x3516DC]!=0, SPIELZUSTAENDE 24.2) zeichnet das Spiel die Anzeige-Texturen
@@ -1429,7 +1427,7 @@ void sb_tex_hud_format(char *o, size_t cap)
  * nur bei g_phud_meas; Pfad unveraendert. */
 long long g_phud_texq;
 unsigned g_phud_texn;
-/* FIX(WASH-TEX,W244) [render] tex_reuse_inval=1: Der Cache ist nach der Kopfadresse
+/* FIX(WASH-TEX,W244) [render]: Der Cache ist nach der Kopfadresse
  * (xptr) geschluesselt. Seit contig_reuse (W214) vergibt MmAllocateContiguousMemory(Ex)
  * freigegebene Bloecke wieder; das Spiel laedt Pakettexturen per ReadFile hinein
  * (FUN_0001A640/FUN_0001A7C0, nur Register, kein D3D-Release beim Freigeben ->
@@ -1447,7 +1445,7 @@ static volatile LONG g_tinv_pend;
 
 void sb_tex_note_reuse(unsigned va, unsigned len)
 {
-    if (!g_cfg.tex_reuse_inval || !len) { return; }
+    if (!len) { return; }
     hlock_enter(&g_tinv_lock);
     if (g_tinv_n < TEX_INV_N) {
         g_tinv_lo[g_tinv_n] = va & 0x0FFFFFFFu;
@@ -1599,7 +1597,7 @@ void sb_tex_iml_log(double secs)
     g_txm_mx = 0.0; memset(g_txm_mxp, 0, sizeof g_txm_mxp); g_txm_mx_sz = g_txm_mx_kind = 0;
 }
 unsigned g_lt_n;
-ID3D11ShaderResourceView *sb_tex_get(void)
+static ID3D11ShaderResourceView *sb_tex_get_meas(void)
 {
     extern volatile int g_phud_meas;
     LARGE_INTEGER a, b;
@@ -1648,6 +1646,9 @@ ID3D11ShaderResourceView *sb_tex_get(void)
     tex_null_watch(r);
     return r;
 }
+/* W666 SB-EXTRAS: im Retro-Look (fx_retro) Spieltexturen ab der Mip-Stufe mit Kante <= 128 px (render_retro.c);
+ * Look aus: SRV unveraendert. */
+ID3D11ShaderResourceView *sb_tex_get(void) { return sb_retro_tex(sb_tex_get_meas()); }
 static ID3D11ShaderResourceView *sb_tex_get_body(void)
 {
     int i;
@@ -1709,7 +1710,7 @@ static ID3D11ShaderResourceView *sb_tex_get_body(void)
             if (e->relive && data) { /* W118: HD live umgeschaltet (nur nach sb_tex_relive_all) */
                 goto reupload;
             }
-            if (e->thr && !e->srv && data && g_cfg.tex_throttle_retry) {
+            if (e->thr && !e->srv && data) {
                 /* FIX(TEX-WHITE-UI,W307): Erst-Upload scheiterte an der Drossel
                  * (12/Bild) -> beim naechsten Get erneut statt erst beim 16.
                  * Eintraege, die im selben Bild angelegt wurden, zaehlen ihre
@@ -1729,7 +1730,7 @@ static ID3D11ShaderResourceView *sb_tex_get_body(void)
                 was_reuse = 1;
                 goto reupload;
             }
-            if (g_cfg.tex_lockwatch && data && e->srv && e->size && e->lw_frame != g_present_no &&
+            if (data && e->srv && e->size && e->lw_frame != g_present_no &&
                 data == e->data && lw_has(e->xptr)) {
                 unsigned h;
                 TXM(TXM_LW, TEX_UNL(h = tex_full_hash(sb_tex_hostaddr_x(e->xptr, data), e->size)));
@@ -1808,9 +1809,9 @@ reupload:
                     {
                         e->hash = tex_data_hash(sb_tex_hostaddr_x(e->xptr, data), ts);
                     }
-                    /* W98 tex_lockwatch: Stand dieses Uploads merken (sonst
+                    /* W98 Lock-Beobachtung: Stand dieses Uploads merken (sonst
                      * ginge ein Schreiben bis zur naechsten Pruefung verloren). */
-                    e->lw_hash = (g_cfg.tex_lockwatch && lw_has(e->xptr)) ?
+                    e->lw_hash = lw_has(e->xptr) ?
                                      tex_full_hash(sb_tex_hostaddr_x(e->xptr, data), ts) : 0u;
                     e->lw_frame = g_present_no;
                     e->relive = 0; /* W118 */
@@ -1832,7 +1833,7 @@ reupload:
                     e->relive = 0; /* W118: nur die Drossel wiederholt, echte Fehler nicht */
                 }
                 if (!srv && was_reuse && g_up_fail == 2u) { e->reuse = 1; } /* W244: Drossel -> naechster Get */
-                e->thr = (!e->srv && g_up_fail == 2u) ? 1 : 0; /* W307 tex_throttle_retry */
+                e->thr = (!e->srv && g_up_fail == 2u) ? 1 : 0; /* W307 Drossel-Neuversuch */
                 g_get_why = e->srv ? 0u : (g_up_fail ? g_up_fail : 12u);
                 return e->srv;
             }
@@ -1868,7 +1869,7 @@ reupload:
         }
         g_cache[g_ncache].dirty = 0;
         g_cache[g_ncache].relive = 0; /* W118 */
-        g_cache[g_ncache].thr = (!srv && g_up_fail == 2u) ? 1 : 0; /* W307 tex_throttle_retry */
+        g_cache[g_ncache].thr = (!srv && g_up_fail == 2u) ? 1 : 0; /* W307 Drossel-Neuversuch */
         g_cache[g_ncache].nnull = 0; /* DIAG(W307) */
         g_cache[g_ncache].txh = 0; /* PERF(W377) */
         g_get_ent = g_ncache;
@@ -2166,7 +2167,7 @@ struct ID3D11ShaderResourceView *sb_tex_get_stage(unsigned stage, unsigned *w, u
     if (h) { *h = 0; }
     if (lin) { *lin = 0; }
     if (stage >= 4u) { return NULL; }
-    /* FIX(SHADE-BLOOM,W112, shade_texskip=1): Xbox-Tiefenformate (D24S8/F24S8/
+    /* FIX(SHADE-BLOOM,W112): Xbox-Tiefenformate (D24S8/F24S8/
      * D16/F16 swizzled 0x2A..0x2D, linear 0x2E..0x31; Schattenpuffer der
      * Welt-PS auf Stufe 1, LIN_F16 0x31) sind als Farbtextur nicht ladbar
      * ("TEX skip", fmt-decode). Ueber sb_tex_get legte jeder Abruf einen
@@ -2177,7 +2178,7 @@ struct ID3D11ShaderResourceView *sb_tex_get_stage(unsigned stage, unsigned *w, u
      * Boden flach 0,68 -> Monitor-Komposition weiss. Ergebnis wie bisher NULL
      * (T = 1, bzw. Tiefe ueber sb_rtt_depth_srv bei shade_shadow=1), nur ohne
      * Ladeversuch. Nur Shading-Pfad (shading=0 ruft diese Funktion nie). */
-    if (g_cfg.shade_texskip && g_stage_xp[stage]) {
+    if (g_stage_xp[stage]) {
         unsigned tf = 0;
         __try { tf = (*(volatile unsigned *)(uintptr_t)(g_stage_xp[stage] + 0xCu) >> 8) & 0xFFu; }
         __except (EXCEPTION_EXECUTE_HANDLER) { tf = 0; }

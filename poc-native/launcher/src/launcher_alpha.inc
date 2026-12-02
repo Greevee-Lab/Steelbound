@@ -7,9 +7,6 @@
  *  - Teststart: Mission + VT + Schwierigkeit direkt, frischer Testordner
  *    <Datenordner>\alpha_test\HDD(+_US), Start ueber do_start_ex mit
  *    Zusatz-Kette (nur dieser Start, user.cfg bleibt).
- *  - A/B-Schalter der Zwischenbild-Fixes (interp_zcons, interp_hlerp,
- *    interp_guard nur wenn der Client ihn kennt) in user.cfg; das ESC-Menue
- *    bietet sie nicht live an, sie gelten beim naechsten Start.
  *  - launcher_ui.cfg test_tools=0 blendet die Seite aus (W301; alte cfg mit
  *    alpha_tools=0 gelten weiter, ui_cfg_load_tools). Seitenname "tools",
  *    Alias "alpha" (--ui-shot/--page). */
@@ -19,18 +16,21 @@
 #define ID_AL_DIFF 1302
 #define ID_AL_SKIP 1303
 #define ID_AL_START 1304
-#define ID_AL_ZCONS 1305
-#define ID_AL_HLERP 1306
-#define ID_AL_GUARD 1307
 
 #define AL_Y1 (CY0 + 78)           /* Karte Teststart (W279: Kopf 12 px flacher) */
 #define AL_H1 226
-#define AL_Y2 (AL_Y1 + AL_H1 + 12) /* Karte A/B */
+#define AL_Y2 (AL_Y1 + AL_H1 + 12) /* Karte Problem reports */
 #define AL_LW 96                   /* Beschriftung links */
 #define AL_CW 230                  /* Auswahl */
 #define AL_C2 (CX0 + 364)          /* rechte Spalte */
 #define AL_W2 (CX0 + CW - 18 - AL_C2)
-#define AL_W1 (AL_C2 - 12 - CX0)   /* W279: A/B-Karte links, rechts "Problem reports" */
+#define AL_W1 (AL_C2 - 12 - CX0)
+/* W632: Karte Problem reports - SB unter dem Teststart, LoC (ohne Teststart) direkt unter dem Kopf */
+static int al_dg_y(void)
+{
+    return g_game == LGAME_LOC ? AL_Y1 : AL_Y2;
+}
+static void dg_paint_alpha(int y, int h); /* launcher_diag.inc */
 #define AL_SHOT_ROOT "D:\\Steelbound\\alpha_test" /* Bild: Beispielordner (kein Nutzerpfad) */
 
 static la_vtlist_t g_al_vt;
@@ -38,7 +38,6 @@ static char g_al_vt_key[2200];
 static int g_al_vt_valid;
 static int g_al_model[LA_VT_MAX + 2]; /* Combo-Index -> Modell (-1 = Vorgabe) */
 static int g_al_nmodel;
-static int g_al_guard = -1;  /* Client kennt interp_guard: -1 ungeprueft */
 
 
 /* Einstellungen der Oberflaeche (auch ungespeicherte Spielwahl). */
@@ -189,44 +188,6 @@ static int alpha_start(int dry, const la_sel_t *sel_in)
     return rc;
 }
 
-/* A/B-Schalter: Werte aus user.cfg (sonst sb_native.cfg, sonst Client-Standard). */
-static void alpha_ab_sync(void)
-{
-    char uc[1200], nc[1200];
-    uictl_t *g = ui_find(ID_AL_GUARD);
-    if (!ui_find(ID_AL_ZCONS)) {
-        return;
-    }
-    user_cfg_path(uc, sizeof uc);
-    _snprintf_s(nc, sizeof nc, _TRUNCATE, "%s\\sb_native.cfg", g_client_dir);
-    ui_set_checked(ID_AL_ZCONS, la_cfg_get_int(uc, nc, "interp_zcons", 1) != 0);
-    ui_set_checked(ID_AL_HLERP, la_cfg_get_int(uc, nc, "interp_hlerp", 0) != 0);
-    ui_set_checked(ID_AL_GUARD, la_cfg_get_int(uc, nc, "interp_guard", 0) != 0);
-    if (g_al_guard < 0) {
-        g_al_guard = la_client_knows_key(g_client_disp, "interp_guard");
-    }
-    if (g) { /* unbekannter Schluessel: Schalter nie zeigen (Seite ohne Platzhalter) */
-        g->page = (g_al_guard || strcmp(g_o.state, "alpha_demo") == 0) ? P_ALPHA : PG_DIALOG; /* Bild: --state alpha_demo */
-        ShowWindow(g->h, ui_visible_on(g, g_page) ? SW_SHOWNA : SW_HIDE);
-    }
-}
-
-static void alpha_ab_toggle(int id, const char *key)
-{
-    char uc[1200];
-    int on = !ui_checked(id);
-    user_cfg_path(uc, sizeof uc);
-    if (la_cfg_set(uc, key, on ? "1" : "0") != 0) {
-        set_status_k(LT("gui.alpha_ab_nowrite"), 2);
-        return;
-    }
-    game_cfg_path(LGAME_LOC, uc, sizeof uc); /* W402: Test-Tools sind global -> auch Line of Contact (falls Datei da) */
-    if (u8_GetFileAttributes(uc) != INVALID_FILE_ATTRIBUTES) {
-        (void)la_cfg_set(uc, key, on ? "1" : "0");
-    }
-    ui_set_checked(id, on);
-    set_status_k(LT("gui.alpha_ab_saved"), 1);
-}
 
 /* launcher_ui.cfg test_tools (Rueckfall alpha_tools): 0 = Seite + Navigation aus. */
 static void alpha_tools_apply(void)
@@ -244,7 +205,6 @@ static void alpha_tools_apply(void)
 void alpha_page_shown(void)
 {
     alpha_vt_refresh(0);
-    alpha_ab_sync();
     if (g_o.shot == 2 && strcmp(g_o.state, "alpha_demo") == 0) { /* Bild: Mission 05, VT 13 */
         int i;
         ComboBox_SetCurSel(ctl(ID_AL_MIS), 5);
@@ -270,6 +230,10 @@ void paint_alpha(void)
            DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     label1(F_SMALL, LT("gui.alpha_notice"), CX0 + 18, CY0 + 36, CW - 36, 20, C_WARN);
 
+    if (g_game == LGAME_LOC) { /* W632: Teststart (Mission + VT) nur SB - in LoC steht Problem reports oben */
+        dg_paint_alpha(al_dg_y(), CY0 + 496 - AL_Y2);
+        return;
+    }
     /* Teststart */
     card(CX0, AL_Y1, CW, AL_H1, LT("gui.alpha_start_card"));
     label1(F_TINY, LT("gui.alpha_start_txt"), CX0 + 18, AL_Y1 + 38, CW - 36, 16, C_DIM);
@@ -309,13 +273,7 @@ void paint_alpha(void)
     L_text(F_TINY, t, AL_C2, AL_Y1 + 152, AL_W2, 16, C_TEXT,
            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_PATH_ELLIPSIS);
 
-    /* A/B-Schalter */
-    card(CX0, AL_Y2, AL_W1, CY0 + 496 - AL_Y2, LT("gui.alpha_ab_card"));
-    label(F_TINY, LT("gui.alpha_ab_txt"), CX0 + 18, AL_Y2 + 38, AL_W1 - 36, 32, C_DIM);
-    if (!ui_visible_on(ui_find(ID_AL_GUARD), P_ALPHA)) { /* W279: Platz des Schalters interp_guard */
-        label(F_TINY, LT("gui.alpha_ab_std"), CX0 + 18, AL_Y2 + 138, AL_W1 - 36, 40, C_FAINT);
-    }
-    dg_paint_alpha(AL_Y2, CY0 + 496 - AL_Y2); /* W279 DIAG-CRASH: Karte "Problem reports" */
+    dg_paint_alpha(al_dg_y(), CY0 + 496 - AL_Y2); /* W279 DIAG-CRASH: Karte "Problem reports" */
 }
 
 static void alpha_fill_static(void)
@@ -347,24 +305,18 @@ static void alpha_fill_static(void)
 
 void alpha_build_controls(HWND w)
 {
-    /* Reihenfolge = Tab-Reihenfolge: links Mission/VT/Schwierigkeit, rechts
-     * Schalter + Start, darunter A/B */
+    /* Reihenfolge = Tab-Reihenfolge: links Mission/VT/Schwierigkeit, rechts Schalter + Start (W618: A/B-Schalter der
+     * Zwischenbild-Fixes entfernt - das Kamera-Modell hat keine Varianten mehr) */
     mk(w, K_COMBO, ID_AL_MIS, P_ALPHA, CX0 + 18 + AL_LW, AL_Y1 + 62, AL_CW, 30, "", 0);
     mk(w, K_COMBO, ID_AL_VT, P_ALPHA, CX0 + 18 + AL_LW, AL_Y1 + 100, AL_CW, 30, "", 0);
     mk(w, K_COMBO, ID_AL_DIFF, P_ALPHA, CX0 + 18 + AL_LW, AL_Y1 + 138, AL_CW, 30, "", 0);
     mk(w, K_TOGGLE, ID_AL_SKIP, P_ALPHA, AL_C2, AL_Y1 + 62, AL_W2, 28, LT("gui.alpha_skip"), 0);
     mk(w, K_ACCENT, ID_AL_START, P_ALPHA, AL_C2, AL_Y1 + 178, 170, 34, LT("gui.alpha_btn_start"), 0);
-    mk(w, K_TOGGLE, ID_AL_ZCONS, P_ALPHA, CX0 + 18, AL_Y2 + 74, AL_W1 - 36, 28,
-       LT("gui.alpha_ab_zcons"), 0);
-    mk(w, K_TOGGLE, ID_AL_HLERP, P_ALPHA, CX0 + 18, AL_Y2 + 106, AL_W1 - 36, 28,
-       LT("gui.alpha_ab_hlerp"), 0);
-    mk(w, K_TOGGLE, ID_AL_GUARD, P_ALPHA, CX0 + 18, AL_Y2 + 138, AL_W1 - 36, 28, LT("gui.alpha_ab_guard"), 0);
     alpha_fill_static();
     ui_set_checked(ID_AL_SKIP, 1);
     g_al_vt_valid = 0; /* VT-Liste beim Zeigen der Seite (Spiel steht dann fest) */
     g_al_nmodel = 0;
     alpha_vt_fill();
-    alpha_ab_sync();
     alpha_tools_apply();
 }
 
@@ -372,9 +324,6 @@ void alpha_relabel(void)
 {
     ui_settext(ctl(ID_AL_SKIP), LT("gui.alpha_skip"));
     ui_settext(ctl(ID_AL_START), LT("gui.alpha_btn_start"));
-    ui_settext(ctl(ID_AL_ZCONS), LT("gui.alpha_ab_zcons"));
-    ui_settext(ctl(ID_AL_HLERP), LT("gui.alpha_ab_hlerp"));
-    ui_settext(ctl(ID_AL_GUARD), LT("gui.alpha_ab_guard"));
     alpha_fill_static();
     alpha_vt_fill();
 }
@@ -397,15 +346,6 @@ static int alpha_on_command(int id, int code)
     case ID_AL_START:
         alpha_start(0, NULL);
         return 1;
-    case ID_AL_ZCONS:
-        alpha_ab_toggle(ID_AL_ZCONS, "interp_zcons");
-        return 1;
-    case ID_AL_HLERP:
-        alpha_ab_toggle(ID_AL_HLERP, "interp_hlerp");
-        return 1;
-    case ID_AL_GUARD:
-        alpha_ab_toggle(ID_AL_GUARD, "interp_guard");
-        return 1;
     }
     return 0;
 }
@@ -423,9 +363,9 @@ void alpha_gui_selftest(const char *client_override, int *pass, int *fail)
     g_o = o;
     if (gui_init(client_override) && gui_create(1)) {
         uictl_t *nav;
-        char t[200] = "", tmp[1024] = "", uc[1200], buf[2000];
+        char t[200] = "", tmp[1024] = "";
         la_sel_t s = { 5, 16, -1, 1 };
-        int z0, keep_busy = g_save_test_busy;
+        int keep_busy = g_save_test_busy;
         build_controls();
         ok = 1;
         nav = ui_find(ID_NAV0 + P_ALPHA);
@@ -484,39 +424,6 @@ void alpha_gui_selftest(const char *client_override, int *pass, int *fail)
                 ok = 0;
                 _snprintf_s(why, sizeof why, _TRUNCATE, "kein Start: rc %d/%d", r1, r2);
             }
-            set_status_k("", 0);
-        }
-        /* A/B-Schalter -> user.cfg (Testdatei) */
-        if (ok) {
-            FILE *f = NULL;
-            size_t n = 0;
-            u8_GetTempPath(tmp, sizeof tmp);
-            _snprintf_s(uc, sizeof uc, _TRUNCATE, "%sw272_user_%lu.cfg", tmp, GetCurrentProcessId());
-            u8_DeleteFile(uc);
-            strcpy_s(g_ucfg_test, sizeof g_ucfg_test, uc);
-            alpha_ab_sync();
-            z0 = ui_checked(ID_AL_ZCONS);
-            on_command(ID_AL_ZCONS, BN_CLICKED);
-            on_command(ID_AL_HLERP, BN_CLICKED);
-            if (u8_fopen_s(&f, uc, "r") == 0 && f) {
-                n = fread(buf, 1, sizeof buf - 1, f);
-                fclose(f);
-            }
-            buf[n] = '\0';
-            if (ui_checked(ID_AL_ZCONS) == z0 || !strstr(buf, z0 ? "interp_zcons=0" : "interp_zcons=1") ||
-                !strstr(buf, ui_checked(ID_AL_HLERP) ? "interp_hlerp=1" : "interp_hlerp=0") ||
-                g_status_kind != 1) {
-                ok = 0;
-                _snprintf_s(why, sizeof why, _TRUNCATE, "A/B '%.80s'", buf);
-            }
-            on_command(ID_AL_ZCONS, BN_CLICKED);
-            alpha_ab_sync();
-            if (ok && ui_checked(ID_AL_ZCONS) != z0) {
-                ok = 0;
-                strcpy_s(why, sizeof why, "A/B Rundweg");
-            }
-            u8_DeleteFile(uc);
-            g_ucfg_test[0] = '\0';
             set_status_k("", 0);
         }
         /* alpha_tools=0: Seite + Navigation weg, Strg+Tab ueberspringt sie */
@@ -581,8 +488,7 @@ void alpha_gui_selftest(const char *client_override, int *pass, int *fail)
                 RemoveDirectoryW(wd);
             }
         }
-        printf("     (W272 a: %d Elemente im Fenster, VT-Liste %d Modelle, Quelle %d, interp_guard %s)\n",
-               g_ui_n, g_al_vt.n, g_al_vt.src, g_al_guard > 0 ? "bekannt" : "unbekannt (Schalter aus)");
+        printf("     (W272 a: %d Elemente im Fenster, VT-Liste %d Modelle, Quelle %d)\n", g_ui_n, g_al_vt.n, g_al_vt.src);
         gui_teardown();
     } else {
         strcpy_s(why, sizeof why, "Fenster");

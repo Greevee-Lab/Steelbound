@@ -422,6 +422,35 @@ static void unit_tests(void)
     in.self = in.local = 0;
     lsarb_tk_step(&c, &st, &ov, &in, &o);
     LCHECK(o.mask_clear == 0u && st.n_spike == 1u, "neu: Rauswurf oder Spitze nicht gezaehlt");
+    { /* W643: Solo (ein Platz, allein) - Start-Vorlauf 5 auf lsolo 1 abbauen; zwei Plaetze allein (Mitspieler weg): nichts */
+        int t, drops = 0, reach = -1, npl;
+        for (npl = 1; npl <= 2; npl++) {
+            lsarb_cfg_default(&c);
+            lsarb_reset(&st, &c);
+            memset(&ov, 0, sizeof ov);
+            memset(&in, 0, sizeof in);
+            in.npl = npl;
+            in.mask = 1;
+            in.self = in.local = 0;
+            in.q[0] = 5;
+            drops = 0;
+            reach = -1;
+            for (t = 0; t < 200; t++) {
+                in.tick = 1000u + (u32)t;
+                lsarb_tk_step(&c, &st, &ov, &in, &o);
+                if (o.flags_or & LSARB_F_DROP) { in.q[0]--; drops++; }
+                LCHECK(!(o.flags_or & LSARB_F_EXTRA), "W643 Solo: kein Zusatzrahmen (npl %d, Tick %d)", npl, t);
+                if (in.q[0] == c.lsolo && reach < 0) reach = t;
+            }
+            if (npl == 1)
+                LCHECK(drops == 4 && in.q[0] == 1 && reach >= 0 && reach <= 4 * (c.fast_cd + 1) && st.n_solo == 4u,
+                       "W643 Solo: Vorlauf 5 -> 1 (drops %d, L %d, erreicht Tick %d)", drops, in.q[0], reach);
+            else
+                LCHECK(drops == 0 && in.q[0] == 5, "W643 zwei Plaetze allein: Vorlauf bleibt (drops %d)", drops);
+        }
+        lsarb_cfg_default(&c);
+        LCHECK(c.lsolo == 1 && lsarb_cfg_parse(&c, "lsolo=0") == 0 && c.lsolo == 0, "W643 lsolo Standard/Parse");
+    }
     unit_w577();
 }
 

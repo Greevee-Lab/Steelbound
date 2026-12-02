@@ -524,9 +524,9 @@ unsigned krnl_phys_to_virt(unsigned phys)
     if (!g_cfg.krnl_reg_cache || g_cfg.contig_diag) { return krnl_phys_to_virt_scan(phys, &alias); }
     gen = g_exreg_n + 1u;
     c = &g_krc_p2v[krc_slot(pm)];
-    if (c->gen == gen && c->key == pm && c->len == (unsigned)g_cfg.phys_exact) { return c->res; } /* PERF(PERF-M2,W174) */
+    if (c->gen == gen && c->key == pm) { return c->res; } /* PERF(PERF-M2,W174) */
     r = krnl_phys_to_virt_scan(phys, &alias);
-    if (!alias) { c->gen = gen; c->key = pm; c->res = r; c->len = (unsigned)g_cfg.phys_exact; }
+    if (!alias) { c->gen = gen; c->key = pm; c->res = r; }
     return r;
 }
 static unsigned krnl_phys_to_virt_scan(unsigned phys, int *alias)
@@ -558,10 +558,10 @@ static unsigned krnl_phys_to_virt_scan(unsigned phys, int *alias)
         if (nalias < 16u || g_cfg.contig_diag) {
             nalias++;
             HLOG_W("PHYSALIAS #%u: phys=0x%X erster Treffer=0x%X exakter Blockanfang=0x%X -> %s",
-                   nalias, phys, fm, ex, g_cfg.phys_exact ? "exakt" : "erster (alt)");
+                   nalias, phys, fm, ex, "exakt");
         }
     }
-    if (g_cfg.phys_exact && ex) { return ex; }
+    if (ex) { return ex; }
     return fm;
 }
 /* DIAG(FILM-WHITE,W177, contig_diag=1): Upload/Lock einer Textur scheiterte

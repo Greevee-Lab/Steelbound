@@ -27,7 +27,12 @@
 #include "sb_state.h" /* W232: sb_in_mission */
 #include "sb_texhealth.h" /* W315 */
 #include "render_loclook.h" /* W358 LOC-LOOK */
+#include "sb_remaster.h" /* W593 PACK-HUD-CRISP: sb_rem_srv_is_pack */
 #include "render_rq_exp.h" /* W383 LOC-GH-DATA (#62) */
+extern int g_fxr_bypass; /* W580 SB-FX: Vergleich (B) in render_fx_rem.c */
+int fxr_ab_noshadow(void); /* W589 TEST sbfx_ab */
+#include "render_aa.h" /* W592 EDGE-AA */
+int g_aa_a2c_draw; /* W592: dieser Draw nutzt Alpha-to-Coverage (render_im.c setzt den Blend-Zustand) */
 
 #define RQ_VS_MAX 96
 #define RQ_PS_MAX 96
@@ -43,6 +48,7 @@ typedef struct {
     unsigned char vreg[16];
     unsigned char cidx[RQV_NCONST];
     int tsrc[4];       /* v-Register, aus dem oTk direkt (MOV/ADD) kommt, sonst -1 */
+    unsigned short tgc[4][4]; /* W623 (#170): projektive Texgen oTk = DP4(v0, c..), Spiegel-Index je Komponente (rqv_texgen) */
     unsigned nc;
     ID3D11VertexShader *vs, *vsl;
     ID3D11InputLayout *lay, *layl;
@@ -60,6 +66,7 @@ typedef struct {
     unsigned handle;
     unsigned d[60];
     int ok;
+    int hq; /* W589: mit shadow_hq erzeugt (Umschalten -> neu erzeugen) */
     rqp_info_t info;
     ID3D11PixelShader *ps;
 } rq_psent_t;
@@ -293,6 +300,35 @@ static ID3D11SamplerState *rq_sampler(unsigned au, unsigned av)
     return g_rq_smp[au][av];
 }
 
+/* W580 SB-FX tex_aniso (Experimental, nur SB): wie rq_sampler, aber anisotrop (Stufe g_cfg.tex_aniso) fuer
+ * deckende 3D-Draws in Welt-RTs (Gelaende, Gebaeude, VTs). Die Mip-Wahl bleibt trilinear ohne Bias wie der
+ * Standardpfad; die Anisotropie schaerft nur flach angeschnittene Flaechen (Boden in der Ferne). */
+static ID3D11SamplerState *g_rq_asmp[4][6][6]; /* Stufe 2/4/8/16; nie freigegeben (Aufzeichnung haelt Zeiger) */
+static ID3D11SamplerState *rq_sampler_aniso(unsigned au, unsigned av)
+{
+    static const D3D11_TEXTURE_ADDRESS_MODE am[6] = {
+        D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE_ADDRESS_MIRROR,
+        D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_BORDER, D3D11_TEXTURE_ADDRESS_CLAMP };
+    unsigned li = g_cfg.tex_aniso >= 16 ? 3u : g_cfg.tex_aniso >= 8 ? 2u : g_cfg.tex_aniso >= 4 ? 1u : 0u;
+    if (au > 5u) { au = 0; }
+    if (av > 5u) { av = 0; }
+    if (!g_rq_asmp[li][au][av]) {
+        D3D11_SAMPLER_DESC sd;
+        memset(&sd, 0, sizeof sd);
+        sd.Filter = D3D11_FILTER_ANISOTROPIC;
+        sd.AddressU = am[au]; sd.AddressV = am[av]; sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.MaxAnisotropy = 2u << li;
+        sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+        sd.MaxLOD = D3D11_FLOAT32_MAX;
+        if (FAILED(ID3D11Device_CreateSamplerState(g_dev, &sd, &g_rq_asmp[li][au][av]))) {
+            g_rq_asmp[li][au][av] = NULL;
+            return NULL;
+        }
+        HLOG_I("SBFX: anisotroper Welt-Sampler %ux addr=%u/%u", sd.MaxAnisotropy, au, av);
+    }
+    return g_rq_asmp[li][au][av];
+}
+
 static unsigned rq_u32(unsigned a)
 {
     unsigned v = 0;
@@ -316,7 +352,7 @@ static unsigned rq_u32(unsigned a)
 static struct { unsigned key; int bias16; ID3D11SamplerState *s; } g_rq_lsmp[RQ_LSMP_N];
 static unsigned g_rq_lsmp_n;
 static int s_monq_3d; /* W539 MONITOR-Q: aktueller Draw ist deckende 3D-Geometrie (Blend aus; nicht 2D, nicht HUD-Ueberlagerung) */
-static ID3D11SamplerState *rq_sampler_loc(unsigned k)
+static ID3D11SamplerState *rq_sampler_loc(unsigned k, int pk)
 {
     static const D3D11_TEXTURE_ADDRESS_MODE am[6] = {
         D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE_ADDRESS_MIRROR,
@@ -348,7 +384,8 @@ static ID3D11SamplerState *rq_sampler_loc(unsigned k)
     if (mip > 2u) { mip = 2u; }
     if (maxmip > 15u) { maxmip = 15u; }
     if (an > 15u) { an = 15u; }
-    key = au | (av << 3) | (mag << 6) | (mnf << 8) | (mip << 10) | (maxmip << 12) | (an << 16);
+    rq_pack_texfilt(pk, &mag, &mnf, &mip, &maxmip, &b16); /* W593 PACK-HUD-CRISP: Pack-Ersatz linear + Mips */
+    key = au | (av << 3) | (mag << 6) | (mnf << 8) | (mip << 10) | (maxmip << 12) | (an << 16) | ((pk ? 1u : 0u) << 22);
     if (sb_monq_loc_aniso() && s_monq_3d && mnf >= 2u && mip >= 1u) {
         key |= 1u << 21; /* W539 MONITOR-Q: LoC-Welt (Backbuffer-Ziel, lineares MIN mit Mips) anisotrop 16x */
     }
@@ -586,6 +623,199 @@ static unsigned rq_fast_flags(void)
     }
 }
 
+/* W631 ESC-PRESET-FREEZE shade_prewarm: Jedes Shading-Programm (PS) traegt die Schatten-Variante shadow_hq (W589,
+ * PCSS-Zweig) in seiner Quelle. Wechselt sie zur Laufzeit (ESC-Preset Remastered <-> Original/Enhanced, Zeile
+ * Schatten-Qualitaet, Original-Taste), erzeugte der Render-Thread beim naechsten Auftreten JEDES Programm neu und
+ * uebersetzte es seriell mit voller Optimierung: bei kaltem Shader-Cache 11 Programme in 5,8 s (Mission 1) bzw.
+ * 21 in 7,3 s (Titel-Demo) - das Bild stand, der Ton (eigener Thread) lief weiter. Jetzt: beim Wechsel erzeugt der
+ * Render-Thread (einziger Aufrufer von rqp_hlsl) die Quellen aller bekannten Programme in der neuen Variante (zus.
+ * < 1 ms) und reicht fehlende Cache-Eintraege an einen Pool von Hilfs-Threads (gleiche Uebersetzung LEVEL3, Ergebnis
+ * bytegleich, nur frueher und parallel; laengste Quelle zuerst). Das ESC-Menue bleibt bedienbar (Pause-Schleife),
+ * wird es beim Schliessen noch nicht fertig, haelt das Overlay die Pause mit Hinweis kurz weiter (rq_ps_prewarm_busy,
+ * sb_overlay.c), statt ein stehendes Bild bei laufendem Ton zu zeigen. Fehlt danach (Menue ohne Pause, Zeitlimit)
+ * noch ein Programm: laeuft es gerade -> darauf warten (kuerzer als neu uebersetzen), wartet es noch -> der
+ * Render-Thread nimmt es selbst (alter Weg). Ohne Wechsel kein Code im Bildpfad (ein Vergleich je Present).
+ * (Gemessen: SKIP_OPTIMIZATION als Zwischenfassung war unter Last nicht schneller - 4-Stufen-PS 1,8 s.) */
+typedef struct rq_pw_job { struct rq_pw_job *next; char *src; size_t len; char path[MAX_PATH + 64]; int state; } rq_pw_job_t;
+enum { RQ_PW_WAIT, RQ_PW_RUN, RQ_PW_DONE, RQ_PW_SELF }; /* state */
+#define RQ_PW_THMAX 6
+static SRWLOCK rq_pw_lk = SRWLOCK_INIT;
+static CONDITION_VARIABLE rq_pw_cv = CONDITION_VARIABLE_INIT;
+static rq_pw_job_t *rq_pw_jobs;    /* alle Auftraege (fertige werden beim naechsten Wechsel freigegeben) */
+static HANDLE rq_pw_sem;
+static int rq_pw_nth;              /* gestartete Hilfs-Threads (-1 = Start gescheitert) */
+static volatile LONG rq_pw_open, rq_pw_done, rq_pw_fail, rq_pw_self, rq_pw_waits;
+static volatile LONGLONG rq_pw_q0, rq_pw_wait_q;
+static unsigned rq_pw_batch;
+static DWORD WINAPI rq_pw_main(LPVOID p)
+{
+    (void)p;
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    for (;;) {
+        rq_pw_job_t *j;
+        ID3DBlob *b = NULL;
+        int ok = 0;
+        WaitForSingleObject(rq_pw_sem, INFINITE);
+        AcquireSRWLockExclusive(&rq_pw_lk);
+        for (j = rq_pw_jobs; j && j->state != RQ_PW_WAIT; j = j->next) {}
+        if (j) { j->state = RQ_PW_RUN; }
+        ReleaseSRWLockExclusive(&rq_pw_lk);
+        if (!j) { continue; }
+        if (GetFileAttributesA(j->path) != INVALID_FILE_ATTRIBUTES) { ok = 1; }
+        else if (sb_im_compile(j->src, "ps_4_0", &b) && b) {
+            ok = 1;
+            (void)rq_cache_write(j->path, b);
+            b->lpVtbl->Release(b);
+        }
+        AcquireSRWLockExclusive(&rq_pw_lk);
+        j->state = RQ_PW_DONE;
+        ReleaseSRWLockExclusive(&rq_pw_lk);
+        WakeAllConditionVariable(&rq_pw_cv);
+        InterlockedIncrement(ok ? &rq_pw_done : &rq_pw_fail);
+        if (InterlockedDecrement(&rq_pw_open) == 0) {
+            LARGE_INTEGER f, q;
+            QueryPerformanceFrequency(&f);
+            QueryPerformanceCounter(&q);
+            HLOG_I("SHADE-PREWARM fertig #%u: %ld uebersetzt, %ld Fehler, %ld vom Render-Thread selbst, %ld Mal gewartet "
+                   "(%.0f ms), Wand %.0f ms", rq_pw_batch, (long)rq_pw_done, (long)rq_pw_fail, (long)rq_pw_self,
+                   (long)rq_pw_waits, (double)rq_pw_wait_q * 1000.0 / (double)f.QuadPart,
+                   (double)(q.QuadPart - rq_pw_q0) * 1000.0 / (double)f.QuadPart);
+        }
+    }
+}
+
+/* Render-Thread, Cache-Fehlschlag fuer path: 1 = ein Hilfs-Thread hat ihn inzwischen fertig (Cache erneut lesen),
+ * 0 = selbst uebersetzen (kein Auftrag; wartete noch -> selbst genommen; Warten > 10 s). */
+static int rq_pw_wait(const char *path)
+{
+    rq_pw_job_t *j;
+    int r = 0;
+    if (!rq_pw_jobs) { return 0; }
+    AcquireSRWLockExclusive(&rq_pw_lk);
+    for (j = rq_pw_jobs; j && strcmp(j->path, path) != 0; j = j->next) {}
+    if (j && j->state == RQ_PW_DONE) { r = 1; }
+    else if (j && j->state == RQ_PW_WAIT) {
+        j->state = RQ_PW_SELF;
+        InterlockedIncrement(&rq_pw_self);
+        if (InterlockedDecrement(&rq_pw_open) == 0) { HLOG_I("SHADE-PREWARM fertig #%u (Rest vom Render-Thread)", rq_pw_batch); }
+    } else if (j && j->state == RQ_PW_RUN) {
+        LARGE_INTEGER q0, q1;
+        int n = 0;
+        QueryPerformanceCounter(&q0);
+        while (j->state == RQ_PW_RUN && n++ < 20) { SleepConditionVariableSRW(&rq_pw_cv, &rq_pw_lk, 500, 0); }
+        QueryPerformanceCounter(&q1);
+        InterlockedIncrement(&rq_pw_waits);
+        rq_pw_wait_q += q1.QuadPart - q0.QuadPart;
+        r = j->state == RQ_PW_DONE;
+    }
+    ReleaseSRWLockExclusive(&rq_pw_lk);
+    return r;
+}
+
+/* Overlay (Render-Thread): 1 = Vorab-Uebersetzung laeuft noch (hoechstens 15 s nach dem Wechsel) -> Pause halten. */
+int rq_ps_prewarm_busy(void)
+{
+    LARGE_INTEGER f, q;
+    if (rq_pw_open <= 0) { return 0; }
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&q);
+    return q.QuadPart - rq_pw_q0 < 15 * f.QuadPart;
+}
+
+/* Fortschritt fuer den Hinweis: fertig/gesamt des laufenden Wechsels */
+void rq_ps_prewarm_progress(int *done, int *total)
+{
+    *done = (int)(rq_pw_done + rq_pw_fail + rq_pw_self);
+    *total = *done + (int)(rq_pw_open > 0 ? rq_pw_open : 0);
+}
+
+static void rq_pw_start(void)
+{
+    SYSTEM_INFO si;
+    int i, n;
+    if (rq_pw_nth) { return; }
+    GetSystemInfo(&si);
+    n = (int)si.dwNumberOfProcessors - 2;
+    if (n > RQ_PW_THMAX) { n = RQ_PW_THMAX; }
+    if (n < 1) { n = 1; }
+    rq_pw_sem = CreateSemaphoreA(NULL, 0, 0x7FFFFFFF, NULL);
+    if (!rq_pw_sem) { rq_pw_nth = -1; return; }
+    for (i = 0; i < n; i++) {
+        HANDLE t = CreateThread(NULL, 1u << 20, rq_pw_main, NULL, 0, NULL);
+        if (!t) { break; }
+        CloseHandle(t);
+        rq_pw_nth++;
+    }
+    if (!rq_pw_nth) { rq_pw_nth = -1; }
+}
+
+/* Render-Thread je Spiel-Present und Pausenbild: Wechsel der Schatten-Variante erkennen und vorab uebersetzen. */
+void rq_ps_prewarm_tick(void)
+{
+    static int last = -1;
+    static char src[96 * 1024];
+    int hq = g_cfg.shadow_hq > 0 || g_cfg.sbfx_ab, nm, hq0;
+    unsigned i, nq = 0, nc = 0, nf = 0;
+    LARGE_INTEGER f, q0, q1;
+    if (hq == last) { return; }
+    if (last < 0) { last = hq; return; }
+    last = hq;
+    if (!g_cfg.shade_prewarm || !g_cfg.shade_cache || !g_rqps_n) { return; }
+    rq_pw_start();
+    if (rq_pw_nth <= 0) { return; }
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&q0);
+    nm = g_rqp_nan_mark;
+    { extern int g_rqp_shadow_hq; hq0 = g_rqp_shadow_hq; g_rqp_shadow_hq = hq; }
+    g_rqp_nan_mark = g_cfg.shader_nan_mark;
+    AcquireSRWLockExclusive(&rq_pw_lk);
+    { /* fertige Auftraege frueherer Wechsel freigeben */
+        rq_pw_job_t **pp = &rq_pw_jobs;
+        while (*pp) {
+            rq_pw_job_t *j = *pp;
+            if (j->state == RQ_PW_DONE || j->state == RQ_PW_SELF) { *pp = j->next; free(j->src); free(j); }
+            else { pp = &j->next; }
+        }
+    }
+    ReleaseSRWLockExclusive(&rq_pw_lk);
+    rq_pw_batch++;
+    rq_pw_done = rq_pw_fail = rq_pw_self = rq_pw_waits = 0;
+    rq_pw_wait_q = 0;
+    rq_pw_q0 = q0.QuadPart;
+    for (i = 0; i < g_rqps_n; i++) {
+        rqp_info_t info;
+        char path[MAX_PATH + 64];
+        rq_pw_job_t *j, *k, **pp;
+        if (!g_rqps[i].ok || g_rqps[i].hq == hq) { continue; }
+        if (!rqp_hlsl(g_rqps[i].d, 0xF, src, sizeof src, &info) || !rq_cache_path(src, "ps_4_0", path, sizeof path)) {
+            nf++;
+            continue;
+        }
+        if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) { nc++; continue; }
+        j = (rq_pw_job_t *)calloc(1, sizeof *j);
+        if (!j || !(j->src = _strdup(src))) { free(j); nf++; continue; }
+        strcpy_s(j->path, sizeof j->path, path);
+        j->len = strlen(src);
+        AcquireSRWLockExclusive(&rq_pw_lk);
+        for (k = rq_pw_jobs; k && strcmp(k->path, path) != 0; k = k->next) {}
+        if (k) { free(j->src); free(j); j = NULL; } /* schon beauftragt (schneller Hin- und Rueckwechsel) */
+        else { /* laengste Quelle zuerst (laengste Uebersetzung bestimmt die Wartezeit) */
+            for (pp = &rq_pw_jobs; *pp && (*pp)->len >= j->len; pp = &(*pp)->next) {}
+            j->next = *pp; *pp = j;
+            InterlockedIncrement(&rq_pw_open);
+            nq++;
+        }
+        ReleaseSRWLockExclusive(&rq_pw_lk);
+        if (j) { ReleaseSemaphore(rq_pw_sem, 1, NULL); }
+    }
+    { extern int g_rqp_shadow_hq; g_rqp_shadow_hq = hq0; }
+    g_rqp_nan_mark = nm;
+    QueryPerformanceCounter(&q1);
+    HLOG_I("SHADE-PREWARM #%u: shadow_hq -> %d, %u Programme: %u schon im Cache, %u an %d Hilfs-Threads, %u ohne Quelle "
+           "(Quellen %.2f ms, f=%u)", rq_pw_batch, hq, g_rqps_n, nc, nq, rq_pw_nth, nf,
+           (double)(q1.QuadPart - q0.QuadPart) * 1000.0 / (double)f.QuadPart, g_present_no);
+}
+
 static int rq_compile_x(const char *src, const char *target, ID3DBlob **out)
 {
     char path[MAX_PATH + 64];
@@ -593,10 +823,12 @@ static int rq_compile_x(const char *src, const char *target, ID3DBlob **out)
     static int ncache_hit, ncache_new;
     if (g_cfg.shade_cache && rq_cache_path(src, target, path, sizeof path)) {
         HANDLE f;
+        int pw; /* W631: zweiter Versuch, wenn ein Vorab-Auftrag (shade_prewarm) inzwischen fertig ist */
         if (!cb) {
             HMODULE dc = LoadLibraryA("d3dcompiler_47.dll");
             if (dc) { cb = (rq_fn_createblob)GetProcAddress(dc, "D3DCreateBlob"); }
         }
+        for (pw = 0; pw < 2; pw++) {
         /* W139 PERF-WARM (warm_shaders): Blob aus dem Vorrat des Hilfs-Threads statt von der Platte */
         f = sb_warm_blob(path, cb, out) ? NULL : CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
         if (f != INVALID_HANDLE_VALUE) {
@@ -624,6 +856,8 @@ static int rq_compile_x(const char *src, const char *target, ID3DBlob **out)
                 return 1;
             }
             if (b) { b->lpVtbl->Release(b); }
+        }
+        if (pw || target[0] != 'p' || !rq_pw_wait(path)) { break; }
         }
         if (rq_fast_first_on()) { /* W371: schnelle Fassung jetzt, volle im Hilfs-Thread in den Cache */
             long long qf = rq_qpc();
@@ -658,17 +892,11 @@ static int rq_compile_x(const char *src, const char *target, ID3DBlob **out)
     return sb_im_compile(src, target, out);
 }
 
-/* Zwischenbild-Variante: 1 = Lerp, 2 = + W224 eyefix, | 4 = W237 echte Clip-w (Strom 3/4) fuer die
- * eyefix-Pruefung, | 8 = W237 homogener Lerp (interp_hlerp=2), | 16 = W265 Lagen fuer den Dreieck-Waechter (GS),
- * | 32 = W429 ohne W237-Bildsprung-Regel (hlerp-Modus 3: gleiche Regel je Vertex wie der 3D-Pass). */
-static int rq_guard_flag(void)
-{
-    return (g_cfg.interp_guard || g_cfg.interp_guard_diag) ? 16 : 0; /* FIX(W265 LINE-GUARD); DIAG zaehlt auch ohne Korrektur */
-}
+/* Zwischenbild-Variante (render_vshgen.c): 1 = Lerp, 2 = + W224 eyefix, | 4 = W237/W429 homogener Lerp mit echter Clip-w
+ * (Strom 3/4; SB mit interp_p2hom, sb_ip_hlerp). */
 static int rq_lerp_flags(void)
 {
-    const int hl = sb_ip_hlerp(); /* W429: wirksamer Modus (interp_p2hom) */
-    return (g_cfg.interp_eyefix ? 2 : 1) | (hl ? 4 : 0) | (hl >= 2 ? 8 : 0) | (hl == 3 ? 32 : 0) | rq_guard_flag();
+    return (g_cfg.interp_eyefix ? 2 : 1) | (sb_ip_hlerp() ? 4 : 0);
 }
 
 static int rq_mklayout(const rq_vsent_t *e, int lerp, ID3DBlob *b, ID3D11InputLayout **out, int raw)
@@ -804,8 +1032,8 @@ static int rq_raw_build(rq_vsent_t *e, unsigned handle, const unsigned *st, cons
         HLOG_W("SHADE-PERF: VS 0x%X Roh-Variante nicht uebersetzbar -> CPU-Packen", handle);
         return 0;
     }
-    /* W237: Roh-Variante bekam W224 (eyefix) nie; mit interp_hlerp gleiche Flags wie die gepackte, sonst alt (1) */
-    if (!rqv_hlsl_ex(&e->prog, sb_ip_hlerp() ? rq_lerp_flags() : (1 | rq_guard_flag()), &e->raw, src2, sizeof src2, cof, &nc)) {
+    /* W237: Roh-Variante bekam W224 (eyefix) nie; homogen (SB) gleiche Flags wie die gepackte, sonst alt (1) */
+    if (!rqv_hlsl_ex(&e->prog, sb_ip_hlerp() ? rq_lerp_flags() : 1, &e->raw, src2, sizeof src2, cof, &nc)) {
         return 0;
     }
     if (!rq_compile_vs2(src, src2, &b, &bl, &fail1)) { /* W318 shade_par_compile */
@@ -814,7 +1042,7 @@ static int rq_raw_build(rq_vsent_t *e, unsigned handle, const unsigned *st, cons
     }
     if (FAILED(sb_warm_create_vs(b->lpVtbl->GetBufferPointer(b), b->lpVtbl->GetBufferSize(b), &e->vsr)) ||
         FAILED(sb_warm_create_vs(bl->lpVtbl->GetBufferPointer(bl), bl->lpVtbl->GetBufferSize(bl), &e->vsrl)) ||
-        !rq_mklayout(e, 0, b, &e->layr, 1) || !rq_mklayout(e, sb_ip_hlerp() ? rq_lerp_flags() : (1 | rq_guard_flag()), bl, &e->layrl, 1)) {
+        !rq_mklayout(e, 0, b, &e->layr, 1) || !rq_mklayout(e, sb_ip_hlerp() ? rq_lerp_flags() : 1, bl, &e->layrl, 1)) {
         b->lpVtbl->Release(b); bl->lpVtbl->Release(bl);
         rq_raw_release(e);
         e->rawsig = sig; e->rawok = -1;
@@ -945,6 +1173,7 @@ static rq_vsent_t *rq_vs_get_slow0(unsigned handle)
                 e->tsrc[a - 9u] = (!o->omux && (o->mac == 1 || o->mac == 3) && o->in[0].mux == 2) ? (int)o->vin : -1;
             }
         }
+        (void)rqv_texgen(&e->prog, e->tgc); /* W623: Schattenmatrix fuer die Zwischenbilder (render_interp_audit.c) */
     }
     if (!rqv_hlsl(&e->prog, 0, src, sizeof src, e->cidx, &e->nc)) {
         HLOG_W("RENDER-QA: VS 0x%X Uebersetzung fehlgeschlagen", handle);
@@ -996,7 +1225,7 @@ static rq_psent_t *rq_ps_get_slow0(unsigned handle)
     } __except (EXCEPTION_EXECUTE_HANDLER) { return NULL; }
     for (i = 0; i < g_rqps_n; i++) {
         if (g_rqps[i].handle == handle) {
-            if (!memcmp(g_rqps[i].d, d, sizeof d)) { return g_rqps[i].ok ? &g_rqps[i] : NULL; }
+            if (!memcmp(g_rqps[i].d, d, sizeof d) && g_rqps[i].hq == (g_cfg.shadow_hq > 0 || g_cfg.sbfx_ab)) { return g_rqps[i].ok ? &g_rqps[i] : NULL; }
             e = &g_rqps[i];
             break;
         }
@@ -1012,6 +1241,7 @@ static rq_psent_t *rq_ps_get_slow0(unsigned handle)
     memcpy(e->d, d, sizeof d);
     { long long qg = rq_qpc(); int okg; g_shz_n++; /* DIAG(PERF-BENCH,W137) */
       g_rqp_nan_mark = g_cfg.shader_nan_mark; /* W302 DIAG */
+      { extern int g_rqp_shadow_hq; g_rqp_shadow_hq = e->hq = (g_cfg.shadow_hq > 0 || g_cfg.sbfx_ab); } /* W589 SB-FX2 (TEST sbfx_ab: immer erzeugen) */
       okg = rqp_hlsl(d, 0xF, src, sizeof src, &e->info);
       g_shz_gen += rq_qpc() - qg;
       if (g_sba_loc && g_cfg.loc_psdump) { loc_render_dump_ps(handle, d, 60u, okg ? src : NULL); } /* W285 DIAG(LOC-RENDER) */
@@ -1603,6 +1833,26 @@ int rq_bind(ID3D11ShaderResourceView *srv0, int rhw)
             memcpy(&vblk[k * 4u], (const void *)(uintptr_t)(RQ_VMIRROR + (unsigned)g_rq_vse->cidx[k] * 16u), 16);
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) { g_rq_active = 0; g_rq_why = 9u; return 0; }
+    { /* W617/W619 Kamera-Modell R4: wo liegen c98..c101 (WorldViewProj des Spiels) im Fenster? (Zwischenbilder, render_interp_audit.c) */
+        memset(g_rq_rec.cm_slot, 0xFF, sizeof g_rq_rec.cm_slot);
+        for (k = 0; k < g_rq_vse->nc && k < 255u; k++) {
+            const unsigned c = (unsigned)g_rq_vse->cidx[k];
+            if (c >= 98u && c <= 101u) { g_rq_rec.cm_slot[c - 98u] = (unsigned char)k; }
+        }
+    }
+    { /* W623 (#170): Fenster-Index der Texgen-Spalten (Schattenmatrix der Empfaenger, Zwischenbilder) */
+        unsigned s, q;
+        memset(g_rq_rec.tg_slot, 0xFF, sizeof g_rq_rec.tg_slot);
+        for (s = 0; s < 4u; s++) {
+            for (q = 0; q < 4u; q++) {
+                const unsigned c = g_rq_vse->tgc[s][q];
+                if (c >= RQV_NCONST) { continue; }
+                for (k = 0; k < g_rq_vse->nc && k < 255u; k++) {
+                    if ((unsigned)g_rq_vse->cidx[k] == c) { g_rq_rec.tg_slot[s][q] = (unsigned char)k; break; }
+                }
+            }
+        }
+    }
     /* Nebel: XDK-Lazy-Fog (0x213340) */
     {
         float *fg = &vblk[g_rq_vse->nc * 4u];
@@ -1685,7 +1935,8 @@ int rq_bind(ID3D11ShaderResourceView *srv0, int rhw)
         } else if (mask & 4u) {
             /* DIAG(SHADOWBUF,W127) shadow_ab=1: im Screenshot-Bild ohne Schattenvergleich
              * (T1 = 1 wie shade_shadow=0, Tiefenpass laeuft weiter), Partnerbild +1 mit. */
-            if (g_cfg.shade_shadow && !((g_cfg.shadow_ab || g_cfg.shfx_ab == 5 || g_cfg.shfx_ab == 7) && rq_ab_base())) { /* W471: Quartett A */ /* W131: Preset-Tripel A = Original */ /* RENDER-QA3 (W100): Schattenpuffer? */
+            if (g_cfg.shade_shadow && !((g_cfg.shadow_ab || g_cfg.shfx_ab == 5 || g_cfg.shfx_ab == 7) && rq_ab_base()) &&
+                !(g_cfg.sbfx_ab && fxr_ab_noshadow())) { /* TEST(W589) sbfx_ab: Schatten nur in den Schatten-Phasen */ /* W471: Quartett A */ /* W131: Preset-Tripel A = Original */ /* RENDER-QA3 (W100): Schattenpuffer? */
                 unsigned sxp[4], snn[4];
                 float zs = 0.0f;
                 sb_tex_stages(sxp, snn);
@@ -1787,7 +2038,7 @@ int rq_bind(ID3D11ShaderResourceView *srv0, int rhw)
             /* FIX(SHADE-FX,W121): Korn-Wash der Monitore (render_mfx, swizzled,
              * WRAP) adressiert normiert - wie g_mfx_nonorm im alten Pfad; die
              * Texel-Skala 1/128 machte aus dem Korn einen glatten Schleier. */
-            int mfx_norm = (k == 0u && g_mfx_nonorm && g_cfg.shade_mfx && !isrt);
+            int mfx_norm = (k == 0u && g_mfx_nonorm && !isrt);
             int rtscale = isrt;
             if (g_sba_loc && isrt && g_cfg.loc_rtuv) { /* W285: LoC sampelt RTs auch normiert (UV 0..1) -> Skala nur bei Texel-UV */
                 if (g_rq_tmax[k] < 0.0f) { g_rq_tmax[k] = rq_raw_tmax(k); }
@@ -1830,26 +2081,61 @@ int rq_bind(ID3D11ShaderResourceView *srv0, int rhw)
             sb_render_blend_state(&bon, &bs, &bd);
             s_monq_3d = g_rq_kind == 0u && !rhw && !bon;
         }
-        g_rq_rec.smp[k] = (g_sba_loc && g_cfg.loc_texfilt && rq_loc_tf_gate(k)) ? rq_sampler_loc(k) /* W358 LOC-LOOK */
+        g_rq_rec.smp[k] = (g_sba_loc && g_cfg.loc_texfilt && rq_loc_tf_gate(k))
+                        ? rq_sampler_loc(k, g_cfg.pack_texfilt && sb_rem_srv_is_pack(s)) /* W358 LOC-LOOK, W593 */
                         : rq_sampler(rq_u32(SBA(0x21A8B0u) + (k * 32u + 0u) * 4u),
                                      rq_u32(SBA(0x21A8B0u) + (k * 32u + 1u) * 4u));
+        if (g_cfg.tex_aniso && !g_sba_loc && !rhw && rtt_active() && !g_fxr_bypass && rq_in_mission() &&
+            !rq_stage_is_rt(k)) { /* W580 SB-FX: deckende 3D-Draws in Welt-RTs anisotrop */
+            unsigned bon = 0, bs = 0, bd = 0;
+            sb_render_blend_state(&bon, &bs, &bd);
+            if (!bon) {
+                ID3D11SamplerState *as = rq_sampler_aniso(rq_u32(SBA(0x21A8B0u) + (k * 32u + 0u) * 4u),
+                                                          rq_u32(SBA(0x21A8B0u) + (k * 32u + 1u) * 4u));
+                if (as) { g_rq_rec.smp[k] = as; }
+            }
+        }
     }
     {   /* RENDER-QA3 (W100): pflags = Alpha-Test (x Funktion, y Ref), ALPHAKILL-
          * Maske der Stufen 0..3 (z), DIAG-Term (w); als uint (asuint im PS).
-         * Gleiche Schalter/Quellen wie der alte Pfad: fx_alphatest (W90, NV-
+         * Gleiche Quellen wie der alte Pfad: Alpha-Test (W90, NV-
          * Spiegel 0x300/0x33C/0x340), fx_alphakill (W98, Deferred-TSS
          * 0x21A8B0 + (k*32 + 11)*4 Bit 2, RT-Texturen ausgenommen). */
         unsigned *pf = (unsigned *)&pblk[23u * 4u];
         pf[0] = pf[1] = pf[2] = pf[3] = 0u;
-        if (g_cfg.fx_alphatest && fx_nv(0x300u, 0u)) {
+        if (fx_nv(0x300u, 0u)) {
             unsigned af = fx_nv(0x33Cu, 0x207u) & 0xFFFFu;
             if (af >= 0x200u && af <= 0x206u) { pf[0] = af - 0x1FFu; pf[1] = fx_nv(0x340u, 0u) & 0xFFu; }
+        }
+        g_aa_a2c_draw = 0;
+        if (g_aa_on && (pf[0] == 5u || pf[0] == 7u) && g_cfg.aa_a2c && aa_samples()) {
+            /* W592 EDGE-AA: Alpha-Test GREATER/GEQUAL ohne Mischen in ein MSAA-Ziel -> Alpha-to-Coverage: der PS schaerft
+             * Alpha um die Schwelle (Bit 8 von pflags.x) statt zu verwerfen, die Abdeckung je Sample glaettet die Kante. */
+            unsigned bon = 0, bsx = 0, bdx = 0;
+            sb_render_blend_state(&bon, &bsx, &bdx);
+            if (!bon && aa_twin_on(rtt_cur_rtv())) { pf[0] |= 0x100u; g_aa_a2c_draw = 1; }
+            if (g_cfg.aa_diag) { aa_diag_at(bon ? 1 : g_aa_a2c_draw ? 3 : 2); }
+        } else if (g_aa_on && g_cfg.aa_diag && pf[0]) {
+            aa_diag_at(pf[0] >= 8u ? 0 : 4 + (int)pf[0]); /* DIAG(W592): andere Alpha-Test-Funktion */
         }
         if (g_cfg.fx_alphakill && (g_cfg.fx_alphakill >= 2 || rq_in_mission())) {
             for (k = 0; k < 4u; k++) {
                 if (g_rq_rec.srv[k] && (rq_u32(SBA(0x21A8B0u) + (k * 32u + 11u) * 4u) & 4u) && !rq_stage_is_rt(k)) {
                     pf[2] |= 1u << k;
                 }
+            }
+            if (g_aa_on && (pf[2] & 15u) && (g_cfg.aa_diag || (g_cfg.aa_a2c && aa_samples()))) {
+                /* W592 EDGE-AA: ausgestanzte Texturen laufen in SB/LoC ueber ALPHAKILL (Texel-Alpha 0 -> verwerfen), nicht ueber
+                 * den Alpha-Test. Ohne Mischen in ein MSAA-Ziel -> Alpha-to-Coverage: der PS bildet die Abdeckung aus der
+                 * Alpha-Kante der Textur (pflags.x Bit 9) statt hart zu verwerfen. DIAG: 9 gemischt, 11 ohne, 12 A2C. */
+                unsigned bon = 0, bsx = 0, bdx = 0;
+                sb_render_blend_state(&bon, &bsx, &bdx);
+                if (!bon && g_cfg.aa_a2c && aa_samples() && ((pf[0] & 0xFFu) == 0u || (pf[0] & 0x100u)) &&
+                    aa_twin_on(rtt_cur_rtv())) {
+                    pf[0] |= 0x200u;
+                    g_aa_a2c_draw = 1;
+                }
+                if (g_cfg.aa_diag) { aa_diag_at(bon ? 9 : g_aa_a2c_draw ? 12 : 11); }
             }
         }
         if (g_cfg.shade_shadow) {
@@ -1888,7 +2174,7 @@ int rq_bind(ID3D11ShaderResourceView *srv0, int rhw)
          * ebenfalls einen Nebel-Final-Combiner, zeichnet aber mit FOGENABLE=0 (W121_h4). */
         int is3d = g_rq_kind == 0u && !rhw, fogps = fen != 0u && g_rq_pse->info.uses_fog;
         int s0rt = srvk[0] && rq_stage_is_rt(0);
-        unsigned lbc = g_sba_loc ? shfx_loc_bloom_class(tgt) : 0u; /* W507 LOC-BLOOM-LAG */
+        unsigned lbc = (g_sba_loc || g_ip_recording) ? shfx_loc_bloom_class(tgt) : 0u; /* W507 LOC-BLOOM-LAG; W620 R6: SB nur fuer Zwischenbilder */
         shfx_rq_consts(&pblk[24u * 4u], srvk, tgt, is3d, fogps, s0rt, g_rq_pse->info.nstages, lbc);
         if (g_ip_recording) { /* W193 PAUSE-LIVE: Eingaben fuer die Neuberechnung in der Pause */
             unsigned sxp[4], snn[4];
@@ -1909,7 +2195,7 @@ int rq_bind(ID3D11ShaderResourceView *srv0, int rhw)
         g_rq_rec.lay = g_rq_vse->lay; g_rq_rec.layl = g_rq_vse->layl;
     }
     g_rq_rec.ps = g_rq_pse->ps;
-    if (g_ip_recording && g_sba_loc) { /* W583 LOC-HIFPS-FX: Bloom-Draw (W507) -> Konstanten fuer die Zwischenbilder */
+    if (g_ip_recording) { /* W620 R6: Bloom-Draw mit Historie (LoC W507, SB W112) -> Konstanten fuer die Zwischenbilder */
         float bla = 0.0f, blk = 0.0f;
         unsigned blc = shfx_loc_bloom_last(&bla, &blk);
         sb_interp_bl_note(blc ? pblk : NULL, blc, bla, blk);

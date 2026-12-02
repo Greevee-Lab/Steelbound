@@ -202,10 +202,10 @@ static void rs_apply_ds(int rhw)
      * Ins Tiefen-RT gilt der Tiefenzustand wie bei 3D (NV2A: ZENABLE/
      * ZWRITE/DEPTH_FUNC des Spiels, z = z/w wie im Texgen-Vergleich). */
     if (rhw && rtt_active() && g_rtt_bound >= 0 && g_rtt_bound < g_rtt_n && g_rtt[g_rtt_bound].isdepth) { rhw = 0; }
-    /* FIX(ISSUE131,W549) loc_zenable: LoC setzt D3DRS_ZENABLE = FALSE (Hexagon-Gitter und Rundentext der Kampagnenkarte
+    /* FIX(ISSUE131,W549): LoC setzt D3DRS_ZENABLE = FALSE (Hexagon-Gitter und Rundentext der Kampagnenkarte
      * nach der Insel); NV2A testet und schreibt dann keine Tiefe. Bisher galt fuer jeden 3D-Draw der Tiefentest ->
      * die Ebene verschwand hinter der Insel. Nur LoC (SB unveraendert, Golden bitgleich). */
-    if (!rhw && g_sba_loc && g_cfg.loc_zenable && !m3d_zenable) { rhw = 1; }
+    if (!rhw && g_sba_loc && !m3d_zenable) { rhw = 1; }
     if (!g_cfg.rs_stencil) { /* exakt alter Pfad */
         sb_ctx_enter();
         ID3D11DeviceContext_OMSetDepthStencilState(g_ctx,
@@ -217,7 +217,7 @@ static void rs_apply_ds(int rhw)
     }
     sten = rs_st_enable ? 1u : 0u;
     dwr = rs_dmask ? 1u : 0u;
-    if (g_cfg.mon_dummy_nodepth && g_rtt_dummy && rs_cmask == 0u) {
+    if (g_rtt_dummy && rs_cmask == 0u) {
         dwr = 0u; /* FIX(MONITORVIEW,W36): Dummy-Tiefenpass -> keine BB-Tiefe (keine Loecher) */
     }
     func = rs_st_func & 0xFFFFu; fail = rs_st_fail & 0xFFFFu;
@@ -339,11 +339,9 @@ void sb_render_blend(unsigned state, unsigned value)
     } else if (state == 28) { /* FX-ORIG (W90): BLEND_EQUATION (GL-Enum) */
         if (!maskchg && g_blend_eq == value) { return; }
         g_blend_eq = value;
-        if (!g_cfg.fx_blend_eq && !maskchg) { return; }
     } else if (state == 29) { /* FX-ORIG (W90): BLEND_COLOR */
         if (!maskchg && g_blend_col == value) { return; }
         g_blend_col = value;
-        if (!g_cfg.fx_blend_eq && !maskchg) { return; }
     } else {
         return;
     }
@@ -351,23 +349,18 @@ void sb_render_blend(unsigned state, unsigned value)
     bd.RenderTarget[0].BlendEnable = g_blend_on ? TRUE : FALSE;
     bd.RenderTarget[0].SrcBlend = (D3D11_BLEND)blend_map(g_blend_src);
     bd.RenderTarget[0].DestBlend = (D3D11_BLEND)blend_map(g_blend_dst);
-    bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
-    bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
-    bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ZERO;
-    bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    /* FIX(RADAR,W56): Alpha mit denselben Faktoren blenden (Xbox/D3D8), nicht ersetzen */
+    bd.RenderTarget[0].SrcBlendAlpha = (D3D11_BLEND)blend_alpha_map(g_blend_src, 1);
+    bd.RenderTarget[0].DestBlendAlpha = (D3D11_BLEND)blend_alpha_map(g_blend_dst, 0);
     bd.RenderTarget[0].RenderTargetWriteMask = /* W33: COLOR_MASK */
         (UINT8)(((effmask & 0xFF0000u) ? D3D11_COLOR_WRITE_ENABLE_RED : 0)
         | ((effmask & 0xFF00u) ? D3D11_COLOR_WRITE_ENABLE_GREEN : 0)
         | ((effmask & 0xFFu) ? D3D11_COLOR_WRITE_ENABLE_BLUE : 0)
         | ((effmask & 0xFF000000u) ? D3D11_COLOR_WRITE_ENABLE_ALPHA : 0));
-    if (g_cfg.blend_alpha) { /* FIX(RADAR,W56): Alpha mit denselben Faktoren blenden (Xbox/D3D8), statt Replace (ONE/ZERO oben) */
-        bd.RenderTarget[0].SrcBlendAlpha = (D3D11_BLEND)blend_alpha_map(g_blend_src, 1);
-        bd.RenderTarget[0].DestBlendAlpha = (D3D11_BLEND)blend_alpha_map(g_blend_dst, 0);
-    }
     /* FIX(FX-ORIG,W90): Blend-Gleichung (NV 0x350) statt fest ADD - das Spiel
      * nutzt MIN (0x8007) und REVERSE_SUBTRACT (0x800B), u. a. fuer Rauch/
      * Abdunkeln; Blend-Farbe (0x34C) fuer CONSTANT_COLOR-Faktoren. */
-    if (g_cfg.fx_blend_eq) {
+    {
         D3D11_BLEND_OP op = D3D11_BLEND_OP_ADD;
         switch (g_blend_eq) {
         case 0x800Au: op = D3D11_BLEND_OP_SUBTRACT; break;
@@ -377,7 +370,7 @@ void sb_render_blend(unsigned state, unsigned value)
         default: break; /* 0x8006 FUNC_ADD (+ unbekannt) */
         }
         bd.RenderTarget[0].BlendOp = op;
-        if (g_cfg.blend_alpha) { bd.RenderTarget[0].BlendOpAlpha = op; }
+        bd.RenderTarget[0].BlendOpAlpha = op;
     }
     rs_blend_cmask = effmask; /* W33 */
     tbq = TB_BEGIN(); /* DIAG(TICK-PERF,W125) */
@@ -407,15 +400,14 @@ void sb_render_blend(unsigned state, unsigned value)
     }
     }
     sb_ctx_enter(); /* A6 ctx_lock */
-    if (g_cfg.fx_blend_eq) {
+    {
         float bf[4];
         bf[0] = (float)((g_blend_col >> 16) & 0xFFu) / 255.0f;
         bf[1] = (float)((g_blend_col >> 8) & 0xFFu) / 255.0f;
         bf[2] = (float)(g_blend_col & 0xFFu) / 255.0f;
         bf[3] = (float)(g_blend_col >> 24) / 255.0f;
         ID3D11DeviceContext_OMSetBlendState(g_ctx, bs, bf, 0xFFFFFFFFu);
-    } else
-    ID3D11DeviceContext_OMSetBlendState(g_ctx, bs, NULL, 0xFFFFFFFFu);
+    }
     sb_ctx_leave();
     ID3D11BlendState_Release(bs);
     TB_END(TB_BLEND, tbq); /* DIAG(TICK-PERF,W125) */

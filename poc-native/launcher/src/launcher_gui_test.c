@@ -217,43 +217,190 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
                 ui_from_settings(&a);
                 if (!ok) { printf("     (22: Stufe alt 0 -> 4x falsch)\n"); }
             }
-            if (ok) { /* W173 LAUNCHER-P4: Optionsfelder setzen alle Optik-Werte */
+            if (ok) { /* W173 LAUNCHER-P4; W626 GFX-SIMPLE: vier Optionsfelder + Vivid (Voreinstellung); W627 GFX-NAV:
+                       * Teile als Unterpunkte der Leiste, Kacheln, keine Aufloesung/Bildrate auf Grafik */
                 char t[300];
-                /* W465: Remastered/Enhanced sind in SB nicht waehlbar (unsichtbar, Klick ohne Wirkung) */
-                on_command(ID_GP0 + LGP_STRONG, BN_CLICKED);
-                ok = ui_checked(ID_GP0 + LGP_CUSTOM) && !ui_checked(ID_GP0 + LGP_STRONG) &&
-                     !ui_visible_on(ui_find(ID_GP0 + LGP_STRONG), P_GFX) &&
-                     !ui_visible_on(ui_find(ID_GP0 + LGP_SUBTLE), P_GFX) &&
-                     !ui_visible_on(ui_find(ID_GP0 + LGP_ENHANCED), P_GFX) &&
-                     !ui_visible_on(ui_find(ID_GP0 + LGP_VIVID), P_GFX) && /* W478 */
-                     ui_visible_on(ui_find(ID_GP0 + LGP_CLEAR), P_GFX);
-                on_command(ID_GP0 + LGP_CLEAR, BN_CLICKED); /* ueber Benutzerdefiniert: Ja */
+                int i, pg0 = g_page;
+                g_gfx_tab = 2;
+                on_command(ID_NAV0 + P_GFX, BN_CLICKED); /* Elternpunkt = erster Unterpunkt (Preset) */
+                ok = ok && g_page == P_GFX && g_gfx_tab == 0;
+                for (i = 0; i <= LGP_CUSTOM; i++) {
+                    ok = ok && ui_visible_on(ui_find(ID_GP0 + i), P_GFX);
+                }
+                for (i = 0; i < LGP_CUSTOM; i++) {
+                    ok = ok && ui_visible_on(ui_find(ID_GPV0 + i), P_GFX); /* W627: Bildkacheln */
+                }
+                ok = ok && ui_visible_on(ui_find(ID_GFX_VIVID), P_GFX) && !ui_visible_on(ui_find(ID_GFX_LIGHT), P_GFX) &&
+                     !ui_visible_on(ui_find(ID_AAMODE), P_GFX) && !ui_visible_on(ui_find(ID_GFX_TEX), P_GFX) &&
+                     ui_visible_on(ui_find(ID_GFX_TEX), P_PACKS) == 0; /* W635: Schalter Show advanced entfernt */
+                if (!ok) { printf("     (22: Preset-Teil/Kacheln falsch)\n"); }
+                if (ok) { /* W627: Unterpunkte nur bei offener Seite Grafik, darunter rueckt die Leiste nach unten */
+                    uictl_t *gn = ui_find(ID_NAV0 + P_GFX), *pk = ui_find(ID_NAV0 + nav_next(P_GFX, 1));
+                    uictl_t *s0 = ui_find(ID_NAVSUB_GFX0), *s2 = ui_find(ID_NAVSUB_GFX0 + 2);
+                    const int *o = nav_order();
+                    uictl_t *last = ui_find(ID_NAV0 + o[nav_order_n() - 1]);
+                    ok = gn && pk && s0 && s2 && last && (GetWindowLongW(ctl(ID_NAVSUB_GFX0), GWL_STYLE) & WS_VISIBLE) &&
+                         (GetWindowLongW(ctl(ID_NAVSUB_GFX0 + 2), GWL_STYLE) & WS_VISIBLE) && s0->y >= gn->y + gn->h_ - 2 &&
+                         s2->y + s2->h_ <= pk->y && pk->y == gn->y + 44 + GFXSUB_OPEN_H && last->y + last->h_ <= WIN_H;
+                    for (i = 0; i < GFX_NTAB && ok; i++) {
+                        ok = ui_visible_on(ui_find(ID_NAVSUB_GFX0 + i), P_GFX) && !ui_visible_on(ui_find(ID_NAVSUB_GFX0 + i), P_DISPLAY);
+                    }
+                    if (!ok) {
+                        printf("     (22: Unterpunkte Graphics Lage/Sichtbarkeit falsch: gfx %d sub %d/%d next %d last %d+%d)\n",
+                               gn ? gn->y : -1, s0 ? s0->y : -1, s2 ? s2->y : -1, pk ? pk->y : -1, last ? last->y : -1,
+                               last ? last->h_ : -1);
+                    }
+                    if (ok) {
+                        show_page(P_DISPLAY);
+                        ok = !(GetWindowLongW(ctl(ID_NAVSUB_GFX0), GWL_STYLE) & WS_VISIBLE) && pk->y == gn->y + 44;
+                        if (!ok) { printf("     (22: Unterpunkte Graphics auf Anzeige nicht zugeklappt)\n"); }
+                        show_page(P_GFX);
+                    }
+                }
+                if (ok) { /* W627: Aufloesung, Bildrate und Bildwiederholrate nur auf der Seite Anzeige (kein Spiegel) */
+                    int tb;
+                    for (tb = 0; tb < GFX_NTAB && ok; tb++) {
+                        g_gfx_tab = tb;
+                        ok = !ui_visible_on(ui_find(ID_PRESET), P_GFX) && !ui_visible_on(ui_find(ID_IPFPS), P_GFX) &&
+                             !ui_visible_on(ui_find(ID_FSHZ), P_GFX);
+                    }
+                    g_gfx_tab = 0;
+                    ok = ok && ui_visible_on(ui_find(ID_PRESET), P_DISPLAY) && ui_visible_on(ui_find(ID_IPFPS), P_DISPLAY);
+                    for (i = 0; i < g_ui_n && ok; i++) { /* kein Element der Seite Grafik traegt die Aufloesungsliste */
+                        const uictl_t *u = &g_ui[i];
+                        if (u->page == P_GFX && u->kind == K_COMBO && u->h && ComboBox_GetCount(u->h) == ComboBox_GetCount(ctl(ID_PRESET))) {
+                            wchar_t a0[160], b0[160];
+                            a0[0] = b0[0] = 0;
+                            SendMessageW(u->h, CB_GETLBTEXT, 0, (LPARAM)a0);
+                            SendMessageW(ctl(ID_PRESET), CB_GETLBTEXT, 0, (LPARAM)b0);
+                            ok = wcscmp(a0, b0) != 0;
+                        }
+                    }
+                    if (!ok) { printf("     (22: Aufloesung/Bildrate noch auf der Seite Grafik)\n"); }
+                }
+                if (ok) {
+                    on_command(ID_NAVSUB_GFX0 + 1, BN_CLICKED); /* Unterpunkt Advanced: alle bisherigen Optionen */
+                    ok = g_page == P_GFX && g_gfx_tab == 1 && !ui_visible_on(ui_find(ID_GP0), P_GFX) &&
+                         !ui_visible_on(ui_find(ID_GFX_VIVID), P_GFX) && !ui_visible_on(ui_find(ID_GPV0), P_GFX) &&
+                         ui_visible_on(ui_find(ID_GFX_LIGHT), P_GFX) && ui_visible_on(ui_find(ID_GFX_SOFT), P_GFX) &&
+                         ui_visible_on(ui_find(ID_AAMODE), P_GFX) && ui_visible_on(ui_find(ID_GFX_VIEW), P_GFX) &&
+                         ui_visible_on(ui_find(ID_GPUPREF), P_GFX) && ui_visible_on(ui_find(ID_MONFX), P_GFX) &&
+                         (GetWindowLongW(ctl(ID_NAVSUB_GFX0 + 1), GWL_STYLE) & WS_VISIBLE);
+                    if (!ok) { printf("     (22: Unterpunkt Advanced falsch, Teil %d, Seite %d)\n", g_gfx_tab, g_page); }
+                }
+                if (ok) { /* W626: Monitorbild - Auswahl + vier Vorschaubilder (eigene Testgrafik), Klick waehlt */
+                    canvas_t pc;
+                    int i, d01, d12, d13, m0 = monq_sel(); /* W683: Optionsfelder */
+                    memset(&pc, 0, sizeof pc);
+                    on_command(ID_NAVSUB_GFX0 + 2, BN_CLICKED); /* W627: Unterpunkt Monitor image */
+                    ok = g_gfx_tab == 2 && ui_visible_on(ui_find(ID_MONQ_R0), P_GFX) && !ui_visible_on(ui_find(ID_MONQ_R0), P_DISPLAY) &&
+                         !ui_visible_on(ui_find(ID_GFX_LIGHT), P_GFX) && !ui_visible_on(ui_find(ID_GP0), P_GFX);
+                    for (i = 0; i < MONQ_PV_N; i++) {
+                        ok = ok && ui_visible_on(ui_find(ID_MONQ_PV0 + i), P_GFX);
+                    }
+                    if (cv_make(&pc, 160, 64)) {
+                        for (i = 0; i < MONQ_PV_N; i++) { monq_preview_paint(&pc, 160, 64, i, 0, 0); }
+                        cv_free(&pc);
+                    }
+                    d01 = monq_preview_diff(0, 1);
+                    d12 = monq_preview_diff(1, 2);
+                    d13 = monq_preview_diff(1, 3);
+                    ok = ok && d01 >= 2 && d12 >= 2 && d13 >= 2; /* Stufen sichtbar verschieden */
+                    on_command(ID_MONQ_PV0 + 3, STN_CLICKED);
+                    ok = ok && monq_sel() == 3 && g_gfx.monitor_quality == 3;
+                    on_command(ID_MONQ_PV0 + 1, STN_CLICKED);
+                    ok = ok && monq_sel() == 1 && g_gfx.monitor_quality == 1;
+                    on_command(ID_MONQ_R0 + m0, BN_CLICKED);
+                    if (!ok) { printf("     (22: Monitorbild-Reiter/Vorschau falsch, Abw. %d/%d/%d)\n", d01, d12, d13); }
+                }
+                on_command(ID_NAVSUB_GFX0, BN_CLICKED);
+                ok = ok && g_gfx_tab == 0;
+                show_page(pg0);
+                if (!ok) { printf("     (22: Reiter/Sichtbarkeit falsch)\n"); }
+                on_command(ID_GP0 + LGP_REMASTERED, BN_CLICKED); /* ueber Benutzerdefiniert: Ja */
                 lcfg_defaults(&b);
                 ui_to_settings(&b);
-                ok = ok && ui_checked(ID_GP0 + LGP_CLEAR) && b.remaster == 0 && b.hd_textures == 0 &&
-                     b.fx_enhanced == 0 && b.ultrawide == 0 && b.postfx == 0 && b.hd_scale == 2 &&
-                     b.shx[LSHX_SHADING] == 0 && b.monitor_fx == 0 && b.shx[LSHX_LABEL] == 0 && g_undo_on;
-                if (ok) { /* Original: wirklich original (shading/fx/HD gesetzt) */
-                    on_command(ID_GP0 + LGP_ORIGINAL, BN_CLICKED);
+                ok = ok && ui_checked(ID_GP0 + LGP_REMASTERED) && b.remaster == 1 && b.hd_textures == 1 && /* Texturen bleiben */
+                     b.hd_scale == 2 && b.shx[LSHX_SSAO] == 60 && b.aa_msaa == 4 && b.aa_ss == 150 &&
+                     b.shx[LSHX_LABEL] == 0 && g_undo_on && !ui_checked(ID_GFX_VIVID);
+                if (ok) { /* Vivid an, Wechsel Enhanced behaelt Vivid, Original nimmt ihn (Schalter ohne Wirkung) */
+                    on_command(ID_GFX_VIVID, BN_CLICKED);
                     lcfg_defaults(&b);
                     ui_to_settings(&b);
-                    ok = ui_checked(ID_GP0 + LGP_ORIGINAL) && b.remaster == 0 &&
-                         b.hd_textures == 0 && b.fx_enhanced == 0 && b.shx[LSHX_SHADING] == 1 &&
-                         b.fx[LFX_SOFT] == 0 && b.shx[LSHX_AA] == 0 &&
+                    ok = ui_checked(ID_GFX_VIVID) && ui_checked(ID_GP0 + LGP_REMASTERED) && b.shx[LSHX_CON] == 110 &&
+                         lcfg_gfx_preset(&b, 0) == (LGP_REMASTERED | LGP_VIVID);
+                    on_command(ID_GP0 + LGP_ENHANCED, BN_CLICKED);
+                    ui_to_settings(&b);
+                    ok = ok && ui_checked(ID_GP0 + LGP_ENHANCED) && ui_checked(ID_GFX_VIVID) &&
+                         lcfg_gfx_preset(&b, 0) == (LGP_ENHANCED | LGP_VIVID) && b.shx[LSHX_SAT] == 110;
+                    on_command(ID_GP0 + LGP_ORIGINAL, BN_CLICKED);
+                    on_command(ID_GFX_VIVID, BN_CLICKED);
+                    ui_to_settings(&b);
+                    ok = ok && ui_checked(ID_GP0 + LGP_ORIGINAL) && !ui_checked(ID_GFX_VIVID) && b.shx[LSHX_CON] == 100 &&
+                         lcfg_gfx_preset(&b, 0) == LGP_ORIGINAL;
+                    if (!ok) { printf("     (22: Vivid-Schalter falsch)\n"); }
+                }
+                if (ok) { /* Original: wirklich original (shading/fx gesetzt, Texturen unberuehrt) */
+                    lcfg_defaults(&b);
+                    ui_to_settings(&b);
+                    ok = ui_checked(ID_GP0 + LGP_ORIGINAL) && b.fx_enhanced == 0 && b.shx[LSHX_SHADING] == 1 &&
+                         b.fx[LFX_SOFT] == 0 && b.shx[LSHX_AA] == 0 && b.aa_msaa == 0 &&
                          !ui_visible_on(ui_find(ID_GP_RESET), P_GFX);
                 }
+                if (ok) { /* W627 GFX-NAV: Kachel-Klick waehlt das Preset; Vorschauen verschieden; Vivid wirkt sofort */
+                    canvas_t c0, c1;
+                    int doe = -1, der = -1, dv = -1, dvo = -1, i;
+                    memset(&c0, 0, sizeof c0);
+                    memset(&c1, 0, sizeof c1);
+                    on_command(ID_GPV0 + LGP_ENHANCED, STN_CLICKED);
+                    ui_to_settings(&b);
+                    ok = ui_checked(ID_GP0 + LGP_ENHANCED) && lcfg_gfx_preset(&b, 0) == LGP_ENHANCED;
+                    on_command(ID_GPV0 + LGP_REMASTERED, STN_CLICKED);
+                    ui_to_settings(&b);
+                    ok = ok && ui_checked(ID_GP0 + LGP_REMASTERED) && lcfg_gfx_preset(&b, 0) == LGP_REMASTERED;
+                    if (ok && cv_make(&c0, 200, 112) && cv_make(&c1, 200, 112)) {
+                        gfx_preview_paint(&c0, 200, 112, LGP_ORIGINAL, 0, 0, 0);
+                        gfx_preview_paint(&c1, 200, 112, LGP_ENHANCED, 0, 0, 0);
+                        doe = pv_px_diff(c0.px + 6 * 200 + 6, 200, c1.px + 6 * 200 + 6, 200, 188, 100);
+                        gfx_preview_paint(&c0, 200, 112, LGP_REMASTERED, 0, 0, 0);
+                        der = pv_px_diff(c0.px + 6 * 200 + 6, 200, c1.px + 6 * 200 + 6, 200, 188, 100);
+                        gfx_preview_paint(&c0, 200, 112, LGP_ENHANCED, 0, 0, 1); /* Vivid an: kraeftiger */
+                        dv = pv_px_diff(c0.px + 6 * 200 + 6, 200, c1.px + 6 * 200 + 6, 200, 188, 100);
+                        gfx_preview_paint(&c0, 200, 112, LGP_ORIGINAL, 0, 0, 1); /* Original: Vivid ohne Wirkung */
+                        gfx_preview_paint(&c1, 200, 112, LGP_ORIGINAL, 0, 0, 0);
+                        dvo = pv_px_diff(c0.px, 200, c1.px, 200, 200, 112);
+                    }
+                    cv_free(&c0);
+                    cv_free(&c1);
+                    ok = ok && doe >= 3 && der >= 2 && dv >= 3 && dvo == 0;
+                    if (ok) { /* Vivid-Schalter: Kachel neu gezeichnet (live), Wert wie bisher */
+                        on_command(ID_GFX_VIVID, BN_CLICKED);
+                        ok = ui_checked(ID_GFX_VIVID) && lcfg_gfx_vivid(&g_gfx, 0);
+                        on_command(ID_GFX_VIVID, BN_CLICKED);
+                        ok = ok && !ui_checked(ID_GFX_VIVID);
+                    }
+                    on_command(ID_GPV0 + LGP_ORIGINAL, STN_CLICKED);
+                    ui_to_settings(&b);
+                    ok = ok && ui_checked(ID_GP0 + LGP_ORIGINAL) && lcfg_gfx_preset(&b, 0) == LGP_ORIGINAL;
+                    for (i = 0; i < LGP_CUSTOM && ok; i++) { /* Kachel und Optionsfeld in derselben Spalte */
+                        const uictl_t *k = ui_find(ID_GPV0 + i), *r = ui_find(ID_GP0 + i);
+                        ok = k && r && k->x == r->x && r->y >= k->y + k->h_ && k->w == r->w;
+                    }
+                    if (!ok) { printf("     (22: Kacheln - Klick/Vorschau/Vivid falsch, Abw. O-E %d, E-R %d, Vivid %d, Original+Vivid %d)\n",
+                                      doe, der, dv, dvo); }
+                }
                 if (ok) { /* Einzeloption -> Benutzerdefiniert (Basis Original) + Zuruecksetzen */
-                    ComboBox_SetCurSel(ctl(ID_GFX_FX), LGP_SUBTLE);
+                    ComboBox_SetCurSel(ctl(ID_GFX_FX), LGP_REMASTERED);
                     on_command(ID_GFX_FX, CBN_SELCHANGE);
                     lcfg_defaults(&b);
                     ui_to_settings(&b);
-                    ok = b.fx[LFX_SOFT] == 60 && b.fx_enhanced == 1 &&
+                    ok = b.fx[LFX_EMBERS] == 80 && b.fx_enhanced == 1 &&
                          ui_checked(ID_GP0 + LGP_CUSTOM) && g_undo_on &&
                          ui_visible_on(ui_find(ID_GP_RESET), P_GFX);
                     on_command(ID_GP_RESET, BN_CLICKED);
                     lcfg_defaults(&b);
                     ui_to_settings(&b);
-                    ok = ok && ui_checked(ID_GP0 + LGP_ORIGINAL) && b.fx[LFX_SOFT] == 0;
+                    ok = ok && ui_checked(ID_GP0 + LGP_ORIGINAL) && b.fx[LFX_EMBERS] == 0;
                 }
                 if (ok) { /* Weltbeleuchtung aus -> Schatten grau (R15), Custom */
                     ComboBox_SetCurSel(ctl(ID_GFX_LIGHT), 1);
@@ -270,64 +417,44 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
                 if (ok) { /* HUD-Etikett unabhaengig vom Preset (PO 7.11.) */
                     on_command(ID_REM_LABEL, BN_CLICKED);
                     ok = g_gfx.shx[LSHX_LABEL] == 1 && ui_checked(ID_GP0 + LGP_ORIGINAL);
-                    on_command(ID_GP0 + LGP_CLEAR, BN_CLICKED); /* W465: Klare Sicht statt Remastered stark */
-                    ok = ok && g_gfx.shx[LSHX_LABEL] == 1 && ui_checked(ID_GP0 + LGP_CLEAR) &&
+                    on_command(ID_GP0 + LGP_REMASTERED, BN_CLICKED);
+                    ok = ok && g_gfx.shx[LSHX_LABEL] == 1 && ui_checked(ID_GP0 + LGP_REMASTERED) &&
                          ui_checked(ID_REM_LABEL);
                     on_command(ID_GP0 + LGP_ORIGINAL, BN_CLICKED);
                     on_command(ID_REM_LABEL, BN_CLICKED);
                     ok = ok && g_gfx.shx[LSHX_LABEL] == 0;
                 }
-                if (ok) { /* W296 PRESET-ORIG: Name ohne Bildrate (vorher exklusiv 144 Hz -> "144 FPS") */
+                if (ok) { /* W296: Name ohne Bildrate; W626: Remastered ohne Experimental-Zusatz */
                     ui_gettext(ctl(ID_GP0), t, sizeof t);
                     ok = strncmp(t, LT("gui.gfx_p_orig"), strlen(LT("gui.gfx_p_orig"))) == 0 && !strstr(t, "FPS") &&
                          !strstr(t, "144");
+                    ui_gettext(ctl(ID_GP0 + LGP_REMASTERED), t, sizeof t);
+                    ok = ok && strncmp(t, LT("gui.gfx_p_rem"), strlen(LT("gui.gfx_p_rem"))) == 0 && !strstr(t, LT("gui.exp_word")) &&
+                         !xexp_preset(LGP_REMASTERED) && !xexp_preset(LGP_ENHANCED);
                     if (!ok) { printf("     (22: Name '%s')\n", t); }
                 }
-                if (ok) { /* W207: actual radio -> display controls -> save model. */
-                    on_command(ID_GP0 + LGP_PERFORMANCE, BN_CLICKED);
-                    lcfg_defaults(&b);
-                    ui_to_settings(&b);
-                    ok = ui_checked(ID_GP0 + LGP_PERFORMANCE) && b.interp_fps == 60 &&
-                         b.rt_scale == 1 && !b.rt_scale_dyn && !b.fs_interp_match &&
-                         lcfg_gfx_preset(&b, 0) == LGP_PERFORMANCE && !g_rr[9].active;
+                if (ok) { /* W626: Bildrate/Aufloesung gehoeren nicht zum Preset (W627: nur noch auf der Seite Anzeige) */
+                    int fs;
                     ip_set(120); /* W309 */
-                    ui_apply_rules();
-                    ui_to_settings(&b);
-                    ok = ok && ui_checked(ID_GP0 + LGP_CUSTOM) &&
-                         lcfg_gfx_base(&b, 0) == LGP_PERFORMANCE;
-                    on_command(ID_GP_RESET, BN_CLICKED);
-                    ui_to_settings(&b);
-                    ok = ok && b.interp_fps == 60 && ui_checked(ID_GP0 + LGP_PERFORMANCE);
                     ComboBox_SetCurSel(ctl(ID_RTSCALE), 4);
                     ui_apply_rules();
+                    gfx_sync_ui();
                     ui_to_settings(&b);
-                    ok = ok && b.rt_scale == 3 && ui_checked(ID_GP0 + LGP_CUSTOM);
-                    on_command(ID_GP_RESET, BN_CLICKED);
+                    ok = b.interp_fps == 120 && b.rt_scale == 3 && ui_checked(ID_GP0 + LGP_ORIGINAL);
+                    fs = ComboBox_GetCurSel(ctl(ID_IPFPS)) == 0 ? 1 : 0; /* Wahl auf der Seite Anzeige */
+                    ComboBox_SetCurSel(ctl(ID_IPFPS), fs);
+                    on_command(ID_IPFPS, CBN_SELCHANGE);
+                    ok = ok && ComboBox_GetCurSel(ctl(ID_IPFPS)) == fs && ui_checked(ID_GP0 + LGP_ORIGINAL);
+                    on_command(ID_GP0 + LGP_REMASTERED, BN_CLICKED);
+                    ui_to_settings(&b);
+                    ok = ok && b.rt_scale == 3 && ComboBox_GetCurSel(ctl(ID_IPFPS)) == fs; /* Preset laesst sie stehen */
+                    ip_set(SB_FPS_AUTO);
+                    ComboBox_SetCurSel(ctl(ID_RTSCALE), 1);
                     on_command(ID_GP0 + LGP_ORIGINAL, BN_CLICKED);
+                    ui_apply_rules();
                     ui_to_settings(&b);
-                    ok = ok && b.interp_fps == SB_FPS_AUTO && b.rt_scale == 0 && b.fs_interp_match && /* W296 */
-                         ui_checked(ID_GP0 + LGP_ORIGINAL);
-                }
-                if (ok) { /* W252: Klare Sicht ueber das Optionsfeld; Cockpit-Monitor folgt */
-                    on_command(ID_GP0 + LGP_CLEAR, BN_CLICKED);
-                    lcfg_defaults(&b);
-                    ui_to_settings(&b);
-                    ok = ui_checked(ID_GP0 + LGP_CLEAR) && b.shx[LSHX_SHADING] == 0 && b.monitor_fx == 0 &&
-                         b.interp_fps == 120 &&
-                         ComboBox_GetCurSel(ctl(ID_MONFX)) == 3 && lcfg_gfx_preset(&b, 0) == LGP_CLEAR;
-                    if (!ok) { printf("     (22: Klare Sicht shading=%d mfx=%d sel=%d)\n", b.shx[LSHX_SHADING],
-                                      b.monitor_fx, (int)ComboBox_GetCurSel(ctl(ID_MONFX))); }
-                    if (!ok) { printf("     (22: chk=%d g=%d/%d fps=%d p=%d)\n", ui_checked(ID_GP0 + LGP_CLEAR),
-                                      b.monitor_grain, b.monitor_glitch, b.interp_fps, lcfg_gfx_preset(&b, 0)); }
-                    ComboBox_SetCurSel(ctl(ID_MONFX), 0); /* Monitor wieder an -> Benutzerdefiniert */
-                    on_command(ID_MONFX, CBN_SELCHANGE);
-                    ui_to_settings(&b);
-                    ok = ok && b.monitor_fx == 1 && ui_checked(ID_GP0 + LGP_CUSTOM);
-                    on_command(ID_GP_RESET, BN_CLICKED);
-                    if (!ui_checked(ID_GP0 + LGP_ORIGINAL)) { on_command(ID_GP0 + LGP_ORIGINAL, BN_CLICKED); }
-                    ui_to_settings(&b);
-                    ok = ok && ui_checked(ID_GP0 + LGP_ORIGINAL) && b.monitor_fx == 1 &&
-                         b.shx[LSHX_SHADING] == 1 && ComboBox_GetCurSel(ctl(ID_MONFX)) == 0;
+                    ok = ok && b.interp_fps == SB_FPS_AUTO && b.rt_scale == 0 && ui_checked(ID_GP0 + LGP_ORIGINAL);
+                    if (!ok) { printf("     (22: Bildrate/Aufloesung fps=%d rt=%d)\n", b.interp_fps, b.rt_scale); }
                 }
                 if (ok) { /* W266 PRESET-EDGE: Raender (Seite Anzeige) gehoeren zum Preset */
                     edge_ui_set(1, 12, 60); /* Rand auf der Seite Anzeige geaendert -> Benutzerdefiniert */
@@ -336,12 +463,12 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
                     ui_to_settings(&b);
                     ok = b.edge_mode == 1 && ui_checked(ID_GP0 + LGP_CUSTOM) &&
                          lcfg_gfx_base(&b, 0) == LGP_ORIGINAL;
-                    on_command(ID_GP0 + LGP_CLEAR, BN_CLICKED); /* Wahl setzt die Raender (nach R14-Rueckfrage); W465 */
-                    if (!ui_checked(ID_GP0 + LGP_CLEAR)) { on_command(ID_GP_RESET, BN_CLICKED);
-                                                           on_command(ID_GP0 + LGP_CLEAR, BN_CLICKED); }
+                    on_command(ID_GP0 + LGP_REMASTERED, BN_CLICKED); /* Wahl setzt die Raender (nach R14-Rueckfrage) */
+                    if (!ui_checked(ID_GP0 + LGP_REMASTERED)) { on_command(ID_GP_RESET, BN_CLICKED);
+                                                                 on_command(ID_GP0 + LGP_REMASTERED, BN_CLICKED); }
                     ui_to_settings(&b);
                     /* W278: alle Presets 4:3 (edge_mode 1, Verlauf gesperrt); Breitbild ist eigene Wahl */
-                    ok = ok && ui_checked(ID_GP0 + LGP_CLEAR) && b.edge_mode == 1 &&
+                    ok = ok && ui_checked(ID_GP0 + LGP_REMASTERED) && b.edge_mode == 1 &&
                          b.edge_fade_width == 8 && b.edge_fade_strength == 100 &&
                          ComboBox_GetCurSel(ctl(ID_EDGE)) == 1 && IsWindowEnabled(ctl(ID_EDGE_W)) == FALSE;
                     ComboBox_SetCurSel(ctl(ID_EDGE), 2); /* Breitbild (Abdunklung) -> Benutzerdefiniert, Verlauf frei */
@@ -353,7 +480,7 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
                          IsWindowEnabled(ctl(ID_EDGE_W)) != FALSE;
                     on_command(ID_GP_RESET, BN_CLICKED); /* Zuruecksetzen -> 4:3, 8 % */
                     ui_to_settings(&b);
-                    ok = ok && b.edge_mode == 1 && b.edge_fade_width == 8 && ui_checked(ID_GP0 + LGP_CLEAR);
+                    ok = ok && b.edge_mode == 1 && b.edge_fade_width == 8 && ui_checked(ID_GP0 + LGP_REMASTERED);
                     on_command(ID_GP0 + LGP_ORIGINAL, BN_CLICKED);
                     ui_to_settings(&b);
                     ui_gettext(ctl(ID_GP0), t, sizeof t);
@@ -512,11 +639,11 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
                 s.shx[LSHX_SAT] = 77; /* Benutzerdefiniert (W173: ein Preset) */
                 ui_from_settings(&s);
                 g_confirm_auto = 0;
-                on_command(ID_GP0 + LGP_PERFORMANCE, BN_CLICKED); /* W465: sichtbares Preset statt Remastered */
+                on_command(ID_GP0 + LGP_ENHANCED, BN_CLICKED);
                 ok43 = ui_checked(ID_GP0 + LGP_CUSTOM) && g_gfx.shx[LSHX_SAT] == 77 && !g_undo_on;
                 g_confirm_auto = 1;
-                on_command(ID_GP0 + LGP_PERFORMANCE, BN_CLICKED);
-                ok43 = ok43 && ui_checked(ID_GP0 + LGP_PERFORMANCE) && g_undo_on;
+                on_command(ID_GP0 + LGP_ENHANCED, BN_CLICKED);
+                ok43 = ok43 && ui_checked(ID_GP0 + LGP_ENHANCED) && g_undo_on;
                 on_command(ID_UNDO, BN_CLICKED);
                 lcfg_defaults(&b);
                 ui_to_settings(&b);
@@ -547,28 +674,29 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
                     { "multiplayer", P_LMP }, { "mp", P_LMP }, { "8", P_LMP }, /* W572: LoC Multiplayer */
                     { "interface", P_IFACE }, { "ui", P_IFACE }, { "9", P_IFACE }, /* W573 */
                     { "tools", P_TOOLS }, { "testtools", P_ALPHA }, { "10", -1 }, { "xyz", -1 },
+                    { "music", P_MUSIC }, { "extras", P_EXTRAS }, /* W601, W666 */
                 };
                 int seen[P_N] = { 0 }, cur = P_PLAY, n;
-                ok44 = gui_page_count() == 11; /* W272: + Alpha Test; W572: + LoC Multiplayer; W573: + Interface, Tools */
+                ok44 = gui_page_count() == 13; /* W272: + Alpha Test; W572: + LoC Multiplayer; W573: + Interface, Tools; W601: + Music; W666: + Extras */
                 for (i = 0; i < (int)(sizeof al / sizeof al[0]); i++) {
                     if (gui_page_from_name(al[i].n) != al[i].p) {
                         ok44 = 0;
                         _snprintf_s(why44, sizeof why44, _TRUNCATE, "Alias '%s'", al[i].n);
                     }
                 }
-                for (n = 0; n < nav_order_n(); n++) { /* W572/W573: SB 8 Punkte; W582: 9 (+ Tools) */
+                for (n = 0; n < nav_order_n(); n++) { /* W572/W573: SB 8 Punkte */
                     seen[cur] = 1;
                     cur = nav_next(cur, 1);
                 }
                 for (n = 0; n < P_N; n++) { /* W397: Test tools nicht mehr im Zyklus (unter dem Zahnrad); W572: Multiplayer nur LoC */
-                    ok44 = ok44 && seen[n] == (n != P_ALPHA && n != P_LMP); /* W573: Tools nur LoC; W582: Tools in beiden Spielen */
+                    ok44 = ok44 && seen[n] == (n != P_ALPHA && n != P_LMP && n != P_TOOLS); /* W573: Tools nur LoC */
                 }
                 ok44 = ok44 && cur == P_PLAY && nav_next(P_PLAY, -1) == P_ADV && nav_next(P_ALPHA, 1) == P_PLAY &&
                        gui_page_from_name("settings") == P_LSET && strcmp(gui_page_key(P_LSET), "settings") == 0;
                 for (p = 0; p < P_N && ok44; p++) {
                     int vis = 0;
-                    if (p == P_LMP && g_game != LGAME_LOC) { /* W582: Tools in beiden Spielen */
-                        continue; /* W572: Multiplayer nur LoC (Fall 74i prueft die LoC-Leiste); W573: Tools ebenso */
+                    if (((p == P_LMP || p == P_TOOLS) && g_game != LGAME_LOC) || (p == P_EXTRAS && g_game == LGAME_LOC)) {
+                        continue; /* W572: Multiplayer nur LoC (Fall 74i prueft die LoC-Leiste); W573: Tools ebenso; W666: Extras nur SB */
                     }
                     for (i = 0; i < g_ui_n; i++) {
                         if (g_ui[i].parent == g_hwnd && g_ui[i].page == p &&
@@ -618,8 +746,8 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
                     HWND h0, h;
                     int want = 0, got = 0, steps, last = -1, order_ok = 1;
                     char ord[600] = "";
-                    if (p == P_LMP && g_game != LGAME_LOC) { /* W582: Tools in beiden Spielen */
-                        continue; /* W572: Multiplayer nur LoC (SB landet auf Packs, schon geprueft); W573: Tools ebenso */
+                    if (((p == P_LMP || p == P_TOOLS) && g_game != LGAME_LOC) || (p == P_EXTRAS && g_game == LGAME_LOC)) {
+                        continue; /* W572: Multiplayer nur LoC (SB landet auf Packs, schon geprueft); W573: Tools ebenso; W666 */
                     }
                     show_page(p);
                     pump();
@@ -788,8 +916,7 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
             show_page(P_PLAY);
             ui_from_settings(&s);
             ok48 = play_setup_shown() && ui_visible_on(ui_find(ID_IMAGE), P_PLAY) &&
-                   ui_visible_on(ui_find(ID_PLAY_FOLDER), P_PLAY) &&
-                   !ui_visible_on(ui_find(ID_SUM_GO0), P_PLAY);
+                   !ui_visible_on(ui_find(ID_SUM_GO0), P_PLAY); /* W635: ohne Sprung "Use folder -> Advanced" */
             if (!ok48) {
                 strcpy_s(why48, sizeof why48, "nodata: keine Einrichtungskarte");
             }
@@ -823,9 +950,6 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
                 ui_from_settings(&s);
                 on_command(ID_SUM_GO0, BN_CLICKED);
                 ok48 = ok48 && g_page == P_ADV;
-                show_page(P_PLAY);
-                on_command(ID_PLAY_FOLDER, BN_CLICKED);
-                ok48 = ok48 && g_page == P_ADV;
                 if (!ok48) {
                     strcpy_s(why48, sizeof why48, "Sprunglinks springen falsch");
                 }
@@ -848,8 +972,7 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
                     { "img_browse_bad", 0, 1, 3, W220_ISO_JP }, /* Start: leer */
                     { "img_browse", 1, 0, 0, W220_ISO },        /* Start: leer */
                 };
-                static const int setup_ids[] = { ID_IMAGE, ID_IMAGE_C, ID_IMAGE_B,
-                                                 ID_PLAY_FOLDER };
+                static const int setup_ids[] = { ID_IMAGE, ID_IMAGE_C, ID_IMAGE_B }; /* W635: ohne ID_PLAY_FOLDER */
                 int si;
                 for (si = 0; si < (int)(sizeof k62 / sizeof k62[0]) && ok62; si++) {
                     char t[1024], why[200] = "";
@@ -875,7 +998,7 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
                     } else if (g_bb_setup != sh) {
                         strcpy_s(why, sizeof why, "Bild zeigt alte Karte (nicht neu aufgebaut)");
                     }
-                    for (j = 0; j < 4 && !why[0]; j++) { /* echte Fenster */
+                    for (j = 0; j < (int)(sizeof setup_ids / sizeof setup_ids[0]) && !why[0]; j++) { /* echte Fenster */
                         uictl_t *u = ui_find(setup_ids[j]);
                         int vis = u && (GetWindowLongW(u->h, GWL_STYLE) & WS_VISIBLE) != 0;
                         if (vis != sh) {
@@ -910,7 +1033,7 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
                             _snprintf_s(why, sizeof why, _TRUNCATE,
                                         "Ergebniszeile %d statt %d", m, k62[si].msg);
                         }
-                        if (!why[0] && (!rw[PSR_FOLDERQ].text || !rw[PSR_TXT].text ||
+                        if (!why[0] && (!rw[PSR_TXT].text || /* W635: Zeile Ordner-Frage entfaellt */
                                         (SB_EDITION_COMMUNITY && !rw[PSR_DISC].text))) {
                             strcpy_s(why, sizeof why, "Hinweiszeile fehlt");
                         }
@@ -939,7 +1062,7 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
                                 SetRect(&rc[n], rw[j].x, rw[j].y, rw[j].x + rw[j].w,
                                         rw[j].y + rw[j].h);
                                 tx[n][0] = '\0';
-                                if (rw[j].y < CY0 + 216 || rw[j].y + rw[j].h > CY0 + 448) {
+                                if (rw[j].y < CY0 + 216 || rw[j].y + rw[j].h > CY0 + 216 + PLAY_SETUP_H - 8) {
                                     _snprintf_s(why, sizeof why, _TRUNCATE,
                                                 "Zeile %d ausserhalb der Karte", j);
                                 }
@@ -1213,12 +1336,12 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
             if (ok49) { /* B5: installierte Packs zeigen die Remaster-Bedienung */
                 int keep = g_rem_pkg;
                 g_rem_pkg = 0;
-                ok49 = rem_avail() && g_tex_src > 0 && ui_visible_on(ui_find(ID_GFX_TEX), P_GFX) &&
+                ok49 = rem_avail() && g_tex_src > 0 && ui_visible_on(ui_find(ID_PK_USEHD), P_PACKS) && /* W626: Texturen auf Packs */
                        !ui_visible_on(ui_find(ID_REM_SCALE), P_GFX);
                 gt_setenv("SB_PACKS_DIR", pke);
                 show_page(P_PACKS); /* leer */
                 ok49 = ok49 && !rem_avail() && g_tex_src == 0 &&
-                       ui_visible_on(ui_find(ID_GFX_TEX), P_GFX) &&
+                       ui_visible_on(ui_find(ID_PK_USEHD), P_PACKS) &&
                        !ui_visible_on(ui_find(ID_PK_LIST), P_PACKS) &&
                        g_rr[29].active &&
                        ui_visible_on(ui_find(ID_PK_CREATOR), P_PACKS) == (!SB_EDITION_COMMUNITY && g_creator == 1) &&
@@ -1962,7 +2085,7 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
                         if (!why63[0] && (g_upd_ask || g_upd_cfg != 1 || g_upd_busy || IsWindowVisible(ctl(ID_NETQ0)) ||
                                           netm_get() != (m ? NETM_STEEL : NETM_VER)))
                             _snprintf_s(why63, sizeof why63, _TRUNCATE, "%s: Antwort nicht uebernommen", m ? "LoC" : "SB");
-                        if (!why63[0] && m && !IsWindowVisible(ctl(ID_LOC_MP_GO)))
+                        if (!why63[0] && m && (g_upd_ask || (IsWindowVisible(ctl(ID_LOC_MP_ACC)) != 0) != (mp_card_acc_btn() != 0))) /* W635: nur noch Create account */
                             strcpy_s(why63, sizeof why63, "LoC: Karte Multiplayer fehlt nach der Antwort");
                     }
                     g_game = LGAME_SB;
@@ -2055,7 +2178,7 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
             w588_gui_selftest(pass, fail); /* W588 LOC-MENU-GLOW-UI (Fall 74m) */
             w486_gui_selftest(pass, fail); /* W486 SB-GFX-OPTIONS (Fall 74h, #98) */
             w556_lpk_gui_selftest(pass, fail); /* W556 LTX: LoC-Packs (Fall 74i) */
-            w582_texc_gui_selftest(pass, fail); /* W582 TEX-DUMP-REAL: Collect textures (Fall 74k) */
+            w601_music_gui_selftest(pass, fail); /* W601 BOOMBOX-OWN: Seite Music (Fall 74n) */
             w496_gui_selftest(pass, fail); /* W496 NET-TELEMETRY (Fall 77g) */
             w522_gui_selftest(pass, fail); /* W522 CRASH-TELEMETRY (Fall 77h) */
             acc_gui_selftest(pass, fail); /* W328 STEELNET-ACCOUNT (Fall 75/76) */
@@ -2069,6 +2192,21 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
             privacy_gui_selftest(pass, fail); /* W450 LAUNCHER-PRIVACY-INFO (Fall 77d) */
             hub_gui_selftest(pass, fail); /* W470 LAUNCHER-HUB (Fall 77e) */
             mppolish_gui_selftest(pass, fail); /* W473 LAUNCHER-MP-POLISH (Fall 77f) */
+            w629_gui_selftest(pass, fail); /* W629 LAUNCHER-REVIEW (Fall 74o) */
+            w632_gui_selftest(pass, fail); /* W632 LAUNCHER-POLISH + Launcher-Dialog (Fall 74p) */
+            w633_gui_selftest(pass, fail); /* W633 ESC-SIMPLE: ESC-Werte -> Launcher (Fall 74q) */
+            w635_gui_selftest(pass, fail); /* W635 LAUNCHER-CLEAN2: keine Sprungknoepfe/Doppelungen (Fall 74r) */
+            w639_gui_selftest(pass, fail); /* W639 LAUNCHER-POLISH2: Steelbound.exe, Startanimation, Log-Fenster (74s) */
+            w641_gui_selftest(pass, fail); /* W641 LAUNCHER-SPEED: Wechsel ohne Mehrfach-Aufbau (74t) */
+            w646_gui_selftest(pass, fail); /* W646 MONQ-CLEAR: 5. Stufe Monitor image (74u) */
+            w650_gui_selftest(pass, fail); /* W650 PACK-MGR: Packs > Community (GameBanana, ohne Netz) (74w) */
+            w648_gui_selftest(pass, fail); /* W648 INTRO-PLUS: Vorspann, Startsound, Schalter Interface (74v) */
+            w666_gui_selftest(pass, fail); /* W666 SB-EXTRAS: Seite Extras nur SB, Look/ESC-Gleichlauf, Vorschau (74x) */
+            w658_gui_selftest(pass, fail); /* W658 LNET-LAYOUT: Netzwerk-Seite in Karten, cfg unveraendert (74y) */
+            w665_gui_selftest(pass, fail); /* W665 LAUNCHER-MOTION: Hoehe, Leiste nie gequetscht, Animationen (74z) */
+            w676_gui_selftest(pass, fail); /* W676 MONQ-SHARP: Schalter Sharp monitor image (75a) */
+            w683_gui_selftest(pass, fail); /* W683 GRAIN-CLOCK: Auswahl Grain timing (75f) */
+            w687_gui_selftest(pass, fail); /* W687 NAV-GHOST: Leiste nach Verschieben pixelgleich (75g) */
             /* --- 64 (W259 SETTINGS-RESET): Launcher bleibt offen, im Spiel wird
              * per ESC "Als Standard speichern" gesichert, danach startet derselbe
              * Launcher erneut. Vorher schrieb er seine alten Werte zurueck
@@ -2445,7 +2583,7 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
                            html, sizeof html);
             if (strstr(html, LT("gui.ctl_pad")) ||
                 !strstr(html, LT("gui.keys_h_menus")) ||
-                !strstr(html, "&amp;")) {
+                !strstr(html, LT("gui.prof_n_keyboard_default"))) { /* W632/W636: Name ohne & (Escaping prueft Fall 74p) */
                 ok53 = 0;
                 strcpy_s(why53, sizeof why53, "Standard-Variante falsch");
             }
@@ -4585,6 +4723,46 @@ static void w564_card(void)
     ui_from_settings(&a);
 }
 
+/* W612 SKIN-AUTHENTIC: Stil 1 heisst "Original game" (Liste, uebersetzt), alter Wert overlay_skin=1 bleibt 1 (Migration
+ * ohne Umschreiben), die Vorschau-Tabellen tragen den Zeichenweg der Spielmenues (SB 1, LoC 2), die anderen keinen. */
+static char g_w612_why[160];
+#include "overlay_style.h"
+#include "overlay_theme_tab.h"
+static void w612_card(void)
+{
+    launcher_settings_t a;
+    char f[1300], tmp[1024], it[128];
+    wchar_t wi[128];
+    uictl_t *u = ui_find(ID_OVLSKIN);
+    if (!u || ComboBox_GetLBTextLen(u->h, 1) <= 0 || ComboBox_GetLBTextLen(u->h, 1) >= 128) {
+        strcpy_s(g_w612_why, sizeof g_w612_why, "Liste ohne Eintrag 1");
+        return;
+    }
+    SendMessageW(u->h, CB_GETLBTEXT, 1, (LPARAM)wi);
+    WideCharToMultiByte(CP_UTF8, 0, wi, -1, it, sizeof it, NULL, NULL);
+    if (strcmp(it, LT("ovl.v_skin_sb")) != 0 || strstr(it, "Steel Battalion")) {
+        _snprintf_s(g_w612_why, sizeof g_w612_why, _TRUNCATE, "Eintrag 1 = '%s' statt Original game", it);
+        return;
+    }
+    if (kSbSb.authentic != 1 || kSbLoc.authentic != 2 || kSteelbound.authentic || kChroma.authentic) {
+        strcpy_s(g_w612_why, sizeof g_w612_why, "Zeichenweg der Tabellen falsch");
+        return;
+    }
+    u8_GetTempPath(tmp, sizeof tmp);
+    _snprintf_s(f, sizeof f, _TRUNCATE, "%sw612_user_%lu.cfg", tmp, GetCurrentProcessId());
+    write_file(f, "[overlay]\noverlay_skin=1\noverlay_scheme=5\n"); /* Bestand aus W564 ("Steel Battalion") */
+    lcfg_defaults(&a);
+    if (lcfg_load_file(f, &a) != 0 || a.overlay_skin != 1 || a.overlay_scheme != 5) {
+        strcpy_s(g_w612_why, sizeof g_w612_why, "Bestandswert overlay_skin=1 nicht erhalten");
+    } else {
+        ui_from_settings(&a);
+        if (ComboBox_GetCurSel(u->h) != 1) strcpy_s(g_w612_why, sizeof g_w612_why, "Bestandswert 1 -> Liste nicht Original game");
+    }
+    u8_DeleteFile(f);
+    lcfg_defaults(&a);
+    ui_from_settings(&a);
+}
+
 void w303_gui_selftest(const char *client_override, int *pass, int *fail)
 {
     g_w303_why[0] = 0;
@@ -4596,6 +4774,8 @@ void w303_gui_selftest(const char *client_override, int *pass, int *fail)
         w303_card();
         g_w564_why[0] = 0;
         w564_card(); /* W564 */
+        g_w612_why[0] = 0;
+        w612_card(); /* W612 */
         ShowWindow(g_hwnd, SW_HIDE);
         gui_teardown();
     }
@@ -4603,6 +4783,8 @@ void w303_gui_selftest(const char *client_override, int *pass, int *fail)
     else W282_FAIL("W303 AUDIO-VOLUME gui", g_w303_why);
     if (!g_w303_why[0] && !g_w564_why[0]) W282_OK("W564 OVERLAY-SKIN gui (W573: Liste Overlay style + W564b Farbschema auf Interface, beide Spiele, nicht mehr Ton & Extras, Standard Steelbound, Rundweg Oberflaeche/user.cfg [overlay] overlay_skin, Klemmen)");
     else if (!g_w303_why[0]) W282_FAIL("W564 OVERLAY-SKIN gui", g_w564_why);
+    if (!g_w303_why[0] && !g_w612_why[0]) W282_OK("W612 SKIN-AUTHENTIC gui (Stil 1 = Original game uebersetzt, Bestandswert overlay_skin=1 bleibt, Zeichenweg SB 1 / LoC 2)");
+    else if (!g_w303_why[0]) W282_FAIL("W612 SKIN-AUTHENTIC gui", g_w612_why);
 }
 #undef W303_WHY
 

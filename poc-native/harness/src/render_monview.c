@@ -32,6 +32,7 @@
  */
 #include "render_int.h"
 #include "sb_profile.h" /* SBA() */
+#include "loc_render.h" /* W664: loc_render_mon_kind */
 #include <math.h>
 
 #define MV_MAIN 0
@@ -116,6 +117,15 @@ static int mv_kind(unsigned xp)
     if (xp == SBA(0x35234Cu)) { return MV_FRONT; }
     if (xp == SBA(0x352BE8u)) { return MV_RADAR; }
     return -1;
+}
+
+/* W646 MONQ-CLEAR: Monitor-RT-Objekt des Spiels (0 Hauptmonitor, 1 FRONT VIEW bzw. LoC Lock-On-Kamera, 2 Radar,
+ * -1 keins) - SB dieselbe Erkennung wie die Monitoransicht, LoC loc_render_mon_kind (W664, LoC-Adressen im
+ * LoC-Modul), fuer die Monitorstufen (render_monq.c). Rueckgabewerte = MV_MAIN/MV_FRONT/MV_RADAR. */
+typedef char mv_loc_kind_chk[(MV_MAIN == 0 && MV_FRONT == 1 && MV_RADAR == 2) ? 1 : -1];
+int sb_mv_kind(unsigned xp)
+{
+    return g_sba_loc ? loc_render_mon_kind(xp) : mv_kind(xp);
 }
 
 /* NDC-Rahmen der sichtbaren Vertices (w > 0) */

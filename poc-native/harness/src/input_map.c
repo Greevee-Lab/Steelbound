@@ -116,6 +116,44 @@ void imap_mouse_preview(const imap_state_t *st, const imap_snap_t *snap, int dx,
         imap_mouse_accu_add_raw(out, snap, dx * sens / 4, dy * sens / 4);
 }
 
+static void imap_mouse_update(imap_state_t *st, const imap_snap_t *snap,
+                              int *lb, int *rb, int *mb, int *x1, int *x2);
+static void imap_stick_rate_step(imap_state_t *st, const imap_profile_t *prof,
+                                 const imap_snap_t *snap);
+static int imap_axis_centered(imap_axis_t ax, const imap_axis_map_t *m,
+                              imap_state_t *st, const imap_snap_t *snap,
+                              int full_neg, int full_pos, int *from_mouse);
+static void imap_collect_suppression(const imap_profile_t *prof,
+                                     imap_snap_t *snap);
+static int imap_clampi(int v, int lo, int hi);
+
+/* W634 LOC-LS-DIRECT (s. input_map.h): naechster Poll der Profil-Abbildung auf Kopien - dieselben Schritte wie
+ * imap_profile_apply fuer die vier Achsen (Unterdrueckung, Maus-Akku, relativer Stick, Achsen in derselben Reihenfolge,
+ * damit die Pad-Arbitrierung W132 denselben Stand sieht). Maustasten, Kippschalter, Zentrieren (Flanke) bleiben aussen
+ * vor; der Akku-Zustand st des Spiels bleibt unberuehrt. */
+void imap_profile_axes_preview(const imap_profile_t *prof, const imap_state_t *st,
+                               const imap_snap_t *snap, int out[4])
+{
+    imap_state_t s2 = *st;
+    imap_snap_t sn = *snap;
+    int lb, rb, mb, x1, x2, o;
+    sn.mouse_buttons = 0;
+    sn.real_vk = NULL;
+    sn.nsupp = 0;
+    imap_collect_suppression(prof, &sn);
+    imap_mouse_update(&s2, &sn, &lb, &rb, &mb, &x1, &x2);
+    sn.frame = snap->frame + 1u; /* naechster Poll: ein Satz des relativen Sticks */
+    imap_stick_rate_step(&s2, prof, &sn);
+    o = imap_axis_centered(IMAP_AX_AIM_X, &prof->axis[IMAP_AX_AIM_X], &s2, &sn, 127, 128, NULL);
+    out[0] = imap_clampi(0x7F + o, 0, 0xFF);
+    o = imap_axis_centered(IMAP_AX_AIM_Y, &prof->axis[IMAP_AX_AIM_Y], &s2, &sn, 127, 128, NULL);
+    out[1] = imap_clampi(0x7F + o, 0, 0xFF);
+    o = imap_axis_centered(IMAP_AX_SIGHT_X, &prof->axis[IMAP_AX_SIGHT_X], &s2, &sn, 127, 127, NULL);
+    out[2] = imap_clampi(o, -127, 127);
+    o = imap_axis_centered(IMAP_AX_SIGHT_Y, &prof->axis[IMAP_AX_SIGHT_Y], &s2, &sn, 127, 127, NULL);
+    out[3] = imap_clampi(o, -127, 127);
+}
+
 /* Echte Maustaste: W79 input_source=1 -> snap->real_vk (Fenster-
  * Nachrichten), sonst GetAsyncKeyState (bisher, bitgenau). */
 static int imap_real_btn(const imap_snap_t *snap, int vk)
@@ -308,116 +346,6 @@ unsigned imap_loctog_step(imap_loctog_t *t, const imap_loctog_view_t *v, uint8_t
         }
     }
     return refl;
-}
-
-/* ---- Legacy-Abbildung (1:1 aus hook_XInputGetState extrahiert) ----
- * Reihenfolge und Semantik unveraendert; nur Globals -> imap_state_t und
- * key_down/g_cfg -> Snapshot. */
-void imap_legacy_apply(imap_block_t *blk, imap_state_t *st,
-                       const imap_snap_t *snap)
-{
-    int ign, hatch, qup, qdn, tup, tdn;
-    int lb, rb, mb, x1, x2;
-    imap_key_fn key_down = snap->key;
-    void *kctx = snap->ctx;
-
-    memset(blk, 0, sizeof *blk);
-    blk->aiming_x = 0x7F;
-    blk->aiming_y = 0x7F;
-
-    if (key_down(VK_RETURN, kctx)) imap_btn(blk, 6);
-    if (key_down(VK_SPACE, kctx)) imap_btn(blk, 0);
-    if (key_down('F', kctx)) imap_btn(blk, 1);
-    if (key_down('L', kctx)) imap_btn(blk, 2);
-    if (key_down(VK_TAB, kctx)) imap_btn(blk, 9);
-    if (key_down('M', kctx)) imap_btn(blk, 8);
-    if (key_down('Z', kctx)) imap_btn(blk, 11);
-    if (key_down('X', kctx)) imap_btn(blk, 12);
-    if (key_down('C', kctx)) imap_btn(blk, 18);
-    if (key_down('O', kctx)) imap_btn(blk, 20);
-    if (key_down('N', kctx)) imap_btn(blk, 21);
-    if (key_down('R', kctx)) imap_btn(blk, 27);
-    if (key_down('V', kctx)) imap_btn(blk, 13);
-    {
-        int bi;
-        for (bi = 0; bi < 39; bi++) {
-            if (key_down(256 + bi, kctx)) imap_btn(blk, bi);
-        }
-    }
-    /* W436 LOC-EJECT (#76): Eject (bi3) = Umschalt+Entf wie keyboard_default (W403). Der Launcher zeigt fuer die
-     * Standardbelegung (Legacy, input_profile leer) keyboard_default an; hier fehlte der Akkord, Eject hatte ohne
-     * Profil keine Taste. Testfolgen/Replays druecken Entf nie -> bitgleich. */
-    if (key_down(VK_SHIFT, kctx) && key_down(VK_DELETE, kctx)) imap_btn(blk, 3);
-    ign = key_down('I', kctx);
-    hatch = key_down('H', kctx);
-    if (snap->sbc_momentary) {
-        if (ign) blk->buttons[0] |= (1u << 5);
-        if (hatch) blk->buttons[0] |= (1u << 4);
-    } else {
-        if (ign && !st->prev_ign) st->toggle ^= (1u << 5);
-        if (hatch && !st->prev_hatch) st->toggle ^= (1u << 4);
-        blk->buttons[0] |= st->toggle;
-    }
-    st->prev_ign = ign;
-    st->prev_hatch = hatch;
-    if (!key_down(VK_SHIFT, kctx)) {
-        if (key_down(VK_LEFT, kctx)) blk->sight_x = -127;
-        else if (key_down(VK_RIGHT, kctx)) blk->sight_x = 127;
-        if (key_down(VK_UP, kctx)) blk->sight_y = -127;
-        else if (key_down(VK_DOWN, kctx)) blk->sight_y = 127;
-    }
-    if (key_down(VK_SHIFT, kctx)) {
-        if (key_down(VK_LEFT, kctx)) blk->sight_x = -127;
-        else if (key_down(VK_RIGHT, kctx)) blk->sight_x = 127;
-        if (key_down(VK_UP, kctx)) blk->sight_y = -127;
-        else if (key_down(VK_DOWN, kctx)) blk->sight_y = 127;
-    } else {
-        if (key_down(VK_LEFT, kctx)) blk->aiming_x = 0x00;
-        else if (key_down(VK_RIGHT, kctx)) blk->aiming_x = 0xFF;
-        if (key_down(VK_UP, kctx)) blk->aiming_y = 0x00;
-        else if (key_down(VK_DOWN, kctx)) blk->aiming_y = 0xFF;
-    }
-    st->m_aim_src = 0;
-    imap_mouse_update(st, snap, &lb, &rb, &mb, &x1, &x2);
-    if (lb && !snap->bi0_nomouse) imap_btn(blk, 0); /* W299: Maus beendet das Spiel-Replay nicht */
-    if (rb) imap_btn(blk, 1);
-    if (mb) imap_btn(blk, 2);
-    if (x1 || x2) blk->pedal_l = 0xFF; /* W110: Slide-Step (Seitentasten) */
-    if (snap->mouse_aim) {
-        int arrow_x = key_down(VK_LEFT, kctx) || key_down(VK_RIGHT, kctx);
-        int arrow_y = key_down(VK_UP, kctx) || key_down(VK_DOWN, kctx);
-        if (snap->mouse_sight) {
-            if (!arrow_x) blk->sight_x = (int8_t)st->m_sx;
-            if (!arrow_y) blk->sight_y = (int8_t)st->m_sy;
-        } else {
-            if (!arrow_x) blk->aiming_x = (uint8_t)st->m_ax;
-            if (!arrow_y) blk->aiming_y = (uint8_t)st->m_ay;
-            st->m_aim_src = (uint8_t)((arrow_x ? 0 : 1) | (arrow_y ? 0 : 2));
-        }
-    }
-    if (key_down('A', kctx)) blk->rot_lever = -127;
-    else if (key_down('D', kctx)) blk->rot_lever = 127;
-    if (key_down('W', kctx)) blk->pedal_r = 0xFF;
-    if (key_down('S', kctx)) blk->pedal_m = 0xFF;
-    /* W110: Slide-Step (linkes Pedal) auf linker Strg - mit A/D kombinierbar
-     * (linke Hand: kleiner Finger Strg + Mittel-/Zeigefinger A/D). Replays
-     * druecken die Taste nie, Testlaeufe bleiben bitgleich. */
-    if (key_down(VK_LCONTROL, kctx)) blk->pedal_l = 0xFF;
-    qup = key_down('E', kctx);
-    if (qup && !st->prev_qup && st->gear < 13) st->gear++;
-    st->prev_qup = qup;
-    qdn = key_down('Q', kctx);
-    if (qdn && !st->prev_qdn && st->gear > 7) st->gear--;
-    st->prev_qdn = qdn;
-    tup = key_down('T', kctx);
-    if (tup && !st->prev_tup && st->tuner < 12) st->tuner++;
-    st->prev_tup = tup;
-    tdn = key_down('G', kctx);
-    if (tdn && !st->prev_tdn && st->tuner > 0) st->tuner--;
-    st->prev_tdn = tdn;
-    blk->gear = st->gear;
-    blk->tuner = st->tuner;
-    imap_slide_assist(st, blk, key_down(VK_LCONTROL, kctx) || x1 || x2, snap->slide_assist);
 }
 
 /* ---- W380 LOC-DODGE: Ausweich-Hilfe ----
@@ -994,7 +922,7 @@ static void imap_stick_rate_step(imap_state_t *st, const imap_profile_t *prof,
 /* Zentrierte Achse (Aiming/Rotation/Sight): digital voll, Maus-Akku,
  * Pad-Analog; groesste Auslenkung gewinnt (Gleichstand: digital > Maus
  * > Pad). raw_dig unterdrueckt die Maus auch bei verfehlter SHIFT-
- * Bedingung (Legacy: Pfeile + Shift lassen Aiming unberuehrt).
+ * Bedingung (keyboard_default: Pfeile + Shift lassen Aiming unberuehrt).
  * W132 (pad_axis_arb=1): Hat die Achse Pad-Quellen, ist ein Pad da und
  * liefert die Maus, entscheiden Pad gegen Maus per "zuletzt aktives
  * Geraet gewinnt" (imap_arb_pad1); Digitalachsen bleiben wie bisher. */
@@ -1357,12 +1285,12 @@ void imap_profile_apply(imap_block_t *blk, imap_state_t *st,
         }
         if (imap_bind_active(&prof->btn[bi], snap)) imap_btn(blk, bi);
     }
-    /* Replay-Virtuals 256+bi (Test-Infrastruktur, wie Legacy direkt). */
+    /* Replay-Virtuals 256+bi (Test-Infrastruktur, direkt). */
     for (bi = 0; bi < 39; bi++) {
         if (snap->key(256 + bi, snap->ctx)) imap_btn(blk, bi);
     }
     /* Luke/Zuendung: Taster (Moment) oder Rastschalter (Flanke). Die Flanke
-     * sieht nur echte Bindungen (keine 256+bi-Virtuals, wie Legacy). */
+     * sieht nur echte Bindungen (keine 256+bi-Virtuals). */
     p4_full = imap_bind_active(&prof->btn[4], snap);
     p5_full = imap_bind_active(&prof->btn[5], snap);
     p4_edge = p5_edge = 0;
@@ -1389,10 +1317,8 @@ void imap_profile_apply(imap_block_t *blk, imap_state_t *st,
     st->prev_ign = p5_edge;
     st->prev_hatch = p4_edge;
 
-    /* Maus-Akku (gleicher Code wie Legacy). Maustasten kommen im
-     * Profil-Pfad AUSSCHLIESSLICH aus MOUSE:LEFT/RIGHT/MIDDLE-Bindungen
-     * (frei belegbar); keyboard_default bindet sie wie Legacy auf
-     * bi0/bi1/bi2. lb/rb/mb hier ignorieren. */
+    /* Maus-Akku. Maustasten kommen AUSSCHLIESSLICH aus MOUSE:LEFT/RIGHT/MIDDLE-Bindungen
+     * (frei belegbar; die Profile binden sie auf bi0/bi1/bi2). lb/rb/mb hier ignorieren. */
     imap_mouse_update(st, snap, &lb, &rb, &mb, &x1, &x2);
     (void)lb;
     (void)rb;
@@ -2790,12 +2716,7 @@ unsigned imap_loc_pad_bits(const imap_profile_t *prof, imap_key_fn key, void *ct
 {
     unsigned r = 0;
     if (!key) return 0;
-    if (!prof) { /* Legacy (kein Profil, Testketten): unveraendert */
-        if (key(VK_RETURN, ctx)) r |= IMAP_LPAD_START;
-        if (key(VK_SPACE, ctx)) r |= IMAP_LPAD_A;
-        if (key(VK_BACK, ctx)) r |= IMAP_LPAD_B;
-        return r;
-    }
+    if (!prof) return 0; /* W636: kein Profil geladen -> nichts gedrueckt */
     if (imap_lpad_down(&prof->btn[6], key, ctx)) r |= IMAP_LPAD_START;
     if (imap_lpad_down(&prof->btn[0], key, ctx)) r |= IMAP_LPAD_A;
     if (imap_lpad_down(&prof->menu_back, key, ctx)) r |= IMAP_LPAD_B;
@@ -3148,6 +3069,7 @@ static int g_xgs_tried;
 static unsigned g_pad_frame = 0xFFFFFFFFu;
 static imap_pad_state_t g_pad_cache;
 static int g_pad_cached_present;
+static volatile LONG g_pad_port = -1; /* W634: Port des letzten erfolgreichen Polls (imap_pad_peek) */
 
 int imap_pad_poll(unsigned frame, imap_pad_state_t *out)
 {
@@ -3187,12 +3109,33 @@ int imap_pad_poll(unsigned frame, imap_pad_state_t *out)
                 g_pad_cache.rx = xis.Gamepad.sThumbRX;
                 g_pad_cache.ry = xis.Gamepad.sThumbRY;
                 g_pad_cached_present = 1;
+                if (g_pad_port != (LONG)port) InterlockedExchange(&g_pad_port, (LONG)port); /* W634: imap_pad_peek */
                 break;
             }
         }
     }
     if (g_pad_cached_present && out) *out = g_pad_cache;
     return g_pad_cached_present;
+}
+
+/* W634: s. input_map.h. Nur der Port des letzten erfolgreichen Polls (XInput fragt getrennte Ports teuer ab), Cache des
+ * Spiel-Threads bleibt unberuehrt. */
+int imap_pad_peek(imap_pad_state_t *out)
+{
+    imap_xi_state_t xis;
+    LONG port = g_pad_port;
+    imap_xinput_get_state_fn f = g_xgs;
+    if (!f || port < 0 || port > 3 || !out) return 0;
+    memset(&xis, 0, sizeof xis);
+    if (f((uint32_t)port, &xis) != 0) return 0;
+    out->buttons = xis.Gamepad.wButtons;
+    out->lt = xis.Gamepad.bLeftTrigger;
+    out->rt = xis.Gamepad.bRightTrigger;
+    out->lx = xis.Gamepad.sThumbLX;
+    out->ly = xis.Gamepad.sThumbLY;
+    out->rx = xis.Gamepad.sThumbRX;
+    out->ry = xis.Gamepad.sThumbRY;
+    return 1;
 }
 
 /* ---- W128: Achsen-Arbitrierung SBC gegen Maus (s. input_map.h) ---- */

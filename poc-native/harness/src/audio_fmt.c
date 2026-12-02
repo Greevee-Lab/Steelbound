@@ -181,6 +181,20 @@ au32 au_adpcm_decode(const uint8_t *src, au32 nbytes, int ch, float *dst,
     return f;
 }
 
+/* W597 LOC-COCKPIT-SND (#163/#108): n * MIXRATE lief in 32 Bit ab n > 97391 Quell-Frames (2^32 / 44100) ueber; die
+ * Dekodierung schnitt den Puffer dann ab (Stream.xwb STRM03 Luke 7,74 s -> 1,11 s, STRM04 Zuendung 8,09 s -> 1,46 s).
+ * Bis dahin gleicher Wert wie vorher. */
+au32 au_resample_frames(au32 n, au32 rate, au32 *old)
+{
+    uint64_t w;
+    if (!rate)
+        rate = MIXRATE;
+    w = (uint64_t)n * MIXRATE / rate + 16u;
+    if (old)
+        *old = n * (au32)MIXRATE / rate + 16u;
+    return w > 0xFFFFFFF0u ? 0xFFFFFFF0u : (au32)w;
+}
+
 /* PCM (8/16 Bit, 1-6 Kanaele) nach Stereo-float, mit Downmix 5.1->Stereo
  * (FL FR C LFE SL SR) und linearem Resampling auf MIXRATE. Rueckgabe Frames.
  * ratio = Quellrate/MIXRATE (>1 = Quelle schneller). */

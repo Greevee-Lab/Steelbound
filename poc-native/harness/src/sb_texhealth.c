@@ -348,13 +348,13 @@ void sb_th_format(char *o, size_t cap, int live)
     u = strlen(o);
     _snprintf_s(o + u, cap - u, _TRUNCATE,
                 "\r\nupload throttle: budget=%d/frame skipped=%u frames=%u peak=%u/frame (present %u) "
-                "waiting_now=%u (entries without srv %u) retry_fix=%d\r\n"
+                "waiting_now=%u (entries without srv %u)\r\n"
                 "texture headers above 2 GB: %u (host_hi_addr=%d)\r\n"
                 "contig blocks: placed above 2 GB %u (contig_hi_place=%d), overlapping %u\r\n"
                 "permanently without srv (TEX dauer-ohne-srv): %u\r\n"
                 "draws expecting a texture without srv: %u in %u frames, peak %u/frame (present %u)",
                 g_cfg.tex_up_budget > 0 ? g_cfg.tex_up_budget : 12, g_th_thr_total, g_th_thr_frames, g_th_thr_max,
-                g_th_thr_max_f, pend, pend_e, g_cfg.tex_throttle_retry, g_th_hi, g_cfg.host_hi_addr, ct_hi, g_cfg.contig_hi_place, ct_ov, g_th_dauer, g_th_miss_total, g_th_miss_frames,
+                g_th_thr_max_f, pend, pend_e, g_th_hi, g_cfg.host_hi_addr, ct_hi, g_cfg.contig_hi_place, ct_ov, g_th_dauer, g_th_miss_total, g_th_miss_frames,
                 g_th_miss_max, g_th_miss_max_f);
     for (w = 0; w < 16u; w++) {
         if (!g_th_miss_why[w]) { continue; }

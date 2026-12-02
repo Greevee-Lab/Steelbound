@@ -557,7 +557,7 @@ int lgame_loc_gfx_migrate(const char *loccfg)
         int enh = 1, orig = 1, col;
         lcfg_defaults(&c);
         lcfg_load_file(loccfg, &c);
-        for (k = 0; k < LGK_HD; k++) {
+        for (k = 0; k < LGK_NOPT; k++) {
             int r, cv;
             if (!lcfg_gfx_owned(k) || (r = sb_gp_find(lcfg_gfx_key(k))) < 0) {
                 continue;
@@ -583,7 +583,7 @@ int lgame_loc_gfx_migrate(const char *loccfg)
             n++;
         } else {
             col = enh ? SB_GP_ENHANCED : LGP_ORIGINAL;
-            for (k = 0; k < LGK_HD && n < 46; k++) {
+            for (k = 0; k < LGK_NOPT && n < 46; k++) {
                 if (!lcfg_gfx_owned(k)) {
                     continue;
                 }
@@ -600,7 +600,7 @@ int lgame_loc_gfx_migrate(const char *loccfg)
         }
         return loc169_set_keys(loccfg, keys, pv, n, 0) == 0 ? 1 : -1;
     }
-    for (k = 0; k < LGK_HD && n < 46; k++) {
+    for (k = 0; k < LGK_NOPT && n < 46; k++) {
         if (!lcfg_gfx_owned(k)) {
             continue;
         }
@@ -634,6 +634,66 @@ int lgame_loc_rev_mark(const char *loccfg)
     _snprintf_s(v, sizeof v, _TRUNCATE, "%d", SB_GP_LOC_REV);
     pv[0] = v;
     return loc169_set_keys(loccfg, kK, pv, 1, 0) == 0 ? 0 : -1;
+}
+
+/* W599 LOC-ENH-MSAA: Marke gfx_msaa_rev (eigener Schluessel, unabhaengig von gfx_loc_rev). */
+static int lgame_loc_msaa_rev(const char *loccfg)
+{
+    char v[64];
+    return cfg_last_str(loccfg, SB_GP_MSAA_REV_KEY, v, sizeof v) ? atoi(v) : 0;
+}
+
+int lgame_loc_msaa_mark(const char *loccfg)
+{
+    static const char *const kK[1] = { SB_GP_MSAA_REV_KEY };
+    char v[16];
+    const char *pv[1];
+    if (!loccfg || !file_exists_u8(loccfg)) {
+        return 1;
+    }
+    if (lgame_loc_msaa_rev(loccfg) >= SB_GP_MSAA_REV) {
+        return 0;
+    }
+    _snprintf_s(v, sizeof v, _TRUNCATE, "%d", SB_GP_MSAA_REV);
+    pv[0] = v;
+    return loc169_set_keys(loccfg, kK, pv, 1, 0) == 0 ? 0 : -1;
+}
+
+/* Einmal-Umstellung: Datei vorhanden, Marke fehlt. Passt die Optik (alle Preset-Werte) genau auf Enhanced oder Enhanced
+ * Vivid, steht kein eigener MSAA-Wert in der Datei (aa_msaa fehlt oder 0), ist die interne Aufloesung 100 % und das
+ * Preset nicht ausdruecklich Custom -> aa_msaa = 4. Sonst nur die Marke (eigene Werte bleiben). Rueckgabe wie
+ * lgame_loc_gfx_migrate: 1 = Datei geaendert, 0 = nichts, -1 = Fehler. */
+int lgame_loc_msaa_migrate(const char *loccfg)
+{
+    launcher_settings_t c;
+    const char *keys[2] = { "aa_msaa", SB_GP_MSAA_REV_KEY };
+    const char *pv[2];
+    char v[2][16];
+    char cv[16];
+    int p, k, hit = 0;
+    if (!loccfg || !file_exists_u8(loccfg) || lgame_loc_msaa_rev(loccfg) >= SB_GP_MSAA_REV) {
+        return 0;
+    }
+    lcfg_defaults(&c);
+    lcfg_load_file(loccfg, &c);
+    if (lcfg_aa_msaa_clamp(c.aa_msaa) == 0 && lcfg_aa_ss_clamp(c.aa_ss) == 100 &&
+        !(cfg_last_str(loccfg, LCFG_KEY_GFX_CUSTOM, cv, sizeof cv) && atoi(cv) != 0)) {
+        for (p = SB_GP_ENHANCED; p <= (SB_GP_ENHANCED | SB_GP_V) && !hit; p += SB_GP_V) { /* W626: Enhanced, Enhanced + Vivid */
+            int same = 1;
+            for (k = 0; k < LGK_NOPT && same; k++) {
+                if (lcfg_gfx_owned(k) && sb_gp_find(lcfg_gfx_key(k)) >= 0 &&
+                    lcfg_gfx_value(&c, k) != lcfg_gfx_preset_value_loc(p, k, 1)) {
+                    same = 0;
+                }
+            }
+            hit = same;
+        }
+    }
+    _snprintf_s(v[0], sizeof v[0], _TRUNCATE, "%d", SB_GP_MSAA_DEFAULT);
+    _snprintf_s(v[1], sizeof v[1], _TRUNCATE, "%d", SB_GP_MSAA_REV);
+    pv[0] = v[0];
+    pv[1] = v[1];
+    return loc169_set_keys(loccfg, hit ? keys : keys + 1, hit ? pv : pv + 1, hit ? 2 : 1, 0) == 0 ? hit : -1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1364,7 +1424,7 @@ void lgame_selftest(int *pass, int *fail)
             sb_lang_set(li ? "de" : "en");
             SetEnvironmentVariableA("SB_TEST_LOC_READY", "0"); /* W353: Sperre erzwingen (intern sonst frei) */
             if (lgame_loc_start_gate(&ok, m, sizeof m) != 1 || strcmp(m, LT("gui.loc_soon")) != 0 ||
-                !strstr(m, li ? "Demn" : "Coming soon")) {
+                !strstr(m, li ? "abgeschaltet" : "switched off")) { /* W635: Notschalter-Text statt "Coming soon" */
                 _snprintf_s(why, sizeof why, _TRUNCATE, "%s: Sperre '%s'", li ? "de" : "en", m);
             } else if (lgame_loc_start_gate(NULL, m, sizeof m) != 1) {
                 strcpy_s(why, sizeof why, "Sperre ohne Abbild");

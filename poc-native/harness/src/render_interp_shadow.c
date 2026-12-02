@@ -2,6 +2,7 @@
  * W463 RCORE: aus render_interp.c ausgegliedert (reines Verschieben); gemeinsamer Zustand in
  * render_interp_int.h, Modulkarte docs/RENDER_ARCH.md. */
 #include "render_interp_int.h"
+#include "render_aa.h" /* W592 EDGE-AA */
 static unsigned ip_sh_gen; /* W361: Generationszaehler der Schatten-Eintraege */
 
 void ip_sh_free(ip_sh_t *e)
@@ -311,6 +312,7 @@ void ip_sh_start(ip_list_t *B, int bi, ip_list_t *A, int ai, const ip_cx_t *x)
         else if (e->bakser[bi] == B->serial) { src = e->bak[bi]; }
         if (src) {
             ID3D11DeviceContext_CopyResource(x->c, (ID3D11Resource *)e->sh, (ID3D11Resource *)src);
+            aa_note_write((ID3D11Resource *)e->sh); /* W592: MSAA-Zwilling des Schattens vor dem naechsten Draw laden */
         }
     }
 }
@@ -411,8 +413,26 @@ void ip_cb_write(const ip_cx_t *x, ID3D11Buffer *cb, const float m[16], unsigned
     }
     memcpy(map.pData, m, 64);
     if (isf) { *(float *)((unsigned char *)map.pData + 64) = f; *(float *)((unsigned char *)map.pData + 68) = 0.0f; } /* W594: ip_a = 0 (Farbe/UV aus Tick N) */
-    else { *(unsigned *)((unsigned char *)map.pData + 64) = u; }
+    else { *(unsigned *)((unsigned char *)map.pData + 64) = u; memset((unsigned char *)map.pData + 68, 0, 12); } /* W678: kein Korn-Versatz */
     ID3D11DeviceContext_Unmap(x->c, (ID3D11Resource *)cb, 0);
+}
+/* W678 MONFX-GRAIN: b0 eines Draws mit Korn-Versatz fuer Op i im Bild (B, t) (render_interp_grain.h); ohne Korn wie
+ * ip_cb_write. */
+void ip_cb_write_g(const ip_cx_t *x, ID3D11Buffer *cb, const float m[16], unsigned u, const ip_list_t *B, unsigned i, float t)
+{
+    D3D11_MAPPED_SUBRESOURCE map;
+    unsigned char *p;
+    if (FAILED(ID3D11DeviceContext_Map(x->c, (ID3D11Resource *)cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) { return; }
+    p = (unsigned char *)map.pData;
+    memcpy(p, m, 64);
+    memcpy(p + 64, &u, 4);
+    ip_grain_b0(p, B, i, t);
+    ID3D11DeviceContext_Unmap(x->c, (ID3D11Resource *)cb, 0);
+}
+/* W678: Korn-Felder @68..@79 eines b0-Satzes (0 = kein Korn); eine Stelle fuer Ring- und Einzelpfad. */
+void ip_grain_b0(unsigned char *p, const ip_list_t *B, unsigned i, float t)
+{
+    ip_grain_fields(p, B->ops[i].grs, B->serial, t, i, g_cfg.monitor_grain_clock); /* W683: Korn-Takt live je Draw */
 }
 /* W594 INTERP-ALL: cb1 eines gelerpten IM-Draws mit Schalter Farbe/UV zur Phase t (+68, sonst Padding = 0) */
 void ip_cb_write_a(const ip_cx_t *x, ID3D11Buffer *cb, const float m[16], float t, float ia)
@@ -433,6 +453,8 @@ int ip_ring_fill(const ip_cx_t *x, const ip_list_t *B, const ip_list_t *A, int l
     ip_ring_t *R = &ip_ring[x->deferred ? 1 : 0];
     unsigned i, need = 0, n = 0, last0 = 0xFFFFFFFFu, last1 = 0xFFFFFFFFu;
     unsigned char r[80], p0[80], p1[80];
+    float m0[16], m1[16]; /* W618: Matrizen N/N-1 des Draws */
+    int lerp;
     D3D11_MAPPED_SUBRESOURCE m;
     unsigned char *d;
     HRESULT hr;
@@ -440,7 +462,7 @@ int ip_ring_fill(const ip_cx_t *x, const ip_list_t *B, const ip_list_t *A, int l
     for (i = 0; i < B->nops; i++) {
         const ip_op_t *o = &B->ops[i];
         if (o->kind != IP_DRAW) { continue; }
-        need += (lerp_ok && o->flag && o->match >= 0 && (unsigned)o->match < A->nops) ? 2u : 1u;
+        need += ic_lerp(x->deferred, B, A, i, lerp_ok) ? 2u : 1u;
     }
     if (!need) { return 0; }
     if (R->ofscap < 2u * B->nops) {
@@ -472,20 +494,21 @@ int ip_ring_fill(const ip_cx_t *x, const ip_list_t *B, const ip_list_t *A, int l
         const ip_op_t *o = &B->ops[i];
         R->ofs[2u * i] = R->ofs[2u * i + 1u] = 0xFFFFFFFFu;
         if (o->kind != IP_DRAW) { continue; }
-        if (LA_ON(laOn, o->law)) { float lm[16]; ip_la_mul(lm, o->mvp, laM[o->law - 1]); memcpy(r, lm, 64); } /* W376, W394 */
-        else { memcpy(r, o->mvp, 64); }
+        lerp = ic_lerp(x->deferred, B, A, i, lerp_ok);
+        (void)ic_mats(x->deferred, B, A, i, lerp, laOn, laM, m0, m1); /* W618 Kamera-Modell, W376/W394 Verschiebung */
+        memcpy(r, m0, 64);
         memcpy(r + 64, &o->has_tex, 4);
-        memset(r + 68, 0, 12); /* Padding (frueher W166-Parameter, entfernt in W181) */
+        ip_grain_b0(r, B, i, t); /* frueher Padding (W166-Parameter, entfernt in W181); W678: Korn-Felder je Zwischenbild */
         if (last0 == 0xFFFFFFFFu || memcmp(r, p0, 80) != 0) {
             memcpy(d + (size_t)n * IP_RING_SLOT, r, 80);
             memcpy(p0, r, 80);
             last0 = n++;
         }
         R->ofs[2u * i] = last0;
-        if (lerp_ok && o->flag && o->match >= 0 && (unsigned)o->match < A->nops) {
-            if (LA_ON(laOn, o->law)) { float lm[16]; ip_la_mul(lm, IP_AMVP(o, &A->ops[o->match]), laM[o->law - 1]); memcpy(r, lm, 64); } /* W376, W394 */
-            else { memcpy(r, IP_AMVP(o, &A->ops[o->match]), 64); } /* W317 rzm */
+        if (lerp) {
+            memcpy(r, m1, 64);
             memcpy(r + 64, &t, 4);
+            memset(r + 72, 0, 8); /* W678: Korn-Felder des b0-Satzes gelten nicht fuer b1 */
             { float ia = o->rq ? 0.0f : ia_alerp_a(B, o, &A->ops[o->match]); memcpy(r + 68, &ia, 4); } /* W594 Farbe/UV zur Phase t */
             if (last1 == 0xFFFFFFFFu || memcmp(r, p1, 80) != 0) {
                 memcpy(d + (size_t)n * IP_RING_SLOT, r, 80);
@@ -515,18 +538,6 @@ void ip_ring_bind(const ip_cx_t *x, unsigned slot, int which, unsigned cur[3], i
         cur[1] = slot;
         rc->ncb++;
     }
-}
-
-/* DIAG(PERF-M2,W174) ip_ablate: Variante dieser Wiedergabe (0 = normal). Im
- * Wechsel je Tick und t, damit alle Varianten dieselbe Szene/Last sehen. */
-unsigned ip_var_pick(const ip_list_t *B, float t)
-{
-    unsigned ab = (unsigned)g_cfg.ip_ablate & 127u, vars[8], nv = 0, k;
-    if (!ab || t <= 0.0f || t >= 1.0f) { return 0u; }
-    vars[nv++] = 0u;
-    for (k = 1u; k <= 64u; k <<= 1) { if (ab & k) { vars[nv++] = k; } }
-    k = (unsigned)(t * 8.0f + 0.5f) >> 1;
-    return vars[(B->serial + k) % nv];
 }
 
 /* dbg = 1 (interp_diag>=3): Welt-/RT-Draws in der Farbe ihres Zuordnungs-

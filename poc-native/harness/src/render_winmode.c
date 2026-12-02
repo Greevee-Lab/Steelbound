@@ -23,6 +23,7 @@
 #include "render_int.h"
 #include "sb_fpsrate.h" /* W223 FPS-RATES */
 #include "sb_overlay.h"  /* W223: sb_ovl_fps_monitor */
+#include "audio_out.h"   /* W630: audio_focus_event */
 #include <dxgi.h>
 #include <math.h>
 #include <stdlib.h>
@@ -845,6 +846,7 @@ int sb_winmode_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp, LRESULT *res)
     case WM_ACTIVATEAPP:
         InterlockedExchange(&wm_active, wp ? 1 : 0);
         InterlockedIncrement(wp ? &wm_n_act1 : &wm_n_act0);
+        audio_focus_event(wp ? 1 : 0); /* W630 AUDIO-ALTTAB: nur Diagnose (Fuellstand beim Wechsel) */
         break;
     default:
         break;

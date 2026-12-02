@@ -47,13 +47,17 @@
 #include "sb_tex.h"
 #include "sb_gfxpreset.h" /* W173 LAUNCHER-P4: einheitliches Grafik-Preset */
 #include "sb_remaster.h" /* W173: sb_rem_fx_locked (Effect-Pack-Ausnahme) */
+#include "sb_ovl_loclock.h" /* W629: sb_ovl_loc_keep169 (LoC-16:9-Raender bleiben beim Preset) */
 #include "sb_state.h" /* W232: sb_in_mission */
 #include "render_sblook.h" /* W459: SB look (LoC) */
 #include "render_bloomlag.h" /* W507: Bloom-Nachlauf (LoC) */
 #include "loc_render.h" /* W465: loc_render_post_scene */
 #include "render_post.h" /* W559: g_post_capture */
+#include "render_aa.h" /* W620: aa_note_write nach der Kopie in den Schatten */
+#include "render_monq_crt.h" /* W664: monq_loc_comp (LoC-Monitor-Komposition) */
 
 int rq_ab_base(void); /* render_shade.c */
+extern int g_fxr_bypass; /* W589: Vergleich (B) der SB-FX-Optionen (render_fx_rem.c) */
 
 #define SFX_W3D_MIN 32u
 
@@ -91,8 +95,9 @@ int shfx_world_on(void)
     return g_cfg.world_fog != 100 || g_cfg.world_contrast != 100 || g_cfg.world_gamma != 100 ||
            g_cfg.world_sharpen > 0 || sfx_bloom_pct() != 100 || g_cfg.bloom_threshold > 0 ||
            g_cfg.world_exposure != 100 || g_cfg.tonemap != 0 || g_cfg.light_world != 100 ||
-           g_cfg.light_cockpit != 100 || g_cfg.world_focus != 100 ||
+           g_cfg.light_cockpit != 100 || sb_monq_focus() != 100 || /* W676: wirksamer Fokus (Sharp monitor image) */
            (g_cfg.aa_mode & 2) || (g_cfg.shadow_soft && g_cfg.shade_shadow) || /* W131 SHADER-OPT2 */
+           (g_cfg.shadow_hq > 0 && g_cfg.shade_shadow && !g_sba_loc) || ((g_cfg.world_detail > 0 || g_cfg.fx_ao_view == 5) && !g_sba_loc) || /* W589 */
            (g_sba_loc && g_cfg.shade_shadow && g_cfg.shadow_sun > 0); /* W466 */
 }
 
@@ -101,22 +106,25 @@ int shfx_cockpit_on(void)
     return g_cfg.cockpit_glow > 0 || g_cfg.cockpit_spill > 0 || g_cfg.cockpit_light < 100;
 }
 
-/* W507 LOC-BLOOM-LAG (#107): Draw in ein LoC-Bloom-Ziel (14^2 Hauptbild, 9^2 Kamera)? Klasse aus Zielgroesse und
- * aktuellem Blend-Zustand (Spielpfad; die Pause-Wiedergabe nimmt die aufgezeichnete Klasse, rq_rec.sfx_fl). */
+/* Draw in ein Bloom-Ziel mit Historie? Klasse aus Zielgroesse und aktuellem Blend-Zustand (Spielpfad; die Pause-
+ * Wiedergabe nimmt die aufgezeichnete Klasse, rq_rec.sfx_fl). W507: LoC 14^2 Hauptbild / 9^2 Kamera (Abklingen +
+ * additiv); W620 R6: SB 20^2 Hauptmonitor / 6^2 FRONT VIEW (ein Lerp-Draw, W112) - nur fuer die Zwischenbilder. */
 unsigned shfx_loc_bloom_class(int tgt)
 {
     unsigned on = 0, src = 0, dst = 0;
-    if (!g_sba_loc || tgt < 0 || tgt >= g_rtt_n) { return 0u; }
+    if (tgt < 0 || tgt >= g_rtt_n) { return 0u; }
     sb_render_blend_state(&on, &src, &dst);
-    return bloomlag_class(g_sba_loc, g_rtt[tgt].w, g_rtt[tgt].h, on, src, dst);
+    return g_sba_loc ? bloomlag_class(1, g_rtt[tgt].w, g_rtt[tgt].h, on, src, dst)
+                     : bloomlag_class_sb(g_rtt[tgt].w, g_rtt[tgt].h, on, src, dst);
 }
 
 static unsigned s_lb_n[2]; /* W507: Draws mit schnellerem Bloom (Abklingen, additiv) */
-static unsigned s_bl_cls; /* W583: Klasse/Abklingwert/k des zuletzt im Spielpfad beschleunigten Bloom-Draws (0 = keiner) */
+static unsigned s_bl_cls; /* W620: Klasse/Abklingwert/k des letzten Bloom-Draws im Spielpfad (0 = keiner) */
 static float s_bl_a, s_bl_k;
 
-/* W583 LOC-HIFPS-FX: hat der letzte shfx_rq_consts-Aufruf (Spielpfad) einen W507-Bloom-Draw beschleunigt? Dann Klasse
- * (BLOOMLAG_DECAY/ADD), Abklingwert a und k - die Zwischenbilder rechnen damit den Bruchteil des Schritts. */
+/* W620 R6: war der letzte shfx_rq_consts-Aufruf (Spielpfad) ein Draw in ein Bloom-Ziel mit Historie? Dann Klasse
+ * (BLOOMLAG_DECAY/ADD), Abklingwert a (LoC; SB 0: Alpha aus dem PS) und k - die Zwischenbilder fuehren damit die
+ * Historie je Bild weiter (shfx_bh_pre). */
 unsigned shfx_loc_bloom_last(float *a, float *k)
 {
     if (!s_bl_cls) { return 0u; }
@@ -126,21 +134,38 @@ unsigned shfx_loc_bloom_last(float *a, float *k)
 static unsigned s_lb_last[2] = { 0xFFFFFFFFu, 0xFFFFFFFFu }, s_lb_nlog; /* W507: Zeile LOCBLOOM fast je Ziel bei neuem
                                                                          * Abklingwert (max. 24) */
 
+/* W507: Abklingwert a des LoC-Bloom-Ziels aus dem Spiel ([0x307044] Hauptbild, [0x3071A8] Kamera), 0 = keiner. */
+static unsigned sfx_bl_a8(int tgt)
+{
+    unsigned a8 = 0;
+    __try { a8 = *(volatile const unsigned *)(uintptr_t)(g_rtt[tgt].w <= 11u ? 0x3071A8u : 0x307044u); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { a8 = 0; }
+    return a8;
+}
+
+/* W620 R6: Bloom-Draw fuer die Zwischenbilder merken (Original wie Enhanced; der Spielpfad bleibt unberuehrt). */
+static void sfx_bl_note(unsigned lbc, int tgt)
+{
+    float a = 0.0f;
+    if (!lbc || !g_ip_recording || tgt < 0 || tgt >= g_rtt_n) { return; }
+    if (g_sba_loc && (a = bloomlag_a(sfx_bl_a8(tgt))) <= 0.0f) { return; } /* LoC ohne Abklingen: Tick-Schritt lassen */
+    s_bl_cls = lbc; s_bl_a = a;
+    s_bl_k = (float)bloomlag_k(g_sba_loc, g_cfg.loc_bloom_fast, sfx_bloom_pct(), g_cfg.bloom_threshold);
+}
+
 /* W507: Faktor k und Ausgleich c fuer einen Draw der Klasse lbc in Ziel tgt; 0 = Original. Den Abklingwert a
- * liest der Pfad aus dem Spiel ([0x307044] Hauptbild, [0x3071A8] Kamera), damit das Gleichgewicht exakt bleibt. */
+ * liest der Pfad aus dem Spiel, damit das Gleichgewicht exakt bleibt. */
 static int sfx_bloomlag(unsigned lbc, int tgt, float *k_out, float *c_out)
 {
     int k = bloomlag_k(g_sba_loc, g_cfg.loc_bloom_fast, sfx_bloom_pct(), g_cfg.bloom_threshold);
-    unsigned a8 = 0;
+    unsigned a8;
     float a;
     if (k <= 1 || !lbc || tgt < 0 || tgt >= g_rtt_n) { return 0; }
-    __try { a8 = *(volatile const unsigned *)(uintptr_t)(g_rtt[tgt].w <= 11u ? 0x3071A8u : 0x307044u); }
-    __except (EXCEPTION_EXECUTE_HANDLER) { a8 = 0; }
+    a8 = sfx_bl_a8(tgt);
     a = bloomlag_a(a8);
     if (a <= 0.0f) { return 0; } /* kein Abklingen im Spiel (a = 0): Original lassen */
     *k_out = (float)k;
     *c_out = bloomlag_comp(a, k);
-    s_bl_cls = lbc; s_bl_a = a; s_bl_k = (float)k; /* W583: fuer die Zwischenbilder (render_interp_rec.c) */
     if (a8 != s_lb_last[g_rtt[tgt].w <= 11u] && s_lb_nlog < 24u) {
         s_lb_last[g_rtt[tgt].w <= 11u] = a8;
         s_lb_nlog++;
@@ -173,7 +198,7 @@ static int sfx_flash_on(void)
  * Cockpit-Licht (W121), Farbabstimmung, FXAA Endbild (aa_mode Bit 1), SSAO. */
 int shfx_post_on(void)
 {
-    return shfx_cockpit_on() || shfx_grade_on() || (g_cfg.aa_mode & 1) || g_cfg.ssao > 0 || sfx_flash_on();
+    return shfx_cockpit_on() || shfx_grade_on() || (g_cfg.aa_mode & 5) || g_cfg.ssao > 0 || sfx_flash_on(); /* W592: Bit 4 = SMAA */
 }
 
 /* RT-Slot zu einer Texturadresse (wie sb_rtt_lookup, ohne Nebenwirkung) */
@@ -220,8 +245,9 @@ static void sfx_consts_core(float *sx, const int srvk[4], const unsigned *xp_in,
                             int st0rt, unsigned nstages, unsigned lbc);
 void shfx_rq_consts(float *sx, const int srvk[4], int tgt, int is3d, int fog_ps, int st0rt, unsigned nstages, unsigned lbc)
 {
-    s_bl_cls = 0u; /* W583 */
+    s_bl_cls = 0u; /* W620 R6 */
     sfx_consts_core(sx, srvk, NULL, tgt, is3d, fog_ps, st0rt, nstages, lbc);
+    sfx_bl_note(lbc, tgt);
 }
 
 void shfx_rq_consts_rep(float *sx, const unsigned xp[4], int tgt, int is3d, int fog_ps, int st0rt, unsigned nstages,
@@ -236,16 +262,25 @@ void shfx_rq_consts_rep(float *sx, const unsigned xp[4], int tgt, int is3d, int 
     sfx_consts_core(sx, srvk, xp, tgt, is3d, fog_ps, st0rt, nstages, lbc);
     memcpy(g_sfx_nflag, nf, sizeof nf); /* Statistik nur aus dem Spielpfad */
     memcpy(s_lb_n, ln, sizeof ln);
-    s_bl_cls = bcls; s_bl_a = ba; s_bl_k = bk; /* W583: nur der Spielpfad meldet Bloom-Draws */
+    s_bl_cls = bcls; s_bl_a = ba; s_bl_k = bk; /* W620: nur der Spielpfad meldet Bloom-Draws */
 }
 
 static void sfx_consts_core(float *sx, const int srvk[4], const unsigned *xp_in, int tgt, int is3d, int fog_ps,
                             int st0rt, unsigned nstages, unsigned lbc)
 {
     unsigned flags = 0, xp[4], nn[4], k;
+    int mkind, loc_comp; /* W664: Monitor-RT der Stufe 0 (sb_mv_kind), LoC-Monitor-Komposition */
     memset(sx, 0, 16 * sizeof(float));
     sx[12] = 1.0f;
-    if (!g_cfg.shading || sfx_neutral() || !shfx_world_on()) { return; }
+    if (!g_cfg.shading || sfx_neutral()) { return; }
+    if (!shfx_world_on()) { /* W646 MONQ-CLEAR: klare Bildroehre auch ohne Welt-Optionen (eigene Werte, render_monq.c) */
+        union { unsigned u; float f; } fc;
+        if (tgt >= 0 || sb_monq_active() != SB_MONQ_CLEAR) { return; } /* Standard: kein weiterer Aufwand */
+        if (xp_in) { memcpy(xp, xp_in, sizeof xp); } else { sb_tex_stages(xp, nn); }
+        fc.u = sb_monq_crt_flags(sx, srvk, xp, tgt, 0u);
+        if (fc.u) { sx[0] = fc.f; }
+        return;
+    }
     sx[8] = 1.0f; sx[9] = 0.0f; sx[10] = 1.0f; sx[11] = 1.0f;
     if (is3d && fog_ps && (g_cfg.world_exposure != 100 || g_cfg.tonemap != 0 || g_cfg.light_world != 100 ||
                            (tgt < 0 && g_cfg.world_gamma != 100))) {
@@ -263,11 +298,19 @@ static void sfx_consts_core(float *sx, const int srvk[4], const unsigned *xp_in,
         sx[10] = (float)sfx_pct(g_cfg.light_cockpit, 0, 200) / 100.0f;
         g_sfx_nflag[4]++;
     }
+    if ((g_cfg.world_detail > 0 || g_cfg.fx_ao_view == 5) && is3d && fog_ps && !st0rt && !g_sba_loc && !g_fxr_bypass &&
+        rq_in_mission()) { /* DIAG fx_ao_view=5: Abblendung/Rauschen als Farbe (Bit 0x80000) */
+        if (g_cfg.fx_ao_view == 5) { flags |= 0x80000u; }
+        /* W589 SB-FX2 Feindetail: Stufe 0 der Welt-Draws (rq_detail), Staerke in Bits 20..27 */
+        flags |= 0x40000u | ((unsigned)sfx_pct(g_cfg.world_detail, 0, 200) << 20);
+    }
     if (g_cfg.world_fog != 100) {
         flags |= 1u;
         sx[1] = (float)sfx_pct(g_cfg.world_fog, 0, 100) / 100.0f;
     }
     if (xp_in) { memcpy(xp, xp_in, sizeof xp); } else { sb_tex_stages(xp, nn); }
+    mkind = sb_mv_kind(xp[0]);
+    loc_comp = monq_loc_comp(g_sba_loc, tgt, srvk[0] ? sfx_slot(xp[0]) : -1, mkind, srvk[1], srvk[3]); /* W664 */
     for (k = 0; k < 4u; k++) {
         int s;
         if (!srvk[k]) { continue; }
@@ -286,12 +329,15 @@ static void sfx_consts_core(float *sx, const int srvk[4], const unsigned *xp_in,
              * kippte in die Saettigung -> Nachtsicht in Enhanced nur noch gruene Flecken auf Blau. Dort Bloom wie Original. */
             flags |= 0x20u << k;
             g_sfx_nflag[1]++;
-        } else if (g_cfg.world_focus != 100 && nstages >= 5u && g_rtt[s].w > 32u && g_rtt[s].w < 256u &&
-                   tgt >= 0 && tgt < g_rtt_n && g_rtt[tgt].w >= 256u) {
+        } else if (sb_monq_focus() != 100 && /* W676: wirksamer Wert (monitor_sharp -> 0, world_focus bleibt) */
+                   ((nstages >= 5u && g_rtt[s].w > 32u && g_rtt[s].w < 256u && tgt >= 0 && tgt < g_rtt_n &&
+                     g_rtt[tgt].w >= 256u) || (loc_comp && k == 1u))) {
             /* Fokus-Unschaerfe: kleine Unschaerfe-RT (200^2 bzw. 128^2, Maske im Alpha)
-             * in der Monitor-Komposition (>= 5 Stufen) -> Maske Richtung 1 = scharf */
+             * in der Monitor-Komposition (>= 5 Stufen) -> Maske Richtung 1 = scharf.
+             * W664: LoC-Monitor-Komposition (T0*T1.a + T1*(1-T1.a) + ...): Stufe 1 = Weichbild, Maske im Alpha - dieselbe
+             * Regel (der Regler wirkte in LoC vorher nirgends; alle Presets haben 100 = Original). */
             flags |= 0x1000u << k;
-            sx[12] = (float)sfx_pct(g_cfg.world_focus, 0, 100) / 100.0f;
+            sx[12] = (float)sfx_pct(sb_monq_focus(), 0, 200) / 100.0f; /* W595: bis 200 % (weicher als Original) */
             g_sfx_nflag[1]++;
         }
     }
@@ -302,6 +348,8 @@ static void sfx_consts_core(float *sx, const int srvk[4], const unsigned *xp_in,
             else { flags |= 0x20000u; sx[9] = lc; }                      /* additiv: RGB * c */
         }
     }
+    flags = sb_monq_crt_flags(sx, srvk, xp, tgt, flags); /* W646 MONQ-CLEAR (Monitor-RT -> Backbuffer) */
+    if (loc_comp) { flags = sb_monq_loc_comp(sx, mkind, flags); } /* W664: LoC-Komposition, Korn der Stufe */
     {
         union { unsigned u; float f; } fu;
         fu.u = flags;
@@ -314,7 +362,8 @@ static void sfx_consts_core(float *sx, const int srvk[4], const unsigned *xp_in,
     sx[6] = 0.2f; /* Drehpunkt Kontrast */
     sx[7] = (float)sfx_pct(g_cfg.bloom_threshold, 0, 90) / 100.0f; /* Bloom-Schwelle */
     sx[13] = (g_cfg.aa_mode & 2) ? 1.0f : 0.0f;                         /* W131: FXAA Welt-RT (rq_sfx) */
-    sx[14] = (g_cfg.shadow_soft && g_cfg.shade_shadow) ? 1.0f : 0.0f;   /* W131: 3x3-Gauss-PCF (rq_shadow) */
+    sx[14] = !g_cfg.shade_shadow ? 0.0f : (g_cfg.shadow_hq > 0 && !g_sba_loc && !g_fxr_bypass) ? 2.0f : /* W589: PCSS-artig */
+             g_cfg.shadow_soft ? 1.0f : 0.0f;                                   /* W131: 3x3-Gauss-PCF (rq_shadow) */
     sx[15] = (g_sba_loc && g_cfg.shade_shadow && g_cfg.shadow_sun > 0) ?  /* W466: Sonnen-/Schattenkontrast (LoC) */
              (float)sfx_pct(g_cfg.shadow_sun, 0, 200) / 100.0f : 0.0f;
     if (flags) { g_sfx_nflag[2]++; }
@@ -331,6 +380,383 @@ static const char kSFX_VS[] =
     "struct O { float4 p : SV_Position; float2 uv : TEXCOORD0; };\n"
     "O main(uint id : SV_VertexID) { O o; float2 t = float2((id << 1) & 2, id & 2);\n"
     "  o.p = float4(t * float2(2, -2) + float2(-1, 1), 0, 1); o.uv = t; return o; }\n";
+
+/* ---------- W620 CAM-W4 R6: Bildraum-Historie je gezeigtem Bild (Bloom LoC + SB, render_bloomlag.h) ----------
+ * Zwischenbilder zeichnen die Bloom-Draws eines Ticks nicht mehr ab dem Tick-Stand B(N-1) (Schatten der Wiedergabe),
+ * sondern in eine eigene Historie H je Bloom-Ziel, die von Bild zu Bild weiterlaeuft: ein Schritt ueber die Zeit seit
+ * dem letzten Bild (bloomlag_span) mit dem Glow dieses Bilds. H hat 16 Bit UNORM (klemmt beim Blenden auf 0..1 wie das
+ * Spielziel; 8 Bit bliebe bei kleinen Schritten haengen, Gleitkomma liefe ueber 1).
+ * 8-Bit-Verhalten des Spiels: Im 8-Bit-Ziel bleibt das laufende Mittel je Tick um bis zu 0,5/(255 a) Stufen hinter dem
+ * Gleichgewicht haengen (Rundungs-Hysterese; LoC Original bis 6/255, SB je nach Alpha mehr) - das Spielbild ist dadurch
+ * in dunklen Szenen messbar heller (LoC Original 1,9, SB 4,7 Graustufen gegen eine reine 16-Bit-Historie). Deshalb
+ * laufen je Tick dieselben Bloom-Draws mit dem Spiel-Schritt zusaetzlich in G (Format des Spielziels, 8 Bit) und E
+ * (16 Bit); G - E ist genau die Rundungs-Abweichung des Spiels bei gleichem Glow. Das Bild bekommt H + (G - E): glatt
+ * je Bild, im Mittel wie das 8-Bit-Spielziel, ohne Kenntnis des Alpha (SB) - die Spielmathematik rechnet selbst.
+ * Nach jedem Bloom-Draw schreibt ein 14^2-Pass das Ergebnis in den Schatten (das Bild liest ihn wie bisher).
+ * Start/Neubeginn (Luecke, Schnitt): H, G, E aus dem Schatten (Tick-Stand).
+ * Ersetzt W583 (Bruchteil ab B(N-1), loc_bloom_frac): dort sprang der Verlauf an jedem Tickwechsel auf den Spielstand,
+ * dessen Glow aus der Spielkamera kommt, waehrend die Zwischenbilder die angezeigte Kamera zeigen (F4). */
+#define BH_N 4
+enum { BH_H = 0, BH_G, BH_E, BH_NT };
+typedef struct {
+    ID3D11Resource *res;            /* Schatten-Textur des Bloom-Ziels (Schluessel, eigene Referenz) */
+    ID3D11RenderTargetView *srtv;   /* Schatten als Ziel (Ergebnis -> Schatten) */
+    ID3D11ShaderResourceView *ssrv; /* Schatten als Quelle (Start aus dem Tick-Stand) */
+    ID3D11Texture2D *tex[BH_NT];    /* H (16 Bit, je Bild), G (Spielformat, je Tick), E (16 Bit, je Tick) */
+    ID3D11RenderTargetView *rtv[BH_NT];
+    ID3D11ShaderResourceView *srv[BH_NT];
+    unsigned w, h, ser, lop, tser, use; /* ser/t = Bild, dessen Schritt in H steckt; lop = letzter Bloom-Draw darin;
+                                         * tser = Tick, dessen Schritt in G/E steckt */
+    float t, s;                     /* s = Schritt dieses Bilds (Ticks) */
+    int ok, tick;                   /* tick: dieses Bild fuehrt G/E einen Tick weiter */
+} bh_t;
+static bh_t s_bh[BH_N];
+static unsigned s_bh_use;
+static int s_bh_state; /* 0 noch nicht, 1 bereit, -1 gescheitert */
+static ID3D11VertexShader *s_bh_vs;
+static ID3D11PixelShader *s_bh_ps[2]; /* 0 Kopie, 1 H + (G - E) */
+static ID3D11RasterizerState *s_bh_rs;
+static ID3D11DepthStencilState *s_bh_dss;
+static ID3D11BlendState *s_bh_bs;
+typedef struct { /* zwischen shfx_bh_pre und shfx_bh_post (je Wiedergabe-Thread) */
+    bh_t *e;
+    ID3D11RenderTargetView *ort;
+    ID3D11DepthStencilView *ods;
+    ID3D11DeviceContext1 *c1;
+    ID3D11Buffer *cbl;
+    const float *pc;
+} bh_cur_t;
+static __declspec(thread) bh_cur_t s_bh_cur;
+LONG g_bh_draws, g_bh_frames, g_bh_restart, g_bh_fail; /* Zeile INTERP bloomR6 */
+
+static int bh_ready(void)
+{
+    static const char *const kPS[2] = {
+        "Texture2D t0 : register(t0);\n"
+        "float4 main(float4 p : SV_Position, float2 uv : TEXCOORD0) : SV_Target { return t0.Load(int3(p.xy, 0)); }\n",
+        "Texture2D t0 : register(t0); Texture2D t1 : register(t1); Texture2D t2 : register(t2);\n"
+        "float4 main(float4 p : SV_Position, float2 uv : TEXCOORD0) : SV_Target { int3 q = int3(p.xy, 0);\n"
+        "  return saturate(t0.Load(q) + t1.Load(q) - t2.Load(q)); }\n" };
+    ID3DBlob *b = NULL;
+    D3D11_RASTERIZER_DESC rd;
+    D3D11_DEPTH_STENCIL_DESC dsd;
+    D3D11_BLEND_DESC bld;
+    int k;
+    if (s_bh_state) { return s_bh_state > 0; }
+    s_bh_state = -1;
+    if (!g_dev || !sb_im_compile(kSFX_VS, "vs_4_0", &b)) { return 0; }
+    ID3D11Device_CreateVertexShader(g_dev, SFX_BPTR(b), SFX_BSIZE(b), NULL, &s_bh_vs);
+    SFX_BREL(b);
+    for (k = 0; k < 2; k++) {
+        b = NULL;
+        if (!sb_im_compile(kPS[k], "ps_4_0", &b)) { return 0; }
+        ID3D11Device_CreatePixelShader(g_dev, SFX_BPTR(b), SFX_BSIZE(b), NULL, &s_bh_ps[k]);
+        SFX_BREL(b);
+        if (!s_bh_ps[k]) { return 0; }
+    }
+    memset(&rd, 0, sizeof rd);
+    rd.FillMode = D3D11_FILL_SOLID;
+    rd.CullMode = D3D11_CULL_NONE;
+    rd.DepthClipEnable = TRUE;
+    memset(&dsd, 0, sizeof dsd);
+    dsd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+    dsd.DepthFunc = D3D11_COMPARISON_ALWAYS;
+    memset(&bld, 0, sizeof bld);
+    bld.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    if (!s_bh_vs || FAILED(ID3D11Device_CreateRasterizerState(g_dev, &rd, &s_bh_rs)) ||
+        FAILED(ID3D11Device_CreateDepthStencilState(g_dev, &dsd, &s_bh_dss)) ||
+        FAILED(ID3D11Device_CreateBlendState(g_dev, &bld, &s_bh_bs))) { return 0; }
+    s_bh_state = 1;
+    return 1;
+}
+
+static void bh_free(bh_t *e)
+{
+    int k;
+    for (k = 0; k < BH_NT; k++) {
+        if (e->srv[k]) { ID3D11ShaderResourceView_Release(e->srv[k]); }
+        if (e->rtv[k]) { ID3D11RenderTargetView_Release(e->rtv[k]); }
+        if (e->tex[k]) { ID3D11Texture2D_Release(e->tex[k]); }
+    }
+    if (e->ssrv) { ID3D11ShaderResourceView_Release(e->ssrv); }
+    if (e->srtv) { ID3D11RenderTargetView_Release(e->srtv); }
+    if (e->res) { ID3D11Resource_Release(e->res); }
+    memset(e, 0, sizeof *e);
+}
+
+/* Eintrag zum Schatten-Ziel (neu: H/G/E anlegen, aeltesten verdraengen). */
+static bh_t *bh_get(ID3D11RenderTargetView *sh_rtv)
+{
+    ID3D11Resource *res = NULL;
+    D3D11_TEXTURE2D_DESC dd;
+    DXGI_FORMAT sf;
+    bh_t *e = NULL;
+    int i;
+    ID3D11View_GetResource((ID3D11View *)sh_rtv, &res);
+    if (!res) { return NULL; }
+    for (i = 0; i < BH_N; i++) {
+        if (s_bh[i].res == res) { ID3D11Resource_Release(res); s_bh[i].use = ++s_bh_use; return &s_bh[i]; }
+        if (!e || s_bh[i].use < e->use) { e = &s_bh[i]; }
+    }
+    bh_free(e);
+    ID3D11Texture2D_GetDesc((ID3D11Texture2D *)res, &dd);
+    e->res = res; /* Referenz aus GetResource: die Adresse bleibt eindeutig, solange der Eintrag lebt */
+    e->w = dd.Width; e->h = dd.Height;
+    e->srtv = sh_rtv;
+    ID3D11RenderTargetView_AddRef(sh_rtv);
+    sf = dd.Format;
+    dd.MipLevels = 1; dd.ArraySize = 1; dd.SampleDesc.Count = 1; dd.SampleDesc.Quality = 0;
+    dd.Usage = D3D11_USAGE_DEFAULT; dd.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    dd.CPUAccessFlags = 0; dd.MiscFlags = 0;
+    if (FAILED(ID3D11Device_CreateShaderResourceView(g_dev, res, NULL, &e->ssrv))) { bh_free(e); return NULL; }
+    for (i = 0; i < BH_NT; i++) {
+        dd.Format = i == BH_G ? sf : DXGI_FORMAT_R16G16B16A16_UNORM;
+        if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &dd, NULL, &e->tex[i])) ||
+            FAILED(ID3D11Device_CreateRenderTargetView(g_dev, (ID3D11Resource *)e->tex[i], NULL, &e->rtv[i])) ||
+            FAILED(ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)e->tex[i], NULL, &e->srv[i]))) {
+            bh_free(e);
+            return NULL;
+        }
+    }
+    e->use = ++s_bh_use;
+    return e;
+}
+
+/* Pass in dst (gleiche Groesse) aus src[0..n-1] mit PS ps (0 Kopie, 1 H + G - E), eigener Zustand; alles Beruehrte wird
+ * wiederhergestellt (die Wiedergabe merkt sich gebundene Zustaende). OM bindet der Aufrufer danach selbst. */
+static void bh_blit(ID3D11DeviceContext *c, ID3D11RenderTargetView *dst, ID3D11ShaderResourceView *const *src, unsigned n,
+                    int ps_i, unsigned w, unsigned h)
+{
+    ID3D11InputLayout *il = NULL;
+    D3D11_PRIMITIVE_TOPOLOGY tp;
+    ID3D11VertexShader *vs = NULL;
+    ID3D11GeometryShader *gs = NULL;
+    ID3D11PixelShader *ps = NULL;
+    ID3D11ShaderResourceView *sv[3] = { NULL, NULL, NULL }, *nul[3] = { NULL, NULL, NULL };
+    ID3D11BlendState *bs = NULL;
+    FLOAT bf[4];
+    UINT sm = 0, sref = 0, nvp = 1, k;
+    ID3D11DepthStencilState *ds = NULL;
+    ID3D11RasterizerState *rs = NULL;
+    D3D11_VIEWPORT vp, nv;
+    ID3D11DeviceContext_IAGetInputLayout(c, &il);
+    ID3D11DeviceContext_IAGetPrimitiveTopology(c, &tp);
+    ID3D11DeviceContext_VSGetShader(c, &vs, NULL, NULL);
+    ID3D11DeviceContext_GSGetShader(c, &gs, NULL, NULL);
+    ID3D11DeviceContext_PSGetShader(c, &ps, NULL, NULL);
+    ID3D11DeviceContext_PSGetShaderResources(c, 0, 3, sv);
+    ID3D11DeviceContext_OMGetBlendState(c, &bs, bf, &sm);
+    ID3D11DeviceContext_OMGetDepthStencilState(c, &ds, &sref);
+    ID3D11DeviceContext_RSGetState(c, &rs);
+    memset(&vp, 0, sizeof vp);
+    ID3D11DeviceContext_RSGetViewports(c, &nvp, &vp);
+    ID3D11DeviceContext_OMSetRenderTargets(c, 1, &dst, NULL);
+    ID3D11DeviceContext_IASetInputLayout(c, NULL);
+    ID3D11DeviceContext_IASetPrimitiveTopology(c, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D11DeviceContext_VSSetShader(c, s_bh_vs, NULL, 0);
+    ID3D11DeviceContext_GSSetShader(c, NULL, NULL, 0);
+    ID3D11DeviceContext_PSSetShader(c, s_bh_ps[ps_i], NULL, 0);
+    ID3D11DeviceContext_PSSetShaderResources(c, 0, n, src);
+    ID3D11DeviceContext_OMSetBlendState(c, s_bh_bs, NULL, 0xFFFFFFFFu);
+    ID3D11DeviceContext_OMSetDepthStencilState(c, s_bh_dss, 0);
+    ID3D11DeviceContext_RSSetState(c, s_bh_rs);
+    memset(&nv, 0, sizeof nv);
+    nv.Width = (FLOAT)w; nv.Height = (FLOAT)h; nv.MaxDepth = 1.0f;
+    ID3D11DeviceContext_RSSetViewports(c, 1, &nv);
+    ID3D11DeviceContext_Draw(c, 3, 0);
+    ID3D11DeviceContext_PSSetShaderResources(c, 0, 3, nul);
+    ID3D11DeviceContext_IASetInputLayout(c, il);
+    ID3D11DeviceContext_IASetPrimitiveTopology(c, tp);
+    ID3D11DeviceContext_VSSetShader(c, vs, NULL, 0);
+    ID3D11DeviceContext_GSSetShader(c, gs, NULL, 0);
+    ID3D11DeviceContext_PSSetShader(c, ps, NULL, 0);
+    ID3D11DeviceContext_OMSetBlendState(c, bs, bf, sm);
+    ID3D11DeviceContext_OMSetDepthStencilState(c, ds, sref);
+    ID3D11DeviceContext_RSSetState(c, rs);
+    if (nvp) { ID3D11DeviceContext_RSSetViewports(c, 1, &vp); }
+    ID3D11DeviceContext_PSSetShaderResources(c, 0, 3, sv); /* zuletzt: Quellen des Draws duerfen wieder gebunden sein */
+    if (il) { ID3D11InputLayout_Release(il); }
+    if (vs) { ID3D11VertexShader_Release(vs); }
+    if (gs) { ID3D11GeometryShader_Release(gs); }
+    if (ps) { ID3D11PixelShader_Release(ps); }
+    for (k = 0; k < 3u; k++) { if (sv[k]) { ID3D11ShaderResourceView_Release(sv[k]); } }
+    if (bs) { ID3D11BlendState_Release(bs); }
+    if (ds) { ID3D11DepthStencilState_Release(ds); }
+    if (rs) { ID3D11RasterizerState_Release(rs); }
+}
+
+/* PS-Fenster pc (32 float4) in b4 binden; cls/ks/a: Schritt einsetzen (cls 0 = Konstanten des Spiels unveraendert). */
+static int bh_bind_pc(ID3D11DeviceContext *c, ID3D11DeviceContext1 *c1, ID3D11Buffer *cbl, const float *pc, unsigned cls,
+                      float a, float ks, int add_on)
+{
+    D3D11_MAPPED_SUBRESOURCE m;
+    UINT first = 0, num = 32u;
+    union { float f; unsigned u; } fl;
+    float cc;
+    if (FAILED(ID3D11DeviceContext_Map(c, (ID3D11Resource *)cbl, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { return 0; }
+    {
+        float *p = (float *)m.pData;
+        memcpy(p, pc, 32u * 4u * sizeof(float));
+        if (cls) {
+            fl.f = pc[24u * 4u];
+            if (cls == BLOOMLAG_DECAY) { fl.u |= 0x10000u; p[26u * 4u + 0u] = ks; }   /* sfx2.x: a' = 1 - (1 - a)^(k s) */
+            else { (void)bloomlag_step(a, ks, &cc); fl.u |= 0x20000u; p[26u * 4u + 1u] = add_on ? cc : 0.0f; } /* sfx2.y */
+            p[24u * 4u] = fl.f;
+        }
+    }
+    ID3D11DeviceContext_Unmap(c, (ID3D11Resource *)cbl, 0);
+    ID3D11DeviceContext1_PSSetConstantBuffers1(c1, 4, 1, &cbl, &first, &num);
+    return 1;
+}
+
+/* Vor einem aufgezeichneten Bloom-Draw (Klasse cls, Abklingwert a, W507-Faktor k, PS-Fenster pc = 32 float4 aus der
+ * Aufzeichnung, Op-Index op) im Zwischenbild der Liste ser zur Phase t: Schritt dieses Bilds bestimmen, PS-Konstanten
+ * mit dem Schritt binden (b4, Puffer cbl) und H statt des Schattens als Ziel setzen. 1 = gebunden (danach
+ * shfx_bh_post), 0 = Draw unveraendert (Tick-Schritt ab B(N-1)). */
+int shfx_bh_pre(ID3D11DeviceContext *c, ID3D11DeviceContext1 *c1, ID3D11Buffer *cbl, ID3D11RenderTargetView *sh_rtv,
+                unsigned cls, float a, float k, const float *pc, unsigned op, unsigned ser, float t)
+{
+    bh_t *e;
+    union { float f; unsigned u; } fl;
+    memset(&s_bh_cur, 0, sizeof s_bh_cur);
+    if (!c || !c1 || !cbl || !sh_rtv || !pc || !bh_ready()) { return 0; }
+    fl.f = pc[24u * 4u];
+    if ((fl.u & 0x200u) || (cls == BLOOMLAG_ADD && !(a > 0.0f && a < 1.0f)) || !(k >= 1.0f)) { return 0; } /* sfx2 belegt */
+    if (!(e = bh_get(sh_rtv))) { InterlockedIncrement(&g_bh_fail); return 0; }
+    if (!(e->ok && e->ser == ser && e->t == t)) { /* neues Bild fuer dieses Ziel */
+        float s = e->ok ? bloomlag_span(e->ser, e->t, ser, t) : -1.0f;
+        if (s < 0.0f) { /* Neubeginn ab dem Tick-Stand B(N-1) (Schatten nach dem Wiedergabe-Start) */
+            bh_blit(c, e->rtv[BH_H], &e->ssrv, 1, 0, e->w, e->h);
+            bh_blit(c, e->rtv[BH_E], &e->ssrv, 1, 0, e->w, e->h);
+            ID3D11DeviceContext_CopyResource(c, (ID3D11Resource *)e->tex[BH_G], e->res);
+            e->tser = ser - 1u;
+            s = t;
+            InterlockedIncrement(&g_bh_restart);
+        }
+        e->tick = e->tser != ser; /* erstes Bild dieses Ticks: G/E einen Spiel-Schritt weiter */
+        e->tser = ser;
+        e->ser = ser; e->t = t; e->s = s; e->ok = 1;
+        InterlockedIncrement(&g_bh_frames);
+    } else if (op <= e->lop) {
+        e->s = 0.0f; e->tick = 0; /* dasselbe Bild noch einmal gezeichnet: H/G/E enthalten seinen Schritt schon */
+    }
+    e->lop = op;
+    if (!bh_bind_pc(c, c1, cbl, pc, cls, a, k * (e->s > 1e-4f ? e->s : 1e-4f), e->s > 0.0f)) { /* > 0: pow(0, 0) im PS */
+        e->ok = 0;
+        InterlockedIncrement(&g_bh_fail);
+        return 0;
+    }
+    ID3D11DeviceContext_OMGetRenderTargets(c, 1, &s_bh_cur.ort, &s_bh_cur.ods);
+    ID3D11DeviceContext_OMSetRenderTargets(c, 1, &e->rtv[BH_H], s_bh_cur.ods);
+    s_bh_cur.e = e; s_bh_cur.c1 = c1; s_bh_cur.cbl = cbl; s_bh_cur.pc = pc;
+    InterlockedIncrement(&g_bh_draws);
+    return 1;
+}
+
+/* Nach dem Bloom-Draw (n Vertices bzw. Indizes, ib1 = Indexabschnitt + 1 wie ip_op_t): im ersten Bild eines Ticks
+ * denselben Draw mit dem Spiel-Schritt in G und E, dann H + (G - E) in den Schatten (das Bild liest den Schatten),
+ * Bindung der Wiedergabe zurueck. */
+void shfx_bh_post(ID3D11DeviceContext *c, unsigned n, unsigned ib1)
+{
+    bh_cur_t cu = s_bh_cur;
+    bh_t *e = cu.e;
+    ID3D11ShaderResourceView *src[3];
+    int k;
+    if (!e) { return; }
+    memset(&s_bh_cur, 0, sizeof s_bh_cur);
+    if (e->tick && bh_bind_pc(c, cu.c1, cu.cbl, cu.pc, 0u, 0.0f, 0.0f, 0)) {
+        for (k = BH_G; k <= BH_E; k++) {
+            ID3D11DeviceContext_OMSetRenderTargets(c, 1, &e->rtv[k], cu.ods);
+            if (ib1) { sb_im_ib_bind(c); ID3D11DeviceContext_DrawIndexed(c, n, ib1 - 1u, 0); }
+            else { ID3D11DeviceContext_Draw(c, n, 0); }
+        }
+    }
+    src[0] = e->srv[BH_H]; src[1] = e->srv[BH_G]; src[2] = e->srv[BH_E];
+    bh_blit(c, e->srtv, src, 3u, 1, e->w, e->h);
+    ID3D11DeviceContext_OMSetRenderTargets(c, 1, &cu.ort, cu.ods);
+    if (cu.ort) { ID3D11RenderTargetView_Release(cu.ort); }
+    if (cu.ods) { ID3D11DepthStencilView_Release(cu.ods); }
+    if (g_aa_on) { aa_note_write(e->res); }
+}
+
+/* DIAG(W625 #169) bh_diag=N: alle N Spiel-Presents (Swap-Anfang, Immediate-Kontext) Mittelwerte zuruecklesen - Spielziele
+ * <= 32^2 (Spiel-Bloom B(N)), je R6-Eintrag Schatten (zuletzt gezeigtes Bloom = H + G - E), H, G, E. Zeile BHDIAG. */
+static int bhd_mean(ID3D11Resource *res, float m[4])
+{
+    D3D11_TEXTURE2D_DESC dd;
+    D3D11_MAPPED_SUBRESOURCE mp;
+    ID3D11Texture2D *st = NULL;
+    double s[4] = { 0, 0, 0, 0 };
+    unsigned x, y, k, n = 0;
+    m[0] = m[1] = m[2] = m[3] = -1.0f;
+    if (!res) { return 0; }
+    ID3D11Texture2D_GetDesc((ID3D11Texture2D *)res, &dd);
+    if (dd.SampleDesc.Count != 1 || dd.Width > 64u || dd.Height > 64u) { return 0; }
+    dd.MipLevels = 1; dd.ArraySize = 1; dd.Usage = D3D11_USAGE_STAGING; dd.BindFlags = 0;
+    dd.CPUAccessFlags = D3D11_CPU_ACCESS_READ; dd.MiscFlags = 0;
+    if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &dd, NULL, &st))) { return 0; }
+    ID3D11DeviceContext_CopySubresourceRegion(g_ctx, (ID3D11Resource *)st, 0, 0, 0, 0, res, 0, NULL);
+    if (FAILED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)st, 0, D3D11_MAP_READ, 0, &mp))) {
+        ID3D11Texture2D_Release(st);
+        return 0;
+    }
+    for (y = 0; y < dd.Height; y++) {
+        const unsigned char *row = (const unsigned char *)mp.pData + (size_t)y * mp.RowPitch;
+        for (x = 0; x < dd.Width; x++) {
+            float v[4] = { 0, 0, 0, 0 };
+            if (dd.Format == DXGI_FORMAT_B8G8R8A8_UNORM || dd.Format == DXGI_FORMAT_B8G8R8X8_UNORM) {
+                const unsigned char *p = row + 4u * x;
+                v[0] = p[2] / 255.0f; v[1] = p[1] / 255.0f; v[2] = p[0] / 255.0f; v[3] = p[3] / 255.0f;
+            } else if (dd.Format == DXGI_FORMAT_R8G8B8A8_UNORM) {
+                const unsigned char *p = row + 4u * x;
+                for (k = 0; k < 4u; k++) { v[k] = p[k] / 255.0f; }
+            } else if (dd.Format == DXGI_FORMAT_R16G16B16A16_UNORM) {
+                const unsigned short *p = (const unsigned short *)(row + 8u * x);
+                for (k = 0; k < 4u; k++) { v[k] = p[k] / 65535.0f; }
+            } else {
+                ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)st, 0);
+                ID3D11Texture2D_Release(st);
+                m[3] = (float)dd.Format;
+                return 0;
+            }
+            for (k = 0; k < 4u; k++) { s[k] += v[k]; }
+            n++;
+        }
+    }
+    ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)st, 0);
+    ID3D11Texture2D_Release(st);
+    for (k = 0; k < 4u; k++) { m[k] = n ? (float)(s[k] * 255.0 / n) : 0.0f; } /* in 8-Bit-Stufen */
+    return 1;
+}
+
+void shfx_bh_diag(unsigned n_present)
+{
+    static unsigned next;
+    char b[1600];
+    int i, o = 0;
+    float m[4];
+    if (g_cfg.bh_diag <= 0 || !g_dev || !g_ctx || n_present < next) { return; }
+    next = n_present + (unsigned)g_cfg.bh_diag;
+    sb_ctx_enter();
+    for (i = 0; i < g_rtt_n && o < 700; i++) {
+        if (!g_rtt[i].tex || g_rtt[i].isdepth || !g_rtt[i].w || g_rtt[i].w > 32u || g_rtt[i].h > 32u) { continue; }
+        bhd_mean((ID3D11Resource *)g_rtt[i].tex, m);
+        o += _snprintf_s(b + o, sizeof b - o, _TRUNCATE, " spiel%ux%u=%.2f/%.2f/%.2f", g_rtt[i].w, g_rtt[i].h, m[0], m[1], m[2]);
+    }
+    for (i = 0; i < BH_N && o < 1400; i++) {
+        bh_t *e = &s_bh[i];
+        float h[4], g[4], ee[4], p[4];
+        if (!e->res || !e->ok) { continue; }
+        bhd_mean(e->res, m); bhd_mean((ID3D11Resource *)e->tex[BH_H], h);
+        bhd_mean((ID3D11Resource *)e->tex[BH_G], g); bhd_mean((ID3D11Resource *)e->tex[BH_E], ee);
+        bhd_mean(ip_bl_game_res(e->res), p); /* Spielziel dieses Eintrags (Bloom des Ticks, -1 = nicht gefunden) */
+        o += _snprintf_s(b + o, sizeof b - o, _TRUNCATE,
+                         " | r6_%ux%u S=%.2f/%.2f/%.2f H=%.2f/%.2f/%.2f G=%.2f/%.2f/%.2f E=%.2f/%.2f/%.2f P=%.2f/%.2f/%.2f",
+                         e->w, e->h, m[0], m[1], m[2], h[0], h[1], h[2], g[0], g[1], g[2], ee[0], ee[1], ee[2], p[0], p[1], p[2]);
+    }
+    sb_ctx_leave();
+    if (o > 0) { HLOG_I("BHDIAG n=%u%s", n_present, b); }
+}
 
 /* p0 = (Texelgroesse Quelle x/y, Schwelle, Knie), p1 = (Richtung x/y, Sigma-Schritt, -),
  * p2 = (glow, spill, light, -), p3 = (SSAO: Radius px, -, -, Staerke),
@@ -455,6 +881,75 @@ static const char kSFX_PS_FXAA[] = SFX_PS_HEAD
     "  float fo = max(ok ? po : 0.0, sub); float2 fu = uv; if (hz) { fu.y += fo * st; } else { fu.x += fo * st; }\n"
     "  return float4(sm(fu), c4.a); }\n";
 
+/* W592 EDGE-AA: SMAA (eigene Umsetzung des veroeffentlichten morphologischen Verfahrens, Jimenez et al. 2012 /
+ * MLAA Reshetov 2009 - Luma-Kanten mit lokaler Kontrastanpassung, orthogonale Muster mit Suche entlang der Kante,
+ * Abdeckung analytisch aus der Linie durch die Stufenmitten statt Flaechen-/Suchtextur, Nachbarmischung; ohne
+ * Diagonalen/Ecken, ohne TAA; kein uebernommener Code/keine fremden Daten). Modell und Pruefung: BERICHT_M2 W592.
+ * Pass 1: Kanten (t0 = Bild) -> R8G8 (r = Kante links, g = Kante oben). p0.x = Schwelle, p0.zw = Groesse. */
+static const char kSFX_PS_SMAA_E[] = SFX_PS_HEAD
+    "float lu(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }\n"
+    "float lp(int2 q) { return lu(t0.Load(int3(clamp(q, int2(0, 0), int2(p0.zw) - 1), 0)).rgb); }\n"
+    "float4 main(O i) : SV_Target {\n"
+    "  int2 px = int2(i.p.xy);\n"
+    "  float l = lp(px), ll = lp(px + int2(-1, 0)), lt = lp(px + int2(0, -1));\n"
+    "  float2 d = abs(l - float2(ll, lt));\n"
+    "  float2 e = step(p0.x, d);\n"
+    "  if (px.x == 0) { e.x = 0.0; } if (px.y == 0) { e.y = 0.0; }\n"
+    "  if (e.x + e.y == 0.0) { return float4(0, 0, 0, 0); }\n"
+    "  float lr = lp(px + int2(1, 0)), lb = lp(px + int2(0, 1)), l2 = lp(px + int2(-2, 0)), t2 = lp(px + int2(0, -2));\n"
+    "  float m = max(max(d.x, d.y), max(max(abs(l - lr), abs(l - lb)), max(abs(ll - l2), abs(lt - t2))));\n"
+    "  e *= step(m, 2.0 * d);\n"
+    "  return float4(e, 0, 0); }\n";
+
+/* Pass 2: Gewichte (t0 = Kanten) -> RGBA8: r = Pixel nimmt Farbe von oben, g = oberer Nachbar nimmt Farbe des Pixels,
+ * b/a ebenso fuer links. Kante entlang gesucht (bis 24 Pixel je Richtung, Abbruch an kreuzenden Kanten); die Enden
+ * biegen um eine halbe Stufe zur Seite der kreuzenden Kante (+-0,5), Linie Ende -> Mitte -> Ende, Flaeche je Pixel. */
+static const char kSFX_PS_SMAA_W[] = SFX_PS_HEAD
+    "float2 E(int2 q) { if (q.x < 0 || q.y < 0 || q.x >= (int)p0.z || q.y >= (int)p0.w) { return float2(0, 0); } return t0.Load(int3(q, 0)).rg; }\n"
+    "float2 sar(float xa, float ya, float xb, float yb, float x) {\n"
+    "  float x1 = max(x, xa), x2 = min(x + 1.0, xb); if (x2 <= x1) { return float2(0, 0); }\n"
+    "  float k = (yb - ya) / (xb - xa), y1 = ya + k * (x1 - xa), y2 = ya + k * (x2 - xa);\n"
+    "  if (y1 * y2 >= 0.0) { float a = (y1 + y2) * 0.5 * (x2 - x1); return a > 0.0 ? float2(a, 0.0) : float2(0.0, -a); }\n"
+    "  float xc = x1 + (x2 - x1) * y1 / (y1 - y2), a1 = y1 * (xc - x1) * 0.5, a2 = y2 * (x2 - xc) * 0.5;\n"
+    "  return float2(max(a1, 0.0) + max(a2, 0.0), max(-a1, 0.0) + max(-a2, 0.0)); }\n"
+    "float2 area(float d1, float d2, float h1, float h2) {\n"
+    "  float L = d1 + d2 + 1.0; float2 r = float2(0, 0);\n"
+    "  if (h1 != 0.0) { r += sar(0.0, h1, L * 0.5, 0.0, d1); }\n"
+    "  if (h2 != 0.0) { r += sar(L * 0.5, 0.0, L, h2, d1); }\n"
+    "  return r; }\n"
+    "float hv(float b, float a) { return (b > 0.5 && a < 0.5) ? -0.5 : ((a > 0.5 && b < 0.5) ? 0.5 : 0.0); }\n"
+    "float4 main(O i) : SV_Target {\n"
+    "  int2 p = int2(i.p.xy); float2 e = E(p); float4 w = float4(0, 0, 0, 0); int k, d1, d2;\n"
+    "  if (e.y > 0.5) {\n"
+    "    d1 = 0; [loop] for (k = 0; k < 24; k++) { int x = p.x - d1; if (E(int2(x - 1, p.y)).y > 0.5 && E(int2(x, p.y)).x < 0.5 && E(int2(x, p.y - 1)).x < 0.5) { d1++; } else { break; } }\n"
+    "    d2 = 0; [loop] for (k = 0; k < 24; k++) { int x = p.x + d2 + 1; if (E(int2(x, p.y)).y > 0.5 && E(int2(x, p.y)).x < 0.5 && E(int2(x, p.y - 1)).x < 0.5) { d2++; } else { break; } }\n"
+    "    float2 a = area((float)d1, (float)d2, hv(E(int2(p.x - d1, p.y)).x, E(int2(p.x - d1, p.y - 1)).x),\n"
+    "                    hv(E(int2(p.x + d2 + 1, p.y)).x, E(int2(p.x + d2 + 1, p.y - 1)).x));\n"
+    "    w.r = a.y; w.g = a.x; }\n"
+    "  if (e.x > 0.5) {\n"
+    "    d1 = 0; [loop] for (k = 0; k < 24; k++) { int y = p.y - d1; if (E(int2(p.x, y - 1)).x > 0.5 && E(int2(p.x, y)).y < 0.5 && E(int2(p.x - 1, y)).y < 0.5) { d1++; } else { break; } }\n"
+    "    d2 = 0; [loop] for (k = 0; k < 24; k++) { int y = p.y + d2 + 1; if (E(int2(p.x, y)).x > 0.5 && E(int2(p.x, y)).y < 0.5 && E(int2(p.x - 1, y)).y < 0.5) { d2++; } else { break; } }\n"
+    "    float2 a = area((float)d1, (float)d2, hv(E(int2(p.x, p.y - d1)).y, E(int2(p.x - 1, p.y - d1)).y),\n"
+    "                    hv(E(int2(p.x, p.y + d2 + 1)).y, E(int2(p.x - 1, p.y + d2 + 1)).y));\n"
+    "    w.b = a.y; w.a = a.x; }\n"
+    "  return w; }\n";
+
+/* Pass 3: Nachbarmischung (t0 = Bild, t1 = Gewichte), staerkere Richtung (waagrecht/senkrecht) wie SMAA. */
+static const char kSFX_PS_SMAA_N[] = SFX_PS_HEAD
+    "float4 main(O i) : SV_Target {\n"
+    "  int2 p = int2(i.p.xy), mx = int2(p0.zw) - 1;\n"
+    "  float4 c = t0.Load(int3(p, 0)), w = t1.Load(int3(p, 0));\n"
+    "  float wt = w.r, wl = w.b;\n"
+    "  float wb = p.y < mx.y ? t1.Load(int3(p + int2(0, 1), 0)).g : 0.0;\n"
+    "  float wr = p.x < mx.x ? t1.Load(int3(p + int2(1, 0), 0)).a : 0.0;\n"
+    "  if (max(wl, wr) > max(wt, wb)) { float s = wl + wr; if (s > 1.0) { wl /= s; wr /= s; }\n"
+    "    return float4(c.rgb * (1.0 - wl - wr) + t0.Load(int3(max(p - int2(1, 0), int2(0, 0)), 0)).rgb * wl +\n"
+    "                  t0.Load(int3(min(p + int2(1, 0), mx), 0)).rgb * wr, c.a); }\n"
+    "  if (max(wt, wb) > 0.0) { float s = wt + wb; if (s > 1.0) { wt /= s; wb /= s; }\n"
+    "    return float4(c.rgb * (1.0 - wt - wb) + t0.Load(int3(max(p - int2(0, 1), int2(0, 0)), 0)).rgb * wt +\n"
+    "                  t0.Load(int3(min(p + int2(0, 1), mx), 0)).rgb * wb, c.a); }\n"
+    "  return c; }\n";
+
 /* W131 SHADER-OPT2: SSAO aus der Backbuffer-Tiefe (t0 = D24 als R24). Eigene
  * Umsetzung: Tiefe linearisiert (1/(1-z) ~ w/n bei fernem far), Ebene der
  * Mitte aus den kleineren einseitigen Gradienten, 8 Abgriffe auf einer Spirale
@@ -496,8 +991,8 @@ static const char kSFX_PS_AOBLUR[] = SFX_PS_HEAD SFX_PS_LZ
     "  float ao = acc / ws;\n"
     "  return float4(ao, ao, ao, 1); }\n";
 
-enum { SP_BRIGHT, SP_DOWN, SP_BLUR, SP_COMP, SP_COMPX, SP_FXAA, SP_AO, SP_AOBLUR, SP_MEAN, SP_FLASH, SP_N };
-#define SFX_NTEX 11 /* W465: 8 = Mittelwert 1x1, 9/10 = Blitz-Zustand 2x1 (Wechselpuffer) */
+enum { SP_BRIGHT, SP_DOWN, SP_BLUR, SP_COMP, SP_COMPX, SP_FXAA, SP_AO, SP_AOBLUR, SP_MEAN, SP_FLASH, SP_SMAA_E, SP_SMAA_W, SP_SMAA_N, SP_N }; /* W592: SMAA */
+#define SFX_NTEX 13 /* W465: 8 = Mittelwert 1x1, 9/10 = Blitz-Zustand 2x1 (Wechselpuffer); W592: 11 = SMAA-Kanten, 12 = SMAA-Gewichte */
 static ID3D11VertexShader *sfx_vs;
 static ID3D11PixelShader *sfx_ps[SP_N];
 static ID3D11Buffer *sfx_cb;
@@ -528,7 +1023,7 @@ static int sfx_init(void)
 {
     static const char *const ps_src[SP_N] = { kSFX_PS_BRIGHT, kSFX_PS_DOWN, kSFX_PS_BLUR, kSFX_PS_COMP,
                                               kSFX_PS_COMPX, kSFX_PS_FXAA, kSFX_PS_AO, kSFX_PS_AOBLUR,
-                                              kSFX_PS_MEAN, kSFX_PS_FLASH };
+                                              kSFX_PS_MEAN, kSFX_PS_FLASH, kSFX_PS_SMAA_E, kSFX_PS_SMAA_W, kSFX_PS_SMAA_N };
     ID3DBlob *b = NULL;
     D3D11_BUFFER_DESC bd;
     D3D11_SAMPLER_DESC sd;
@@ -789,7 +1284,8 @@ static void sfx_apply(ID3D11RenderTargetView *rtv, ID3D11Resource *res, int quie
     float glow = (float)sfx_pct(g_cfg.cockpit_glow, 0, 100) / 100.0f;
     float spill = (float)sfx_pct(g_cfg.cockpit_spill, 0, 100) / 100.0f;
     float light = (float)sfx_pct(g_cfg.cockpit_light, 30, 100) / 100.0f;
-    int grade = shfx_grade_on(), aa = (g_cfg.aa_mode & 1) != 0, ssao = g_cfg.ssao > 0;
+    int grade = shfx_grade_on(), aa = (g_cfg.aa_mode & 5) != 0, ssao = g_cfg.ssao > 0;
+    int smaa = (g_cfg.aa_mode & 4) != 0; /* W592 EDGE-AA: SMAA Endbild (vor FXAA, wenn beides gesetzt) */
     int flash = sfx_flash_on() && sfx_scene == 1; /* W465: nur Cockpit-Mission */
     int bloom = glow > 0.0f || spill > 0.0f || flash;
     int comp = shfx_cockpit_on() || grade || ssao || flash;
@@ -818,6 +1314,9 @@ static void sfx_apply(ID3D11RenderTargetView *rtv, ID3D11Resource *res, int quie
     ID3D11Texture2D_GetDesc((ID3D11Texture2D *)res, &dd);
     if (!sfx_size(dd.Width, dd.Height, dd.Format)) { return; }
     if (aa && comp && !sfx_need(5, dd.Format)) { aa = 0; }
+    if (aa && smaa && (!sfx_need(11, DXGI_FORMAT_R8G8_UNORM) || !sfx_need(12, DXGI_FORMAT_R8G8B8A8_UNORM))) {
+        smaa = 0; aa = (g_cfg.aa_mode & 1) != 0; /* W592: ohne Zwischenbilder FXAA bzw. aus */
+    }
     if (ssao) {
         /* BB-Tiefe als SRV (typlos, d3d11_render.c) in gleicher Groesse? */
         D3D11_TEXTURE2D_DESC zd;
@@ -957,7 +1456,15 @@ static void sfx_apply(ID3D11RenderTargetView *rtv, ID3D11Resource *res, int quie
         }
     }
     sfx_gq_mark(5);
-    if (aa) { /* W131 FXAA Endbild: nach Licht/Farbe (Quelle 5 bzw. Kopie 0) */
+    if (aa && smaa) { /* W592 SMAA Endbild: Kanten -> Gewichte -> Mischung (Quelle 5 bzw. Kopie 0) */
+        float q[32];
+        ID3D11ShaderResourceView *src = comp ? sfx_srv[5] : sfx_srv[0];
+        memset(q, 0, sizeof q);
+        q[0] = 0.1f; q[2] = (float)sfx_w[0]; q[3] = (float)sfx_h[0];
+        sfx_pass(SP_SMAA_E, sfx_rtv[11], dd.Width, dd.Height, src, NULL, NULL, NULL, q);
+        sfx_pass(SP_SMAA_W, sfx_rtv[12], dd.Width, dd.Height, sfx_srv[11], NULL, NULL, NULL, q);
+        sfx_pass(SP_SMAA_N, rtv, dd.Width, dd.Height, src, sfx_srv[12], NULL, NULL, q);
+    } else if (aa) { /* W131 FXAA Endbild: nach Licht/Farbe (Quelle 5 bzw. Kopie 0) */
         float q[32];
         memset(q, 0, sizeof q);
         q[0] = 1.0f / (float)sfx_w[0]; q[1] = 1.0f / (float)sfx_h[0];
@@ -1320,12 +1827,19 @@ typedef struct {
     int aa, ssao, sat, temp, lift, cgam, gain, shadow, soft; /* W131 */
     int sun;                                                 /* W471 */
 } sfx_preset_t;
-static const char *const kSfxName[SB_GP_NPRE] = { "original", "dezent", "stark", "performance", "klar", "enhanced",
-                                                  "vivid" /* W478 */ };
+static const char *const kSfxName[SB_GP_NPRE] = { "original", "enhanced", "remastered" }; /* W626 */
+
+/* W615 PRESET-MODERN: cfg-Feld je Zusatzzeile (Reihenfolge = kSbGpExt) */
+typedef char sb_gp_next_chk[(SB_GP_NEXT == 16 && SB_GP_EXT_AASS == 0 && SB_GP_EXT_VIEW == 11 && SB_GP_EXT_MONQ == 15) ? 1 : -1];
+static int *const kGpExtField[SB_GP_NEXT] = {
+    &g_cfg.aa_ss, &g_cfg.tex_aniso, &g_cfg.world_ao, &g_cfg.fx_glow, &g_cfg.fx_plight, &g_cfg.shadow_hq,
+    &g_cfg.world_rays, &g_cfg.world_hfog, &g_cfg.fx_haze, &g_cfg.world_detail, &g_cfg.monitor_glass,
+    &g_cfg.view_dist, &g_cfg.view_fog, &g_cfg.sun_azim, &g_cfg.sun_elev, &g_cfg.monitor_quality,
+};
 
 /* cfg-Feld je Preset-Schluessel (Reihenfolge = kSbGfxPreset). */
-typedef char sb_gp_nkey_chk[(SB_GP_NKEY == 39 && SB_GP_FX0 == 25 && SB_GP_HD == 30 && SB_GP_MFX == 35 &&
-                              SB_GP_EDGE == 36 && SB_GP_EDGE + SB_GP_NEDGE == SB_GP_NKEY) ? 1 : -1];
+typedef char sb_gp_nkey_chk[(SB_GP_NKEY == 34 && SB_GP_FX0 == 25 && SB_GP_NOPT == SB_GP_FX0 + SB_GP_NFX &&
+                              SB_GP_MFX == SB_GP_NOPT && SB_GP_EDGE == 31 && SB_GP_EDGE + SB_GP_NEDGE == SB_GP_NKEY) ? 1 : -1];
 static int *const kGpField[SB_GP_NKEY] = {
     &g_cfg.shading, &g_cfg.world_fog, &g_cfg.world_contrast, &g_cfg.world_gamma, &g_cfg.world_sharpen,
     &g_cfg.bloom_strength, &g_cfg.cockpit_glow, &g_cfg.cockpit_spill, &g_cfg.cockpit_light,
@@ -1334,99 +1848,141 @@ static int *const kGpField[SB_GP_NKEY] = {
     &g_cfg.color_gamma, &g_cfg.color_gain, &g_cfg.shade_shadow, &g_cfg.shadow_soft,
     &g_cfg.shadow_sun, /* W471 */
     &g_cfg.fx_soft, &g_cfg.fx_embers, &g_cfg.fx_light, &g_cfg.fx_light_cockpit, &g_cfg.fx_interp,
-    &g_cfg.hd_textures,
-    &g_cfg.interp_fps, &g_cfg.rt_scale, &g_cfg.rt_scale_dyn, &g_cfg.fs_interp_match,
     &g_cfg.monitor_fx, /* W252 */
     &g_cfg.edge_mode, &g_cfg.edge_fade_width, &g_cfg.edge_fade_strength, /* W266 */
 };
 
 /* W471: Preset-Wert fuer das laufende Spiel (LoC-Original = Spalte 0 mit den Schatten des Spiels) */
 static int gp_loc(void) { return g_sba_loc || g_cfg.loc_boot; }
-static int gp_want(int k, int q) { return sb_gp_val(k, q, gp_loc()); }
+static int gp_want(int k, int c) { return sb_gp_val(k, c, gp_loc()); }
+/* Preset-Zeile k nicht anfassen/zaehlen: Effect-Pack-Schluessel (W173) bzw. W629 die Raender bei LoC 16:9 (seit W629
+ * im ESC bedienbar, Presets lassen sie wie im Launcher stehen) */
+static int gp_skip(int k)
+{
+    return sb_rem_fx_locked(kSbGfxPreset[k].key) ||
+           sb_ovl_loc_keep169(kSbGfxPreset[k].key, gp_loc(), g_cfg.loc_widescreen != 0);
+}
 
 static void gp_range(int part, int *k0, int *k1)
 {
     *k0 = part == SB_GFX_FX ? SB_GP_FX0 : 0;
-    *k1 = part == SB_GFX_SHADER ? SB_GP_FX0 : part == SB_GFX_FX ? SB_GP_HD : SB_GP_NKEY;
+    *k1 = part == SB_GFX_SHADER ? SB_GP_FX0 : part == SB_GFX_FX ? SB_GP_NOPT : SB_GP_NKEY;
 }
 
-/* Aktueller Wert (HD wirksam: remaster && hd_textures; fx_interp 0/1). */
+/* Aktueller Wert (fx_interp 0/1) */
 static int gp_cur(int k)
 {
-    if (k == SB_GP_HD) { return (g_cfg.remaster && g_cfg.hd_textures) ? 1 : 0; }
     if (k == SB_GP_FX0 + 4) { return *kGpField[k] != 0; }
     return *kGpField[k];
 }
 
-/* Entsprechen die Werte des Teils dem Preset q? (gesperrte Schluessel zaehlen nicht) */
-int sb_gfx_part_is(int q, int part)
+/* Abweichungen der Zeilen [k0, k1) vom Preset-Code c (gesperrte Schluessel zaehlen nicht) */
+static int gp_rows_diff(int c, int k0, int k1)
+{
+    int k, n = 0;
+    for (k = k0; k < k1; k++) {
+        int want = gp_want(k, c);
+        if (gp_skip(k)) { continue; }
+        if (k == SB_GP_FX0 + 4) { want = want != 0; }
+        n += gp_cur(k) != want;
+    }
+    return n;
+}
+
+/* Entsprechen die Werte des Teils dem Preset-Code c? */
+int sb_gfx_part_is(int c, int part)
+{
+    int k0, k1;
+    if (!sb_gp_code_ok(c)) { return 0; }
+    gp_range(part, &k0, &k1);
+    return gp_rows_diff(c, k0, k1) == 0;
+}
+
+/* Preset-Code c auf den Teil anwenden (SB_GFX_ALL inkl. monitor_fx und Breitbild-Raender, live je Present gelesen) */
+void sb_gfx_part_apply(int c, int part)
 {
     int k, k0, k1;
-    if (q < 0 || q >= SB_GP_NPRE) { return 0; }
+    if (!sb_gp_code_ok(c)) { return; }
     gp_range(part, &k0, &k1);
     for (k = k0; k < k1; k++) {
-        int want = gp_want(k, q);
-        if (sb_rem_fx_locked(kSbGfxPreset[k].key)) { continue; }
-        if (k == SB_GP_FX0 + 4) { want = want != 0; }
-        if (gp_cur(k) != want) { return 0; }
-    }
-    return 1;
-}
-
-/* Preset q auf den Teil anwenden (ohne HD: das schaltet das ESC-Menue live). */
-void sb_gfx_part_apply(int q, int part)
-{
-    int k, k0, k1;
-    if (q < 0 || q >= SB_GP_NPRE) { return; }
-    gp_range(part, &k0, &k1);
-    for (k = k0; k < k1 && k < SB_GP_HD; k++) {
-        if (sb_rem_fx_locked(kSbGfxPreset[k].key)) { continue; }
-        *kGpField[k] = gp_want(k, q);
+        if (gp_skip(k)) { continue; }
+        *kGpField[k] = gp_want(k, c);
     }
 }
 
-/* W266 PRESET-EDGE: Breitbild-Raender (edge_mode/-width/-strength) wie Preset q? */
-int sb_gfx_edge_is(int q)
+/* W615: Abweichungen der Zusatzwerte (kSbGpExt) vom Preset-Code c; freie und gesperrte zaehlen nicht */
+static int gp_ext_diff(int c)
 {
-    int k;
-    if (q < 0 || q >= SB_GP_NPRE) { return 0; }
-    for (k = SB_GP_EDGE; k < SB_GP_EDGE + SB_GP_NEDGE; k++) {
-        if (!sb_rem_fx_locked(kSbGfxPreset[k].key) && *kGpField[k] != kSbGfxPreset[k].v[q]) { return 0; }
+    int r, n = 0;
+    for (r = 0; r < SB_GP_NEXT; r++) {
+        int want = sb_gp_ext_val(r, c, gp_loc());
+        if (want == SB_GP_FREE || sb_rem_fx_locked(kSbGpExt[r].key)) { continue; }
+        n += *kGpExtField[r] != want;
     }
-    return 1;
+    return n;
 }
 
-/* W266: Breitbild-Raender des Presets q setzen (live: edge_* wird je Present gelesen). */
-void sb_gfx_edge_apply(int q)
+/* W626 GFX-SIMPLE: Abweichungen aller Preset-Schluessel vom Preset-Code c (gleiche Regel wie launcher_cfg.c
+ * lcfg_gfx_diff): Tabellenzeilen, MSAA (W592/W599), Zusatzwerte (W615), LoC Menue-Leuchten (W588). */
+int sb_gfx_preset_diff(int c)
 {
-    int k;
-    if (q < 0 || q >= SB_GP_NPRE) { return; }
-    for (k = SB_GP_EDGE; k < SB_GP_EDGE + SB_GP_NEDGE; k++) {
-        if (!sb_rem_fx_locked(kSbGfxPreset[k].key)) { *kGpField[k] = kSbGfxPreset[k].v[q]; }
-    }
+    int n;
+    if (!sb_gp_code_ok(c)) { return 1 << 20; }
+    n = gp_rows_diff(c, 0, SB_GP_NKEY) + gp_ext_diff(c);
+    n += g_cfg.aa_msaa != sb_gp_msaa(c, gp_loc());
+    if (gp_loc() && sb_gp_mglow(c) >= 0 && (g_cfg.loc_menu_glow ? 1 : 0) != sb_gp_mglow(c)) { n++; }
+    return n;
 }
 
-/* Einheitliches Preset: 0..4 (W252: 4 = Klare Sicht), -1 = Benutzerdefiniert (gleiche Semantik wie
- * launcher_cfg.c lcfg_gfx_preset). */
-int sb_gfx_preset_match_for(int fps, int rt)
+/* Erkanntes Preset: Code (0, 1, 2, 1|V, 2|V), -1 = Custom (gleiche Semantik wie Launcher lcfg_gfx_match) */
+int sb_gfx_preset_match(void)
 {
-    int q;
-    for (q = 0; q < SB_GP_NPRE; q++) {
-        if (!sb_gp_visible(q, g_sba_loc || g_cfg.loc_boot)) { continue; } /* W465: nur waehlbare Presets des Spiels */
-        if ((g_sba_loc || g_cfg.loc_boot) && (q == SB_GP_ENHANCED || q == SB_GP_VIVID) && !g_cfg.loc_menu_glow) {
-            continue; /* W588: Enhanced/Vivid verlangen Menue-Leuchten an (wie Launcher lcfg_mglow_want) -> sonst Custom */
-        }
-        if (sb_gfx_part_is(q, SB_GFX_SHADER) && sb_gfx_part_is(q, SB_GFX_FX) &&
-            gp_cur(SB_GP_HD) == kSbGfxPreset[SB_GP_HD].v[q] &&
-            fps == kSbGfxPreset[SB_GP_FPS].v[q] &&
-            rt == kSbGfxPreset[SB_GP_RT].v[q] &&
-            g_cfg.rt_scale_dyn == kSbGfxPreset[SB_GP_DYN].v[q] &&
-            g_cfg.fs_interp_match == kSbGfxPreset[SB_GP_MATCH].v[q] &&
-            (sb_rem_fx_locked(kSbGfxPreset[SB_GP_MFX].key) ||
-             g_cfg.monitor_fx == kSbGfxPreset[SB_GP_MFX].v[q]) && /* W252 */
-            sb_gfx_edge_is(q)) { return q; }
+    int i;
+    for (i = 0; i < SB_GP_NCODE; i++) {
+        if (sb_gfx_preset_diff(kSbGpCode[i]) == 0) { return kSbGpCode[i]; }
     }
     return -1;
+}
+
+/* Basis von Custom: Code mit den wenigsten Abweichungen (Gleichstand: erster Code, wie Launcher lcfg_gfx_base) */
+int sb_gfx_preset_base(void)
+{
+    int i, best = 0, bn = 1 << 30;
+    for (i = 0; i < SB_GP_NCODE; i++) {
+        int n = sb_gfx_preset_diff(kSbGpCode[i]);
+        if (n < bn) { bn = n; best = kSbGpCode[i]; }
+    }
+    return best;
+}
+
+/* W626: Preset-Code c vollstaendig setzen (wie Launcher lcfg_gfx_apply): Tabellenzeilen, MSAA, Zusatzwerte,
+ * LoC Menue-Leuchten. aa_ss und monitor_quality wirken nach Neustart. Bildrate/Aufloesung/Texturen bleiben. */
+void sb_gfx_preset_apply(int c)
+{
+    int r;
+    if (!sb_gp_code_ok(c)) { return; }
+    sb_gfx_part_apply(c, SB_GFX_ALL);
+    g_cfg.aa_msaa = sb_gp_msaa(c, gp_loc());
+    for (r = 0; r < SB_GP_NEXT; r++) {
+        int want = sb_gp_ext_val(r, c, gp_loc());
+        if (want == SB_GP_FREE || sb_rem_fx_locked(kSbGpExt[r].key)) { continue; }
+        *kGpExtField[r] = want;
+    }
+    if (gp_loc()) { g_cfg.loc_menu_glow = sb_gp_mglow(c) > 0; }
+}
+
+/* W626: Vivid-Schalter. Ein = die Vivid-Werte setzen, aus = die Werte der Basis ohne Vivid (nur die Vivid-Zeilen;
+ * alle anderen eigenen Werte bleiben). Nicht bei Original. Rueckgabe 1 = geaendert. */
+int sb_gfx_vivid_set(int on)
+{
+    int base = sb_gfx_preset_base(), k;
+    if (sb_gp_col(base) == SB_GP_ORIGINAL) { return 0; }
+    base = on ? (base | SB_GP_V) : (base & ~SB_GP_V);
+    for (k = 0; k < SB_GP_NKEY; k++) {
+        if (sb_gp_vivid_val(k) == SB_GP_FREE || sb_rem_fx_locked(kSbGfxPreset[k].key)) { continue; }
+        *kGpField[k] = gp_want(k, base);
+    }
+    return 1;
 }
 
 /* W465 LOC-ENHANCED: LoC-Spieler-cfg ohne Marke gfx_loc_rev (vor Enhanced bzw. ohne Launcher-Umstellung) ->
@@ -1440,7 +1996,7 @@ int sb_gfx_preset_match_for(int fps, int rt)
 static int gp_optic_is(int col, int rev)
 {
     int k;
-    for (k = 0; k < SB_GP_HD; k++) {
+    for (k = 0; k < SB_GP_NOPT; k++) {
         int v = *kGpField[k], want;
         if (k == SB_GP_SUN) {
             if (col == 0 || rev == 1) { continue; } /* ohne Schatten wirkungslos (ESC schrieb 140 auch in Original) */
@@ -1456,7 +2012,7 @@ static int gp_optic_is(int col, int rev)
 static void gp_optic_set(int q)
 {
     int k;
-    for (k = 0; k < SB_GP_HD; k++) { *kGpField[k] = sb_gp_val(k, q, 1); }
+    for (k = 0; k < SB_GP_NOPT; k++) { *kGpField[k] = sb_gp_val(k, q, 1); }
 }
 
 void sb_gfx_loc_default(void)
@@ -1481,9 +2037,20 @@ void sb_gfx_loc_default(void)
     HLOG_I("cfg: LoC ohne %s -> Grafik-Preset Enhanced (W465)", SB_GP_LOC_REV_KEY);
 }
 
-int sb_gfx_preset_match(void)
+/* W599 LOC-ENH-MSAA: LoC-Spieler-cfg ohne Marke gfx_msaa_rev: passen alle Preset-Werte genau auf Enhanced oder Enhanced
+ * Vivid, steht kein eigener MSAA-Wert (aa_msaa 0) und keine interne Aufloesung > 100 % in der cfg -> MSAA 4x (nur
+ * Laufzeit, Datei unberuehrt; gleiche Regel wie Launcher lgame_loc_msaa_migrate). Nach sb_gfx_loc_default aufrufen. */
+void sb_gfx_loc_msaa_default(void)
 {
-    return sb_gfx_preset_match_for(g_cfg.interp_auto ? -1 : g_cfg.interp_fps, g_cfg.rt_scale); /* W223: auto = -1 (SB_FPS_AUTO) */
+    int q;
+    if (g_cfg.aa_msaa != 0 || g_cfg.aa_ss > 100) { return; }
+    for (q = SB_GP_ENHANCED; q <= (SB_GP_ENHANCED | SB_GP_V); q += SB_GP_V) { /* W626: Enhanced, Enhanced + Vivid */
+        if (sb_gfx_part_is(q, SB_GFX_SHADER) && sb_gfx_part_is(q, SB_GFX_FX)) {
+            g_cfg.aa_msaa = sb_gp_msaa(q, 1);
+            HLOG_I("cfg: LoC Enhanced/Vivid ohne eigenen MSAA-Wert -> MSAA %dx (W599)", g_cfg.aa_msaa);
+            return;
+        }
+    }
 }
 
 /* DIAG-Kopie der Shader-Werte des Presets q (Reihenfolge = kSbGfxPreset). */
@@ -1570,16 +2137,65 @@ void sb_shfx_present_end(unsigned n)
     static sfx_preset_t sv;
     unsigned sf = (unsigned)g_cfg.screenshot_frame, ev = (unsigned)g_cfg.screenshot_every, ph;
     int nsets = (int)(sizeof kSfxSets3 / sizeof kSfxSets3[0]);
+    if (g_cfg.shfx_ab == 9 && sf && ev >= 8u && n + 2u >= sf) { /* TEST(W615) Modern-Paar im selben Lauf: Bild +0 Original,
+                                                                * +4 Preset Modern (je zwei Bilder Vorlauf, weil Sichtweite/Nebel
+                                                                * ein Bild spaeter im Spiel ankommen); nur laufzeitfaehige Werte -
+                                                                * aa_ss/monitor_quality (RT-Groesse) bleiben wie gestartet */
+        static int sv9[SB_GP_NOPT], sx9[SB_GP_NEXT], m9, have9;
+        int kk, loc = gp_loc();
+        unsigned p = (n + 2u - sf) % ev; /* Phase des naechsten Bildes + 1 */
+        if (!have9) {
+            for (kk = 0; kk < SB_GP_NOPT; kk++) { sv9[kk] = *kGpField[kk]; }
+            for (kk = 0; kk < SB_GP_NEXT; kk++) { sx9[kk] = *kGpExtField[kk]; }
+            m9 = g_cfg.aa_msaa;
+            have9 = 1;
+        }
+        if (p == ev - 1u || p == 3u) { /* naechstes Bild = Phase ev-2 (Original) bzw. 2 (Modern) */
+            int q = p == 3u ? SB_GP_REMASTERED : 0; /* W626: Modern = Remastered */
+            for (kk = 0; kk < SB_GP_NOPT; kk++) { *kGpField[kk] = sb_gp_val(kk, q, loc); }
+            for (kk = 0; kk < SB_GP_NEXT; kk++) {
+                int v = sb_gp_ext_val(kk, q, loc);
+                if (kk != SB_GP_EXT_AASS && kk != SB_GP_EXT_MONQ && v != SB_GP_FREE) { *kGpExtField[kk] = v; }
+            }
+            g_cfg.aa_msaa = sb_gp_msaa(q, loc);
+            if (q == 0) { HLOG_I("SHFX modernpaar f=%u A=shot_%06u (Original) B=shot_%06u (Modern)", n + 1u, n + 3u, n + 7u); }
+        } else if (p == 6u) {
+            for (kk = 0; kk < SB_GP_NOPT; kk++) { *kGpField[kk] = sv9[kk]; }
+            for (kk = 0; kk < SB_GP_NEXT; kk++) { *kGpExtField[kk] = sx9[kk]; }
+            g_cfg.aa_msaa = m9;
+        }
+        return;
+    }
     if (g_cfg.shfx_ab < 4 || !sf || !ev || n + 1u < sf) { return; }
+    if (g_cfg.shfx_ab == 8) { /* TEST(W580) SB-Tripel: +0 Original (Spalte 0), +1 bisher bestes (Spalte 2 "Remastered stark"
+                               * inkl. Effekte), +2 Werte der cfg (Kandidat "Modern" mit den W580-Optionen) */
+        static int sv8[SB_GP_NOPT], have8, a8, w8, g8;
+        int kk;
+        ph = (n + 1u - sf) % ev;
+        if (!have8) {
+            for (kk = 0; kk < SB_GP_NOPT; kk++) { sv8[kk] = *kGpField[kk]; }
+            a8 = g_cfg.tex_aniso; w8 = g_cfg.world_ao; g8 = g_cfg.fx_glow;
+            have8 = 1;
+        }
+        if (ph <= 1u) {
+            for (kk = 0; kk < SB_GP_NOPT; kk++) { *kGpField[kk] = sb_gp_val(kk, ph == 0u ? 0 : 2, 0); }
+            g_cfg.tex_aniso = 0; g_cfg.world_ao = 0; g_cfg.fx_glow = 0;
+            if (ph == 0u) { HLOG_I("SHFX sbtripel f=%u A=shot_%06u (Original) B=shot_%06u (stark) C=shot_%06u (modern)", n + 1u, n + 1u, n + 2u, n + 3u); }
+        } else if (ph == 2u) {
+            for (kk = 0; kk < SB_GP_NOPT; kk++) { *kGpField[kk] = sv8[kk]; }
+            g_cfg.tex_aniso = a8; g_cfg.world_ao = w8; g_cfg.fx_glow = g8;
+        }
+        return;
+    }
     if (g_cfg.shfx_ab == 7) { /* TEST(W471) LoC-Quartett: +0 Original alt (ohne Schatten, Bypass), +1 Original neu
                                * (mit den Schatten des Spiels), +2 Enhanced bis W471, +3 Werte der cfg (Kandidat) */
-        static int sv7[SB_GP_HD], have7;
+        static int sv7[SB_GP_NOPT], have7;
         int kk;
         ph = (n + 1u - sf) % ev; /* Versatz des naechsten Bilds; die Werte gelten ab dem naechsten Bild */
-        if (!have7) { for (kk = 0; kk < SB_GP_HD; kk++) { sv7[kk] = *kGpField[kk]; } have7 = 1; }
-        if (ph <= 1u) { for (kk = 0; kk < SB_GP_HD; kk++) { *kGpField[kk] = sb_gp_val(kk, 0, 1); } }
-        else if (ph == 2u) { for (kk = 0; kk < SB_GP_HD; kk++) { *kGpField[kk] = sb_gp_enh_old(kk, 2); } }
-        else if (ph == 3u) { for (kk = 0; kk < SB_GP_HD; kk++) { *kGpField[kk] = sv7[kk]; } }
+        if (!have7) { for (kk = 0; kk < SB_GP_NOPT; kk++) { sv7[kk] = *kGpField[kk]; } have7 = 1; }
+        if (ph <= 1u) { for (kk = 0; kk < SB_GP_NOPT; kk++) { *kGpField[kk] = sb_gp_val(kk, 0, 1); } }
+        else if (ph == 2u) { for (kk = 0; kk < SB_GP_NOPT; kk++) { *kGpField[kk] = sb_gp_enh_old(kk, 2); } }
+        else if (ph == 3u) { for (kk = 0; kk < SB_GP_NOPT; kk++) { *kGpField[kk] = sv7[kk]; } }
         return;
     }
     if (!saved) {
@@ -1661,7 +2277,7 @@ void sb_shfx_present_end(unsigned n)
     }
 }
 
-/* FIX(SHADE-FX,W121) shade_live_reset: Wechselt `shading` zur Laufzeit (ESC-Menue),
+/* FIX(SHADE-FX,W121): Wechselt `shading` zur Laufzeit (ESC-Menue),
  * halten die zeitlich gemischten Bloom-RTs (20^2/6^2, Blend SRCALPHA/INVSRCALPHA)
  * den Stand des anderen Pfads: Der Bright-Pass ueberschreibt nur, wo er anspringt.
  * Beleg W121_h3: T2 = 0,225 (Rest des alten Pfads) statt 0,000 bei Shading ab Start
@@ -1676,7 +2292,7 @@ void sb_shfx_shading_watch(void)
     if (last < 0) { last = g_cfg.shading; return; }
     if (g_cfg.shading == last) { return; }
     last = g_cfg.shading;
-    if (!g_cfg.shade_live_reset || !g_ctx) { return; }
+    if (!g_ctx) { return; }
     sb_ctx_enter();
     for (i = 0; i < g_rtt_n; i++) {
         static const float z[4] = { 0.0f, 0.0f, 0.0f, 0.0f };

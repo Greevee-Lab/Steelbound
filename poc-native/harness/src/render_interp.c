@@ -38,18 +38,13 @@ static unsigned ip_serial;
 static LONGLONG ip_ts_laste; /* W393: vorige Abweichung der Tick-Zeitbasis (pace_ts_step) */
 static LONGLONG ip_need[32];  /* Swap_N - Zustandszeit_N-1 */
 volatile LONG li_cp_rec, li_cp_ok, li_cp_rep; /* W340: Kopier-Ops aufgezeichnet / mit Schatten / wiedergegeben (LOCINTERP stat) */
-volatile LONG wl_fix_lists, wl_fix_draws; /* W412 LOC-WORLD-LAG: Listen/Draws mit Himmel-Kamera (Zeile LOCINTERP wlag) */
-/* W435 LOC-SKY-LAG-REG: Listen/Draws mit Himmel-Sicht-Korrektur (Zeile LOCINTERP sky435); DIAG Bit 4: Wiedergaben mit
- * Sicht-Korrektur, Himmel-Draws darin, davon korrigiert; Listen mit K (W390) und davon mit Himmel-K (W412) */
-volatile LONG sk_lists, sk_draws, sk_rep, sk_rep_on, sk_rep_sky, sk_rep_skyc, sk_rep_na, sk_klists, sk_klists_sky, sk_klists_has;
-volatile LONG sk_rejlerp; /* W435: Himmel unplausibel -> Matrix-Lerp (statt exakt aus Tick N) */
-double sk_last_ang, sk_ang_sum, sk_ang_max; /* DIAG(W435): Winkel der Sicht-Korrektur (rad), Summe/Max in Wiedergaben mit Korrektur */
 volatile LONG li_cp_seen; /* W347: Kopien waehrend der Aufzeichnung (SB: INTERP selfcopy) */
 
 int g_ip_recording; /* 1 = Draws/Clears dieses Ticks werden aufgezeichnet */
 unsigned g_ip_skip_tot; /* W122 PERF-HUD: verfallene Zwischenbilder gesamt */
 unsigned g_ip_sigparts[3]; /* DIAG: VS/Textur/PS des naechsten rec_draw (render_im.c) */
 unsigned g_ip_ib1; /* W264 DRAW-OPT2: Indexpuffer-Abschnitt+1 des naechsten rec_draw_src (render_im.c) */
+int g_ip_aadir; /* W642: naechster aufgezeichneter Draw zeichnet direkt in T (render_im.c, aa_direct_begin) */
 
 /* DIAG (interp_diag>=3): CPU-Kopie der Positionen je Liste (Ausreisser-Analyse) */
 float (*ip_cpos[IP_LISTS])[4];
@@ -190,12 +185,43 @@ static void ip_verify_check(ip_list_t *B, int bi)
                 if (dc > d) { d = dc; }
             }
             if (d) {
+                if (!ndiff && g_cfg.aa_diag) { /* DIAG(W592): erstes abweichendes Pixel (Wiedergabe/Spiel) + Zeile darueber */
+                    const unsigned char *ua = y ? a - m0.RowPitch : a, *ub = y ? b - m1.RowPitch : b;
+                    HLOG_I("AA verifypx x=%u y=%u rep=%u,%u,%u game=%u,%u,%u oben rep=%u,%u,%u game=%u,%u,%u", x, y,
+                           a[x * 4u + 2], a[x * 4u + 1], a[x * 4u], b[x * 4u + 2], b[x * 4u + 1], b[x * 4u],
+                           ua[x * 4u + 2], ua[x * 4u + 1], ua[x * 4u], ub[x * 4u + 2], ub[x * 4u + 1], ub[x * 4u]);
+                }
                 ndiff++;
                 if (d > maxd) { maxd = d; }
                 if (x < x0) { x0 = x; }
                 if (y < y0) { y0 = y; }
                 if (x > x1) { x1 = x; }
                 if (y > y1) { y1 = y; }
+            }
+        }
+    }
+    { /* DIAG(W589): SB_IVERIFY_DUMP=<Pfad-Praefix> -> erste 3 abweichende Paare als PPM (Wiedergabe _r, Spiel _g);
+       * W657: SB_IVERIFY_DUMP_SKIP=N ueberspringt die ersten N abweichenden Paare (Dauerabweichung statt Startblitz) */
+        static int ndump, nskip = -1;
+        const char *dp = getenv("SB_IVERIFY_DUMP");
+        if (nskip < 0) { const char *sk = getenv("SB_IVERIFY_DUMP_SKIP"); nskip = (sk && *sk) ? atoi(sk) : 0; }
+        if (ndiff && dp && *dp && nskip > 0) { nskip--; dp = NULL; }
+        if (ndiff && dp && *dp && ndump < 3) {
+            int k;
+            ndump++;
+            for (k = 0; k < 2; k++) {
+                char fn[512];
+                FILE *fp;
+                const D3D11_MAPPED_SUBRESOURCE *mm = k ? &m1 : &m0;
+                _snprintf_s(fn, sizeof fn, _TRUNCATE, "%s_%u_%c.ppm", dp, B->frame, k ? 'g' : 'r');
+                if (fopen_s(&fp, fn, "wb") == 0 && fp) {
+                    fprintf(fp, "P6 %u %u 255\n", g_bb_w, g_bb_h);
+                    for (y = 0; y < g_bb_h; y++) {
+                        const unsigned char *a = (const unsigned char *)mm->pData + (size_t)y * mm->RowPitch;
+                        for (x = 0; x < g_bb_w; x++) { unsigned char px[3] = { a[x * 4u + 2], a[x * 4u + 1], a[x * 4u] }; fwrite(px, 1, 3, fp); }
+                    }
+                    fclose(fp);
+                }
             }
         }
     }
@@ -278,7 +304,6 @@ int sb_interp_swap(void)
     ip_swapno++; /* W361: Takt der verzoegerten Freigabe */
     ip_gpu_poll();
     ISW(0);
-    if (g_cfg.interp_guard_diag) { ip_gd_poll(); } /* DIAG(W265) */
     mission = ip_mission();
     ip_K = g_cfg.interp_fps / ip_tick_hz(); /* W323: LoC-Mission 20 Hz (120 -> K=6), SB 30 */
     if (ip_K < 1) { ip_K = 1; }
@@ -313,14 +338,16 @@ int sb_interp_swap(void)
         if (g_sba_loc) { li_ticks++; } /* W323 */
         if (g_cfg.ip_vb_gpu > 0) { ip_gpu_copy(L); } /* PERF(PERF-M2,W174) */
         ISW(2);
-        ip_w_upload(L); /* FIX(W237) interp_hlerp */
+        ip_w_upload(L); /* FIX(W237/W429): echte Clip-w (homogener Lerp SB) */
         ISW(3);
         if (g_cfg.interp_rhash & 2) { ip_rh_take(L, L->rh); } /* DIAG(W273) */
+        ic_cam_attach(L); /* W618 Kamera-Modell: Weltkamera + Welt-Draws der Liste */
         if (g_sba_loc && (g_cfg.loc_aim_diag & 10)) { li_aim_diag(L); } /* DIAG(W376) */
         if (g_sba_loc && (g_cfg.loc_local_aim || (g_cfg.loc_aim_diag & 32))) { li_aim_attach(L); } /* W376 LOC-LOCAL-AIM */
         ISW(4);
         if (g_sba_loc && (g_cfg.loc_hud_diag & 1)) { li_hud_census(L); } /* DIAG(W394) */
         L->hm_ok = 0; L->hm_vt = 0; L->hm_n = 0; L->hm_ncmp = 0; L->hm_nrad = 0; L->hm_gok = 0; L->hm_dyaw = 0.0f; /* W394 */
+        L->hm_nsig = 0; /* W653 */
         if (g_sba_loc && (g_cfg.loc_rb_smooth || g_cfg.loc_own_predict || (g_cfg.loc_rb_smooth_diag & 10))) { li_smooth_apply(L); } /* W385 LOC-SMOOTH, W390 */
         if (g_sba_loc && g_cfg.loc_hud_predict && !L->hm_ok) { li_hud_plain(L); } /* W394 LOC-HUD-VIEW */
         ISW(5);
@@ -343,7 +370,6 @@ int sb_interp_swap(void)
             } else
             L->pair_ok = ip_match(A, L, log);
             L->prevser = A->serial;
-            if (IA_MIRROR_ON()) { ia_hist_fill(ip_nhist >= 2 ? &g_ipl[ip_hist[ip_nhist - 2]] : NULL, A, L); } /* W594: Verlauf N-2 */
             if (g_cfg.fxr_diag) { /* DIAG(REM-FX,W133): Zuordnung der Effekt-Draws */
                 unsigned q;
                 for (q = 0; q < L->nops; q++) {
@@ -363,12 +389,11 @@ int sb_interp_swap(void)
         if (g_sba_loc && L->la_ok) { li_aim_reticle(L, A); } /* W376 LOC-LOCAL-AIM: braucht die Zuordnung */
         if (g_sba_loc && g_cfg.loc_hud_predict) { li_hud_mark(L, A); } /* W394 LOC-HUD-VIEW: nach dem Fadenkreuz */
         if (g_sba_loc && (g_cfg.loc_wlag_diag & 1)) { li_wlag_after(L); } /* DIAG(W412 LOC-WORLD-LAG) */
-        if (g_sba_loc && (g_cfg.loc_stat_diag & 1)) { li_stat_after(A, L); } /* DIAG(W415 LOC-STATIC-LAG) */
         /* 3. Zustandszeit: Fensteranfang (Feldwechsel) + mittlere Rechenzeit r
          *    (regelmaessiger als die Swap-Zeit selbst); Testtakt: Swap-Zeit. */
         L->tstate = t0;
         LONGLONG vb = ip_vb_get(); /* W323: LoC schreibt der Haupt-Thread */
-        if (g_sba_loc && L->tvb0 && g_cfg.loc_interp_anchor) { vb = L->tvb0; } /* W340: Feld des Tick-Anfangs */
+        if (g_sba_loc && L->tvb0) { vb = L->tvb0; } /* W340: Feld des Tick-Anfangs */
         if (g_cfg.vblank_hz > 0 && vb && t0 - vb < ip_qpf.QuadPart / 10) {
             double r = (double)(t0 - vb);
             double rms = r * 1000.0 / (double)ip_qpf.QuadPart;
@@ -439,12 +464,14 @@ int sb_interp_swap(void)
         if (A && g_cfg.interp_verify > 0 && (ip_pairs_total % (unsigned)g_cfg.interp_verify) == 1u) {
             /* W126 RENDER-THREAD: exakte Wiedergabe ueber denselben Pfad wie die
              * Zwischenbilder (Command-List des Render-Threads) pruefen. */
-            ID3D11CommandList *vcl = ip_rt_active() ? ip_rt_get(A, L, 1.0f) : NULL;
+            ID3D11CommandList *vcl;
+            ip_vfy_on = 1; /* W674: Tick-Bild wie gezeichnet (ip_rt_get wartet den Render-Thread ab: kein anderer Auftrag dazwischen) */
+            vcl = ip_rt_active() ? ip_rt_get(A, L, 1.0f) : NULL;
             if (vcl) { ip_rt_exec(vcl); }
             else if (!ip_dead_n) { ip_replay(L, li, A, ip_list_index(A), 1.0f); } /* W361: tote View nie binden */
+            ip_vfy_on = 0;
             ip_verify_check(L, li);
         }
-        if (A && g_cfg.interp_mode == 1 && L->pair_ok && sb_rp_want()) { ip_rp_tick(A, ip_list_index(A), L, li); } /* W295 WORLD-REPROJ */
     }
     /* 6. Naechste Aufnahme (freie Liste). */
     if (mission) {

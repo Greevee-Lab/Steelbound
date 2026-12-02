@@ -121,6 +121,9 @@ static char *jstr(jrd_t *r)
                     else { free(o); return NULL; }
                 }
                 r->p += 4;
+                /* W651-Nachtrag: \u0000 wuerde den C-Text still abschneiden (Datei-/ID-/Link-Felder kuerzer als
+                 * im Manifest) - wie rohe Steuerzeichen oben: ganzer Text ungueltig. */
+                if (v == 0) { free(o); return NULL; }
                 if (v < 0x80) { tmp[0] = (char)v; tn = 1; }
                 else if (v < 0x800) {
                     tmp[0] = (char)(0xC0 | (v >> 6));

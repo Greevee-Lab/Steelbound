@@ -305,15 +305,6 @@ typedef struct {
 unsigned imap_loctog_step(imap_loctog_t *t, const imap_loctog_view_t *v, uint8_t *latch, unsigned chg,
                           uint16_t *btn2);
 
-/* ---- Legacy-Abbildung (1:1 aus hooks_input.c extrahiert) ----
- * Exakt die bisherige feste Belegung (BUTTONMAP.md): Tasten, 256+bi-
- * Virtuals, I/H-Taster/Toggle, Pfeile (-> Sight immer, -> Aiming nur ohne
- * SHIFT), Maus (Akku + L/R/M), A/D-Rotation, W/S-Pedale, LCtrl/X1/X2-Slide (W110), Q/E-Gang,
- * T/G-Tuner. Wird vom Hook aufgerufen, solange input_profile leer ist,
- * und ist die Referenzseite des Vergleichstests. */
-void imap_legacy_apply(imap_block_t *blk, imap_state_t *st,
-                       const imap_snap_t *snap);
-
 /* ---- Profil-System ---- */
 typedef enum {
     IMAP_A_KEY,     /* code = VK (0..512, inkl. Replay-Virtuals) */
@@ -498,6 +489,8 @@ int imap_profile_builtin(const char *name, imap_profile_t *out);
  * direkter Pfad (mit / \ oder .ini-Endung). 0 = Datei, 1 = eingebauter
  * Fallback, -1 = weder Datei noch eingebaut bekannt. */
 int imap_profile_load(const char *name_or_path, imap_profile_t *out);
+/* W636 INPUT-ONE: Standardprofil (leeres/unbekanntes input_profile, Migration von "(Legacy)"). */
+#define IMAP_PROFILE_DEFAULT "default_full"
 
 /* Profiltext parsen (Dateiinhalt, Format s. EINGABE.md). */
 int imap_profile_parse(const char *text, const char *name, imap_profile_t *out);
@@ -514,6 +507,15 @@ void imap_profile_apply(imap_block_t *blk, imap_state_t *st,
  * dx/dy auf dem Maus-Akku (gleicher Pfad wie der Poll, ohne Nebenwirkung). */
 void imap_mouse_preview(const imap_state_t *st, const imap_snap_t *snap,
                         int dx, int dy, imap_state_t *out);
+/* W634 LOC-LS-DIRECT: Zielhebel- und Sichtachsen, die der naechste Poll der
+ * Profil-Abbildung mit dem jetzigen Eingabestand liefern wuerde (Vorschau je
+ * Bild im Render-Thread, gleiche Reihenfolge wie imap_profile_apply: Maus-Akku,
+ * relativer Stick, Achsen). Nur auf Kopien: st = Stand nach dem letzten Poll,
+ * snap = dessen Snapshot mit den jetzigen Quellen (raw_dx/raw_dy = noch nicht
+ * abgeholte Deltas, pad = jetziger Stand, key = nebenwirkungsfreie Abfrage).
+ * out = aiming_x, aiming_y (Block-Werte 0..255), sight_x, sight_y (-127..127). */
+void imap_profile_axes_preview(const imap_profile_t *prof, const imap_state_t *st,
+                               const imap_snap_t *snap, int out[4]);
 /* W159: Client-Aktion "vr_recenter" (VR: Blick zentrieren). 1 = steigende
  * Flanke in diesem Poll (Hook ruft sb_vr_recenter("Belegung")), sonst 0.
  * Unbelegt -> 0. Ohne VR wirkt der Aufruf nicht (vr.c prueft vr_mode). */
@@ -569,8 +571,8 @@ const char *imap_lrp_name(int i);
 int imap_lrp_bits(const int lvl[IMAP_LRP_N], int exit_lvl, int sel, uint16_t b[3]);
 
 #define IMAP_NET_HUD_DEFAULT "KEY:F3" /* W374 */
-/* W438 CTRL-RESET-040: Tasten des virtuellen LoC-Menue-Pads (loc_pad.c). prof == NULL: Legacy (kein Profil)
- * wie bisher Enter = START, SPACE = A, Backspace = B. Mit Profil: START folgt bi6, A folgt bi0, B folgt
+/* W438 CTRL-RESET-040: Tasten des virtuellen LoC-Menue-Pads (loc_pad.c). prof == NULL: nichts gedrueckt
+ * (W636). START folgt bi6, A folgt bi0, B folgt
  * "menu_back" (je nur Tastatur: einfache Tasten und Zusatz+Taste, keine Maus/Pads). Rein, testbar. */
 #define IMAP_LPAD_START 1u
 #define IMAP_LPAD_A 2u
@@ -580,7 +582,7 @@ unsigned imap_loc_pad_bits(const imap_profile_t *prof, imap_key_fn key, void *ct
 #define IMAP_MENU_BACK_ALT "KEY:INSERT" /* wenn START (bi6) auf BACKSPACE liegt */
 #define IMAP_CHAT_DEFAULT "KEY:ENTER" /* W437: Chatzeile (nur wenn ENTER keine Spieltaste ist) */
 /* W437 LOC-CHAT: Schnappschuss neutralisieren (offene Chatzeile): keine Taste, keine Maus, kein Pad/Controller/
- * Joystick. Danach imap_profile_apply/imap_legacy_apply wie immer (Rastschalter/Gang/Akku behalten ihren Stand). */
+ * Joystick. Danach imap_profile_apply wie immer (Rastschalter/Gang/Akku behalten ihren Stand). */
 void imap_snap_block_ui(imap_snap_t *snap);
 /* W558 SBC-TOGGLES (Nutzerentscheid): offene Chatzeile pausiert nur die Tastatur - Tasten (und Testfolge-Virtuals)
  * tragen nichts bei; Maus, Mausrad, Pad, Original-Controller und Joystick/HOTAS wirken weiter. Tastatur-Rast,
@@ -804,6 +806,9 @@ int imap_agvel_loc_plateau(const imap_agvel_t *vl, unsigned since_shift);
  * Laedt xinput1_4 (Fallback 1_3/9_1_0) dynamisch, fragt Port 0..3, cached
  * pro Frame. 1 = Geraet da (*out gueltig), 0 = keins (sauber inaktiv). */
 int imap_pad_poll(unsigned frame, imap_pad_state_t *out);
+/* W634: jetziger Stand des zuletzt gefundenen Pads ohne den Frame-Cache
+ * (Render-Thread, Vorschau je Bild). 1 = gelesen, 0 = kein Pad bzw. Fehler. */
+int imap_pad_peek(imap_pad_state_t *out);
 
 #ifdef __cplusplus
 }

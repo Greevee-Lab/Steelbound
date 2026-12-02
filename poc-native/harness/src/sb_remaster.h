@@ -21,6 +21,9 @@ void sb_rem_fx_start(void);
 int sb_rem_fx_locked(const char *key);
 /* 1 = Dump oder Ersatz aktiv (sonst kostet nichts). */
 int sb_rem_active(void);
+/* W593 PACK-HUD-CRISP: 1 = s ist eine HD-Ersatz-SRV aus einem Texturpaket/textures-Ordner (nur bei aktivem
+ * Ersatz; sonst immer 0, ohne D3D-Aufruf). Fuer den Sampler (pack_texfilt). */
+int sb_rem_srv_is_pack(struct ID3D11ShaderResourceView *s);
 /* W290: 1 = REPLAY-Schriftzug oder Logo aus (Upload-Hash nur fuer den Schrift-/UI-Atlas) */
 int sb_rpf_wanted(void);
 /* Aus tex_upload nach erfolgreichem Erzeugen der Original-SRV.

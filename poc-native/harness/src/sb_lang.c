@@ -5,7 +5,7 @@
  * eingerueckte Overlay-Zeilen); nur CR/LF am Ende wird entfernt.
  * Englisch ist eingebaut (sb_lang_en.inc, aus en.lang erzeugt).
  * W543 AV-MOTW: mit SB_LANG_EN_FILE=1 (nur der Launcher) liest auch Englisch aus lang/en.lang neben der Exe (die Datei
- * liegt ohnehin im Paket). Damit stehen nicht mehr ~130 KB Oberflaechentext in sb_launcher.exe (Virenscanner-ML stufte
+ * liegt ohnehin im Paket). Damit stehen nicht mehr ~130 KB Oberflaechentext in Steelbound.exe (Virenscanner-ML stufte
  * den textlastigen Launcher als "Script" ein). Fehlt die Datei, liefert sb_lang den Schluessel (wie bei fehlenden
  * Eintraegen); sb_lang_en_count() == 0 meldet das. */
 #include "sb_lang.h"

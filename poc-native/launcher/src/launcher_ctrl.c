@@ -37,7 +37,7 @@ int lctrl_input_profiles(const char *client_dir, char names[][64], int max)
     strcpy_s(pat, sizeof pat, dir);
     strcat_s(pat, sizeof pat, "/*.ini");
     if (!u8_find_first(pat, &fd)) {
-        return 0; /* kein Ordner / keine Profile: nur Legacy */
+        return 0; /* kein Ordner / keine Profile (Client nutzt dann das eingebaute keyboard_default) */
     }
     do {
         size_t len = strlen(fd.name);
@@ -357,6 +357,17 @@ const char *lctrl_pad_button_name(unsigned bit)
     case LCTRL_PB_DR: return "DR";
     default: return NULL;
     }
+}
+
+/* W632 LAUNCHER-POLISH: Zeile der Gamepad-Karte ohne Rohwerte (LX/LY/RX/RY/LT/RT) - nur gedrueckte Tasten
+ * ("Buttons: A LB" bzw. "(no button)"); die volle Zeile (lctrl_pad_format) bleibt fuer Diagnose/Assistent. */
+void lctrl_pad_format_keys(const lctrl_pad_t *p, char *out, size_t cap)
+{
+    char full[512];
+    const char *k;
+    lctrl_pad_format(p, full, sizeof full);
+    k = strstr(full, "   "); /* Rohwerte stehen vor drei Leerzeichen, danach Tastentext */
+    strcpy_s(out, cap, k ? k + 3 : full);
 }
 
 void lctrl_pad_format(const lctrl_pad_t *p, char *out, size_t cap)

@@ -12,7 +12,7 @@
  *   Backspace = B, Enter = START. Pfeiltasten bleiben beim SBC (Visier).
  * W438 CTRL-RESET-040: Mit Belegungsprofil folgen START, A und B dem Profil (START = bi6, A = bi0,
  *   B = Aktion menu_back; default_full: Backspace / SPACE / Insert). Enter loest dann nichts mehr aus
- *   (frei fuer den Chat). Ohne Profil (Legacy, Testketten) unveraendert wie oben.
+ *   (frei fuer den Chat). keyboard_default (Testketten): wie oben (W636: es gibt nur noch Profile).
  * Die Menues fragen Pad und SBC gemeinsam ab (Sammelabfrage 0x125F70).
  * Nur im LoC-Profil mit loc_net=1. */
 #include "loc_pad.h"
@@ -98,7 +98,13 @@ int loc_pad_menu_arrows(void)
     __try { /* Menue-Controller-Port (FUN_0011F400): erst nach "System Link Play" = Pad */
         mport = *(const u32 *)(uintptr_t)0x3071FCu;
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
-    return mport == LOC_PAD_PORT && loc_net_test_state(NULL, NULL, 0, 512) != 3;
+    {
+        static volatile LONG s_prev = -1;
+        int menu = mport == LOC_PAD_PORT && loc_net_test_state(NULL, NULL, 0, 512) != 3;
+        if (InterlockedExchange(&s_prev, menu) != menu) /* W643: Wechsel ins Log (selten, keine Eingaben) */
+            HLOG_I("LOCPAD: Pfeil hoch/runter -> %s (f=%u)", menu ? "Menue-Pad" : "Spiel (Lockstep laeuft)", hooks_frame_count());
+        return menu;
+    }
 }
 
 u32 loc_pad_get_state(u32 pState)
@@ -141,7 +147,7 @@ u32 loc_pad_get_state(u32 pState)
     }
     if (key_down(VK_NUMPAD4)) b |= 0x0004;
     if (key_down(VK_NUMPAD6)) b |= 0x0008;
-    lp = hooks_loc_pad_bits(); /* W438: START/A/B aus dem Profil (Legacy: Enter/SPACE/Backspace) */
+    lp = hooks_loc_pad_bits(); /* W438: START/A/B aus dem Profil */
     if (lp & IMAP_LPAD_START) b |= 0x0010; /* START */
     memcpy(st + 4, &b, 2);
     { /* Steuerkreuz zusaetzlich als linker Stick (manche Seiten lesen nur den Stick) */
@@ -217,7 +223,7 @@ int loc_pad_install(void)
     FlushInstructionCache(GetCurrentProcess(), p, 5);
     s_on = 1;
     HLOG_I("LOCPAD: aktiv (Port %u; Ziffernblock 8/2/4/6=Steuerkreuz, Ziffernblock 0=A; START/A/B %s; Tasten %s)",
-           LOC_PAD_PORT, g_cfg.input_profile[0] ? "aus dem Profil (bi6/bi0/menu_back)" : "Legacy Enter/SPACE/Backspace",
+           LOC_PAD_PORT, "aus dem Profil (bi6/bi0/menu_back)",
            g_cfg.loc_pad_keys ? "an" : "aus");
     return 1;
 }

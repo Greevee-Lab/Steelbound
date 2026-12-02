@@ -619,37 +619,6 @@ static int line_key(const char *ln, const char *key, const char **val)
     return 1;
 }
 
-static int cfg_last_int(const char *path, const char *key, int *out)
-{
-    FILE *f = NULL;
-    char ln[1200];
-    int found = 0;
-    if (!path || !path[0] || u8_fopen_s(&f, path, "r") != 0 || !f) {
-        return 0;
-    }
-    while (fgets(ln, sizeof ln, f)) {
-        const char *v;
-        if (line_key(ln, key, &v)) {
-            *out = atoi(v);
-            found = 1;
-        }
-    }
-    fclose(f);
-    return found;
-}
-
-int la_cfg_get_int(const char *user_cfg, const char *native_cfg, const char *key, int dflt)
-{
-    int v = dflt;
-    if (cfg_last_int(user_cfg, key, &v)) {
-        return v;
-    }
-    if (cfg_last_int(native_cfg, key, &v)) {
-        return v;
-    }
-    return dflt;
-}
-
 int la_cfg_set(const char *path, const char *key, const char *val)
 {
     FILE *f = NULL;
@@ -701,53 +670,6 @@ int la_cfg_set(const char *path, const char *key, const char *val)
     fclose(f);
     free(out);
     return 0;
-}
-
-int la_client_knows_key(const char *client_dir, const char *key)
-{
-    char p[LA_P];
-    FILE *f = NULL;
-    size_t kl = strlen(key);
-    int found = 0;
-    if (!client_dir || !client_dir[0] || kl == 0 || kl > 60) {
-        return 0;
-    }
-    _snprintf_s(p, sizeof p, _TRUNCATE, "%s\\sb_native.cfg", client_dir);
-    if (u8_fopen_s(&f, p, "r") == 0 && f) {
-        char ln[1200];
-        while (!found && fgets(ln, sizeof ln, f)) {
-            found = line_key(ln, key, NULL);
-        }
-        fclose(f);
-    }
-    if (found) {
-        return 1;
-    }
-    _snprintf_s(p, sizeof p, _TRUNCATE, "%s\\sb_emu.dll", client_dir);
-    if (u8_fopen_s(&f, p, "rb") == 0 && f) {
-        /* Literal "\0key\0" in Bloecken mit Ueberlappung suchen */
-        enum { BLK = 1 << 20 };
-        unsigned char *b = (unsigned char *)malloc(BLK + 64);
-        size_t keep = 0;
-        if (b) {
-            for (;;) {
-                size_t got = fread(b + keep, 1, BLK, f), n = keep + got, i;
-                for (i = 1; i + kl < n && !found; i++) {
-                    if (b[i - 1] == 0 && b[i + kl] == 0 && memcmp(b + i, key, kl) == 0) {
-                        found = 1;
-                    }
-                }
-                if (found || got == 0) {
-                    break;
-                }
-                keep = n < kl + 2 ? n : kl + 2;
-                memmove(b, b + n - keep, keep);
-            }
-            free(b);
-        }
-        fclose(f);
-    }
-    return found;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1372,25 +1294,16 @@ void la_selftest(int *pass, int *fail)
         }
     }
 
-    /* A/B-Schalter: user.cfg gewinnt vor sb_native.cfg, Setzen ersetzt/haengt an,
-     * Schluessel-Erkennung ueber sb_native.cfg bzw. Literal in sb_emu.dll */
+    /* la_cfg_set (Sprache, launcher_gui_settings.c): erste Zeile ersetzen, Dubletten entfernen, sonst anhaengen */
     {
-        char uc[LA_P], nc[LA_P], buf[600];
+        char uc[LA_P], buf[600];
         FILE *f = NULL;
         size_t n = 0;
         int ok = 1;
-        static const char dll[] = "MZ\0\0interp_guardx\0interp_zcons\0\0xinterp_guard\0";
         why[0] = '\0';
         _snprintf_s(uc, sizeof uc, _TRUNCATE, "%s\\user.cfg", base);
-        _snprintf_s(nc, sizeof nc, _TRUNCATE, "%s\\sb_native.cfg", base);
-        st_wstr(nc, "[render]\ninterp_hlerp=2\n# interp_guard=1\n");
         st_wstr(uc, "[display]\nwidth=800\n[render]\ninterp_zcons = 0\ninterp_zcons=2\n");
-        if (la_cfg_get_int(uc, nc, "interp_zcons", 1) != 2 || la_cfg_get_int(uc, nc, "interp_hlerp", 0) != 2 ||
-            la_cfg_get_int(uc, nc, "interp_guard", 7) != 7) {
-            ok = 0;
-            strcpy_s(why, sizeof why, "lesen");
-        }
-        if (ok && (la_cfg_set(uc, "interp_zcons", "1") != 0 || la_cfg_set(uc, "interp_hlerp", "0") != 0)) {
+        if (la_cfg_set(uc, "interp_zcons", "1") != 0 || la_cfg_set(uc, "interp_hlerp", "0") != 0) {
             ok = 0;
             strcpy_s(why, sizeof why, "schreiben");
         }
@@ -1403,25 +1316,10 @@ void la_selftest(int *pass, int *fail)
             ok = 0;
             _snprintf_s(why, sizeof why, _TRUNCATE, "Datei '%.100s'", buf);
         }
-        if (ok && (la_cfg_get_int(uc, nc, "interp_zcons", 1) != 1 || la_cfg_get_int(uc, nc, "interp_hlerp", 1) != 0)) {
-            ok = 0;
-            strcpy_s(why, sizeof why, "Rundweg");
-        }
-        _snprintf_s(q, sizeof q, _TRUNCATE, "%s\\sb_emu.dll", base);
-        st_write(q, dll, sizeof dll);
-        if (ok && (la_client_knows_key(base, "interp_guard") || !la_client_knows_key(base, "interp_zcons"))) {
-            ok = 0;
-            strcpy_s(why, sizeof why, "DLL-Literal");
-        }
-        st_wstr(nc, "interp_guard=1\n");
-        if (ok && !la_client_knows_key(base, "interp_guard")) {
-            ok = 0;
-            strcpy_s(why, sizeof why, "sb_native.cfg-Zeile");
-        }
         if (ok) {
-            LT_OK("W272 alpha A/B switches (user.cfg over sb_native.cfg, set/replace, key detection cfg/DLL literal)");
+            LT_OK("W272 cfg set (replace first line, drop duplicates, append under [render])");
         } else {
-            LT_FAIL("W272 alpha A/B switches", "%s", why);
+            LT_FAIL("W272 cfg set", "%s", why);
         }
     }
     sb_lang_set(keep);

@@ -38,10 +38,14 @@
 #include "sb_profile.h" /* W229 SBA() */
 #include "render_qa.h"
 #include "render_fx_rem.h"
+#include "render_sbfx.h" /* W580 SB-FX: HLSL-Bausteine */
 #include <math.h>
 #include "sb_state.h" /* W232: sb_in_mission */
 
 void sb_render_shot_name(const char *name, ID3D11Resource *src); /* d3d11_render.c */
+extern unsigned g_rq_wfog_col, g_rq_wfog_f; /* render_shade.c: Nebel des Spiels (W589 Hoehennebel) */
+extern float g_rq_wfog_en;
+static int fx_sbfx2_any(void);
 
 int g_fxr_bypass;
 unsigned g_fxr_reck;
@@ -56,15 +60,16 @@ static unsigned g_fxr_mask = 0xFu; /* A/B: 1 soft, 2 Glut, 4 Licht Welt, 8 Licht
 static int fx_on(int v, unsigned b) { return v > 0 && (g_fxr_mask & b) && !g_fxr_bypass; }
 
 /* Launcher: [remaster] remaster=1 + fx_enhanced=1 (bisher Platzhalter, W103) und
- * keine Einzelwerte gesetzt -> Preset "Remastered dezent" (einmal beim Start). */
+ * keine Einzelwerte gesetzt -> Effekte des Presets Remastered (einmal beim Start; bis W626 "Remastered dezent",
+ * die Spalte gibt es nicht mehr - Remastered ist ihr naechster Verwandter). */
 static int fx_cfg_done;
 static void fx_cfg_once(void)
 {
     fx_cfg_done = 1;
     if (g_cfg.remaster && g_cfg.fx_enhanced && !g_cfg.fx_soft && !g_cfg.fx_embers && !g_cfg.fx_light &&
         !g_cfg.fx_light_cockpit && !g_cfg.fx_interp) {
-        fxr_preset_apply(1);
-        HLOG_I("FXR: remaster=1 fx_enhanced=1 -> Preset dezent (soft=%d glut=%d licht=%d cockpit=%d interp=%d)",
+        fxr_preset_apply(2);
+        HLOG_I("FXR: remaster=1 fx_enhanced=1 -> Effekte Remastered (soft=%d glut=%d licht=%d cockpit=%d interp=%d)",
                g_cfg.fx_soft, g_cfg.fx_embers, g_cfg.fx_light, g_cfg.fx_light_cockpit, g_cfg.fx_interp);
     }
 }
@@ -73,7 +78,8 @@ int fxr_active(void)
 {
     if (!fx_cfg_done) { fx_cfg_once(); }
     return g_cfg.fx_soft > 0 || g_cfg.fx_embers > 0 || g_cfg.fx_light > 0 || g_cfg.fx_light_cockpit > 0 ||
-           g_cfg.fx_interp || g_cfg.fxr_diag || g_cfg.fxr_ab;
+           g_cfg.fx_interp || g_cfg.fxr_diag || g_cfg.fxr_ab || g_cfg.world_ao > 0 || g_cfg.fx_glow > 0 || /* W580 */
+           fx_sbfx2_any(); /* W589 */
 }
 int fxr_ckp_active(void) { return g_cfg.fx_light_cockpit > 0 || g_cfg.fxr_ab; }
 
@@ -86,10 +92,41 @@ static const char kFXR_PS[] =
     "cbuffer FX : register(b2) { float4 fxp; float4 fxq; };\n"
     "Texture2D tex : register(t0);\n"
     "Texture2D<float> dep : register(t4);\n"
+    "Texture2D ccp : register(t5);\n" /* W589 Farbkopie des Ziels (Hitzeflimmern) */
     "SamplerState samp : register(s0);\n"
     "struct PSIN { float4 pos : SV_Position; float4 col : COLOR0; float2 uv : TEXCOORD0; };\n"
+    SBFX_HLSL_AO /* W580 Kontaktschatten, render_sbfx.h */
+    SBFX_HLSL_FX2 /* W589 Bildraum-Paesse, render_sbfx.h */
     "float4 main(PSIN i) : SV_Target {\n"
     "  float4 c = i.col;\n"
+    /* W589 SB-FX2: Art (Bits 8..11) 1 Punktlicht, 2 Hoehennebel, 3 Sonnenstrahlen, 4 Hitzeflimmern, 5 Glas, 6 DIAG Hoehe */
+    "  if ((has_tex & 0x80000000u) != 0u) { uint md = (has_tex >> 8) & 15u;\n"
+    "    if (md == 1u) { if (fxq.z > 1.5) { sbfx_vr = int4(fxq); } return float4(sbfx_plight(dep, i.pos.xy, fxp, fxp.z, i.uv, i.pos.z, c.a, c.rgb), 0.0); }\n"
+    "    if (md == 2u || md == 6u) { float3 up = float3(i.uv.x, -sqrt(saturate(1.0 - dot(i.uv, i.uv))), i.uv.y);\n"
+    "      if (md == 6u) { uint dw, dh; dep.GetDimensions(dw, dh); int2 mx = int2((int)dw - 1, (int)dh - 1);\n"
+    "        float zz = dep.Load(int3(i.pos.xy, 0)); if (zz >= 1.0) { return float4(0.2, 0.3, 0.8, 1.0); }\n"
+    "        float3 pp = sbfx_pos(dep, int2(i.pos.xy), mx, fxp, float2((float)dw, (float)dh) * 0.5, max(fxp.z, 1.0)); float hh = dot(pp, up);\n"
+    "        return float4(frac(hh), saturate(-hh / 10.0), saturate(hh / 10.0), 1.0); }\n"
+    "      float f = sbfx_hfog(dep, i.pos.xy, fxp, fxq, up) * c.a; return float4(c.rgb * f, f); }\n"
+    "    if (md == 3u) { if (fxp.z > 1.5) { sbfx_vr = int4(fxp); } float r = sbfx_rays(dep, i.pos.xy, fxq.xy, fxq.z);\n"
+    "      float fall = exp(-length(i.pos.xy - fxq.xy) / max(fxq.w, 1.0)); return float4(c.rgb * (r * fall), 1.0); }\n"
+    "    if (md == 4u) { float3 h = sbfx_haze(dep, i.pos.xy, i.uv, i.pos.z, fxp, fxq.x, fxq.y);\n"
+    "      uint cw, ch; ccp.GetDimensions(cw, ch); int2 q = clamp(int2(i.pos.xy + h.xy), int2(0, 0), int2((int)cw - 1, (int)ch - 1));\n"
+    "      float m = h.z * c.a; return float4(ccp.Load(int3(q, 0)).rgb * m, m); }\n"
+    "    if (md == 5u) { return sbfx_glass(i.pos.xy, fxq, fxp.x); }\n"
+    "    return float4(0.0, 0.0, 0.0, 0.0); }\n"
+    "  if ((has_tex & 0x40000000u) != 0u) {\n"
+    "    if (fxq.z >= 1.5) { float zd = dep.Load(int3(i.pos.xy, 0)); float wd = fxp.y / (zd - fxp.x);\n" /* DIAG fx_ao_view 2/3 */
+    "      if (fxq.z >= 2.5) { return float4(saturate((zd - 0.9) * 10.0), saturate((zd - 0.99) * 100.0), saturate((zd - 0.999) * 1000.0), 1.0); }\n"
+    "      return float4(frac(wd / 10.0), saturate(wd / 200.0), zd >= 1.0 ? 1.0 : 0.0, 1.0); }\n"
+    "    if (c.z > 1.5) { sbfx_vr = int4(c); }\n" /* W589: Viewport aus der Vertexfarbe */
+    "    float ao = sbfx_ao(dep, i.pos.xy, fxp, fxq); return float4(ao, ao, ao, 1.0); }\n"
+    /* W580 Leuchten: Halo (weicher Abfall) um additive Effekte, gegen die Szenentiefe weich ausgeblendet */
+    "  if ((has_tex & 0x20000000u) != 0u) {\n"
+    "    float2 d = i.uv * 2.0 - 1.0; float a = saturate(1.0 - dot(d, d)); a = a * a * a;\n"
+    "    float zs = dep.Load(int3(i.pos.xy, 0)); float wp = fxp.y / (i.pos.z - fxp.x); float ws = fxp.y / (zs - fxp.x);\n"
+    "    float f = (zs >= 1.0) ? 1.0 : saturate((ws - wp) / max(wp, 1e-4) * fxp.z + 0.35);\n"
+    "    return float4(c.rgb, c.a * a * f); }\n"
     "  if ((has_tex & 0x08000000u) != 0u) {\n"   /* Glutpunkt */
     "    float2 d = i.uv * 2.0 - 1.0; float a = saturate(1.0 - dot(d, d)); a = a * a;\n"
     "    return float4(c.rgb, c.a * a); }\n"
@@ -131,7 +168,8 @@ static ID3D11PixelShader *fx_pps;
 static ID3D11Buffer *fx_cb[2];   /* b2: Satz 0 Spiel, 1 Wiedergabe */
 static ID3D11Buffer *fx_pcb;     /* Cockpit-Licht */
 static ID3D11Buffer *fx_vb;      /* Glut-/Licht-Vertices (Spiel-Thread) */
-static ID3D11BlendState *fx_bs_add, *fx_bs_light;
+static ID3D11BlendState *fx_bs_add, *fx_bs_light, *fx_bs_mul, *fx_bs_opq; /* W580: mul = Kontaktschatten, opq = Ansicht */
+static ID3D11BlendState *fx_bs_pre; /* W589: vormultipliert (ONE/INV_SRC_ALPHA): Hoehennebel, Flimmern, Glas */
 static ID3D11DepthStencilState *fx_ds_off;
 static ID3D11RasterizerState *fx_rs;
 static int fx_state; /* 0 = noch nicht, 1 = bereit, -1 = gescheitert */
@@ -196,6 +234,21 @@ static int fx_init(void)
             bl.RenderTarget[0].SrcBlend = D3D11_BLEND_DEST_COLOR; /* c + c * L */
             bl.RenderTarget[0].DestBlend = D3D11_BLEND_ONE;
             hr = ID3D11Device_CreateBlendState(g_dev, &bl, &fx_bs_light);
+        }
+        if (SUCCEEDED(hr)) { /* W580: c * ao */
+            bl.RenderTarget[0].SrcBlend = D3D11_BLEND_DEST_COLOR;
+            bl.RenderTarget[0].DestBlend = D3D11_BLEND_ZERO;
+            hr = ID3D11Device_CreateBlendState(g_dev, &bl, &fx_bs_mul);
+        }
+        if (SUCCEEDED(hr)) { /* W589: c = src + c * (1 - src.a) */
+            bl.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+            bl.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+            hr = ID3D11Device_CreateBlendState(g_dev, &bl, &fx_bs_pre);
+        }
+        if (SUCCEEDED(hr)) { /* W580 DIAG fx_ao_view: Verdeckung deckend */
+            bl.RenderTarget[0].BlendEnable = FALSE;
+            bl.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+            hr = ID3D11Device_CreateBlendState(g_dev, &bl, &fx_bs_opq);
         }
     }
     if (SUCCEEDED(hr)) {
@@ -404,6 +457,16 @@ static int fx_world_slot(int s)
 /* ------------------------------------------------------------------ */
 /* render_im.c-Hooks                                                   */
 /* ------------------------------------------------------------------ */
+/* W580 SB-FX (Definitionen unten) */
+static unsigned fx_fxseen[RTT_MAX];    /* letztes Bild (+1) mit Effekt-Draw im RT (Welt-RT, kein Schattenpass) */
+static void fx_cam_note(void);
+static int fx_sbfx_slot(int s);
+static void fx_ao_draw(int slot, int why);
+static void fx_vp_rect(float r[4], unsigned rw, unsigned rh); /* W589 */
+static void fx_pre_pass(int slot, int why); /* W589 */
+static void fx_up_note(int s);
+int fxr_sbfx_on(void);
+
 int fxr_pre(int vsh_em, const float m[4][4], const float zadd[4], const float *pos, size_t pst, unsigned n, int rhw,
             unsigned prim)
 {
@@ -446,6 +509,14 @@ int fxr_pre(int vsh_em, const float m[4][4], const float zadd[4], const float *p
         for (k = 0; k < 3; k++) { fx_cur.rc[k] = 0.5f * (mn[k] + mx[k]); }
         fx_cur.rr = 0.5f * sqrtf((mx[0] - mn[0]) * (mx[0] - mn[0]) + (mx[1] - mn[1]) * (mx[1] - mn[1]) +
                                  (mx[2] - mn[2]) * (mx[2] - mn[2]));
+    }
+    if (fxr_sbfx_on() && !g_sba_loc) { /* W580 SB-FX, W589 SB-FX2 */
+        fx_cam_note();
+        fx_fxseen[slot] = g_present_no + 1u;
+        /* Kontaktschatten, W589 Punktlicht + Hoehennebel vor dem ersten Effekt des Bildes (Rauch/Feuer bleiben
+         * unverdunkelt bzw. unbenebelt) */
+        if ((g_cfg.world_ao > 0 || g_cfg.fx_plight > 0 || g_cfg.world_hfog > 0 || g_cfg.fx_ao_view == 4) &&
+            fx_sbfx_slot(slot) && fx_n3d[slot] >= 32u && fx_init()) { fx_pre_pass(slot, 0); }
     }
     g_fxr_reck = 1;
     if (fx_on(g_cfg.fx_soft, FXB_SOFT) && (bs == 5u || bs == 2u) && fx_cur.rr > 0.0f) {
@@ -536,6 +607,7 @@ static void fx_extra_draw(const im_vertex_t *v, unsigned n, unsigned bits, const
     if (FAILED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_im_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) { return; }
     memcpy(map.pData, mvp, sizeof mvp);
     *(unsigned *)((unsigned char *)map.pData + 64) = bits;
+    memset((unsigned char *)map.pData + 68, 0, 12); /* W678: b0-Korn-Felder = 0 (jeder Schreiber setzt alle 80 Byte) */
     ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_im_cb, 0);
     fx_cb_write(g_ctx, fx_cb[0], p);
     ID3D11DeviceContext_OMGetBlendState(g_ctx, &sbs, sbf, &smask);
@@ -543,7 +615,11 @@ static void fx_extra_draw(const im_vertex_t *v, unsigned n, unsigned bits, const
     ID3D11DeviceContext_RSGetState(g_ctx, &srs);
     {
         static const FLOAT one[4] = { 1, 1, 1, 1 };
-        ID3D11DeviceContext_OMSetBlendState(g_ctx, light ? fx_bs_light : fx_bs_add, one, 0xFFFFFFFFu);
+        /* light: 0 additiv (Tiefentest des Effekts), 1 Licht, W580: 2 Kontaktschatten (c * ao), 3 additiv ohne
+         * Tiefentest (Leuchten, weich ueber die Tiefen-Kopie), 4 deckend (DIAG fx_ao_view); 1..4 ohne Tiefentest */
+        /* W589: 5 vormultipliert ohne Tiefentest (Hoehennebel, Flimmern, Glas) */
+        ID3D11DeviceContext_OMSetBlendState(g_ctx, light == 1 ? fx_bs_light : light == 2 ? fx_bs_mul :
+                                                   light == 4 ? fx_bs_opq : light == 5 ? fx_bs_pre : fx_bs_add, one, 0xFFFFFFFFu);
     }
     if (light) { ID3D11DeviceContext_OMSetDepthStencilState(g_ctx, fx_ds_off, 0); }
     ID3D11DeviceContext_RSSetState(g_ctx, fx_rs);
@@ -556,12 +632,18 @@ static void fx_extra_draw(const im_vertex_t *v, unsigned n, unsigned bits, const
     ID3D11DeviceContext_PSSetConstantBuffers(g_ctx, 0, 1, &g_im_cb);
     ID3D11DeviceContext_PSSetConstantBuffers(g_ctx, 2, 1, &fx_cb[0]);
     if (g_ip_recording) { /* 120 FPS: Zusatz-Draw mit Parametern aufzeichnen (Zustand jetzt gebunden) */
+        /* FIX(W589): Vor-Pass (fx_pre_pass) laeuft in fxr_pre mitten im Effekt-Draw, dessen Shading-Eingaenge schon
+         * gepackt sind (g_rq_active) -> ohne Aussetzen zeichnete die Wiedergabe das Vollbild-Quad als Shading-Draw
+         * (interp_verify: Kontaktschatten/Punktlicht/Hoehennebel wichen ab) */
+        const int rqa = g_rq_active;
+        g_rq_active = 0;
         g_fxr_reck = 2;
         memcpy(g_fxr_recp, p, sizeof g_fxr_recp);
         g_ip_sigparts[0] = 0xF0E3u; g_ip_sigparts[1] = 0; g_ip_sigparts[2] = bits;
         sb_interp_rec_draw(v, n, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, mvp, bits, 1,
-                           0x3B3E0000u ^ bits ^ (light ? 0x55u : 0x77u), 0x3B3E0000u ^ n, 0xFFFFFFFFu);
+                           0x3B3E0000u ^ bits ^ (light ? 0x55u ^ ((unsigned)(light - 1) << 4) : 0x77u), 0x3B3E0000u ^ n, 0xFFFFFFFFu);
         g_fxr_reck = 0;
+        g_rq_active = rqa;
         /* rec_draw kann ein faelliges Zwischenbild zeigen (Zustand gesichert/zurueck) -> VB/CB neu */
         ID3D11DeviceContext_IASetVertexBuffers(g_ctx, 0, 1, &fx_vb, &stride, &off);
     }
@@ -718,6 +800,506 @@ static void fx_light_draw(int slot)
     fx_extra_draw(v, 6u, FXR_BIT_LIGHT, p, 1);
 }
 
+/* ------------------------------------------------------------------ */
+/* W580 SB-FX: Kontaktschatten (world_ao) und Leuchten (fx_glow)       */
+/* ------------------------------------------------------------------ */
+/* Kamera aus den Effekt-Draws (gleiche Projektion fuer die ganze Welt-RT): z = A + B/w aus Zeile 2/3 der
+ * VS-Matrix (W133), Brennweite in Xbox-Pixeln = |Zeile 1| / |Zeile 3| * Viewport-Hoehe/2. Gilt bis zur naechsten
+ * Messung (die Projektion aendert sich in der Mission nicht; Fallback ohne Effekt im Bild). */
+static int fx_cam_ok[RTT_MAX];         /* je Welt-RT (Hauptmonitor, FRONT VIEW, Demo haben eigene Projektionen) */
+static float fx_cam_A[RTT_MAX], fx_cam_B[RTT_MAX], fx_cam_f[RTT_MAX];
+static unsigned fx_ao_done[RTT_MAX];   /* Bild (+1), in dem der Kontaktschatten fuer das RT lief */
+static unsigned fx_glow_done[RTT_MAX]; /* Bild (+1), in dem das Leuchten fuer das RT lief */
+static unsigned fx_ao_n[3];            /* DIAG: AO vor Effekt / beim Zielwechsel / Bilder ohne Kamera */
+#define FXG_N 24                       /* Leuchtquellen je Bild (feste Draw-Laenge -> 120-FPS-Partner) */
+typedef struct { float x, y, z, r, c[3], a; } fx_gsrc_t;
+static fx_gsrc_t fx_gs[RTT_MAX][FXG_N];
+static float fx_sun[RTT_MAX][3];       /* W589: Sonne (Testpunkt des Sichtbarkeitstests) je RT, s. fxr_sun_end */
+static unsigned fx_sun_f[RTT_MAX];     /* Bild (+1) der letzten Sonnenposition */
+static unsigned fx_gn[RTT_MAX], fx_gframe[RTT_MAX];
+
+static void fx_cam_note(void)
+{
+    const float *r1 = fx_cur.m[1], *r2 = fx_cur.m[2], *r3 = fx_cur.m[3];
+    float d33 = r3[0] * r3[0] + r3[1] * r3[1] + r3[2] * r3[2];
+    float d22 = r2[0] * r2[0] + r2[1] * r2[1] + r2[2] * r2[2];
+    float d11 = r1[0] * r1[0] + r1[1] * r1[1] + r1[2] * r1[2];
+    float A, B, ex, ey, ez;
+    if (d33 < 1e-12f || d22 < 1e-12f || d11 < 1e-12f) { return; }
+    A = (r2[0] * r3[0] + r2[1] * r3[1] + r2[2] * r3[2]) / d33;
+    B = r2[3] - A * r3[3];
+    ex = r2[0] - A * r3[0]; ey = r2[1] - A * r3[1]; ez = r2[2] - A * r3[2];
+    if (sqrtf((ex * ex + ey * ey + ez * ez) / d22) > 0.02f || fabsf(B) < 1e-9f) { return; }
+    {
+        int s = fx_cur.slot;
+        if (s < 0 || s >= RTT_MAX) { return; }
+        fx_cam_A[s] = A; fx_cam_B[s] = B;
+        fx_cam_f[s] = sqrtf(d11 / d33) * fabsf(fx_cur.scy);
+        if (!fx_cam_ok[s] && g_cfg.fxr_diag) { HLOG_I("SBFX kamera slot=%d: A=%.6f B=%.6f f=%.1f px (Xbox)", s, A, B, fx_cam_f[s]); }
+        fx_cam_ok[s] = 1;
+        if (g_cfg.world_hfog > 0 || g_cfg.fx_ao_view == 4 || g_cfg.sbfx_ab) { fx_up_note(s); } /* W589 Hoehennebel */
+    }
+}
+
+/* Zusatz-Draw mit Tiefen-Kopie an t4 (Spiel-Thread) */
+static void fx_extra_draw_d(const im_vertex_t *v, unsigned n, unsigned bits, const float p[8], int mode)
+{
+    ID3D11RenderTargetView *rtv = NULL;
+    ID3D11DepthStencilView *dsv = NULL;
+    ID3D11ShaderResourceView *srv = NULL, *nul = NULL;
+    ID3D11DeviceContext_OMGetRenderTargets(g_ctx, 1, &rtv, &dsv);
+    if (rtv) { ID3D11RenderTargetView_Release(rtv); }
+    if (!rtv || !dsv) { if (dsv) { ID3D11DepthStencilView_Release(dsv); } return; }
+    srv = fx_depth_copy(g_ctx, dsv, 0);
+    ID3D11DepthStencilView_Release(dsv);
+    if (!srv) { return; }
+    ID3D11DeviceContext_PSSetShaderResources(g_ctx, 4, 1, &srv);
+    fx_extra_draw(v, n, bits | FXR_BIT_SOFT, p, mode);
+    ID3D11DeviceContext_PSSetShaderResources(g_ctx, 4, 1, &nul);
+    fx_ldirty = 1;
+}
+
+static void fx_ao_draw(int slot, int why)
+{
+    im_vertex_t v[6];
+    float p[8], ps;
+    unsigned rw = 0, rh = 0, j;
+    static const float co[6][2] = { { 0, 0 }, { 1, 0 }, { 0, 1 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+    if (fx_ao_done[slot] == g_present_no + 1u) { return; }
+    if (!fx_cam_ok[slot]) { fx_ao_n[2]++; return; }
+    rtt_cur_dims(&rw, &rh);
+    if (!rw || !rh) { return; }
+    fx_ao_done[slot] = g_present_no + 1u;
+    fx_ao_n[why]++;
+    ps = (g_rtt[slot].w && g_rtt[slot].pw) ? (float)g_rtt[slot].pw / (float)g_rtt[slot].w : 1.0f;
+    memset(v, 0, sizeof v);
+    p[0] = fx_cam_A[slot]; p[1] = fx_cam_B[slot];
+    p[2] = 1.6f;                                  /* Radius in Welt-Einheiten (Nah-/Fernebene 0,11/253, W133) */
+    p[3] = (float)g_cfg.world_ao / 100.0f;
+    p[4] = fx_cam_f[slot] * ps;                         /* Brennweite in Ziel-Pixeln */
+    p[5] = ps;
+    p[6] = (float)g_cfg.fx_ao_view;
+    p[7] = 160.0f;                                /* Ausblenden bis hier (Nebel/Ferne) */
+    {   /* W589: Viewport in der Vertexfarbe (Abtastungen bleiben im Bild) */
+        float vr[4];
+        fx_vp_rect(vr, rw, rh);
+        for (j = 0; j < 6u; j++) {
+            v[j].pos[0] = co[j][0] * (float)rw; v[j].pos[1] = co[j][1] * (float)rh; v[j].pos[3] = 1.0f;
+            v[j].col[0] = vr[0]; v[j].col[1] = vr[1]; v[j].col[2] = vr[2]; v[j].col[3] = vr[3];
+        }
+    }
+    fx_extra_draw_d(v, 6u, FXR_BIT_AO, p, g_cfg.fx_ao_view ? 4 : 2);
+}
+
+/* Leuchtquelle aus einem additiven Effekt-Draw (Mitte, halbe Groesse, Tiefe, Farbe, Staerke) */
+static void fx_glow_note(int slot, float cx, float cy, float hs, float z, const float col[3], float s)
+{
+    fx_gsrc_t *g;
+    unsigned k, kmin = 0;
+    if (fx_gframe[slot] != g_present_no + 1u) { fx_gframe[slot] = g_present_no + 1u; fx_gn[slot] = 0; }
+    if (fx_sun_f[slot] && g_present_no + 1u - fx_sun_f[slot] <= 3u && fx_sun[slot][2] >= 0.0f && fx_sun[slot][2] <= 1.0f) {
+        /* W589: Sonnen-Flare (additives Sprite an der Sonnenposition) ist keine Licht-/Hitzequelle */
+        float dx = cx - fx_sun[slot][0], dy = cy - fx_sun[slot][1], lim = 0.12f * (float)(g_rtt[slot].ph ? g_rtt[slot].ph : 480u);
+        if (dx * dx + dy * dy < lim * lim) { return; }
+    }
+    if (fx_gn[slot] < FXG_N) { k = fx_gn[slot]++; }
+    else { /* voll: schwaechste ersetzen */
+        for (k = 1; k < FXG_N; k++) { if (fx_gs[slot][k].a * fx_gs[slot][k].r < fx_gs[slot][kmin].a * fx_gs[slot][kmin].r) { kmin = k; } }
+        if (fx_gs[slot][kmin].a * fx_gs[slot][kmin].r >= s * hs) { return; }
+        k = kmin;
+    }
+    g = &fx_gs[slot][k];
+    g->x = cx; g->y = cy; g->z = z; g->r = hs; g->a = s;
+    g->c[0] = col[0]; g->c[1] = col[1]; g->c[2] = col[2];
+}
+
+static void fx_glow_draw(int slot)
+{
+    static im_vertex_t v[FXG_N * 6];
+    static const float co[6][2] = { { 0, 0 }, { 1, 0 }, { 0, 1 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+    float p[8], k = (float)g_cfg.fx_glow / 100.0f;
+    unsigned i, j, n = (fx_gframe[slot] == g_present_no + 1u) ? fx_gn[slot] : 0u, rw = 0, rh = 0;
+    if (fx_glow_done[slot] == g_present_no + 1u) { return; }
+    fx_glow_done[slot] = g_present_no + 1u;
+    if (!fx_cam_ok[slot] || !n) { return; }
+    rtt_cur_dims(&rw, &rh);
+    memset(v, 0, sizeof v);
+    memset(p, 0, sizeof p);
+    p[0] = fx_cam_A[slot]; p[1] = fx_cam_B[slot]; p[2] = 1.0f / 0.15f; /* weich ueber 15 % der Blicktiefe */
+    for (i = 0; i < FXG_N; i++) {
+        im_vertex_t q;
+        memset(&q, 0, sizeof q);
+        q.pos[3] = 1.0f;
+        if (i < n) {
+            const fx_gsrc_t *g = &fx_gs[slot][i];
+            float r = g->r * 3.5f + 6.0f, a = (0.35f + 0.65f * g->a) * 0.55f * k;
+            float lim = 0.18f * (float)(rh ? rh : 480u);
+            if (r > lim) { r = lim; }
+            if (a > 1.0f) { a = 1.0f; }
+            q.col[0] = g->c[0]; q.col[1] = g->c[1]; q.col[2] = g->c[2]; q.col[3] = a;
+            for (j = 0; j < 6u; j++) {
+                v[i * 6u + j] = q;
+                v[i * 6u + j].pos[0] = g->x + (co[j][0] * 2.0f - 1.0f) * r;
+                v[i * 6u + j].pos[1] = g->y + (co[j][1] * 2.0f - 1.0f) * r;
+                v[i * 6u + j].pos[2] = g->z;
+                v[i * 6u + j].uv[0] = co[j][0]; v[i * 6u + j].uv[1] = co[j][1];
+            }
+            continue;
+        }
+        for (j = 0; j < 6u; j++) { v[i * 6u + j] = q; } /* leer: entartet */
+    }
+    fx_extra_draw_d(v, FXG_N * 6u, FXR_BIT_GLOW, p, 3);
+}
+
+/* ------------------------------------------------------------------ */
+/* W589 SB-FX2: Punktlicht, Hoehennebel, Sonnenstrahlen, Hitzeflimmern, */
+/* Glas-Look (Bildraum-Paesse in der Welt-RT, FXR_BIT_POST)            */
+/* ------------------------------------------------------------------ */
+static float fx_up[RTT_MAX][3];        /* Weltachse "oben" im Blickraum je RT (x rechts, y bildschirm-unten, z vorn) */
+static int fx_up_ok[RTT_MAX];
+static unsigned fx_pre_done[RTT_MAX];  /* Bild (+1) der Vor-Effekt-Paesse (Punktlicht, Hoehennebel) */
+static unsigned fx_post_n[6];          /* DIAG: Punktlicht-Draws, Lichter, Nebel, Strahlen, Flimmern, Glas */
+#define FXP_N 16                       /* Punktlichter je Bild (feste Draw-Laenge) */
+typedef struct { float x, y, z, hs, c[3], s; int age; } fx_pl_t;
+static fx_pl_t fx_pl[RTT_MAX][FXP_N];
+static unsigned fx_pln[RTT_MAX], fx_plf[RTT_MAX];
+/* Sonne: Testpunkt des Sichtbarkeitstests (render_visq.c, Index 0x3FFF/0x3FFE) je RT */
+static float fx_sun_px, fx_sun_py, fx_sun_pz;
+static int fx_sun_pslot = -1;
+static unsigned fx_sun_pf;
+typedef struct { ID3D11Texture2D *t; ID3D11ShaderResourceView *srv; unsigned w, h; DXGI_FORMAT f; } fx_cc_t;
+static fx_cc_t fx_cc[2];               /* Farbkopie fuer Hitzeflimmern: Satz 0 Spiel, 1 Wiedergabe */
+
+static int fx_sbfx2_any(void)
+{
+    return g_cfg.fx_plight > 0 || g_cfg.monitor_glass > 0 || g_cfg.world_rays > 0 || g_cfg.world_hfog > 0 ||
+           g_cfg.fx_haze > 0 || g_cfg.fx_ao_view == 4 || g_cfg.sbfx_ab;
+}
+int fxr_sbfx_on(void) { return g_cfg.world_ao > 0 || g_cfg.fx_glow > 0 || fx_sbfx2_any(); }
+
+/* Weltachse "oben" aus der View-Matrix des Spiels (SetTransform VIEW, Zeilenvektor: oben_blick = Zeile 1), in die
+ * Blickraum-Konvention der Paesse (y bildschirm-unten) gedreht. Unplausibel -> waagerechte Kamera angenommen. */
+static void fx_up_note(int s)
+{
+    const float *m = g_view.m;
+    float x = m[4], y = m[5], z = m[6], l = sqrtf(x * x + y * y + z * z);
+    if (s < 0 || s >= RTT_MAX) { return; }
+    if (l > 1e-4f && y / l > 0.3f) { fx_up[s][0] = x / l; fx_up[s][1] = -y / l; fx_up[s][2] = z / l; }
+    else { fx_up[s][0] = 0.0f; fx_up[s][1] = -1.0f; fx_up[s][2] = 0.0f; }
+    if (!fx_up_ok[s] && g_cfg.fxr_diag) {
+        HLOG_I("SBFX2 oben slot=%d: view r1=(%.3f %.3f %.3f) |r1|=%.3f -> up=(%.3f %.3f %.3f)%s", s, x, y, z, l,
+               fx_up[s][0], fx_up[s][1], fx_up[s][2], (l > 1e-4f && y / l > 0.3f) ? "" : " (Rueckfall waagerecht)");
+    }
+    fx_up_ok[s] = 1;
+}
+
+/* render_im.c: Punkt-Draw im Sichtbarkeitstest (RT-Pixel nach der Umwandlung); render_visq.c: Test beendet */
+void fxr_sun_point(const im_vertex_t *v, unsigned n)
+{
+    if (!v || !n || !rtt_active() || (g_cfg.world_rays <= 0 && !g_cfg.sbfx_ab)) { return; }
+    fx_sun_px = v[0].pos[0]; fx_sun_py = v[0].pos[1]; fx_sun_pz = v[0].pos[2];
+    fx_sun_pslot = g_rtt_bound; fx_sun_pf = g_present_no;
+}
+void fxr_sun_end(unsigned index)
+{
+    int s = fx_sun_pslot;
+    static unsigned nlog;
+    if ((index & 0x3FFFu) < 0x3FFEu || s < 0 || s >= RTT_MAX || fx_sun_pf != g_present_no) { return; }
+    fx_sun[s][0] = fx_sun_px; fx_sun[s][1] = fx_sun_py; fx_sun[s][2] = fx_sun_pz;
+    fx_sun_f[s] = g_present_no + 1u;
+    fx_sun_pslot = -1;
+    if (g_cfg.fxr_diag && (nlog < 6u || (g_present_no % 900u) == 0u)) {
+        nlog++;
+        HLOG_I("SBFX2 sonne f=%u idx=0x%X slot=%d pos=(%.1f %.1f %.6f) rt=%ux%u", g_present_no, index & 0x3FFFu, s,
+               fx_sun_px, fx_sun_py, fx_sun_pz, g_rtt[s].w, g_rtt[s].h);
+    }
+}
+
+static void fx_quad6(im_vertex_t *v, float x0, float y0, float x1, float y1, float z, const float col[4],
+                     float u0, float v0, float u1, float v1)
+{
+    static const float co[6][2] = { { 0, 0 }, { 1, 0 }, { 0, 1 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+    unsigned j;
+    for (j = 0; j < 6u; j++) {
+        memset(&v[j], 0, sizeof v[j]);
+        v[j].pos[0] = co[j][0] ? x1 : x0; v[j].pos[1] = co[j][1] ? y1 : y0; v[j].pos[2] = z; v[j].pos[3] = 1.0f;
+        v[j].col[0] = col[0]; v[j].col[1] = col[1]; v[j].col[2] = col[2]; v[j].col[3] = col[3];
+        v[j].uv[0] = co[j][0] ? u1 : u0; v[j].uv[1] = co[j][1] ? v1 : v0;
+    }
+}
+
+/* W589: Viewport des gebundenen Ziels in Ziel-Pixeln (min xy, max xy exklusiv); Abtastungen der Paesse bleiben darin
+ * (ausserhalb steht Restinhalt, der in Spiel und 120-FPS-Wiedergabe verschieden ist) */
+static void fx_vp_rect(float r[4], unsigned rw, unsigned rh)
+{
+    D3D11_VIEWPORT vp;
+    UINT nvp = 1;
+    memset(&vp, 0, sizeof vp);
+    ID3D11DeviceContext_RSGetViewports(g_ctx, &nvp, &vp);
+    if (!nvp || vp.Width < 16.0f || vp.Height < 16.0f) { vp.TopLeftX = 0; vp.TopLeftY = 0; vp.Width = (FLOAT)rw; vp.Height = (FLOAT)rh; }
+    r[0] = floorf(vp.TopLeftX + 0.5f); r[1] = floorf(vp.TopLeftY + 0.5f);
+    r[2] = floorf(vp.TopLeftX + vp.Width + 0.5f); r[3] = floorf(vp.TopLeftY + vp.Height + 0.5f);
+}
+
+static void fx_post_p(int slot, float p[8])
+{
+    float ps = (g_rtt[slot].w && g_rtt[slot].pw) ? (float)g_rtt[slot].pw / (float)g_rtt[slot].w : 1.0f;
+    memset(p, 0, 8 * sizeof(float));
+    p[0] = fx_cam_A[slot]; p[1] = fx_cam_B[slot]; p[2] = fx_cam_f[slot] * ps; p[3] = ps;
+}
+
+/* Lichter des Bildes aus den Leuchtquellen des Vorbilds (fx_glow_note) + kurzer Nachlauf verschwundener Quellen */
+static void fx_plight_update(int slot)
+{
+    fx_pl_t nw[FXP_N];
+    unsigned nn = 0, i, j, ns = (fx_gframe[slot] == g_present_no) ? fx_gn[slot] : 0u;
+    if (fx_plf[slot] == g_present_no + 1u) { return; }
+    fx_plf[slot] = g_present_no + 1u;
+    for (i = 0; i < ns && nn < FXP_N; i++) {
+        const fx_gsrc_t *g = &fx_gs[slot][i];
+        fx_pl_t *l = &nw[nn++];
+        l->x = g->x; l->y = g->y; l->z = g->z; l->hs = g->r; l->s = g->a; l->age = 0;
+        l->c[0] = g->c[0]; l->c[1] = g->c[1]; l->c[2] = g->c[2];
+    }
+    for (i = 0; i < fx_pln[slot] && nn < FXP_N; i++) {
+        const fx_pl_t *o = &fx_pl[slot][i];
+        int hit = 0;
+        if (o->age >= 3 || o->s * 0.55f < 0.03f) { continue; }
+        for (j = 0; j < ns; j++) {
+            const fx_gsrc_t *g = &fx_gs[slot][j];
+            float lim = (o->hs > 12.0f ? o->hs : 12.0f);
+            if (fabsf(g->x - o->x) < lim && fabsf(g->y - o->y) < lim) { hit = 1; break; }
+        }
+        if (!hit) { nw[nn] = *o; nw[nn].s *= 0.55f; nw[nn].age++; nn++; }
+    }
+    memcpy(fx_pl[slot], nw, nn * sizeof nw[0]);
+    fx_pln[slot] = nn;
+}
+
+static void fx_plight_draw(int slot)
+{
+    static im_vertex_t v[FXP_N * 6];
+    float p[8], k = (float)g_cfg.fx_plight / 100.0f;
+    unsigned i, nvis = 0, rw = 0, rh = 0;
+    rtt_cur_dims(&rw, &rh);
+    if (!rw || !rh) { return; }
+    fx_plight_update(slot);
+    fx_post_p(slot, p);
+    fx_vp_rect(&p[4], rw, rh); /* fxq: Viewport */
+    for (i = 0; i < FXP_N; i++) {
+        static const float zc[4] = { 0, 0, 0, 0 };
+        if (i < fx_pln[slot]) {
+            const fx_pl_t *l = &fx_pl[slot][i];
+            float wl = (l->z - p[0]) != 0.0f ? p[1] / (l->z - p[0]) : 0.0f, ws, R, hq, I, col[4];
+            if (wl > 0.0f && p[2] > 1.0f) {
+                ws = l->hs / p[2] * wl;                    /* halbe Quellgroesse in Welt-Einheiten */
+                R = ws * 3.0f; if (R < 1.5f) { R = 1.5f; } if (R > 12.0f) { R = 12.0f; } /* W589: 4,5/20 ueberstrahlte Waende */
+                hq = (wl > R * 1.05f) ? R * p[2] / (wl - R) : (float)(rw > rh ? rw : rh);
+                if (hq > (float)(rw > rh ? rw : rh)) { hq = (float)(rw > rh ? rw : rh); }
+                I = l->s * 1.2f; if (I > 0.8f) { I = 0.8f; } I *= k; /* c + c * L: hoechstens +80 % (Tag ueberstrahlt sonst) */
+                col[0] = l->c[0] * I; col[1] = l->c[1] * I; col[2] = l->c[2] * I; col[3] = R;
+                fx_quad6(&v[i * 6u], l->x - hq, l->y - hq, l->x + hq, l->y + hq, l->z, col, l->x, l->y, l->x, l->y);
+                nvis++;
+                continue;
+            }
+        }
+        fx_quad6(&v[i * 6u], 0, 0, 0, 0, 0, zc, 0, 0, 0, 0); /* leer: entartet */
+    }
+    fx_post_n[1] += nvis;
+    if (!nvis) { return; }
+    fx_post_n[0]++;
+    fx_extra_draw_d(v, FXP_N * 6u, FXR_BIT_POST | (FXR_POST_PLIGHT << 8), p, 1);
+}
+
+static void fx_hfog_draw(int slot)
+{
+    im_vertex_t v[6];
+    float p[8], col[4], fe = (g_rq_wfog_f + 30u >= g_present_no && g_rq_wfog_en > 20.0f) ? g_rq_wfog_en : 250.0f;
+    unsigned rw = 0, rh = 0, fc = g_rq_wfog_col;
+    rtt_cur_dims(&rw, &rh);
+    if (!rw || !rh) { return; }
+    if (fe > 2000.0f) { fe = 2000.0f; }
+    fx_post_p(slot, p);
+    p[7] = fe;                      /* fxq.w: Himmel/Ferne als Punkt in dieser Entfernung */
+    p[5] = fe * 0.04f;              /* fxq.y: Abfallhoehe H */
+    p[6] = -p[5] * 0.5f;            /* fxq.z: Bezugshoehe h0 (unter der Kamera) */
+    p[4] = 0.16f / (fe * expf(p[6] / p[5])); /* fxq.x: Dichte, Horizont in Nebel-Ende-Entfernung ~0,15 (dezent) */
+    if (!g_rq_wfog_f) { fc = 0xFF8A9098u; }
+    col[0] = (float)((fc >> 16) & 0xFFu) / 255.0f; col[1] = (float)((fc >> 8) & 0xFFu) / 255.0f;
+    col[2] = (float)(fc & 0xFFu) / 255.0f; col[3] = (float)g_cfg.world_hfog / 100.0f;
+    if (!fx_up_ok[slot]) { fx_up[slot][0] = 0.0f; fx_up[slot][1] = -1.0f; fx_up[slot][2] = 0.0f; }
+    fx_quad6(v, 0.0f, 0.0f, (float)rw, (float)rh, 0.0f, col, fx_up[slot][0], fx_up[slot][2], fx_up[slot][0], fx_up[slot][2]);
+    fx_post_n[2]++;
+    fx_extra_draw_d(v, 6u, FXR_BIT_POST | ((g_cfg.fx_ao_view == 4 ? FXR_POST_HVIEW : FXR_POST_HFOG) << 8), p,
+                    g_cfg.fx_ao_view == 4 ? 4 : 5);
+}
+
+static void fx_rays_draw(int slot)
+{
+    im_vertex_t v[6];
+    float p[8], col[4], sx, sy, out, fade, k = (float)g_cfg.world_rays / 100.0f, ps;
+    unsigned rw = 0, rh = 0;
+    if (!fx_sun_f[slot] || g_present_no + 1u - fx_sun_f[slot] > 3u) { return; }
+    rtt_cur_dims(&rw, &rh);
+    if (!rw || !rh) { return; }
+    sx = fx_sun[slot][0]; sy = fx_sun[slot][1];
+    if (fx_sun[slot][2] < 0.0f || fx_sun[slot][2] > 1.0f) { return; } /* hinter der Kamera / hinter der Fernebene */
+    out = 0.0f;
+    if (sx < 0.0f) { out = -sx; } else if (sx > (float)rw) { out = sx - (float)rw; }
+    if (sy < 0.0f) { out = out > -sy ? out : -sy; } else if (sy > (float)rh) { out = out > sy - (float)rh ? out : sy - (float)rh; }
+    fade = 1.0f - out / (0.9f * (float)rh); /* Sonne knapp ausserhalb: Strahlen vom Bildrand */
+    if (fade <= 0.02f) { return; }
+    ps = (g_rtt[slot].w && g_rtt[slot].pw) ? (float)g_rtt[slot].pw / (float)g_rtt[slot].w : 1.0f;
+    memset(p, 0, sizeof p);
+    (void)ps; fx_vp_rect(p, rw, rh); /* fxp: Viewport */
+    p[4] = sx; p[5] = sy; p[6] = 0.55f * (float)rh; p[7] = 0.42f * (float)rh;
+    col[0] = 0.24f * k * fade; col[1] = 0.215f * k * fade; col[2] = 0.17f * k * fade; col[3] = 1.0f;
+    fx_quad6(v, 0.0f, 0.0f, (float)rw, (float)rh, 0.0f, col, 0, 0, 1, 1);
+    fx_post_n[3]++;
+    fx_extra_draw_d(v, 6u, FXR_BIT_POST | (FXR_POST_RAYS << 8), p, 3);
+}
+
+/* Farbkopie des gebundenen Ziels (Satz set) an t5; NULL = nicht moeglich */
+static ID3D11ShaderResourceView *fx_color_copy(ID3D11DeviceContext *c, ID3D11RenderTargetView *rtv, int set)
+{
+    ID3D11Resource *res = NULL;
+    D3D11_TEXTURE2D_DESC td;
+    D3D11_RENDER_TARGET_VIEW_DESC rd;
+    fx_cc_t *e = &fx_cc[set];
+    if (!rtv) { return NULL; }
+    ID3D11RenderTargetView_GetDesc(rtv, &rd);
+    ID3D11RenderTargetView_GetResource(rtv, &res);
+    if (!res || rd.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2D) { if (res) { ID3D11Resource_Release(res); } return NULL; }
+    ID3D11Texture2D_GetDesc((ID3D11Texture2D *)res, &td);
+    if (td.SampleDesc.Count != 1 || td.MipLevels != 1 || td.ArraySize != 1) { ID3D11Resource_Release(res); return NULL; }
+    if (!e->t || e->w != td.Width || e->h != td.Height || e->f != td.Format) {
+        D3D11_TEXTURE2D_DESC nd = td;
+        D3D11_SHADER_RESOURCE_VIEW_DESC vd;
+        if (e->srv) { ID3D11ShaderResourceView_Release(e->srv); e->srv = NULL; }
+        if (e->t) { ID3D11Texture2D_Release(e->t); e->t = NULL; }
+        nd.BindFlags = D3D11_BIND_SHADER_RESOURCE; nd.Usage = D3D11_USAGE_DEFAULT; nd.CPUAccessFlags = 0; nd.MiscFlags = 0;
+        if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &nd, NULL, &e->t)) || !e->t) { e->t = NULL; ID3D11Resource_Release(res); return NULL; }
+        memset(&vd, 0, sizeof vd);
+        vd.Format = rd.Format; vd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; vd.Texture2D.MipLevels = 1;
+        if (FAILED(ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)e->t, &vd, &e->srv)) || !e->srv) {
+            ID3D11Texture2D_Release(e->t); e->t = NULL; e->srv = NULL; ID3D11Resource_Release(res); return NULL;
+        }
+        e->w = td.Width; e->h = td.Height; e->f = td.Format;
+        HLOG_I("SBFX2 Farbkopie Satz %d: %ux%u fmt %u (rtv %u)", set, td.Width, td.Height, (unsigned)td.Format, (unsigned)rd.Format);
+    }
+    ID3D11DeviceContext_CopyResource(c, (ID3D11Resource *)e->t, res);
+    ID3D11Resource_Release(res);
+    return e->srv;
+}
+
+#define FXH_N 8
+static void fx_haze_draw(int slot)
+{
+    static im_vertex_t v[FXH_N * 6];
+    float p[8], k = (float)g_cfg.fx_haze / 100.0f;
+    unsigned i, n = (fx_gframe[slot] == g_present_no + 1u) ? fx_gn[slot] : 0u, nvis = 0, rw = 0, rh = 0;
+    ID3D11RenderTargetView *rtv = NULL;
+    ID3D11DepthStencilView *dsv = NULL;
+    ID3D11ShaderResourceView *cs, *nul = NULL;
+    rtt_cur_dims(&rw, &rh);
+    if (!n || !rw || !rh) { return; }
+    fx_post_p(slot, p);
+    p[4] = (float)(g_present_no % 3000u) / 30.0f;   /* fxq.x Zeit (Spiel-Takt) */
+    p[5] = 2.6f * p[3] * k;                          /* fxq.y Verschiebung in Ziel-Pixeln */
+    for (i = 0; i < FXH_N; i++) {
+        static const float zc[4] = { 0, 0, 0, 0 };
+        if (i < n) {
+            const fx_gsrc_t *g = &fx_gs[slot][i];
+            if (g->r > 3.0f * p[3]) {           /* nur nahe (gross abgebildete) Quellen */
+                float r = g->r * 2.4f + 4.0f * p[3], cy = g->y - g->r * 0.9f, one[4] = { 1, 1, 1, 1 };
+                float lim = 0.22f * (float)rh;
+                if (r > lim) { r = lim; }
+                fx_quad6(&v[i * 6u], g->x - r, cy - r, g->x + r, cy + r, g->z, one, 0, 0, 1, 1);
+                nvis++;
+                continue;
+            }
+        }
+        fx_quad6(&v[i * 6u], 0, 0, 0, 0, 0, zc, 0, 0, 0, 0);
+    }
+    if (!nvis) { return; }
+    ID3D11DeviceContext_OMGetRenderTargets(g_ctx, 1, &rtv, &dsv);
+    cs = fx_color_copy(g_ctx, rtv, 0);
+    if (rtv) { ID3D11RenderTargetView_Release(rtv); }
+    if (dsv) { ID3D11DepthStencilView_Release(dsv); }
+    if (!cs) { return; }
+    fx_post_n[4]++;
+    ID3D11DeviceContext_PSSetShaderResources(g_ctx, 5, 1, &cs);
+    fx_extra_draw_d(v, FXH_N * 6u, FXR_BIT_POST | (FXR_POST_HAZE << 8), p, 5);
+    ID3D11DeviceContext_PSSetShaderResources(g_ctx, 5, 1, &nul);
+}
+
+static void fx_glass_draw(int slot)
+{
+    im_vertex_t v[6];
+    float p[8], one[4] = { 1, 1, 1, 1 };
+    unsigned rw = 0, rh = 0;
+    D3D11_VIEWPORT vp;
+    UINT nvp = 1;
+    rtt_cur_dims(&rw, &rh);
+    if (!rw || !rh) { return; }
+    memset(&vp, 0, sizeof vp);
+    ID3D11DeviceContext_RSGetViewports(g_ctx, &nvp, &vp);
+    if (!nvp || vp.Width < 16.0f || vp.Height < 16.0f) { vp.TopLeftX = 0; vp.TopLeftY = 0; vp.Width = (FLOAT)rw; vp.Height = (FLOAT)rh; }
+    fx_post_p(slot, p);
+    p[0] = (float)g_cfg.monitor_glass / 100.0f;
+    p[4] = vp.TopLeftX; p[5] = vp.TopLeftY; p[6] = vp.Width; p[7] = vp.Height;
+    fx_quad6(v, 0.0f, 0.0f, (float)rw, (float)rh, 0.0f, one, 0, 0, 1, 1);
+    fx_post_n[5]++;
+    fx_extra_draw_d(v, 6u, FXR_BIT_POST | (FXR_POST_GLASS << 8), p, 5);
+}
+
+/* Vor den Effekten (bzw. Rueckfall beim Zielwechsel): Kontaktschatten, Punktlicht, Hoehennebel */
+static void fx_pre_pass(int slot, int why)
+{
+    if (g_cfg.world_ao > 0) { fx_ao_draw(slot, why); }
+    if (fx_pre_done[slot] == g_present_no + 1u) { return; }
+    if (!fx_cam_ok[slot]) { return; }
+    fx_pre_done[slot] = g_present_no + 1u;
+    if (g_cfg.fx_plight > 0) { fx_plight_draw(slot); }
+    if (g_cfg.world_hfog > 0 || g_cfg.fx_ao_view == 4) { fx_hfog_draw(slot); }
+}
+
+/* Welt-RT fuer die SB-FX-Paesse: Effekt-Draws in den letzten 9000 Bildern (Schatten-/Tiefenpass hat nie welche),
+ * Mission. W589: Fenster 300 -> 9000 Bilder, damit ruhige Abschnitte ohne Explosion (Landschaft) nicht ausfallen. */
+static int fx_sbfx_slot(int s)
+{
+    return s >= 0 && s < RTT_MAX && fx_mission && !g_fxr_bypass && !g_sba_loc && fx_fxseen[s] &&
+           g_present_no + 1u - fx_fxseen[s] < 9000u && fx_world_slot(s);
+}
+
+void fxr_rt_leave(void)
+{
+    int slot = g_rtt_bound;
+    if (g_present_no != fx_frame) { return; } /* noch kein Draw in diesem Bild */
+    if (!rtt_active() || !fx_sbfx_slot(slot) || fx_n3d[slot] < 32u) { return; }
+    if (!fxr_sbfx_on()) { return; }
+    if (g_cfg.fxr_diag) {
+        static unsigned last;
+        if (g_present_no - last >= 600u) {
+            last = g_present_no;
+            HLOG_I("SBFX stat f=%u: ao vor_effekt=%u zielwechsel=%u ohne_kamera=%u leuchten_quellen=%u kamera=%d f=%.1f",
+                   g_present_no, fx_ao_n[0], fx_ao_n[1], fx_ao_n[2], fx_gn[slot], fx_cam_ok[slot], fx_cam_f[slot]);
+            HLOG_I("SBFX2 stat f=%u slot=%d: punktlicht draws=%u lichter=%u nebel=%u strahlen=%u flimmern=%u glas=%u sonne_f=%u",
+                   g_present_no, slot, fx_post_n[0], fx_post_n[1], fx_post_n[2], fx_post_n[3], fx_post_n[4], fx_post_n[5],
+                   fx_sun_f[slot] ? fx_sun_f[slot] - 1u : 0u);
+        }
+    }
+    sb_ctx_enter();
+    if (fx_init()) {
+        fx_pre_pass(slot, 1); /* Kontaktschatten/Punktlicht/Hoehennebel, falls im Bild noch nicht vor einem Effekt */
+        if (g_cfg.fx_glow > 0) { fx_glow_draw(slot); }
+        if (g_cfg.fx_haze > 0 && fx_cam_ok[slot]) { fx_haze_draw(slot); }        /* W589 */
+        if (g_cfg.world_rays > 0) { fx_rays_draw(slot); }                       /* W589 */
+        if (g_cfg.monitor_glass > 0 && g_rtt[slot].w >= 400u) { fx_glass_draw(slot); } /* W589: nur Hauptmonitor (512, FRONT VIEW 256) */
+    }
+    sb_ctx_leave();
+}
+
 void fxr_after(const im_vertex_t *ov, unsigned n)
 {
     int slot = fx_cur.slot;
@@ -749,6 +1331,18 @@ void fxr_after(const im_vertex_t *ov, unsigned n)
             if (e > 0.0f) { fx_e[slot] += e; fx_ex[slot] += e * cxp; fx_ey[slot] += e * cyp; }
             /* Glut: auch waehrend A/B-Original (Szene bleibt gleich, nur Zeichnen faellt weg) */
             if (g_cfg.fx_embers > 0) { fx_embers_note(cxp, cyp, 0.5f * ((mxx - mnx) + (mxy - mny)), ov[0].uv); }
+            /* W580 Leuchten: kompakte additive Draws (Explosion, Feuer, Muendungsfeuer; keine Partikel-Wolken
+             * ueber das halbe Bild), Farbe = Vertexfarbe warm getoent */
+            if ((g_cfg.fx_glow > 0 || g_cfg.fx_plight > 0 || g_cfg.fx_haze > 0 || g_cfg.sbfx_ab) && /* W589: auch Punktlicht/Flimmern */
+                n <= 64u && ar > 0.0f && ar < 0.06f && !g_sba_loc) {
+                float col[3], zs = 0.0f, s = lum * (fx_cur.srcone ? 1.0f : al);
+                unsigned q;
+                for (q = 0; q < n; q++) { zs += ov[q].pos[2]; }
+                col[0] = 0.4f * ov[0].col[0] + 0.6f * 1.0f;
+                col[1] = 0.4f * ov[0].col[1] + 0.6f * 0.58f;
+                col[2] = 0.4f * ov[0].col[2] + 0.6f * 0.26f;
+                if (s > 0.02f) { fx_glow_note(slot, cxp, cyp, 0.25f * ((mxx - mnx) + (mxy - mny)), zs / (float)n, col, s); }
+            }
         }
     }
     /* Zusatz-Draws einmal je Bild und Welt-RT, nach dem ersten Effekt-Draw */
@@ -766,9 +1360,16 @@ void fxr_after(const im_vertex_t *ov, unsigned n)
 void fxr_rep_begin(fxr_rep_t *s) { memset(s, 0, sizeof *s); s->dirty = 1; }
 
 int fxr_rep_op(ID3D11DeviceContext *c, fxr_rep_t *s, unsigned has_tex, const float fxp[8],
-               ID3D11DepthStencilView *dsv, int deferred)
+               ID3D11DepthStencilView *dsv, ID3D11RenderTargetView *rtv, int deferred)
 {
     (void)deferred;
+    if ((has_tex & FXR_BIT_POST) && ((has_tex >> 8) & 15u) == FXR_POST_HAZE) { /* W589: Farbkopie des Schatten-Ziels */
+        ID3D11ShaderResourceView *cs;
+        if (fx_state <= 0 && !fx_init()) { return 0; }
+        cs = fx_color_copy(c, rtv, 1);
+        ID3D11DeviceContext_PSSetShaderResources(c, 5, 1, &cs);
+        s->used = 1;
+    }
     if (!(has_tex & FXR_MASK)) {
         s->dirty = 1;
         if (s->bound) { ID3D11DeviceContext_PSSetShader(c, g_im_ps, NULL, 0); s->bound = 0; }
@@ -801,7 +1402,7 @@ int fxr_rep_op(ID3D11DeviceContext *c, fxr_rep_t *s, unsigned has_tex, const flo
 
 void fxr_rep_end(ID3D11DeviceContext *c, fxr_rep_t *s)
 {
-    if (s->used) { ID3D11ShaderResourceView *nul = NULL; ID3D11DeviceContext_PSSetShaderResources(c, 4, 1, &nul); }
+    if (s->used) { ID3D11ShaderResourceView *nul[2] = { NULL, NULL }; ID3D11DeviceContext_PSSetShaderResources(c, 4, 2, nul); }
     if (s->bound) { ID3D11DeviceContext_PSSetShader(c, g_im_ps, NULL, 0); s->bound = 0; }
 }
 
@@ -971,6 +1572,82 @@ void fxr_shot_tick(unsigned n)
 }
 
 /* ------------------------------------------------------------------ */
+/* TEST(W589) sbfx_ab=1: Option-Reihe fuer Vergleichsbilder             */
+/* ------------------------------------------------------------------ */
+/* Je Screenshot-Zeitpunkt (screenshot_frame/_every, d3d11_render.c nimmt +0..+9 auf) gilt fuer Bild +k die Phase k:
+ * 0 Original, 1 Punktlicht, 2 Schatten (shadow_hq; der Schattenpass laeuft im ganzen Lauf, shade_shadow=1 in der cfg,
+ * ausserhalb der Schatten-Phasen T1 = 1 wie shade_shadow=0, render_shade.c fxr_ab_noshadow), 3 Strahlen,
+ * 4 Hoehennebel, 5 Flimmern, 6 Feindetail, 7 Glas, 8 alle (W580 + W589), 9 Original (Bewegung zwischen +0 und +9),
+ * 10 weich = alle ohne Aniso/Feindetail (Modern + Original-Weichheit, Nutzer 29.11.).
+ * Werte je Option 100 % (Glas 60 %, Aniso 4 = moderat, Nutzer 29.11. "zu scharf"). Danach Werte der cfg zurueck. Farbregelung bleibt die der cfg. */
+static const char *const kSbAbName[11] = { "original", "punktlicht", "schatten", "strahlen", "hoehennebel", "flimmern",
+                                           "detail", "glas", "alle", "original2", "weich" };
+static int fx_sbab_ph = -1;
+int fxr_ab_noshadow(void) { return g_cfg.sbfx_ab && fx_sbab_ph >= 0 && fx_sbab_ph != 2 && fx_sbab_ph != 8 && fx_sbab_ph != 10; }
+/* sbfx_ab=2: Reihe startet, sobald Leuchtquellen (Explosion/Feuer/Muendungsfeuer) in einer Welt-RT liegen, ab
+ * screenshot_frame, hoechstens screenshot_max Reihen, mindestens screenshot_every Bilder Abstand */
+static unsigned fx_sbab_t0, fx_sbab_ns;
+int fxr_sbab_phase(unsigned n)
+{
+    unsigned sf = (unsigned)g_cfg.screenshot_frame, ev = (unsigned)g_cfg.screenshot_every;
+    if (!g_cfg.sbfx_ab || !sf || !ev || n < sf) { return -1; }
+    if (g_cfg.sbfx_ab == 2) { return (fx_sbab_t0 && n >= fx_sbab_t0 && n - fx_sbab_t0 <= 10u) ? (int)(n - fx_sbab_t0) : -1; }
+    if ((n - sf) % ev > 10u || n > sf + 10u + (unsigned)g_cfg.screenshot_max * ev) { return -1; }
+    return (int)((n - sf) % ev);
+}
+static int fx_sbab_lit(void)
+{
+    int s;
+    for (s = 0; s < RTT_MAX; s++) {
+        if (g_present_no - fx_gframe[s] <= 1u && fx_gn[s] >= 2u && fx_world_slot(s)) { return 1; }
+    }
+    return 0;
+}
+const char *fxr_sbab_name(unsigned n)
+{
+    int ph = fxr_sbab_phase(n);
+    return ph < 0 ? NULL : kSbAbName[ph];
+}
+void fxr_sbab_present_end(unsigned n)
+{
+    static int have, sv[11];
+    int *const f[11] = { &g_cfg.fx_plight, &g_cfg.shadow_hq, &g_cfg.world_rays, &g_cfg.world_hfog, &g_cfg.fx_haze,
+                         &g_cfg.world_detail, &g_cfg.monitor_glass, &g_cfg.tex_aniso, &g_cfg.world_ao, &g_cfg.fx_glow,
+                         &g_cfg.shadow_soft };
+    unsigned sf = (unsigned)g_cfg.screenshot_frame, ev = (unsigned)g_cfg.screenshot_every, ph;
+    int k, all;
+    int php;
+    if (!g_cfg.sbfx_ab || !sf || !ev || n + 1u < sf) { return; }
+    if (g_cfg.sbfx_ab == 2 && fxr_sbab_phase(n + 1u) < 0 && fx_sbab_ns < (unsigned)g_cfg.screenshot_max &&
+        (!fx_sbab_t0 || n + 1u - fx_sbab_t0 >= ev) && fx_sbab_lit()) { /* Ausloeser: Leuchtquellen im Bild */
+        fx_sbab_t0 = n + 1u; fx_sbab_ns++;
+    }
+    php = fxr_sbab_phase(n + 1u);
+    if (g_cfg.sbfx_ab == 1 && n + 1u > sf + 10u + (unsigned)g_cfg.screenshot_max * ev) { /* Reihe zu Ende (wie die Screenshots) */
+        if (fx_sbab_ph >= 0 && have) { for (k = 0; k < 11; k++) { *f[k] = sv[k]; } fx_sbab_ph = -1; }
+        return;
+    }
+    if (!have) { for (k = 0; k < 11; k++) { sv[k] = *f[k]; } have = 1; }
+    ph = php < 0 ? 99u : (unsigned)php;
+    if (ph > 10u) { /* ausserhalb der Reihe: Werte der cfg */
+        if (fx_sbab_ph >= 0) { for (k = 0; k < 11; k++) { *f[k] = sv[k]; } fx_sbab_ph = -1; }
+        return;
+    }
+    for (k = 0; k < 11; k++) { *f[k] = 0; }
+    all = (ph == 8u || ph == 10u);
+    if (ph == 1u || all) { g_cfg.fx_plight = 100; }
+    if (ph == 2u || all) { g_cfg.shadow_hq = 1; }
+    if (ph == 3u || all) { g_cfg.world_rays = 100; }
+    if (ph == 4u || all) { g_cfg.world_hfog = 100; }
+    if (ph == 5u || all) { g_cfg.fx_haze = 100; }
+    if (ph == 6u || ph == 8u) { g_cfg.world_detail = 100; }
+    if (ph == 7u || all) { g_cfg.monitor_glass = 60; }
+    if (all) { g_cfg.tex_aniso = (ph == 8u) ? 4 : 0; g_cfg.world_ao = 100; g_cfg.fx_glow = 100; }
+    fx_sbab_ph = (int)ph;
+    HLOG_I("SBFXAB f=%u opt=%s shot=shot_%06u", n + 1u, kSbAbName[ph], n + 1u);
+}
+
+/* ------------------------------------------------------------------ */
 /* Presets (ESC-Seite "Effekte")                                       */
 /* ------------------------------------------------------------------ */
 /* W173 LAUNCHER-P4: Werte aus sb_gfxpreset.h (Effekt-Teil des einheitlichen
@@ -990,7 +1667,7 @@ void fxr_preset_apply(int q)
 }
 const char *fxr_preset_key(int q)
 {
-    /* W173: Effekt-Stufe (Teil des Grafik-Presets): Original/Dezent/Stark. */
-    static const char *const pn[3] = { "ovl.v_orig", "ovl.v_fx_subtle", "ovl.v_fx_strong" };
+    /* W173: Effekt-Stufe (Teil des Grafik-Presets); W626: Effekte der Presets Original/Enhanced/Remastered */
+    static const char *const pn[3] = { "ovl.v_orig", "ovl.v_enhanced", "ovl.v_remastered" };
     return (q >= 0 && q < 3) ? pn[q] : "ovl.v_custom";
 }

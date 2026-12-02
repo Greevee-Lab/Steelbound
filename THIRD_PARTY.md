@@ -9,7 +9,7 @@ Nothing here is legal advice.
 
 The launcher background image (`poc-native/launcher/res/bg_nutzer.png`,
 built from `bg_nutzer.webp` via `res/convert_bg.py`; in the binary
-release it is the file `res/launcher_bg.png` next to `sb_launcher.exe`) is
+release it is the file `res/launcher_bg.png` next to `Steelbound.exe`) is
 the project owner's own work and is part of Steelbound under the same license
 (GPL-3.0-or-later). It is listed here only for attribution; it is not a third-party
 component.
@@ -50,6 +50,12 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+### Operating-system components used at runtime (not shipped)
+
+| Component | License | Use |
+|---|---|---|
+| Windows Media Foundation (`mfplat.dll`, `mfreadwrite.dll`) | part of Windows (system library) | Decoding of the game's own WMA tunes in Line of Contact and of your own music on the BOOM BOX (MP3, FLAC, WMA). Loaded at runtime only when needed; if it is missing the music stays silent and the game keeps running. WAV files and OGG Vorbis files are decoded by my own code (`music_dec.c`, `music_vorbis.c`, written from the public Vorbis I specification). No third-party decoder is compiled into Steelbound and no music is shipped. |
+
 ## Referenced during development (not shipped)
 
 | Component | License | Use |
@@ -58,7 +64,7 @@ SOFTWARE.
 | XbSymbolDatabase | MIT | recognition results only (function names/addresses); no code taken, its files are not in the export |
 | Cxbx-Reloaded | GPL-2.0 | read-only reference during development; no copied code, tables or patterns in our code (see the license audit in the private repo). The kernel ordinal table (`ordinal_table.inc`) was re-derived clean-room from our own analysis of the user's disc and non-GPL sources |
 | IMA-ADPCM step table, FNV-1a hash, SHA-256 | public standard / public-domain algorithm / own implementation per FIPS 180-4 | small standard algorithms implemented in our own code |
-| MSVC runtime | Microsoft Visual C++ runtime (part of the compiler) | statically linked into `sb_launcher.exe` and `sb_account.exe`, used from the system by `sb_emu.dll`; no runtime DLL is shipped. Covered by the system library exception of the GPL version 3 (section 1) |
+| MSVC runtime | Microsoft Visual C++ runtime (part of the compiler) | statically linked into `Steelbound.exe` and `sb_account.exe`, used from the system by `sb_emu.dll`; no runtime DLL is shipped. Covered by the system library exception of the GPL version 3 (section 1) |
 
 ## Acknowledgements
 

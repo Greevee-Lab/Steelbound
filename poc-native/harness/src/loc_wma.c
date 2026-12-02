@@ -29,6 +29,8 @@
 #include "audio_out.h"
 #include "hcfg.h"
 #include "hlog.h"
+#include "music_box.h" /* W601 BOOMBOX-OWN: Typ-4-Eintraege (Xbox-Soundtracks) aus der eigenen Bibliothek */
+#include "music_dec.h"
 #endif
 
 /* ---------------- Playlist-Modell ---------------- */
@@ -549,7 +551,7 @@ static int lw_voice_make(lw_voice_t *vo, int rate, int ch, int db, int ucat, int
 }
 
 /* Pakete nachspeisen; Rueckgabe 1 = Lied zu Ende dekodiert, -1 = Dekoderfehler */
-static int lw_voice_feed(lw_voice_t *vo, lw_dec_t *dec, int *pending)
+static int lw_voice_feed(lw_voice_t *vo, lw_dec_t *dec, md_dec_t *md, int *pending)
 {
     int k, r = 0;
     *pending = 0;
@@ -559,7 +561,7 @@ static int lw_voice_feed(lw_voice_t *vo, lw_dec_t *dec, int *pending)
         }
         *pending += vo->inuse[k];
     }
-    for (k = 0; k < LW_PKTS && dec; k++) {
+    for (k = 0; k < LW_PKTS && (dec || md); k++) {
         uint32_t got = 0;
         if (vo->inuse[k]) {
             continue;
@@ -567,7 +569,13 @@ static int lw_voice_feed(lw_voice_t *vo, lw_dec_t *dec, int *pending)
         if (!vo->buf[k] && !(vo->buf[k] = (uint8_t *)malloc(LW_CHUNK))) {
             return -1;
         }
-        r = lw_dec_read(dec, vo->buf[k], LW_CHUNK, &got);
+        if (md) { /* W601: eigene Musik (PCM 16 Bit, vo->ch Kanaele) */
+            uint32_t fr = 0;
+            r = md_read(md, (int16_t *)vo->buf[k], LW_CHUNK / (uint32_t)(2 * vo->ch), &fr);
+            got = fr * (uint32_t)(2 * vo->ch);
+        } else {
+            r = lw_dec_read(dec, vo->buf[k], LW_CHUNK, &got);
+        }
         if (got) {
             vo->pkt[k][0] = (uint32_t)(uintptr_t)vo->buf[k];
             vo->pkt[k][1] = got;
@@ -592,6 +600,7 @@ static DWORD WINAPI lw_thread(LPVOID arg)
 {
     lw_voice_t vo;
     lw_dec_t *dec = NULL;
+    md_dec_t *md = NULL; /* W601 BOOMBOX-OWN: eigene Musik (Typ-4-Eintrag) */
     lw_pl_t pl;
     long my_gen = -1;
     int cur = -1, need_open = 0, run = 0, failrow = 0;
@@ -618,6 +627,8 @@ static DWORD WINAPI lw_thread(LPVOID arg)
             my_gen = gen;
             lw_dec_close(dec);
             dec = NULL;
+            md_close(md); /* W601 */
+            md = NULL;
             lw_voice_clear(&vo);
             need_open = run;
             failrow = 0;
@@ -640,8 +651,11 @@ static DWORD WINAPI lw_thread(LPVOID arg)
         if (need_open) {
             const uint8_t *data = NULL;
             unsigned n = 0;
+            int is_st = cur >= 0 && cur < pl.n && pl.e[cur].type == LW_ENTRY_SOUNDTRACK; /* W601 */
             err[0] = '\0';
-            if (s_p.mf_bad) {
+            if (is_st) { /* W601 BOOMBOX-OWN: Xbox-Soundtrack -> eigene Bibliothek (sonst stumm wie bisher) */
+                md = music_box_loc_open(pl.e[cur].st_id, pl.e[cur].song_id, err, sizeof err);
+            } else if (s_p.mf_bad) {
                 cur = -1;
             } else if (lw_pl_playable(&pl, cur) && (data = lw_load(pl.e[cur].path, &n)) != NULL) {
                 dec = lw_dec_open(data, n, err, sizeof err);
@@ -649,9 +663,13 @@ static DWORD WINAPI lw_thread(LPVOID arg)
                 _snprintf_s(err, sizeof err, _TRUNCATE, lw_pl_playable(&pl, cur) ? "Datei nicht lesbar" :
                             "Eintrag nicht abspielbar (Typ %u)", cur >= 0 && cur < pl.n ? pl.e[cur].type : 0u);
             }
-            if (dec) {
+            if (dec || md) {
                 int rate, ch;
-                lw_dec_format(dec, &rate, &ch);
+                if (md) {
+                    md_format(md, &rate, &ch);
+                } else {
+                    lw_dec_format(dec, &rate, &ch);
+                }
                 if (vo.v && (vo.rate != rate || vo.ch != ch)) {
                     /* anderes Format: alte Stimme laeuft nicht aus, neues Lied beginnt sofort */
                     lw_voice_clear(&vo);
@@ -659,22 +677,38 @@ static DWORD WINAPI lw_thread(LPVOID arg)
                 if (!vo.v && lw_voice_make(&vo, rate, ch, db, ucat, paused) != 0) {
                     lw_dec_close(dec);
                     dec = NULL;
+                    md_close(md);
+                    md = NULL;
                     _snprintf_s(err, sizeof err, _TRUNCATE, "Mischer-Stimme nicht verfuegbar");
                 }
             }
-            if (dec) {
+            if (dec || md) {
                 int rate, ch;
-                lw_dec_format(dec, &rate, &ch);
+                if (md) {
+                    md_format(md, &rate, &ch);
+                } else {
+                    lw_dec_format(dec, &rate, &ch);
+                }
                 InterlockedIncrement(&s_p.songs);
                 InterlockedExchange(&s_p.song, cur);
                 InterlockedIncrement(&s_p.starts);
                 need_open = 0;
                 failrow = 0;
-                HLOG_I("LOCWMA: Lied %d/%d '%s' %d Hz %d Kan. %.1f s%s", cur + 1, pl.n, pl.e[cur].path, rate, ch,
-                       lw_dec_secs(dec), vo.paused ? " (pausiert)" : "");
+                if (md) {
+                    char nm[ML_NAME];
+                    if (music_box_song_name(pl.e[cur].st_id, pl.e[cur].song_id, nm, sizeof nm) != 0) {
+                        nm[0] = 0;
+                    }
+                    HLOG_I("LOCWMA: Lied %d/%d eigene Musik (Soundtrack %u, Lied 0x%08X '%s', %s) %d Hz %d Kan. %.1f s%s",
+                           cur + 1, pl.n, pl.e[cur].st_id, pl.e[cur].song_id, nm, ml_fmt_name(md_fmt(md)), rate, ch,
+                           md_secs(md), vo.paused ? " (pausiert)" : "");
+                } else {
+                    HLOG_I("LOCWMA: Lied %d/%d '%s' %d Hz %d Kan. %.1f s%s", cur + 1, pl.n, pl.e[cur].path, rate, ch,
+                           lw_dec_secs(dec), vo.paused ? " (pausiert)" : "");
+                }
             } else {
                 InterlockedIncrement(&s_p.fails);
-                if (cur >= 0 && strstr(err, "Media Foundation")) {
+                if (cur >= 0 && !is_st && strstr(err, "Media Foundation")) {
                     InterlockedExchange(&s_p.mf_bad, 1);
                 }
                 if (cur >= 0) {
@@ -692,7 +726,7 @@ static DWORD WINAPI lw_thread(LPVOID arg)
             }
         }
         if (vo.v) {
-            int r = lw_voice_feed(&vo, dec, &pend);
+            int r = lw_voice_feed(&vo, dec, md, &pend);
             if (r != 0) {
                 if (r < 0) {
                     InterlockedIncrement(&s_p.fails);
@@ -700,12 +734,14 @@ static DWORD WINAPI lw_thread(LPVOID arg)
                 }
                 lw_dec_close(dec);
                 dec = NULL;
+                md_close(md);
+                md = NULL;
                 cur = lw_pl_after(&pl, cur);
                 if (cur >= 0) {
                     need_open = 1; /* naechstes Lied direkt anschliessen (offene Pakete spielen weiter) */
                 }
             }
-            if (!dec && !need_open && pend == 0) {
+            if (!dec && !md && !need_open && pend == 0) {
                 /* Liste zu Ende (ohne Wiederholung) */
                 lw_voice_clear(&vo);
                 run = 0;

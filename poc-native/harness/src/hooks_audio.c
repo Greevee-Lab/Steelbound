@@ -458,7 +458,7 @@ static u32 __stdcall hook_DSa_GetStatus(u32 v, u32 pStatus)
         *(u32 *)(uintptr_t)pStatus = st;
     return 0;
 }
-/* W89 (audio_ithis_fix): Die oeffentlichen Wrapper IDirectSoundBuffer_Stop
+/* W89: Die oeffentlichen Wrapper IDirectSoundBuffer_Stop
  * (0x21F53C) und _GetStatus (0x21F598) rufen die C-Ebene (0x21E7C5/0x21E86D,
  * dort sassen die Hooks) mit this-0x1C (Interface -> CDirectSoundBuffer).
  * Unsere Stimme ist das Interface-Objekt -> au_lookup schlug fehl: Stop wirkte
@@ -630,13 +630,13 @@ static u32 __stdcall hook_DSa_Duplicate(u32 v, u32 a, u32 ppOut)
 }
 static u32 __stdcall hook_DSa_GetCaps(u32 o, u32 pCaps)
 {
-    /* W24 (audio_caps_clamp): Xbox-DSOUNDCAPS ist 12 Bytes (dwSize, dwFlags,
+    /* W24: Xbox-DSOUNDCAPS ist 12 Bytes (dwSize, dwFlags,
      * dwMaxSecondarySampleRate). Das Spiel uebergibt teils dwSize > Puffer
      * (belegt: 28 bei 16-Byte-Stack-Slot im Banner-Handler 0x110650) ->
      * audio_get_caps nullte sonst Return-Adresse + Args auf dem Stack ->
      * Sprung nach 0 beim Missionsende. Nur (12,1024] klemmen: <=12 ist
      * claim-konform, >1024 schreibt audio_get_caps ohnehin nichts. */
-    if (g_cfg.audio_caps_clamp && pCaps) {
+    if (pCaps) {
         __try {
             u32 sz = *(volatile u32 *)(uintptr_t)pCaps;
             if (sz > 12 && sz <= 1024)
@@ -677,6 +677,8 @@ static struct {
     unsigned bytes;
 } g_ui_sfx[UI_SFX_N];
 static volatile LONG g_ui_db100; /* letzter AudioPath-Pegel (1/100 dB) */
+/* W680 INPUT-MENUSND (#188): Zaehler fuer das F11-Paket - fordert das Spiel Menuetoene an, und spielt die HLE sie? */
+static volatile LONG g_ui_req, g_ui_played, g_ui_fail, g_ui_cursor;
 
 static int ui_sfx_parse(unsigned id)
 {
@@ -771,9 +773,17 @@ static u32 __fastcall hook_ui_sfx_play(u32 ecx_this, u32 edx_ign, u32 id)
         HLOG_I("DIAG(UISFX) id=%u db=%d f=%u caller=0x%X", id, (int)g_ui_db100, g_present_no,
                ((u32 *)_AddressOfReturnAddress())[2]);
     }
-    if (id >= UI_SFX_N)
+    InterlockedIncrement(&g_ui_req);
+    if (id == 1u)
+        InterlockedIncrement(&g_ui_cursor); /* snk_001 = Cursor */
+    if (id >= UI_SFX_N) {
+        InterlockedIncrement(&g_ui_fail);
         return 0;
-    if (ui_sfx_load(id)) {
+    }
+    if (!ui_sfx_load(id))
+        InterlockedIncrement(&g_ui_fail);
+    else {
+        InterlockedIncrement(&g_ui_played);
         audio_ui_play(id, g_ui_sfx[id].wfx, g_ui_sfx[id].data,
                       g_ui_sfx[id].bytes, (int)g_ui_db100);
         if (hlog_throttle(&logged))
@@ -786,6 +796,16 @@ static u32 __fastcall hook_ui_sfx_play(u32 ecx_this, u32 edx_ign, u32 id)
         }
     }
     return 0;
+}
+
+/* W680: Zeile "menu sounds:" fuer info.txt (nur Zaehler, keine Eingaben). 1 = geschrieben. */
+int ui_sfx_diag_line(char *o, int cap)
+{
+    if (!o || cap < 32)
+        return 0;
+    _snprintf_s(o, (size_t)cap, _TRUNCATE, "game requested %ld (cursor %ld), played %ld, failed %ld, level %ld/100 dB",
+                (long)g_ui_req, (long)g_ui_cursor, (long)g_ui_played, (long)g_ui_fail, (long)g_ui_db100);
+    return 1;
 }
 
 void ds_ui_sfx_install(void)
@@ -990,7 +1010,7 @@ void ds_audio_install(void)
     DSA_PATCH(0x21E11Eu, hook_DSa_Unlock, "DSa-Unlock");
     DSA_PATCH(0x21F518u, hook_DSa_Play, "DSa-Play");
     DSA_PATCH(0x21E7C5u, hook_DSa_Stop, "DSa-Stop");
-    if (g_cfg.audio_ithis_fix) { /* W89: I-Wrapper (richtiger this) */
+    { /* W89: I-Wrapper (richtiger this) */
         DSA_PATCH(0x21F53Cu, hook_DSa_IStop, "DSa-IStop");
         DSA_PATCH(0x21F598u, hook_DSa_IGetStatus, "DSa-IGetStatus");
     }

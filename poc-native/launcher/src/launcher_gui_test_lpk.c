@@ -114,18 +114,17 @@ __declspec(noinline) void w556_lpk_gui_selftest(int *pass, int *fail)
         }
     }
     gt_setenv("SB_PACKS_DIR", base);
-    /* 1: SB - Seite Packs zeigt nur die SB-Liste, "Packs ->" springt wie bisher zur Seite Packs; kein Multiplayer */
+    /* 1: SB - Seite Packs zeigt nur die SB-Liste (W626: kein "Packs ->" mehr auf Grafik); kein Multiplayer */
     if (!why[0]) {
         loctab_set_game(LGAME_SB);
-        show_page(P_GFX);
-        on_command(ID_GFX_PACKS, BN_CLICKED);
+        show_page(P_PACKS);
         pump();
         if (g_page != P_PACKS || g_pk_n != 1 || strcmp(g_pk_ord[0].id, "t.sbhd") != 0 ||
             !ui_visible_on(ui_find(ID_PK_LIST), P_PACKS))
             _snprintf_s(why, sizeof why, _TRUNCATE, "SB: Seite %d, n=%d (%s)", g_page, g_pk_n,
                         g_pk_n > 0 ? g_pk_ord[0].id : "-");
         else if (IsWindowVisible(ctl(ID_NAV0 + P_LNET)) || !IsWindowVisible(ctl(ID_NAV0 + P_PACKS)) ||
-                 nav_order_n() != 9) /* W573: + Interface; W582: + Tools */
+                 nav_order_n() != 10) /* W573: + Interface; W610: ohne Tools; W601: + Music; W666: + Extras */
             strcpy_s(why, sizeof why, "SB: Leiste (Multiplayer sichtbar oder Packs fehlt)");
         if (!why[0]) { /* SB kennt keine Seite Multiplayer: Sprung dorthin landet auf Packs (Platz wie bisher) */
             show_page(P_LNET);
@@ -133,25 +132,25 @@ __declspec(noinline) void w556_lpk_gui_selftest(int *pass, int *fail)
                 _snprintf_s(why, sizeof why, _TRUNCATE, "SB: Seite Multiplayer -> %d", g_page);
         }
     }
-    /* 2: LoC - eigene Seite Packs in der Leiste (nach Grafik), "Packs ->" auf Grafik springt dorthin */
+    /* 2: LoC - eigene Seite Packs in der Leiste (nach Grafik); W626: Texturen/Stufe nur noch auf Packs */
     if (!why[0]) {
         loctab_set_game(LGAME_LOC);
         show_page(P_GFX);
         pump();
-        if (!ui_visible_on(ui_find(ID_GFX_PACKS), P_GFX) || loc_lock_key(ID_GFX_PACKS) != NULL ||
-            ui_visible_on(ui_find(ID_REM_SCALE), P_GFX)) /* W573: Stufe nur noch auf Packs */
-            strcpy_s(why, sizeof why, "LoC Grafik: Packs -> unsichtbar/gesperrt oder Stufe noch auf Grafik");
+        if (ui_visible_on(ui_find(ID_GFX_TEX), P_GFX) || ui_visible_on(ui_find(ID_REM_SCALE), P_GFX))
+            strcpy_s(why, sizeof why, "LoC Grafik: Texturen oder Stufe noch auf Grafik");
         else if (!IsWindowVisible(ctl(ID_NAV0 + P_PACKS)) || !IsWindowVisible(ctl(ID_NAV0 + P_LNET)) ||
-                 nav_order_n() != 10 || nav_order()[3] != P_PACKS || nav_order()[7] != P_LNET) /* W573 */
+                 nav_order_n() != 11 || nav_order()[3] != P_PACKS || nav_order()[8] != P_LNET) /* W573; W601: + Music */
             strcpy_s(why, sizeof why, "LoC: Leiste ohne Packs/Multiplayer bzw. Reihenfolge");
         else {
             uictl_t *g = ui_find(ID_NAV0 + P_GFX), *pk = ui_find(ID_NAV0 + P_PACKS), *c = ui_find(ID_NAV0 + P_IFACE);
-            if (!g || !pk || !c || pk->y != g->y + 44 || c->y != pk->y + 44) /* W573: danach Interface */
+            if (!g || !pk || !c || pk->y != g->y + 44 + GFXSUB_OPEN_H || /* W627: Unterpunkte von Graphics offen */
+                c->y != pk->y + 44) /* W573: danach Interface */
                 strcpy_s(why, sizeof why, "LoC: Packs nicht zwischen Grafik und Interface");
         }
     }
     if (!why[0]) {
-        on_command(ID_GFX_PACKS, BN_CLICKED);
+        show_page(P_PACKS);
         pump();
         if (g_page != P_PACKS || g_pk_n != 2 || strcmp(g_pk_ord[0].id, "t.lochd") != 0 ||
             (int)SendMessageW(ctl(ID_PK_LIST), LB_GETCOUNT, 0, 0) != 2)
@@ -292,7 +291,7 @@ __declspec(noinline) void w556_lpk_gui_selftest(int *pass, int *fail)
         pump();
         if (g_page != P_PLAY || IsWindowVisible(ctl(ID_PK_LIST)))
             strcpy_s(why, sizeof why, "Esc: nicht zurueck zu Spielen");
-        on_command(ID_GFX_PACKS, BN_CLICKED);
+        show_page(P_PACKS);
         on_command(ID_NAV0 + P_DISPLAY, BN_CLICKED);
         pump();
         if (!why[0] && (g_page != P_DISPLAY || IsWindowVisible(ctl(ID_PK_LIST))))
@@ -319,13 +318,11 @@ __declspec(noinline) void w556_lpk_gui_selftest(int *pass, int *fail)
             _snprintf_s(why, sizeof why, _TRUNCATE, "Hinweis DE '%.80s'", LT("gui.pk_loc_friends"));
         sb_lang_set(keep);
     }
-    /* 10: zurueck zu SB - SB-Liste, "Packs ->" (W573: in beiden Spielen im Kartenkopf) */
+    /* 10: zurueck zu SB - SB-Liste (W626: Texturen nur noch auf der Seite Packs, kein "Packs ->" mehr) */
     if (!why[0]) {
-        uictl_t *gp;
         loctab_set_game(LGAME_SB);
         show_page(P_PACKS);
-        gp = ui_find(ID_GFX_PACKS);
-        if (g_pk_n != 1 || strcmp(g_pk_ord[0].id, "t.sbhd") != 0 || !gp || gp->y != LAY_TEX_Y + 9)
+        if (g_pk_n != 1 || strcmp(g_pk_ord[0].id, "t.sbhd") != 0)
             _snprintf_s(why, sizeof why, _TRUNCATE, "zurueck zu SB: n=%d", g_pk_n);
     }
     /* 11 (W571): Legacy-Layout (kein SB_PACKS_DIR, kein Datenordner) - LoC-Liste wie der Client:
@@ -382,20 +379,20 @@ __declspec(noinline) void w556_lpk_gui_selftest(int *pass, int *fail)
         int g, sel0 = ctl(ID_GFX_TEX) ? ComboBox_GetCurSel(ctl(ID_GFX_TEX)) : 0;
         for (g = 0; g < 2 && !w573[0]; g++) {
             const char *gn = g ? "LoC" : "SB";
-            uictl_t *pl, *gp = ui_find(ID_GFX_PACKS);
+            uictl_t *pl;
             launcher_settings_t a;
             loctab_set_game(g ? LGAME_LOC : LGAME_SB);
             show_page(P_GFX);
             pump();
-            if (ComboBox_GetCount(ctl(ID_GFX_TEX)) != 2 || ui_visible_on(ui_find(ID_REM_SCALE), P_GFX) || !gp ||
-                gp->y != LAY_TEX_Y + 9 || !ui_visible_on(gp, P_GFX)) {
-                _snprintf_s(w573, sizeof w573, _TRUNCATE, "%s Grafik: Auswahl/Stufe/Packs-Knopf", gn);
+            if (ComboBox_GetCount(ctl(ID_GFX_TEX)) != 2 || ui_visible_on(ui_find(ID_REM_SCALE), P_GFX) ||
+                ui_visible_on(ui_find(ID_GFX_TEX), P_GFX)) { /* W626: Texturen nur auf der Seite Packs */
+                _snprintf_s(w573, sizeof w573, _TRUNCATE, "%s Grafik: Texturen/Stufe noch auf der Seite Grafik", gn);
                 break;
             }
             /* Original: Packs-Seite verwaltbar, Wirkung aus */
             ComboBox_SetCurSel(ctl(ID_GFX_TEX), 0);
             on_command(ID_GFX_TEX, CBN_SELCHANGE);
-            on_command(ID_GFX_PACKS, BN_CLICKED);
+            show_page(P_PACKS);
             pump();
             pl = ui_find(ID_PK_LIST);
             tip[0] = 0;
@@ -405,7 +402,7 @@ __declspec(noinline) void w556_lpk_gui_selftest(int *pass, int *fail)
                 IsWindowEnabled(ctl(ID_PK_CAT0)) || IsWindowEnabled(ctl(ID_PK_CAPRESET)) ||
                 !IsWindowEnabled(ctl(ID_PK_ADD)) || (g_pk_n > 0 && !IsWindowVisible(ctl(ID_PK_LIST))) ||
                 !IsWindowEnabled(ctl(ID_PK_LIST)) || /* Liste bedienbar (Auswahl fuer Pruefen/Entfernen) */
-                !pl || pl->y != CY0 + 58 + PK_BAND_S || pl->y + pl->h_ != CY0 + 238 ||
+                !pl || pl->y != CY0 + 58 + PK_BAND_S || pl->y + pl->h_ != CY0 + 228 || /* W629: Liste 10 kuerzer */
                 strcmp(tip, LT("gui.pk_inactive_tip")) != 0) {
                 _snprintf_s(w573, sizeof w573, _TRUNCATE,
                             "%s Packs inaktiv: Band/grau/Verwaltung (Seite %d inaktiv %d Band %d lv %d/%d cat %d add %d "
@@ -416,15 +413,22 @@ __declspec(noinline) void w556_lpk_gui_selftest(int *pass, int *fail)
                             IsWindowEnabled(ctl(ID_PK_LIST)), pl ? pl->y : -1, tip);
                 break;
             }
-            /* Knopf im Band: Texturen = Packs */
+            /* Knopf im Band: Texturen = Packs; W626: Band bleibt, derselbe Knopf schaltet zurueck auf Original */
             on_command(ID_PK_USEHD, BN_CLICKED);
             pump();
             lcfg_defaults(&a);
             ui_to_settings(&a);
             if (packs_inactive() || ComboBox_GetCurSel(ctl(ID_GFX_TEX)) != 1 || !a.hd_textures || !a.remaster ||
-                ui_visible_on(ui_find(ID_PK_USEHD), P_PACKS) || pl->y != CY0 + 58 || pl->y + pl->h_ != CY0 + 238) {
+                !ui_visible_on(ui_find(ID_PK_USEHD), P_PACKS) || pl->y != CY0 + 58 + PK_BAND_S || pl->y + pl->h_ != CY0 + 228) {
                 _snprintf_s(w573, sizeof w573, _TRUNCATE, "%s Use texture packs: hd=%d sel=%d", gn, a.hd_textures,
                             ComboBox_GetCurSel(ctl(ID_GFX_TEX)));
+                break;
+            }
+            on_command(ID_PK_USEHD, BN_CLICKED);
+            pump();
+            ui_to_settings(&a);
+            if (!packs_inactive() || a.hd_textures || ComboBox_GetCurSel(ctl(ID_GFX_TEX)) != 0) {
+                _snprintf_s(w573, sizeof w573, _TRUNCATE, "%s Use original textures: hd=%d", gn, a.hd_textures);
                 break;
             }
             /* Migration: alter Stand HD an + 2x bleibt erhalten (gleiche Schluessel hd_textures/hd_scale) */
@@ -439,15 +443,16 @@ __declspec(noinline) void w556_lpk_gui_selftest(int *pass, int *fail)
                             a.hd_scale);
                 break;
             }
-            /* Interface (beide), Tools (beide seit W582, Abzeichen-Editor nur LoC), Ton & Extras ohne Overlay/Editor */
+            /* Interface (beide), Tools (nur LoC), Ton & Extras ohne Overlay/Editor */
             show_page(P_TOOLS);
-            if (g_page != P_TOOLS || !IsWindowVisible(ctl(ID_NAV0 + P_TOOLS)) || /* W582: Tools in beiden Spielen */
+            if (g_page != (g ? P_TOOLS : P_ADV) || IsWindowVisible(ctl(ID_NAV0 + P_TOOLS)) != (g ? TRUE : FALSE) ||
                 !IsWindowVisible(ctl(ID_NAV0 + P_IFACE)) || ui_visible_on(ui_find(ID_LOC_INSIG), P_TOOLS) != g) {
                 _snprintf_s(w573, sizeof w573, _TRUNCATE, "%s Tools/Interface in der Leiste (Seite %d)", gn, g_page);
                 break;
             }
             if (ui_visible_on(ui_find(ID_OVLSKIN), P_AUDIO) || ui_visible_on(ui_find(ID_OVLSCHEME), P_AUDIO) ||
-                ui_visible_on(ui_find(ID_LOC_INSIG), P_AUDIO) || !ui_visible_on(ui_find(ID_PAL50), P_AUDIO)) {
+                ui_visible_on(ui_find(ID_LOC_INSIG), P_AUDIO) ||
+                ui_visible_on(ui_find(ID_PAL50), P_AUDIO) != PAL50_UI) { /* W629: 50-Hz-Schalter ausgeblendet */
                 _snprintf_s(w573, sizeof w573, _TRUNCATE, "%s Karte Extras: Overlay/Editor noch da", gn);
                 break;
             }
@@ -470,7 +475,7 @@ __declspec(noinline) void w556_lpk_gui_selftest(int *pass, int *fail)
         on_command(ID_GFX_TEX, CBN_SELCHANGE);
         if (!w573[0]) {
             GT_OK("74j W573 LAUNCHER-TIDY (Texturen Original|Packs SB+LoC, keine Stufe auf Grafik, Packs-Seite bei Original "
-                  "grau mit Band + Knopf, Verwaltung frei, Migration HD+2x, Interface beide/Tools beide (W582), Extras ohne "
+                  "grau mit Band + Knopf, Verwaltung frei, Migration HD+2x, Interface beide/Tools nur LoC, Extras ohne "
                   "Overlay/Editor, Leiste passt, Shot-Namen)");
         } else {
             GT_FAIL("74j W573 LAUNCHER-TIDY", "%s", w573);
@@ -498,105 +503,5 @@ __declspec(noinline) void w556_lpk_gui_selftest(int *pass, int *fail)
               "umgekehrt, An/Aus/Reihenfolge/Stufe, Hinweis leere Liste EN/DE, SB ohne Multiplayer, SB-Liste unveraendert)");
     } else {
         GT_FAIL("74i W556/W572 LOC-PACKS", "%s", why);
-    }
-}
-
-/* W582 TEX-DUMP-REAL (Fall 74k): Tools > Collect textures in beiden Spielen. Knopf schaltet nur den naechsten Start des
- * gewaehlten Spiels (Merker je Spiel), Kette tex_dump=1;tex_dump_dir=<absoluter Datenordner>\texture_dump, Merker faellt
- * erst mit texc_started; ohne Merker keine Zusatzwerte; Knoepfe unter dem Abzeichen-Editor (LoC) bzw. oben (SB). */
-__declspec(noinline) void w582_texc_gui_selftest(int *pass, int *fail)
-{
-    char why[400] = "", tmp[1024], base[1100], cfg[1200], keep_ucfg[1200], set[1600], d[1100], t[300];
-    int keep_game = g_game, keep_page = g_page, g;
-    strcpy_s(keep_ucfg, sizeof keep_ucfg, g_ucfg_test);
-    u8_GetTempPath(tmp, sizeof tmp);
-    _snprintf_s(base, sizeof base, _TRUNCATE, "%sw582_texc_%lu", tmp, GetCurrentProcessId());
-    CreateDirectoryA(base, NULL);
-    _snprintf_s(cfg, sizeof cfg, _TRUNCATE, "%s/user.cfg", base);
-    write_file(cfg, "[display]\nwidth=1280\n");
-    strcpy_s(g_ucfg_test, sizeof g_ucfg_test, cfg);
-    texc_started(LGAME_SB);
-    texc_started(LGAME_LOC);
-    texc_dir(d, sizeof d);
-    if (strlen(d) <= 13 || strcmp(d + strlen(d) - 13, "\\texture_dump") != 0 ||
-        !((d[1] == ':' && (d[2] == '\\' || d[2] == '/')) || (d[0] == '\\' && d[1] == '\\'))) {
-        _snprintf_s(why, sizeof why, _TRUNCATE, "Ordner nicht absolut/texture_dump: '%s'", d);
-    }
-    for (g = 0; g < 2 && !why[0]; g++) {
-        uictl_t *ua, *uo;
-        int y0 = CY0 + (g ? TL_CARD_H + 12 : 0);
-        loctab_set_game(g ? LGAME_LOC : LGAME_SB);
-        show_page(P_TOOLS);
-        pump();
-        ua = ui_find(ID_TEXC_ARM);
-        uo = ui_find(ID_TEXC_OPEN);
-        if (g_page != P_TOOLS || !IsWindowVisible(ctl(ID_NAV0 + P_TOOLS)) || !ui_visible_on(ua, P_TOOLS) ||
-            !ui_visible_on(uo, P_TOOLS) || ui_visible_on(ua, P_PACKS) || ui_visible_on(ui_find(ID_LOC_INSIG), P_TOOLS) != g ||
-            !ua || !uo || ua->y != y0 + 40 || uo->y != y0 + 78) {
-            _snprintf_s(why, sizeof why, _TRUNCATE, "%s: Seite %d, Knoepfe sichtbar %d/%d, y %d/%d (soll %d)", g ? "LoC" : "SB",
-                        g_page, ui_visible_on(ua, P_TOOLS), ui_visible_on(uo, P_TOOLS), ua ? ua->y : -1,
-                        uo ? uo->y : -1, y0 + 40);
-            break;
-        }
-        strcpy_s(set, sizeof set, "a=1");
-        if (texc_set_append(set, sizeof set, g ? LGAME_LOC : LGAME_SB) || strcmp(set, "a=1") != 0) {
-            _snprintf_s(why, sizeof why, _TRUNCATE, "%s: ohne Merker Zusatzkette '%.80s'", g ? "LoC" : "SB", set);
-            break;
-        }
-        on_command(ID_TEXC_ARM, BN_CLICKED);
-        pump();
-        ui_gettext(ctl(ID_TEXC_ARM), t, sizeof t);
-        if (!texc_armed(g ? LGAME_LOC : LGAME_SB) || texc_armed(g ? LGAME_SB : LGAME_LOC) ||
-            strcmp(t, LT("gui.texc_btn_off")) != 0) {
-            _snprintf_s(why, sizeof why, _TRUNCATE, "%s: Merker/Knopf nach Klick (%d '%s')", g ? "LoC" : "SB",
-                        texc_armed(g ? LGAME_LOC : LGAME_SB), t);
-            break;
-        }
-        {
-            char want[1300], acp[1100];
-            u8_to_acp(d, acp, sizeof acp);
-            _snprintf_s(want, sizeof want, _TRUNCATE, "a=1;tex_dump=1;tex_dump_dir=%s", acp);
-            texc_set_append(set, sizeof set, g ? LGAME_LOC : LGAME_SB);
-            if (!strchr(acp, ';') && strcmp(set, want) != 0) {
-                _snprintf_s(why, sizeof why, _TRUNCATE, "%s: Kette '%.160s'", g ? "LoC" : "SB", set);
-                break;
-            }
-        }
-        if (!texc_armed(g ? LGAME_LOC : LGAME_SB)) { /* Trockenlauf laesst den Merker stehen */
-            _snprintf_s(why, sizeof why, _TRUNCATE, "%s: Merker nach Kette weg", g ? "LoC" : "SB");
-            break;
-        }
-        texc_started(g ? LGAME_LOC : LGAME_SB);
-        ui_gettext(ctl(ID_TEXC_ARM), t, sizeof t);
-        if (texc_armed(g ? LGAME_LOC : LGAME_SB) || strcmp(t, LT("gui.texc_btn_on")) != 0) {
-            _snprintf_s(why, sizeof why, _TRUNCATE, "%s: nach dem Start nicht aus ('%s')", g ? "LoC" : "SB", t);
-            break;
-        }
-        on_command(ID_TEXC_ARM, BN_CLICKED); /* an + wieder aus per Knopf */
-        on_command(ID_TEXC_ARM, BN_CLICKED);
-        if (texc_armed(g ? LGAME_LOC : LGAME_SB)) {
-            _snprintf_s(why, sizeof why, _TRUNCATE, "%s: Knopf schaltet nicht aus", g ? "LoC" : "SB");
-            break;
-        }
-    }
-    if (!why[0]) { /* Texte EN/DE vorhanden, Hinweis auf Texture Studio ohne Link */
-        const char *tx = LT("gui.texc_txt");
-        if (!strstr(tx, "Texture Studio") || strstr(tx, "http") || strstr(tx, "github")) {
-            _snprintf_s(why, sizeof why, _TRUNCATE, "Text '%.80s'", tx);
-        }
-    }
-    texc_started(LGAME_SB);
-    texc_started(LGAME_LOC);
-    loctab_set_game(keep_game);
-    strcpy_s(g_ucfg_test, sizeof g_ucfg_test, keep_ucfg);
-    show_page(keep_page);
-    DeleteFileA(cfg);
-    RemoveDirectoryA(base);
-    if (!why[0]) {
-        GT_OK("74k W582 TEX-DUMP-REAL (Tools > Collect textures in SB und LoC, Merker je Spiel nur naechster Start, Kette "
-              "tex_dump=1;tex_dump_dir=<absolut>\\texture_dump, aus nach Start, ohne Merker nichts, Knopf-Lage je Spiel, "
-              "Text ohne Link)");
-    } else {
-        GT_FAIL("74k W582 TEX-DUMP-REAL", "%s", why);
     }
 }

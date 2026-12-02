@@ -845,9 +845,12 @@ static void __cdecl rb_before(void)
 {
     rbh_before(); /* W469 */
     loc_aim_game_tick(s_phase == PH_REPLAY, (s_rbi_ep && s_rbc) ? rbi_cons(s_rbc, rbi_self(s_rbc)) : -1,
-                      (s_rbi_ep && s_rbc && rbi_active(s_rbc) && !rbi_replaying(s_rbc)) ? (const void *)s_rbc : NULL);
+                      (s_rbi_ep && s_rbc && rbi_active(s_rbc) && !rbi_replaying(s_rbc)) ? (const void *)s_rbc : NULL,
+                      !s_rbi_ep && (s_rbi_mst == RBN_ST_LS || s_rbi_mst == RBN_ST_IDLE)); /* W613: Original-Lockstep */
     if (s_rbi_ep && s_rbc && rbi_active(s_rbc) && !rbi_replaying(s_rbc) && s_phase != PH_REPLAY)
         loc_smooth_tick(rd32(RB_TICK)); /* W385: Lage + Versatz fuer die Liste dieses Ticks */
+    else if (!s_rbi_ep && (s_rbi_mst == RBN_ST_LS || s_rbi_mst == RBN_ST_IDLE) && s_phase != PH_REPLAY)
+        loc_smooth_anchor_tick(rd32(RB_TICK)); /* W643 (#177): Weltanker der HUD-Marken im Lockstep */
 }
 
 /* W469: Ruhepunkt mit Haenger-Zuordnung (Eintritt/Ende fuer LOCHITCH) */
@@ -1149,6 +1152,47 @@ static void rb_parse_opts(const char *p)
     }
 }
 
+/* W613 LS-INSTANT-LOOK: Netzmodus Lockstep fest (loc_rb_input=0) - ohne Rollback-Ruhepunkt nur dieser schmale Haken vor
+ * dem Feld-Warten (wie rb_before: Vorgriff fuer die Liste dieses Ticks), danach das Original-Warten. */
+static void __cdecl rb_ils_before(void)
+{
+    loc_aim_game_tick(0, -1, NULL, 1);
+    loc_smooth_anchor_tick(rd32(RB_TICK)); /* W643 (#177): Weltanker der HUD-Marken (W394) */
+}
+static __declspec(naked) void rb_ils_thunk(void)
+{
+    __asm {
+        pushad
+        pushfd
+        call rb_ils_before
+        popfd
+        popad
+        jmp dword ptr [s_wait_fn]
+    }
+}
+static int rb_ils_install(const uint8_t *expect)
+{
+    uint8_t *p = (uint8_t *)(uintptr_t)RB_CALL_VA;
+    intptr_t rel;
+    DWORD old;
+    if (!g_cfg.loc_ls_instant_look || !g_cfg.loc_local_aim) return 0;
+    if (g_cfg.loc_pace_diag || g_cfg.loc_fields > 0) {
+        HLOG_W("LOCLSIL: loc_pace_diag/loc_fields belegen @0x%X - Vorgriff im Lockstep aus", RB_CALL_VA);
+        return 0;
+    }
+    if (memcmp(p, expect, 7) != 0) {
+        HLOG_E("LOCBYTES LOCLSIL @0x%X: Byte-Mismatch - Vorgriff im Lockstep aus", RB_CALL_VA);
+        return 0;
+    }
+    rel = (uint8_t *)(void *)rb_ils_thunk - (p + 7);
+    VirtualProtect(p, 7, PAGE_EXECUTE_READWRITE, &old);
+    memcpy(p + 3, &rel, 4);
+    VirtualProtect(p, 7, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), p, 7);
+    HLOG_I("LOCLSIL: Vorgriff Sicht/Zielen im Lockstep (loc_ls_instant_look=1, Netzmodus Lockstep): Haken @0x%X", RB_CALL_VA);
+    return 1;
+}
+
 int loc_rb_install(void)
 {
     static const uint8_t expect[7] = {0x6A, 0x03, 0xE8, 0x52, 0x3D, 0x00, 0x00}; /* push 3; call 0x33050 */
@@ -1156,7 +1200,10 @@ int loc_rb_install(void)
     intptr_t rel;
     DWORD old;
     LARGE_INTEGER f;
-    if (g_cfg.loc_rb_spike <= 0 && g_cfg.loc_rb <= 0 && g_cfg.loc_rb_input <= 0) return 0;
+    if (g_cfg.loc_rb_spike <= 0 && g_cfg.loc_rb <= 0 && g_cfg.loc_rb_input <= 0) {
+        (void)rb_ils_install(expect); /* W613 */
+        return 0;
+    }
     if (g_cfg.loc_pace_diag || g_cfg.loc_fields > 0) {
         HLOG_W("LOCRB: loc_pace_diag/loc_fields belegen @0x%X - Spike aus", RB_CALL_VA);
         return 0;
@@ -1566,7 +1613,7 @@ int loc_rb_in_mission(void)
 int loc_rb_lobby_read(loc_rb_lobby *o)
 {
     u32 now = GetTickCount();
-    int pi[LOC_RB_LOBBY_PEERS], rt[LOC_RB_LOBBY_PEERS], wa[LOC_RB_LOBBY_PEERS], k;
+    int pi[LOC_RB_LOBBY_PEERS], rt[LOC_RB_LOBBY_PEERS], wa[LOC_RB_LOBBY_PEERS], k, ls_now;
     if (!o) return 0;
     memset(o, 0, sizeof *o);
     o->rtt = o->var = -1;
@@ -1579,6 +1626,7 @@ int loc_rb_lobby_read(loc_rb_lobby *o)
     o->rtt = rbn_rtt_max(s_rbn, now);
     o->var = rbn_rttvar_max(s_rbn, now);
     o->npeer = rbn_peer_list(s_rbn, now, pi, rt, wa, LOC_RB_LOBBY_PEERS);
+    ls_now = rbn_auto_ls_now(s_rbn, now); /* W643: Vorschau mit derselben Regel wie die Host-Entscheidung */
     LeaveCriticalSection(&s_rbn_cs);
     for (k = 0; k < o->npeer; k++) {
         o->peer[k].pidx = pi[k];
@@ -1597,7 +1645,7 @@ int loc_rb_lobby_read(loc_rb_lobby *o)
     }
     /* Lobby: Vorschau wie die Entscheidung des Hosts beim Missionsbeginn */
     o->prof = o->agreed ? rbn_pick_profile(o->rtt, o->var, s_auto_drtt, s_auto_djit) : RBN_PROF_FIXED;
-    if (o->agreed && s_rbi_delay <= 0 && rbn_auto_ls_pick(o->rtt, s_auto_ls_rtt)) { /* W562: Auto -> Lockstep */
+    if (ls_now) { /* W562: Auto -> Lockstep; W643: Regel aus rbn_auto_ls_now (fester Takt loc_rb_delay = kein Auto) */
         o->prof = RBN_PROF_AUTO_LS;
         return 1;
     }

@@ -1,6 +1,7 @@
 /* overlay_style.c - W461 OVERLAY-CORE: gemeinsamer Look und Zeichenweg der Overlays (Beschreibung in overlay_style.h). */
 #include "render_int.h"
 #include "overlay_style.h"
+#include "overlay_authentic.h" /* W612 SKIN-AUTHENTIC */
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
@@ -412,6 +413,10 @@ void ovs_text_shadow(HDC dc, int x, int y, const wchar_t *s, COLORREF c, COLORRE
 void ovs_panel(HDC dc, float f, int W, int H, const ovs_frame_t *fr)
 {
     int b = ovs_px(f, OVS_BORDER), cl = ovs_px(f, fr->bracket);
+    if (OVS_TH->authentic) { /* W612: Stil "Original game" (Flaeche/Rahmen wie die Spielmenues) */
+        ovs_au_panel(dc, f, W, H);
+        return;
+    }
     ovs_fill(dc, 0, 0, W, H, OVS_C_BG);
     ovs_fill(dc, 0, 0, W, b, OVS_C_LINE);
     ovs_fill(dc, 0, H - b, W, H, OVS_C_LINE);
@@ -432,6 +437,7 @@ int ovs_head(HDC dc, float f, int W, int font_px, const ovs_frame_t *fr, const w
 {
     int b = ovs_px(f, OVS_BORDER), head = ovs_px(f, fr->head), pad = ovs_px(f, fr->pad), in = ovs_px(f, fr->inset);
     int i2 = ovs_px(f, 2.0f), ty;
+    if (OVS_TH->authentic) return ovs_au_head(dc, f, W, font_px, fr, title, tag); /* W612 */
     ovs_fill(dc, b + i2, b + i2, W - b - i2, head, OVS_C_HEAD);
     ty = b + i2 + (head - b - i2 - font_px) / 2 - ovs_px(f, 0.5f);
     if (title && title[0]) ovs_text(dc, pad + in, ty, title, OVS_C_HEAD_TXT, 0);
@@ -544,6 +550,7 @@ void ovs_lp_finish(unsigned *pm, const unsigned *bits, unsigned w, unsigned h, f
     if (!pm || !bits || !w || !h || nrow < 1) return;
     lw = (unsigned)ovs_px(f, OVS_LP_BAR);
     if (lw > w) lw = w;
+    if (OVS_TH->authentic == 2) lw = 0; /* W612: LoC-Menues haben statt der Akzentlinie einen Rahmen (unten) */
     bar = ovs_pm_px(OVS_RGB_ACCENT, OVS_LP_BAR_ALPHA);
     ry = (unsigned)ovs_px(f, OVS_LP_PAD + OVS_LP_HEAD - 1.0f);
     if (head && OVS_TH->lp_headbar) hb = ry + 1u; /* W564: Kopfzeile als gefuellter Balken (LoC-/SB-Menues, Chromatic) */
@@ -559,6 +566,13 @@ void ovs_lp_finish(unsigned *pm, const unsigned *bits, unsigned w, unsigned h, f
                         OVS_TAG_ALPHA);
         else
             ovs_pm_span(pm + y * w + lw, bits + y * w + lw, (int)(w - lw), col[ri], OVS_RGB_PANEL, OVS_LP_ALPHA);
+    }
+    if (OVS_TH->authentic == 2) { /* W612: duenner Rahmen in der Rahmenfarbe der LoC-Menues */
+        unsigned fp = ovs_pm_px(OVS_RGB_ACCENT, 1.0f), t = (unsigned)ovs_px(f, OVS_BORDER), k;
+        for (k = 0; k < t && k < h; k++)
+            for (x = 0; x < w; x++) pm[k * w + x] = pm[(h - 1 - k) * w + x] = fp;
+        for (y = 0; y < h; y++)
+            for (k = 0; k < t && k < w; k++) pm[y * w + k] = pm[y * w + (w - 1 - k)] = fp;
     }
     if (!head || hb) return;
     /* duenne Trennlinie unter der Kopfzeile (Akzent, gedimmt) */

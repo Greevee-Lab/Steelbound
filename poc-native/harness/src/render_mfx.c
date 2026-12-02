@@ -35,6 +35,7 @@
 #include "sb_tex.h"
 #include "render_qa.h"
 #include "sb_state.h" /* W232: sb_in_mission */
+#include "loc_render.h" /* W678: loc_render_is_grain_tex */
 int rq_ab_on(void); /* render_shade.c */
 void rq_dump_srv(ID3D11ShaderResourceView *srv, unsigned xptr); /* render_combiner.c */
 
@@ -181,6 +182,21 @@ int mfx_classify(unsigned prim, unsigned n, int is_vb)
     if (xp == wt && prim == 6u && n == 4u) { g_mfx_kind = MFX_WASH; }
     else if (xp == mt && prim == 2u && (n & 1u) == 0u) { g_mfx_kind = MFX_LINES; }
     return g_mfx_kind;
+}
+
+/* W678 MONFX-GRAIN (GitHub #201): Stufen des aktuellen Draws, auf denen das Spiel sein Monitor-Korn mit einem zufälligen
+ * waagrechten Ursprung je Spielbild abtastet (Bit k = Stufe k; Regel und Belege render_interp_grain.h):
+ *   SB  = Monitor-Wash (mfx_classify: Rauschtextur [0x3B7B24] auf Stufe 0, Quad) -> Bit 0;
+ *   LoC = Monitor-Komposition (Korn-Textur [0x308F5C] auf Stufe 3, loc_render_is_grain_tex) -> Bit 3.
+ * Die Zwischenbild-Wiedergabe gibt diesen Stufen je angezeigtem Bild einen eigenen Versatz (ip_grain_du). */
+unsigned sb_grain_stages(void)
+{
+    if (g_sba_loc) {
+        unsigned xp[4], nn[4];
+        sb_tex_stages(xp, nn);
+        return loc_render_is_grain_tex(xp[3]) ? 8u : 0u;
+    }
+    return g_mfx_kind == MFX_WASH ? 1u : 0u;
 }
 
 /* Wendet Stärke/Korrektur an. buf = g_im_buf, *n/*prim dürfen sich ändern

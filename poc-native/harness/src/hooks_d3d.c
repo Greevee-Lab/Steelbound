@@ -13,6 +13,7 @@
 #include "sb_rauto.h" /* W254 REPLAY-LAUNCHER */
 #include "sb_mauto.h" /* W272 ALPHA-TEST */
 #include "sb_quick.h" /* W590 SB-QUICKSTART */
+#include "music_box.h" /* W601 BOOMBOX-OWN */
 #include "sb_cchain.h" /* W303 CAMPAIGN-CHAIN */
 #include "render_vexp.h" /* W255 VIDEO-EXPORT */
 
@@ -593,6 +594,7 @@ u32 __stdcall hook_D3DDevice_Swap(u32 flags)
     sb_rauto_tick(); /* W254 REPLAY-LAUNCHER: Replay-Start (nur mit replay_autoplay) */
     sb_quick_tick(); /* W590 SB-QUICKSTART: ESC-Auswahl Return to main menu / Quick start (nur nach Auswahl) */
     sb_mauto_tick(); /* W272 ALPHA-TEST: Teststart (nur mit mission_autostart) */
+    music_box_tick(); /* W601 BOOMBOX-OWN: DIAG boombox_test (Kassette vorwaehlen, sonst ohne Wirkung) */
     sb_cchain_tick(); /* W303 CAMPAIGN-CHAIN: Kampagnen-Kette (nur mit campaign_chain) */
     sb_vexp_swap(); /* W255 VIDEO-EXPORT: Aufnahme/Ende (nur mit video_export) */
     ign_gate_tick(); /* W52 IGNFIX: Gate Bit 2 (nur bei ign_toggle_fix=1) */
@@ -820,10 +822,10 @@ unsigned g_tss_n, g_tss_a, g_tss_b, g_tss_c;
  * (k = [0x3B8CF0], nur bei Kamera [0x3B8CF4] >= 2). Live (Mission, Vollbild-Ansicht = Cockpit aus) setzt
  * es immer [0x3B8B7C]. Hier wird genau dieser Aufruf (Ruecksprung in FUN_000297C0, Shader = Normalshader)
  * auf den Effekt-Shader des Spiels umgelenkt - gleicher Shader, gleiche Stelle wie im Replay (dort filtert
- * er auch Radar und FRONT VIEW). Kein Speicher des Spiels wird geschrieben. Nur EU (Codeadressen), nicht
- * LoC, nicht in Replay/Titel-Demo (dort entscheidet das Spiel). 0 = aus (bitgleich). */
+ * er auch Radar und FRONT VIEW). Kein Speicher des Spiels wird geschrieben. EU und US (W638: Funktionsanfang
+ * ueber SBA, US gleich lang), nicht LoC, nicht in Replay/Titel-Demo (dort entscheidet das Spiel). 0 = aus (bitgleich). */
 static u32 g_w299_fx_h, g_w299_fx_base; /* aktiver Tausch (0 = keiner) */
-#define W299_IN_297C0(r) ((r) >= 0x297C0u && (r) < 0x297C0u + 934u) /* FUN_000297C0 (functions.tsv: 934 B) */
+#define W299_IN_297C0(r) ((r) >= SBA(0x297C0u) && (r) < SBA(0x297C0u) + 934u) /* FUN_000297C0 (functions.tsv: 934 B) */
 /* Die Draws von FUN_000297C0 (Welt-Quad, Radar, FRONT VIEW) behalten den Effekt wie im Replay; der naechste
  * Draw von anderswo (HUD ohne eigenes SetPixelShader) bekommt wieder den Normalshader - live gibt es das HUD,
  * das im Replay fehlt. */
@@ -839,7 +841,7 @@ static u32 w299_fx_live(u32 handle, u32 ret)
     static int logged = -1;
     u32 base = 0, fx = 0;
     int k = g_cfg.replay_fx_live;
-    if (k < 1 || k > 8 || g_sba_loc || g_sba_us) { return handle; }
+    if (k < 1 || k > 8 || g_sba_loc) { return handle; }
     g_w299_fx_h = 0;
     if (!W299_IN_297C0(ret)) { return handle; }
     if (!sb_in_mission()) { return handle; }
@@ -1621,7 +1623,7 @@ u32 __stdcall hook_D3D_PSConst(u32 reg, u32 pData,
         extern unsigned g_psc_ra;
         g_psc_ra = (unsigned)(uintptr_t)_ReturnAddress();
     }
-    if (g_cfg.specmat_diag && (unsigned)(uintptr_t)_ReturnAddress() == 0x241C7u) {
+    if (g_cfg.specmat_diag && (unsigned)(uintptr_t)_ReturnAddress() == SBA(0x241C7u)) {
         /* DIAG(ISSUE36, specmat_diag=1): C0-Wiederherstellung nach einem Sonder-Material-Draw
          * (FUN_00023D70 @0x241C2) - die Stelle, an der ohne psconst_store das Umgebungslicht des
          * restlichen Hauptpasses auf 0 fiel. Je Bild zaehlen, erstes Bild mit Treffer als Beleg. */
@@ -1666,7 +1668,7 @@ u32 __stdcall hook_D3D_PSConst(u32 reg, u32 pData,
     /* FIX(LOAD-VT-COLOR,W257): Roh-Spiegel c0..c7 unabhaengig von shading/
      * shade_psconst (nur gelesen von fx_ps_mul_c0, Muster R0 = V0 * C0:
      * Drahtgitter-VT im Ladebild/Nachschub-Menue, Farbe je VT aus c0). */
-    if (g_cfg.ps_mul_c0) {
+    {
         extern unsigned g_psc_raw[8], g_psc_raw_set;
         u32 k;
         __try {

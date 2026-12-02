@@ -14,6 +14,7 @@
 #include "sb_profile.h" /* g_sba_loc */
 #include <wchar.h>
 #include "overlay_theme_tab.h" /* W573: Tabellen, Schemata, scheme_apply (gemeinsam mit dem Launcher) */
+#include "overlay_authentic.h" /* W612: ovs_au_preload */
 
 /* ------------------------------------------------------------------ Auswahl */
 const ovs_theme_t *g_ovs_cur = &kSteelbound;
@@ -42,9 +43,14 @@ static DWORD WINAPI gf_preload(void *arg)
     if (which < 0) {
         ovs_gamefont_ensure(OVS_GF_LOC_HEAD);
         ovs_gamefont_ensure(OVS_GF_LOC_BODY);
+        ovs_gamefont_ensure(OVS_GF_LOC_MENU);  /* W612: Zeichensatz aus TEXTURE.bin */
+        ovs_gamefont_ensure(OVS_GF_LOC_SMALL);
     } else {
         ovs_gamefont_ensure(which);
+        ovs_gamefont_ensure(OVS_GF_SB16); /* W612 */
     }
+    ovs_au_preload(); /* W612: Menuetoene/Bausteine von der Disc */
+    InterlockedIncrement(&s_serial); /* W612: zwischengespeicherte Overlays mit den nun geladenen Schriften neu bauen */
     return 0;
 }
 
@@ -140,7 +146,12 @@ void ovs_theme_unscope(const ovs_theme_t *prev)
 static const wchar_t *gf_fallback(const wchar_t *nm, int *w)
 {
     if (!wcscmp(nm, OVS_GF_NAME_SB)) { *w = FW_BOLD; return L"Arial"; }                       /* ARI = Arial, Menues fett */
+    if (!wcscmp(nm, OVS_GF_NAME_SB16)) { *w = FW_NORMAL; return L"Arial"; }                   /* W612: ARI16 normal */
     if (!wcscmp(nm, OVS_GF_NAME_LOC_HEAD)) { *w = FW_BOLD; return L"Bahnschrift SemiCondensed"; } /* schmale Titelschrift */
+    if (!wcscmp(nm, OVS_GF_NAME_LOC_MENU) || !wcscmp(nm, OVS_GF_NAME_LOC_SMALL)) { /* W612: technische Menueschrift */
+        *w = FW_NORMAL;
+        return L"Bahnschrift SemiCondensed";
+    }
     *w = FW_NORMAL;
     return L"Bahnschrift";
 }
@@ -152,6 +163,7 @@ const wchar_t *ovs_face_resolve(ovs_face face, int weight, int *weight_out, BYTE
     int w, bold, gf = -1;
     if ((unsigned)face >= OVS_FACE_N) face = OVS_FACE_MONO;
     d = &OVS_TH->face[face];
+    if (!d->name) d = &OVS_TH->face[OVS_FACE_MENU]; /* W612: Rolle ohne eigenen Eintrag (OVS_FACE_HELP) */
     bold = d->bold && weight >= d->bold_from;
     nm = bold ? d->bold : d->name;
     w = bold ? d->weight_bold : d->weight;
@@ -159,6 +171,9 @@ const wchar_t *ovs_face_resolve(ovs_face face, int weight, int *weight_out, BYTE
     if (!wcscmp(nm, OVS_GF_NAME_SB)) gf = OVS_GF_SB;
     else if (!wcscmp(nm, OVS_GF_NAME_LOC_HEAD)) gf = OVS_GF_LOC_HEAD;
     else if (!wcscmp(nm, OVS_GF_NAME_LOC_BODY)) gf = OVS_GF_LOC_BODY;
+    else if (!wcscmp(nm, OVS_GF_NAME_SB16)) gf = OVS_GF_SB16;          /* W612 */
+    else if (!wcscmp(nm, OVS_GF_NAME_LOC_MENU)) gf = OVS_GF_LOC_MENU;  /* W612 */
+    else if (!wcscmp(nm, OVS_GF_NAME_LOC_SMALL)) gf = OVS_GF_LOC_SMALL; /* W612 */
     if (gf >= 0 && !ovs_gamefont_ensure(gf)) nm = gf_fallback(nm, &w);
     if (weight_out) *weight_out = w;
     if (pitch_out) *pitch_out = d->pitch;

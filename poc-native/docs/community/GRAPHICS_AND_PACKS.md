@@ -18,7 +18,7 @@ at the sides in widescreen or with HD texture packs.
 |---|---|
 | World lighting, shadows, fog, bloom, light, colors, sharpening, anti-aliasing, ambient occlusion | Frame rate (30/60/120) and in-between frames |
 | Effects (explosion light, embers, soft smoke) and the fun effects (wireframe, vaporwave) | Display mode (window/fullscreen), resolution, refresh rate |
-| Cockpit monitor effect off or reduced (**Clear view**) | Render scaling |
+| Cockpit monitor effect off or reduced | Render scaling |
 | HD textures from texture packs, effect packs | Controls, aim assist, automatic gears |
 | Widescreen sides (Full width, Fade out), cockpit camera, panorama, cockpit width | Sound, VR (own page), saves |
 | Hide cockpit, target label avoids readouts | |
@@ -41,7 +41,7 @@ at the sides in widescreen or with HD texture packs.
   experimental option. Not switched live: the pack list (packs stay as they
   are, only HD textures and effect-pack values switch) and "target label
   avoids readouts" (needs a restart). Opening the ESC menu always returns
-  to your settings first, so **Save as default** never saves the
+  to your settings first, so saving never stores the
   comparison. The key can be changed in the launcher: **Controls** page,
   **Assign …**, entry "Original look ↔ your settings" (also a combination
   such as Ctrl + F7, or a gamepad button). Without an entry in the layout,
@@ -52,16 +52,21 @@ at the sides in widescreen or with HD texture packs.
 
 ## Graphics preset
 
-One choice on the **Graphics** page. Remastered presets may reduce FPS.
+One choice on the **Graphics** page (sidebar item **Graphics > Preset**),
+the same in Steel Battalion and Line of Contact and in the ESC menu. Each
+preset is a picture tile with a small test scene (not a game image) in
+its style; click a tile or the option below it. Resolution and frame rate
+are not part of a preset; they are set on the **Display** page only.
 
 | Preset | Meaning |
 |---|---|
-| Original | Unchanged Xbox look, smooth at your monitor's refresh rate (Monitor (auto)). Recommended. |
-| Performance | Original look for older / weaker PCs: 60 FPS, native world resolution. Resolution applies after restart. Not experimental (only frame rate and resolution). |
-| Remastered subtle (experimental) | Better lighting, effects and textures. May reduce FPS. |
-| Remastered strong (experimental) | The strongest remastered look. May reduce FPS. |
-| Clear view (experimental) | Easier to see: no lighting, no monitor noise. Not original. |
+| Original | Unchanged Xbox look at any resolution and frame rate. Recommended, default. |
+| Enhanced | Steel Battalion-style lighting and effects, game shadows, 4× MSAA. Not the original look. |
+| Remastered | Steel Battalion: soft cockpit shadows, better shadows, contact shadows, glow and light around fires, sun rays, a longer view in the fog, 4× MSAA, 150 % internal resolution, high-resolution monitor. Line of Contact: Enhanced with a longer view in Arcade lobbies. May reduce FPS. |
 | Custom | Your own settings. Click it to keep the current look as your own starting point, or just change any option. Based on a preset; **Reset** returns to it. |
+
+**Vivid** (switch under the presets, not with Original): richer colours
+and stronger contrast for Enhanced and Remastered.
 
 Every preset sets **Widescreen sides** to **4:3 (original)**. Widescreen
 is your own choice on the **Display** page (experimental); it makes the
@@ -81,19 +86,22 @@ preset Custom.
   right of the 4:3 area: **4:3 (original)** (default), Full width, or Fade
   out (with **Fade width** and **Fade strength**, default 8 %, 100 %).
   Older settings files keep the widescreen choice you made; the Play page
-  then shows the experimental note.
+  then shows the experimental note. Line of Contact with the picture
+  format **16:9 (game mode)**: the sides beyond the 16:9 picture fade out
+  (default **Fade out**, 8 %, 100 %) or stay black; all three fields can be
+  changed, and presets leave them as they are.
 - **Render scaling**: how sharp the 3D world is drawn. Auto stays sharp
   and lowers the resolution briefly under load.
 - **Desktop preview**: used when you choose **PLAY IN VR** (see
   [VR](VR.md)).
 
-## Graphics options (Graphics page)
+## Graphics options (Graphics page, sidebar item Advanced)
 
 - **World lighting**: modern light and shade for the outside world
   (On, as on Xbox, or Off, simplified).
 - **Shadows** and **Soft shadows**: need World lighting.
-- **Effects**: explosion light, embers and soft smoke. Original, Subtle,
-  Strong, or Custom.
+- **Effects**: explosion light, embers and soft smoke – the effects of
+  Original, Enhanced or Remastered, or Custom.
 - **Anti-aliasing**: smooths jagged edges. Off (original), Final image,
   World, or Both. The World part needs World lighting.
 - **Cockpit monitor**: grain and interference on the cockpit screens.
@@ -101,10 +109,12 @@ preset Custom.
   only.
 - **Target label avoids readouts**: moves the lock-on label when it
   would cover RELOAD/MAIN. Applies after restart; off is the original.
-- **Textures**: shows the texture detail and the packs it comes from;
-  **Packs →** jumps to the Packs page (see below).
-- **More fine-tuning in game: press ESC.** Colors, fog, bloom and light
-  detail are on the ESC menu.
+- **View distance** and **Graphics chip** (laptops with two chips).
+- **Monitor image** (sidebar item **Graphics > Monitor image**): Original, High resolution,
+  High resolution + sharp or + CRT, with four preview pictures (a test
+  pattern, not a game image); click a picture to choose it.
+- **Textures** (original or texture packs) are chosen on the **Packs**
+  page (band at the top).
 
 ## Performance overlay (F2) and ESC menu
 
@@ -112,12 +122,15 @@ preset Custom.
   **Shift + F2** moves it to the next corner. The setting is remembered.
 - **ESC** opens the game menu (**Continue**, **Settings**, **Photo
   mode** (also **Shift + F12**), **Feedback** (also **F11** / **F9**), **Quit**); the game is paused while it is
-  open (setting "ESC menu pauses"). In **Settings** the pages are tabs in
-  the first row: **General**, **World**, **Image**, **Effects**, **VR**;
-  **TAB / Shift+TAB**, the arrows on the tab row, a mouse click or the
-  gamepad shoulder buttons switch pages. Mouse, keyboard and gamepad work
-  in all menus. Arrows change values, **B** compares with the
-  original, **Save as default** keeps the values for the next start.
+  open (setting "ESC menu pauses"). **Settings** has four pages in the
+  sidebar, named like the launcher: **Graphics** (preset, Vivid),
+  **Display** (frame rate, widescreen sides), **Sound & volume** (sound on,
+  headphones, master, music, effects, voice/radio) and **Controls** (control
+  layout, mouse sensitivity); **VR** appears while you play in VR.
+  **TAB / Shift+TAB**, a mouse click or the gamepad shoulder buttons switch
+  pages, arrows change values. Changes apply at once (marked ones after a
+  restart) and are saved automatically when you leave the settings, so the
+  launcher shows them too.
 
 ## Packs
 

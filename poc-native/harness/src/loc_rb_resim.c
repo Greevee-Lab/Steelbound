@@ -2,6 +2,7 @@
  * Neurechnen/Resync: Gegenprobe rbver, Heap-Freilisten-Pruefung, Abschluss der Wiedergabe, Missions-/Sitzungsende,
  * Abgang eines Mitspielers, Haken Entnahme/Senden (E920/EC80), Rollback ausloesen, Zustandsabzug, Endstatistik. */
 #include "loc_rb_int.h"
+#include "loc_bot.h" /* W662 BOT-SOLO */
 
 /* ---- W359 DIAG rbver=N: Neurechnen mit gleichen Eingaben gegen den Live-Stand pruefen ----
  * Jeder N-te erzwungene Rollback (rbtest): vor dem Laden alle Ring-Bereiche kopieren (Live-Stand Tick T), nach dem
@@ -463,6 +464,16 @@ u32 __cdecl rbi_e920(u32 i, u32 pout)
         *(volatile u32 *)(uintptr_t)pout = 0;
         return 0;
     }
+    if (i < RBI_MAXP && loc_bot_slot_is(i)) { /* W660/W662: Bot-Platz - Satz entsteht hier (nur Lockstep) */
+        if (!s_rbi_ep) return loc_bot_take(i, pout);
+        loc_bot_off("Host hat nicht Lockstep entschieden");
+        *(volatile u32 *)(uintptr_t)pout = 0;
+        return 0;
+    }
+    if (!s_rbi_ep && i < RBI_MAXP && loc_bot_player_is(i)) { /* W662 DIAG loc_bots_player: eigener Platz von der KI (Solo-Labor) */
+        u32 in = o_e920(i, pout);
+        return in ? loc_bot_player_take(i, in) : in;
+    }
     if (!s_rbi_ep || i >= RBI_MAXP) return o_e920(i, pout);
     if (s_phase != PH_REPLAY) {
         rbi_check_left(); /* W366 */
@@ -585,6 +596,9 @@ __declspec(naked) void rbi_reg_thunk(void)
         push 1D381h
         ret
     rbi_orig:
+        pushad
+        call loc_bot_reg /* W660/W662: Ringfuellstaende der Bot-Plaetze */
+        popad
         jmp loc_lsarb_reg_entry /* LOC-LOCKSTEP-ARBITER: Lockstep-Zweig (Original oder neuer Regler) */
     }
 }

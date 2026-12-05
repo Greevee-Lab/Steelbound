@@ -17,6 +17,7 @@
 #include "guest_wx.h" /* W339 SEC-A3 */
 #include "loc_guard.h"
 #include "loc_rollback.h" /* W353: loc_rb_diag */
+#include "loc_bot.h" /* W662: loc_bot_hud */
 #include "loc_rbn.h"      /* W562: RBN_WHY_* fuer den Netzmodus im Netzbericht */
 #include "loc_lsarb_game.h" /* W577: Lockstep-Zaehler fuer den Netzbericht */
 #include "sb_pausenet.h" /* W357 */
@@ -27,6 +28,8 @@
 #include "loc_camp_bridge.h" /* W491 CAMP-CLIENT */
 #include "sb_lang.h" /* W517: Hinweis Fortsetzung */
 #include "sb_origview.h" /* W517: sb_ov_toast_msg */
+#include "sb_mstone.h" /* W713 PROTON-DIAG: Meilenstein net */
+#include "loc_netwarn_rule.h" /* W726 NET-INDICATOR */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -82,6 +85,8 @@ static int ln_game_info(loctun_game_info *o)
         o->st_holds = (unsigned)hs.holds;
         o->st_ok = (unsigned)hs.held_ok;
         o->st_cap = (unsigned)hs.held_cap;
+        for (k = 0; k < 6; k++) o->st_gp[k] = (unsigned)hs.gp[k]; /* W707: nach Phase/Ursache */
+        for (k = 0; k < 5; k++) o->st_gm[k] = (unsigned)hs.gm[k];
     }
     {
         unsigned ls[5]; /* W577: Lockstep-Zaehler (Aufholen, Pufferwechsel, Beinahe-Rauswuerfe) */
@@ -454,9 +459,20 @@ static int lsh_select(u32 r, u32 w, u32 x, u32 tv, SOCKET s0, int ret)
     real_rd = ret > 0 && FD_ISSET(s0, rd);
     vip = lsh_vip_of(s0);
     if (!vip) return ret;
+    locnet_hold_set_phase(loc_rb_in_mission() ? LNH_PH_MISSION : LNH_PH_OUT); /* W707: Phase der Luecken */
     locnet_hold_get_stats(&a);
     fake = locnet_hold_poll(s0, vip, GetTickCount64(), real_rd, lsh_peer, NULL);
     locnet_hold_get_stats(&b);
+    { /* W707: jede beendete Luecke >= 2,5 s mit Phase und Ursache (nur Codes/Zahlen) */
+        static const char *const k_ph[4] = {"Mission", "Uebergang (Laden/Start/Ende)", "ausserhalb (Lobby/Menue/Debriefing)",
+                                            "Host-Wechsel"};
+        static const char *const k_ca[3] = {"unbekannt", "Leitung still (Transport hoerte nichts)",
+                                            "Spiel des Mitspielers stand (Transport hoerte ihn)"};
+        LONG ga = a.gh[0] + a.gh[1] + a.gh[2] + a.gh[3] + a.gh[4], gb = b.gh[0] + b.gh[1] + b.gh[2] + b.gh[3] + b.gh[4];
+        if (gb != ga && b.last_ph >= 0 && b.last_ph < 4 && b.last_cause >= 0 && b.last_cause < 3)
+            HLOG_I("LOCSTALL: Luecke im Spielstrom von %s vorbei nach %ld ms - Phase %s, Ursache %s", locnet_ip_str(vip, ipb),
+                   b.last_ms, k_ph[b.last_ph], k_ca[b.last_cause]);
+    }
     if (b.holds != a.holds) {
         int age = -1, ps = loctun_peer_stall(g_ln.tun, vip, &age);
         HLOG_W("LOCSTALL: Spielstrom von %s still - Stillstand wird gehalten (Transport %s, letztes Paket vor %d ms, "
@@ -829,6 +845,7 @@ int loc_net_install(void)
     unsigned i, n = (unsigned)(sizeof k_hooks / sizeof k_hooks[0]);
     if (!g_cfg.loc_net) {
         HLOG_I("LOCNET: aus (loc_net=0) - Netz meldet \"nicht bereit\" wie W275");
+        sb_ms_mark(SB_MS_NET, SB_MSS_SKIP, 0); /* W713 */
         return 0;
     }
     for (i = 0; i < n; i++) { /* erst alles pruefen, dann patchen */
@@ -848,7 +865,21 @@ int loc_net_install(void)
         }
         if (!locnet_init(&g_ln, addr, g_cfg.loc_net_port, udp ? "none" : g_cfg.loc_net_peers, g_cfg.loc_net_rtt,
                          ln_log)) {
+            sb_ms_mark(SB_MS_NET, SB_MSS_FAIL, (unsigned)WSAGetLastError()); /* W713 */
             return 0;
+        }
+        { /* W713 PROTON-DIAG: Meilenstein "net" - Code Bit 0 = UDP IPv4, Bit 1 = UDP IPv6 (Socket anlegbar) */
+            unsigned bits = 0;
+            int fam;
+            for (fam = 0; fam < 2; fam++) {
+                SOCKET sk = socket(fam ? AF_INET6 : AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+                if (sk != INVALID_SOCKET) {
+                    bits |= 1u << fam;
+                    closesocket(sk);
+                }
+            }
+            sb_ms_mark(SB_MS_NET, (bits & 1u) ? SB_MSS_OK : SB_MSS_FAIL, bits);
+            HLOG_I("LOCNET: Sockets UDP IPv4 %s, IPv6 %s (W713)", (bits & 1u) ? "ok" : "FEHLT", (bits & 2u) ? "ok" : "fehlt");
         }
     }
     locnet_set_udp_state_check(ln_udp_state); /* W339 SEC-A3 */
@@ -966,6 +997,7 @@ int loc_net_install(void)
  * (Byte 0: Bit 0 belegt, Bit 1 verbunden; +4 Socket; +8 Stillezaehler, LOC_RE1 §6.3), Spielzustand G = *(0x361708):
  * G+0xA4/G+0xA5 Spieler je Seite, G+0x5174/G+0x5175 Gesamtzaehler (FUN_000511E0 zaehlt sie beim Entfernen herunter).
  * Zeile nur bei Aenderung, hoechstens 400. Keine Namen, keine Rahmeninhalte. */
+static volatile LONG s_ln_relink; /* W726: Treffpunkt-Verbindung wird neu aufgebaut (W517 Zustand 1) */
 void loc_net_lobby_frame(unsigned f)
 {
     static u32 prev[5];
@@ -979,6 +1011,7 @@ void loc_net_lobby_frame(unsigned f)
         if (r != s_relink) {
             wchar_t t1[160], t2[240];
             s_relink = r;
+            InterlockedExchange(&s_ln_relink, r);
             if (r == 1) {
                 sb_lang_w("loc.relink_t", t1, 160);
                 sb_lang_w("loc.relink_d", t2, 240);
@@ -992,58 +1025,8 @@ void loc_net_lobby_frame(unsigned f)
             if (r >= 1 && r <= 3) sb_ov_toast_msg(t1, t2, r == 1 ? 150000u : 7000u);
         }
     }
-    /* W519 STALLHOLD: gehaltener Stillstand im Spielstrom -> "Waiting for <Pilot> ..." mit Restzeit (ab 4 s Stille,
-     * kurze Ruckler bleiben unsichtbar); alle Mitspieler still = eigene Verbindung weg -> "Connection interrupted".
-     * Fortsetzung -> "<Pilot> is back". Obergrenze bzw. Abgang: das Spiel meldet den Abgang selbst wie bisher. */
-    if (g_ln.tun && locnet_hold_enabled() && (f & 15u) == 8u) {
-        static int s_shown, s_sec = -1;
-        locnet_hold_info hi;
-        locnet_hold_get(&hi, GetTickCount64());
-        if (hi.active && hi.silent_ms >= 4000 && s_relink != 1) {
-            int sec = (hi.left_ms + 999) / 1000;
-            if (sec != s_sec) {
-                wchar_t t1[160], t2[240], fmt[240], pw[32];
-                char pn[24];
-                pw[0] = 0;
-                if (hi.active >= 2 && hi.active >= hi.tracked) {
-                    sb_lang_w("loc.stall_all_t", t1, 160);
-                } else {
-                    if (!loctun_peer_pilot(g_ln.tun, hi.vip, pn, sizeof pn) ||
-                        !MultiByteToWideChar(CP_UTF8, 0, pn, -1, pw, 32))
-                        wcscpy_s(pw, 32, L"?");
-                    sb_lang_w("loc.stall_t", fmt, 240);
-                    _snwprintf_s(t1, 160, _TRUNCATE, fmt, pw);
-                }
-                if (hi.active >= 2 && hi.active >= hi.tracked)
-                    sb_lang_w("loc.stall_all_d", fmt, 240);
-                else
-                    sb_lang_w("loc.stall_d", fmt, 240);
-                _snwprintf_s(t2, 240, _TRUNCATE, fmt, sec);
-                sb_ov_toast_msg(t1, t2, 3000u);
-                if (!s_shown)
-                    HLOG_I("LOCSTALL: Hinweis - Warte auf %s (%d s Rest, %d von %d Mitspielern still)",
-                           hi.active >= 2 && hi.active >= hi.tracked ? "alle Mitspieler" : "Mitspieler", sec, hi.active,
-                           hi.tracked);
-                s_sec = sec;
-                s_shown = 1;
-            }
-        } else if (s_shown && hi.last_ok_vip_set) {
-            wchar_t t1[160], t2[240], fmt[240], pw[32];
-            char pn[24];
-            if (!loctun_peer_pilot(g_ln.tun, hi.ok_vip, pn, sizeof pn) || !MultiByteToWideChar(CP_UTF8, 0, pn, -1, pw, 32))
-                wcscpy_s(pw, 32, L"?");
-            sb_lang_w("loc.stall_ok_t", t1, 160);
-            sb_lang_w("loc.stall_ok_d", fmt, 240);
-            _snwprintf_s(t2, 240, _TRUNCATE, fmt, pw);
-            sb_ov_toast_msg(t1, t2, 4000u);
-            HLOG_I("LOCSTALL: Hinweis - Mitspieler wieder da nach %d ms", hi.ok_ms);
-            s_shown = 0;
-            s_sec = -1;
-        } else if (s_shown && !hi.active) {
-            s_shown = 0; /* Obergrenze bzw. Abgang: Einblendung laeuft aus, das Spiel meldet den Abgang */
-            s_sec = -1;
-        }
-    }
+    /* W519 STALLHOLD: der Hinweis "Waiting for <Pilot> ..." (gehaltener Stillstand) ist seit W726 Teil des Netz-Hinweises
+     * (loc_netwarn.c, Daten aus loc_net_warn_sample) - eine Stelle, keine Doppelanzeige. */
     /* W373 LOC-PUBLIC-LOBBY (LOC_BOOT §49.2, B): Host-Zustand fuer oeffentliche Lobbys alle 8 Bilder - Lobby-Zustand
      * G+0x15 (0x22/0x23 = Match angeboten, wartet auf Beitritte), S = G+0x5624 (Lager A/B, Sitze A/B, Modus, Mission,
      * Bestaetigung, Option), Spieler je Seite G+0xA4/A5. Nur Werte; der Transport prueft sie vor dem Veroeffentlichen. */
@@ -1217,6 +1200,21 @@ int loc_net_peer_live(void)
                            (long)g_ln.st.accepts + g_ln.st.connects - g_ln.st.leave, 1);
 }
 
+/* W711 BOT-UX (sb_pausenet.h): LoC-Mission laeuft - Teilnehmermaske und Spielmodus, nur lesen. */
+int loc_net_match_live(void)
+{
+    unsigned long mask = 0;
+    unsigned gm = 0;
+    if (!g_cfg.loc_boot || !g_sba_loc) return 0;
+    __try {
+        mask = *(volatile const u32 *)(uintptr_t)LSH_ACTIVE;
+        gm = *(volatile const u32 *)(uintptr_t)0x306B30u; /* Spielmodus, 2 = Replay-Wiedergabe (loc_replayctl.c LRP_MODE) */
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        mask = 0;
+    }
+    return sb_pn_match(mask, gm);
+}
+
 /* W440 LOC-LOBBY-MODES: wirksamer Spielmodus (loc_assist.h). Liest nur Zustaende (Eingabe-Thread je Abfrage, Overlay
  * 2x/s); Logzeile LOCMODE einmal je Wechsel von Modus/Quelle mit der Wirkung auf die eigenen Hilfen. */
 int loc_net_assist_mode(int *src)
@@ -1284,20 +1282,131 @@ int loc_net_hud_read(loc_net_hud *o) /* W374 F3-Overlay */
         if (ph.loss_in > o->loss_in) o->loss_in = ph.loss_in;
         if (ph.loss_peer > o->loss_out) o->loss_out = ph.loss_peer;
     }
+    { /* W707: Leitungsqualitaet */
+        loctun_lq q;
+        loctun_lq_get(g_ln.tun, &q);
+        o->lq_grade = q.grade;
+        o->lq_out_n = q.out_n;
+        o->lq_out_max_ms = q.out_max_ms;
+        o->lq_poor_s = q.poor_s;
+        o->lq_mis_s = q.mis_s;
+        o->lq_since_out_ms = q.since_out_ms;
+    }
     return 1;
+}
+
+/* W726 NET-INDICATOR: Messwerte fuer den Netz-Hinweis (loc_netwarn.c), Spiel-Thread, nur lesend, hoechstens 4x/s.
+ * Je Mitspieler des eigenen Transports: RTT, Schwankung, Verlust (schlechtere Richtung), Alter des letzten Pakets, Name;
+ * Wartezeit auf seine Eingaben: Lockstep = Plaetze mit dem knappsten Ring nach einem Stau (loc_lsarb_blame; Platz ->
+ * Verbindungstabelle *(0x3116AC) +4 Socket -> Mitspieler wie beim Halten), Rollback (R2, ein Mitspieler) = Stau-Ticks des
+ * Zeitabgleichs x 50 ms. Gehaltener Stillstand (W519) aus locnet_hold_get (einziger Leser). Ohne eigenen Transport
+ * (Original-TCP, DIAG) keine Namen und keine Zuordnung -> 0. Bots haben keine Verbindung und erscheinen nie. */
+int loc_net_warn_sample(lnw_in *o, char names[][24], int cap)
+{
+    int i, n = 0, n_up = 0, self = -1, k;
+    unsigned bl[10], bl_all = 0, bl_tot = 0, pmask = 0;
+    loctun_peer_hud ph;
+    locnet_hold_info hi;
+    if (!o) return 0;
+    memset(o, 0, sizeof *o);
+    if (!g_cfg.loc_boot || !g_cfg.loc_net || !g_ln.tun) return 0;
+    o->in_match = loc_rb_in_mission() || loc_net_match_live();
+    for (i = 0; i < 32 && n < LNW_MAXP && n < cap; i++) {
+        lnw_peer_in *p;
+        memset(&ph, 0, sizeof ph);
+        if (!loctun_peer_hud_get(g_ln.tun, i, &ph)) break;
+        if (!ph.vip) continue;
+        p = &o->p[n];
+        p->id = ph.vip;
+        p->up = ph.up;
+        p->rtt_ms = ph.up && ph.srtt > 0.0 ? (int)(ph.srtt + 0.5) : -1;
+        p->jit_ms = ph.up ? (int)(ph.rttvar + 0.5) : -1;
+        p->loss_pm = ph.loss_in > ph.loss_peer ? ph.loss_in : ph.loss_peer;
+        p->rx_age_ms = ph.rx_age_ms;
+        p->rx_gaps = ph.rx_gaps;
+        strncpy_s(names[n], 24, ph.pilot, _TRUNCATE);
+        n_up += ph.up != 0;
+        n++;
+    }
+    o->npeer = n;
+    if (loc_lsarb_blame(bl, &bl_all, &bl_tot, &self)) { /* Lockstep: Platz -> Mitspieler */
+        __try {
+            u32 tab = *(volatile const u32 *)(uintptr_t)0x3116ACu;
+            for (k = 0; tab && k < 10; k++) {
+                uint32_t vip;
+                SOCKET s;
+                if (k == self || !(*(volatile const uint8_t *)(uintptr_t)(tab + (u32)k * 0x10u) & 1u)) continue;
+                s = (SOCKET) * (volatile const u32 *)(uintptr_t)(tab + (u32)k * 0x10u + 4u);
+                if (!s || s == INVALID_SOCKET) continue;
+                vip = lsh_vip_of(s);
+                if (!vip) continue;
+                pmask |= 1u << k;
+                for (i = 0; i < n; i++)
+                    if (o->p[i].id == vip) o->p[i].slow_ms += bl[k];
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            pmask = 0;
+        }
+        loc_lsarb_blame_peers(pmask);
+        o->self_slow_ms = bl_all;
+        o->stall_ms = bl_tot;
+    } else {
+        loc_rb_hud h; /* Rollback (R2): Zeitabgleich wartet auf den einzigen Mitspieler */
+        if (n_up == 1 && loc_rb_hud_read(&h) && h.mode == 2 && h.npeers == 1) {
+            for (i = 0; i < n; i++)
+                if (o->p[i].up) o->p[i].slow_ms += h.ts_waits * 50u;
+            o->stall_ms = h.ts_waits * 50u;
+        }
+    }
+    if (locnet_hold_enabled()) {
+        locnet_hold_get(&hi, GetTickCount64());
+        if (s_ln_relink != 1) { /* W517: waehrend die Treffpunkt-Verbindung neu aufgebaut wird, meldet das deren Hinweis */
+            o->hold_active = hi.active;
+            o->hold_tracked = hi.tracked;
+            o->hold_id = hi.vip;
+            o->hold_silent_ms = hi.silent_ms;
+            o->hold_left_ms = hi.left_ms;
+        }
+        if (hi.last_ok_vip_set) o->back_id = hi.ok_vip ? hi.ok_vip : 1u;
+    }
+    return 1;
+}
+
+/* W707 NET-POLISH: Leitung und Luecken im Spielstrom fuer den F11-Bericht (nur Zahlen/Codes). Trennt, was die Leitung
+ * macht (Verlust, Schwankung, Aussetzer), von Luecken nach Phase und Ursache. */
+static void ln_line_diag(char *o, int cap)
+{
+    static const char *const k_gr[4] = {"unknown", "good", "unstable", "poor"};
+    loctun_lq q;
+    locnet_hold_stats hs;
+    loctun_lq_get(g_ln.tun, &q);
+    locnet_hold_get_stats(&hs);
+    _snprintf_s(o, (size_t)cap, _TRUNCATE,
+                " | line: %s (loss %d.%d%%, jitter %d ms), drop-outs >= 1 s this match %u (longest %u ms, last %d s ago), "
+                "match seconds poor %u / unstable %u of %u, process drop-outs %u | game-traffic gaps >= 2.5 s: mission %ld "
+                "(line silent %ld, partner game stalled %ld), load/start/end %ld, outside mission %ld, host change %ld",
+                k_gr[q.grade >= 0 && q.grade <= 2 ? q.grade + 1 : 0], q.loss_pm / 10, q.loss_pm % 10, q.jit_ms, q.out_n,
+                q.out_max_ms, q.since_out_ms >= 0 ? q.since_out_ms / 1000 : -1, q.poor_s, q.unst_s, q.mis_s, q.tot_out,
+                hs.gp[LNH_GP_MISSION], hs.gp[LNH_GP_M_LINE], hs.gp[LNH_GP_M_PEER], hs.gp[LNH_GP_TRANS], hs.gp[LNH_GP_OUT],
+                hs.gp[LNH_GP_HOST]);
 }
 
 int loc_net_diag_line(char *buf, int cap)
 {
-    char tun[320] = "", rb[320] = "";
+    char tun[320] = "", rb[320] = "", lq[400] = "", bots[96] = "";
+    int bn = 0, bst = 0;
+    double bp = 0.0;
     if (!buf || cap <= 0) return 0;
     buf[0] = 0;
     if (!g_cfg.loc_boot) return 0;
     if (g_ln.tun) loctun_diag(g_ln.tun, tun, (int)sizeof tun);
+    if (g_ln.tun) ln_line_diag(lq, (int)sizeof lq); /* W707 */
     loc_rb_diag(rb, (int)sizeof rb);
-    _snprintf_s(buf, (size_t)cap, _TRUNCATE, "transport=%s%s%s netsim=%s %s | rollback: %s",
+    if (loc_bot_hud(&bn, &bp, &bst)) /* W662 BOT-SOLO: nur Zahlen */
+        _snprintf_s(bots, sizeof bots, _TRUNCATE, " | bots: n=%d cost_p95_us=%.0f stuck=%d", bn, bp, bst);
+    _snprintf_s(buf, (size_t)cap, _TRUNCATE, "transport=%s%s%s netsim=%s %s | rollback: %s%s%s",
                 g_cfg.loc_net ? (_stricmp(g_cfg.loc_transport, "udp") == 0 ? "udp" : "tcp-original") : "off",
-                tun[0] ? " " : "", tun, g_cfg.loc_netsim[0] ? "on" : "off", g_cfg.loc_sync ? "sync=on" : "sync=off", rb);
+                tun[0] ? " " : "", tun, g_cfg.loc_netsim[0] ? "on" : "off", g_cfg.loc_sync ? "sync=on" : "sync=off", rb, lq, bots);
     return 1;
 }
 
@@ -1331,6 +1440,7 @@ int loc_net_hostmig_poll(loc_hostmig_ev *ev)
 {
     loctun_hostmig_ev e;
     if (!ev || !g_ln.tun || !loctun_hostmig_poll(g_ln.tun, &e)) return 0;
+    locnet_hold_note_hostmig(); /* W707: laufende Luecken im Spielstrom zaehlen als Host-Wechsel */
     memset(ev, 0, sizeof *ev);
     ev->me_new = e.me_new;
     ev->me_old = e.me_old;

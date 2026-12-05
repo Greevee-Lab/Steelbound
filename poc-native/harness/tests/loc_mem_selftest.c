@@ -77,6 +77,47 @@ static unsigned rnd(void)
     return (s_rng >> 8) & 0xFFFFFFu;
 }
 
+/* W713 PROTON-DIAG: simulierter Adressraum wie im Proton-Befund - VirtualQuery meldet 0x80000000-0xFFFF0000 als
+ * reserviert, eine Reservierung dort gelingt aber; unten ist 0x01000000-0x05000000 wirklich belegt. */
+typedef struct { uint32_t b, e; int query_free, alloc_ok; } sim_reg_t;
+static const sim_reg_t k_sim[] = {
+    {0x00010000u, 0x01000000u, 0, 0}, /* Loader/XBE */
+    {0x01000000u, 0x05000000u, 0, 0}, /* Treiber o. ae. (wirklich belegt) */
+    {0x05000000u, 0x68000000u, 1, 1},
+    {0x68000000u, 0x80000000u, 0, 0},
+    {0x80000000u, 0xFFFF0000u, 0, 1}, /* "reserved" laut VirtualQuery, aber belegbar (Wine) */
+};
+static int sim_ok(uint32_t b, uint32_t size, int by_query)
+{
+    unsigned i;
+    uint64_t e = (uint64_t)b + size;
+    for (i = 0; i < sizeof k_sim / sizeof k_sim[0]; i++) {
+        if (b >= k_sim[i].b && e <= k_sim[i].e) return by_query ? k_sim[i].query_free : k_sim[i].alloc_ok;
+    }
+    return 0;
+}
+static int sim_try(void *ctx, uint32_t p, uint32_t size) /* neu: nur der Versuch entscheidet */
+{
+    (void)ctx;
+    return sim_ok(p, size, 0) && sim_ok(p | 0x80000000u, size, 0) && sim_ok(p | 0xF0000000u, size, 0);
+}
+static int sim_try_old(void *ctx, uint32_t p, uint32_t size) /* alt: VirtualQuery-Vorpruefung, dann Versuch */
+{
+    (void)ctx;
+    return sim_ok(p, size, 1) && sim_ok(p | 0x80000000u, size, 1) && sim_ok(p | 0xF0000000u, size, 1) && sim_try(ctx, p, size);
+}
+static int real_try(void *ctx, uint32_t p, uint32_t size) /* echt (Windows): reservieren, sofort wieder frei */
+{
+    void *a = VirtualAlloc((void *)(uintptr_t)p, size, MEM_RESERVE, PAGE_NOACCESS);
+    void *b = a ? VirtualAlloc((void *)(uintptr_t)(p | 0x80000000u), size, MEM_RESERVE, PAGE_NOACCESS) : NULL;
+    void *c = b ? VirtualAlloc((void *)(uintptr_t)(p | 0xF0000000u), size, MEM_RESERVE, PAGE_NOACCESS) : NULL;
+    (void)ctx;
+    if (c) VirtualFree(c, 0, MEM_RELEASE);
+    if (b) VirtualFree(b, 0, MEM_RELEASE);
+    if (a) VirtualFree(a, 0, MEM_RELEASE);
+    return c != NULL;
+}
+
 int main(void)
 {
     loc_mem_info_t in;
@@ -262,6 +303,14 @@ int main(void)
     CHECK(loc_mem_size(a) == 0x3000u, "Contig exakte Groesse (0x%X)", loc_mem_size(a));
     (void)b;
 
+    { /* W713: Platzsuche per Versuch (Proton-Befund) */
+        uint32_t pn = loc_mem_slot_search(96u << 20, sim_try, NULL), po = loc_mem_slot_search(96u << 20, sim_try_old, NULL);
+        uint32_t big = loc_mem_slot_search(224u << 20, sim_try, NULL), pr = loc_mem_slot_search(96u << 20, real_try, NULL);
+        CHECK(pn == 0x05000000u, "W713 Platzsuche: 'reserviert gemeldet, aber belegbar' -> P=0x%X (soll 0x05000000)", pn);
+        CHECK(po == 0, "W713 Platzsuche: alte VirtualQuery-Vorpruefung haette verworfen (P=0x%X)", po);
+        CHECK(big == 0, "W713 Platzsuche: 224 MB passt nicht ueber 0x05000000 bis 256 MB (P=0x%X)", big);
+        CHECK(pr != 0, "W713 Platzsuche echt (Windows): P=0x%X", pr);
+    }
     loc_mem_init_test(0, 0);
     printf("loc_mem_selftest: %d OK, %d FEHLER\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

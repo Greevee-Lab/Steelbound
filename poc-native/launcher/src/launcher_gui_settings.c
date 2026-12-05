@@ -1676,11 +1676,11 @@ void client_exit_poll(void)
         return;
     }
     nrq_crash_after_exit(code, SBCT_G_SB, g_client_t0); /* W522: Exitcode einordnen (nur mit Zustimmung) */
-    xw_end(0, code); /* W644 EXIT-WATCH: ungeordnetes Ende ohne Client-Bericht -> Launcher-Bericht */
+    int xr = xw_end(0, code); /* W644 EXIT-WATCH: ungeordnetes Ende ohne Client-Bericht -> Launcher-Bericht; W720: Status */
     {
-        /* W259: im ESC-Menue gespeicherte Werte sofort im Launcher zeigen */
+        /* W259: im ESC-Menue gespeicherte Werte sofort im Launcher zeigen (W720: nicht statt der Absturzmeldung) */
         int n = disk_refresh();
-        if (!client_exit_report(code, g_client_ed, g_o.shot == 0) && n > 0) {
+        if (!client_exit_report(code, g_client_ed, g_o.shot == 0) && n > 0 && xr == 0) {
             char st[300];
             _snprintf_s(st, sizeof st, _TRUNCATE, LT("gui.msg_ingame_kept"), n);
             set_status_k(st, 1);
@@ -1695,6 +1695,10 @@ int do_start_ex(int dry, int vr, const char *extra)
 {
     char err[1400], set_args[1600];
     if (!g_has_ldr) {
+        if (!dry) { /* W713: Startversuch ohne sb_ldr.exe in start_launcher.txt/start_env.txt (Kandidaten der Suche) */
+            xw_launch_begin(0, g_s.game_image);
+            xw_launch_spawned(0, ERROR_FILE_NOT_FOUND, NULL);
+        }
         _snprintf_s(err, sizeof err, _TRUNCATE, LT("gui.msg_noldr"),
                     g_client_dir);
         set_status_k(err, 2);
@@ -1760,8 +1764,10 @@ int do_start_ex(int dry, int vr, const char *extra)
         char xbe[1024]; /* W172/P6: im Ordner-Modus abgeleitet */
         void *proc = NULL;
         lcfg_xbe_effective(&g_s, xbe, sizeof xbe);
+        xw_launch_begin(0, g_s.game_image[0] ? g_s.game_image : xbe); /* W713: start_launcher.txt */
         if (app_launch_client_proc(g_client_dir, xbe, set_args, err,
                                    sizeof err, &proc) != 0) {
+            xw_launch_spawned(0, GetLastError(), NULL); /* W713 */
             set_status_k(err, 2);
             ui_msgbox(g_hwnd, err, LT("gui.btn_start"), MB_ICONERROR | MB_OK);
             return 1;
@@ -1770,6 +1776,7 @@ int do_start_ex(int dry, int vr, const char *extra)
             CloseHandle((HANDLE)g_client_proc);
         }
         g_client_proc = proc;
+        xw_launch_spawned(1, 0, proc); /* W713: spawn ok + Kindprozess */
         g_client_t0 = GetTickCount64(); /* W522: Laufzeitklasse */
         xw_begin(0, proc); /* W644 EXIT-WATCH */
         if (proc) {

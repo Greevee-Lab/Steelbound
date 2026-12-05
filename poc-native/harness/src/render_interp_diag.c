@@ -948,7 +948,8 @@ void ip_stat_log(void)
            st_gpu_n ? st_gpu_ms / st_gpu_n : 0.0, st_gpu_max, st_gpu_n,
            st_r_n ? st_r_ms / st_r_n : 0.0, st_r_max, st_lat_n ? st_lat_ms / st_lat_n : 0.0,
            st_verify - st_verify_bad, st_verify);
-    HLOG_I("INTERP stat2: geo=%u (Geometrie-Partner, in lerp enthalten)", st_geo);
+    HLOG_I("INTERP stat2: geo=%u (Geometrie-Partner, in lerp enthalten) schnitt_kamera_nein=%u (W718: nach allen Draws ein Schnitt, "
+           "die Kamera beurteilt die verworfenen)", st_geo, st_cut_cam);
     if (!g_sba_loc) { /* W347 GHOST: RT-Selbstkopien (gesehen / als Op aufgezeichnet / mit Schatten / wiedergegeben) */
         HLOG_I("INTERP selfcopy: gesehen=%ld ops=%ld schatten=%ld wiedergabe=%ld",
                li_cp_seen, li_cp_rec, li_cp_ok, li_cp_rep);
@@ -984,8 +985,8 @@ void ip_stat_log(void)
         st_p2x_draws = st_p2x_verts = st_p2x_hit = st_jmp_verts = st_jmp_fp = 0;
         memset(st_wwhy, 0, sizeof st_wwhy);
     }
-    HLOG_I("INTERP inst: multi=%u wrong=%u amb=%u pass=%u (interp_inst=%d)", st_imulti,
-           st_iwrong, st_iamb, st_ipass, g_cfg.interp_inst); /* POPIN (W91) */
+    HLOG_I("INTERP inst: multi=%u wrong=%u amb=%u pass=%u gruppe=%u (interp_inst=%d)", st_imulti,
+           st_iwrong, st_iamb, st_ipass, st_irest, g_cfg.interp_inst); /* POPIN (W91); W722 gruppe = Partner aus der gemeinsamen Zuordnung der Instanzen */
     if (ip_rt_ok) { /* W126 RENDER-THREAD */
         HLOG_I("INTERP rt: auftraege=%u vorbereitet=%u nachgefordert=%u gewartet=%u verworfen=%u fehl=%u aufzeichnung=%.2fms(max %.2f, Render-Thread) spiel: holen=%.2fms ausfuehren=%.2fms je Bild",
                st_rt_n, st_rt_hit, st_rt_miss, st_rt_wait, st_rt_stale, st_rt_fail,
@@ -996,7 +997,8 @@ void ip_stat_log(void)
         st_rt_ms = st_rt_max = st_rt_wait_ms = st_rt_exec_ms = 0.0;
     }
     st_geo = 0;
-    st_imulti = st_iwrong = st_iamb = st_ipass = 0;
+    st_cut_cam = 0;
+    st_imulti = st_iwrong = st_iamb = st_ipass = st_irest = 0;
     st_t0 = now;
     st_presents = st_ticks = st_pairs = 0;
     st_lerp = st_static = st_nomatch = st_rawchg = st_reject = st_2d = st_rawlerp = st_rt2d = 0;

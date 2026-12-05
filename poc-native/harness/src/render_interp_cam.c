@@ -91,6 +91,7 @@ volatile LONG ic_st_rawhold; /* W623: Welt-Draws mit neuen Vertices an anderen W
 static volatile LONG ic_st_kfix; /* W628: gehaltene Draws am Auge fest -> im Kameraraum gehalten */
 static volatile LONG ic_st_eye; /* W645: Draws im Augen-Rahmen (eigener VT ohne Vorhersage-Kamera) -> im Kameraraum */
 volatile LONG ic_st_prest[2], ic_st_prej, ic_st_prh[6]; /* W653: Paare ueber den ruhenden Bezugsraum (ip_match) */
+volatile LONG ic_st_eyel; /* W721: gelerpte Draws, deren R1-Bahn die Augenebene kreuzte -> im Kameraraum gelerpt (ip_match) */
 
 /* W674: Zaehler einer Wiedergabe abgeben (im Thread der Wiedergabe, vor der naechsten). */
 static void ic_radar_flush(ic_rep_t *R)
@@ -112,11 +113,15 @@ static void ic_radar_flush(ic_rep_t *R)
 /* Zeile INTERP cam je 600 Listen (nur Zaehler): Listen mit Weltkamera, Welt-Draws und Himmel je Liste, Wiedergaben mit
  * Kamera-Modell, davon Rueckfall, Draws je Wiedergabe nach Regel R1 bzw. R2/R3. */
 static void ic_radar_log(void);
+/* W693: Rang der Weltkamera je Liste (verschiedene Objekt-Matrizen vor dem ersten Kamera-Draw; Zeile INTERP cam5). Bis W693
+ * zaehlte nur eine Tabelle der ersten 64 - ab Rang 64 fehlte die Kamera (gemessen bis 55). Nur Zaehler, Spiel-Thread am Swap. */
+static unsigned ic_rank_max, ic_rank_n64, ic_cam_sky, ic_cam_dif; /* W693: dazu Listen mit Kamera nach der Himmel-Regel, davon mit anderer Wahl als Regel 1 */
 static void ic_cam_log(const ip_list_t *L)
 {
-    static unsigned n, nok, nw, nsk, nx, nsh;
+    static unsigned n, nok, nw, nsk, nx, nsh, nwt;
     unsigned x;
     n++;
+    if (L->cam_wt) { nwt++; } /* W693: Listen mit Weltziel (davon ohne Kamera: cam5) */
     if (L->cam_ok) { nok++; nw += L->cam_nw; nsk += L->la_nsk; }
     nx += L->cam_nx;
     for (x = 0; x < L->cam_nx; x++) { nsh += L->cam_xsh[x]; }
@@ -152,43 +157,88 @@ static void ic_cam_log(const ip_list_t *L)
             HLOG_I("INTERP cam3: rueckfall=%ld ohne_vorkamera=%ld weltziel=%ld unplausibel=%ld abbildung=%ld", (long)fb, (long)w0,
                    (long)w1, (long)w2, (long)w3);
         }
+        /* W693 (#202): Rang der Weltkamera (verschiedene Objekt-Matrizen vor dem ersten Kamera-Draw), Listen ab Rang 64
+         * (bis W693 ohne Kamera), Listen mit Kamera nach der Himmel-Regel (Gelaende als ein Netz; davon mit anderer Wahl als
+         * Regel 1) und Listen mit Weltziel ohne Kamera */
+        HLOG_I("INTERP cam5: kamera_rang max=%u listen_rang>=64=%u kamera_gelaende_himmel=%u (anders_als_regel1=%u) "
+               "weltziel_ohne_kamera=%u", ic_rank_max, ic_rank_n64, ic_cam_sky, ic_cam_dif, nwt - nok);
+        ic_rank_max = ic_rank_n64 = ic_cam_sky = ic_cam_dif = 0;
+        { /* W721: R1-Bahn kreuzte die Augenebene (icm_lerp_reveals) -> im Kameraraum gelerpt, Draws je 600 Listen (eigene Zeile) */
+            LONG el = InterlockedExchange(&ic_st_eyel, 0);
+            if (el) { HLOG_I("INTERP cam7: r1_augenebene_kameraraum=%ld (W721, Draws je %u Listen)", (long)el, n); }
+        }
         ic_radar_log(); /* W674 Glitch-Radar */
     }
-    n = nok = nw = nsk = nx = nsh = 0;
+    n = nok = nw = nsk = nx = nsh = nwt = 0;
 }
 
 
 static const void *ic_tk(const ip_op_t *o) { return o->rtv ? (const void *)o->rtv : (const void *)o->dsv; }
-/* Kamera eines 3D-Ziels (W376/W618 Weltziel, W621 Nebenziele - eine Regel, W674): haeufigste mvp der 3D-Draws (mind. 3
- * Vertices) mit Ziel key unter den Ops [0, end), mindestens 8-mal gleich. 1 = gefunden (vp). */
-static int ic_major_mvp(const ip_list_t *L, const void *key, unsigned end, double vp[16])
+/* Kamera der 3D-Draws (mind. 3 Vertices) mit Ziel key unter den Ops [0, end) - eine Auswertung fuer Kamera-Modell, LoC-
+ * Sichtkorrektur (la_cam_of) und Audit (W693, icm_cam_pick: ohne Tabellengrenze, Gelaende als ein Netz). Zeiger in *r zeigen
+ * auf Matrizen der Ops von L. 1 = mindestens ein Draw. */
+static int ic_cam_of(const ip_list_t *L, const void *key, unsigned end, icm_pick_t *r)
 {
-    enum { NC = 64 };
-    unsigned cidx[NC], cn[NC], nc = 0, i, k, best = 0;
+    enum { NSTK = 512 };
+    icm_mv_t vstk[NSTK], *v = vstk;
+    icm_run_t rstk[NSTK], *runs = rstk;
+    unsigned i, n = 0;
+    memset(r, 0, sizeof *r);
+    if (end > L->nops) { end = L->nops; }
+    if (end > NSTK) { /* volle Listen: Platz fuer alle Draws (Spiel-Thread am Swap, je Liste) */
+        v = (icm_mv_t *)malloc(end * sizeof *v);
+        runs = (icm_run_t *)malloc(end * sizeof *runs);
+        if (!v || !runs) { free(v); free(runs); return 0; }
+    }
     for (i = 0; i < end; i++) {
         const ip_op_t *o = &L->ops[i];
         if (o->kind != IP_DRAW || !o->cls || o->nv < 3u || ic_tk(o) != key) { continue; }
-        for (k = 0; k < nc; k++) { if (memcmp(L->ops[cidx[k]].mvp, o->mvp, 64) == 0) { cn[k]++; break; } }
-        if (k == nc && nc < NC) { cidx[nc] = i; cn[nc] = 1; nc++; }
+        v[n].m = o->mvp; v[n].nv = o->nv; n++;
     }
-    if (!nc) { return 0; }
-    for (k = 1; k < nc; k++) { if (cn[k] > cn[best]) { best = k; } }
-    if (cn[best] < 8u) { return 0; }
-    for (k = 0; k < 16; k++) { vp[k] = L->ops[cidx[best]].mvp[k]; }
+    icm_cam_pick(v, n, runs, r);
+    if (v != vstk) { free(v); free(runs); }
+    return n > 0u;
+}
+/* Haeufigste mvp eines Ziels und ihre Draws (auch unter ICM_CAM_DRAWS): LoC-Sichtkorrektur la_cam_of (Aufrufer pruefen >= 8)
+ * und Audit-Kategorien. 1 = mindestens ein Draw. */
+int ic_major_of(const ip_list_t *L, const void *key, unsigned end, float cam[16], unsigned *cnt)
+{
+    icm_pick_t r;
+    *cnt = 0;
+    if (!ic_cam_of(L, key, end, &r) || !r.major) { return 0; }
+    memcpy(cam, r.major, 64);
+    *cnt = r.mcnt;
+    return 1;
+}
+/* Kamera eines 3D-Ziels (W376/W618 Weltziel, W621 Nebenziele - eine Regel, W674/W693): icm_cam_pick. 1 = gefunden (vp);
+ * *how/*rank wie icm_pick_t (NULL = egal). */
+static int ic_major_mvp(const ip_list_t *L, const void *key, unsigned end, double vp[16], unsigned *how, unsigned *rank, unsigned *dif)
+{
+    icm_pick_t r;
+    unsigned k;
+    if (!ic_cam_of(L, key, end, &r) || !r.cam) { return 0; }
+    for (k = 0; k < 16; k++) { vp[k] = r.cam[k]; }
+    if (how) { *how = r.how; }
+    if (rank) { *rank = r.rank; }
+    if (dif) { *dif = r.dif; }
     return 1;
 }
 /* am Swap (vor der Zuordnung): Weltkamera der Liste und Welt-Draws (law 1). law/lsk anderer Draws = 0 (Fadenkreuz und
  * HUD-Marken setzt li_aim_reticle/li_hud_mark danach). */
 static void ic_cam_attach0(ip_list_t *L)
 {
-    unsigned i, k, sp = L->nops, nw = 0;
+    unsigned i, k, sp = L->nops, nw = 0, rank = 0, how = 0, dif = 0;
     ID3D11RenderTargetView *wt;
     double VPi[16];
     for (i = 0; i < L->nops; i++) { L->ops[i].law = 0; L->ops[i].lsk = 0; L->ops[i].xc = 0; }
     L->cam_ok = 0; L->cam_nw = 0; L->la_nsk = 0;
     wt = ic_world_rtv(L, &sp);
     L->cam_wt = wt;
-    if (!wt || !ic_major_mvp(L, (const void *)wt, sp, L->cam_vp)) { return; }
+    if (!wt || !ic_major_mvp(L, (const void *)wt, sp, L->cam_vp, &how, &rank, &dif)) { return; }
+    if (rank > ic_rank_max) { ic_rank_max = rank; }
+    if (rank >= 64u) { ic_rank_n64++; }
+    if (how == 2u) { ic_cam_sky++; }
+    if (dif) { ic_cam_dif++; }
     for (k = 0; k < 16; k++) { L->la_vp[k] = L->cam_vp[k]; }
     if (!icm_inv(VPi, L->cam_vp)) { return; }
     for (i = 0; i < sp; i++) {
@@ -324,7 +374,7 @@ static void ic_cam_attach_x(ip_list_t *L)
     for (x = 0; x < nt && L->cam_nx < IC_NX; x++) {
         unsigned nk = 0;
         double inv[16];
-        if (cnt[x] < 32u || !ic_major_mvp(L, tg[x], L->nops, L->cam_xvp[L->cam_nx])) { continue; }
+        if (cnt[x] < 32u || !ic_major_mvp(L, tg[x], L->nops, L->cam_xvp[L->cam_nx], NULL, NULL, NULL)) { continue; }
         if (!icm_inv(inv, L->cam_xvp[L->cam_nx])) { continue; }
         for (i = 0; i < L->nops; i++) {
             ip_op_t *o = &L->ops[i];
@@ -354,15 +404,45 @@ int ic_tick_cam(const ip_list_t *X, const ip_list_t *Y, ID3D11RenderTargetView *
 
 /* W628 (#172): Kamera-Schritt X -> Y der Kamera, mit der Draw o (Liste Y) gezeichnet ist: Weltkamera (law 1) oder Kamera
  * seines Ziels (xc, R5/R8: Lock-On-Kamera, Lichtkamera). 0 = Draw ohne Kamera bzw. Kamera in X nicht vorhanden. */
-int ic_op_step(const ip_list_t *X, const ip_list_t *Y, const ip_op_t *o, double D[16])
+static int ic_x_step(const ip_list_t *X, const ip_list_t *Y, unsigned x, double D[16]) /* Nebenkamera x von Y, Schritt X -> Y */
 {
     double Xi[16];
-    unsigned x, y;
-    if (o->law == 1u) { return ic_tick_cam(X, Y, NULL, D); }
-    if (!o->xc || (x = o->xc - 1u) >= Y->cam_nx) { return 0; }
+    unsigned y;
     for (y = 0; y < X->cam_nx && X->cam_xtk[y] != Y->cam_xtk[x]; y++) {}
     if (y == X->cam_nx || !icm_inv(Xi, X->cam_xvp[y])) { return 0; }
     icm_mul(D, Xi, Y->cam_xvp[x]);
+    return 1;
+}
+int ic_op_step(const ip_list_t *X, const ip_list_t *Y, const ip_op_t *o, double D[16])
+{
+    if (o->law == 1u) { return ic_tick_cam(X, Y, NULL, D); }
+    if (!o->xc || o->xc - 1u >= Y->cam_nx) { return 0; }
+    return ic_x_step(X, Y, o->xc - 1u, D);
+}
+
+/* W718: Welche Kameras des Paars X -> Y gelten (gleiche Bedingungen wie ic_op_step), einmal je Paar statt je Draw: die
+ * Schnitt-Zaehlung (ip_match, icm_cut_note) fragt fuer jeden zuordenbaren Draw nur noch ab, ob seine Kamera in beiden Listen da
+ * ist (ic_op_cam) - keine Matrix-Inversion je Draw im Swap-Pfad. */
+void ic_pair_cam(const ip_list_t *X, const ip_list_t *Y, ic_pair_cam_t *pc)
+{
+    unsigned x;
+    memset(pc, 0, sizeof *pc);
+    pc->w = (unsigned char)(ic_tick_cam(X, Y, NULL, pc->wE) && icm_inv(pc->wDi, pc->wE));
+    for (x = 0; x < Y->cam_nx && x < IC_NX; x++) {
+        pc->x[x] = (unsigned char)(ic_x_step(X, Y, x, pc->xE[x]) && icm_inv(pc->xDi[x], pc->xE[x]));
+    }
+}
+int ic_op_cam(const ic_pair_cam_t *pc, const ip_list_t *Y, const ip_op_t *o)
+{
+    if (o->law == 1u) { return pc->w; }
+    return o->xc && o->xc - 1u < Y->cam_nx && o->xc - 1u < IC_NX ? pc->x[o->xc - 1u] : 0;
+}
+/* W721: Kamera-Schritte der Kamera von Draw o (wie ic_op_step, aus ic_pair_cam): E1 = N-1 -> N, Di = N -> N-1. 0 = keine. */
+int ic_op_steps(const ic_pair_cam_t *pc, const ip_list_t *Y, const ip_op_t *o, const double **E1, const double **Di)
+{
+    if (!ic_op_cam(pc, Y, o)) { return 0; }
+    if (o->law == 1u) { *E1 = pc->wE; *Di = pc->wDi; }
+    else { *E1 = pc->xE[o->xc - 1u]; *Di = pc->xDi[o->xc - 1u]; }
     return 1;
 }
 
@@ -415,6 +495,15 @@ void ic_frame_cam(int ctx, const ip_list_t *B, double K[16])
     else { memcpy(K, B->cam_ok ? B->cam_vp : B->la_vp, 16 * sizeof(double)); }
 }
 
+void ic_frame_view(int ctx, const ip_list_t *B, double V[16])
+{
+    const ic_rep_t *R = &ic_rep[ctx ? 1 : 0];
+    double K[16];
+    ic_frame_cam(ctx, B, K);
+    if (R->con) { icm_mul(V, K, R->C); }
+    else { memcpy(V, K, sizeof K); }
+}
+
 /* W656: Sicht-Korrektur C dieser Wiedergabe in double (ip_la_prep, nach ic_prep); NULL = keine. ic_mats multipliziert sie in
  * derselben double-Kette wie D/E an die Spielmatrix (eine Rundung je Zeichenmatrix). */
 void ic_set_corr(int ctx, const double C[16])
@@ -456,7 +545,10 @@ static int ic_mats0(int ctx, const ip_list_t *B, unsigned i, int lerp, const dou
     } else {
         return 0;
     }
-    if (lerp) { *X0 = D; *X1 = E; return 1; }
+    if (lerp) {
+        if (o->kfix) { return 0; } /* W721: R1-Bahn kreuzte die Augenebene -> Paarung im Kameraraum (lerp der Matrizen wie gezeichnet) */
+        *X0 = D; *X1 = E; return 1;
+    }
     if (o->why == IP_W_STATIC) { return 0; }
     if (o->kfix) { return 0; } /* W628 am Auge fest, W675 Weltlage deckte Inhalt hinter dem Auge auf -> R2 im Kameraraum */
     *X0 = D;
@@ -560,6 +652,7 @@ static void ic_radar_eye(int ctx, const ip_list_t *B, const ip_list_t *A, unsign
     const double *X0, *X1;
     float cn[4][4], ca[4][4], ct[4][4], c1[4];
     int q, j;
+    unsigned cwm = 15u;
     if (!o->cls || o->kind != IP_DRAW) { return; }
     (void)ic_mats0(ctx, B, i, lerp, &X0, &X1);
     for (q = 0; q < 4; q++) {
@@ -571,12 +664,16 @@ static void ic_radar_eye(int ctx, const ip_list_t *B, const ip_list_t *A, unsign
     if (!icm_eye_reveal((const float (*)[4])cn, a ? (const float (*)[4])ca : NULL, (const float (*)[4])ct)) { return; }
     (*hit)++;
     if (InterlockedIncrement(&ic_eye_ln) <= (g_cfg.interp_diag >= 1 ? 2000 : 6)) { /* DIAG interp_diag: alle Treffer */
-        HLOG_I("INTERP auge: f=%u i=%u art=%s erg=%s why=%s n=%u/%d topo=%u fx=%u law=%u wlc=%u kfix=%u eye=%u bs=%d bb=%d t=%.2f "
-               "w_tick=%.2f,%.2f,%.2f,%.2f w_vor=%.2f,%.2f,%.2f,%.2f w_bild=%.2f,%.2f,%.2f,%.2f",
-               B->frame, i, ic_kind_name[kind], rn[res], pr_why(o->why), o->nv, a ? (int)a->nv : -1, o->topo, o->fxk, o->law, o->wlc,
-               o->kfix, o->eye, o->bs != NULL, o->rtv == g_rtv, t, cn[0][3], cn[1][3], cn[2][3], cn[3][3],
-               a ? ca[0][3] : 0.0f, a ? ca[1][3] : 0.0f, a ? ca[2][3] : 0.0f, a ? ca[3][3] : 0.0f,
-               ct[0][3], ct[1][3], ct[2][3], ct[3][3]);
+        /* W721: Kriterium ist Clip-z (Nahebene): z der 4 Bezuege in Tick-Bild/Vortick/Zwischenbild, dazu w und Bildlage (NDC) des
+         * ersten Bezugs im Zwischenbild und die Farbmaske (0 = schreibt keine Farbe, z. B. Sichtprobe) - sichtbar/gross? */
+        const float w0 = ct[0][3];
+        if (o->bs) { D3D11_BLEND_DESC bd; ID3D11BlendState_GetDesc(o->bs, &bd); cwm = bd.RenderTarget[0].RenderTargetWriteMask; }
+        HLOG_I("INTERP auge: f=%u i=%u art=%s erg=%s why=%s n=%u/%d topo=%u law=%u wlc=%u kfix=%u eye=%u cwm=%u t=%.2f "
+               "z_tick=%.2f,%.2f,%.2f,%.2f z_vor=%.2f,%.2f,%.2f,%.2f z_bild=%.2f,%.2f,%.2f,%.2f w_bild=%.2f ndc=%.1f,%.1f",
+               B->frame, i, ic_kind_name[kind], rn[res], pr_why(o->why), o->nv, a ? (int)a->nv : -1, o->topo, o->law, o->wlc,
+               o->kfix, o->eye, cwm, t, cn[0][2], cn[1][2], cn[2][2], cn[3][2],
+               a ? ca[0][2] : 0.0f, a ? ca[1][2] : 0.0f, a ? ca[2][2] : 0.0f, a ? ca[3][2] : 0.0f,
+               ct[0][2], ct[1][2], ct[2][2], ct[3][2], w0, w0 > 1e-6f ? ct[0][0] / w0 : 0.0f, w0 > 1e-6f ? ct[0][1] / w0 : 0.0f);
     }
 }
 

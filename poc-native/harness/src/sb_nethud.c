@@ -18,6 +18,7 @@
 #include "loc_aim.h" /* W613 */
 #include "loc_assist.h" /* W440 LOC-LOBBY-MODES */
 #include "loc_solo.h" /* W555 SOLO-MODE */
+#include "loc_bot.h" /* W662 BOT-SOLO */
 #include <stdlib.h>
 #include <wchar.h>
 
@@ -31,7 +32,7 @@ static int nh_init, nh_pos;
 static char nh_save_path[600];
 
 /* Textzeilen (Abtast-Thread -> Render) */
-#define NH_ROWS 16
+#define NH_ROWS 18 /* W707: + Leitung (und Hinweis bei schlechter Leitung) */
 #define NH_COLS 64
 #define NH_C_WARN OVS_C_WARN
 typedef struct {
@@ -138,6 +139,17 @@ static void nh_add(nh_text_t *x, int warn, const wchar_t *fmt, ...)
     x->n++;
 }
 
+/* W662 BOT-SOLO: Zeile "Bots: N, Kosten p95, festgefahren n" (nur Zahlen, nur mit aktiven Bots) */
+static void nh_bots(nh_text_t *x)
+{
+    int n = 0, st = 0;
+    double p95 = 0.0;
+    wchar_t f[96];
+    if (!loc_bot_hud(&n, &p95, &st)) return;
+    nh_lw("ovl.nh_bots", f, 96);
+    nh_add(x, st > 0, f, n, p95, st);
+}
+
 /* W395: Relayname gross (ASCII, hoechstens 8 Zeichen), z. B. "eu" -> "EU" */
 static void nh_up(const char *s, wchar_t *o, int cap)
 {
@@ -209,6 +221,7 @@ static void nh_sample(void)
     if (loc_solo_active() || loc_solo_lobby_hint()) { /* W555 SOLO-MODE: allein (Lobby bzw. Solo-Match) - keine Netzzeilen */
         nh_lw("ovl.nh_solo", f, 96);
         nh_add(&x, 0, L"%s", f);
+        nh_bots(&x); /* W662 */
     } else if (!have_net) {
         nh_lw("ovl.nh_offline", f, 96);
         nh_add(&x, 0, L"%s", f);
@@ -222,6 +235,7 @@ static void nh_sample(void)
         }
         nh_lw("ovl.nh_route", f, 96);
         nh_add(&x, 0, f, a, peers);
+        nh_bots(&x); /* W662: Bots im LAN */
         if (nt.tun && nt.up > 0 && nt.nalt > 0) { /* W395: alle gemessenen Wege mit RTT, * = aktiv */
             wchar_t lst[64], one[24], dn[16];
             int k, o = 0;
@@ -249,6 +263,21 @@ static void nh_sample(void)
             nh_lw("ovl.nh_loss", f, 96);
             nh_add(&x, nt.loss_in >= 20 || nt.loss_out >= 20, f, nt.loss_in / 10, nt.loss_in % 10, nt.loss_out / 10,
                    nt.loss_out % 10);
+            if (nt.lq_grade >= 0) { /* W707 NET-POLISH: Bewertung der Leitung, Aussetzer dieses Matches; bei "schlecht" der
+                                     * Hinweis, dass das Hakeln von der Leitung kommt (Spieler/Support) */
+                nh_lw(nt.lq_grade == 2 ? "ovl.nh_lq_poor" : nt.lq_grade == 1 ? "ovl.nh_lq_unst" : "ovl.nh_lq_good", a, 48);
+                if (nt.lq_out_n > 0) {
+                    nh_lw("ovl.nh_lq_out", f, 96);
+                    nh_add(&x, nt.lq_grade == 2, f, a, nt.lq_out_n, nt.lq_out_max_ms / 1000u, (nt.lq_out_max_ms / 100u) % 10u);
+                } else {
+                    nh_lw("ovl.nh_line", f, 96);
+                    nh_add(&x, nt.lq_grade == 2, f, a);
+                }
+                if (nt.lq_grade == 2) {
+                    nh_lw("ovl.nh_lq_hint", f, 96);
+                    nh_add(&x, 1, L"%s", f);
+                }
+            }
         } else if (rb.rtt_ms > 0) {
             nh_lw("ovl.nh_ping1", f, 96);
             nh_add(&x, rb.rtt_ms > 150, f, rb.rtt_ms);
@@ -269,7 +298,7 @@ static void nh_sample(void)
             nh_add(&x, 0, f, r);
         }
         if (have_rb) { /* W447 LOC-NET-AUTO: Netzmodus und Profil der Mission (mit Grund) */
-            const char *k = rb.net_mode == 2 ? "ovl.nh_nm_ls" : rb.prof == RBN_PROF_AUTO_LS ? "ovl.nh_auto_ls" /* W562 */ :
+            const char *k = loc_rb_off() ? "ovl.nh_nm_rboff" /* W729 */ : rb.net_mode == 2 ? "ovl.nh_nm_ls" : rb.prof == RBN_PROF_AUTO_LS ? "ovl.nh_auto_ls" /* W562 */ :
                             rb.prof == 1 ? "ovl.nh_auto_direct" :
                             rb.prof == 2 ? "ovl.nh_auto_rb" : rb.prof == 0 ? (rb.net_mode == 0 ? "ovl.nh_auto_fixed" : "ovl.nh_nm_rb") :
                             rb.net_mode == 0 ? "ovl.nh_auto_wait" : "ovl.nh_nm_rb";

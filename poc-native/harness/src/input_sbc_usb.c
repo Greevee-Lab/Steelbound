@@ -21,6 +21,14 @@ struct sbc_usb_dev {
     WINUSB_INTERFACE_HANDLE wh;
     UCHAR pipe_in;   /* Interrupt-IN (Report lesen) */
     UCHAR pipe_out;  /* Interrupt-OUT (LEDs) */
+    /* SBC bridge (Linux/Wine): reports arrive over UDP from the Linux helper
+     * tools/linux/sbc-bridge.py instead of WinUSB (bridge = 1). */
+    int bridge;
+    UINT_PTR sock;            /* SOCKET (ws2_32 loaded on demand) */
+    uint8_t last[SBC_USB_RAW_MAX];
+    unsigned last_len;
+    ULONGLONG hello_ms;       /* last keepalive sent to the helper */
+    ULONGLONG rx_ms;          /* last valid datagram from the helper */
 };
 
 const char *sbc_usb_strerror(int err)
@@ -277,6 +285,354 @@ static int path_matches_sbc(const char *path)
     return vid && pid;
 }
 
+/* ---- SBC bridge: original controller under Linux/Wine ----
+ * Community contribution by galacticlemonade (GPL-3.0-or-later), unofficial.
+ * Wine's winusb.dll is a stub (every WinUsb_* call fails), so the controller can
+ * never be opened through WinUSB there. Instead the Linux helper
+ * poc-native/tools/linux/sbc-bridge.py reads the device with libusb and passes
+ * the reports unchanged over UDP on loopback. Decoding, calibration and LEDs stay
+ * exactly the WinUSB path (all 56 controls).
+ *
+ * Protocol (datagrams, each "SBC1" + type byte + payload):
+ *   game -> helper: 'H'            hello/keepalive (>= 1/s), answered with 'I', 'W' or 'N'
+ *                   'O' + 22 bytes OUT report (LEDs), unchanged
+ *   helper -> game: 'I' + n bytes  raw IN report (2 <= n <= 32), on every change
+ *                                  and as the answer to 'H'
+ *                   'W'            controller open, no report yet (it only reports
+ *                                  changes) - like WinUSB: open, quiet
+ *                   'N'            helper running, no controller plugged in
+ *
+ * Switch: environment variable STEELBOUND_SBC_BRIDGE
+ *   unset          -> on under Wine (127.0.0.1:47321), off on Windows
+ *   0 / off        -> off (WinUSB only)
+ *   1 / on         -> on, default target
+ *   <port> or 127.x.y.z:<port> -> on, this loopback target
+ *   anything else  -> refused: bridge off (no remote targets)
+ * The socket is a UDP socket connected to that loopback target: recv() only sees
+ * datagrams from the helper's address, nothing listens on any interface. ws2_32
+ * is loaded on demand from System32 only (the shipped launcher must not gain an
+ * import for it). Windows without the variable never touches this code path. */
+#define SBC_BRIDGE_OPEN_MS 80     /* answer deadline when opening (local: < 10 ms) */
+#define SBC_BRIDGE_POLL_MS 100    /* like the WinUSB IN pipe */
+#define SBC_BRIDGE_HELLO_MS 1000  /* keepalive interval */
+#define SBC_BRIDGE_DEAD_MS 3500   /* quiet this long -> helper gone (IO) */
+
+typedef UINT_PTR sbc_sock_t;
+#define SBC_SOCK_BAD ((sbc_sock_t)~(UINT_PTR)0)
+
+typedef struct {
+    int (WINAPI *startup)(WORD, void *);
+    sbc_sock_t (WINAPI *socket_)(int, int, int);
+    int (WINAPI *connect_)(sbc_sock_t, const void *, int);
+    int (WINAPI *send_)(sbc_sock_t, const char *, int, int);
+    int (WINAPI *recv_)(sbc_sock_t, char *, int, int);
+    int (WINAPI *setsockopt_)(sbc_sock_t, int, int, const char *, int);
+    int (WINAPI *closesocket_)(sbc_sock_t);
+    int (WINAPI *lasterror)(void);
+} sbc_ws_t;
+
+static sbc_ws_t g_ws;
+static INIT_ONCE g_ws_once = INIT_ONCE_STATIC_INIT;
+static int g_ws_ok;
+
+/* Bridge state for the diagnostic line (written by the reader thread, read by log/F11). */
+enum {
+    SBC_BST_IDLE = 0,   /* not tried yet */
+    SBC_BST_NO_WS,      /* ws2_32 not available */
+    SBC_BST_NO_ANSWER,  /* no answer from the helper (not running?) */
+    SBC_BST_NO_CTRL,    /* helper answered: no controller plugged in */
+    SBC_BST_CONNECTED,  /* open (report or 'W') */
+    SBC_BST_CLOSED      /* was open, closed again (unplugged/helper gone) */
+};
+static volatile LONG g_br_state;
+static volatile LONG g_br_opens;
+
+static BOOL CALLBACK ws_load(PINIT_ONCE once, PVOID param, PVOID *ctx)
+{
+    /* System32 only: no DLL planting from the program or current directory. */
+    HMODULE m = LoadLibraryExA("ws2_32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    unsigned char wsa[512]; /* WSADATA (400 bytes on Win32), without winsock2.h */
+    (void)once; (void)param; (void)ctx;
+    if (!m) {
+        return TRUE;
+    }
+    g_ws.startup = (int (WINAPI *)(WORD, void *))(void *)GetProcAddress(m, "WSAStartup");
+    g_ws.socket_ = (sbc_sock_t (WINAPI *)(int, int, int))(void *)GetProcAddress(m, "socket");
+    g_ws.connect_ = (int (WINAPI *)(sbc_sock_t, const void *, int))(void *)GetProcAddress(m, "connect");
+    g_ws.send_ = (int (WINAPI *)(sbc_sock_t, const char *, int, int))(void *)GetProcAddress(m, "send");
+    g_ws.recv_ = (int (WINAPI *)(sbc_sock_t, char *, int, int))(void *)GetProcAddress(m, "recv");
+    g_ws.setsockopt_ = (int (WINAPI *)(sbc_sock_t, int, int, const char *, int))(void *)GetProcAddress(m, "setsockopt");
+    g_ws.closesocket_ = (int (WINAPI *)(sbc_sock_t))(void *)GetProcAddress(m, "closesocket");
+    g_ws.lasterror = (int (WINAPI *)(void))(void *)GetProcAddress(m, "WSAGetLastError");
+    if (g_ws.startup && g_ws.socket_ && g_ws.connect_ && g_ws.send_ && g_ws.recv_ &&
+        g_ws.setsockopt_ && g_ws.closesocket_ && g_ws.lasterror &&
+        g_ws.startup(MAKEWORD(2, 2), wsa) == 0) {
+        g_ws_ok = 1;
+    }
+    return TRUE;
+}
+
+static int running_under_wine(void)
+{
+    HMODULE nt = GetModuleHandleA("ntdll.dll");
+    return nt && GetProcAddress(nt, "wine_get_version") != NULL;
+}
+
+int sbc_bridge_target_parse(const char *v, int under_wine, uint32_t *ip, unsigned *port)
+{
+    unsigned a, b, c, d, p;
+    char extra;
+    if (!ip || !port) {
+        return SBC_BRIDGE_OFF;
+    }
+    *ip = 0x7F000001u; /* 127.0.0.1 */
+    *port = SBC_BRIDGE_PORT;
+    if (!v) {
+        return under_wine ? SBC_BRIDGE_AUTO : SBC_BRIDGE_OFF;
+    }
+    if (strcmp(v, "0") == 0 || _stricmp(v, "off") == 0) {
+        return SBC_BRIDGE_OFF;
+    }
+    if (strcmp(v, "1") == 0 || _stricmp(v, "on") == 0) {
+        return SBC_BRIDGE_FORCED;
+    }
+    /* %c catches trailing garbage ("5000x", "127.0.0.1:5000/x"). */
+    if (sscanf_s(v, "%u.%u.%u.%u:%u%c", &a, &b, &c, &d, &p, &extra, 1) == 5) {
+        if (a != 127 || b > 255 || c > 255 || d > 255 || p == 0 || p > 65535) {
+            return SBC_BRIDGE_REFUSED; /* loopback only */
+        }
+        *ip = (a << 24) | (b << 16) | (c << 8) | d;
+        *port = p;
+        return SBC_BRIDGE_FORCED;
+    }
+    if (strchr(v, '.') == NULL && strchr(v, ':') == NULL &&
+        sscanf_s(v, "%u%c", &p, &extra, 1) == 1 && p > 0 && p <= 65535) {
+        *port = p;
+        return SBC_BRIDGE_FORCED;
+    }
+    return SBC_BRIDGE_REFUSED;
+}
+
+/* SBC_BRIDGE_* for this process; *ip in host byte order. */
+static int bridge_target(uint32_t *ip, unsigned *port)
+{
+    char v[64];
+    DWORD n = GetEnvironmentVariableA("STEELBOUND_SBC_BRIDGE", v, sizeof v);
+    if (n >= sizeof v) {
+        sbc_bridge_target_parse(NULL, 0, ip, port); /* defaults */
+        return SBC_BRIDGE_REFUSED;                   /* too long: not a valid value */
+    }
+    return sbc_bridge_target_parse(n ? v : NULL, running_under_wine(), ip, port);
+}
+
+int sbc_bridge_build(char type, const uint8_t *data, unsigned len, uint8_t *pkt, unsigned cap)
+{
+    if (!pkt || len > SBC_USB_RAW_MAX || (len && !data) || cap < 5u + len) {
+        return SBC_ERR_ARG;
+    }
+    memcpy(pkt, "SBC1", 4);
+    pkt[4] = (uint8_t)type;
+    if (len) {
+        memcpy(pkt + 5, data, len);
+    }
+    return (int)(5u + len);
+}
+
+int sbc_bridge_parse(const uint8_t *pkt, int n, uint8_t last[SBC_USB_RAW_MAX], unsigned *last_len)
+{
+    if (!pkt || !last || !last_len || n < 5 || memcmp(pkt, "SBC1", 4) != 0) {
+        return SBC_ERR_TIMEOUT; /* foreign datagram: ignore */
+    }
+    switch (pkt[4]) {
+    case 'N':
+        return n == 5 ? SBC_ERR_NODEVICE : SBC_ERR_TIMEOUT;
+    case 'W':
+        return n == 5 ? SBC_BRIDGE_PKT_WAIT : SBC_ERR_TIMEOUT;
+    case 'I':
+        /* At least the 2-byte report header (ID + length), at most one packet. */
+        if (n - 5 < 2 || n - 5 > SBC_USB_RAW_MAX) {
+            return SBC_ERR_TIMEOUT;
+        }
+        memset(last, 0, SBC_USB_RAW_MAX);
+        memcpy(last, pkt + 5, (size_t)(n - 5));
+        *last_len = (unsigned)(n - 5);
+        return SBC_OK;
+    default:
+        return SBC_ERR_TIMEOUT; /* unknown type (or our own 'H'/'O' echoed): ignore */
+    }
+}
+
+int sbc_bridge_active(void)
+{
+    return InterlockedCompareExchange(&g_br_state, 0, 0) == SBC_BST_CONNECTED;
+}
+
+void sbc_bridge_diag(char *out, unsigned cap)
+{
+    static const char *const st_txt[] = {
+        "not tried yet", "ws2_32 unavailable", "no answer (helper not running?)",
+        "helper running, no controller", "connected", "closed (searching)"
+    };
+    uint32_t ip;
+    unsigned port;
+    LONG st;
+    int mode;
+    if (!out || !cap) {
+        return;
+    }
+    mode = bridge_target(&ip, &port);
+    st = InterlockedCompareExchange(&g_br_state, 0, 0);
+    if (st < 0 || st > SBC_BST_CLOSED) {
+        st = SBC_BST_IDLE;
+    }
+    if (mode == SBC_BRIDGE_OFF) {
+        _snprintf_s(out, cap, _TRUNCATE, "bridge=off");
+    } else if (mode == SBC_BRIDGE_REFUSED) {
+        /* Value deliberately not echoed (could be a non-loopback address). */
+        _snprintf_s(out, cap, _TRUNCATE,
+                    "bridge=refused (STEELBOUND_SBC_BRIDGE is not 0/1/port/127.x.y.z:port)");
+    } else {
+        _snprintf_s(out, cap, _TRUNCATE, "bridge=%s target=%u.%u.%u.%u:%u state=%s opens=%ld",
+                    mode == SBC_BRIDGE_AUTO ? "auto (wine)" : "on (STEELBOUND_SBC_BRIDGE)",
+                    (unsigned)(ip >> 24), (unsigned)((ip >> 16) & 0xFF),
+                    (unsigned)((ip >> 8) & 0xFF), (unsigned)(ip & 0xFF), port,
+                    st_txt[st], (long)InterlockedCompareExchange(&g_br_opens, 0, 0));
+    }
+}
+
+static int bridge_send(sbc_usb_dev_t *dev, char type, const uint8_t *data, unsigned len)
+{
+    uint8_t pkt[5 + SBC_USB_RAW_MAX];
+    int n = sbc_bridge_build(type, data, len, pkt, (unsigned)sizeof pkt);
+    if (n < 0) {
+        return n;
+    }
+    return g_ws.send_(dev->sock, (const char *)pkt, n, 0) == n ? SBC_OK : SBC_ERR_IO;
+}
+
+/* Fetch one datagram (deadline = SO_RCVTIMEO). SBC_OK = 'I' (in dev->last),
+ * SBC_BRIDGE_PKT_WAIT = 'W', SBC_ERR_NODEVICE = 'N', SBC_ERR_TIMEOUT (nothing or
+ * ignored), SBC_ERR_IO (helper gone: ICMP port unreachable -> WSAECONNRESET). */
+static int bridge_recv(sbc_usb_dev_t *dev)
+{
+    char pkt[64];
+    int rc, n = g_ws.recv_(dev->sock, pkt, sizeof pkt, 0);
+    if (n < 0) {
+        int e = g_ws.lasterror();
+        if (e == 10060 /* WSAETIMEDOUT */ || e == 10040 /* WSAEMSGSIZE: oversized, dropped */) {
+            return SBC_ERR_TIMEOUT;
+        }
+        return SBC_ERR_IO;
+    }
+    rc = sbc_bridge_parse((const uint8_t *)pkt, n, dev->last, &dev->last_len);
+    if (rc != SBC_ERR_TIMEOUT) {
+        dev->rx_ms = GetTickCount64();
+    }
+    return rc;
+}
+
+static void bridge_set_timeout(sbc_usb_dev_t *dev, DWORD ms)
+{
+    g_ws.setsockopt_(dev->sock, 0xFFFF /* SOL_SOCKET */, 0x1006 /* SO_RCVTIMEO */,
+                     (const char *)&ms, sizeof ms);
+}
+
+/* SBC_OK + *out, or SBC_ERR_NODEVICE (no helper / no controller). */
+static int bridge_open(uint32_t ip, unsigned port, sbc_usb_dev_t **out)
+{
+    struct {
+        uint16_t family;
+        uint8_t port[2];
+        uint8_t addr[4];
+        uint8_t zero[8];
+    } sa; /* sockaddr_in */
+    sbc_usb_dev_t *dev;
+    ULONGLONG t0;
+    int rc = SBC_ERR_NODEVICE;
+
+    if ((ip >> 24) != 127) {
+        return SBC_ERR_NODEVICE; /* loopback only (sbc_bridge_target_parse ensures it) */
+    }
+    InitOnceExecuteOnce(&g_ws_once, ws_load, NULL, NULL);
+    if (!g_ws_ok) {
+        InterlockedExchange(&g_br_state, SBC_BST_NO_WS);
+        return SBC_ERR_NODEVICE;
+    }
+    dev = (sbc_usb_dev_t *)calloc(1, sizeof *dev);
+    if (!dev) {
+        return SBC_ERR_NODEVICE;
+    }
+    dev->bridge = 1;
+    dev->sock = g_ws.socket_(2 /* AF_INET */, 2 /* SOCK_DGRAM */, 17 /* IPPROTO_UDP */);
+    if (dev->sock == SBC_SOCK_BAD) {
+        free(dev);
+        InterlockedExchange(&g_br_state, SBC_BST_NO_ANSWER);
+        return SBC_ERR_NODEVICE;
+    }
+    memset(&sa, 0, sizeof sa);
+    sa.family = 2;
+    sa.port[0] = (uint8_t)(port >> 8);
+    sa.port[1] = (uint8_t)port;
+    sa.addr[0] = (uint8_t)(ip >> 24);
+    sa.addr[1] = (uint8_t)(ip >> 16);
+    sa.addr[2] = (uint8_t)(ip >> 8);
+    sa.addr[3] = (uint8_t)ip;
+    if (g_ws.connect_(dev->sock, &sa, sizeof sa) != 0) {
+        g_ws.closesocket_(dev->sock);
+        free(dev);
+        InterlockedExchange(&g_br_state, SBC_BST_NO_ANSWER);
+        return SBC_ERR_NODEVICE;
+    }
+    bridge_set_timeout(dev, SBC_BRIDGE_OPEN_MS);
+    t0 = GetTickCount64();
+    if (bridge_send(dev, 'H', NULL, 0) == SBC_OK) {
+        /* Wait for 'I', 'W' or 'N' until the deadline (skip ignored datagrams). */
+        do {
+            rc = bridge_recv(dev);
+        } while (rc == SBC_ERR_TIMEOUT && GetTickCount64() - t0 < SBC_BRIDGE_OPEN_MS);
+    }
+    if (rc != SBC_OK && rc != SBC_BRIDGE_PKT_WAIT) {
+        g_ws.closesocket_(dev->sock);
+        free(dev);
+        InterlockedExchange(&g_br_state, rc == SBC_ERR_NODEVICE ? SBC_BST_NO_CTRL : SBC_BST_NO_ANSWER);
+        return SBC_ERR_NODEVICE;
+    }
+    dev->hello_ms = t0;
+    bridge_set_timeout(dev, SBC_BRIDGE_POLL_MS);
+    InterlockedExchange(&g_br_state, SBC_BST_CONNECTED);
+    InterlockedIncrement(&g_br_opens);
+    *out = dev;
+    return SBC_OK;
+}
+
+static int bridge_poll_raw(sbc_usb_dev_t *dev, uint8_t raw[SBC_USB_RAW_MAX], unsigned *len)
+{
+    ULONGLONG now = GetTickCount64();
+    int rc;
+    if (now - dev->hello_ms >= SBC_BRIDGE_HELLO_MS) {
+        dev->hello_ms = now;
+        if (bridge_send(dev, 'H', NULL, 0) != SBC_OK) {
+            return SBC_ERR_IO;
+        }
+    }
+    rc = bridge_recv(dev);
+    if (rc == SBC_OK) {
+        memcpy(raw, dev->last, SBC_USB_RAW_MAX);
+        *len = dev->last_len;
+        return SBC_OK;
+    }
+    if (rc == SBC_ERR_NODEVICE) {
+        return SBC_ERR_IO; /* controller unplugged -> the link searches again */
+    }
+    if (rc == SBC_BRIDGE_PKT_WAIT) {
+        return SBC_ERR_TIMEOUT; /* alive, nothing new */
+    }
+    if (rc == SBC_ERR_TIMEOUT && GetTickCount64() - dev->rx_ms > SBC_BRIDGE_DEAD_MS) {
+        return SBC_ERR_IO; /* helper ended */
+    }
+    return rc;
+}
+
 int sbc_usb_open(sbc_usb_dev_t **out)
 {
     HDEVINFO set = INVALID_HANDLE_VALUE;
@@ -289,6 +645,19 @@ int sbc_usb_open(sbc_usb_dev_t **out)
         return SBC_ERR_ARG;
     }
     *out = NULL;
+
+    { /* SBC bridge (Linux/Wine) first; Windows without STEELBOUND_SBC_BRIDGE: SBC_BRIDGE_OFF */
+        uint32_t bip;
+        unsigned bport;
+        int bmode = bridge_target(&bip, &bport);
+        if ((bmode == SBC_BRIDGE_AUTO || bmode == SBC_BRIDGE_FORCED) &&
+            bridge_open(bip, bport, out) == SBC_OK) {
+            return SBC_OK;
+        }
+        if (bmode == SBC_BRIDGE_FORCED) {
+            return SBC_ERR_NODEVICE; /* bridge forced: no WinUSB attempt */
+        }
+    }
 
     set = SetupDiGetClassDevsA(&GUID_DEVINTERFACE_USB_DEVICE, NULL, NULL,
                                DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
@@ -400,6 +769,12 @@ void sbc_usb_close(sbc_usb_dev_t *dev)
     if (!dev) {
         return;
     }
+    if (dev->bridge) {
+        g_ws.closesocket_(dev->sock);
+        free(dev);
+        InterlockedExchange(&g_br_state, SBC_BST_CLOSED);
+        return;
+    }
     if (dev->wh) {
         WinUsb_Free(dev->wh);
     }
@@ -417,6 +792,9 @@ int sbc_usb_poll_raw(sbc_usb_dev_t *dev, uint8_t raw[SBC_USB_RAW_MAX], unsigned 
     }
     *len = 0;
     memset(raw, 0, SBC_USB_RAW_MAX);
+    if (dev->bridge) {
+        return bridge_poll_raw(dev, raw, len);
+    }
     /* W128: Puffer = volle Paketgroesse (32), damit ein laengeres Paket
      * keinen Ueberlauf-Fehler erzeugt; Header prueft der Aufrufer. */
     if (!WinUsb_ReadPipe(dev->wh, dev->pipe_in, raw, SBC_USB_RAW_MAX, &got, NULL)) {
@@ -439,6 +817,12 @@ int sbc_usb_get_report(sbc_usb_dev_t *dev, uint8_t raw[SBC_USB_RAW_MAX], unsigne
     }
     *len = 0;
     memset(raw, 0, SBC_USB_RAW_MAX);
+    if (dev->bridge) {
+        /* The helper sends the state on every change anyway: return the last one. */
+        memcpy(raw, dev->last, SBC_USB_RAW_MAX);
+        *len = dev->last_len;
+        return dev->last_len ? SBC_OK : SBC_ERR_IO;
+    }
     sp.RequestType = 0xA1; /* IN | Klasse | Interface */
     sp.Request = 0x01;     /* GET_REPORT */
     sp.Value = 0x0100;     /* Input-Report, ID 0 */
@@ -477,6 +861,9 @@ int sbc_usb_set_leds(sbc_usb_dev_t *dev, const sbc_leds_t *leds)
         return SBC_ERR_ARG;
     }
     sbc_usb_build_led_report(leds, out);
+    if (dev->bridge) {
+        return bridge_send(dev, 'O', out, sizeof out);
+    }
     if (!WinUsb_WritePipe(dev->wh, dev->pipe_out, out, sizeof out, &sent, NULL)) {
         return SBC_ERR_IO;
     }
@@ -491,6 +878,9 @@ int sbc_usb_send_out_raw(sbc_usb_dev_t *dev, const uint8_t out[SBC_USB_OUT_LEN])
         return SBC_ERR_ARG;
     }
     memcpy(buf, out, sizeof buf);
+    if (dev->bridge) {
+        return bridge_send(dev, 'O', buf, sizeof buf);
+    }
     if (!WinUsb_WritePipe(dev->wh, dev->pipe_out, buf, sizeof buf, &sent, NULL)) {
         return SBC_ERR_IO;
     }

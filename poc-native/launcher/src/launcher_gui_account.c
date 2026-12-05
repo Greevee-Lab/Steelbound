@@ -850,7 +850,7 @@ int acc_visible(int id, int page)
         return -1;
     }
     if (id == ID_LOC_MP_ACC) { /* W418: Karte Multiplayer auf LoC > Spielen; W629: einziger Knopf, solange kein Konto */
-        return g_game == LGAME_LOC && page == P_PLAY && !g_upd_ask && mp_card_acc_btn();
+        return g_game == LGAME_LOC && page == P_PLAY && !g_upd_ask && !dg_card_shown() && mp_card_acc_btn(); /* W720 */
     }
     if (g_game != LGAME_LOC || page != P_LNET) { /* W397: Multiplayer statt Erweitert */
         return 0;
@@ -2270,6 +2270,7 @@ int loctab_command(int id, int code)
     case ID_LNET_NETREP: /* W496: anonyme Netzwerkstatistik */
     case ID_LNET_MENUBG: /* W518b: Menue-Hintergrundebene */
     case ID_LNET_MENUOV: /* W541: Hauptmenue-Uebersicht */
+    case ID_LNET_NETWARN: /* W726: Netz-Hinweis im Spiel */
     case ID_LNET_CHATBAR: /* W508: Chat in den Seitenbalken */
     case ID_LNET_HOSTMIG: /* W520 */
     case ID_LNET_AUTOHOST:
@@ -2511,9 +2512,9 @@ void paint_loc_play(void)
          * Status). W635: ohne Sprungknoepfe - "Change" der Zeile fuehrt hin */
         char m[700];
         loc_gate_msg(m, sizeof m);
-        label(F_TINY, m, CX0, CY0 + 146, 308, 34, C_WARN);
+        label(F_TINY, m, CX0, CY0 + 146, 308, 34, C_WARN); /* W711: wieder wie vor W662 (VR-Knopf weicht dem Grund) */
     } else if (!lnet_is_default()) { /* W392: unter dem Start (frueher Gegner glaetten): Netzwerk-Testeinstellungen */
-        label(F_TINY, LT(g_loc_rb_on ? "gui.lnet_play_custom" : "gui.lnet_play_lockstep"), CX0, CY0 + 184, 320, 32,
+        label(F_TINY, LT(g_loc_rb_on || g_lnet_rb_off ? "gui.lnet_play_custom" : "gui.lnet_play_lockstep"), CX0, CY0 + 184, 320, 32,
               C_WARN); /* W571: unter dem VR-Knopf */
     }
     /* rechts: W334 Karte "Online (steelnet)" (frueher "Gemeinsam mit Steel Battalion";
@@ -2582,6 +2583,8 @@ void loctab_build(HWND w)
     mk(w, K_BIG, ID_LOC_START_MENU, P_PLAY, CX0 + 280, CY0 + 84, 40, 56, "", 0);
     /* W571 (Nutzer 28.11.): VR wie bei SB als eigener Knopf darunter (SB: 308 x 40 bei CY0 + 146), bei LoC immer grau;
      * 320 breit = Start + Pfeil, 36 hoch, damit die Grundzeile (184) vor der Karte Bereitschaft (216) bleibt */
+    /* W711 BOT-UX (Nutzer 3.12.): der W662-Knopf "Singleplayer with bots" ist wieder weg - Bots nur noch in der
+     * System-Link-Lobby im Spiel (ESC > Bots bzw. Umschalt+F6) */
     mk(w, K_BIG, ID_LOC_VR, P_PLAY, CX0, CY0 + 146, 320, 36, LT("gui.btn_vrstart"), 0);
     if (ctl(ID_LOC_VR)) {
         EnableWindow(ctl(ID_LOC_VR), FALSE);
@@ -2695,6 +2698,7 @@ int loctab_apply_state(const char *name)
     /* W473: Reiter der Netzwerk-Karte, LAN, Chat im Spiel (Standard), nie die Datei */
     g_loc_msn = 0;
     g_loc_mlobby = g_loc_mteam = 1;
+    g_loc_netwarn = 1; /* W726 */
     g_lnet_tab = strcmp(name, "loc_net_chat") == 0 || strcmp(name, "loc_net_chatoff") == 0 ||
                  strcmp(name, "loc_net_lanchat") == 0;
     if (strcmp(name, "loc_net_ls") == 0) g_lnet_tab = 2; /* W577: Reiter Lockstep */
@@ -2739,6 +2743,7 @@ int loctab_apply_state(const char *name)
         strcmp(name, "loc_169") == 0 || /* W414 */
         strcmp(name, "loc_wide") == 0 || strncmp(name, "loc_onl", 7) == 0 || /* W334: loc_onl* wie loc_ok */
         strcmp(name, "loc_netq") == 0 || /* W397 */
+        strcmp(name, "loc_crash") == 0 || strcmp(name, "loc_startfail") == 0 || /* W720 */
         strcmp(name, "loc_hover") == 0 || /* W398 */
         strcmp(name, "loc_adv") == 0 || /* W427 */
         strcmp(name, "loc_solo_menu") == 0 || /* W555b: Launch-Menue offen (Shot P_LNET), Stufe nicht steelnet */

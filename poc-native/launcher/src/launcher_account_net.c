@@ -414,7 +414,7 @@ static const char *lob_array(const char *p, lacc_lobby_t *arr, int cap, int *n, 
     p++;
     for (;;) {
         char obj[600], host[64], mode[16], st[16], kind[16];
-        long long pl = -1, mx = -1;
+        long long pl = -1, mx = -1, bt = 0;
         int depth = 0, instr = 0;
         size_t k;
         while (*p == ' ' || *p == ',' || *p == '\r' || *p == '\n' || *p == '\t') p++;
@@ -443,6 +443,7 @@ static const char *lob_array(const char *p, lacc_lobby_t *arr, int cap, int *n, 
             lacc_js_str(obj, "kind", kind, sizeof kind);
             lacc_js_int(obj, "players", &pl);
             lacc_js_int(obj, "max_players", &mx);
+            if (!lacc_js_int(obj, "bots", &bt) || bt < 0 || bt > 9) bt = 0; /* W689: optional, sonst 0 */
             if (host[0] && pl >= 0 && pl <= 64 && mx >= 1 && mx <= 64 && pl <= mx) {
                 lacc_lobby_t *e = &arr[(*n)++];
                 for (k = 0; host[k] && k + 1 < sizeof e->host; k++) {
@@ -455,6 +456,7 @@ static const char *lob_array(const char *p, lacc_lobby_t *arr, int cap, int *n, 
                 e->chat = strcmp(kind, "chat") == 0;
                 e->players = (int)pl;
                 e->max_players = (int)mx;
+                e->bots = (int)(pl + bt > mx ? mx - pl : bt); /* nie mehr Plaetze als vorhanden */
             } else if (*n >= cap) {
                 (*more)++;
             }
@@ -488,6 +490,8 @@ int lacc_lobbies_parse(const char *body, lacc_lobbies_t *o)
     }
     if (p) {
         const char *le = lob_array(p, o->lv, LACC_LIVE_MAX, &o->nlive, &more);
+        int i;
+        for (i = 0; i < o->nlive; i++) o->lv[i].bots = 0; /* W689: nie Bots in Xbox-Live-Sessions */
         if (!le) {
             o->nlive = 0; /* kaputte Live-Gruppe: System-Link-Liste bleibt gueltig */
         } else {

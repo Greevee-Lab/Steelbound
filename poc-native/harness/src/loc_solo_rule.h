@@ -31,6 +31,24 @@ static __inline int lsolo_begin_ok(int sw_on, unsigned mode_byte, int has_lobby,
     return sw_on && mode_byte == LSOLO_MODE_SYSLINK && !has_lobby && !is_live && participants == 1;
 }
 
+/* W711 BOT-UX: Bots zaehlen als Teilnehmer ihrer Seite (eine Regel fuer BEGIN und Lobby-Abbruch, offline/LAN und System
+ * Link ueber steelnet, allein oder mit Menschen). Gezaehlt werden nur Bots, die beim Missionsstart einen Platz bekaemen
+ * (loc_bot_seats). BEGIN: Gegenseite = Originalwert + Bots der Gegenseite (Modus != 1), alle = Originalwert + alle Bots
+ * (Modus 1). Nur System Link (Byte [0x72799C] == 2); Kampagne/Live Free Mission haben keine Bots. */
+static __inline int lsolo_count_bots(unsigned mode_byte, int orig, int bots)
+{
+    if (mode_byte != LSOLO_MODE_SYSLINK || bots <= 0) return orig;
+    return orig + bots;
+}
+
+/* W711: Lobby-Abbruch (0x51, Gegenseite leer bzw. Modus 1 < 2) entfaellt, solange Bots die Mindestzahl halten: Modus != 1
+ * mindestens ein Bot auf der Gegenseite, Modus 1 mindestens ein Bot (der eigene Platz zaehlt immer). */
+static __inline int lsolo_cancel_bots_hold(unsigned mode_byte, unsigned rule_mode, int bots_other, int bots_all)
+{
+    if (mode_byte != LSOLO_MODE_SYSLINK) return 0;
+    return rule_mode == 1u ? bots_all >= 1 : bots_other >= 1;
+}
+
 /* Genau ein Teilnehmer in der Mission, und das bin ich (Maske [0x306830], eigener Platz [0x3071B0]) */
 static __inline int lsolo_alone(uint32_t mask, unsigned me)
 {

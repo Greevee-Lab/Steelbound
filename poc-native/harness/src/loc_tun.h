@@ -261,7 +261,9 @@ int loctun_test_line(loctun *t, uint32_t my_cid, const char *line, char *out, in
  * der Steuerverbindung ("eof"), 3 = hello senden, 4 = Zustand als Text, 5 = Frist jetzt ablaufen lassen + lb_poll,
  * 6 = Zeitschritt lb_poll. out = gesendete Steuerzeilen (op 1-3, 5, 6) bzw. Zustand (op 4). 0 = ok, -1 = Fehler.
  * W655: 14 = Beitritt (oeffentlich/Xbox Live) abgeschlossen mit Spielverbindung zum Host ueber vip arg; op 4 nennt
- * zusaetzlich phv (vip des Hosts fuer die Freigabe-Regel), pst (Match gestartet gemeldet), ph (dieser Client ist Host). */
+ * zusaetzlich phv (vip des Hosts fuer die Freigabe-Regel), pst (Match gestartet gemeldet), ph (dieser Client ist Host).
+ * W728: 15 = naechste Verbindung ohne vip steht mit vip arg, 16 = Spielstrom (gehalten, ohne Socket) zur Verbindung mit
+ * vip arg (arg 0 = alle solchen Stroeme weg), 17 = arg ms ohne Spielverbindung vergangen, dann ein pub_tick. */
 int loctun_test_resume(loctun *t, int op, uint32_t arg, char *out, int cap);
 /* W373: Zahl der lokal vertretenen offenen oeffentlichen Spiele (Geister). */
 int loctun_pub_games(loctun *t);
@@ -305,6 +307,9 @@ typedef struct loctun_peer_hud {
                                                                                 * state 0 aus, 1 verdaechtig, 2 gut */
     int nswitch, nfail;            /* Wechsel insgesamt / davon wegen Ausfall */
     int rt_on, decided;            /* eigene Wegwahl aktiv / erste Wahl nach dem Messfenster getroffen */
+    uint32_t vip;                  /* W726 NET-INDICATOR: Kennung (wie im Spiel), 0 = unbekannt */
+    int rx_age_ms;                 /* W726: seit dem letzten Paket des Mitspielers (ms), -1 = keine Verbindung */
+    unsigned rx_gaps;              /* W726: Empfangsluecken >= 250 ms seit Verbindungsbeginn (monoton) */
 } loctun_peer_hud;
 int loctun_peer_hud_get(loctun *t, int i, loctun_peer_hud *o);
 /* W496 NET-TELEMETRY: Spielzustand fuer den Netzbericht (aus dem Transport-Thread hoechstens 1x/s gelesen, nur Zahlen):
@@ -322,7 +327,20 @@ typedef struct loctun_game_info {
     /* W577 NET-JITTER (Zaehler seit Prozessstart, Bericht bildet die Differenz je Match; nur Lockstep-Netzwerte):
      * Aufhol-Phasen, Bilder im Aufholen, Pufferwechsel rauf/runter, Beinahe-Rauswuerfe */
     unsigned ls_cu_n, ls_cu_f, ls_up, ls_dn, ls_near;
+    /* W707 NET-POLISH (Zaehler seit Prozessstart): dieselben Luecken nach Phase (Mission, Uebergang, ausserhalb,
+     * Host-Wechsel, Mission/Leitung still, Mission/Spiel des Mitspielers stand) und die Mission-Luecken nach Laenge */
+    unsigned st_gp[6], st_gm[5];
 } loctun_game_info;
+/* W707 NET-POLISH: Leitungsqualitaet (Transport-Thread, 1x/s). Mission-Werte seit dem letzten Missionsbeginn. */
+typedef struct loctun_lq {
+    int grade;                        /* LNQ_GOOD/UNSTABLE/POOR (loc_net_core.h), -1 = kein Mitspieler verbunden */
+    int loss_pm, jit_ms;              /* schlechteste Verbindung: Verlust (Promille, schlechtere Richtung), RTTVAR */
+    int since_out_ms, last_out_ms;    /* seit dem letzten Aussetzer (-1 = keiner) / seine Dauer */
+    unsigned out_n, out_max_ms;       /* Aussetzer >= 1 s seit Missionsbeginn, laengster */
+    unsigned poor_s, unst_s, mis_s;   /* Sekunden der Mission schlecht / unruhig / gesamt (mit Verbindung) */
+    unsigned tot_out, tot_poor, tot_unst; /* seit Prozessstart (Netzbericht bildet Differenzen) */
+} loctun_lq;
+int loctun_lq_get(loctun *t, loctun_lq *o);
 typedef int (*loctun_game_fn)(loctun_game_info *o);
 void loctun_set_game_fn(loctun *t, loctun_game_fn fn);
 /* W496 TEST (loc_net_selftest): Netzbericht ohne Netz pruefen. op: 1 Spielzustand setzen (a = in_mission, b = Rollbacks,

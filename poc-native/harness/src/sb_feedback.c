@@ -19,6 +19,9 @@
 #include "sb_texhealth.h" /* W315 */
 #include "loc_net.h" /* W353: Netzwerte (LoC) */
 #include "loc_sync.h" /* W382: LoC-Zustandszeile */
+#include "sb_gpudiag.h" /* W707 */
+#include "sb_compat.h" /* W713 PROTON-DIAG */
+#include "sb_mstone.h" /* W713 */
 
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib")
@@ -253,7 +256,7 @@ static const char *fb_repo(void)
 int sb_feedback_finish(sb_fb_pkg_t *p, const wchar_t *text)
 {
     long gwhy;
-    char gpu[200], build[40], txt8[1024], title[160], info[8192], game[200], state[240], ver[120];
+    char gpu[200], build[40], txt8[1024], title[160], info[12288], game[200], state[240], ver[120]; /* W713: 8192 -> 12288 ([compat], [start]) */
     char e1[400], e2[400], e3[400], e4[400], e5[400], e6[64];
     char *logb;
     size_t logcap = 196608 * 2 + 4096;
@@ -342,10 +345,19 @@ int sb_feedback_finish(sb_fb_pkg_t *p, const wchar_t *text)
         char sb[400];
         sbc_wire_summary(sb, sizeof sb);
         _snprintf_s(info + used, sizeof info - used, _TRUNCATE, "controller: %s\r\n", sb);
+        used = strlen(info); /* W706 SBC-BRIDGE: eine Zeile Bridge-Zustand (Modus, Loopback-Ziel, Zustand) */
+        sbc_bridge_diag(sb, (unsigned)sizeof sb);
+        _snprintf_s(info + used, sizeof info - used, _TRUNCATE, "controller bridge: %s\r\n", sb);
+    }
+    { /* W707 NET-POLISH (gpu_lost): letzte GPU-Arbeit - Bildabstaende, Present-Dauer, Shader/Uploads (nur Zahlen) */
+        size_t used = strlen(info);
+        char gd[700];
+        if (sb_gpudiag_format(0, gd, (int)sizeof gd) > 0)
+            _snprintf_s(info + used, sizeof info - used, _TRUNCATE, "gpu work: %s\r\n", gd);
     }
     if (g_cfg.loc_boot) { /* W353 LOC-DURCHSTICH: Netzwerte (nur Zustaende/Zahlen, keine Adressen/Eingaben) */
         size_t used = strlen(info);
-        char nd[900];
+        char nd[1500]; /* W707: + Leitung und Luecken nach Phase */
         if (loc_net_diag_line(nd, (int)sizeof nd))
             _snprintf_s(info + used, sizeof info - used, _TRUNCATE, "network: %s\r\n", nd);
     }
@@ -386,12 +398,35 @@ int sb_feedback_finish(sb_fb_pkg_t *p, const wchar_t *text)
         if (sb_input_aim_diag_line(ad, (int)sizeof ad))
             _snprintf_s(info + used, sizeof info - used, _TRUNCATE, "aim: %s\r\n", ad);
     }
+    { /* W708 SB-M23-LONG: P2-Draws an der Augenebene (Zaehler, keine Eingaben) */
+        extern int sb_render_p2eye_diag_line(char *o, int cap);
+        size_t used = strlen(info);
+        char pd[400];
+        if (sb_render_p2eye_diag_line(pd, (int)sizeof pd))
+            _snprintf_s(info + used, sizeof info - used, _TRUNCATE, "p2 eye plane (W708): %s\r\n", pd);
+    }
     if (g_cfg.loc_boot) { /* W434 LOC-PILOT-LOST (#73): Spielstand-Ordner (Platzhalter statt Nutzerpfad) */
         extern int krnl_loc_save_diag_line(char *o, int cap);
         size_t used = strlen(info);
         char sd[900];
         if (krnl_loc_save_diag_line(sd, (int)sizeof sd))
             _snprintf_s(info + used, sizeof info - used, _TRUNCATE, "loc save: %s\r\n", sd);
+    }
+    { /* W713 PROTON-DIAG: Abschnitt [compat] (Umgebung/Renderer/Treiber-Familie, nur Klassen) + Start-Meilensteine */
+        size_t used = strlen(info);
+        static char cs[1500], ch[2000];
+        sb_ms_state ms;
+        if (used + 3 < sizeof info) {
+            sb_compat_section(sb_compat_global(), cs, sizeof cs);
+            _snprintf_s(info + used, sizeof info - used, _TRUNCATE, "\r\n%s", cs);
+        }
+        used = strlen(info);
+        if (sb_ms_snapshot(&ms) && used + 3 < sizeof info) {
+            int st = sb_ms_stop_step(NULL, &ms);
+            sb_ms_chain_text(NULL, &ms, ch, sizeof ch);
+            _snprintf_s(info + used, sizeof info - used, _TRUNCATE, "[start]\r\nstate: %s%s\r\n%s",
+                        st ? "start not complete, at " : "complete (menu reached)", st ? sb_ms_name(st) : "", ch);
+        }
     }
     { /* W315 TEX-WHITE-AMD: Block "texture health" (nur Technikdaten) */
         size_t used = strlen(info);

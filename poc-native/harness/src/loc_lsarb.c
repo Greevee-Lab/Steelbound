@@ -29,6 +29,10 @@ void lsarb_cfg_default(lsarb_cfg *c)
     c->ep_gap = 1;
     c->ep_span = 0;
     c->lsolo = 1;
+    c->trace = 0;
+    c->pb_win = 0; /* W707: aus (alt); loc_ls_calm setzt 600/1200/9600 */
+    c->pb_base = 1200;
+    c->pb_max = 9600;
 }
 
 static int cl(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -46,7 +50,9 @@ int lsarb_cfg_parse(lsarb_cfg *c, const char *s)
         {"add_eps", offsetof(lsarb_cfg, add_eps), 1, 10},     {"eps_win", offsetof(lsarb_cfg, eps_win), 20, 2400},
         {"low_hold", offsetof(lsarb_cfg, low_hold), 0, 200},  {"bf_all", offsetof(lsarb_cfg, bf_all), 0, 1},
         {"ep_gap", offsetof(lsarb_cfg, ep_gap), 1, 200},      {"ep_span", offsetof(lsarb_cfg, ep_span), 0, 600},
-        {"lsolo", offsetof(lsarb_cfg, lsolo), 0, 20},
+        {"lsolo", offsetof(lsarb_cfg, lsolo), 0, 20},         {"trace", offsetof(lsarb_cfg, trace), 0, 1},
+        {"pb_win", offsetof(lsarb_cfg, pb_win), 0, 2400},     {"pb_base", offsetof(lsarb_cfg, pb_base), 20, 24000},
+        {"pb_max", offsetof(lsarb_cfg, pb_max), 20, 72000},
     };
     int bad = 0;
     if (!s) return 0;
@@ -76,6 +82,7 @@ int lsarb_cfg_parse(lsarb_cfg *c, const char *s)
         while (*s && *s != ',' && *s != ';') s++;
     }
     if (c->lmax < c->lmin + 1) c->lmax = c->lmin + 1;
+    if (c->pb_max < c->pb_base) c->pb_max = c->pb_base;
     return bad;
 }
 
@@ -99,7 +106,7 @@ int lsarb_need_update(lsarb_st *st, const lsarb_cfg *c, int rtt)
     if (cand < c->lmin) cand = c->lmin;
     if (cand > c->lmax - 1) cand = c->lmax - 1;
     if (cand > st->need) st->need = cand;
-    else if (cand < st->need && cand_hi < st->need) st->need = cand;
+    else if (cand < st->need && cand_hi < st->need) st->need = cand; /* W707: Sperre bleibt (RTT schwankt, Lauf B300n) */
     if (st->need < c->lmin) st->need = c->lmin;
     return st->need;
 }
@@ -306,6 +313,8 @@ void lsarb_tk_step(const lsarb_cfg *c, lsarb_st *st, lsarb_ovars *ov, const lsar
     if (st->have && in->tick < st->last_tick) lsarb_reset(st, c); /* neue Mission im selben Prozess */
     sd = st->have && in->stall_total >= st->last_stall ? in->stall_total - st->last_stall : 0u;
     st->last_stall = in->stall_total;
+    st->last_dec = LSARB_DEC_NONE; /* W707: Diagnose */
+    st->last_sd = sd;
     st->last_tick = in->tick;
     st->have = 1;
     L = o->lead;
@@ -319,6 +328,7 @@ void lsarb_tk_step(const lsarb_cfg *c, lsarb_st *st, lsarb_ovars *ov, const lsar
             o->flags_or |= LSARB_F_DROP;
             st->cd = c->fast_cd;
             st->n_solo++;
+            st->last_dec = LSARB_DEC_SOLO;
             st->last_drop = in->tick;
         }
         return;
@@ -334,6 +344,17 @@ void lsarb_tk_step(const lsarb_cfg *c, lsarb_st *st, lsarb_ovars *ov, const lsar
         st->in_ep = 1;
     }
     st->hn++;
+    if (c->pb_win > 0) { /* W707: Probe gehalten (kein Zusatzrahmen binnen pb_win) -> Sperre halbieren; Sperre abgelaufen */
+        if (st->pb_lvl > 0 && in->tick - st->pb_t > (uint32_t)c->pb_win) {
+            st->pb_lvl = 0;
+            st->pb_back /= 2;
+            if (st->pb_back < c->pb_base) st->pb_back = 0;
+        }
+        if (st->pb_block > 0 && (int32_t)(in->tick - st->pb_until) >= 0) {
+            st->pb_block = 0;
+            st->pb_held_on = 0;
+        }
+    }
     if (st->cd > 0) st->cd--;
     if (st->hold > c->hold0 && in->tick - st->last_add > (uint32_t)(4 * st->hold)) { /* Sperrzeit klingt ab */
         st->hold /= 2;
@@ -352,6 +373,7 @@ void lsarb_tk_step(const lsarb_cfg *c, lsarb_st *st, lsarb_ovars *ov, const lsar
         (c->ep_span <= 0 || in->tick - st->ep_first <= (uint32_t)c->ep_span)) {
         int k;
         st->n_calm++;
+        st->last_dec = LSARB_DEC_CALM;
         for (k = 0; k < LSARB_HIST; k++) st->hs[k] = 0; /* diese Phase zaehlt nicht mehr (Phasen merkt ep_t) */
         stalls = 0;
         if (L < floor) return;
@@ -363,6 +385,7 @@ void lsarb_tk_step(const lsarb_cfg *c, lsarb_st *st, lsarb_ovars *ov, const lsar
     }
     if (L < floor && st->low_n <= c->low_hold && !(stalls >= c->add_stalls && L < floor + c->add_max)) {
         if (st->low_n == 1) st->n_low_held++;
+        st->last_dec = LSARB_DEC_LOWHELD;
         return;
     }
     if (L < c->lmax && ((stalls >= c->add_stalls && L < floor + c->add_max) || L < floor)) {
@@ -371,6 +394,16 @@ void lsarb_tk_step(const lsarb_cfg *c, lsarb_st *st, lsarb_ovars *ov, const lsar
         st->cd = L + c->add_cd;
         if (stalls >= c->add_stalls) st->n_add++;
         else st->n_add_rtt++;
+        st->last_dec = stalls >= c->add_stalls ? LSARB_DEC_ADD_STALL : LSARB_DEC_ADD_FLOOR;
+        if (c->pb_win > 0 && st->pb_lvl > 0 && in->tick - st->pb_t <= (uint32_t)c->pb_win) {
+            /* W707: die letzte Absenkung hielt nicht - diese Stufe sperren, Sperre waechst je Fehlschlag */
+            st->pb_back = st->pb_back ? (2 * st->pb_back > c->pb_max ? c->pb_max : 2 * st->pb_back) : c->pb_base;
+            st->pb_block = st->pb_lvl;
+            st->pb_until = in->tick + (uint32_t)st->pb_back;
+            st->pb_held_on = 0;
+            st->n_pb_fail++;
+            st->pb_lvl = 0;
+        }
         /* Hin und Her: Rahmen-weg laenger sperren. Alt nur nach Stau-Zusatzrahmen; W577 bf_all: auch nach einem
          * Zusatzrahmen wegen der Untergrenze (sonst pendelte L nach jedem Stau 4 -> 5 -> 4, Lauf V200) */
         if ((stalls >= c->add_stalls || c->bf_all) && st->last_drop &&
@@ -392,16 +425,28 @@ void lsarb_tk_step(const lsarb_cfg *c, lsarb_st *st, lsarb_ovars *ov, const lsar
             st->cd = c->fast_cd;
             st->n_fast++;
             st->last_drop = in->tick;
+            st->last_dec = LSARB_DEC_FAST;
             return;
         }
     }
     if (st->hn >= (uint32_t)c->drop_win && in->tick - st->last_add >= (uint32_t)st->hold) {
         win(st, c->drop_win, &rmin, &stalls);
+        if (stalls == 0 && rmin >= c->drop_rmin && c->pb_win > 0 && st->pb_block > 0 && L - 1 <= st->pb_block) {
+            if (!st->pb_held_on) st->n_pb_held++; /* W707: Stufe nach gescheiterter Probe noch gesperrt */
+            st->pb_held_on = 1;
+            st->last_dec = LSARB_DEC_PBHELD;
+            return;
+        }
         if (stalls == 0 && rmin >= c->drop_rmin) {
+            if (c->pb_win > 0) { /* W707: Probe auf L-1 beginnt */
+                st->pb_lvl = L - 1;
+                st->pb_t = in->tick;
+            }
             o->flags_or |= LSARB_F_DROP;
             st->cd = c->drop_cd;
             st->n_drop++;
             st->last_drop = in->tick;
+            st->last_dec = LSARB_DEC_DROP;
         }
     }
 }

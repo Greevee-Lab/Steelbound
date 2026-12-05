@@ -7,6 +7,10 @@
 extern "C" {
 #endif
 
+/* W713: Platzsuche P (16..256 MB, 4-MB-Schritte) - entscheidet allein der Versuch tryf (1 = alle drei Ansichten P,
+ * 0x80000000|P, 0xF0000000|P belegt und behalten; 0 = nichts belegt). Rueckgabe P bzw. 0. Rein bis auf tryf. */
+typedef int (*loc_mem_try_fn)(void *ctx, uint32_t p, uint32_t size);
+uint32_t loc_mem_slot_search(uint32_t size, loc_mem_try_fn tryf, void *ctx);
 void loc_mem_prereserve(void);                          /* vor D3D: Bereich + Spiegel reservieren */
 void loc_mem_drop_prereserve(void);                     /* kein LoC: Reservierung freigeben */
 int loc_mem_init(void);                                  /* 1 = Bereich + Spiegel eingeblendet */

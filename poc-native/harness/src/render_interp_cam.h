@@ -3,6 +3,7 @@
 #ifndef RENDER_INTERP_CAM_H
 #define RENDER_INTERP_CAM_H
 #include <math.h>
+#include <stdlib.h> /* W693: qsort (icm_cam_pick) */
 #include <string.h>
 
 static int icm_inv(double o[16], const double m[16])
@@ -85,6 +86,7 @@ static int icm_sky_mat(float out[16], const float mvp[16], const double VP[16], 
 #define ICM_AFFINE_TOL 0.02   /* W618: Draw mit Weltbezug, wenn mvp * VP^-1 affin ist (Spalte w bis auf 0,02 = Einheit) */
 #define ICM_VIEW_TOL 1e-4     /* W412/W435: Himmel, wenn die Spalten x, y, w der mvp gleich der Kamera sind (relativ) */
 #define ICM_JUMP_NDC 0.01    /* W674 Glitch-Radar (nur Zaehler): gehaltener Draw springt am Tickwechsel um mehr als 0,01 NDC */
+#define ICM_CAM_DRAWS 8u     /* W376/W618: Kamera eines Ziels = Matrix, die mindestens 8 Draws teilen (Gelaende-Stuecke mit Welt = I) */
 
 /* Himmel (W412/W435, R3): Spalten x, y, w der mvp gleich der Kamera VP (relativ ICM_VIEW_TOL), eigene Tiefe. */
 static int icm_same_view(const float mvp[16], const double VP[16])
@@ -112,6 +114,65 @@ static int icm_cam_rel(const float mvp[16], const double VP[16], const double VP
     }
     if (fabs(c3[0]) + fabs(c3[1]) + fabs(c3[2]) + fabs(c3[3] - 1.0) < ICM_AFFINE_TOL) { return 1; }
     return icm_same_view(mvp, VP) ? 2 : 0;
+}
+/* W693 (#202): Kamera eines Ziels aus seinen 3D-Draws, genau und ohne Tabellengrenze. Eingang v[0..n) = Matrix und
+ * Vertexzahl je Draw in Zeichenreihenfolge (aufsteigende Adressen, wie die Ops einer Liste); v wird sortiert, runs (Platz
+ * fuer n) nimmt die verschiedenen Matrizen auf. Gleichheit = bitgleich (memcmp).
+ *  1. Kamera = die Matrix, die die meisten Draws teilen, wenn es mindestens ICM_CAM_DRAWS sind (W376/W618: Gelaende in vielen
+ *     Stuecken mit Welt = I; bei Gleichstand die zuerst gezeichnete) - sofern der Himmel (2.) nicht eine andere Matrix bestaetigt.
+ *  2. Sonst bzw. dann die Matrix mit den meisten Vertices, die der Himmel bestaetigt: ein anderer Draw mit weniger Vertices, bitgleichen
+ *     Spalten x, y, w und eigener Tiefe (Spalte z; der Himmel ist eine Weltebene der Kamera, W659 - in Mission 06 je Liste genau
+ *     ein solches Paar: Himmel 6 Vertices, Gelaende 44 000-53 000). Karten wie Mission 06/08/09 zeichnen das
+ *     Gelaende als EIN grosses Netz (Vertexzahl wechselt je Tick) und alle Objekte mit eigener Matrix - keine Matrix kommt 8-mal
+ *     vor, das Kamera-Modell war fuer die ganze Liste aus (Gelaende-Stuecke im Zwischenbild verschoben, #202).
+ * Bis W693 zaehlte zudem eine Tabelle nur die ersten 64 verschiedenen Matrizen; LoC zeichnet Objekte vor dem Gelaende.
+ * Ergebnis: cam (NULL = keine), how (1/2, 0 = keine), rank = verschiedene Matrizen vor dem ersten Draw mit cam; major/mcnt =
+ * haeufigste Matrix und ihre Draws (auch unter ICM_CAM_DRAWS, fuer la_cam_of/Audit). */
+typedef struct { const float *m; unsigned nv; } icm_mv_t;
+typedef struct { const float *m; unsigned cnt, nv; } icm_run_t;
+typedef struct { const float *cam, *major; unsigned how, rank, mcnt, dif; } icm_pick_t;
+static int icm_same_xyw(const float a[16], const float b[16]) /* Spalten x, y, w bitgleich (Himmel und Gelaende: Messung W693) */
+{
+    int r;
+    for (r = 0; r < 4; r++) {
+        if (memcmp(&a[r * 4], &b[r * 4], 2 * sizeof(float)) != 0 || memcmp(&a[r * 4 + 3], &b[r * 4 + 3], sizeof(float)) != 0) { return 0; }
+    }
+    return 1;
+}
+static int icm_mv_cmp(const void *a, const void *b)
+{
+    return memcmp(((const icm_mv_t *)a)->m, ((const icm_mv_t *)b)->m, 16 * sizeof(float));
+}
+static void icm_cam_pick(icm_mv_t *v, unsigned n, icm_run_t *runs, icm_pick_t *r)
+{
+    unsigned i = 0, j, nr = 0, k, bvn = 0;
+    const icm_run_t *bd = NULL, *bv = NULL;
+    memset(r, 0, sizeof *r);
+    if (!n) { return; }
+    qsort((void *)v, n, sizeof v[0], icm_mv_cmp);
+    while (i < n) { /* Laeufe gleicher Matrizen: erster Draw (kleinste Adresse), Draws, Vertices */
+        icm_run_t *u = &runs[nr++];
+        u->m = v[i].m; u->cnt = 0; u->nv = 0;
+        for (j = i; j < n && memcmp(v[j].m, v[i].m, 16 * sizeof(float)) == 0; j++) {
+            if (v[j].m < u->m) { u->m = v[j].m; }
+            u->cnt++; u->nv += v[j].nv;
+        }
+        if (!bd || u->cnt > bd->cnt || (u->cnt == bd->cnt && u->m < bd->m)) { bd = u; }
+        i = j;
+    }
+    r->major = bd->m; r->mcnt = bd->cnt;
+    for (k = 0; k < nr; k++) { /* Himmel-Regel: meiste Vertices unter den vom Himmel bestaetigten Matrizen */
+        unsigned s;
+        int sky = 0;
+        if (bv && (runs[k].nv < bvn || (runs[k].nv == bvn && runs[k].m > bv->m))) { continue; }
+        for (s = 0; s < nr && !sky; s++) { /* Himmel: andere Matrix (eigener Lauf), weniger Vertices als das Gelaende */
+            if (s != k && runs[s].nv < runs[k].nv && icm_same_xyw(runs[s].m, runs[k].m)) { sky = 1; }
+        }
+        if (sky) { bv = &runs[k]; bvn = runs[k].nv; }
+    }
+    if (bd->cnt >= ICM_CAM_DRAWS && (!bv || bv == bd)) { r->cam = bd->m; r->how = 1; } /* Regel 1 (der Himmel stimmt zu) */
+    else if (bv) { r->cam = bv->m; r->how = 2; r->dif = bd->cnt >= ICM_CAM_DRAWS; } /* Regel 2; dif: Regel 1 haette anders gewaehlt */
+    if (r->cam) { for (k = 0; k < nr; k++) { if (runs[k].m < r->cam) { r->rank++; } } }
 }
 /* Gemeinsame Probe zweier Clip-Abbildungen (W674, frueher doppelt: Plausibilitaet der Listenkamera und Kamera-Stillstand der
  * Baum-Zaehler): 3 x 3 Punkte im Bild (NDC +-0,6) in der Tiefe z, abgebildet mit X und Y (NULL = Einheit). Rueckgabe groesste
@@ -273,6 +334,82 @@ static int icm_cut(unsigned nreject, unsigned nlerp)
 {
     return nreject > 4u && nreject * 4u > nlerp + nreject;
 }
+/* W718 (#213): Schnitt erkennt die Kamera, wo es eine gibt. Ein Draw, dessen Kamera in beiden Listen bekannt ist (Weltkamera
+ * bzw. Kamera seines Ziels, ic_op_step), ist durch die Kamera beurteilt: Schnitt/Teleport/Schwenk = Fernpunkt-Probe der
+ * Listenkamera (icm_plausible -> Rueckfall Tick-Bild fuer diese Draws, Abschnitt 4.5); ein verworfener Partner ist dort Bewegung des
+ * Objekts (R2 im Weltraum halten), kein Beleg fuer einen Schnitt. Nur Draws ohne Kamera (Cockpit im Backbuffer, Ziele ohne
+ * Kamera, 3D ohne Weltbezug) zaehlen fuer icm_cut. Vorher zaehlten alle: Dauerfeuer/Treffer (Geschosse, Funken, Truemmer mit
+ * Bildweg > interp_maxjump) erklaerten in Szenen mit wenig gelerpter Welt (Wueste: ~300 zuordenbare, ~100 verworfene) ganze
+ * Ticks zum Schnitt - jedes Zwischenbild = Tick-Bild, gefuehlte 20 FPS. cam: 1 = Draw mit Kamera, rej: 1 = verworfen. */
+typedef struct { unsigned rej, lerp, crej, clerp; } icm_cut_t;
+static void icm_cut_note(icm_cut_t *c, int cam, int rej)
+{
+    if (cam) { if (rej) { c->crej++; } else { c->clerp++; } }
+    else if (rej) { c->rej++; }
+    else { c->lerp++; }
+}
+static int icm_cut_list(const icm_cut_t *c)
+{
+    return icm_cut(c->rej, c->lerp);
+}
+
+/* W722 (#212): Instanzen eines Netzes gemeinsam zuordnen. Ein Modell, das mehrfach im Tick gezeichnet wird (LoC-Cockpit der
+ * zweiten Generation: die vier Waffenwahl-Module links sind dasselbe Netz, vom Spiel schon an ihren Platz und in den Bildraum
+ * gerechnet), bekommt je Draw den Partner mit dem kleinsten Bildsprung, wenn der Zweitbeste mindestens doppelt so weit springt
+ * (W91). Beim Ausweichschritt wackelt das ganze Cockpit; der gemeinsame Sprung je Tick kommt in die Naehe des Modulabstands
+ * (gemessen 0,034 NDC zum eigenen, 0,062 zum Nachbarmodul) - das Modul blieb ohne Partner, stand im Zwischenbild auf Tick N,
+ * waehrend das Cockpit lerpte, und zitterte gegen es. Regel: ist die Einzelwahl nicht eindeutig, entscheidet die Zuordnung ALLER
+ * Instanzen des Netzes mit der kleinsten Summe der Bildspruenge (jede Instanz hoechstens einmal, ohne Partner kostet
+ * ICM_INST_FREE). Der Draw bekommt seinen Partner aus dieser Zuordnung, wenn jede Zuordnung, die ihm einen anderen (oder keinen)
+ * gibt, mindestens seinen eigenen Sprung mehr kostet - dieselbe Strenge wie W91 fuer einen Draw, angewandt auf die Gruppe.
+ * Gemeinsames Wackeln verschiebt alle Instanzen gleich; vertauschte Zuordnungen kosten den Modulabstand zusaetzlich. */
+#define ICM_INST_MAX 6       /* W722: gemeinsame Zuordnung bis 6 Instanzen je Seite (Waffenwahl: 4), sonst keine Aussage */
+#define ICM_INST_FREE 0.5    /* W722: Kosten einer Instanz ohne Partner (= interp_maxjump-Standard, neu im Bild bzw. verschwunden) */
+#define ICM_INST_TIE 0.02    /* W722: beide Summen praktisch gleich klein -> eindeutig wie W91 ("beide praktisch gleich nah") */
+typedef struct { double best, alt, bsc; int bp; const unsigned char *ord; } icm_ia_t;
+/* Tiefensuche: je Zeile die Kandidaten nach steigendem Sprung (ord), "ohne Partner" zuletzt - so steht frueh eine gute Summe und
+ * die Schranke (Teilsumme >= best und >= alt) schneidet den Rest ab; das Ergebnis ist dasselbe wie bei voller Aufzaehlung. */
+static void icm_ia_rec(const double *c, int nb, int na, int self, int row, unsigned used, int sp, double sc, double sum, icm_ia_t *r)
+{
+    int q;
+    if (sum >= r->best && sum >= r->alt) { return; }
+    if (row == nb) {
+        if (sum < r->best) {
+            if (sp != r->bp && r->best < r->alt) { r->alt = r->best; }
+            r->best = sum; r->bp = sp; r->bsc = sc;
+        } else if (sp != r->bp && sum < r->alt) { r->alt = sum; }
+        return;
+    }
+    for (q = 0; q < na; q++) {
+        const int j = r->ord[row * ICM_INST_MAX + q];
+        if (used & (1u << j)) { continue; }
+        icm_ia_rec(c, nb, na, self, row + 1, used | (1u << j), row == self ? j : sp, row == self ? c[row * na + j] : sc,
+                   sum + c[row * na + j], r);
+    }
+    icm_ia_rec(c, nb, na, self, row + 1, used, row == self ? -1 : sp, row == self ? ICM_INST_FREE : sc, sum + ICM_INST_FREE, r);
+}
+/* c[nb * na]: Bildsprung Instanz i (Tick N) -> Kandidat j (Tick N-1). Partner j fuer Instanz self, -1 = keine Aussage.
+ * Eindeutig wie W91 (Zweitbester >= 2 x Bester heisst: Mehrkosten >= eigener Sprung), auf die Gruppe angewandt: jede Zuordnung,
+ * die self einen anderen oder keinen Partner gibt, kostet mindestens den eigenen Sprung von self mehr; oder beide Summen sind
+ * praktisch null (ICM_INST_TIE). */
+static int icm_inst_assign(const double *c, int nb, int na, int self)
+{
+    icm_ia_t r;
+    unsigned char ord[ICM_INST_MAX * ICM_INST_MAX];
+    int i, j, k;
+    if (nb < 1 || na < 1 || nb > ICM_INST_MAX || na > ICM_INST_MAX || self < 0 || self >= nb) { return -1; }
+    for (i = 0; i < nb; i++) { /* Einfuegesortierung je Zeile (hoechstens 6 Kandidaten) */
+        unsigned char *o = &ord[i * ICM_INST_MAX];
+        for (j = 0; j < na; j++) {
+            for (k = j; k > 0 && c[i * na + o[k - 1]] > c[i * na + j]; k--) { o[k] = o[k - 1]; }
+            o[k] = (unsigned char)j;
+        }
+    }
+    r.best = r.alt = 1e30; r.bsc = 0.0; r.bp = -2; r.ord = ord;
+    icm_ia_rec(c, nb, na, self, 0, 0u, -2, 0.0, 0.0, &r);
+    if (r.bp < 0) { return -1; }
+    return (r.alt - r.best >= r.bsc || r.alt <= ICM_INST_TIE) ? r.bp : -1;
+}
 
 /* W654 (R5 vollstaendig): Werfer eines Schattenziels im Zwischenbild. Gleiche Vertexdaten wie der Partner (Hash ueber die
  * Positionen): Bewegung steckt nur in der Matrix -> Objekt-Lerp mit L_N (W623). Neue Vertexdaten: das Spiel hat Lichtkamera
@@ -283,23 +420,29 @@ static int icm_caster_lerp(unsigned outhash_prev, unsigned outhash_n)
     return outhash_prev == outhash_n;
 }
 
-/* W675 (#180) Glitch-Radar "auge": zeigt das Zwischenbild einen Bezugs-Vertex VOR dem Auge (gezeichnete Clip-Lage ct, w > 0),
- * der im Tick-Bild (cn) und - mit Partner - im Vortick (ca, sonst NULL) hinter dem Auge liegt? Dann zeigt das Zwischenbild
- * Inhalt, den kein Tick-Bild zeigt (nahe der Augenebene: grosse Keile ueber der Sicht). 1 = aufgedeckt. */
+/* W675 (#180), W721: Sichtgrenze = Nahebene. Ein Vertex ist sichtbar, wenn seine Clip-Lage vor der Nahebene liegt (D3D: 0 <= z <= w,
+ * Tiefen-Clipping an, render_shader.c); dahinter - auch zwischen Auge und Nahebene (0 < w, z < 0) - schneidet die GPU ihn weg.
+ * W675 pruefte w > 0 (Augenebene): zu frueh - Teile knapp vor dem Auge (w 0,1-0,2) liegen noch hinter der Nahebene und waren
+ * unsichtbare Treffer, waehrend ein Teil, das zwischen Auge und Nahebene ruht und im Zwischenbild ueber die Nahebene rueckt
+ * (riesiges Dreieck), nicht zaehlte. Seit W721 eine Grenze fuer Radar, R2 (icm_hold_reveals) und R1 (icm_lerp_reveals): Clip-z. */
+#define ICM_NEAR_COL 2 /* Spalte der Clip-Lage, deren Vorzeichen die Nahebene bestimmt (z) */
+/* Glitch-Radar "auge": zeigt das Zwischenbild einen Bezugs-Vertex VOR der Nahebene (gezeichnete Clip-Lage ct), der im Tick-Bild (cn)
+ * und - mit Partner - im Vortick (ca, sonst NULL) dahinter liegt? Dann zeigt das Zwischenbild Inhalt, den kein Tick-Bild zeigt
+ * (nahe am Auge: grosse Keile ueber der Sicht). 1 = aufgedeckt. */
 static int icm_eye_reveal(const float cn[4][4], const float (*ca)[4], const float ct[4][4])
 {
     int q;
     for (q = 0; q < 4; q++) {
-        if (ct[q][3] > 1e-6f && cn[q][3] <= 1e-6f && (!ca || ca[q][3] <= 1e-6f)) { return 1; }
+        if (ct[q][ICM_NEAR_COL] > 1e-6f && cn[q][ICM_NEAR_COL] <= 1e-6f && (!ca || ca[q][ICM_NEAR_COL] <= 1e-6f)) { return 1; }
     }
     return 0;
 }
 /* W675 (#180) Regel "R2 nur, was vor dem Auge bleibt": ein gehaltener Draw (R2) wird im Weltraum mit der angezeigten Kamera
  * gezeichnet; die laeuft zwischen den Ticks um bis zu einen Kamera-Schritt hinter Tick N her. Ein Bezugs-Vertex, der im
- * Tick-Bild hinter dem Auge liegt (und beim Partner im Vortick auch), rueckt damit vor das Auge - Inhalt, den kein Tick-Bild
+ * Tick-Bild hinter der Nahebene liegt (und beim Partner im Vortick auch), rueckt damit davor - Inhalt, den kein Tick-Bild
  * zeigt (beim schnellen Fahren grosse Keile: Teile am eigenen VT, Staub/Spuren ohne Partner). Gemessen am weitesten Punkt
- * der Bahn (t -> 0: Kamera des Vorticks, Di = Kamera-Schritt N -> N-1 in Clip-Koordinaten): deckt die Weltlage dort etwas
- * auf, haelt der Draw im Kameraraum (wie gezeichnet, wie W628). 1 = im Kameraraum halten. */
+ * der Bahn (t -> 0: Kamera des Vorticks, Di = Kamera-Schritt N -> N-1 in Clip-Koordinaten; die Bahn ist linear): deckt die
+ * Weltlage dort etwas auf, haelt der Draw im Kameraraum (wie gezeichnet, wie W628). 1 = im Kameraraum halten. */
 static int icm_hold_reveals(const float cn[4][4], const float (*ca)[4], const double Di[16])
 {
     float c0[4][4];
@@ -310,5 +453,31 @@ static int icm_hold_reveals(const float cn[4][4], const float (*ca)[4], const do
         }
     }
     return icm_eye_reveal(cn, ca, (const float (*)[4])c0);
+}
+/* W721 (#219/#221/#218) Regel "R1 nur, was vor dem Auge bleibt" - Gegenstueck zu icm_hold_reveals fuer gelerpte Draws. R1 zeichnet
+ * lerp(W_N-1, W_N, t) * K(t) mit K(t) = lerp(VP_N-1, VP_N, t): Objekt-Lerp mal Kamera-Lerp. In Clip-Koordinaten ist die Bahn eines
+ * Bezugs-Vertex damit eine quadratische Bezier-Kurve
+ *     c(t) = (1-t)^2 ca + 2 t (1-t) m + t^2 cn,   m = (ca * E1 + cn * Di) / 2,
+ * ca/cn = Partner (Vortick) bzw. Tick-Bild wie gezeichnet, E1 = Kamera-Schritt N-1 -> N, Di = N -> N-1 (ca * E1: Vortick-Lage mit
+ * der Kamera N, cn * Di: Tick-Lage mit der Kamera N-1). Faehrt ein Teil mit der Kamera und dreht sie dabei (eigener VT, Teile
+ * dicht am Auge), liegt der Kontrollpunkt m vor der Nahebene, obwohl beide Ticks den Punkt dahinter zeigen: im Zwischenbild
+ * rueckt er davor, mit kleinem w - ein riesiges Dreieck ueber der Sicht fuer ein bis drei Bilder (Keile/Splitter, dunkle
+ * Baender ueber dem Himmel). Die Bildweg-Pruefung haelt solche Paare fuer unsichtbar ("alle Bezuege hinter dem Auge", W448) -
+ * richtig nur fuer einen Clip-Lerp (Bahn linear), nicht fuer R1. Exakt, ohne Schwelle: z(t) = (1-t)^2 a + 2 t (1-t) b + t^2 c mit
+ * a, c <= 0 wird auf (0, 1) genau dann positiv, wenn b > 0 und b^2 > a c (Scheitel (ac - b^2) / (a - 2b + c)). 1 = deckt auf. */
+static int icm_bez_front(double a, double b, double c)
+{
+    return a <= 1e-6 && c <= 1e-6 && b > 1e-6 && b * b > a * c;
+}
+static int icm_lerp_reveals(const float cn[4][4], const float ca[4][4], const double E1[16], const double Di[16])
+{
+    const int k = ICM_NEAR_COL;
+    int q;
+    for (q = 0; q < 4; q++) {
+        const double b = 0.5 * (ca[q][0] * E1[k] + ca[q][1] * E1[4 + k] + ca[q][2] * E1[8 + k] + ca[q][3] * E1[12 + k] +
+                                cn[q][0] * Di[k] + cn[q][1] * Di[4 + k] + cn[q][2] * Di[8 + k] + cn[q][3] * Di[12 + k]);
+        if (icm_bez_front((double)ca[q][k], b, (double)cn[q][k])) { return 1; }
+    }
+    return 0;
 }
 #endif

@@ -2,6 +2,7 @@
  *
  *   iso_vfs_check --selftest              Selbsttest ohne Spieldaten
  *   iso_vfs_check --userdata-selftest     Selbsttest Datenorte (sb_userdata)
+ *   iso_vfs_check --discwait-selftest     Selbsttest fehlende Disc-Datei (W714 sb_discwait)
  *   iso_vfs_check --savecheck-selftest    Selbsttest Spielstand-Pruefung (W187) + Spielstaende schuetzen (W190)
  *   iso_vfs_check --savecheck <hdd> [--repair]  Spielstaende pruefen (+ reparieren)
  *   iso_vfs_check <abbild> [--list]       Abbild oeffnen, Kennzahlen (+ Liste)
@@ -13,6 +14,7 @@
  *   iso_vfs_check <abbild> --bench-dir <ordner>  dieselben Dateien aus dem Ordner lesen (MB/s)
  * Exit 0 = ok. Liest nur, schreibt nichts ausser Temp-Datei im Selbsttest. */
 #include "iso_vfs.h"
+#include "sb_discwait.h" /* W714 DISC-WAIT */
 #include "sb_gamever.h"
 #include "sb_userdata.h"
 #include "sb_savecheck.h" /* W187 KIA-LOAD */
@@ -120,6 +122,11 @@ int main(int argc, char **argv)
     const char *cmp = NULL;
     if (argc >= 2 && strcmp(argv[1], "--selftest") == 0) {
         int rc = iso_vfs_selftest(err, sizeof err);
+        printf("%s\n", err);
+        return rc ? 1 : 0;
+    }
+    if (argc >= 2 && strcmp(argv[1], "--discwait-selftest") == 0) { /* W714 */
+        int rc = sb_dw_selftest(err, sizeof err);
         printf("%s\n", err);
         return rc ? 1 : 0;
     }

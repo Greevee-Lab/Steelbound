@@ -32,6 +32,8 @@ void *krnl_file_host(unsigned xh);
  * (oder kein Abbild konfiguriert), <0 = Fehler (err gefuellt). */
 int krnl_vfs_open(const char *image, char *err, unsigned cap);
 int krnl_vfs_active(void);
+/* W714: Art des Spiellaufwerks fuer Berichte, ohne Pfad ("iso (partition ..., N entries, ...)" / "folder ..."). */
+void krnl_vfs_desc(char *out, unsigned cap);
 /* W150: Selbsttest (iso_selftest=1): 0 = ok, sonst Anzahl Fehler. */
 int krnl_vfs_selftest(void);
 /* 1 = Xbox-Handle ist eine Datei aus dem Abbild. */

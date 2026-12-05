@@ -63,6 +63,13 @@ typedef struct lsarb_cfg {
                                   * nur direkt aufeinander folgende; loc_ls_calm=1: 20 = 1 s - ein kurzer Aussetzer staut beim
                                   * Nachliefern mehrmals, Lauf Z_NSP). Die Zwei-Phasen-Regel haelt nur Phasen bis ep_span Ticks
                                   * zurueck (0 = immer; calm: 40 = 2 s), anhaltender Verlust hebt wie bisher an */
+    int trace;                   /* W707 DIAG: Spur je Taktgeber-Entscheidung bzw. Vorlauf-Wechsel ins Log (0 = aus, Standard) */
+    int pb_win, pb_base, pb_max; /* W707 NET-POLISH: gescheiterte Absenkung merken. Ein "Rahmen weg" (Probe auf Vorlauf L-1)
+                                  * gilt als gescheitert, wenn binnen pb_win Ticks ein Zusatzrahmen folgt (Stau bzw. L unter der
+                                  * Untergrenze). Danach sperrt der Regler das Absenken auf diese Stufe (und darunter) fuer
+                                  * pb_base Ticks, jede weitere gescheiterte Probe verdoppelt bis pb_max; eine gehaltene Probe
+                                  * halbiert die Sperre wieder (eine schwankende RTT-Untergrenze hebt sie nicht auf). Anheben bleibt
+                                  * unveraendert schnell. 0 = aus (alt); loc_ls_calm=1: 600/1200/9600 (30 s / 60 s / 8 min) */
 } lsarb_cfg;
 
 typedef struct lsarb_in {
@@ -105,7 +112,19 @@ typedef struct lsarb_st {
     uint32_t n_low_held;         /* W577: kurze Unterschreitungen ohne Zusatzrahmen */
     uint32_t n_bf;               /* W577: Sperrzeit verdoppelt (Hin und Her erkannt) */
     uint32_t n_solo;             /* W643: Rahmen weg allein (Vorlauf auf lsolo) */
+    int pb_lvl;                  /* W707: laufende Probe - Vorlauf nach dem letzten "Rahmen weg" (0 = keine) */
+    uint32_t pb_t;               /* ... Tick dieses "Rahmen weg" */
+    int pb_block;                /* W707: gesperrte Stufe (Absenken auf <= pb_block gesperrt bis pb_until; 0 = keine) */
+    uint32_t pb_until;
+    int pb_back;                 /* W707: aktuelle Sperrdauer (Ticks, 0 = keine) */
+    int pb_held_on;              /* W707: in dieser Sperre schon ein Absenken zurueckgehalten (Zaehler einmal je Sperre) */
+    uint32_t n_pb_fail, n_pb_held; /* W707: gescheiterte Proben / zurueckgehaltene Absenkungen */
+    int last_dec;                /* W707: Entscheidung des letzten Taktgeber-Durchgangs (LSARB_DEC_*, nur Diagnose) */
+    uint32_t last_sd;            /* W707: Stau-Bilder seit dem vorigen Durchgang (nur Diagnose) */
 } lsarb_st;
+/* W707: Entscheidungen (Diagnose-Spur loc_ls_opts trace=1) */
+enum { LSARB_DEC_NONE = 0, LSARB_DEC_ADD_STALL, LSARB_DEC_ADD_FLOOR, LSARB_DEC_DROP, LSARB_DEC_FAST, LSARB_DEC_CALM,
+       LSARB_DEC_LOWHELD, LSARB_DEC_SOLO, LSARB_DEC_PBHELD };
 
 /* W577 NET-JITTER: Aufholen (Original 0x1D232: [0x306944] = 2, wenn qmax-qmin > 1 und der eigene Ring der knappste ist)
  * mit einstellbarem Tempo. Entscheidung je Bild (Bildzaehler [0x306A74] steigt einmal je Bild nach den Schritten,

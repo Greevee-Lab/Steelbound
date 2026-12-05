@@ -406,6 +406,12 @@ int lcfg_mkdir_p(const char *dir);
  * --client-dir), sonst SB_HARNESS_DIR, sonst Exe-Ordner, sonst
  * SB_HARNESS_DIR_DEFAULT (Buildzeit). out = bester Ordner, has_ldr = 1
  * wenn sb_ldr.exe dort liegt. Rueckgabe 0 = mit Lader, 1 = ohne. */
+/* W713 PROTON-DIAG: Herkunft des Client-Ordners (Kandidat) und Bericht ohne Pfade. */
+enum { LCFG_CD_NONE = 0, LCFG_CD_OVERRIDE, LCFG_CD_ENV, LCFG_CD_EXE, LCFG_CD_BUILD, LCFG_CD_N };
+int lcfg_client_dir_kind(void);                           /* LCFG_CD_* des zuletzt gewaehlten Ordners */
+const char *lcfg_client_kind_name(int kind);              /* "--client-dir", "SB_HARNESS_DIR", "launcher folder", ... */
+int lcfg_client_dir_report(char *out, size_t cap);        /* "client folder: ...; candidates: ..." */
+int lcfg_build_dir_applicable(const char *dir, int under_wine); /* eingebauter Buildpfad unter Wine nicht (rein) */
 int lcfg_find_client_dir(const char *override_dir, char *out, size_t cap,
                          int *has_ldr);
 

@@ -103,35 +103,35 @@ static int32_t *g_hlink;              /* Freiliste der Koepfe */
 static int32_t g_hfree = -1;
 static unsigned g_h_live, g_h_rel, g_h_relint, g_h_odd, g_h_spec;
 
-static int range_free(u32 base, u32 size)
+/* W713 PROTON-DIAG (Live-Befund Proton/GE-Proton): Wine meldet in VirtualQuery die ganze obere Haelfte
+ * 0x80000000-0xFFFF0000 als einen MEM_RESERVE-Bereich, eine Reservierung/Einblendung an fester Adresse dort gelingt
+ * aber. Die alte Vorpruefung (VirtualQuery State == MEM_FREE fuer P und beide Spiegel) verwarf deshalb unter Wine jeden
+ * Platz (LOCBOOT "Contig-Spiegel nicht verfuegbar", exit 8). Jetzt entscheidet allein der Versuch: alle drei Ansichten
+ * an P belegen, bei Fehlschlag freigeben und den naechsten Platz nehmen - eine Regel fuer Windows und Wine. Unter
+ * Windows ergibt das denselben Platz wie bisher (eine Reservierung an fester Adresse gelingt genau dann, wenn der
+ * ganze Bereich frei ist). */
+u32 loc_mem_slot_search(u32 size, loc_mem_try_fn tryf, void *ctx)
 {
-    u32 p = base;
-    while (p - base < size) {
-        MEMORY_BASIC_INFORMATION mbi;
-        if (!VirtualQuery((LPCVOID)(uintptr_t)p, &mbi, sizeof mbi) || mbi.State != MEM_FREE) {
-            return 0;
-        }
-        p = (u32)(uintptr_t)mbi.BaseAddress + (u32)mbi.RegionSize;
-        if (p <= (u32)(uintptr_t)mbi.BaseAddress) {
-            break; /* Ueberlauf am Adressraumende */
-        }
+    u32 cand;
+    for (cand = 0x01000000u; cand + size <= 0x10000000u; cand += 0x00400000u) { /* P: 16..256 MB, phys == VA */
+        if (tryf(ctx, cand, size)) return cand;
     }
-    return 1;
+    return 0;
 }
 
 /* Vorab-Reservierung (vor D3D/Treiber, die sonst den Adressraum < 256 MB
- * belegen): je Groesse den ersten Platz P mit freien Spiegeln suchen und alle
- * drei Bereiche reservieren. loc_mem_init gibt sie frei und blendet sofort ein. */
+ * belegen): je Groesse den ersten Platz P suchen, an dem sich P und beide Spiegel
+ * reservieren lassen. loc_mem_init gibt sie frei und blendet sofort ein. */
 static u32 g_pre_p, g_pre_size;
-static int find_slot(u32 size, u32 *out)
+static int try_reserve3(void *ctx, u32 p, u32 size)
 {
-    u32 cand;
-    for (cand = 0x01000000u; cand + size <= 0x10000000u; cand += 0x00400000u) {
-        if (range_free(cand, size) && range_free(cand | k_mirror[0], size) && range_free(cand | k_mirror[1], size)) {
-            *out = cand;
-            return 1;
-        }
-    }
+    void *a = VirtualAlloc((void *)(uintptr_t)p, size, MEM_RESERVE, PAGE_NOACCESS);
+    void *b = a ? VirtualAlloc((void *)(uintptr_t)(p | k_mirror[0]), size, MEM_RESERVE, PAGE_NOACCESS) : NULL;
+    void *c = b ? VirtualAlloc((void *)(uintptr_t)(p | k_mirror[1]), size, MEM_RESERVE, PAGE_NOACCESS) : NULL;
+    (void)ctx;
+    if (c) return 1; /* bleibt reserviert */
+    if (b) VirtualFree(b, 0, MEM_RELEASE);
+    if (a) VirtualFree(a, 0, MEM_RELEASE);
     return 0;
 }
 
@@ -140,19 +140,12 @@ void loc_mem_prereserve(void)
     static const u32 k_sizes[] = { 224u << 20, 192u << 20, 160u << 20, 128u << 20, 96u << 20 };
     unsigned si;
     for (si = 0; si < sizeof k_sizes / sizeof k_sizes[0]; si++) {
-        u32 p;
-        if (find_slot(k_sizes[si], &p)) {
-            void *a = VirtualAlloc((void *)(uintptr_t)p, k_sizes[si], MEM_RESERVE, PAGE_NOACCESS);
-            void *b = a ? VirtualAlloc((void *)(uintptr_t)(p | k_mirror[0]), k_sizes[si], MEM_RESERVE, PAGE_NOACCESS) : NULL;
-            void *c = b ? VirtualAlloc((void *)(uintptr_t)(p | k_mirror[1]), k_sizes[si], MEM_RESERVE, PAGE_NOACCESS) : NULL;
-            if (c) {
-                g_pre_p = p;
-                g_pre_size = k_sizes[si];
-                HLOG_I("LOCMEM: Vorab-Reservierung 0x%X (%u MB) + Spiegel (loc_boot=1)", p, g_pre_size >> 20);
-                return;
-            }
-            if (b) VirtualFree(b, 0, MEM_RELEASE);
-            if (a) VirtualFree(a, 0, MEM_RELEASE);
+        u32 p = loc_mem_slot_search(k_sizes[si], try_reserve3, NULL);
+        if (p) {
+            g_pre_p = p;
+            g_pre_size = k_sizes[si];
+            HLOG_I("LOCMEM: Vorab-Reservierung 0x%X (%u MB) + Spiegel (loc_boot=1)", p, g_pre_size >> 20);
+            return;
         }
     }
     HLOG_W("LOCMEM: Vorab-Reservierung nicht moeglich");
@@ -167,6 +160,13 @@ void loc_mem_drop_prereserve(void)
         HLOG_I("LOCMEM: Vorab-Reservierung freigegeben");
         g_pre_p = 0;
     }
+}
+
+static int map3(u32 cand, u32 size);
+static int try_map3(void *ctx, u32 p, u32 size)
+{
+    (void)ctx;
+    return map3(p, size);
 }
 
 static int map3(u32 cand, u32 size)
@@ -208,15 +208,11 @@ int loc_mem_init(void)
         if (!g_sec) {
             continue;
         }
-        /* P im Bereich 16..256 MB (ueber dem XBE-Abbild, phys == VA). */
-        for (cand = 0x01000000u; cand + size <= 0x10000000u; cand += 0x00400000u) {
-            if (!range_free(cand, size) || !range_free(cand | k_mirror[0], size) ||
-                !range_free(cand | k_mirror[1], size) || !map3(cand, size)) {
-                continue;
-            }
+        /* P im Bereich 16..256 MB (ueber dem XBE-Abbild, phys == VA); W713: Entscheidung per Einblend-Versuch */
+        cand = loc_mem_slot_search(size, try_map3, NULL);
+        if (cand) {
             g_lo = cand;
             LOC_MEM_SIZE = size;
-            break;
         }
         if (!g_lo) {
             CloseHandle(g_sec);
@@ -225,7 +221,8 @@ int loc_mem_init(void)
     }
     if (!g_lo) {
         HLOG_E("LOCMEM: kein freier Bereich < 256 MB mit Spiegeln 0x8/0xF gefunden");
-        { /* Diagnose: freie Bereiche >= 16 MB */
+        { /* Diagnose: freie Bereiche >= 16 MB; W713: auch belegte/reservierte >= 16 MB (unter Wine meldet VirtualQuery
+           * die obere Haelfte als einen reservierten Bereich - so ist die Ursache im Log sichtbar) */
             u32 p = 0x10000u;
             unsigned k = 0;
             while (p < 0xFFFF0000u && k < 40) {
@@ -238,6 +235,10 @@ int loc_mem_init(void)
                 e = b + (u32)mbi.RegionSize;
                 if (mbi.State == MEM_FREE && mbi.RegionSize >= (16u << 20)) {
                     HLOG_E("LOCMEM: frei 0x%08X-0x%08X (%u MB)", b, e, (u32)(mbi.RegionSize >> 20));
+                    k++;
+                } else if (mbi.State != MEM_FREE && mbi.RegionSize >= (16u << 20)) {
+                    HLOG_E("LOCMEM: %s 0x%08X-0x%08X (%u MB)", mbi.State == MEM_RESERVE ? "reserviert" : "belegt", b, e,
+                           (u32)(mbi.RegionSize >> 20));
                     k++;
                 }
                 if (e <= p) {

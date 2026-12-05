@@ -3791,6 +3791,48 @@ static void run_nethud_cases(const imap_profile_t *kb, const imap_profile_t *xbo
           "net_hud: Zeile gesetzt vs. Standard unterscheidbar (net_hud_set)");
 }
 
+/* ---- Teil 26b: W668 BOT-NEXT - Aktion bot_menu (Bot-Overlay, Standard Umschalt+F6, Tasten + Pad-Kante) ---- */
+static void run_botmenu_cases(const imap_profile_t *kb, const imap_profile_t *xbox)
+{
+    imap_profile_t p, q;
+    imap_state_t st;
+    int vks[4], mods[4], n;
+    printf("Teil 26b: W668 Aktion bot_menu\n");
+    n = imap_bind_key_combos(&kb->bot_menu, vks, mods, 4);
+    CHECK(kb->bot_menu_set == 1 && n == 1 && vks[0] == VK_F6 && mods[0] == 1, "bot_menu: kb Standard Umschalt+F6");
+    n = imap_bind_key_combos(&xbox->bot_menu, vks, mods, 4);
+    CHECK(xbox->bot_menu_set == 1 && n == 1 && vks[0] == VK_F6 && mods[0] == 1, "bot_menu: xbox Standard Umschalt+F6");
+    CHECK(imap_profile_parse("pause = KEY:PAUSE\n", "alt", &p) == 0 && p.bot_menu_set == 0 &&
+          imap_bind_key_combos(&p.bot_menu, vks, mods, 4) == 1 && vks[0] == VK_F6 && mods[0] == 1,
+          "bot_menu: altes Profil ohne Zeile -> Standard Umschalt+F6");
+    CHECK(imap_profile_parse("bot_menu =\n", "t", &p) == 0 && p.bot_menu_set == 1 && p.bot_menu.n == 0, "bot_menu: leere Zeile = aus");
+    CHECK(imap_profile_parse("bot_menu = KEY:F6\nbot_menu = KEY:B\n", "t", &p) == 0 && p.bot_menu.n == 1 &&
+          p.bot_menu.alt[0].a.code == 'B', "bot_menu: letzte Zeile gewinnt");
+    CHECK(imap_profile_parse("bot_menu = KEY:F6\n", "t", &p) == 0 && imap_profile_parse("bot_menu = KEY:F7\n", "t", &q) == 0 &&
+          imap_profile_equal(&p, &q) != 0, "bot_menu: Belegung geht in den Profilvergleich ein");
+    CHECK(imap_profile_parse("bot_menu = KEY:SHIFT+KEY:F6\n", "t", &p) == 0 && imap_profile_parse("pause = KEY:PAUSE\n", "t", &q) == 0 &&
+          imap_profile_equal(&p, &q) != 0, "bot_menu: Zeile gesetzt vs. Standard unterscheidbar (bot_menu_set)");
+    { /* Pad-Belegung: Flanke, Halten still (Tasten wertet das Fenster aus, sb_overlay.c) */
+        cfgvar_t c = { 1, 0, 0, 0, 4, 0, 0 };
+        imap_snap_t s;
+        CHECK(imap_profile_parse("bot_menu = PAD:BACK+PAD:Y\n", "t", &p) == 0, "bot_menu: Pad-Akkord parsen");
+        imap_state_init(&st);
+        set_keys(NULL, 0);
+        make_snap(&s, 1, &c);
+        s.pad.buttons = IMAP_PAD_Y;
+        s.pad_present = 1;
+        CHECK(imap_action_bot_menu(&p, &st, &s) == 0, "bot_menu: Y allein -> 0");
+        make_snap(&s, 2, &c);
+        s.pad.buttons = IMAP_PAD_Y | IMAP_PAD_BACK;
+        s.pad_present = 1;
+        CHECK(imap_action_bot_menu(&p, &st, &s) == 1, "bot_menu: BACK+Y -> Flanke");
+        make_snap(&s, 3, &c);
+        s.pad.buttons = IMAP_PAD_Y | IMAP_PAD_BACK;
+        s.pad_present = 1;
+        CHECK(imap_action_bot_menu(&p, &st, &s) == 0, "bot_menu: halten -> 0");
+    }
+}
+
 /* ---- Teil 24: W312 JOY-CALIB - simulierte DirectInput-Objektlisten ----
  * Wingman Force 3D (Tester: Schub geht, Stick X/Y nicht), Hori PS4-Modus,
  * Standard-HOTAS. Format-Entscheidung (Standard vs. eigenes Format je
@@ -5280,6 +5322,7 @@ int main(int argc, char **argv)
     run_joycalib_cases(); /* Teil 24: W312 */
     run_w365_combo_cases(); /* Teil 25: W365 */
     run_nethud_cases(rc_kb == 0 ? &kb_file : &kb_in, rc_xbox == 0 ? &xbox_file : &xbox_in); /* Teil 26: W374 */
+    run_botmenu_cases(rc_kb == 0 ? &kb_file : &kb_in, rc_xbox == 0 ? &xbox_file : &xbox_in); /* Teil 26b: W668 */
     run_slide_assist_cases(rc_kb == 0 ? &kb_file : &kb_in); /* Teil 27: W380 */
     run_w394_preview_cases(); /* Teil 28: W394 */
     run_w396_center_cases(); /* Teil 29: W396 */

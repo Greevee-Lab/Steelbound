@@ -10,6 +10,7 @@
 #include "hcfg.h"
 #include "d3d11_render.h"
 #include "sb_remaster.h" /* W103 REM-FRAME */
+#include "sb_gpudiag.h" /* W707: grosse Uploads fuer den Geraeteverlust-Bericht */
 #include "sb_profile.h" /* W297: g_sba_loc (V8U8 nur LoC) */
 #include "hlock.h" /* W308 SUSP-CTLOCK */
 #include "sb_texhealth.h" /* W315 TEX-WHITE-AMD: Zaehler */
@@ -990,6 +991,7 @@ static ID3D11ShaderResourceView *tex_upload(unsigned xptr,
         if (swzlin) { free(swzlin); }
         return NULL;
     }
+    sb_gpudiag_upload((unsigned)dd.Width * (unsigned)dd.Height * 4u); /* W707: Groesse geschaetzt (RGBA8), nur ab 8 MB gemerkt */
     /* W38: DEFAULT-Usage kopiert bei Create; swzlin wird erst nach der SRV
      * freigegeben (W103: Inhalts-Hash braucht die ent-swizzelten Texel). */
     memset(&vd, 0, sizeof vd);

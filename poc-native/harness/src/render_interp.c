@@ -347,7 +347,8 @@ int sb_interp_swap(void)
         ISW(4);
         if (g_sba_loc && (g_cfg.loc_hud_diag & 1)) { li_hud_census(L); } /* DIAG(W394) */
         L->hm_ok = 0; L->hm_vt = 0; L->hm_n = 0; L->hm_ncmp = 0; L->hm_nrad = 0; L->hm_gok = 0; L->hm_dyaw = 0.0f; /* W394 */
-        L->hm_nsig = 0; /* W653 */
+        L->hm_nsig = 0; L->hm_nsigp = 0; /* W653, W741 */
+        L->vt_ok = 0; /* W709 */
         if (g_sba_loc && (g_cfg.loc_rb_smooth || g_cfg.loc_own_predict || (g_cfg.loc_rb_smooth_diag & 10))) { li_smooth_apply(L); } /* W385 LOC-SMOOTH, W390 */
         if (g_sba_loc && g_cfg.loc_hud_predict && !L->hm_ok) { li_hud_plain(L); } /* W394 LOC-HUD-VIEW */
         ISW(5);

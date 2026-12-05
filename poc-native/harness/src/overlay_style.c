@@ -154,6 +154,29 @@ int ovs_layout_place_col(ovs_slot id, unsigned x, unsigned w, unsigned h, unsign
     return 0;
 }
 
+int ovs_layout_place_at(ovs_slot id, unsigned x, unsigned y, unsigned w, unsigned h, unsigned gap, unsigned limit_y,
+                        unsigned *oy)
+{
+    int guard = 0;
+    unsigned py = y;
+    if ((unsigned)id >= OVS_SLOT_N || x + w > g_bb_w || limit_y > g_bb_h) return 0;
+    lay_sync();
+    s_lay_on[id] = 0;
+    while (guard++ <= OVS_SLOT_N) {
+        int i, hit = -1;
+        if (py + h > limit_y) return 0;
+        for (i = 0; i < OVS_SLOT_N; i++)
+            if (s_lay_on[i] && lay_overlap(s_lay_r[i], x, py, w, h)) { hit = i; break; }
+        if (hit < 0) {
+            ovs_layout_claim(id, x, py, w, h);
+            *oy = py;
+            return 1;
+        }
+        py = s_lay_r[hit][1] + s_lay_r[hit][3] + gap;
+    }
+    return 0;
+}
+
 /* ------------------------------------------------------------------ Font-Cache */
 /* W564: Familien je Skin in overlay_theme.c (ovs_face_resolve); der Cache unterscheidet nach aufgeloester Familie. */
 #define OVS_FONTS 48
@@ -468,8 +491,14 @@ void ovs_dot(HDC dc, int cx, int cy, int d, COLORREF c)
 /* ------------------------------------------------------------------ Umrechnung */
 void ovs_finish(unsigned *bits, unsigned w, unsigned h, float f)
 {
+    ovs_finish_alpha(bits, w, h, f, 0.0f);
+}
+
+/* W715: wie ovs_finish, Deckkraft mindestens amin (Panel ueber Text des Spiels, z. B. Bot-Panel ueber der Lobby-Spalte) */
+void ovs_finish_alpha(unsigned *bits, unsigned w, unsigned h, float f, float amin)
+{
     unsigned n = w * h, px;
-    const float a0 = OVS_ALPHA, sl = OVS_SCANLINE; /* W564: aus dem Skin (Chromatic 0,88 / 0,86) */
+    const float a0 = OVS_ALPHA > amin ? OVS_ALPHA : amin, sl = OVS_SCANLINE; /* W564: aus dem Skin (Chromatic 0,88 / 0,86) */
     (void)h;
     for (px = 0; px < n; px++) {
         unsigned c = bits[px], r = (c >> 16) & 255u, g = (c >> 8) & 255u, bl = c & 255u;

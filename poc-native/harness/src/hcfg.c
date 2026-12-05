@@ -203,7 +203,7 @@ static const hcfg_key_t g_cfg_keys[] = {
     HK_I("ent_dump", ent_dump, 0),
     HK_B("esc_advanced", esc_advanced, 0),
     HK_B("esc_debug", esc_debug, 0),
-    HK_I("eye_clip_all", eye_clip_all, 0),
+    HK_RET("eye_clip_all"), /* W742: Augenebene fuer jeden P2-RT-Draw (render_p2eye.h), ohne Schalter */
     HK_I("eyeclip_diag", eyeclip_diag, 0),
     HK_I("fair_cs", fair_cs, 1),
     HK_I("fatx_stale_extend", fatx_stale_extend, 1),
@@ -351,6 +351,42 @@ static const hcfg_key_t g_cfg_keys[] = {
     HK_I("loc_boot", loc_boot, 0),
     HK_I("loc_boot_diag", loc_boot_diag, 0),
     HK_RET("loc_boot_nopause"),
+    /* W662 BOT-SOLO / W663 BOT-ITER: Bots (Standard aus); loc_bot_spike* = W660-Alias bzw. ohne Wirkung; DIAG = Labor */
+    HK_B("loc_bot_spike", loc_bots, 0),
+    HK_RET("loc_bot_spike_prog"),
+    HK_X("loc_bot_spike_seed", loc_bots_seed, 0),
+    HK_RET("loc_bot_spike_side"),
+    HK_RET("loc_bot_spike_slot"),
+    HK_I("loc_bot_spike_view", loc_bots_view, 0),
+    HK_RET("loc_bot_spike_vt"),
+    HK_B("loc_bots", loc_bots, 0),
+    HK_X("loc_bots_ab_off", loc_bots_ab_off, 0),
+    HK_X("loc_bots_ab_on", loc_bots_ab_on, 0),
+    HK_I("loc_bots_ab_side", loc_bots_ab_side, 1),
+    HK_I("loc_bots_allies", loc_bots_allies, 0),
+    HK_I("loc_bots_climb_pct", loc_bots_climb_pct, 0),
+    HK_I("loc_bots_diag", loc_bots_diag, 0),
+    HK_I("loc_bots_dodgeprobe", loc_bots_dodgeprobe, 0),
+    HK_I("loc_bots_enemies", loc_bots_enemies, 3),
+    HK_I("loc_bots_ford_cm", loc_bots_ford_cm, 0),
+    HK_I("loc_bots_gearprobe", loc_bots_gearprobe, 0),
+    HK_I("loc_bots_human_m", loc_bots_human_m, 180),
+    HK_B("loc_bots_name", loc_bots_name, 1),
+    HK_I("loc_bots_player", loc_bots_player, 0),
+    HK_S("loc_bots_probe", loc_bots_probe, NULL),
+    HK_I("loc_bots_projdiag", loc_bots_projdiag, 0),
+    HK_S("loc_bots_roster", loc_bots_roster, NULL),
+    HK_I("loc_bots_scan", loc_bots_scan, 1),
+    HK_T("loc_bots_scan_dump", loc_bots_scan_dump, NULL),
+    HK_X("loc_bots_seed", loc_bots_seed, 0),
+    HK_I("loc_bots_skill", loc_bots_skill, 1),
+    HK_I("loc_bots_skill_side1", loc_bots_skill_side1, -1),
+    HK_B("loc_bots_tag", loc_bots_tag, 0),
+    HK_I("loc_bots_trace", loc_bots_trace, 0),
+    HK_I("loc_bots_view", loc_bots_view, 0),
+    HK_I("loc_bots_view_slot", loc_bots_view_slot, 0),
+    HK_S("loc_bots_vt", loc_bots_vt, NULL),
+    HK_I("loc_bots_waterstat", loc_bots_waterstat, 0),
     HK_I("loc_bumpenv", loc_bumpenv, 1),
     HK_B("loc_camp", loc_camp, 1),
     HK_B("loc_camp_faction_swap", loc_camp_faction_swap, 1),
@@ -451,6 +487,8 @@ static const hcfg_key_t g_cfg_keys[] = {
     HK_S("loc_net_peers", loc_net_peers, "auto"),
     HK_I("loc_net_port", loc_net_port, 1000),
     HK_I("loc_net_rtt", loc_net_rtt, 10),
+    HK_B("loc_net_warn", loc_net_warn, 1), /* W726 */
+    HK_I("loc_net_warn_test", loc_net_warn_test, 0), /* W726 TEST */
     HK_S("loc_netsim", loc_netsim, NULL),
     HK_I("loc_nodummy", loc_nodummy, 1),
     HK_B("loc_nv_bloom", loc_nv_bloom, 1),
@@ -465,6 +503,7 @@ static const hcfg_key_t g_cfg_keys[] = {
     HK_I("loc_psdump", loc_psdump, 0),
     HK_B("loc_punch_legacy", loc_punch_legacy, 0),
     HK_I("loc_raindiag", loc_raindiag, 0),
+    HK_B("loc_ray_selftest", loc_ray_selftest, 0),
     HK_I("loc_rb", loc_rb, 0),
     HK_I("loc_rb_delay", loc_rb_delay, 0),
     HK_RET("loc_rb_fastq"),
@@ -481,6 +520,7 @@ static const hcfg_key_t g_cfg_keys[] = {
     HK_I("loc_replay_ctrl_test", loc_replay_ctrl_test, 0),
     HK_B("loc_replay_help", loc_replay_help, 1),
     HK_S("loc_replay_tick", loc_replay_tick, NULL),
+    HK_I("loc_replay_ticklen", loc_replay_ticklen, 0),
     HK_I("loc_ret_diag", loc_ret_diag, 0),
     HK_B("loc_ret_fix", loc_ret_fix, 1),
     HK_B("loc_ret_mark", loc_ret_mark, 1),
@@ -501,7 +541,7 @@ static const hcfg_key_t g_cfg_keys[] = {
     HK_I("loc_shadow_dump", loc_shadow_dump, 0),
     HK_I("loc_shadow_dump_n", loc_shadow_dump_n, 0),
     HK_I("loc_shadow_dup_test", loc_shadow_dup_test, 0),
-    HK_B("loc_shadow_eyeclip", loc_shadow_eyeclip, 1),
+    HK_RET("loc_shadow_eyeclip"), /* W742: in der einen Augenebenen-Regel aufgegangen */
     HK_I("loc_shadow_sel", loc_shadow_sel, 3),
     HK_I("loc_shadow_trace", loc_shadow_trace, 0),
     HK_I("loc_short3", loc_short3, 1),
@@ -548,9 +588,12 @@ static const hcfg_key_t g_cfg_keys[] = {
     HK_I("loc_ui_diag", loc_ui_diag, 0),
     HK_I("loc_vdata_s", loc_vdata_s, 1),
     HK_I("loc_view_perframe", loc_view_perframe, 1),
+    HK_C("loc_vis_diag", loc_vis_diag, 0, 3, 0),
+    HK_B("loc_vis_guard", loc_vis_guard, 1),
     HK_I("loc_vismap", loc_vismap, 1),
     HK_I("loc_visq", loc_visq, 0),
     HK_I("loc_vpf_test", loc_vpf_test, 0),
+    HK_I("loc_vpf_test_tick", loc_vpf_test_tick, 0),
     HK_I("loc_vpreset", loc_vpreset, 1),
     HK_I("loc_vq_cache", loc_vq_cache, 1),
     HK_I("loc_vsod0", loc_vsod0, 1),
@@ -617,6 +660,7 @@ static const hcfg_key_t g_cfg_keys[] = {
     HK_S("overlay_test", overlay_test, NULL),
     HK_S("overlay_test_child", overlay_test_child, NULL),
     HK_RET("p2_ztest"),
+    HK_I("p2rt_skip", p2rt_skip, 0),
     HK_I("p2z_diag", p2z_diag, 0),
     HK_I("pace_log", pace_log, 0),
     HK_I("pace_vsync", pace_vsync, 1),
@@ -1034,6 +1078,7 @@ void hcfg_defaults(void)
 
 /* Schluessel mit eigener Wertlogik (Textwerte, mehrere Felder, Rueckmeldungen, Praefixe), Reihenfolge wie
  * bisher. Flache if-Folge (keine else-if-Kette, kein C1026). 1 = behandelt. */
+static int s_apply_set_depth; /* W729: > 0 = Schluessel kommen aus hcfg_apply_set (Start-Parameter), nicht aus einer Datei */
 static int set_key_special(const char *k, const char *v)
 {
     if (strcmp(k, "tex_aniso") == 0) {
@@ -1080,6 +1125,11 @@ static int set_key_special(const char *k, const char *v)
         if (_stricmp(v, "lockstep") == 0 || strcmp(v, "2") == 0) { g_cfg.loc_rb_input = 0; g_cfg.loc_net_auto = 0; }
         else if (_stricmp(v, "rollback") == 0 || strcmp(v, "1") == 0) { g_cfg.loc_rb_input = 1; g_cfg.loc_net_auto = 0; }
         else { g_cfg.loc_rb_input = 1; g_cfg.loc_net_auto = 1; } /* auto (Standard) */
+        return 1;
+    }
+    if (strcmp(k, "loc_rb_test") == 0) { /* W729: interner Test-Schluessel, nur Start-Parameter (--set/SB_CFG_SET) */
+        if (s_apply_set_depth > 0) g_cfg.loc_rb_test = atoi(v) > 0 ? 1 : 0;
+        else HLOG_W("cfg: loc_rb_test nur ueber --set/SB_CFG_SET wirksam (cfg-Datei) - ignoriert");
         return 1;
     }
     if (strcmp(k, "loc_auto_ls_rtt") == 0) {
@@ -1463,7 +1513,9 @@ void hcfg_apply_set(const char *set, const char *tag)
         }
         if (!eq) continue;
         *eq = '\0';
+        s_apply_set_depth++;
         set_key(p, eq + 1);
+        s_apply_set_depth--;
         /* W334 (SECURITY.md §3.5): der Raumcode erscheint nie im Log */
         HLOG_I("cfg: Override %s=%s (%s)", p,
                (strcmp(p, "loc_lobby_code") == 0 || strcmp(p, "loc_chat_test") == 0 || strcmp(p, "loc_snchat_test") == 0) && eq[1]

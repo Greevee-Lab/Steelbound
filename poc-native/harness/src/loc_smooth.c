@@ -37,7 +37,8 @@ typedef struct {
 static ls_vt_t s_pre[LS_MAXV];
 static int s_pre_own = -1, s_pre_ok;
 static u32 s_pre_tick;
-static ls_track_t s_tr[LS_MAXV];
+static ls_track_t s_tr[LS_MAXV];   /* eigener VT (W385, Kamera) */
+static ls_ramps_t s_sp[LS_MAXV];   /* W709: fremde VTs - Rampen je Korrektur (Dreieck), Dauer nach Sprunggroesse */
 static loc_smooth_pub_t s_pub[PACE_PUB_SLOTS]; /* W393: drei Plaetze (render_pace.h), vorher zwei */
 static volatile LONG s_pub_seq;
 /* W387 LOC-SMOOTH-OPP: Lagen-Historie je VT (live + Neurechnung), Stand vor dem Rollback, Auto-Regelung, Statistik */
@@ -194,6 +195,7 @@ void loc_smooth_reset(void)
     int j;
     for (j = 0; j < LS_MAXV; j++) {
         ls_track_reset(&s_tr[j]);
+        ls_ramps_reset(&s_sp[j]); /* W709 */
         s_last_ok[j] = 0;
         s_lstep_ok[j] = 0;
         ls_hist_reset(&s_hist[j]); /* W387 */
@@ -295,10 +297,12 @@ void loc_smooth_rb_post(u32 gtick, u32 cause, u32 ticks)
         if (d > mx) { /* Neustart/Teleport: sofort */
             s_toobig++;
             ls_track_reset(&s_tr[j]);
+            ls_ramps_reset(&s_sp[j]); /* W709 */
             continue;
         }
         if (on) {
-            ls_track_add(&s_tr[j], e, n);
+            if (j == own) ls_track_add(&s_tr[j], e, n);
+            else ls_ramps_add(&s_sp[j], e, n, LS_YAW_ARM); /* W709: eigene Rampe, Dauer nach Groesse */
             if (j == own) s_smoothed_cam++;
             else s_smoothed++;
         }
@@ -557,11 +561,12 @@ void loc_smooth_tick(u32 gtick)
         int nz;
         if (!cur[j].ok) {
             ls_track_reset(&s_tr[j]);
+            ls_ramps_reset(&s_sp[j]); /* W709 */
             s_last_ok[j] = 0;
             s_lstep_ok[j] = 0;
             continue;
         }
-        nz = ls_track_step(&s_tr[j], off);
+        nz = j == own ? ls_track_step(&s_tr[j], off) : ls_ramps_step(&s_sp[j], off); /* W709 */
         if (j != own && s_opp_d > 0.0) { /* W387: anderer VT bei T - d (plus W385-Rest der angezeigten Lage) */
             double od[4];
             int r = ls_delay_off(&s_hist[j], gtick, cur[j].obj, s_opp_d, od);
@@ -626,6 +631,14 @@ void loc_smooth_tick(u32 gtick)
             HLOG_I("LOCSMOOTH pos: Tick %u eigen VT%d %.0f,%.0f,%.0f Gier %.2f | VT%d %.0f,%.0f,%.0f Gier %.2f | Abstand %.0f", gtick,
                    own, cur[own].p[0], cur[own].p[1], cur[own].p[2], cur[own].yaw, j, cur[j].p[0], cur[j].p[1], cur[j].p[2],
                    cur[j].yaw, sqrt(dx * dx + dz * dz));
+        }
+    }
+    if ((g_cfg.loc_rb_smooth_diag & 4) && (g_cfg.loc_replay_tick[0] || g_cfg.loc_steps[0]) && (gtick % 40u) == 7u && gtick > 7u) {
+        /* DIAG(W709): Lagen 7 Ticks zurueck (juengster, meist bestaetigter Stand der Historie) an festen Spielticks - Vergleich
+         * zweier Laeufe (szenengleich?) */
+        for (j = 0; j < LS_MAXV; j++) {
+            const ls_hent_t *e = cur[j].ok ? ls_hist_get(&s_hist[j], gtick - 7u, cur[j].obj) : NULL;
+            if (e) HLOG_I("LOCSMOOTH lage7: Tick %u VT%d %.1f,%.1f,%.1f Gier %.4f", gtick - 7u, j, e->p[0], e->p[1], e->p[2], e->p[3]);
         }
     }
     if (s_win > 0) {

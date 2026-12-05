@@ -138,6 +138,14 @@ void rbn_set_auto_ls(rbn_t *n, int ls_rtt);
 #define RBN_AUTO_LS_ALWAYS (-1)
 #define RBN_AUTO_LS_RTT_DEFAULT RBN_AUTO_LS_ALWAYS
 int rbn_auto_ls_rtt(const rbn_t *n);
+/* W729 RB-OFF (Nutzerentscheid 5.12., 0.9): Rollback fuer Spieler gesperrt. off = 1: rbn_auto_ls_now meldet bei Wunsch immer
+ * Lockstep (Host entscheidet RBN_WHY_AUTO_LS ohne W370-Nachfrist, unabhaengig von Auto-Flags, Schwelle und fester
+ * Verzoegerung der Mitspieler), keine Vorab-Einigung (W475: kein Vorschlag, keine Bindung), und ein Client nimmt eine
+ * R2-Entscheidung eines Hosts (z. B. aelterer Stand im LAN) nicht an, sondern meldet Lockstep (RBN_WHY_SELF_OFF; der Host
+ * faellt vor der ersten Entnahme mit RBN_WHY_PEER_LS zurueck). Hallo/Protokoll unveraendert. Standard 0 (Selbsttests);
+ * die Anbindung setzt 1, solange der interne Test-Schluessel loc_rb_test fehlt. */
+void rbn_set_rb_off(rbn_t *n, int off);
+int rbn_rb_off(const rbn_t *n);
 /* 1 = Auto-Regel waehlt jetzt Lockstep (ALWAYS: einer will Auto; Schwelle > 0: alle wollen Auto, RTT <= Schwelle oder
  * unbekannt). */
 int rbn_auto_ls_now(const rbn_t *n, uint32_t now);

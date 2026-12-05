@@ -76,10 +76,10 @@ static unsigned ia_mh(const float m[16])
     return h ? h : 1u;
 }
 
-/* Haeufigste Matrix je Farbziel (Kamera des Ziels): bis 16 Ziele, je 64 Kandidaten (Rest zaehlt nicht). */
+/* Haeufigste Matrix je Farbziel (Kamera des Ziels), bis 16 Ziele. W693: dieselbe Zaehlung wie das Kamera-Modell
+ * (ic_major_of, ohne Kandidaten-Grenze; vorher nur die ersten 64 verschiedenen Matrizen je Ziel). */
 #define IA_NT 16
-#define IA_NC 64
-typedef struct { const void *rtv; unsigned h[IA_NC], n[IA_NC], nc, best; } ia_tg_t;
+typedef struct { const void *rtv; unsigned best; } ia_tg_t;
 
 static void ia_dom(const ip_list_t *B, ia_tg_t *tg, unsigned *ntg)
 {
@@ -87,25 +87,14 @@ static void ia_dom(const ip_list_t *B, ia_tg_t *tg, unsigned *ntg)
     *ntg = 0;
     for (i = 0; i < B->nops; i++) {
         const ip_op_t *o = &B->ops[i];
-        ia_tg_t *g = NULL;
-        unsigned h;
         if (o->kind != IP_DRAW || !o->cls || !o->rtv) { continue; }
-        for (k = 0; k < *ntg; k++) { if (tg[k].rtv == o->rtv) { g = &tg[k]; break; } }
-        if (!g) {
-            if (*ntg >= IA_NT) { continue; }
-            g = &tg[(*ntg)++];
-            memset(g, 0, sizeof *g);
-            g->rtv = o->rtv;
-        }
-        h = ia_mh(o->mvp);
-        for (k = 0; k < g->nc && g->h[k] != h; k++) {}
-        if (k == g->nc) { if (g->nc >= IA_NC) { continue; } g->h[k] = h; g->n[k] = 0; g->nc++; }
-        g->n[k]++;
+        for (k = 0; k < *ntg && tg[k].rtv != o->rtv; k++) {}
+        if (k == *ntg && *ntg < IA_NT) { tg[*ntg].rtv = o->rtv; tg[*ntg].best = 0; (*ntg)++; }
     }
     for (k = 0; k < *ntg; k++) {
-        unsigned j, bn = 0;
-        tg[k].best = 0;
-        for (j = 0; j < tg[k].nc; j++) { if (tg[k].n[j] > bn) { bn = tg[k].n[j]; tg[k].best = tg[k].h[j]; } }
+        float cam[16];
+        unsigned cnt;
+        if (ic_major_of(B, tg[k].rtv, B->nops, cam, &cnt)) { tg[k].best = ia_mh(cam); }
     }
 }
 

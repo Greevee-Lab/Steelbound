@@ -49,6 +49,7 @@ struct rbn {
     int want_auto, direct_rtt, direct_jit, direct_start1; /* W447 */
     int dec_prof, prof;       /* W447: Host-Entscheidung (Profil) bzw. Profil der laufenden Mission */
     int auto_ls_rtt;          /* W562: Auto -> Lockstep bis zu dieser groessten RTT (ms), 0 = aus (W447) */
+    int rb_off;               /* W729 RB-OFF: 1 = Rollback gesperrt (Host entscheidet Lockstep, Client nimmt kein R2 an) */
     u32 nonce;
     rbn_peer p[RBN_MAXPEER];
     /* eigene Mission */
@@ -427,7 +428,8 @@ static int host_decide(rbn_t *n, u32 now, int final)
 {
     int ok, known;
     host_count(n, now, &ok, &known);
-    if (n->npeers >= 1 && ok < n->npeers && !final && known >= n->npeers) { /* W370: Nachfrist */
+    if (n->npeers >= 1 && ok < n->npeers && !final && known >= n->npeers && !n->rb_off) { /* W370: Nachfrist (W729: nicht
+                                                                                             * ohne Rollback) */
         n->hwait = 1;
         n->st = RBN_ST_TENT;
         n->why = RBN_WHY_NONE;
@@ -576,7 +578,7 @@ static int pre_host_try(rbn_t *n, u32 now)
 static int pre_client_try(rbn_t *n, u32 now)
 {
     rbn_peer *H;
-    if (!n->bnd || n->role != RBN_ROLE_JOIN) return 0;
+    if (!n->bnd || n->role != RBN_ROLE_JOIN || n->rb_off) return 0; /* W729: ohne Rollback keine Vorab-Einigung */
     H = peer_by_src(n, n->bnd_src);
     if (!H || H->nonce != n->bnd_hn) return 0;
     if ((u32)(now - n->bnd_rx_t) > RBN_PRE_HOLD_MS && !H->in_mission) return 0;
@@ -722,7 +724,9 @@ int rbn_poll(rbn_t *n, uint32_t now)
             n->last_applied = H->dec_seq;
             n->la_hn = H->nonce;
             n->app_seq = H->dec_seq;
-            if (H->dec_mode == RBN_MODE_R2) {
+            if (H->dec_mode == RBN_MODE_R2 && n->rb_off) {
+                set_ls(n, RBN_WHY_SELF_OFF); /* W729: Rollback gesperrt - Lockstep melden, der Host faellt zurueck (PEER_LS) */
+            } else if (H->dec_mode == RBN_MODE_R2) {
                 n->epoch = (H->nonce & 0xFFFF0000u) ^ (H->dec_seq & 0xFFFFu);
                 n->delay = H->dec_delay;
                 n->prof = H->dec_prof; /* W447 */
@@ -840,6 +844,12 @@ void rbn_set_auto_ls(rbn_t *n, int ls_rtt)
     if (n) n->auto_ls_rtt = ls_rtt < 0 ? RBN_AUTO_LS_ALWAYS : (ls_rtt <= 5000 ? ls_rtt : 0);
 }
 int rbn_auto_ls_rtt(const rbn_t *n) { return n ? n->auto_ls_rtt : 0; }
+/* W729 RB-OFF (Beschreibung in loc_rbn.h) */
+void rbn_set_rb_off(rbn_t *n, int off)
+{
+    if (n) n->rb_off = off ? 1 : 0;
+}
+int rbn_rb_off(const rbn_t *n) { return n ? n->rb_off : 0; }
 int rbn_auto_ls_pick(int rtt_eff, int ls_rtt)
 {
     if (ls_rtt < 0) return 1; /* W643: Auto = immer Lockstep */
@@ -861,6 +871,7 @@ static int rbn_auto_all(const rbn_t *n, uint32_t now)
 }
 int rbn_auto_ls_now(const rbn_t *n, uint32_t now)
 {
+    if (n && n->rb_off) return n->want ? 1 : 0; /* W729: Rollback gesperrt - jede Entscheidung ist Lockstep */
     if (!n || !n->auto_ls_rtt || n->dfix) return 0;
     if (n->auto_ls_rtt < 0) return rbn_auto_all(n, now); /* W643: keine RTT-Grenze; alle Auto (Nutzer 1.12.) */
     if (!rbn_auto_agreed(n, now)) return 0;
@@ -1507,7 +1518,7 @@ int rbn_pre_rx(rbn_t *n, uint32_t now, const uint8_t *b, int len, uint64_t src)
     n->pre_seen = seq;
     for (k = 0; k < np; k++)
         if (rd32(b + RBN_PRE_HEAD + 4 * k) == n->nonce) mine = 1;
-    if (!mine || !n->want) { /* nicht Teilnehmer bzw. kein Rollback gewuenscht: nicht binden (alte Bindung ist ueberholt) */
+    if (!mine || !n->want || n->rb_off) { /* nicht Teilnehmer bzw. kein Rollback gewuenscht/erlaubt (W729): nicht binden */
         pre_unbind(n);
         n->pst.rx_ign++;
         return 0;

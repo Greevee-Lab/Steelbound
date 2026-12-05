@@ -4,6 +4,7 @@
 #include "render_interp_int.h"
 #include "render_aa.h" /* W592 EDGE-AA */
 #include "loc_ls_il.h" /* W613 */
+#include "render_interp_cam.h" /* W709: icm_inv/icm_mul (DIAG rbobj) */
 
 /* Tick B in die Schatten wiedergeben (Anfangsstand aus A bzw. B);
  * 0<t<1 und gueltiges Paar -> Welt-Draws mit flag=1 lerpen. */
@@ -1012,6 +1013,20 @@ static int ip_la_prep(int ctx, const ip_list_t *B, const ip_list_t *A, int lerp_
                 InterlockedIncrement(&li_sig_rep);
             }
         }
+        if (B->hm_nsigp && B->la_ok) { /* W741: Leiste des Sicht-Nickens - dieselbe Regel senkrecht (gezeigtes Nicken dieses Bilds) */
+            double vp = B->la_s[1], dy;
+            if (rr.stage == 2) { vp = rr.vp; }
+            else if (lerp_ok && A && A->la_ok) { vp = la_wrap(A->la_s[1] + la_wrap((double)B->la_s[1] - A->la_s[1]) * (double)t); }
+            dy = li_sigp_k * la_wrap(vp - B->la_s[1]);
+            if (fabs(dy) > 1e-6) {
+                float *m = M[LA_LAW_SIGP - 1];
+                memset(m, 0, 64);
+                m[0] = m[5] = m[10] = m[15] = 1.0f;
+                m[13] = (float)la_clamp(dy, -2.0, 2.0);
+                on |= 1 << (LA_LAW_SIGP - 1);
+                InterlockedIncrement(&li_sigp_rep);
+            }
+        }
     }
     return on;
 }
@@ -1114,6 +1129,69 @@ static int ip_la_prep0(const ip_list_t *B, const ip_list_t *A, int lerp_ok, floa
 /* DIAG(W634) loc_hud_diag Bit 16 (nur mit input_test_hook, auch SB): je Wiedergabe Bildzeit (Faelligkeit), Zeit der
  * Wiedergabe, Spielbild-Zaehler und Weltkamera Gier/Nick der Listen A/B mit Phase t (gezeigt = lerp) - Messung Eingabe ->
  * Bild fuer Spiele ohne Sicht-Vorgriff (SB). Nur Kamerawerte, keine Eingaben. */
+/* DIAG(W709) loc_hud_diag Bit 256 (nur waehrend Bildfolgen): rbobj.bin je Wiedergabe - Weltabbildung des Bilds, simulierte
+ * Lage/Anzeige-Versatz je VT beider Listen, und je Welt-Draw eines VT bzw. nahe einem anderen VT die gezeichnete Weltlage
+ * (Ursprung und Bezugs-Vertex 0, aus der Zeichenmatrix zurueck in die Welt). Messbank: Weg/Ruck der angezeigten fremden VTs
+ * gegen den Boden, Teile ohne Versatz. Nur Kamera-/Lagewerte, keine Eingaben. */
+static void ip_rbobj_note(int ctx, const ip_list_t *B, const ip_list_t *A, int lerp_ok, float t, int la_on, float (*la_M)[16])
+{
+    static FILE *f;
+    static unsigned n;
+    static SRWLOCK lk = SRWLOCK_INIT;
+    struct { int magic; LONGLONG q; unsigned bs, as; float t; int lok, own; unsigned bok, aok; float V[16], bp[LS_MAXV][3],
+             ap[LS_MAXV][3], boff[LS_MAXV][4]; unsigned nrec; } h;
+    struct { unsigned i; int match; unsigned char vt1, lerp, law, wlc; unsigned sig, nv; float o[3], p0[3]; } r[512];
+    double V[16], Vi[16], r2 = (double)g_cfg.loc_rb_smooth_r * 1.5 * (double)g_cfg.loc_rb_smooth_r * 1.5;
+    unsigned i, nr = 0;
+    LARGE_INTEGER q;
+    int j, k;
+    if (!B->vt_ok) { return; }
+    memset(&h, 0, sizeof h);
+    ic_frame_view(ctx, B, V);
+    if (!icm_inv(Vi, V)) { return; }
+    QueryPerformanceCounter(&q);
+    h.magic = 0x4A424F52; h.q = q.QuadPart; h.bs = B->serial; h.as = A ? A->serial : 0u; h.t = t; h.lok = lerp_ok && A;
+    h.own = B->vt_own; h.bok = B->vt_ok; h.aok = A ? A->vt_ok : 0u;
+    for (k = 0; k < 16; k++) { h.V[k] = (float)V[k]; }
+    memcpy(h.bp, B->vt_p, sizeof h.bp); memcpy(h.boff, B->vt_off, sizeof h.boff);
+    if (A) { memcpy(h.ap, A->vt_p, sizeof h.ap); }
+    for (i = 0; i < B->nops && nr < 512u; i++) {
+        const ip_op_t *o = &B->ops[i];
+        float M[16];
+        double W[16], Md[16], pw[3], dmin = -1.0;
+        int isnear = 0;
+        if (o->kind != IP_DRAW || o->law != 1u) { continue; }
+        (void)ic_draw_matrix(ctx, B, A, i, t, la_on, la_M, M);
+        for (k = 0; k < 16; k++) { Md[k] = M[k]; }
+        icm_mul(W, Md, Vi);
+        for (k = 0; k < 3; k++) {
+            pw[k] = o->pref[0][0] * W[k] + o->pref[0][1] * W[4 + k] + o->pref[0][2] * W[8 + k] + o->pref[0][3] * W[12 + k];
+            if (fabs(o->pref[0][3]) > 1e-6f) { pw[k] /= o->pref[0][3]; }
+        }
+        if (!o->vt1) { /* Welt-Draw nahe einem anderen VT (simulierte Lage plus Versatz): Teil ohne Versatz? */
+            for (j = 0; j < LS_MAXV; j++) {
+                double d2 = 0.0;
+                if (!(B->vt_ok & (1u << j)) || j == B->vt_own) { continue; }
+                for (k = 0; k < 3; k++) { double d = pw[k] - (B->vt_p[j][k] + B->vt_off[j][k]); d2 += d * d; } /* Geometrie, nicht Ursprung (Welt-Vertexdaten: W = I) */
+                if (d2 <= r2 && (dmin < 0.0 || d2 < dmin)) { dmin = d2; isnear = 1; }
+            }
+            if (!isnear) { continue; }
+        }
+        r[nr].i = i; r[nr].match = o->match; r[nr].vt1 = o->vt1; r[nr].lerp = (unsigned char)ic_lerp(ctx, B, A, i, lerp_ok);
+        r[nr].law = o->law; r[nr].wlc = o->wlc; r[nr].sig = o->sig; r[nr].nv = o->nv;
+        for (k = 0; k < 3; k++) { r[nr].o[k] = (float)W[12 + k]; r[nr].p0[k] = (float)pw[k]; }
+        nr++;
+    }
+    h.nrec = nr;
+    AcquireSRWLockExclusive(&lk);
+    if (n < 6000u) {
+        n++;
+        if (!f) { f = (FILE *)loc_aim_diag_file("rbobj.bin"); }
+        if (f) { fwrite(&h, sizeof h, 1, f); fwrite(r, sizeof r[0], nr, f); }
+    }
+    ReleaseSRWLockExclusive(&lk);
+}
+
 static void ip_camlat_note(const ip_list_t *B, const ip_list_t *A, int lerp_ok, float t)
 {
     static FILE *f;
@@ -1295,6 +1373,7 @@ static void ip_replay_body(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, 
         }
         ReleaseSRWLockExclusive(&dlk);
     }
+    if (g_sba_loc && (g_cfg.loc_hud_diag & 256) && !dbg && !vrp && sb_pf_active()) { ip_rbobj_note(x->deferred, B, A, lerp_ok, t, la_on, la_M); } /* DIAG(W709) */
     if ((g_cfg.loc_hud_diag & 16) && g_cfg.input_test_hook && !dbg && !vrp) { ip_camlat_note(B, A, lerp_ok, t); } /* DIAG(W634) */
     if (g_sba_loc && (g_cfg.loc_hud_diag & 32) && (g_cfg.loc_replay_tick[0] || g_cfg.loc_steps[0]) && !dbg && !vrp && !ip_pl_on &&
         !ip_ph.on && (g_cfg.pf_ring <= 0 || sb_pf_active())) { li_parts_note(x->deferred, B, A, lerp_ok, t, la_on, la_M); } /* DIAG(W653) */

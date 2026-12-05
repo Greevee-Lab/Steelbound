@@ -11,6 +11,7 @@
 #include "loc_net.h"
 #include "loc_lobbylist_ovl.h" /* W443 */
 #include "loc_netpanel.h" /* W447 */
+#include "loc_netwarn.h" /* W726 */
 #include "loc_hostmig.h" /* W520 */
 #include "loc_replayctl.h" /* W457 */
 #include "loc_lobbywidget.h" /* W460 */
@@ -106,6 +107,7 @@ void loc_render_frame(unsigned f)
         loc_solo_frame(f); /* W555 SOLO-MODE: Solo-Session endet mit neuer Session/Beitritt */
         loc_lobbylist_frame(f); /* W443 LOC-LOBBY-LIST: Modus/Ping je Zeile der Suchliste */
         loc_netpanel_frame(f); /* W447 LOC-NET-AUTO: Netz-Panel in der Lobby */
+        loc_netwarn_frame(f); /* W726 NET-INDICATOR: Netz-Hinweis (wer stoert und warum), Lobby und Match */
         loc_rpc_frame(f); /* W457 LOC-REPLAY-CTRL: Replay-Viewer (Zustand, Bedienhilfe) */
         loc_lobbywidget_frame(f); /* W460 LOC-LOBBY-WIDGET: offene Lobbys im Hauptmenue/MatchMaking */
     }

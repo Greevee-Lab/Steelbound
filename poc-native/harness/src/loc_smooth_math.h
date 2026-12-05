@@ -58,6 +58,106 @@ static void ls_track_add(ls_track_t *t, const double e[4], int n)
 
 static void ls_track_reset(ls_track_t *t) { memset(t, 0, sizeof *t); }
 
+/* ======================================================================================================================
+ * W709 RB-STABLE: Korrektur-Versatz FREMDER VTs - je Korrektur eine eigene Rampe mit Dreiecks-Geschwindigkeitsprofil,
+ * Rampen ueberlagert (statt "Rest + E, Neustart" wie W385).
+ *
+ * Sichtbar ist der Geschwindigkeitssprung des VT gegen den Boden an jeder Listengrenze (die Zwischenbilder lerpen zwischen
+ * den Listen mit der Phase t des Kamera-Modells - dieselbe Uhr wie Welt und Kamera, keine eigene Zeitbasis). Gemessen als
+ * zweite Differenz der Abweichung von der vorhergesagten Bahn je Liste (Anteil von |E|):
+ *  - linear W385 (1, 2/3, 1/3, 0): 1/3 am Anfang und am Ende; eine zweite Korrektur waehrend des Abklingens startet die
+ *    Rampe neu und springt bis 0,56 (Selbsttest RBRAMP).
+ *  - Dreieck ueber N Listen (Geschwindigkeit 1, 2, .., 2, 1 normiert; N = 3: 1, 3/4, 1/4, 0): 1/4 bei N = 3, 1/12 bei N = 6;
+ *    Rampen laufen unabhaengig weiter, eine neue Korrektur aendert die Geschwindigkeit der laufenden nicht (0,25 statt 0,56).
+ *    Das ist bei fester Dauer und Ruhe an beiden Enden das kleinstmoegliche groesste |Delta^2| (konstante Beschleunigung).
+ *  - kritisch gedaempfte Feder (verworfen): bei gleicher Dauer 0,29-0,47 - beschleunigt am Anfang am staerksten.
+ *
+ * Dauer nach Sprunggroesse (Spieleinheiten = cm; Gier ueber den Hebel LS_YAW_ARM): <= LS_SP_SMALL ueber 2 x Grunddauer
+ * (loc_rb_smooth_ms, 150 ms = 3 Listen -> 6 Listen, Gleiten < 5 cm je Liste), >= LS_SP_LARGE ueber die Grunddauer (der VT
+ * soll nicht lange weit neben seiner echten Lage stehen), dazwischen logarithmisch.
+ * ==================================================================================================================== */
+#define LS_SP_SMALL 30.0  /* cm: darunter doppelte Dauer */
+#define LS_SP_LARGE 300.0 /* cm: darueber Grunddauer */
+#define LS_RAMP_MAX 12    /* gleichzeitige Rampen je VT (hoechstens eine je Liste, Dauer <= 2 x 10 Listen) */
+
+typedef struct {
+    double e[LS_RAMP_MAX][4]; /* Korrektur E je Rampe */
+    int k[LS_RAMP_MAX], n[LS_RAMP_MAX]; /* naechster Schritt, Dauer in Listen; n = 0: frei */
+} ls_ramps_t;
+
+static void ls_ramps_reset(ls_ramps_t *r) { memset(r, 0, sizeof *r); }
+
+static double ls_sp_mag(const double x[4], double arm)
+{
+    return sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]) + fabs(x[3]) * arm;
+}
+
+/* Dauer in Listen fuer eine Korrektur der Groesse mag; n = Grunddauer in Listen (loc_rb_smooth_ms / 50). */
+static int ls_ramp_len(double mag, int n)
+{
+    double a;
+    if (n < 1) n = 1;
+    if (n > 10) n = 10;
+    if (mag <= LS_SP_SMALL) return 2 * n;
+    if (mag >= LS_SP_LARGE) return n;
+    a = log(mag / LS_SP_SMALL) / log(LS_SP_LARGE / LS_SP_SMALL); /* 0..1 */
+    return (int)floor((2.0 - a) * n + 0.5);
+}
+
+/* Restanteil nach k Schritten einer Dreiecks-Rampe ueber n Listen: 1 - Summe_{m<=k} min(m, n+1-m) / Summe_m min(m, n+1-m). */
+static double ls_ramp_w(int k, int n)
+{
+    int m, sum = 0, acc = 0;
+    if (n < 1 || k >= n) return 0.0;
+    if (k <= 0) return 1.0;
+    for (m = 1; m <= n; m++) {
+        int u = m < n + 1 - m ? m : n + 1 - m;
+        sum += u;
+        if (m <= k) acc += u;
+    }
+    return 1.0 - (double)acc / (double)sum;
+}
+
+/* Neue Korrektur E (vorhergesagt - korrigiert) als eigene Rampe; laufende Rampen bleiben unberuehrt. Kein freier Platz:
+ * die aelteste (kleinster Rest) geht mit ihrem aktuellen Rest in die neue ein. */
+static void ls_ramps_add(ls_ramps_t *r, const double e[4], int n, double arm)
+{
+    int i, f = -1, old = -1;
+    double best = 2.0;
+    for (i = 0; i < LS_RAMP_MAX; i++) {
+        if (!r->n[i]) { f = i; break; }
+        if (ls_ramp_w(r->k[i], r->n[i]) < best) { best = ls_ramp_w(r->k[i], r->n[i]); old = i; }
+    }
+    if (f < 0) {
+        double w = ls_ramp_w(r->k[old], r->n[old]), x[4];
+        for (i = 0; i < 4; i++) x[i] = e[i] + r->e[old][i] * w;
+        f = old;
+        memcpy(r->e[f], x, sizeof x);
+    } else {
+        memcpy(r->e[f], e, 4 * sizeof e[0]);
+    }
+    r->e[f][3] = ls_wrap(r->e[f][3]);
+    r->k[f] = 0;
+    r->n[f] = ls_ramp_len(ls_sp_mag(r->e[f], arm), n);
+}
+
+/* Versatz fuer die naechste Liste (Summe der Rampen), dann ein Listenschritt. Rueckgabe 1 = Versatz != 0. */
+static int ls_ramps_step(ls_ramps_t *r, double out[4])
+{
+    int i, j, nz = 0;
+    for (j = 0; j < 4; j++) out[j] = 0.0;
+    for (i = 0; i < LS_RAMP_MAX; i++) {
+        double w;
+        if (!r->n[i]) continue;
+        w = ls_ramp_w(r->k[i], r->n[i]);
+        for (j = 0; j < 4; j++) out[j] += r->e[i][j] * w;
+        if (w != 0.0) nz = 1;
+        if (++r->k[i] >= r->n[i]) r->n[i] = 0; /* nach dem letzten Schritt (Rest 0) frei */
+    }
+    out[3] = ls_wrap(out[3]);
+    return nz;
+}
+
 /* Versatz fuer die naechste Liste; schaltet einen Schritt weiter. Rueckgabe 1 = Versatz != 0. */
 static int ls_track_step(ls_track_t *t, double out[4])
 {
@@ -422,6 +522,17 @@ static int ls_vt_moved(const float p0[3], float y0, const float p1[3], float y1)
 {
     double dx = (double)p1[0] - p0[0], dy = (double)p1[1] - p0[1], dz = (double)p1[2] - p0[2];
     return dx * dx + dy * dy + dz * dz > 1.0 || fabs(ls_wrap((double)y1 - (double)y0)) > 1e-4;
+}
+/* W709 (#156): Zuordnung Draw -> VT j nach W645 "ortsfest" mit Gedaechtnis der VT-Teile. st = Ablage der Vorliste (0 nicht
+ * unveraendert vorhanden, 1 unveraendert, 2 unveraendert und schon als ortsfest belegt), has = Signatur in der Vorliste vorhanden
+ * (beliebige Matrix), moved = VT seit der Vorliste bewegt/gedreht, known = als Teil von VT j bekannt. *learn = 1: jetzt als Teil
+ * aufnehmen (Matrix geaendert, waehrend der VT sich bewegt hat - bewegt sich mit ihm). Rueckgabe 1 = Welt (Zuordnung verwerfen).
+ * Ortsfeste Welt bewegt sich nie mit einem VT und wird nie aufgenommen; ein ruhender Teil des VT (Fuss im Stand, Teil ohne neue
+ * Matrix in diesem Tick) bleibt beim VT. */
+static int ls_part_world(int st, int has, int moved, int known, int *learn)
+{
+    *learn = !st && moved && has;
+    return (st == 2 || (st && moved)) && !known;
 }
 static int ls_w_same(const float a[12], const float b[12])
 {

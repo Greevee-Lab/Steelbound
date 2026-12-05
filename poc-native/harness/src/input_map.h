@@ -233,6 +233,7 @@ typedef struct {
     int prev_orig_view;   /* W283: Pegel der Aktion orig_view (ohne Tasten) im Vor-Poll */
     int prev_quick_shot;  /* W290: Pegel der Aktion quick_shot (ohne Tasten) im Vor-Poll */
     int prev_net_hud;     /* W374: Pegel der Aktion net_hud (ohne Tasten) im Vor-Poll */
+    int prev_bot_menu;    /* W668: Pegel der Aktion bot_menu (ohne Tasten) im Vor-Poll */
     /* W380 LOC-DODGE: Ausweich-Hilfe (imap_slide_assist) */
     uint8_t sa_prev;      /* digitale Slide-Belegung im Vor-Poll gedrueckt */
     uint8_t sa_hold;      /* restliche Polls mit gehaltenem Pedal */
@@ -457,6 +458,10 @@ typedef struct imap_profile_s { /* W552: Tag fuer die Vorab-Deklaration (imap_to
      * Spieltaste (bi0..bi38) ENTER ohne Zusatztaste nutzt, sonst aus (imap_profile_parse). */
     imap_bind_t chat;
     int chat_set;
+    /* W668 BOT-NEXT: Client-Aktion "bot_menu" = Bot-Overlay (nur LoC System Link, ausserhalb der Mission; Tasten wertet
+     * das Fenster aus, sb_overlay.c). bot_menu_set = 1: Zeile steht im Profil (auch leer = aus); fehlt sie, gilt Umschalt+F6. */
+    imap_bind_t bot_menu;
+    int bot_menu_set;
     /* W457 LOC-REPLAY-CTRL: Replay-Aktionen (imap_lrp_t). lrp_set[i] = 1: Zeile steht im Profil (auch leer = aus);
      * fehlt sie, gilt IMAP_LRP_DEFAULTS[i] (imap_profile_parse). Alle Quellen (Tastatur, Pad, SBC, Joystick). */
     imap_bind_t lrp[IMAP_LRP_N];
@@ -548,6 +553,8 @@ int imap_action_quick_shot(const imap_profile_t *prof, imap_state_t *st,
                            const imap_snap_t *snap);
 /* W374 LOC-NET-OVERLAY: Aktion "net_hud", Pad/Controller/Joystick-Flanke (Tasten: Fenster). Unbelegt -> 0. */
 int imap_action_net_hud(const imap_profile_t *prof, imap_state_t *st, const imap_snap_t *snap);
+/* W668 BOT-NEXT: Aktion "bot_menu", Pad/Controller/Joystick-Flanke (Tasten: Fenster). Unbelegt -> 0. */
+int imap_action_bot_menu(const imap_profile_t *prof, imap_state_t *st, const imap_snap_t *snap);
 /* W299 REPLAY: Pegel der Aktion "replay_exit" (alle Quellen inkl. Tastatur). Unbelegt -> 0. */
 int imap_action_replay_exit(const imap_profile_t *prof, const imap_snap_t *snap);
 #define IMAP_REPLAY_EXIT_DEFAULT "KEY:BACKSPACE"
@@ -571,6 +578,7 @@ const char *imap_lrp_name(int i);
 int imap_lrp_bits(const int lvl[IMAP_LRP_N], int exit_lvl, int sel, uint16_t b[3]);
 
 #define IMAP_NET_HUD_DEFAULT "KEY:F3" /* W374 */
+#define IMAP_BOT_MENU_DEFAULT "KEY:SHIFT+KEY:F6" /* W668: wirkt nur ausserhalb der Mission; Umschalt wie orig_view (default_full: F6 = bi24 im Cockpit) */
 /* W438 CTRL-RESET-040: Tasten des virtuellen LoC-Menue-Pads (loc_pad.c). prof == NULL: nichts gedrueckt
  * (W636). START folgt bi6, A folgt bi0, B folgt
  * "menu_back" (je nur Tastatur: einfache Tasten und Zusatz+Taste, keine Maus/Pads). Rein, testbar. */

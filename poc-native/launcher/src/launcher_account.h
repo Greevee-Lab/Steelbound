@@ -178,6 +178,7 @@ typedef struct {
     int players, max_players;
     int started;              /* 1 = Spiel laeuft (nicht mehr offen) */
     int chat;                 /* W485: Live-Session ist ein Chatraum (sonst Match) */
+    int bots;                 /* W689: Bots des Hosts auf freien Plaetzen (0..9; Dienst kappt; aeltere Dienste: 0) */
 } lacc_lobby_t;
 #define LACC_LIVE_MAX 6 /* W485 LIVE-QOS: Xbox-Live-Sessions (Gruppe "live" der Aktion lobbies, Server: hoechstens 6) */
 typedef struct {

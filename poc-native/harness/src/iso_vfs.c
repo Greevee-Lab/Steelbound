@@ -39,6 +39,9 @@ struct iso_vfs {
     uint32_t npool, poolcap;
     int *hash;          /* Knoten-Index+1, 0 = leer */
     unsigned hcap;
+    unsigned bad_ofs;   /* W714: Teilbaum-Verweise hinter das Tabellenende (still uebersprungen) */
+    unsigned cycles;    /* W714: Verweise auf schon gelesene Eintraege (still uebersprungen) */
+    unsigned empty_tables; /* W714: Verzeichnisse mit Tabelle > 0 B, aber ohne Eintrag */
 };
 
 static void seterr(char *err, size_t cap, const char *fmt, const char *a)
@@ -146,12 +149,12 @@ static int parse_dir(iso_vfs_t *v, int dir, char *err, size_t errcap)
         uint32_t ent = stk[--sp];
         cur = ent >> 1;
         pushed_left = (int)(ent & 1u);
-        if (cur + 14 > size) continue;
+        if (cur + 14 > size) { v->bad_ofs++; continue; }
         if (sp + 3 > stkcap) { rc = -1; break; }
         if (!pushed_left) {
             uint16_t l = rd16(t + cur);
             if (rd16(t + cur) == 0xFFFFu && rd16(t + cur + 2) == 0xFFFFu) continue; /* Fuellung */
-            if (seen[cur / 4]) continue; /* Zyklus-Schutz */
+            if (seen[cur / 4]) { v->cycles++; continue; } /* Zyklus-Schutz */
             seen[cur / 4] = 1;
             stk[sp++] = (cur << 1) | 1u;
             if (l != 0 && l != 0xFFFFu) stk[sp++] = ((uint32_t)l * 4u) << 1;
@@ -189,6 +192,7 @@ static int parse_dir(iso_vfs_t *v, int dir, char *err, size_t errcap)
         }
     }
     free(t); free(seen); free(stk);
+    if (rc == 0 && last < 0) v->empty_tables++;
     if (rc != 0) seterr(err, errcap, "Verzeichniseintrag defekt (%s)", "");
     return rc;
 }
@@ -294,6 +298,22 @@ void iso_vfs_close(iso_vfs_t *v)
 uint64_t iso_vfs_part_base(const iso_vfs_t *v) { return v ? v->base : 0; }
 unsigned iso_vfs_count(const iso_vfs_t *v) { return v ? v->nn : 0; }
 unsigned iso_vfs_dir_count(const iso_vfs_t *v) { return v ? v->ndirs : 0; }
+
+void iso_vfs_anomalies(const iso_vfs_t *v, unsigned *bad_ofs, unsigned *cycles, unsigned *empty_tables)
+{
+    if (bad_ofs) *bad_ofs = v ? v->bad_ofs : 0;
+    if (cycles) *cycles = v ? v->cycles : 0;
+    if (empty_tables) *empty_tables = v ? v->empty_tables : 0;
+}
+
+unsigned iso_vfs_child_count(const iso_vfs_t *v, int dir)
+{
+    unsigned k = 0;
+    int c;
+    if (!v || dir < 0 || (unsigned)dir >= v->nn) return 0;
+    for (c = v->n[dir].first_child; c >= 0; c = v->n[c].next_sibling) k++;
+    return k;
+}
 
 void iso_vfs_volume_time(const iso_vfs_t *v, uint32_t *lo, uint32_t *hi)
 {
@@ -549,7 +569,33 @@ int iso_vfs_selftest(char *msg, size_t cap)
         else if ((i = iso_vfs_lookup(v, "media\\leer", NULL)) < 0 ||
                  iso_vfs_child(v, i, 0) != -1) fail = 24;
         else if (iso_vfs_read(v, iso_vfs_lookup(v, "media", NULL), 0, buf, 4, &got) == 0) fail = 25;
+        else {
+            unsigned bo = 9, cy = 9, et = 9;
+            iso_vfs_anomalies(v, &bo, &cy, &et);
+            if (bo || cy || et || iso_vfs_child_count(v, iso_vfs_lookup(v, "media", NULL)) != 2) fail = 26;
+        }
         iso_vfs_close(v);
+    }
+    if (!fail) {
+        /* W714: Teilbaum-Verweis hinter das Tabellenende (A.TXT rechts -> 0x300 DWORDs) wird gezaehlt, "Leer" fehlt */
+        iso_vfs_t *v;
+        unsigned bo = 0, cy = 0, et = 0;
+        uint16_t r = 0x300;
+        HANDLE h;
+        if (st_build(path, 0) != 0) fail = 27;
+        h = fail ? INVALID_HANDLE_VALUE : CreateFileA(path, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+        if (!fail && (h == INVALID_HANDLE_VALUE || write_at(h, 41u * XS + 2u, &r, 2) != 0)) fail = 27;
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        if (!fail) {
+            v = iso_vfs_open(path, err, sizeof err);
+            if (!v) fail = 28;
+            else {
+                iso_vfs_anomalies(v, &bo, &cy, &et);
+                if (bo != 1 || cy || iso_vfs_lookup(v, "media\\leer", NULL) >= 0 ||
+                    iso_vfs_child_count(v, iso_vfs_lookup(v, "media", NULL)) != 1) fail = 29;
+                iso_vfs_close(v);
+            }
+        }
     }
     if (!fail) {
         /* falsches Abbild: Kennung fehlt -> klare Meldung, kein Absturz */
@@ -567,7 +613,7 @@ int iso_vfs_selftest(char *msg, size_t cap)
     }
     DeleteFileA(path);
     if (msg && cap) {
-        _snprintf_s(msg, cap, _TRUNCATE, fail ? "iso_vfs Selbsttest FEHLER %d" : "iso_vfs Selbsttest ok (XISO + Redump-Offset, Suche, Lesen, EOF, falsches Abbild)", fail);
+        _snprintf_s(msg, cap, _TRUNCATE, fail ? "iso_vfs Selbsttest FEHLER %d" : "iso_vfs Selbsttest ok (XISO + Redump-Offset, Suche, Lesen, EOF, falsches Abbild, Auffaelligkeiten)", fail);
     }
     return fail;
 }

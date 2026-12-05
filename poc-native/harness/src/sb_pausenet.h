@@ -8,10 +8,16 @@
  *     Spiel sind bei offenem Overlay ohnehin neutral: sb_ovl_input_blocked, imouse_release_keys);
  *   - Pause-Taste und Fotomodus (freie Kamera braucht das stehende Bild): gesperrt, kurzer Hinweis (de/en);
  *   - Schnell-Screenshot und F11-Bild: Bild ohne Pause (GPU-Kopie, Lesen ein Bild spaeter, JPEG im eigenen Thread).
- * SB und LoC allein: unveraendert (Pause wie bisher).
+ * SB: unveraendert (Pause nach menu_pause).
  *
- * Schalter [overlay] pause_net: 0 = aus (immer Pause wie bisher), 1 = automatisch (Standard: nur LoC mit
- * verbundenem Mitspieler), 2 = TEST: immer wie im Netzspiel (Selbsttest/Nachweis ohne Mitspieler).
+ * W711 BOT-UX (Nutzer 3.12.: "warum stoppt bei loc im spiel beim pausemenue das spiel?"): Eine LoC-Mission ist immer
+ * ein Netzspiel (System Link bzw. Live, mit oder ohne Bots, offline oder online) - auch allein bzw. allein mit Bots
+ * (Solo, LAN-Lobby) haelt das ESC-Menue sie nie an. Regel: Netzspiel = LoC und (Mitspieler verbunden oder Mission
+ * laeuft). Mission = Teilnehmermaske [0x306830] != 0 und keine Replay-/Demo-Wiedergabe (Spielmodus [0x306B30] != 2;
+ * der Replay-Viewer hat eigene Pause und bleibt wie bisher). LoC-Menues ohne Mitspieler: wie bisher.
+ *
+ * Schalter [overlay] pause_net: 0 = aus (immer Pause wie bisher), 1 = automatisch (Standard: LoC mit verbundenem
+ * Mitspieler oder in der Mission), 2 = TEST: immer wie im Netzspiel (Selbsttest/Nachweis ohne Mitspieler).
  *
  * Reine Logik ohne Abhaengigkeiten (Selbsttest: loc_net_selftest "W357"). */
 
@@ -68,11 +74,20 @@ static __inline int sb_pn_live_step(sb_pn_live_t *s, unsigned now_ms, long rx, i
     return s->rx_any && (unsigned)(now_ms - s->rx_ms) < SB_PN_HOLD_MS;
 }
 
-/* Netzspiel-Zustand aus Schalter und Lebenszeichen: mode = [overlay] pause_net, loc = LoC-Profil. */
-static __inline int sb_pn_net(int mode, int loc, int live)
+/* W711: LoC-Mission laeuft. mask = Teilnehmermaske [0x306830] (0 = keine Mission), game_mode = Spielmodus [0x306B30]
+ * (2 = Replay-Viewer bzw. Titel-Demo: Wiedergabe, kein Match). */
+#define SB_PN_GMODE_REPLAY 2u
+static __inline int sb_pn_match(unsigned long mask, unsigned game_mode)
+{
+    return mask != 0ul && game_mode != SB_PN_GMODE_REPLAY;
+}
+
+/* Netzspiel-Zustand aus Schalter, Lebenszeichen und Mission: mode = [overlay] pause_net, loc = LoC-Profil,
+ * live = Mitspieler verbunden (sb_pn_live_step), match = LoC-Mission laeuft (sb_pn_match). */
+static __inline int sb_pn_net(int mode, int loc, int live, int match)
 {
     if (mode == 2) return 1;
-    return mode == 1 && loc && live;
+    return mode == 1 && loc && (live || match);
 }
 
 /* Entscheidung je Anforderung. net = sb_pn_net(...), menu_pause = [overlay] menu_pause. */

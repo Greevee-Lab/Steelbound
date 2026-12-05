@@ -18,6 +18,8 @@
 #include "sb_pack.h"
 #include "sb_sha256.h"
 #include "sb_feedback.h" /* SB_FEEDBACK_REPO_DEFAULT */
+#include "sb_compat.h" /* W713 PROTON-DIAG: compat.txt im Diagnosepaket */
+#include "sb_mstone.h" /* W713: letzte Start-Meilensteine */
 
 #ifndef SB_EDITION_COMMUNITY
 #define SB_EDITION_COMMUNITY 0
@@ -508,6 +510,23 @@ static void seen_path(const char *crash_dir, char *o, size_t cap)
     _snprintf_s(o, cap, _TRUNCATE, "%s\\last_seen.txt", crash_dir);
 }
 
+int ld_crash_since(const char *crash_dir, const char *since, char *name, size_t cap)
+{
+    static sb_crash_ent_t l[64];
+    int n, i;
+    if (name && cap) { name[0] = '\0'; }
+    if (!crash_dir || !crash_dir[0]) { return 0; }
+    n = sb_diag_crash_list(crash_dir, l, 64);
+    for (i = 0; i < n; i++) { /* neueste zuerst */
+        if (since && since[0] && strcmp(l[i].name, since) <= 0) { break; }
+        if (sb_diag_crash_counts(&l[i])) {
+            if (name && cap) { strcpy_s(name, cap, l[i].name); }
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int ld_crash_new(const char *crash_dir, sb_crash_ent_t *e)
 {
     static sb_crash_ent_t l[64];
@@ -783,6 +802,30 @@ int ld_pkg_build(const char *client_dir, const char *packs_json, ld_pkg_t *r)
         _snprintf_s(big, bigcap, _TRUNCATE, "%s", g_ld_devices);
         z_add_clean(z, r, &rt, "devices.txt", big, bigcap, 0);
     }
+    { /* W713 PROTON-DIAG: compat.txt - Laufzeitumgebung (Erkennung des Launchers) + letzte Start-Meilensteine */
+        sb_compat_t c;
+        static char cs[1600], ch[2400];
+        sb_ms_state l, g;
+        wchar_t wp[LD_P];
+        int hl = 0, hg = 0, st;
+        sb_compat_detect(&c);
+        sb_compat_section(&c, cs, sizeof cs);
+        _snprintf_s(t, sizeof t, _TRUNCATE, "%s\\%s", logs, SB_MS_FILE_LAUNCHER);
+        if (u8_to_w(t, wp, LD_P)) { hl = sb_ms_read(wp, &l) == 1; }
+        _snprintf_s(t, sizeof t, _TRUNCATE, "%s\\%s", logs, SB_MS_FILE_GAME);
+        if (u8_to_w(t, wp, LD_P)) { hg = sb_ms_read(wp, &g) == 1; }
+        if (hl && hg && g.pid != l.child_pid) { hg = 0; } /* Spiel-Datei gehoert nicht zu diesem Start */
+        st = sb_ms_stop_step(hl ? &l : NULL, hg ? &g : NULL);
+        sb_ms_chain_text(hl ? &l : NULL, hg ? &g : NULL, ch, sizeof ch);
+        _snprintf_s(big, bigcap, _TRUNCATE,
+                    "Steelbound runtime environment and last start (W713)\r\n\r\n%s\r\n[last start]\r\n"
+                    "files: start_launcher.txt %s, start_game.txt %s\r\nstate: %s%s\r\ngame compat: %s, DXVK %s\r\n%s",
+                    cs, hl ? "present" : "missing", hg ? "present" : "missing",
+                    !hl && !hg ? "unknown" : st ? "start not complete, at " : "complete (menu reached)",
+                    st && (hl || hg) ? sb_ms_name(st) : "", hg && g.cmp[0] ? g.cmp : "-",
+                    hg && g.dxvk == 2 ? "yes" : hg && g.dxvk == 1 ? "no" : "unknown", ch);
+        z_add_clean(z, r, &rt, "compat.txt", big, bigcap, 0);
+    }
     /* settings_changed.txt */
     {
         char *d = (char *)malloc(65536);
@@ -952,7 +995,17 @@ const char *ld_exit_meaning(unsigned long code)
     case 0: case 2: case 5: case 8: return NULL; /* geordnet bzw. Startfehler mit eigener Meldung (W231) */
     case 1: return "ended from outside (Task Manager / taskkill) or by the client's own crash handler";
     case 3: return "fatal C runtime error (abort, invalid parameter, pure virtual call) or a game panic";
-    case 4: case 7: case 9: case 14: return "the client stopped itself after a fatal error (see log_tail.txt)";
+    case 4: case 7: case 9: return "the client stopped itself after a fatal error (see log_tail.txt)";
+    /* W713: Abbrueche von sb_ldr.exe vor sb_emu.dll (ldr.c) und Windows-Ladefehler - ohne Client-Log */
+    case 11: return "the loader's reserved memory region was damaged (sb_ldr.exe)";
+    case 12: return "sb_ldr.exe could not be placed at its fixed address 0x10000 (address space already in use)";
+    case 13: return "the install path is too long for sb_ldr.exe";
+    case 14: return "sb_emu.dll could not be loaded (file missing, or a DLL it needs is missing, e.g. the Visual C++ runtime)";
+    case 15: return "sb_emu.dll does not match sb_ldr.exe (mixed versions)";
+    case 0xC0000135ul: return "a required DLL was not found when the game process started (STATUS_DLL_NOT_FOUND)";
+    case 0xC0000139ul: return "a DLL entry point was not found (mixed or outdated DLLs)";
+    case 0xC0000142ul: return "a DLL failed to initialise when the game process started (STATUS_DLL_INIT_FAILED)";
+    case 0xC000007Bul: return "a DLL has the wrong format (32-/64-bit mix, STATUS_INVALID_IMAGE_FORMAT)";
     case 16: return "the graphics device was lost (driver reset or GPU removed)";
     case 39: return "Line of Contact network session ended after an exception in game code";
     case 0xC0000005ul: return "access violation (memory error) that bypassed the crash handler";
@@ -1029,6 +1082,56 @@ static void lx_window_line(const ld_exit_t *x, char *o, size_t cap)
     }
 }
 
+/* Ende des Client-Logs (wie sb_crash.c write_tail): ohne Eingabe-Zeilen, bereinigt -> <dir>\log_tail.txt.
+ * W713: aus ld_exit_report herausgeloest (auch fuer Startberichte). */
+int ld_write_log_tail(const char *d, const char *logs_dir, const char *client_dir, const char *data_dir)
+{
+    unsigned len = 0;
+    int cut = 0, dropped, lines = 0, ok = 0;
+    char *b = NULL, *s, p[LD_P], head[300];
+    roots_t rt;
+    if (!d || !logs_dir || !logs_dir[0]) { return 0; }
+    roots_init(&rt, client_dir, data_dir);
+    _snprintf_s(p, sizeof p, _TRUNCATE, "%s\\sb_harness.log", logs_dir);
+    b = rd_file(p, 128u * 1024u, 64u * 1024u, &len, &cut);
+    if (!b) { return 0; }
+    if (cut && (s = strchr(b, '\n')) != NULL) { memmove(b, s + 1, strlen(s + 1) + 1); }
+    dropped = sb_diag_drop_input_lines(b);
+    sb_diag_sanitize(b, (size_t)len + 64u * 1024u, rt.r, rt.n);
+    for (s = b; *s; s++) { lines += *s == '\n'; }
+    _snprintf_s(head, sizeof head, _TRUNCATE,
+                "# end of the client log (%d lines; %d input lines removed; user/computer name and paths replaced)\r\n",
+                lines, dropped);
+    _snprintf_s(p, sizeof p, _TRUNCATE, "%s\\log_tail.txt", d);
+    {
+        FILE *f = NULL;
+        if (u8_fopen_s(&f, p, "wb") == 0 && f) {
+            fwrite(head, 1, strlen(head), f);
+            fwrite(b, 1, strlen(b), f);
+            fclose(f);
+            ok = 1;
+        }
+    }
+    free(b);
+    return ok;
+}
+
+int ld_sanitize(char *txt, size_t cap, const char *client_dir, const char *data_dir)
+{
+    roots_t rt;
+    roots_init(&rt, client_dir, data_dir);
+    return sb_diag_sanitize(txt, cap, rt.r, rt.n);
+}
+
+void ld_crash_start_step(const char *crash_dir, const char *name, char *out, size_t cap)
+{
+    char *info = crash_info(crash_dir, name);
+    if (cap) { out[0] = '\0'; }
+    if (!info) { return; }
+    info_val(info, "start_step", out, cap);
+    free(info);
+}
+
 int ld_exit_report(const char *client_dir, const char *crash_dir, const char *logs_dir, const char *data_dir,
                    const char *since, const ld_exit_t *x, char *name, size_t cap)
 {
@@ -1094,34 +1197,7 @@ int ld_exit_report(const char *client_dir, const char *crash_dir, const char *lo
     ok = wr_file(p, txt, strlen(txt));
     _snprintf_s(p, sizeof p, _TRUNCATE, "%s\\status.txt", d);
     ok = wr_file(p, "fatal", 5) && ok;
-    { /* Ende des Client-Logs (wie sb_crash.c write_tail): ohne Eingabe-Zeilen, bereinigt */
-        unsigned len = 0;
-        int cut = 0, dropped, lines = 0;
-        char *b = NULL, *s;
-        if (logs_dir && logs_dir[0]) {
-            _snprintf_s(p, sizeof p, _TRUNCATE, "%s\\sb_harness.log", logs_dir);
-            b = rd_file(p, 128u * 1024u, 64u * 1024u, &len, &cut);
-        }
-        if (b) {
-            if (cut && (s = strchr(b, '\n')) != NULL) { memmove(b, s + 1, strlen(s + 1) + 1); }
-            dropped = sb_diag_drop_input_lines(b);
-            sb_diag_sanitize(b, (size_t)len + 64u * 1024u, rt.r, rt.n);
-            for (s = b; *s; s++) { lines += *s == '\n'; }
-            _snprintf_s(txt, tcap, _TRUNCATE,
-                        "# end of the client log (%d lines; %d input lines removed; user/computer name and paths replaced)\r\n",
-                        lines, dropped);
-            _snprintf_s(p, sizeof p, _TRUNCATE, "%s\\log_tail.txt", d);
-            {
-                FILE *f = NULL;
-                if (u8_fopen_s(&f, p, "wb") == 0 && f) {
-                    fwrite(txt, 1, strlen(txt), f);
-                    fwrite(b, 1, strlen(b), f);
-                    fclose(f);
-                }
-            }
-            free(b);
-        }
-    }
+    ld_write_log_tail(d, logs_dir, client_dir, data_dir); /* W713: gemeinsamer Baustein (unveraendert) */
     free(txt);
     if (name && cap) {
         const char *bn = strrchr(d, '\\');

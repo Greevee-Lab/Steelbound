@@ -258,6 +258,22 @@ void loc_vpf_test_drive(void)
     if (!g_sba_loc || g_cfg.loc_vpf_test <= 0 || !g_cfg.input_test_hook || !g_cfg.loc_mouse_test) return;
     if (!g_cfg.loc_replay_tick[0] && !g_cfg.loc_steps[0]) return;
     k = key_down(337) != 0;
+    if (g_cfg.loc_vpf_test_tick) { /* W709: im Spieltakt - je Poll 10 Schritte (50 ms), hoechstens 8 Polls, synchron */
+        static LONG id;
+        static int n;
+        if (k && !prev) {
+            id++;
+            n = 0;
+            HLOG_I("LOCVPF: Testmaus im Spieltakt (Stoss %ld, %d Counts je Poll)", id, 10 * g_cfg.loc_vpf_test);
+        }
+        if (k && n < 8) {
+            int dir = (id & 1) ? 1 : -1, axis = (id >> 1) & 1, d = dir * 10 * g_cfg.loc_vpf_test;
+            (void)imouse_test_add(axis ? 0 : d, axis ? d : 0);
+            n++;
+        }
+        prev = k;
+        return;
+    }
     if (k && !prev) {
         if (!s_t_thr) {
             s_t_fp = (FILE *)loc_aim_diag_file("locvpf_onset.bin");

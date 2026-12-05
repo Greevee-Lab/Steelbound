@@ -67,7 +67,12 @@ int sb_render_pause_jpg(const char *path, unsigned *ow, unsigned *oh); /* d3d11_
 #include "sb_pausenet.h" /* W357 LOC-PAUSE-NET */
 #include "loc_chatnet.h" /* W437 LOC-CHAT */
 #include "loc_rollback.h" /* W447 LOC-NET-AUTO: Netzmodus */
+#include "loc_botui.h" /* W668 BOT-NEXT: Bot-Overlay */
+#include "loc_botpanel_rule.h" /* W715 BOT-OVERLAY-UX: Zeilen des Bot-Panels */
+#include "loc_bot.h"          /* W715: Menschen je Seite (Lobby) */
+#include "loc_rulenet.h"      /* W715: Seiten aus eigener Sicht */
 int loc_net_peer_live(void);                                     /* loc_net.c (W357, nur lesend) */
+int loc_net_match_live(void);                                    /* loc_net.c (W711, nur lesend) */
 int loc_mouse_mission(void);                                     /* loc_pad.c (W357: Missionsanker der Testfolge) */
 int sb_render_snap_async(const char *path, int utf8, int fx);    /* d3d11_render.c (W357): Bild ohne Pause; W559 fx = wie gezeigt */
 int sb_render_snap_poll(unsigned *w, unsigned *h, double *ms);   /* d3d11_render.c (W357): 1 ok, -1 Fehler */
@@ -138,6 +143,7 @@ enum {
     OI_XFLICK,  /* W666 SB-EXTRAS: PS2-Halbbild-Flimmern (fx_retro_flicker, Gruppe Extras, nur bei PS2) */
     OI_MSHARP,  /* W676 MONQ-SHARP: Sharp monitor image monitor_sharp (Gruppe Anzeige, unter Monitor image, wirkt sofort) */
     OI_GCLOCK,  /* W683 GRAIN-CLOCK: Grain timing monitor_grain_clock (Gruppe Anzeige, unter Sharp monitor image, wirkt sofort) */
+    OI_NETWARN, /* W726 NET-INDICATOR: Netz-Hinweis im Spiel loc_net_warn (Heimat Spiel & Steuerung, schlank: General oben, nur LoC, wirkt sofort) */
     OI_N
 };
 /* W291 ESC-REWORK: Gruppen statt Seiten (Namen und Reihenfolge wie die
@@ -152,14 +158,16 @@ enum {
  * Die Zeilen sind Verknuepfungen wie "Schnell" (Heimat in den bisherigen Gruppen). Alle bisherigen Gruppen samt
  * Feinreglern, Debug/Spass-Effekten und "Als Standard speichern" zeigt nur der versteckte Schalter esc_advanced=1. */
 enum { OG_QUICK, OG_GAME, OG_DISP, OG_CKP, OG_WORLD, OG_FX, OG_COLOR, OG_TEX, OG_AUDIO, OG_MODERN, OG_VR, OG_DEBUG,
-       OG_S_GFX, OG_S_DISP, OG_S_AUDIO, OG_S_CTRL, OG_EXTRAS, OG_N };
+       OG_S_GEN, OG_S_GFX, OG_S_DISP, OG_S_AUDIO, OG_S_CTRL, OG_EXTRAS, OG_N };
+/* W726: schlanke Gruppe "General" vor Grafik (nur mit Zeilen sichtbar: derzeit nur LoC - Netz-Hinweis als oberster Punkt) */
+#define OG_S_BEGIN OG_S_GEN
 /* W666 SB-EXTRAS: Gruppe "Extras" (nur Steel Battalion, in beiden Ansichten, Heimat ihrer Zeilen; wie die Launcher-Seite) */
-#define OG_S_END OG_EXTRAS /* schlanke Gruppen: OG_S_GFX .. OG_S_END - 1 */
-#define OV_GRP_SIMPLE(g) ((g) >= OG_S_GFX && (g) < OG_S_END)
-#define OG_NADV OG_S_GFX /* Gruppen der Ansicht esc_advanced=1 (Reihenfolge und Masse wie vor W633) */
+#define OG_S_END OG_EXTRAS /* schlanke Gruppen: OG_S_BEGIN .. OG_S_END - 1 */
+#define OV_GRP_SIMPLE(g) ((g) >= OG_S_BEGIN && (g) < OG_S_END)
+#define OG_NADV OG_S_BEGIN /* Gruppen der Ansicht esc_advanced=1 (Reihenfolge und Masse wie vor W633) */
 #define OV_NPAGES OG_N
 static const short kOgQuick[] = { OI_PRESET, OI_VIVID, OI_FPS, OI_WINMODE, OI_CHIDE, OI_SMON, OI_STEX }; /* W626: + Vivid */
-static const short kOgGame[] = { OI_NETMODE, OI_NETPANEL, OI_LOBBYWIDGET, OI_ALLY, OI_ASSIST, OI_AUTOGEAR, OI_PROFILE, OI_MMODE, OI_MSENS, OI_STICKAIM, OI_STICKSENS }; /* + W424, W447, W453, W460; W546 (#136): Spiel-Optionen (Netz, Verbuendete) vor der Steuerung; W633: Profil */
+static const short kOgGame[] = { OI_NETMODE, OI_NETPANEL, OI_NETWARN, OI_LOBBYWIDGET, OI_ALLY, OI_ASSIST, OI_AUTOGEAR, OI_PROFILE, OI_MMODE, OI_MSENS, OI_STICKAIM, OI_STICKSENS }; /* + W424, W447, W453, W460; W546 (#136): Spiel-Optionen (Netz, Verbuendete) vor der Steuerung; W633: Profil */
 static const short kOgGameA[] = { OI_SBCMOUSE, OI_MPAUSE, OI_SAVELOCK, OI_SLCOMMIT };
 static const short kOgDisp[] = { OI_FPS, OI_WINMODE, OI_RES, OI_RTS, OI_MONQ, OI_MSHARP, OI_GCLOCK, OI_EDGE, OI_OVLSKIN, OI_OVLSCHEME }; /* + W564, W564b; W676; W683 */
 static const short kOgDispA[] = { OI_EDGEW, OI_EDGES, OI_CPERSP, OI_CPANINI, OI_CWIDTH, OI_VRON }; /* Breitbild wie Launcher */
@@ -188,6 +196,7 @@ static const short kOgVrA[] = { OI_VRIPD, OI_VRPREV, OI_VRRES, OI_VRHZ, OI_VRWOR
 static const short kOgDebug[] = { OI_VQASYNC, OI_ABCMP, OI_FXCMP }; /* W666: Spass-Effekte -> Extras */
 static const short kOgExtras[] = { OI_XWIRE, OI_XLOOK, OI_XFLICK }; /* W666 SB-EXTRAS */
 /* W633 ESC-SIMPLE: schlanke Gruppen (Verknuepfungen; Raender-Verlauf erscheint bei "Fade out" wie in Anzeige) */
+static const short kOgSGen[] = { OI_NETWARN }; /* W726: General (Netz-Hinweis oben; weitere allgemeine Punkte nur ohne Umbau) */
 static const short kOgSGfx[] = { OI_PRESET, OI_VIVID, OI_MONQ, OI_MSHARP, OI_GCLOCK }; /* Nutzer 2.12.: Monitorbild (5 Stufen) + Sharp wie Launcher Graphics; W683: + Grain timing */
 static const short kOgSDisp[] = { OI_FPS, OI_EDGE };
 static const short kOgSDispA[] = { OI_EDGEW, OI_EDGES }; /* nur nach oben geholt (Fade out), nie als "Erweitert" */
@@ -214,6 +223,7 @@ static const ov_grp_t kOvGrp[OG_N] = {
     { "ovl.grp_vr", "VR", OG_ROWS(kOgVr), OG_ROWS(kOgVrA), 0 },
     { "ovl.grp_debug", "Debug", OG_ROWS(kOgDebug), NULL, 0, 1 },
     /* W633: Namen wie die Launcher-Seiten bzw. die Tonkarte (gemeinsame Sprachschluessel) */
+    { "ovl.grp_general", "Allgemein (einfach)", OG_ROWS(kOgSGen), NULL, 0, 0 }, /* W726 */
     { "gui.page_graphics", "Grafik (einfach)", OG_ROWS(kOgSGfx), NULL, 0, 0 },
     { "gui.page_display", "Anzeige (einfach)", OG_ROWS(kOgSDisp), OG_ROWS(kOgSDispA), 0 },
     { "gui.audio_card", "Ton (einfach)", OG_ROWS(kOgSAudio), NULL, 0, 0 },
@@ -263,23 +273,46 @@ static ULONGLONG g_ov_sl_arm;           /* W190: "Uebernehmen" scharf bis (zweit
  * SC_QUIT = Rueckfrage Beenden, SC_PAUSED = Pause-Taste, SC_FB* = Feedback. */
 enum { SC_SET = 0, SC_MENU, SC_QUIT, SC_PAUSED, SC_FBKIND, SC_FBTEXT, SC_FBREVIEW, SC_PHOTO /* W195 */,
        SC_WELCOME /* W222: Alpha-Hinweis beim Start */, SC_GAMEQ /* W590: Return to main menu? */,
-       SC_QUICK /* W590: Quick start */ };
+       SC_QUICK /* W590: Quick start */, SC_BOTS /* W668 Bot-Liste, W715 Bot-Panel */ };
+/* breite Menue-Bildschirme (Hinweistexte) */
+#define OV_MROWS 12 /* W668: hoechstens so viele Zeilen je Menue-Bildschirm (Bot-Liste) */
+#define OV_WIDE(sc) (OV_IS_FB(sc) || (sc) == SC_WELCOME || (sc) == SC_GAMEQ || (sc) == SC_QUICK || (sc) == SC_BOTS)
 #define OV_IS_FB(sc) ((sc) >= SC_FBKIND && (sc) <= SC_FBREVIEW)
 enum { MI_CONTINUE = 0, MI_SETTINGS, MI_PHOTO, MI_FEEDBACK, MI_QUIT, MI_N };
 /* W590 SB-QUICKSTART: kontextabhaengiger Eintrag vor "Beenden" (Mission: Return to main menu, Titel/Hauptmenue:
  * Quick start), sonst ausgeblendet. Zeile <-> Eintrag ueber ov_mi_at/ov_mi_row. */
 #define MI_GAME 100
+#define MI_BOTS 101                      /* W668: "Bots" (LoC System Link), vor dem Spiel-Eintrag */
 static int g_ov_mgame;                   /* SBQ_CTX_* beim Oeffnen des Spielmenues */
+static int g_ov_mbots;                   /* W668: Eintrag "Bots" sichtbar */
+static int g_ov_mrow[MI_N + 2] = { MI_CONTINUE, MI_SETTINGS, MI_PHOTO, MI_FEEDBACK, MI_QUIT }; /* Zeile -> Eintrag */
+static int g_ov_mrows = MI_N;
+/* W668: Zeilen des Spielmenues aus den sichtbaren Eintraegen (feste Eintraege, optional Bots und Spiel, Beenden) */
+static void ov_mrows_build(void)
+{
+    int i, n = 0;
+    for (i = 0; i < MI_QUIT; i++) { g_ov_mrow[n++] = i; }
+    if (g_ov_mbots) { g_ov_mrow[n++] = MI_BOTS; }
+    if (g_ov_mgame) { g_ov_mrow[n++] = MI_GAME; }
+    g_ov_mrow[n++] = MI_QUIT;
+    g_ov_mrows = n;
+}
 static int ov_mi_at(int row)
 {
-    if (!g_ov_mgame || row < MI_QUIT) { return row; }
-    return row == MI_QUIT ? MI_GAME : MI_QUIT;
+    return row >= 0 && row < g_ov_mrows ? g_ov_mrow[row] : row;
 }
 static int ov_mi_row(int mi)
 {
-    if (mi == MI_GAME) { return g_ov_mgame ? MI_QUIT : MI_CONTINUE; }
-    return (mi == MI_QUIT && g_ov_mgame) ? MI_QUIT + 1 : mi;
+    int i;
+    for (i = 0; i < g_ov_mrows; i++) {
+        if (g_ov_mrow[i] == mi) { return i; }
+    }
+    return MI_CONTINUE;
 }
+/* W668 BOT-NEXT: Bot-Overlay (Bildschirm SC_BOTS, Modell loc_botui.c; W715: Panel s. ov_paint_bots) */
+static int g_bt_from_menu;               /* 1 = aus dem Spielmenue geoeffnet (ESC fuehrt zurueck), 0 = Taste */
+static volatile LONG g_bt_req_edit = -1;  /* W710: Eintrag, der beim Oeffnen aufgeklappt wird (A auf einer Bot-Zeile der Lobby) */
+static volatile LONG g_bt_vk[4], g_bt_mod[4]; /* Tasten der Aktion "bot_menu" (Standard Umschalt+F6) */
 /* interne Tasten im Ring (ueber dem VK-Bereich) */
 #define OK_BTAB    0x1001  /* Umschalt+Tab / LB: Seite zurueck */
 #define OK_PAUSE   0x1002  /* Pause-Taste (Belegung) */
@@ -288,6 +321,7 @@ static int ov_mi_row(int mi)
 #define OK_PSTART  0x1005  /* Pad START */
 #define OK_PHOTO   0x1006  /* W195: Foto-Taste (Belegung "photo") bei offenem Menue */
 #define OK_PSHOT   0x1007  /* W195: Pad Y im Fotomodus = Foto aufnehmen */
+#define OK_BOTS    0x1008  /* W668: Taste "bot_menu" bei offenem Menue (Bot-Overlay schliessen) */
 #define OK_CHAR    0x20000 /* | Zeichen (UTF-16), Texteingabe */
 #define OK_CLICK   0x40000000 /* | x << 15 | y (Backbuffer-Pixel) */
 #define OV_MSG_TEST   (WM_APP + 0x1A8) /* TEST(W188): wp = interne Taste (UI-Thread schiebt sie in den Ring) */
@@ -367,6 +401,7 @@ enum { OA_KEY, OA_SHOT, OA_FOCUS1, OA_FOCUS0, OA_LOG, OA_PHUDPOS, OA_TOAST, /* W
        OA_WMSG, /* W261: Fenster-Nachrichtenfolge Alt-Tab/Minimieren (vk = Art) */
        OA_CHECK, /* W291: Struktur-Selbsttest der ESC-Gruppen (Log "OVERLAY check:") */
        OA_NHUD, OA_NHUDPOS, /* W374: Netz-Overlay an/aus bzw. Ecke (wie F3 / Shift+F3) */
+       OA_BOTS, /* W668: Bot-Overlay oeffnen/schliessen (wie bot_menu) */
        OA_MODS, /* W559: Zusatztasten fuer den Tastenabgleich vorgeben (SHIFT1/SHIFT0) */
        OA_SCHEME, /* W564b TEST: Farbschema setzen (SCHEME=0..5) */
        OA_SKIN }; /* W564 TEST: Overlay-Stil setzen (SKIN=0|1|2, Bildbelege aller Skins in einem Lauf) */
@@ -586,7 +621,8 @@ static int ov_row_fine(int i)
 static int ov_row_avail(int i)
 {
     if (ov_row_fine(i) && ov_simple()) { return 0; } /* W626; W633: mit esc_advanced=1 wieder alle Feinregler */
-    if (i == OI_NETMODE || i == OI_NETPANEL || i == OI_LOBBYWIDGET || i == OI_SHSUN || i == OI_MGLOW) { return g_sba_loc; } /* W447/W453/W460/W466/W588: nur in Line of Contact */
+    if (i == OI_NETMODE && loc_rb_off()) { return 0; } /* W729: Rollback voruebergehend aus - keine Netzmodus-Wahl */
+    if (i == OI_NETMODE || i == OI_NETPANEL || i == OI_NETWARN || i == OI_LOBBYWIDGET || i == OI_SHSUN || i == OI_MGLOW) { return g_sba_loc; } /* W447/W453/W460/W466/W588: nur in Line of Contact */
     if ((i >= OI_MGLASS && i <= OI_WDETAIL) || i == OI_VIEWFOG || i == OI_SUNAZ || i == OI_SUNEL) { return !g_sba_loc; } /* + W595 */ /* W580/W589: nur Steel Battalion (Gruppe in LoC ohnehin ausgeblendet) */
     return i != OI_SBCMOUSE || g_cfg.sbc_usb;
 }
@@ -1361,6 +1397,10 @@ static void ov_change(int i, int dir)
         ovs_theme_sync();
         HLOG_I("OVERLAY: overlay_skin -> %d (f=%u)", g_cfg.overlay_skin, g_present_no);
         break;
+    case OI_NETWARN: /* W726: Netz-Hinweis, wirkt sofort (Abtastung liest g_cfg); schlank beim Verlassen gespeichert */
+        g_cfg.loc_net_warn = !g_cfg.loc_net_warn;
+        HLOG_I("OVERLAY: loc_net_warn -> %d (f=%u)", g_cfg.loc_net_warn, g_present_no);
+        break;
     case OI_LOBBYWIDGET: /* W460: Widget offene Lobbys, wirkt sofort (Widget liest g_cfg je Abtastung) */
         g_cfg.loc_lobby_widget = !g_cfg.loc_lobby_widget;
         HLOG_I("OVERLAY: loc_lobby_widget -> %d (f=%u)", g_cfg.loc_lobby_widget, g_present_no);
@@ -1930,6 +1970,7 @@ static const ov_key_t kOvKeys[] = {
     { "sb_allied_squads", "gameplay" }, /* W424 */
     { "loc_net_panel", "overlay" }, /* W453: Lobby-Infopanel (nur LoC wirksam) */
     { "loc_lobby_widget", "overlay" }, /* W460: Widget offene Lobbys (nur LoC wirksam) */
+    { "loc_net_warn", "overlay" }, /* W726: Netz-Hinweis im Spiel (nur LoC wirksam; Launcher liest/schreibt denselben Schluessel) */
     { "overlay_skin", "overlay" }, /* W564: Overlay-Stil */
     { "overlay_scheme", "overlay" }, /* W564b: Farbschema */
     { "stick_aim", "input" },       { "stick_aim_sens", "input" }, /* W271 */
@@ -2011,6 +2052,7 @@ static void ov_key_value(const char *k, char *out, size_t cap)
     else if (strcmp(k, "sb_allied_squads") == 0) { v = g_cfg.sb_allied_squads; } /* W424 */
     else if (strcmp(k, "loc_net_panel") == 0) { v = g_cfg.loc_net_panel; } /* W453 */
     else if (strcmp(k, "loc_lobby_widget") == 0) { v = g_cfg.loc_lobby_widget; } /* W460 */
+    else if (strcmp(k, "loc_net_warn") == 0) { v = g_cfg.loc_net_warn; } /* W726 */
     else if (strcmp(k, "overlay_skin") == 0) { v = ovs_skin_clamp(g_cfg.overlay_skin); } /* W564 */
     else if (strcmp(k, "overlay_scheme") == 0) { v = ovs_scheme_clamp(g_cfg.overlay_scheme); } /* W564b */
     else if (strcmp(k, "stick_aim_sens") == 0) { v = g_cfg.stick_aim_sens; } /* W271 */
@@ -2331,11 +2373,17 @@ static void ov_ph_persist(void)
     else { HLOG_W("PHOTO: Einstellungen merken fehlgeschlagen"); }
 }
 
+/* W715 Bot-Panel (Definitionen weiter unten) */
+static int g_bt_exp, g_bt_hot;
+static ULONGLONG g_bt_clear_until;
+static int ov_bt_default_sel(void);
+
 static void ov_screen(int sc, int sel)
 {
     static const char *const nm[] = { "Einstellungen", "Spielmenue", "Beenden?", "Pause", "Feedback-Art",
                                       "Feedback-Text", "Feedback-Paket", "Fotomodus", "Alpha-Hinweis",
-                                      "Return to main menu?", "Quick start" }; /* W590 */
+                                      "Return to main menu?", "Quick start", /* W590 */
+                                      "Bots" }; /* W668 */
     if (g_pn_net && (sc == SC_PAUSED || sc == SC_PHOTO)) { /* W357: im Netzspiel gesperrt (haelt den Takt an) */
         ov_pn_hint(sc == SC_PHOTO ? 2 : 1);
         if (g_ov_scr == SC_PAUSED || g_ov_scr == SC_PHOTO) { ov_close("Netzspiel"); }
@@ -2364,7 +2412,15 @@ static void ov_screen(int sc, int sel)
         if (c != g_ov_mgame) { HLOG_I("MENU: Spielmenue-Eintrag %s (f=%u)", c == SBQ_CTX_RETURN ? "Return to main menu" :
                                        c == SBQ_CTX_QUICK ? "Quick start" : "aus", g_present_no); }
         g_ov_mgame = c;
+        g_ov_mbots = loc_botui_avail(); /* W668: Bot-Overlay nur in LoC-System-Link-Lobbys/-Missionen */
+        ov_mrows_build();
         sel = ov_mi_row(sel);
+    }
+    if (sc == SC_BOTS && g_ov_scr != SC_BOTS) { /* W715: Bot-Panel - Auswahl auf + Bot bzw. den aufgeklappten Bot */
+        g_ov_scr = sc;
+        g_bt_hot = 0;
+        g_bt_clear_until = 0;
+        sel = ov_bt_default_sel();
     }
     g_ov_scr = sc;
     g_ov_msel = sel;
@@ -2516,12 +2572,346 @@ static void ov_key_set(int vk)
     }
 }
 
+/* W668 BOT-NEXT: Zeilen der Bot-Liste - je Bot eine Zeile, dann "Bot hinzufuegen" (nur bearbeitbar und Platz frei), dann
+ * "Zurueck". *r = Liste des Matches (darf NULL sein); *add_row/*back_row = Zeile oder -1. Rueckgabe: Zeilenzahl. */
+/* W715 BOT-OVERLAY-UX: Bot-Panel (SC_BOTS) - kompakte Liste am linken Rand, je Bot eine Zeile mit Zahnrad (klappt die
+ * Einstellungen auf) und Entfernen, Gruppen je Seite mit "+", unten + Bot / Auffuellen / Alle entfernen / Schliessen.
+ * Zeilen: loc_botpanel_rule.h (rein), Liste: loc_botui.c, Zeichnen: ov_paint_bots. */
+static int g_bt_exp = -1;              /* aufgeklappter Eintrag (-1 = keiner) */
+static int g_bt_last_sk = -1;          /* zuletzt gewaehlte Staerke (-1 = letzter Bot bzw. Veteran) */
+static int g_bt_fill_sk = -1;          /* Staerke fuer "Auffuellen" (-1 = wie g_bt_last_sk) */
+static ULONGLONG g_bt_clear_until;     /* "Alle entfernen": zweiter Druck bis dahin bestaetigt */
+static int g_bt_hot;                   /* Maus-Zone der gewaehlten Zeile (BTZ_*) */
+static int g_rel_bt_z1, g_rel_bt_z2, g_rel_bt_val; /* Panel-x: Zahnrad/Plus-Zone, Entfernen-Zone, Wertspalte */
+enum { BTZ_TEXT = 0, BTZ_GEAR, BTZ_DEL, BTZ_VLEFT, BTZ_VRIGHT };
+
+typedef struct {
+    lbr_roster r;
+    int st, edit, br, flip, fresh, ha, he; /* ha/he: Menschen auf der Seite des Hosts / Gegenseite */
+    int vside[LBR_MAX];                    /* Seite je Bot aus eigener Sicht (0 Gegner, 1 Verbuendet) */
+    int n;
+    lbp_row row[LBP_MAXROWS];
+} ov_bt_view;
+
+static void ov_bt_view_get(ov_bt_view *v)
+{
+    int k, hb = 0;
+    loc_botui_get(&v->r, NULL);
+    v->st = loc_botui_status();
+    v->edit = v->st == LBU_EDIT;
+    v->fresh = loc_bot_lobby_humans(&v->ha, &v->he, &hb);
+    loc_botui_view(&v->flip, &v->br);
+    for (k = 0; k < v->r.n; k++) {
+        v->vside[k] = loc_rule_bots_view_side(v->r.b[k].side, v->flip, v->br) == LBR_SIDE_ALLY;
+    }
+    if (g_bt_exp >= v->r.n) { g_bt_exp = -1; }
+    v->n = lbp_rows(v->r.n, v->vside, v->br, g_bt_exp, v->edit, v->row, LBP_MAXROWS);
+}
+
+static int ov_bt_skill_now(const lbr_roster *r)
+{
+    if (g_bt_last_sk >= 0 && g_bt_last_sk < LBR_SK_N) { return g_bt_last_sk; }
+    return r->n > 0 ? r->b[r->n - 1].skill : LBR_SK_VETERAN; /* Nutzer: zuletzt gewaehlt bzw. Veteran */
+}
+
+static int ov_bt_fill_skill(const lbr_roster *r)
+{
+    return g_bt_fill_sk >= 0 && g_bt_fill_sk < LBR_SK_N ? g_bt_fill_sk : ov_bt_skill_now(r);
+}
+
+/* Liste aendern (nur bearbeitbar); sonst Statuszeile mit dem Grund */
+static int ov_bt_apply(const lbr_roster *r)
+{
+    int st = loc_botui_status();
+    if (st != LBU_EDIT || !loc_botui_set(r)) {
+        ov_status_key(loc_botui_status_key(st == LBU_EDIT ? LBU_MISSION : st));
+        return 0;
+    }
+    g_ov_dirty = 1;
+    return 1;
+}
+
+/* Auswahl nach einer Aenderung auf (kind, bot, sub) setzen */
+static void ov_bt_select(int kind, int bot, int sub)
+{
+    ov_bt_view v;
+    int old = g_ov_msel;
+    ov_bt_view_get(&v);
+    g_ov_msel = lbp_keep(v.row, v.n, kind, bot, sub, old);
+    g_ov_dirty = 1;
+}
+
+static void ov_status_u8(const char *u8)
+{
+    wchar_t b[160];
+    ov_wu8(b, 160, u8);
+    ov_status(b);
+}
+
+static void ov_bt_status_added(const lbr_bot *b, int flip, int br)
+{
+    char nb[160], vl[64];
+    lbr_vt_label(b, sb_lang, vl, (int)sizeof vl);
+    _snprintf_s(nb, sizeof nb, _TRUNCATE, LT("ovl.bt_added"), LT(lbr_side_key(loc_rule_bots_view_side(b->side, flip, br))),
+                LT(lbr_skill_key(b->skill)), vl);
+    ov_status_u8(nb);
+}
+
+/* + in einer Gruppe (Seite aus eigener Sicht = Seite der Liste, nur der Host bearbeitet) */
+static void ov_bt_add_side(const ov_bt_view *v, int vside)
+{
+    lbr_roster r = v->r;
+    int side = vside ? LBR_SIDE_ALLY : LBR_SIDE_ENEMY;
+    if (!v->edit) { ov_status_key(loc_botui_status_key(v->st)); return; }
+    if (v->br) { side = LBR_SIDE_ENEMY; }
+    if (lbr_free(&r, v->ha, v->he, v->br, side) <= 0 || !lbr_add(&r, side, LBR_VT_RANDOM, ov_bt_skill_now(&r))) {
+        ov_status_key(r.n >= LBR_MAX ? "ovl.bt_full" : "ovl.bt_full_side");
+        return;
+    }
+    if (ov_bt_apply(&r)) {
+        HLOG_I("MENU: Bot hinzugefuegt (Seite %s, %d, f=%u)", side == LBR_SIDE_ALLY ? "Verbuendet" : "Gegner", r.n, g_present_no);
+        ov_bt_status_added(&r.b[r.n - 1], v->flip, v->br);
+        ov_bt_select(LBP_R_BOT, r.n - 1, -1);
+    }
+}
+
+/* + Bot: Seite mit weniger VTs, Staerke zuletzt gewaehlt, VT zufaellig; open = gleich aufklappen */
+static void ov_bt_add_smart(const ov_bt_view *v, int open)
+{
+    lbr_roster r = v->r;
+    int i;
+    if (!v->edit) { ov_status_key(loc_botui_status_key(v->st)); return; }
+    i = lbr_add_smart(&r, v->ha, v->he, v->br, ov_bt_skill_now(&r));
+    if (i < 0) { ov_status_key("ovl.bt_full"); return; }
+    if (!ov_bt_apply(&r)) { return; }
+    HLOG_I("MENU: Bot hinzugefuegt (+ Bot, Seite %s, Menschen %d/%d, %d Bots, f=%u)",
+           r.b[i].side == LBR_SIDE_ALLY ? "Verbuendet" : "Gegner", v->ha, v->he, r.n, g_present_no);
+    ov_bt_status_added(&r.b[i], v->flip, v->br);
+    if (open) {
+        g_bt_exp = i;
+        ov_bt_select(LBP_R_SUB, i, v->br ? LBP_S_SKILL : LBP_S_SIDE);
+    } else {
+        ov_bt_select(LBP_R_ADD, -1, -1);
+    }
+}
+
+static void ov_bt_fill(const ov_bt_view *v)
+{
+    lbr_roster r = v->r;
+    int n;
+    char nb[96];
+    if (!v->edit) { ov_status_key(loc_botui_status_key(v->st)); return; }
+    n = lbr_fill(&r, v->ha, v->he, v->br, ov_bt_fill_skill(&r));
+    if (n <= 0) { ov_status_key("ovl.bt_full"); return; }
+    if (!ov_bt_apply(&r)) { return; }
+    HLOG_I("MENU: Bots aufgefuellt (+%d, Staerke %d, Menschen %d/%d, BR %d, f=%u)", n, ov_bt_fill_skill(&r), v->ha, v->he,
+           v->br, g_present_no);
+    _snprintf_s(nb, sizeof nb, _TRUNCATE, LT("ovl.bt_filled"), n);
+    ov_status_u8(nb);
+    ov_bt_select(LBP_R_FILL, -1, -1);
+}
+
+static void ov_bt_clear(const ov_bt_view *v)
+{
+    lbr_roster r = v->r;
+    ULONGLONG now = GetTickCount64();
+    if (!v->edit) { ov_status_key(loc_botui_status_key(v->st)); return; }
+    if (now >= g_bt_clear_until) { /* erster Druck: nachfragen */
+        g_bt_clear_until = now + 3000u;
+        ov_status_key("ovl.bt_clear_q");
+        return;
+    }
+    g_bt_clear_until = 0;
+    lbr_clear(&r, v->r.seed);
+    if (!ov_bt_apply(&r)) { return; }
+    HLOG_I("MENU: alle Bots entfernt (f=%u)", g_present_no);
+    g_bt_exp = -1;
+    ov_status_key("ovl.bt_cleared");
+    ov_bt_select(LBP_R_ADD, -1, -1);
+}
+
+static void ov_bt_remove(const ov_bt_view *v, int i)
+{
+    lbr_roster r = v->r;
+    int old = g_ov_msel;
+    if (!v->edit) { ov_status_key(loc_botui_status_key(v->st)); return; }
+    if (i < 0 || i >= r.n || !lbr_remove(&r, i) || !ov_bt_apply(&r)) { return; }
+    HLOG_I("MENU: Bot %d entfernt (f=%u)", i + 1, g_present_no);
+    if (g_bt_exp == i) { g_bt_exp = -1; }
+    else if (g_bt_exp > i) { g_bt_exp--; }
+    { /* naechster Bot an derselben Stelle, sonst die Zeile davor */
+        ov_bt_view w;
+        ov_bt_view_get(&w);
+        g_ov_msel = old < w.n ? old : w.n - 1;
+        if (w.row[g_ov_msel].kind != LBP_R_BOT && g_ov_msel > 0 && w.row[g_ov_msel - 1].kind == LBP_R_BOT) { g_ov_msel--; }
+    }
+    g_ov_dirty = 1;
+}
+
+/* Unterzeile sub des Eintrags i um dir weiterschalten */
+static void ov_bt_change(const ov_bt_view *v, int i, int sub, int dir)
+{
+    static const int fmap[LBP_S_N] = { LBR_F_SIDE, LBR_F_SKILL, LBR_F_VT, LBR_F_ONE, LBR_F_PRESET, -1 };
+    lbr_roster r = v->r;
+    if (i < 0 || i >= r.n || sub < 0 || sub >= LBP_S_N || fmap[sub] < 0) { return; }
+    if (!v->edit) { ov_status_key(loc_botui_status_key(v->st)); return; }
+    if (sub == LBP_S_PRESET && r.b[i].vt != LBR_VT_SINGLE) { ov_status_key("ovl.bt_ld_need_one"); return; }
+    if (sub == LBP_S_SIDE && !v->br && r.b[i].side == LBR_SIDE_ENEMY && lbr_free(&r, v->ha, v->he, 0, LBR_SIDE_ALLY) <= 0 &&
+        v->fresh) { ov_status_key("ovl.bt_full_side"); return; }
+    if (sub == LBP_S_SIDE && !v->br && r.b[i].side == LBR_SIDE_ALLY && lbr_free(&r, v->ha, v->he, 0, LBR_SIDE_ENEMY) <= 0 &&
+        v->fresh) { ov_status_key("ovl.bt_full_side"); return; }
+    lbr_cycle(&r.b[i], fmap[sub], dir);
+    if (sub == LBP_S_SKILL) { g_bt_last_sk = r.b[i].skill; } /* + Bot nimmt die zuletzt gewaehlte Staerke */
+    if (ov_bt_apply(&r)) { ov_bt_select(LBP_R_SUB, i, sub); } /* Seitenwechsel: Bot wandert in die andere Gruppe */
+}
+
+static void ov_bt_toggle(int i)
+{
+    g_bt_exp = g_bt_exp == i ? -1 : i;
+    HLOG_I("MENU: Bot %d %s (f=%u)", i + 1, g_bt_exp == i ? "aufgeklappt" : "zugeklappt", g_present_no);
+    ov_bt_select(LBP_R_BOT, i, -1);
+}
+
+static void ov_bt_close(void)
+{
+    g_bt_clear_until = 0;
+    if (g_bt_from_menu) { ov_screen(SC_MENU, MI_BOTS); } else { ov_close("Bots"); }
+}
+
+/* Enter/A bzw. Klick auf eine Zeile (zone = BTZ_*) */
+static void ov_bt_activate(int k, int zone)
+{
+    ov_bt_view v;
+    const lbp_row *rw;
+    ov_bt_view_get(&v);
+    if (k < 0 || k >= v.n) { return; }
+    rw = &v.row[k];
+    if (rw->kind != LBP_R_CLEAR) { g_bt_clear_until = 0; }
+    switch (rw->kind) {
+    case LBP_R_HEAD: ov_bt_add_side(&v, rw->bot); break;
+    case LBP_R_BOT:
+        if (zone == BTZ_DEL && v.edit) { ov_bt_remove(&v, rw->bot); }
+        else { ov_bt_toggle(rw->bot); }
+        break;
+    case LBP_R_SUB:
+        if (rw->sub == LBP_S_REMOVE) { ov_bt_remove(&v, rw->bot); }
+        else { ov_bt_change(&v, rw->bot, rw->sub, zone == BTZ_VLEFT ? -1 : +1); }
+        break;
+    case LBP_R_ADD: ov_bt_add_smart(&v, zone == BTZ_GEAR || zone == BTZ_DEL); break;
+    case LBP_R_FILL:
+        if (zone == BTZ_VLEFT || zone == BTZ_VRIGHT) {
+            g_bt_fill_sk = (ov_bt_fill_skill(&v.r) + (zone == BTZ_VLEFT ? LBR_SK_N - 1 : 1)) % LBR_SK_N;
+            g_ov_dirty = 1;
+        } else {
+            ov_bt_fill(&v);
+        }
+        break;
+    case LBP_R_CLEAR: ov_bt_clear(&v); break;
+    default: ov_bt_close(); break;
+    }
+}
+
+/* Links/Rechts (bzw. Mausrad ueber einem Wert): dir -1/+1 */
+static void ov_bt_side_key(int k, int dir)
+{
+    ov_bt_view v;
+    const lbp_row *rw;
+    ov_bt_view_get(&v);
+    if (k < 0 || k >= v.n) { return; }
+    rw = &v.row[k];
+    switch (rw->kind) {
+    case LBP_R_BOT: /* rechts = aufklappen (in die erste Unterzeile), links = zuklappen */
+        if (dir > 0 && g_bt_exp != rw->bot) { g_bt_exp = rw->bot; ov_bt_select(LBP_R_SUB, rw->bot, v.br ? LBP_S_SKILL : LBP_S_SIDE); }
+        else if (dir < 0 && g_bt_exp == rw->bot) { ov_bt_toggle(rw->bot); }
+        break;
+    case LBP_R_SUB:
+        if (rw->sub != LBP_S_REMOVE) { ov_bt_change(&v, rw->bot, rw->sub, dir); }
+        break;
+    case LBP_R_HEAD: if (dir > 0) { ov_bt_add_side(&v, rw->bot); } break;
+    case LBP_R_ADD: if (dir > 0) { ov_bt_add_smart(&v, 1); } break;
+    case LBP_R_FILL: ov_bt_activate(k, dir < 0 ? BTZ_VLEFT : BTZ_VRIGHT); break;
+    default: break;
+    }
+}
+
+/* Mauszeiger (Backbuffer) -> Zone in der Zeile k */
+static int ov_hit_row(int x, int y);
+static int ov_bt_zone(const ov_bt_view *v, int k, int x)
+{
+    int rx = x - g_hit_x0, kind;
+    if (k < 0 || k >= v->n) { return BTZ_TEXT; }
+    kind = v->row[k].kind;
+    if ((kind == LBP_R_SUB && v->row[k].sub != LBP_S_REMOVE) || kind == LBP_R_FILL) {
+        if (rx >= g_rel_bt_val) { return rx < g_rel_bt_val + (g_hit_w - g_rel_bt_val) / 2 ? BTZ_VLEFT : BTZ_VRIGHT; }
+        return BTZ_TEXT;
+    }
+    if (kind == LBP_R_BOT && v->edit && rx >= g_rel_bt_z2) { return BTZ_DEL; }
+    if ((kind == LBP_R_BOT || kind == LBP_R_ADD || (kind == LBP_R_HEAD && v->edit)) && rx >= g_rel_bt_z1) { return BTZ_GEAR; }
+    return BTZ_TEXT;
+}
+
+/* Tasten im Bot-Panel; 1 = verarbeitet */
+static int ov_key_bots(int vk)
+{
+    ov_bt_view v;
+    int n;
+    ov_bt_view_get(&v);
+    n = v.n;
+    if (g_ov_msel >= n) { g_ov_msel = n - 1; }
+    if (g_ov_msel < 0) { g_ov_msel = 0; }
+    if (vk != VK_RETURN && vk != VK_SPACE) { g_bt_clear_until = 0; }
+    if (vk == OK_WUP || vk == OK_WDN) { /* Mausrad: ueber einem Wert aendern, sonst Zeile wechseln */
+        int r = ov_hit_row((int)g_ov_mx, (int)g_ov_my);
+        if (r >= 0 && r < n && ((v.row[r].kind == LBP_R_SUB && v.row[r].sub != LBP_S_REMOVE) || v.row[r].kind == LBP_R_FILL)) {
+            g_ov_msel = r;
+            ov_bt_side_key(r, vk == OK_WDN ? +1 : -1);
+            return 1;
+        }
+        vk = vk == OK_WUP ? VK_UP : VK_DOWN;
+    }
+    g_bt_hot = 0;
+    switch (vk) {
+    case VK_UP: g_ov_msel = (g_ov_msel + n - 1) % n; g_ov_dirty = 1; return 1;
+    case VK_DOWN: g_ov_msel = (g_ov_msel + 1) % n; g_ov_dirty = 1; return 1;
+    case VK_HOME: g_ov_msel = 0; g_ov_dirty = 1; return 1;
+    case VK_END: g_ov_msel = n - 1; g_ov_dirty = 1; return 1;
+    case VK_TAB: case OK_BTAB: g_ov_msel = lbp_tab(v.row, n, g_ov_msel, vk == VK_TAB ? +1 : -1); g_ov_dirty = 1; return 1;
+    case VK_LEFT: case VK_RIGHT: ov_bt_side_key(g_ov_msel, vk == VK_LEFT ? -1 : +1); return 1;
+    case VK_RETURN: case VK_SPACE: ov_bt_activate(g_ov_msel, BTZ_TEXT); return 1;
+    case VK_DELETE: { /* Entfernen auf Bot-/Unterzeile */
+        const lbp_row *rw = &v.row[g_ov_msel];
+        if (rw->kind == LBP_R_BOT || rw->kind == LBP_R_SUB) { ov_bt_remove(&v, rw->bot); }
+        return 1;
+    }
+    case VK_ESCAPE: /* aufgeklappt: erst zuklappen */
+        if (g_bt_exp >= 0) { int e = g_bt_exp; g_bt_exp = -1; ov_bt_select(LBP_R_BOT, e, -1); }
+        else { ov_bt_close(); }
+        return 1;
+    case OK_PSTART: ov_bt_close(); return 1;
+    case OK_BOTS: ov_close("Bot-Taste"); return 1;
+    default: return 0;
+    }
+}
+
+/* Auswahl beim Oeffnen: aufgeklappter Bot (A auf der Lobby-Zeile), sonst "+ Bot" (Host) bzw. erster Bot */
+static int ov_bt_default_sel(void)
+{
+    ov_bt_view v;
+    int k;
+    ov_bt_view_get(&v);
+    if (g_bt_exp >= 0 && (k = lbp_find(v.row, v.n, LBP_R_BOT, g_bt_exp, -2)) >= 0) { return k; }
+    if (v.edit && (k = lbp_find(v.row, v.n, LBP_R_ADD, -2, -2)) >= 0) { return k; }
+    if ((k = lbp_find(v.row, v.n, LBP_R_BOT, -2, -2)) >= 0) { return k; }
+    return v.n - 1;
+}
+
 static int ov_ph_nrows(void); /* W195 */
 /* W188: Zeilenzahl der Menue-Bildschirme */
 static int ov_scr_rows(void)
 {
     switch (g_ov_scr) {
-    case SC_MENU: return MI_N + (g_ov_mgame ? 1 : 0); /* W590 */
+    case SC_MENU: return g_ov_mrows; /* W590, W668 */
+    case SC_BOTS: { ov_bt_view v; ov_bt_view_get(&v); return v.n; } /* W715: Zeilen des Bot-Panels */
     case SC_QUIT: return 2;
     case SC_GAMEQ: return 2; /* W590: No / Yes */
     case SC_QUICK: return 3; /* W590: Training / Mission 01 / Back */
@@ -2604,9 +2994,11 @@ static void ov_activate(int k)
         case MI_FEEDBACK: g_fb_hot = 0; ov_screen(SC_FBKIND, 0); break;
         case MI_QUIT: ov_screen(SC_QUIT, 0); break;
         case MI_GAME: ov_screen(g_ov_mgame == SBQ_CTX_RETURN ? SC_GAMEQ : SC_QUICK, 0); break; /* W590 */
+        case MI_BOTS: g_bt_from_menu = 1; g_bt_exp = -1; ov_screen(SC_BOTS, 0); break; /* W668 */
         default: break;
         }
         break;
+    case SC_BOTS: ov_bt_activate(k, BTZ_TEXT); break; /* W715 */
     case SC_GAMEQ: /* W590: Mission verlassen -> Neustart zum Titel, Fuehrung ins Hauptmenue */
         if (k == 1) {
             sb_quick_request(SBQ_REQ_RETURN);
@@ -2714,6 +3106,7 @@ static void ov_key_menu(int vk)
     } else if (vk & OK_CHAR) {
         return;
     }
+    if (g_ov_scr == SC_BOTS && ov_key_bots(vk)) { return; } /* W715: Bot-Panel */
     switch (vk) {
     case VK_UP: case OK_WUP:
         g_ov_msel = (g_ov_msel + n - 1) % n;
@@ -3074,6 +3467,7 @@ static const char *ov_oi_home(int i)
     case OI_ALLY: return "sb_allied_squads"; /* W424 */
     case OI_NETPANEL: return "loc_net_panel"; /* W453 */
     case OI_LOBBYWIDGET: return "loc_lobby_widget"; /* W460 */
+    case OI_NETWARN: return "loc_net_warn"; /* W726 */
     case OI_OVLSKIN: return "overlay_skin"; /* W564 */
     case OI_OVLSCHEME: return "overlay_scheme"; /* W564b */
     case OI_SHSUN: return "shadow_sun"; /* W466 */
@@ -3154,7 +3548,7 @@ static void ov_struct_check(void)
         int i = kOvGrp[OG_QUICK].main[k];
         if (i != OI_PRESET && i != OI_VIVID && !seen[i]) { HLOG_W("OVERLAY check: Schnell-Zeile %d ohne Heimat", i); nfail++; } /* W626: Vivid wie Preset */
     }
-    for (g = OG_S_GFX; g < OG_S_END; g++) { /* W633: jede Zeile der schlanken Gruppen hat ihre Heimat in den bisherigen */
+    for (g = OG_S_BEGIN; g < OG_S_END; g++) { /* W633: jede Zeile der schlanken Gruppen hat ihre Heimat in den bisherigen */
         const ov_grp_t *gp = &kOvGrp[g];
         for (k = 0; k < gp->nmain + gp->nadv; k++) {
             int i = k < gp->nmain ? gp->main[k] : gp->adv[k - gp->nmain];
@@ -3206,10 +3600,11 @@ static void ov_struct_check(void)
     g_ov_page = page0;
     { /* W633 ESC-SIMPLE: schlank genau die vier Gruppen (+ VR bei VR) ohne Feinregler/Aktionen, Debug und Spass-Effekte
        * nur mit esc_advanced=1; erweitert keine schlanke Gruppe, Feinregler (W626-Liste) wieder erreichbar */
-        static const short kWant[4][7] = { { OI_PRESET, OI_VIVID, OI_MONQ, OI_MSHARP, OI_GCLOCK, -1 }, { OI_FPS, OI_EDGE, -1 },
+        static const short kWant[5][7] = { { OI_NETWARN, -1 }, /* W726 General (nur LoC) */
+                                           { OI_PRESET, OI_VIVID, OI_MONQ, OI_MSHARP, OI_GCLOCK, -1 }, { OI_FPS, OI_EDGE, -1 },
                                            { OI_SOUND, OI_HRTF, OI_VOLM, OI_VOLMU, OI_VOLSFX, OI_VOLVOX, -1 },
                                            { OI_PROFILE, OI_MSENS, -1 } };
-        int sf = 0, sg = 0, sr = 0, ag = 0, nr[4] = { 0, 0, 0, 0 }, dbg[3], dbga[2], fine_s = 0, fine_a = 0;
+        int sf = 0, sg = 0, sr = 0, ag = 0, nr[5] = { 0, 0, 0, 0, 0 }, dbg[3], dbga[2], fine_s = 0, fine_a = 0;
         int wf0 = g_cfg.fx_wireframe, edge0 = g_cfg.edge_mode;
         g_cfg.esc_advanced = 0;
         g_cfg.edge_mode = edge0 == 2 ? 0 : edge0; /* Grundzustand ohne nach oben geholten Verlauf */
@@ -3217,23 +3612,26 @@ static void ov_struct_check(void)
             if (!ov_grp_vis(g)) { continue; }
             sg++;
             if (g == OG_VR || g == OG_EXTRAS) { continue; } /* W666: Extras eigene Pruefung (W666-Zeile) */
-            if (g < OG_S_GFX) { HLOG_W("OVERLAY check: W633 schlank zeigt Gruppe %s", kOvGrp[g].log); sf++; continue; }
+            if (g < OG_S_BEGIN) { HLOG_W("OVERLAY check: W633 schlank zeigt Gruppe %s", kOvGrp[g].log); sf++; continue; }
             g_ov_page = g;
             g_ov_adv[g] = 1;
-            nr[g - OG_S_GFX] = ov_nrows();
+            nr[g - OG_S_BEGIN] = ov_nrows();
             for (k = 0; k < g_ov_nrv; k++) {
                 int i = g_ov_rv[k], w, ok = 0;
-                for (w = 0; kWant[g - OG_S_GFX][w] >= 0; w++) { ok |= kWant[g - OG_S_GFX][w] == i; }
+                for (w = 0; kWant[g - OG_S_BEGIN][w] >= 0; w++) { ok |= kWant[g - OG_S_BEGIN][w] == i; }
                 if (!ok) { HLOG_W("OVERLAY check: W633 Zeile %d in %s nicht vorgesehen", i, kOvGrp[g].log); sf++; }
                 sr++;
             }
-            for (k = 0; kWant[g - OG_S_GFX][k] >= 0; k++) {
+            for (k = 0; kWant[g - OG_S_BEGIN][k] >= 0; k++) {
                 int r, hit = 0;
-                for (r = 0; r < g_ov_nrv; r++) { hit |= g_ov_rv[r] == kWant[g - OG_S_GFX][k]; }
-                if (!hit) { HLOG_W("OVERLAY check: W633 Zeile %d fehlt in %s", kWant[g - OG_S_GFX][k], kOvGrp[g].log); sf++; }
+                for (r = 0; r < g_ov_nrv; r++) { hit |= g_ov_rv[r] == kWant[g - OG_S_BEGIN][k]; }
+                if (!hit) { HLOG_W("OVERLAY check: W633 Zeile %d fehlt in %s", kWant[g - OG_S_BEGIN][k], kOvGrp[g].log); sf++; }
             }
         }
-        if (sg - (ov_grp_vis(OG_VR) ? 1 : 0) - (ov_grp_vis(OG_EXTRAS) ? 1 : 0) != 4) { HLOG_W("OVERLAY check: W633 schlank %d Gruppen (erwartet 4)", sg); sf++; }
+        if (sg - (ov_grp_vis(OG_VR) ? 1 : 0) - (ov_grp_vis(OG_EXTRAS) ? 1 : 0) != 4 + (g_sba_loc ? 1 : 0)) { /* W726: + General in LoC */
+            HLOG_W("OVERLAY check: W633 schlank %d Gruppen (erwartet %d)", sg, 4 + (g_sba_loc ? 1 : 0));
+            sf++;
+        }
         g_cfg.edge_mode = 2; /* Fade out: Verlauf direkt unter "Widescreen sides" */
         g_ov_page = OG_S_DISP;
         if (ov_nrows() != 4 || g_ov_rv[2] != OI_EDGEW || g_ov_rv[3] != OI_EDGES) { HLOG_W("OVERLAY check: W633 Verlauf bei Fade out fehlt"); sf++; }
@@ -3250,7 +3648,7 @@ static void ov_struct_check(void)
             g_cfg.fx_wireframe = wf0;
             dbga[k] = ov_grp_vis(OG_DEBUG);
         }
-        for (g = OG_S_GFX; g < OG_S_END; g++) { ag += ov_grp_vis(g); }
+        for (g = OG_S_BEGIN; g < OG_S_END; g++) { ag += ov_grp_vis(g); }
         fine_a = ov_row_avail(OI_SLIGHT) + ov_row_avail(OI_CSAT) + ov_row_avail(OI_SSAO);
         g_cfg.esc_debug = esc0;
         g_cfg.fx_wireframe = wf0;
@@ -3262,9 +3660,9 @@ static void ov_struct_check(void)
         if (ag) { HLOG_W("OVERLAY check: W633 schlanke Gruppe mit esc_advanced sichtbar"); sf++; }
         if (fine_s || fine_a != 3) { HLOG_W("OVERLAY check: W633 Feinregler schlank %d / erweitert %d (erwartet 0/3)", fine_s, fine_a); sf++; }
         nfail += sf;
-        HLOG_I("OVERLAY check: W633 schlank %s (esc_advanced=%d; %d Gruppen, %d Zeilen: Grafik %d, Anzeige %d, Ton %d, "
-               "Steuerung %d; Debug schlank %d/%d/%d, erweitert %d/%d; Feinregler %d/%d; %d Fehler)", sf ? "FAIL" : "OK",
-               adv_cfg0, sg, sr, nr[0], nr[1], nr[2], nr[3], dbg[0], dbg[1], dbg[2], dbga[0], dbga[1], fine_s, fine_a, sf);
+        HLOG_I("OVERLAY check: W633 schlank %s (esc_advanced=%d; %d Gruppen, %d Zeilen: Allgemein %d, Grafik %d, Anzeige %d, "
+               "Ton %d, Steuerung %d; Debug schlank %d/%d/%d, erweitert %d/%d; Feinregler %d/%d; %d Fehler)", sf ? "FAIL" : "OK",
+               adv_cfg0, sg, sr, nr[0], nr[1], nr[2], nr[3], nr[4], dbg[0], dbg[1], dbg[2], dbga[0], dbga[1], fine_s, fine_a, sf); /* W726: + Allgemein */
     }
     dv = ov_grp_vis(OG_DEBUG);
     g_cfg.esc_advanced = 1; /* W633: Regel der Debug-Gruppe gilt in der Ansicht esc_advanced=1 (schlank: nie, s. oben) */
@@ -3408,9 +3806,29 @@ static int ov_hit_row(int x, int y)
     return (y - g_hit_rows_y) / g_hit_rowh;
 }
 
+static void ov_mouse_bots(int x, int y, int click)
+{
+    ov_bt_view v;
+    int r = ov_hit_row(x, y), z;
+    if (r < 0) {
+        if (g_bt_hot) { g_bt_hot = 0; g_ov_dirty = 1; }
+        return;
+    }
+    ov_bt_view_get(&v);
+    if (r >= v.n) { return; }
+    z = ov_bt_zone(&v, r, x);
+    if (g_ov_msel != r || g_bt_hot != z) { g_ov_msel = r; g_bt_hot = z; g_ov_dirty = 1; }
+    if (click) {
+        HLOG_I("MENU: Bot-Panel Klick Zeile %d Zone %d (f=%u)", r, z, g_present_no);
+        if (v.row[r].kind == LBP_R_HEAD && z != BTZ_GEAR) { return; } /* Kopf: nur das + fuegt hinzu */
+        ov_bt_activate(r, z);
+    }
+}
+
 static void ov_mouse(int x, int y, int click)
 {
     int r;
+    if (g_ov_scr == SC_BOTS) { ov_mouse_bots(x, y, click); return; } /* W715 */
     if (g_ov_scr == SC_PHOTO) { /* W195: Tab-Zeile und Zeilen des Foto-Panels */
         if (y >= g_hit_tab_y0 && y < g_hit_tab_y1 && x >= g_hit_x0 && x < g_hit_x0 + g_hit_w) {
             int t;
@@ -3575,6 +3993,60 @@ void sb_ovl_set_qshot_binding(const int *vks, const int *mods, int n, unsigned p
     InterlockedExchange(&g_ov_qs_pad, (LONG)padmask);
     HLOG_I("MENU: Schnell-Screenshot-Belegung: Tasten 0x%02X/%u 0x%02X/%u, Pad-Maske 0x%04X", (unsigned)g_ov_qs_vk[0],
            (unsigned)g_ov_qs_mod[0], (unsigned)g_ov_qs_vk[1], (unsigned)g_ov_qs_mod[1], padmask);
+}
+
+/* W668 BOT-NEXT: Tasten der Aktion "bot_menu" (hooks_input.c). n = 0: Taste aus (Profilzeile leer). */
+void sb_ovl_set_bots_binding(const int *vks, const int *mods, int n)
+{
+    int i;
+    for (i = 0; i < 4; i++) {
+        InterlockedExchange(&g_bt_vk[i], i < n ? vks[i] : 0);
+        InterlockedExchange(&g_bt_mod[i], i < n && mods ? mods[i] : 0);
+    }
+    HLOG_I("MENU: Bot-Overlay-Belegung: Tasten 0x%02X/%u 0x%02X/%u", (unsigned)g_bt_vk[0], (unsigned)g_bt_mod[0],
+           (unsigned)g_bt_vk[1], (unsigned)g_bt_mod[1]);
+}
+
+/* W710 BOT-LOBBYLIST: A auf einer Bot-Zeile der Lobby-Liste (Spiel-Thread) - Bot-Overlay direkt auf Eintrag idx
+ * (Bearbeiten/Entfernen). Nur bei geschlossenem Overlay und bearbeitbarer Liste (Host bzw. offline); 1 = angefordert. */
+int sb_ovl_request_bot_edit(int idx, const char *why)
+{
+    if (!g_cfg.overlay || g_ov_open || idx < 0 || idx >= LBR_MAX || loc_botui_status() != LBU_EDIT) { return 0; }
+    HLOG_I("MENU: Bot-Overlay angefordert (%s, Eintrag %d)", why ? why : "", idx + 1);
+    g_bt_from_menu = 0;
+    g_ov_why_req = "bot row"; /* W423 */
+    InterlockedExchange(&g_bt_req_edit, idx);
+    InterlockedExchange(&g_ov_req, SC_BOTS);
+    InterlockedExchange(&g_ov_open, 1);
+    return 1;
+}
+
+/* W668: Bot-Overlay oeffnen bzw. schliessen (Pad-Flanke im Hook; Taste: Fenster). Nur ausserhalb der Mission in einer LoC-
+ * System-Link-Lobby; sonst ohne Wirkung (die Taste gehoert dann dem Spiel). 1 = verarbeitet. */
+int sb_ovl_request_bots(const char *why)
+{
+    HWND h = sb_render_hwnd();
+    if (!g_cfg.overlay || !loc_botui_avail() || loc_botui_status() == LBU_MISSION) { return 0; }
+    if (g_ov_open) { /* Ring gehoert dem UI-Thread */
+        if (h) { PostMessageA(h, OV_MSG_TEST, (WPARAM)OK_BOTS, 0); }
+        return 1;
+    }
+    HLOG_I("MENU: Bot-Overlay angefordert (%s)", why ? why : "");
+    g_bt_from_menu = 0;
+    g_ov_why_req = "bot_menu binding"; /* W423 */
+    InterlockedExchange(&g_ov_req, SC_BOTS);
+    InterlockedExchange(&g_ov_open, 1);
+    return 1;
+}
+
+static int ov_mods_now(void);
+static int ov_is_bots_vk(int vk)
+{
+    int i, m = ov_mods_now();
+    for (i = 0; i < 4; i++) {
+        if (g_bt_vk[i] && g_bt_vk[i] == vk && g_bt_mod[i] == m) { return 1; }
+    }
+    return 0;
 }
 
 /* W290: Schnell-Screenshot anfordern (Fenster, Pad-Flanke im Hook, Test-Hook). Laufende Aufnahme: ignoriert. */
@@ -3781,6 +4253,19 @@ int sb_ovl_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             }
             return 1;
         }
+        if (!g_ov_textmode && wp != VK_F10 && ov_is_bots_vk((int)wp)) { /* W668: Bot-Overlay (nur LoC-System-Link-Lobby) */
+            if (lp & 0x40000000) { return g_ov_open && g_ov_scr == SC_BOTS; }
+            if (g_ov_open && g_ov_scr != SC_BOTS) { /* anderes Menue offen: Taste ohne Wirkung */ }
+            else if (!g_ov_open && loc_botui_avail() && loc_botui_status() != LBU_MISSION) {
+                g_bt_from_menu = 0;
+                g_ov_why_req = "keyboard bot_menu";
+                ov_open_ui(SC_BOTS);
+                return 1;
+            } else if (g_ov_open) {
+                ov_qpush(OK_BOTS);
+                return 1;
+            }
+        }
         if (!g_ov_textmode && wp != VK_F10 && ov_is_qshot_vk((int)wp) && g_cfg.photo_mode) { /* W290: Schnell-Screenshot */
             if (!(lp & 0x40000000)) {
                 if (!g_ov_open) { sb_ovl_request_qshot("Taste"); }
@@ -3818,6 +4303,8 @@ int sb_ovl_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             ov_qpush((GetKeyState(VK_SHIFT) & 0x8000) ? OK_BTAB : VK_TAB); /* W188: Umschalt+TAB = Seite zurueck */
         } else if ((wp == VK_RETURN || wp == VK_SPACE || wp == 'B') && !(lp & 0x40000000)) {
             ov_qpush((int)wp);
+        } else if (g_ov_scr == SC_BOTS && (wp == VK_DELETE || wp == VK_HOME || wp == VK_END)) {
+            ov_qpush((int)wp); /* W715: Bot-Panel - Entf entfernt, Pos1/Ende springen */
         } else {
             InterlockedIncrement(&g_ov_swallow_k);
         }
@@ -3978,6 +4465,7 @@ static void ov_test_parse(void)
         else if (_stricmp(act, "PHUDPOS") == 0) { s->act = OA_PHUDPOS; } /* W122: Leistungs-Overlay Ecke (wie Shift+F2) */
         else if (_stricmp(act, "NHUD") == 0) { s->act = OA_NHUD; }       /* W374: Netz-Overlay an/aus (wie F3) */
         else if (_stricmp(act, "NHUDPOS") == 0) { s->act = OA_NHUDPOS; } /* W374: Netz-Overlay Ecke (wie Shift+F3) */
+        else if (_stricmp(act, "BOTS") == 0) { s->act = OA_BOTS; }       /* W668: Bot-Overlay (wie bot_menu) */
         else if (_stricmp(act, "F2") == 0) { s->vk = VK_F2; }            /* W374: echte Taste ans Fenster */
         else if (_stricmp(act, "F3") == 0) { s->vk = VK_F3; }            /* W374 */
         else if (_stricmp(act, "ESC") == 0) { s->vk = VK_ESCAPE; }
@@ -4025,8 +4513,16 @@ static void ov_test_parse(void)
         else if (_strnicmp(act, "MDRAG", 5) == 0 && act[5]) { s->act = OA_MDRAG; strcpy_s(s->txt, sizeof s->txt, act + 5); }
         else if (_strnicmp(act, "U+", 2) == 0) { s->act = OA_CHAR; s->vk = (int)strtoul(act + 2, NULL, 16); }
         else if (_strnicmp(act, "TXT=", 4) == 0) { s->act = OA_TXT; strcpy_s(s->txt, sizeof s->txt, act + 4); }
-        else if (_strnicmp(act, "MROW", 4) == 0 && act[4]) { s->act = OA_MROW; s->vk = atoi(act + 4); }
-        else if (_strnicmp(act, "MHOV", 4) == 0 && act[4]) { s->act = OA_MHOV; s->vk = atoi(act + 4); } /* W197 */
+        else if ((_strnicmp(act, "MROW", 4) == 0 || _strnicmp(act, "MHOV", 4) == 0) && act[4]) { /* W197; W715: MROWk.z Zone */
+            const char *q = strchr(act + 4, '.');
+            s->act = (act[1] == 'R' || act[1] == 'r') ? OA_MROW : OA_MHOV;
+            s->vk = atoi(act + 4);
+            s->txt[0] = q && q[1] ? q[1] : 0; /* Bot-Panel: g Zahnrad/Plus, x Entfernen, l/r Wert links/rechts */
+            s->txt[1] = 0;
+        }
+        else if (_stricmp(act, "DEL") == 0) { s->vk = VK_DELETE; }       /* W715: Bot-Panel */
+        else if (_stricmp(act, "HOME") == 0) { s->vk = VK_HOME; }
+        else if (_stricmp(act, "END") == 0) { s->vk = VK_END; }
         else if (_strnicmp(act, "MTAB", 4) == 0 && act[4]) { s->act = OA_MTAB; s->vk = atoi(act + 4); }
         else if (_strnicmp(act, "PAD", 3) == 0 && act[3]) {
             static const struct { const char *n; unsigned b; } pb[] = {
@@ -4154,6 +4650,7 @@ static void ov_test_tick(unsigned n)
         case OA_PHUDPOS: sb_phud_cycle_pos(); break;
         case OA_NHUD: sb_nhud_toggle(); break;       /* W374 */
         case OA_NHUDPOS: sb_nhud_cycle_pos(); break; /* W374 */
+        case OA_BOTS: (void)sb_ovl_request_bots("Test"); break; /* W668 */
         case OA_TKEY: PostMessageA(h, OV_MSG_TEST, (WPARAM)s->vk, 0); break; /* W188 */
         case OA_CHAR: PostMessageW(h, WM_CHAR, (WPARAM)s->vk, 1); break;
         case OA_TXT: { /* W192: Testtext ist UTF-8, WM_CHAR liefert UTF-16 */
@@ -4169,6 +4666,16 @@ static void ov_test_tick(unsigned n)
             if (s->act == OA_MROW || s->act == OA_MHOV) {
                 bx = g_ov_scr == SC_SET ? g_hit_rows_x0 + (g_hit_x0 + g_hit_w - g_hit_rows_x0) / 4 /* W291: rechts der Seitenleiste */
                                         : g_hit_x0 + g_hit_w / 3;
+                if (g_ov_scr == SC_BOTS && s->txt[0]) { /* W715: Zone der Zeile im Bot-Panel */
+                    int vm = g_rel_bt_val + (g_hit_w - g_rel_bt_val) / 2;
+                    switch (s->txt[0]) {
+                    case 'g': bx = g_hit_x0 + (g_rel_bt_z1 + g_rel_bt_z2) / 2; break;
+                    case 'x': bx = g_hit_x0 + (g_rel_bt_z2 + g_hit_w) / 2 - 2; break;
+                    case 'l': bx = g_hit_x0 + (g_rel_bt_val + vm) / 2; break;
+                    case 'r': bx = g_hit_x0 + (vm + g_hit_w) / 2 - 2; break;
+                    default: break;
+                    }
+                }
                 by = g_hit_rows_y + s->vk * g_hit_rowh + g_hit_rowh / 2;
             } else {
                 int t = ov_clamp(s->vk, 0, OV_NPAGES - 1);
@@ -4513,15 +5020,18 @@ static void ov_qs_tick(unsigned n)
 static void ov_pn_tick(unsigned n)
 {
     LONG net, k;
-    int live = 0, r;
+    int live = 0, match = 0, r;
     unsigned w = 0, h = 0;
     double ms = 0.0;
-    if (g_cfg.pause_net == 1 && g_cfg.loc_boot) { live = loc_net_peer_live(); }
-    net = sb_pn_net(g_cfg.pause_net, g_cfg.loc_boot, live);
+    if (g_cfg.pause_net == 1 && g_cfg.loc_boot) {
+        live = loc_net_peer_live();
+        match = loc_net_match_live(); /* W711: LoC-Mission haelt nie an (auch allein bzw. allein mit Bots) */
+    }
+    net = sb_pn_net(g_cfg.pause_net, g_cfg.loc_boot, live, match);
     if (net != g_pn_net) {
         InterlockedExchange(&g_pn_net, net);
-        HLOG_I("PAUSENET: Netzspiel %s (pause_net=%d, f=%u) -> Overlays %s", net ? "an" : "aus", g_cfg.pause_net, n,
-               net ? "ohne Pause, Pause-Taste/Fotomodus gesperrt" : "wie bisher");
+        HLOG_I("PAUSENET: Netzspiel %s (pause_net=%d, Mitspieler %d, Mission %d, f=%u) -> Overlays %s", net ? "an" : "aus",
+               g_cfg.pause_net, live, match, n, net ? "ohne Pause, Pause-Taste/Fotomodus gesperrt" : "wie bisher");
     }
     k = InterlockedExchange(&g_pn_hint, 0);
     if (k) {
@@ -4683,6 +5193,12 @@ static void ov_frame(unsigned n)
                 ov_pn_hint(rq == SC_PHOTO ? 2 : 1);
                 ov_close("Netzspiel");
             } else {
+                if (rq == SC_BOTS) { /* W710/W715: A auf einer Bot-Zeile der Lobby - diesen Bot aufgeklappt (Liste kann sich geaendert haben) */
+                    lbr_roster br;
+                    LONG e = InterlockedExchange(&g_bt_req_edit, -1);
+                    loc_botui_get(&br, NULL);
+                    g_bt_exp = (e >= 0 && e < br.n && loc_botui_status() == LBU_EDIT) ? (int)e : -1;
+                }
                 ov_screen(rq >= 0 ? (int)rq : (g_cfg.game_menu ? SC_MENU : SC_SET), 0);
             }
             g_pad_prev = 0xFFFF; /* gehaltene Pad-Tasten loesen nichts aus */
@@ -4764,6 +5280,10 @@ static void ov_frame(unsigned n)
                 why = want ? "Feedback" : "Netzspiel: Feedback ohne Pause";
             }
             else if (g_ov_scr == SC_PHOTO) { want = !sb_photo_stepping(); why = want ? "Fotomodus" : "Fotomodus: Ansicht"; } /* W195, W290 */
+            else if (g_ov_scr == SC_BOTS) { /* W668: Lobby laeuft weiter (Mitspieler, Regelkanal) */
+                why = "Bot-Overlay ohne Pause";
+                if ((n % 15u) == 0u) { g_ov_dirty = 1; } /* Liste des Hosts / Missionsstart nachfuehren */
+            }
             else if (g_ov_scr == SC_WELCOME) { /* W222 */
                 want = sb_pn_policy(SB_PN_WELCOME, g_pn_net, g_cfg.menu_pause) == SB_PN_PAUSE; /* W357 */
                 why = want ? "Alpha-Hinweis" : "Netzspiel: Alpha-Hinweis ohne Pause";
@@ -5158,7 +5678,8 @@ static void ov_label(int i, wchar_t *o, size_t cap)
         "ovl.lb_sound", "gui.hrtf", "gui.ctl_profile", /* W633: Kopfhoerer und Profil mit den Launcher-Begriffen */
         "ovl.lb_xflick", /* W666 */
         "gui.monq_sharp", /* W676: Begriff wie der Launcher */
-        "gui.grain_clock" }; /* W683: Begriff wie der Launcher */
+        "gui.grain_clock", /* W683: Begriff wie der Launcher */
+        "ovl.lb_netwarn" }; /* W726 */
     if (i == OI_MSENS && OV_GRP_SIMPLE(g_ov_page)) { ov_wkey(o, cap, "ovl.lb_msens_s"); return; } /* W633: ohne Zeile "Mauszielen" darueber */
     ov_wkey(o, cap, lb[i]);
 }
@@ -5220,6 +5741,7 @@ static void ov_value(int i, wchar_t *o, size_t cap)
     case OI_ALLY: ov_wkey(o, cap, g_cfg.sb_allied_squads ? "ovl.v_on" : "ovl.v_offorig"); break; /* W424 */
     case OI_NETPANEL: ov_wkey(o, cap, g_cfg.loc_net_panel ? "ovl.v_on" : "ovl.v_off"); break; /* W453 */
     case OI_LOBBYWIDGET: ov_wkey(o, cap, g_cfg.loc_lobby_widget ? "ovl.v_on" : "ovl.v_off"); break; /* W460 */
+    case OI_NETWARN: ov_wkey(o, cap, g_cfg.loc_net_warn ? "ovl.v_on" : "ovl.v_off"); break; /* W726 */
     case OI_OVLSCHEME: { /* W564b */
         static const char *const sk[6] = { "ovl.v_sch_default", "ovl.v_sch_prf", "ovl.v_sch_hsd", "ovl.v_sch_rb", "ovl.v_sch_jar", "ovl.v_sch_auto" };
         ov_wkey(o, cap, sk[ovs_scheme_clamp(g_cfg.overlay_scheme)]);
@@ -5589,6 +6111,7 @@ static int ov_set_body_h(void)
     return rows > side ? rows : side;
 }
 
+static void ov_bt_layout(unsigned *w, unsigned *h); /* W715 */
 static void ov_layout(unsigned boxh, unsigned *w, unsigned *h)
 {
     g_ovf = (float)boxh / 540.0f;
@@ -5599,14 +6122,18 @@ static void ov_layout(unsigned boxh, unsigned *w, unsigned *h)
         *h = (unsigned)(S(20.0f) + S(3.0f) + S(OV_TABH) + S(4.0f) + nr * S(12.5f) + S(6.0f) + 4 * S(11.0f) + S(6.0f));
         return;
     }
+    if (g_ov_scr == SC_BOTS) { /* W715: kompaktes Bot-Panel (gleicher Rahmen in allen Stilen) */
+        ov_bt_layout(w, h);
+        return;
+    }
     if (g_ov_scr != SC_SET && OVS_TH->authentic) { /* W612: Aufbau der Spielmenues (overlay_authentic.c) */
         ovs_au_menu_size(g_ovf, ov_scr_lines(), ov_scr_rows(),
-                         OV_IS_FB(g_ov_scr) || g_ov_scr == SC_WELCOME || g_ov_scr == SC_GAMEQ || g_ov_scr == SC_QUICK, w, h);
+                         OV_WIDE(g_ov_scr), w, h);
         return;
     }
     if (g_ov_scr != SC_SET) { /* W188: Menue-Bildschirme */
         int nl = ov_scr_lines();
-        *w = (unsigned)S((OV_IS_FB(g_ov_scr) || g_ov_scr == SC_WELCOME || g_ov_scr == SC_GAMEQ || g_ov_scr == SC_QUICK) ? 300.0f : 210.0f); /* W222: Hinweis breit; W590 */
+        *w = (unsigned)S((OV_WIDE(g_ov_scr)) ? 300.0f : 210.0f); /* W222: Hinweis breit; W590 */
         *h = (unsigned)(S(20.0f) + S(5.0f) + nl * S(11.0f) + (nl ? S(5.0f) : 0) + ov_scr_rows() * S(12.5f) + S(6.0f) +
                         2 * S(11.0f) + S(6.0f));
         return;
@@ -5677,6 +6204,7 @@ static void ov_paint_menu(void)
         { "ovl.m_continue" }, /* W222 SC_WELCOME */
         { "ovl.q_no", "ovl.qk_ret_yes" }, /* W590 SC_GAMEQ */
         { "ovl.qk_training", "ovl.qk_mission1", "ovl.qk_back" }, /* W590 SC_QUICK */
+        { NULL }, /* W668 SC_BOTS: eigenes Panel (W715 ov_paint_bots) */
     };
     tag[0] = 0;
     for (k = 0; k < 9; k++) { ln[k][0] = 0; lc[k] = OV_C_TXT; }
@@ -5813,20 +6341,21 @@ static void ov_paint_menu(void)
         break;
     }
     if (OVS_TH->authentic) { /* W612 SKIN-AUTHENTIC: gleicher Inhalt im Aufbau der Spielmenues */
-        static wchar_t rl[8][64], rv[8][64];
-        const wchar_t *lp[9], *rp[8], *vp[8];
+        static wchar_t rl[OV_MROWS][64], rv[OV_MROWS][64]; /* W668: 8 -> 12 Zeilen (Bot-Liste: 9 Bots + Hinzufuegen + Zurueck) */
+        const wchar_t *lp[9], *rp[OV_MROWS], *vp[OV_MROWS];
         wchar_t h1[48], h2[48];
-        int dz[8], ry = 0, rh = 1;
+        int dz[OV_MROWS], ry = 0, rh = 1;
         ovs_au_menu_t am;
         memset(&am, 0, sizeof am);
         for (k = 0; k < nl && k < 9; k++) { lp[k] = ln[k]; }
-        for (k = 0; k < nr && k < 8; k++) {
+        for (k = 0; k < nr && k < OV_MROWS; k++) {
             int mi = g_ov_scr == SC_MENU ? ov_mi_at(k) : k;
             dz[k] = g_ov_scr == SC_MENU && mi == MI_PHOTO && !ov_photo_allowed();
-            ov_wkey(rl[k], 64, mi == MI_GAME ? (g_ov_mgame == SBQ_CTX_RETURN ? "ovl.m_return" : "ovl.m_quick") : rk[g_ov_scr][mi]);
             rv[k][0] = 0;
+            { ov_wkey(rl[k], 64, mi == MI_GAME ? (g_ov_mgame == SBQ_CTX_RETURN ? "ovl.m_return" : "ovl.m_quick") : mi == MI_BOTS ? "ovl.m_bots" : rk[g_ov_scr][mi]); }
             if (dz[k]) { ov_wkey(rv[k], 64, g_cfg.vr_enable ? "ovl.ph_m_vr" : "ovl.v_off"); }
             else if (g_ov_scr == SC_MENU && mi == MI_PHOTO) { ov_key_label(g_ov_photo_vk, g_ov_photo_mod, rv[k], 64); }
+            else if (g_ov_scr == SC_MENU && mi == MI_BOTS) { ov_key_label(g_bt_vk, g_bt_mod, rv[k], 64); } /* W668: Taste */
             rp[k] = rl[k];
             vp[k] = rv[k];
         }
@@ -5838,7 +6367,7 @@ static void ov_paint_menu(void)
         am.ln = lp;
         am.lc = lc;
         am.input_line = g_ov_scr == SC_FBTEXT ? 1 : -1;
-        am.nr = nr < 8 ? nr : 8;
+        am.nr = nr < OV_MROWS ? nr : OV_MROWS;
         am.row = rp;
         am.val = vp;
         am.dis = dz;
@@ -5846,7 +6375,7 @@ static void ov_paint_menu(void)
         am.help1 = h1;
         am.help2 = h2;
         am.foot = g_ov_status[0] ? g_ov_status : hint;
-        am.wide = OV_IS_FB(g_ov_scr) || g_ov_scr == SC_WELCOME || g_ov_scr == SC_GAMEQ || g_ov_scr == SC_QUICK;
+        am.wide = OV_WIDE(g_ov_scr);
         ovs_au_menu_paint(ov_dc, g_ovf, W, H, &am, &ry, &rh);
         g_rel_rows_y = ry;
         g_rel_rowh = rh;
@@ -5878,9 +6407,13 @@ static void ov_paint_menu(void)
             ov_fill(b + S(2.0f), y, W - b - S(2.0f), y + rowh, OV_C_SEL);
             ov_fill(b + S(2.0f), y, b + S(4.0f), y + rowh, OVS_C_MARK);
         }
-        ov_wkey(lb, 64, mi == MI_GAME ? (g_ov_mgame == SBQ_CTX_RETURN ? "ovl.m_return" : "ovl.m_quick") : rk[g_ov_scr][mi]);
+        vb[0] = 0;
+        { ov_wkey(lb, 64, mi == MI_GAME ? (g_ov_mgame == SBQ_CTX_RETURN ? "ovl.m_return" : "ovl.m_quick") : mi == MI_BOTS ? "ovl.m_bots" : rk[g_ov_scr][mi]); }
         ov_text(pad + S(6.0f), yt, lb, dis ? OV_C_DIM : (sel ? OVS_C_SELTXT : OV_C_TXT), 0);
-        if (dis) { /* W195: Fotomodus ausgegraut (VR bzw. photo_mode=0) */
+        if (vb[0]) { /* W668: Wert der Bot-Zeile */
+            ov_text(W - pad - S(12.0f), yt, vb, sel ? OVS_C_SELTXT : OV_C_DIM, 1);
+            if (sel) { ov_text(W - pad - S(2.0f), yt, OVS_AR_L, OVS_C_MARK, 1); }
+        } else if (dis) { /* W195: Fotomodus ausgegraut (VR bzw. photo_mode=0) */
             ov_wkey(vb, 64, g_cfg.vr_enable ? "ovl.ph_m_vr" : "ovl.v_off");
             ov_text(W - pad - S(2.0f), yt, vb, OV_C_DIM, 1);
         } else if (g_ov_scr == SC_MENU && mi == MI_PHOTO && !sel && (ov_key_label(g_ov_photo_vk, g_ov_photo_mod, vb, 64), vb[0])) {
@@ -5899,6 +6432,253 @@ static void ov_paint_menu(void)
     ov_text(pad + S(2.0f), y, g_ov_status[0] ? g_ov_status : rst, OV_C_TXT, 0);
     GdiFlush();
     ovs_finish(ov_bits, ov_bw, ov_bh, g_ovf);
+}
+
+/* W715 BOT-OVERLAY-UX: Masse des Bot-Panels (Einheiten der 540er-Box) */
+#define OV_BT_W 228.0f   /* passt links neben die Spielerliste der Session-Lobby (x 6..234 von 640) */
+#define OV_BT_ROWH 13.0f
+static int ov_bt_rowh(void) { return S(OV_BT_ROWH); }
+
+/* Text bis zur Breite maxw, sonst gekuerzt mit "..." (right = rechtsbuendig an x) */
+static void ov_text_fit(int x, int y, const wchar_t *s, COLORREF c, int maxw, int right)
+{
+    wchar_t b[128];
+    SIZE sz;
+    int n = (int)wcslen(s);
+    if (maxw <= 0) { return; }
+    if (GetTextExtentPoint32W(ov_dc, s, n, &sz) && sz.cx <= maxw) { ov_text(x, y, s, c, right); return; }
+    if (n > 120) { n = 120; }
+    while (n > 0) {
+        wmemcpy(b, s, (size_t)n);
+        b[n] = L'\x2026';
+        b[n + 1] = 0;
+        if (GetTextExtentPoint32W(ov_dc, b, n + 1, &sz) && sz.cx <= maxw) { break; }
+        n--;
+    }
+    if (n <= 0) { wcscpy_s(b, 128, L"\x2026"); }
+    ov_text(x, y, b, c, right);
+}
+
+/* Breite eines Symbols (Symbolschrift) bzw. seines Ersatztexts - wie ov_icon_mark zeichnet */
+static int ov_icon_w(const wchar_t *glyph, const wchar_t *alt)
+{
+    HFONT fi = ov_exp_font();
+    SIZE sz = { 0, 0 };
+    if (fi) {
+        HFONT o = (HFONT)SelectObject(ov_dc, fi);
+        GetTextExtentPoint32W(ov_dc, glyph, 1, &sz);
+        SelectObject(ov_dc, o);
+    } else {
+        GetTextExtentPoint32W(ov_dc, alt, (int)wcslen(alt), &sz);
+    }
+    return sz.cx;
+}
+
+/* Symbol (Segoe Fluent/MDL2) mittig in die Zone x0..x1 */
+static void ov_bt_icon(int x0, int x1, int y, const wchar_t *glyph, const wchar_t *alt, COLORREF c)
+{
+    HFONT fi = ov_exp_font();
+    SIZE sz = { 0, 0 };
+    if (fi) {
+        HFONT o = (HFONT)SelectObject(ov_dc, fi);
+        GetTextExtentPoint32W(ov_dc, glyph, 1, &sz);
+        ov_text(x0 + (x1 - x0 - sz.cx) / 2, y + (ov_font_px - sz.cy) / 2, glyph, c, 0);
+        SelectObject(ov_dc, o);
+    } else {
+        GetTextExtentPoint32W(ov_dc, alt, (int)wcslen(alt), &sz);
+        ov_text(x0 + (x1 - x0 - sz.cx) / 2, y, alt, c, 0);
+    }
+}
+#define OV_GL_GEAR L"\xE713"  /* Settings */
+#define OV_GL_DEL L"\xE711"   /* Cancel */
+#define OV_GL_ADD L"\xE710"   /* Add */
+#define OV_C_BT_ENEMY RGB(226, 92, 72) /* Seitenstreifen (dezent, wie die Lobby-Seiten) */
+#define OV_C_BT_ALLY RGB(86, 150, 236)
+
+static void ov_bt_layout(unsigned *w, unsigned *h)
+{
+    ov_bt_view v;
+    ov_bt_view_get(&v);
+    *w = (unsigned)S(OV_BT_W);
+    *h = (unsigned)(S(20.0f) + S(4.0f) + v.n * ov_bt_rowh() + S(4.0f) + 2 * S(11.0f) + S(6.0f));
+}
+
+/* Hilfezeile zur gewaehlten Zeile (einzeilig) */
+static void ov_bt_help(const ov_bt_view *v, const lbp_row *rw, wchar_t *o, int cap)
+{
+    const char *k = "ovl.bt_h_close";
+    if (!rw) { o[0] = 0; return; }
+    switch (rw->kind) {
+    case LBP_R_HEAD: k = v->edit ? "ovl.bt_h_head" : "ovl.bt_h_view"; break;
+    case LBP_R_BOT: k = v->edit ? "ovl.bt_h_bot" : "ovl.bt_h_view"; break;
+    case LBP_R_SUB:
+        if (rw->sub == LBP_S_PRESET && v->r.b[rw->bot].vt == LBR_VT_SINGLE) { /* Waffen des Presets */
+            char b[128];
+            lbr_preset_label(&v->r.b[rw->bot], sb_lang, 1, b, (int)sizeof b);
+            ov_wu8(o, (size_t)cap, b);
+            return;
+        }
+        k = rw->sub == LBP_S_REMOVE ? "ovl.bt_h_remove" : v->edit ? "ovl.bt_h_sub" : "ovl.bt_h_view";
+        break;
+    case LBP_R_ADD: k = "ovl.bt_h_add"; break;
+    case LBP_R_FILL: k = v->br ? "ovl.bt_h_fill_br" : "ovl.bt_h_fill"; break;
+    case LBP_R_CLEAR: k = "ovl.bt_h_clear"; break;
+    default: break;
+    }
+    ov_wkey(o, (size_t)cap, k);
+}
+
+static void ov_paint_bots(void)
+{
+    ov_bt_view v;
+    int W = (int)ov_bw, H = (int)ov_bh, rowh = ov_bt_rowh(), pad = S(6.0f), b = S(1.0f), y, k, ty;
+    int iz = S(14.0f), x_del, x_gear, x_val, cnt[2] = { 0, 0 }, hum[2] = { 0, 0 };
+    wchar_t title[32], tag[48], lb[96], vb[96], hint[160];
+    ov_bt_view_get(&v);
+    if (g_ov_msel >= v.n) { g_ov_msel = v.n - 1; }
+    x_del = W - pad - iz;
+    x_gear = x_del - iz;
+    x_val = S(82.0f);
+    g_rel_bt_z1 = x_gear;
+    g_rel_bt_z2 = x_del;
+    g_rel_bt_val = x_val;
+    for (k = 0; k < v.r.n; k++) { cnt[v.vside[k] & 1]++; }
+    hum[1] = v.flip ? v.he : v.ha; /* Menschen aus eigener Sicht */
+    hum[0] = v.flip ? v.ha : v.he;
+    wcscpy_s(title, 32, L"\x25A0 BOTS");
+    ov_wkey(tag, 48, "ovl.bt_tag");
+    y = ov_frame_head(W, H, title, tag);
+    y += S(4.0f);
+    g_rel_rows_y = y;
+    g_rel_rowh = rowh;
+    g_rel_nrows = v.n;
+    g_rel_valx = x_val;
+    for (k = 0; k < v.n; k++) {
+        const lbp_row *rw = &v.row[k];
+        int sel = k == g_ov_msel, x0 = b + S(2.0f), x1 = W - b - S(2.0f);
+        COLORREF ct = sel ? OVS_C_SELTXT : OV_C_TXT, cd = sel ? OVS_C_SELTXT : OV_C_DIM;
+        ty = y + (rowh - ov_font_px) / 2 - S(0.5f);
+        if (rw->kind == LBP_R_HEAD || rw->kind == LBP_R_ADD) { /* Trennlinie ueber Gruppen und Aktionen */
+            if (k > 0) { ov_fill(pad, y, W - pad, y + b, OV_C_LINE); }
+        }
+        if (sel) {
+            if (OVS_TH->authentic == 2) { ovs_au_sel(ov_dc, g_ovf, x0, y + b, x1, y + rowh); }
+            else {
+                ov_fill(x0, y + b, x1, y + rowh, OV_C_SEL);
+                ov_fill(x0, y + b, x0 + S(2.0f), y + rowh, OVS_C_MARK);
+            }
+        }
+        switch (rw->kind) {
+        case LBP_R_HEAD: { /* "GEGNER 3/5  [+]" */
+            int side = rw->bot & 1;
+            char nb[96];
+            ov_wkey(lb, 96, v.br ? "ovl.bt_g_br" : side ? "ovl.bt_g_ally" : "ovl.bt_g_enemy");
+            ov_text(pad + S(4.0f), ty, lb, sel ? OVS_C_SELTXT : OVS_C_TITLE, 0);
+            if (v.fresh && v.br) { _snprintf_s(nb, sizeof nb, _TRUNCATE, "%d/10", cnt[0] + cnt[1] + v.ha + v.he); }
+            else if (v.fresh) { _snprintf_s(nb, sizeof nb, _TRUNCATE, "%d/%d", cnt[side] + hum[side], LBR_SIDE_CAP); }
+            else { _snprintf_s(nb, sizeof nb, _TRUNCATE, "%d", v.br ? cnt[0] + cnt[1] : cnt[side]); }
+            ov_wu8(vb, 96, nb);
+            ov_text(x_gear - S(4.0f), ty, vb, cd, 1);
+            if (v.edit) { /* volle Seite: + gedimmt */
+                int full = v.fresh && lbr_free(&v.r, v.ha, v.he, v.br, v.br ? LBR_SIDE_ENEMY : side ? LBR_SIDE_ALLY : LBR_SIDE_ENEMY) <= 0;
+                ov_bt_icon(x_gear, x_del + iz, ty, OV_GL_ADD, L"+", full ? OV_C_LINE : sel && g_bt_hot == BTZ_GEAR ? OVS_C_MARK : cd);
+            }
+            break;
+        }
+        case LBP_R_BOT: { /* Seitenstreifen, "Veteran · Gen 2", Zahnrad, Entfernen */
+            const lbr_bot *e = &v.r.b[rw->bot];
+            char nb[128], vl[64];
+            int open = g_bt_exp == rw->bot, xe = v.edit ? x_gear : x_del + iz;
+            ov_fill(pad + S(2.0f), y + S(3.0f), pad + S(4.5f), y + rowh - S(2.0f), (v.vside[rw->bot] && !v.br) ? OV_C_BT_ALLY : OV_C_BT_ENEMY);
+            lbr_vt_label(e, sb_lang, vl, (int)sizeof vl);
+            _snprintf_s(nb, sizeof nb, _TRUNCATE, "%s \xC2\xB7 %s", LT(lbr_skill_key(e->skill)), vl);
+            ov_wu8(lb, 96, nb);
+            ov_text_fit(pad + S(8.0f), ty, lb, ct, xe - pad - S(10.0f), 0);
+            ov_bt_icon(x_gear, x_del, ty, OV_GL_GEAR, L"...", open || (sel && g_bt_hot == BTZ_GEAR) ? OVS_C_MARK : cd);
+            if (v.edit) { ov_bt_icon(x_del, x_del + iz, ty, OV_GL_DEL, L"x", sel && g_bt_hot == BTZ_DEL ? OVS_C_MARK : cd); }
+            break;
+        }
+        case LBP_R_SUB: { /* eingerueckt: Bezeichnung links, Wert rechts mit Pfeilen */
+            static const char *const lk[LBP_S_N] = { "ovl.bt_l_side", "ovl.bt_l_sk", "ovl.bt_l_vt", "ovl.bt_l_one", "ovl.bt_l_ld",
+                                                     "ovl.bt_remove" };
+            const lbr_bot *e = &v.r.b[rw->bot];
+            char nb[128];
+            int dis = rw->sub == LBP_S_PRESET && e->vt != LBR_VT_SINGLE, xi = pad + S(12.0f);
+            ov_fill(pad + S(2.0f), y, pad + S(4.5f), y + rowh, OV_C_LINE); /* Fuehrungslinie des aufgeklappten Bots */
+            ov_wkey(lb, 96, lk[rw->sub]);
+            if (rw->sub == LBP_S_REMOVE) {
+                ov_bt_icon(xi - S(2.0f), xi + S(10.0f), ty, OV_GL_DEL, L"x", sel ? OVS_C_SELTXT : OVS_C_WARN);
+                ov_text(xi + S(12.0f), ty, lb, sel ? OVS_C_SELTXT : OVS_C_WARN, 0);
+                break;
+            }
+            ov_text_fit(xi, ty, lb, dis ? OV_C_DIM : ct, x_val - xi - S(2.0f), 0);
+            nb[0] = 0;
+            switch (rw->sub) {
+            case LBP_S_SIDE: strcpy_s(nb, sizeof nb, LT(lbr_side_key(loc_rule_bots_view_side(e->side, v.flip, v.br)))); break;
+            case LBP_S_SKILL: strcpy_s(nb, sizeof nb, LT(lbr_skill_key(e->skill))); break;
+            case LBP_S_VT: strcpy_s(nb, sizeof nb, LT(lbr_vt_key(e->vt == LBR_VT_SINGLE ? LBR_VT_SINGLE : e->vt))); break;
+            case LBP_S_ONE:
+                if (e->vt != LBR_VT_SINGLE) { strcpy_s(nb, sizeof nb, LT("ovl.bt_one_off")); }
+                else { lbr_vt_label(e, sb_lang, nb, (int)sizeof nb); }
+                break;
+            case LBP_S_PRESET: lbr_preset_label(e, sb_lang, 0, nb, (int)sizeof nb); break;
+            default: break;
+            }
+            ov_wu8(vb, 96, nb);
+            if (sel && v.edit && !dis) {
+                ov_text(x_val, ty, OVS_AR_L, g_bt_hot == BTZ_VLEFT ? OVS_C_MARK : cd, 0);
+                ov_text(W - pad - S(2.0f), ty, OVS_AR_R, g_bt_hot == BTZ_VRIGHT ? OVS_C_MARK : cd, 1);
+            }
+            ov_text_fit(W - pad - S(12.0f), ty, vb, dis ? OV_C_DIM : (sel ? OVS_C_SELTXT : OV_C_DIM), W - pad - S(12.0f) - x_val - S(10.0f), 1);
+            break;
+        }
+        case LBP_R_ADD: { /* alles voll: gedimmt */
+            int full = v.fresh && lbr_free(&v.r, v.ha, v.he, v.br, LBR_SIDE_ENEMY) <= 0 &&
+                       (v.br || lbr_free(&v.r, v.ha, v.he, v.br, LBR_SIDE_ALLY) <= 0);
+            ov_bt_icon(pad + S(2.0f), pad + S(14.0f), ty, OV_GL_ADD, L"+", full ? OV_C_DIM : sel ? OVS_C_MARK : ct);
+            ov_wkey(lb, 96, "ovl.bt_add");
+            ov_text(pad + S(16.0f), ty, lb, full ? OV_C_DIM : ct, 0);
+            ov_bt_icon(x_gear, x_del + iz, ty, OV_GL_GEAR, L"...", full ? OV_C_DIM : sel && g_bt_hot == BTZ_GEAR ? OVS_C_MARK : cd);
+            break;
+        }
+        case LBP_R_FILL:
+            ov_wkey(lb, 96, v.br ? "ovl.bt_fill_br" : "ovl.bt_fill");
+            ov_text_fit(pad + S(16.0f), ty, lb, ct, x_val - pad - S(18.0f), 0);
+            ov_wkey(vb, 96, lbr_skill_key(ov_bt_fill_skill(&v.r)));
+            ov_text(x_val, ty, OVS_AR_L, sel && g_bt_hot == BTZ_VLEFT ? OVS_C_MARK : cd, 0);
+            ov_text(W - pad - S(2.0f), ty, OVS_AR_R, sel && g_bt_hot == BTZ_VRIGHT ? OVS_C_MARK : cd, 1);
+            ov_text(W - pad - S(12.0f), ty, vb, sel ? OVS_C_SELTXT : OV_C_TXT, 1);
+            break;
+        case LBP_R_CLEAR:
+            ov_wkey(lb, 96, GetTickCount64() < g_bt_clear_until ? "ovl.bt_clear_q" : "ovl.bt_clear");
+            ov_text_fit(pad + S(16.0f), ty, lb, GetTickCount64() < g_bt_clear_until ? OVS_C_WARN : ct, W - pad * 2 - S(16.0f), 0);
+            break;
+        default:
+            ov_wkey(lb, 96, g_bt_from_menu ? "ovl.qk_back" : "ovl.bt_close");
+            ov_text(pad + S(16.0f), ty, lb, ct, 0);
+            break;
+        }
+        y += rowh;
+    }
+    y += S(3.0f);
+    ov_fill(pad, y, W - pad, y + b, OV_C_LINE);
+    y += S(3.0f);
+    if (g_ov_status[0]) { /* Rueckmeldung (4 s), sonst Hilfe zur gewaehlten Zeile */
+        ov_text_fit(pad + S(2.0f), y, g_ov_status, OV_C_TXT, W - pad * 2 - S(2.0f), 0);
+    } else {
+        ov_bt_help(&v, v.n > 0 ? &v.row[g_ov_msel] : NULL, hint, 160);
+        ov_text_fit(pad + S(2.0f), y, hint, OV_C_DIM, W - pad * 2 - S(2.0f), 0);
+    }
+    y += S(11.0f);
+    ov_wkey(hint, 160, loc_botui_status_key(v.st)); /* wer darf aendern */
+    ov_text_fit(pad + S(2.0f), y, hint, v.edit ? OV_C_DIM : OVS_C_TITLE, W - pad * 2 - S(18.0f), 0);
+    { /* dezente Experimental-Marke rechts unten (Bots gehoeren nicht zum Originalspiel) */
+        wchar_t tg[16];
+        ov_wkey(tg, 16, "ovl.of_tag");
+        ov_exp_mark(W - pad - S(2.0f) - ov_icon_w(OV_EXP_GLYPH, tg), y, OV_C_EXP);
+    }
+    GdiFlush();
+    ovs_finish_alpha(ov_bits, ov_bw, ov_bh, g_ovf, 1.0f); /* deckend ueber der Menuespalte der Lobby (Text darunter stoert) */
 }
 
 /* W195 PHOTO-MODE: Foto-Panel (Look der Einstellungen: Kopf, Tab-Zeile, Zeilen Bezeichnung/Wert, Fusszeilen) */
@@ -6063,6 +6843,10 @@ static void ov_paint(void)
     wchar_t lb[64], vb[64];
     if (g_ov_scr == SC_PHOTO) { /* W195 */
         ov_paint_photo();
+        return;
+    }
+    if (g_ov_scr == SC_BOTS) { /* W715: Bot-Panel */
+        ov_paint_bots();
         return;
     }
     if (g_ov_scr != SC_SET) { /* W188: Menue-Bildschirme */
@@ -6563,7 +7347,7 @@ static void ov_gdi_swap(ovs_canvas_t *o)
  * alle 500 ms. Trefferflaechen (g_rel_*) des Desktop-Panels bleiben unberuehrt. */
 static void ov_vr_paint(int force)
 {
-    int rel[9], rtx[OV_NPAGES + 1], t;
+    int rel[12], rtx[OV_NPAGES + 1], t;
     unsigned pw, ph, boxh = (unsigned)(g_cfg.vr_menu_px > 0 ? g_cfg.vr_menu_px : 1620);
     long long now = rq_qpc();
     LARGE_INTEGER qf;
@@ -6572,6 +7356,7 @@ static void ov_vr_paint(int force)
     if (!force && ov_vrt.srv && ov_vr_scr == g_ov_scr && now - ov_vr_q < qf.QuadPart / 2) { return; }
     rel[0] = g_rel_rows_y; rel[1] = g_rel_rowh; rel[2] = g_rel_nrows; rel[3] = g_rel_valx; rel[4] = g_rel_tab_y0; rel[5] = g_rel_tab_y1;
     rel[6] = g_rel_side_h; rel[7] = g_rel_rows_x0; rel[8] = g_rel_head; /* W291 */
+    rel[9] = g_rel_bt_z1; rel[10] = g_rel_bt_z2; rel[11] = g_rel_bt_val; /* W715 */
     for (t = 0; t <= OV_NPAGES; t++) { rtx[t] = g_rel_tab_x[t]; }
     ov_gdi_swap(&ov_vrg);
     ov_layout(boxh, &pw, &ph);
@@ -6595,6 +7380,7 @@ static void ov_vr_paint(int force)
     ov_gdi_swap(&ov_vrg);
     g_rel_rows_y = rel[0]; g_rel_rowh = rel[1]; g_rel_nrows = rel[2]; g_rel_valx = rel[3]; g_rel_tab_y0 = rel[4]; g_rel_tab_y1 = rel[5];
     g_rel_side_h = rel[6]; g_rel_rows_x0 = rel[7]; g_rel_head = rel[8]; /* W291 */
+    g_rel_bt_z1 = rel[9]; g_rel_bt_z2 = rel[10]; g_rel_bt_val = rel[11]; /* W715 */
     for (t = 0; t <= OV_NPAGES; t++) { g_rel_tab_x[t] = rtx[t]; }
     ov_vr_q = now;
 }
@@ -6672,7 +7458,12 @@ void sb_ovl_draw(ID3D11RenderTargetView *rtv, int save)
         if (!ov_tex_upload()) { return; }
         g_ov_dirty = 0;
     }
-    if (g_ov_scr != SC_SET && g_ov_scr != SC_PHOTO) { /* W188: Menue-Bildschirme mittig in der 4:3-Box */
+    if (g_ov_scr == SC_BOTS) { /* W715: Bot-Panel links ueber der Menuespalte der Session-Lobby (x 6, y 72 von 640x480),
+                                * Spielerliste bleibt frei; zu hoch -> nach oben schieben */
+        x0 = bx + bw * 6u / 640u;
+        y0 = by + bh * 72u / 480u;
+        if (y0 + ph + (unsigned)S(4.0f) > by + bh) { y0 = by + bh > ph + (unsigned)S(4.0f) ? by + bh - ph - (unsigned)S(4.0f) : by; }
+    } else if (g_ov_scr != SC_SET && g_ov_scr != SC_PHOTO) { /* W188: Menue-Bildschirme mittig in der 4:3-Box */
         x0 = bx + (bw - pw) / 2;
         y0 = by + (bh - ph) / 2;
     } else { /* Einstellungen, W195 Foto-Panel: oben links (Bild bleibt frei) */

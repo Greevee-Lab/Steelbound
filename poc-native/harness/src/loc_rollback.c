@@ -1588,9 +1588,12 @@ int loc_rb_net_mode(void)
     return (m >= 0 && m <= 2) ? (int)m : (g_cfg.loc_net_auto ? 0 : 1);
 }
 
+int loc_rb_off(void) { return !g_cfg.loc_rb_test; }
+
 int loc_rb_net_mode_set(int mode)
 {
     if (mode < 0 || mode > 2) return 0;
+    if (loc_rb_off()) return 0; /* W729: Netzmodus nicht waehlbar (Zeile im ESC-Menue ausgeblendet) */
     if (!g_cfg.loc_rb_input || !s_rbi || !s_rbn) return mode == 2;
     EnterCriticalSection(&s_rbn_cs);
     rbn_set_want(s_rbn, mode != 2, mode == 0);

@@ -65,6 +65,8 @@ void lctrl_key_combo(int mod_vk, int vk, char *out, size_t cap);
 #define LCTRL_REPLAY_EXIT_DEFAULT "KEY:BACKSPACE"
 /* W374 LOC-NET-OVERLAY: Standard "Netz-Overlay" (Client: IMAP_NET_HUD_DEFAULT); leere Zeile heisst aus. */
 #define LCTRL_NET_HUD_DEFAULT "KEY:F3"
+/* W668 BOT-NEXT: Standard "Bot-Overlay" (Client: IMAP_BOT_MENU_DEFAULT); leere Zeile heisst aus. */
+#define LCTRL_BOT_MENU_DEFAULT "KEY:SHIFT+KEY:F6"
 /* W438 CTRL-RESET-040: Standard "Menue zurueck" (LoC-Menue-Pad B, Client: IMAP_MENU_BACK_DEFAULT/_ALT). Fehlt die
  * Zeile, gilt BACKSPACE bzw. INSERT, wenn START (bi6) auf BACKSPACE liegt; leere Zeile heisst aus. */
 #define LCTRL_MENU_BACK_DEFAULT "KEY:BACKSPACE"
@@ -193,7 +195,7 @@ typedef struct {
     lctrl_kind_t kind;
 } lctrl_elem_t;
 
-#define LCTRL_ELEM_N 86 /* W457: + 6 LoC-Replay-Aktionen; W437: + chat; W438: + menu_back; W188: + Client-Aktion pause, W195: + photo, W271: + aim_center, W283: + orig_view, W290: + quick_shot, W299: + replay_exit, W374: + net_hud */
+#define LCTRL_ELEM_N 87 /* W668: + bot_menu; W457: + 6 LoC-Replay-Aktionen; W437: + chat; W438: + menu_back; W188: + Client-Aktion pause, W195: + photo, W271: + aim_center, W283: + orig_view, W290: + quick_shot, W299: + replay_exit, W374: + net_hud */
 extern const lctrl_elem_t kCtrlElems[LCTRL_ELEM_N];
 /* W159: Original-Controller-Tasten als Belegungs-Quellen (SBC:<name>).
  * Kanonische Namen bi0..38, parserstabil wie input_map.c (kBiAlias).

@@ -156,10 +156,13 @@ static void pub_list_req(loctun *t, double now)
     lb_send(t, "{\"t\":\"lobby_list\",\"game\":\"loc\",\"open\":true}");
 }
 
-/* Lobby verlassen (eigener Abgang): Verbindungen abbauen wie bei lobby_closed. */
-static void pub_leave(loctun *t, const char *why, double now)
+/* Lobby verlassen (eigener Abgang): Verbindungen abbauen wie bei lobby_closed. code = fester Kurzname fuer F11
+ * (W728: der eigene Abgang samt Grund stand bisher nur im Log, das F11-Paket enthaelt davon oft nichts mehr). */
+static void pub_leave(loctun *t, const char *why, const char *code, double now)
 {
     int i;
+    t->pub_left_code = code;
+    t->pub_left_at = now;
     lb_send(t, "{\"t\":\"lobby_leave\"}");
     for (i = 0; i < TUN_MAX_LINKS; i++) {
         tlink *L = &t->links[i];
@@ -210,10 +213,19 @@ static int pub_rules(loctun *t, const uint8_t s[8], const uint8_t c[2], const lo
     return 1;
 }
 
+/* W689 BOT-MP: Bots des Hosts fuer die Lobbyliste (0..9; Ae68: Dienst prueft und kappt, aeltere Dienste ignorieren das Feld) */
+static int pub_bots(loctun *t)
+{
+    LONG v = t->n->pub_bots;
+    return v < 0 ? 0 : v > 9 ? 9 : (int)v;
+}
+
 static void pub_publish(loctun *t, const uint8_t s[8], const uint8_t c[2], const long hx[5], int create, double now)
 {
     char rules[400], b[700], nm[64];
+    int nb = pub_bots(t);
     if (!pub_rules(t, s, c, hx, rules, sizeof rules)) return;
+    t->pub_bots_sig = nb;
     memcpy(t->pub_sig, s, 8);
     memcpy(t->pub_sig + 8, c, 2);
     memcpy(t->pub_sig + 10, hx, 20);
@@ -223,14 +235,14 @@ static void pub_publish(loctun *t, const uint8_t s[8], const uint8_t c[2], const
         tl_js_esc(t->my_pilot[0] ? t->my_pilot : "Pilot", nm, sizeof nm);
         _snprintf_s(b, sizeof b, _TRUNCATE,
                     "{\"t\":\"lobby_create\",\"name\":\"%s\",\"game\":\"loc\",\"mode\":\"syslink\",\"map\":\"m%02u\","
-                    "\"max_players\":%d,\"rules\":%s,\"visibility\":\"public\",\"play_mode\":\"%s\"%s}",
-                    nm, s[5], maxp < 2 ? 2 : (maxp > 10 ? 10 : maxp), rules, lb_my_play_mode(t),
-                    lb_hostmig_fields(t)); /* W440, W520 */
+                    "\"max_players\":%d,\"rules\":%s,\"visibility\":\"public\",\"play_mode\":\"%s\",\"bots\":%d%s}",
+                    nm, s[5], maxp < 2 ? 2 : (maxp > 10 ? 10 : maxp), rules, lb_my_play_mode(t), nb,
+                    lb_hostmig_fields(t)); /* W440, W520, W689 */
         t->pub_creating = 1;
-        tl_logf(t, "LOCPUB: Match angeboten - oeffentliche Lobby anlegen (Mission %u, Sitze %d/%d)", s[5],
-                (int8_t)s[2], (int8_t)s[3]);
+        tl_logf(t, "LOCPUB: Match angeboten - oeffentliche Lobby anlegen (Mission %u, Sitze %d/%d, Bots %d)", s[5],
+                (int8_t)s[2], (int8_t)s[3], nb);
     } else {
-        _snprintf_s(b, sizeof b, _TRUNCATE, "{\"t\":\"lobby_update\",\"rules\":%s}", rules);
+        _snprintf_s(b, sizeof b, _TRUNCATE, "{\"t\":\"lobby_update\",\"rules\":%s,\"bots\":%d}", rules, nb);
     }
     lb_send(t, b);
 }
@@ -411,7 +423,7 @@ void pub_reject(loctun *t, int gi, const char *why, double now)
     t->pub_join = -1;
     t->pub_joining = 0;
     t->pub_t3_len = 0;
-    if (t->lb_joined && !t->pub_host) pub_leave(t, why, now);
+    if (t->lb_joined && !t->pub_host) pub_leave(t, why, "reject", now);
 }
 
 /* Verbindung steht: Geist der Lobby schliessen (Stellvertreter-Ports frei), gemerkte Beitrittsanfrage nachreichen. */
@@ -452,13 +464,16 @@ void pub_on_link_up(loctun *t, tlink *L)
     }
 }
 
-static int pub_host_stream(loctun *t)
+/* W728 (#225): Spielstrom (TCP 1000) zu irgendeinem Mitglied der Lobby. Vor dem Start hat ein Mitglied nur den Strom zum
+ * Host (das Mesh unter den Mitspielern entsteht erst beim Start, W409) - dort gleich wie die fruehere Pruefung "Strom zum
+ * Host". Im laufenden Match hat der Host keine Spielrolle (W520 Stufe 2): ein Mitglied, das mit den uebrigen spielt, ist
+ * nicht "ohne Spielverbindung", auch wenn es (noch) keinen Strom zum neuen Host hat. */
+static int pub_lobby_stream(const loctun *t)
 {
     int i;
     for (i = 0; i < TUN_MAX_STREAMS; i++) {
         const tstream *st = &t->streams[i];
-        if (st->used && st->link >= 0 && st->link < TUN_MAX_LINKS && t->links[st->link].used &&
-            t->links[st->link].vip == t->pub_host_vip)
+        if (st->used && st->link >= 0 && st->link < TUN_MAX_LINKS && t->links[st->link].used && t->links[st->link].cid)
             return 1;
     }
     return 0;
@@ -477,7 +492,7 @@ void pub_live_mode_tick(loctun *t, double now)
     if (want == t->live) return;
     if (t->pub_joining) pub_reject(t, t->pub_join, want ? "Xbox Live gewaehlt" : "Xbox Live verlassen", now);
     if (!want) lv_reset(t, "Xbox Live verlassen");
-    if (t->lb_joined) pub_leave(t, want ? "Xbox Live gewaehlt" : "Xbox Live verlassen", now);
+    if (t->lb_joined) pub_leave(t, want ? "Xbox Live gewaehlt" : "Xbox Live verlassen", "live_mode", now);
     pub_ghosts_clear(t);
     t->pub_host = t->pub_started = t->pub_creating = 0;
     t->pub_host_vip = t->pub_host_cid = 0;
@@ -519,10 +534,10 @@ void pub_tick(loctun *t, double now)
                 t->pub_started = 1;
                 tl_logf(t, "LOCPUB: Match beginnt - Lobby %d nicht mehr gelistet", t->lb_lobby_id);
             } else if (!open_host && t->pub_nmem <= 1 && t->pub_off_at && now - t->pub_off_at >= 3000.0) {
-                pub_leave(t, "Host hat das Match verlassen", now);
+                pub_leave(t, "Host hat das Match verlassen", "host_quit", now);
                 return;
             } else if (open_host && memcmp(t->pub_sig, s, 8) == 0 && memcmp(t->pub_sig + 8, c, 2) == 0 &&
-                       memcmp(t->pub_sig + 10, hx, 20) == 0) {
+                       memcmp(t->pub_sig + 10, hx, 20) == 0 && t->pub_bots_sig == pub_bots(t)) {
                 t->pub_chg_at = 0;
             } else if (open_host) {
                 if (!t->pub_chg_at) t->pub_chg_at = now; /* erst nach 1 s Ruhe (keine Zwischenstaende) */
@@ -532,7 +547,7 @@ void pub_tick(loctun *t, double now)
                 }
             }
         } else if (open_host && t->pub_nmem <= 1 && !pub_lockstep(t)) {
-            pub_leave(t, "Match zu Ende, Host allein", now); /* danach neue offene Lobby */
+            pub_leave(t, "Match zu Ende, Host allein", "host_alone", now); /* danach neue offene Lobby */
             return;
         } else if (!open_host && t->pub_nmem <= 1 && !pub_lockstep(t)) {
             /* W548 (#139): alle Mitspieler haben die Lobby verlassen (Absturz bzw. Abgang im Match), das Spiel bietet
@@ -540,7 +555,7 @@ void pub_tick(loctun *t, double now)
              * gestarteten Lobby -> keine Lobbyliste mehr (Widget/Suche leer) bis zum Neustart. */
             if (!t->pub_alone_at) t->pub_alone_at = now;
             else if (now - t->pub_alone_at >= TUN_PUB_ALONE_MS) {
-                pub_leave(t, "alle Mitspieler weg, Spiel ohne Match", now);
+                pub_leave(t, "alle Mitspieler weg, Spiel ohne Match", "host_nomatch", now);
                 return;
             }
         } else {
@@ -569,7 +584,7 @@ static void pub_join_tick(loctun *t, double now)
 {
     if (t->pub_join >= 0 && !t->pub_joining && t->gh[t->pub_join].used) {
         char b[96];
-        if (t->lb_joined) pub_leave(t, "anderes Spiel gewaehlt", now);
+        if (t->lb_joined) pub_leave(t, "anderes Spiel gewaehlt", "other_game", now);
         t->pub_joining = 1;
         t->pub_join_at = now;
         t->pub_join_vip = t->gh[t->pub_join].vip;
@@ -589,9 +604,12 @@ static void pub_join_tick(loctun *t, double now)
         pub_reject(t, t->pub_join, t->pub_join_bad ? "Host-Adresse passt nicht" : "keine Verbindung in 25 s", now);
         return;
     }
-    if (t->lb_joined && !t->pub_joining && t->pub_host_vip) { /* Mitglied ohne Spielverbindung: Platz freigeben */
-        if (pub_host_stream(t)) t->pub_idle_at = now;
-        else if (now - t->pub_idle_at > 20000.0) pub_leave(t, "keine Spielverbindung zum Host", now);
+    /* Mitglied ohne Spielverbindung: Platz freigeben. W728 (#225): "Spielverbindung" = ein Strom zu irgendeinem Mitglied,
+     * nicht nur zum Host - sonst verliess ein Mitglied ohne Strom zum neuen Host 20 s nach einem Host-Abgang im Match die
+     * Lobby und trennte damit alle Mitspieler (Spiel stand). pub_host_vip bleibt das Zeichen "Beitritt abgeschlossen". */
+    if (t->lb_joined && !t->pub_joining && t->pub_host_vip) {
+        if (pub_lobby_stream(t)) t->pub_idle_at = now;
+        else if (now - t->pub_idle_at > 20000.0) pub_leave(t, "keine Spielverbindung zur Lobby", "no_game_link", now);
     }
 }
 

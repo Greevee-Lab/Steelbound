@@ -1402,7 +1402,7 @@ void lset_relabel(void)
 int lset_visible(int id, int page)
 {
     if (id >= ID_NETQ0 && id < ID_NETQ0 + NETM_N) { /* SB: Absturz-Karte hat Vorrang (wie die alte Update-Karte) */
-        return g_upd_ask && page == P_PLAY && (g_game == LGAME_LOC || dg_ctl_visible(ID_UPD_YES));
+        return g_upd_ask && page == P_PLAY && dg_ctl_visible(ID_UPD_YES); /* W720: auch in LoC */
     }
     if (id == ID_LSET_OPEN) {
         return 1;
@@ -3091,6 +3091,8 @@ static const struct {
     { "fpslist_auto", "xbe_path=;media_root=;window_mode=0;interp_fps=-1", 0 }, /* W309: Bildratenliste offen (auto) */
     { "screens", "xbe_path=;media_root=;window_mode=0;interp_fps=-1;screen=\\\\.\\DISPLAY2", 0 }, /* W546: Bildschirmliste offen (Beispielmonitore) */
     { "crash", "xbe_path=;media_root=", 0 }, /* W279: Karte "The last session crashed" (Fixture) */
+    { "startfail", "xbe_path=;media_root=", 0 }, /* W713: Karte "The last start stopped at" (Fixture) */
+    { "starthang", "xbe_path=;media_root=", 0 }, /* W713: Karte "The last start froze at" (Fixture) */
     { "ready_intro", "", 0 }, /* W639: Startanimation als Bildfolge ueber Spielen (startbereit, Fixture) */
     { "motion", "", 0 }, /* W665: Aus-/Wechselanimationen als Bildfolge (--ui-shot play) */
     { "perf", "", 0 }, /* W641: Zeitmessung Spiel-/Seitenwechsel statt Bildern (nur Test-Launcher) */
@@ -3105,6 +3107,8 @@ static const struct {
     /* W276 LOC-LAUNCH: Bereich Line of Contact (Pruef-Fixture, bereinigte Pfade) */
     { "loc_empty", "", 0 },
     { "loc_ok", "", 0 },
+    { "loc_crash", "", 0 },     /* W720: Absturz-Karte im LoC-Tab (Fixture wie crash) */
+    { "loc_startfail", "", 0 }, /* W720: Startbericht-Karte im LoC-Tab (Fixture wie startfail) */
     { "loc_packs", "", 0 }, /* W556 LTX: LoC-Packs (Liste aus SB_PACKS_DIR/loc/packs.json); W572: --ui-shot packs */
     /* W573 LAUNCHER-TIDY: Grafik > Texturen Original | Packs, Packs-Seite inaktiv, Interface je Skin (nur Speicher) */
     { "loc_packs_off", "remaster=0;hd_textures=0", 0 }, /* wie loc_packs, Texturen = Original (Band, grau) */
@@ -3233,7 +3237,8 @@ static void gui_apply_state(const char *name)
         /* W231: startbereit mit US-Beispielabbild (Fixture, bereinigt) */
         w220_fixture(W220_ISO_US, 0);
         strcpy_s(g_s.game_image, sizeof g_s.game_image, W220_ISO_US);
-    } else if (strncmp(name, "ready", 5) == 0 || strncmp(name, "update_", 7) == 0 || strcmp(name, "crash") == 0) {
+    } else if (strncmp(name, "ready", 5) == 0 || strncmp(name, "update_", 7) == 0 || strcmp(name, "crash") == 0 ||
+               strncmp(name, "start", 5) == 0) { /* W713: startfail/starthang */
         /* W227: Fixture vor dem Regelwerk (W250: auch update_*) */
         w220_fixture(W220_ISO, 0);
         strcpy_s(g_s.game_image, sizeof g_s.game_image, W220_ISO);
@@ -3510,10 +3515,12 @@ static void gui_fill(void)
                     "%s", LT("gui.fill_nodefaults"));
     }
     upd_init(); /* W250: vor --state (Shots ueberschreiben im Speicher) */
+    xw_fallback(); /* W713: voriger Start ohne beobachtetes Ende (Launcher war zu)? Bericht vor dem Hinweis */
     dg_init(); /* W279: neuer Absturzbericht seit dem letzten Hinweis? */
     loctab_load(); /* W276: gewaehltes Spiel + LoC-Abbild (user.cfg) */
     pergame_init(); /* W402: LoC gewaehlt -> Werte aus user_loc.cfg */
     nrq_load(); /* W496: Antwort auf die Frage "anonyme Netzwerkstatistik" (user.cfg) */
+    xw_fallback_note(); /* W713: opt-in-Datensatz dazu (nur mit Zustimmung) */
     sbcq_load(); /* W629: Antwort auf die Frage "Original-Controller einrichten?" (user.cfg) */
     g_upd_ask = netq_should_ask(g_upd_ver, g_upd_cfg, g_loc_online); /* W397: Online an = steelnet, keine Frage */
     if (g_o.state[0]) { /* W171: --state (nur Shots, nie gespeichert) */
@@ -4261,6 +4268,7 @@ int gui_main(const char *client_override, const gui_opts_t *o)
 }
 
 #include "launcher_alpha.inc" /* W272 ALPHA-TEST: Seite "Alpha Test" */
+#include "launcher_start.h" /* W713 PROTON-DIAG: Startberichte (Schritt, Wine-Hinweis) */
 #include "launcher_diag.inc" /* W279 DIAG-CRASH: Absturz-Karte + Diagnosepaket */
 
 /* ------------------------------------------------------------------ */

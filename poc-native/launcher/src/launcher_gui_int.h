@@ -748,6 +748,7 @@ static const char kCxFixture[] =
 #define ID_LNET_LSHOLD 2824 /* W577: Schalter "Ride out short dropouts" (loc_stall_hold: an = Standard 60 s, aus = 0) */
 #define ID_LNET_LSIL 2825   /* W613: Schalter "Experimental: instant look & aim" (loc_ls_instant_look, Standard aus) */
 #define ID_LNET_TAB3 2826   /* W629: Reiter "Rollback" (eigene Optionen des Rollback-Modus; vorher im Reiter Network) */
+#define ID_LNET_NETWARN 2827 /* W726 NET-INDICATOR: Schalter "Network warnings in game" (loc_net_warn in user_loc.cfg, Standard an) */
 /* W496 (launcher_gui_netrep.c) */
 extern int g_nrq_cfg, g_nrq_dismiss, g_nrq_open, g_nrq_asked_now;
 int nrq_should_ask(int cfg, int dismiss, int steel, int upd_ask);
@@ -781,7 +782,16 @@ extern ULONGLONG g_client_t0;
  * 1 = LoC); ungeordnetes Ende ohne Client-Bericht -> Launcher-Bericht im Absturz-Ordner, Karte sofort. */
 void xw_begin(int game, void *proc);
 void xw_tick(int game);
-void xw_end(int game, unsigned long code);
+int xw_end(int game, unsigned long code); /* W720: Rueckgabe wie xw_finish */
+int xw_finish(int game, unsigned long code, ld_exit_t *x, const char *since, int lst); /* W720 */
+/* W713 PROTON-DIAG: Start-Meilensteine des Launchers, Rueckfall beim naechsten Start, opt-in-Datensatz per Knopf */
+void xw_launch_begin(int game, const char *image_u8);
+void xw_launch_spawned(int ok, unsigned gle, void *proc);
+void xw_fallback(void);
+void xw_fallback_note(void);
+void xw_ct_pending_flush(void);
+int xw_ct_pending(void);
+void nrq_ask_now(void);
 void dg_after_exit(void); /* launcher_diag.inc: Absturz-Karte neu pruefen */
 __declspec(noinline) void w522_gui_selftest(int *pass, int *fail);
 #define LOC_SUM_Y (CY0 + 216) /* Karte "Ready to play" (wie SB) */
@@ -831,7 +841,7 @@ static const char *const kOnlErr[][2] = {
 #ifndef SB_NET_VERSION
 #define SB_NET_VERSION ""
 #endif
-#define ID_LOC_VR 2923 /* W571: LoC > Spielen: ausgegrauter VR-Knopf unter "Play Line of Contact" (wie SB, bei LoC nie frei) */
+#define ID_LOC_VR 2923 /* W571: LoC > Spielen: ausgegrauter VR-Knopf unter "Play Line of Contact" (wie SB, bei LoC nie frei); W711: wieder angelegt (W662-Bot-Knopf entfernt, 2924/2925 frei) */
 #define ID_LOC_VER_GO 2922/* LoC > Spielen: "Release-Seite oeffnen" bei Versionssperre */
 #define WM_APP_ACC (WM_APP + 22) /* Ergebnis eines Konto-Auftrags (l = acc_job_t*) */
 #define ID_ACC_NAME 2850       /* Karte/Seite: Kontoname */
@@ -1794,6 +1804,12 @@ extern int g_loc_public;
 extern int g_loc_smooth_opp;
 extern int g_loc_rb_on;
 extern int g_loc_net_auto;
+/* W729 RB-OFF (Nutzer 5.12., 0.9): 1 = Rollback voruebergehend abgeschaltet (Standard). Netzmodus-Auswahl steht grau auf
+ * Lockstep, Rollback-Schalter grau mit Hinweis, jeder LoC-Start mit Eingabeschicht (loc_rb_input=1, Lockstep entscheidet
+ * der Client); gespeicherte Werte (launcher_loc_rollback/_net_auto) bleiben unveraendert. Kein cfg-Schluessel, keine
+ * Oberflaeche - nur die Selbsttests setzen 0, um den ruhenden Pfad (W392/W447) weiter zu pruefen. */
+extern int g_lnet_rb_off;
+int lnet_rb_eff(void); /* W729: 1 = Rollback-Teile wirksam (Netzmodus nicht Lockstep und Rollback nicht abgeschaltet) */
 extern int g_loc_own_pred;
 extern int g_loc_lowd;
 extern int g_loc_clip;
@@ -1898,11 +1914,13 @@ void lnet_reset(void);
 void lnet_tab_pick(int tab);     /* W473 */
 int lnet_tab_hidden(int id);     /* W473 */
 void lnet_mission_flush(void);   /* W473 */
+void lnet_mission_load(void);    /* W473/W726: Schluessel des Clients aus user_loc.cfg */
 int lnet_hint_rect(int i, RECT *rc, const char **txt, int *id); /* W473: Selbsttest */
 const char *lnet_rule_key(int k);       /* W658: Regel des Netzmodus, Feld k (0..2) */
 void lnet_rule_rect(int k, RECT *rc);   /* W658: Lage des Regelfelds k (logisch) */
 void lnet_net_card(int k, RECT *rc);    /* W658: Karte k der Unterseite Network (0 Modus, 1 LS, 2 RB, 3 Online) */
 __declspec(noinline) void w658_gui_selftest(int *pass, int *fail); /* W658 LNET-LAYOUT (Fall 74y) */
+__declspec(noinline) void w729_gui_selftest(int *pass, int *fail); /* W729 RB-OFF (Fall 77i) */
 __declspec(noinline) void w676_gui_selftest(int *pass, int *fail); /* W676 MONQ-SHARP (Fall 75a) */
 __declspec(noinline) void w683_gui_selftest(int *pass, int *fail); /* W683 GRAIN-CLOCK (Fall 75f) */
 __declspec(noinline) void w687_gui_selftest(int *pass, int *fail); /* W687 NAV-GHOST (Fall 75g) */
@@ -1917,6 +1935,7 @@ const char *acc_card_why(int st); /* W473 */
 int ui_text_need(int font, const char *u8, int x, int y, int w, int h, int single, int *need, int *have); /* W473 */
 int ui_text_fits(int font, const char *u8, int x, int y, int w, int h, int single); /* W473 */
 extern int g_lnet_tab, g_loc_msn, g_loc_mlobby, g_loc_mteam, g_lnet_m_pending; /* W473 */
+extern int g_loc_netwarn; /* W726 */
 void paint_lnet(void);
 extern int g_pv_done;
 extern int g_pv_mode;
@@ -2118,6 +2137,8 @@ void alpha_relabel(void);
 int dg_ctl_visible(int id);
 void alpha_game_layout(void); /* W632: Lage Problem reports (Test tools) je Spiel */
 int dg_paint_play(void);
+int dg_card_ctl(int id);  /* W720: Knopf der Absturz-Karte (beide Tabs) */
+int dg_card_shown(void); /* W720: Absturz-Karte sichtbar */
 void dg_build_controls(HWND w);
 void dg_relabel(void);
 void write_file(const char *path, const char *text);

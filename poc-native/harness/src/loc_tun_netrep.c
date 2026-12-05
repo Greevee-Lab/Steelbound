@@ -20,7 +20,7 @@
 #include "sb_crashtel.h" /* W522 CRASH-TELEMETRY */
 
 #define NR_Q 4
-#define NR_LINE 700
+#define NR_LINE 1000 /* W707: + sgp/sgm/lq (Dienst: Bericht bis 1024 Byte) */
 #define NR_PC 6
 #define NR_PEERS 9
 #define NR_TICK_MS 1000.0
@@ -47,6 +47,8 @@ typedef struct tnetrep {
     unsigned rb0, ds0;
     unsigned gh0[5], sh0, sho0, shc0; /* W519: Stand der Stillstandszaehler bei Matchbeginn */
     unsigned lgh0[5], lsh0, lsho0, lshc0; /* W519: ... bei Lobbybeginn */
+    unsigned gp0[6], gm0[5], lgp0[6], lgm0[5]; /* W707: Luecken nach Phase/Ursache bzw. Mission nach Laenge (Match/Lobby) */
+    unsigned lq0[3];                  /* W707: Leitung (Aussetzer, Sekunden schlecht/unruhig) bei Matchbeginn */
     unsigned ls0[5];                  /* W577: Stand der Lockstep-Zaehler bei Matchbeginn */
     uint32_t cid[TUN_MAX_LINKS];
     unsigned hist[TUN_MAX_LINKS][NR_PC], loss_sum[TUN_MAX_LINKS], loss_n[TUN_MAX_LINKS];
@@ -168,18 +170,28 @@ static int nr_links(loctun *t, int *up)
 
 /* Bericht bauen und einreihen. kind: lobby|match|disconnect|crash; end/why: Codes (NULL = Feld weglassen) */
 /* W519 STALLHOLD: Luecken im Spielstrom nach Laenge und gehaltene Stillstaende seit dem Stand g0/h0 (nur Zaehler) */
+/* W707 NET-POLISH: dieselben Luecken nach Phase/Ursache ("sgp": Mission, Uebergang, ausserhalb, Host-Wechsel, Mission mit
+ * stiller Leitung, Mission mit stehendem Spiel des Mitspielers) und die Mission-Luecken nach Laenge ("sgm") */
 static int nr_stall_fields(char *b, int cap, const loctun_game_info *gi, const unsigned *g0, unsigned h0, unsigned ho0,
-                           unsigned hc0)
+                           unsigned hc0, const unsigned *p0, const unsigned *m0)
 {
-    unsigned d[5], hs = gi->st_holds - h0, ho = gi->st_ok - ho0, hc = gi->st_cap - hc0;
+    unsigned d[5], p[6], m[5], hs = gi->st_holds - h0, ho = gi->st_ok - ho0, hc = gi->st_cap - hc0;
     int i;
     if (cap <= 1) return 0;
     for (i = 0; i < 5; i++) {
         d[i] = gi->st_gh[i] - g0[i];
         if (d[i] > 1000) d[i] = 1000;
+        m[i] = gi->st_gm[i] - m0[i];
+        if (m[i] > 1000) m[i] = 1000;
     }
-    i = _snprintf_s(b, (size_t)cap, _TRUNCATE, ",\"sgh\":[%u,%u,%u,%u,%u],\"sh\":%u,\"sho\":%u,\"shc\":%u", d[0], d[1], d[2],
-                    d[3], d[4], hs > 1000 ? 1000 : hs, ho > 1000 ? 1000 : ho, hc > 1000 ? 1000 : hc);
+    for (i = 0; i < 6; i++) {
+        p[i] = gi->st_gp[i] - p0[i];
+        if (p[i] > 1000) p[i] = 1000;
+    }
+    i = _snprintf_s(b, (size_t)cap, _TRUNCATE,
+                    ",\"sgh\":[%u,%u,%u,%u,%u],\"sh\":%u,\"sho\":%u,\"shc\":%u,\"sgp\":[%u,%u,%u,%u,%u,%u],\"sgm\":[%u,%u,%u,%u,%u]",
+                    d[0], d[1], d[2], d[3], d[4], hs > 1000 ? 1000 : hs, ho > 1000 ? 1000 : ho, hc > 1000 ? 1000 : hc, p[0], p[1],
+                    p[2], p[3], p[4], p[5], m[0], m[1], m[2], m[3], m[4]);
     return i < 0 ? cap : i; /* abgeschnitten -> der Aufrufer verwirft den Bericht */
 }
 
@@ -232,7 +244,13 @@ static void nr_report(loctun *t, const char *kind, const char *end, const char *
             o += _snprintf_s(b + o, sizeof b - o, _TRUNCATE, ",\"rbs\":%.1f,\"desync\":%u", rbs > 1000.0 ? 1000.0 : rbs,
                              ds > 100 ? 100 : ds);
         }
-        if (have) o += nr_stall_fields(b + o, (int)sizeof b - o, &gi, r->gh0, r->sh0, r->sho0, r->shc0); /* W519 */
+        if (have) o += nr_stall_fields(b + o, (int)sizeof b - o, &gi, r->gh0, r->sh0, r->sho0, r->shc0, r->gp0, r->gm0); /* W519 */
+        { /* W707: Leitung im Match - Aussetzer >= 1 s, laengster (s, aufgerundet), Sekunden schlecht / unruhig */
+            unsigned d0 = t->lq_tot_out - r->lq0[0], d2 = t->lq_tot_poor - r->lq0[1], d3 = t->lq_tot_unst - r->lq0[2];
+            unsigned mx = d0 ? (t->lq_out_max + 999u) / 1000u : 0u;
+            o += _snprintf_s(b + o, sizeof b - o, _TRUNCATE, ",\"lq\":[%u,%u,%u,%u]", d0 > 1000u ? 1000u : d0,
+                             mx > 3600u ? 3600u : mx, d2 > 86400u ? 86400u : d2, d3 > 86400u ? 86400u : d3);
+        }
         if (have && gi.nm >= 1 && gi.nm <= 5) { /* W562: Netzmodus der Mission (feste Codes, aeltere Dienste verwerfen ihn) */
             static const char *const k_nm[6] = {"", "ls_auto", "ls_off", "ls_fb", "rb", "rb_end"};
             o += _snprintf_s(b + o, sizeof b - o, _TRUNCATE, ",\"nm\":\"%s\"", k_nm[gi.nm]);
@@ -262,7 +280,7 @@ static void nr_report(loctun *t, const char *kind, const char *end, const char *
         }
     }
     if (!match && have && strcmp(kind, "lobby") == 0) /* W519: Luecken seit Lobbybeginn */
-        o += nr_stall_fields(b + o, (int)sizeof b - o, &gi, r->lgh0, r->lsh0, r->lsho0, r->lshc0);
+        o += nr_stall_fields(b + o, (int)sizeof b - o, &gi, r->lgh0, r->lsh0, r->lsho0, r->lshc0, r->lgp0, r->lgm0);
     if (o <= 0 || o >= (int)sizeof b - 3) return; /* abgeschnitten: lieber nichts als ein kaputter Bericht */
     strcat_s(b, sizeof b, "}}");
     nr_push(t, b);
@@ -404,6 +422,11 @@ static void nr_match_begin(loctun *t, const loctun_game_info *gi, double now)
     r->sh0 = gi->st_holds;
     r->sho0 = gi->st_ok;
     r->shc0 = gi->st_cap;
+    memcpy(r->gp0, gi->st_gp, sizeof r->gp0); /* W707 */
+    memcpy(r->gm0, gi->st_gm, sizeof r->gm0);
+    r->lq0[0] = t->lq_tot_out;
+    r->lq0[1] = t->lq_tot_poor;
+    r->lq0[2] = t->lq_tot_unst;
     r->ls0[0] = gi->ls_cu_n; /* W577 */
     r->ls0[1] = gi->ls_cu_f;
     r->ls0[2] = gi->ls_up;
@@ -515,6 +538,8 @@ static void nr_tick_in(loctun *t, double now)
             r->lsh0 = g0.st_holds;
             r->lsho0 = g0.st_ok;
             r->lshc0 = g0.st_cap;
+            memcpy(r->lgp0, g0.st_gp, sizeof r->lgp0); /* W707 */
+            memcpy(r->lgm0, g0.st_gm, sizeof r->lgm0);
         }
     } else if (r->lobby && joined && n + 1 > r->lobby_peak) {
         r->lobby_peak = n + 1;
@@ -617,6 +642,17 @@ int loctun_netrep_test(loctun *t, int op, int a, int b, int c, const char *s, ch
         if (s && strcmp(s, "up") == 0) r->test_gi.ls_up++;
         if (s && strcmp(s, "dn") == 0) r->test_gi.ls_dn++;
         if (s && strcmp(s, "near") == 0) r->test_gi.ls_near++;
+        break;
+    case 24: /* W707: Luecke der Phase a (0..5) um b erhoehen, bei a == 0 zusaetzlich Mission-Laenge c (0..4) */
+        if (a >= 0 && a < 6) r->test_gi.st_gp[a] += (unsigned)b;
+        if (a == 0 && c >= 0 && c < 5) r->test_gi.st_gm[c] += (unsigned)b;
+        break;
+    case 25: /* W707: Leitung - a Aussetzer (laengster 1,5 s), b Sekunden schlecht, c Sekunden unruhig */
+        t->lq_tot_out += (unsigned)a;
+        t->lq_out_n += (unsigned)a;
+        if (a > 0 && t->lq_out_max < 1500u) t->lq_out_max = 1500u;
+        t->lq_tot_poor += (unsigned)b;
+        t->lq_tot_unst += (unsigned)c;
         break;
     case 9: /* W519: gehalten/fortgesetzt/Obergrenze um a/b/c erhoehen */
         r->test_gi.st_holds += (unsigned)a;

@@ -67,6 +67,8 @@ int imouse_has_focus(void);
 /* W341 TEST (nur input_test_hook=1): Nachricht ans eigene Client-Fenster (PostMessage, kein Fokus).
  * 0 = Fenster-Eingabe noch nicht installiert. */
 int imouse_test_post(unsigned msg, uintptr_t wp, intptr_t lp);
+/* W709 TEST: Mausdelta wie IMOUSE_MSG_TEST_MOVE, aber synchron (der naechste imouse_poll sieht es sicher). 1 = eingespeist. */
+int imouse_test_add(int dx, int dy);
 /* W341: 1 = Maus gefangen (Raw-Deltas wirken aufs Zielen). */
 int imouse_captured(void);
 

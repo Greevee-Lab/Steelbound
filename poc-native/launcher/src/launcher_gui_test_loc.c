@@ -208,7 +208,8 @@ void loctab_gui_selftest(int *pass, int *fail)
     loctab_vis(ID_LOC_FOLDER, 0, "LoC-Spielen (Ordner liegt auf Erweitert)", why, sizeof why);
     loctab_vis(ID_START_BIG, 0, "LoC-Spielen (SB-Start)", why, sizeof why);
     loctab_vis(ID_START_VR, 0, "LoC-Spielen (SB-VR)", why, sizeof why);
-    if (!why[0]) { /* W571: eigener VR-Knopf unter dem Start, immer grau, Tooltip EN/DE, gleiche Breite wie Start + Pfeil */
+    if (!why[0]) { /* W571: eigener VR-Knopf unter dem Start, immer grau, Tooltip EN/DE, gleiche Breite wie Start + Pfeil.
+                    * W711: der W662-Knopf "Singleplayer with bots" (2924, Symbol 2925) ist wieder weg - Bots nur in der Lobby */
         RECT rs, rv, ra;
         char t1[200] = "", t2[200] = "";
         int gated = lgame_loc_client_ready() && (loc_ver_gate() || loc_img_gate(NULL, 0) || loc_gate_shown());
@@ -221,6 +222,9 @@ void loctab_gui_selftest(int *pass, int *fail)
             strcmp(t1, "VR is not available for Line of Contact yet") != 0)
             _snprintf_s(why, sizeof why, _TRUNCATE, "W571 VR-Knopf: sichtbar %d gesperrt %d aktiv %d Tip '%.60s'",
                         IsWindowVisible(ctl(ID_LOC_VR)), gated, IsWindowEnabled(ctl(ID_LOC_VR)), t1);
+        if (!why[0] && (ctl(2924) || ctl(2925)))
+            _snprintf_s(why, sizeof why, _TRUNCATE, "W711: Bot-Knopf im Launcher noch angelegt (%p/%p)", (void *)ctl(2924),
+                        (void *)ctl(2925));
         if (!why[0]) {
             char keep[16];
             strcpy_s(keep, sizeof keep, sb_lang_code());
@@ -781,6 +785,14 @@ void loc_gate_gui_selftest(int *pass, int *fail)
                     _snprintf_s(why, sizeof why, _TRUNCATE, "W629 Tools Solo: Startweg '%.200s'", g_loc_last_cmd);
                 else if (g_loc_lan != lan0)
                     strcpy_s(why, sizeof why, "W629 Tools Solo: gemerkte LAN-Wahl veraendert");
+            }
+            if (!why[0]) { /* W711 BOT-UX: kein Startweg des Launchers traegt Bot-Schalter (Bots nur in der Lobby im Spiel) */
+                g_o.shot = 1;
+                g_loc_last_cmd[0] = '\0';
+                on_command(ID_LOC_SOLO, BN_CLICKED);
+                if (!g_loc_last_cmd[0] || strstr(g_loc_last_cmd, "loc_bots"))
+                    _snprintf_s(why, sizeof why, _TRUNCATE, "W711 Solo test: Bot-Schalter bzw. kein Start '%.160s'", g_loc_last_cmd);
+                g_o.shot = shot0;
             }
             for (li = 0; li < 2 && !why[0]; li++) { /* Texte EN/DE: klar als Testwerkzeug, keine W-Nummer */
                 sb_lang_set(li ? "de" : "en");
@@ -8375,6 +8387,19 @@ __declspec(noinline) void hub_gui_selftest(int *pass, int *fail)
                 strcpy_s(why, sizeof why, "Parser: Zustand/Modus");
             lacc_lobbies_parse(kBody[3], &lb);
             if (!why[0] && strcmp(lb.l[0].host, "X?Y") != 0) strcpy_s(why, sizeof why, "Parser: Steuerzeichen im Namen");
+            if (!why[0]) { /* W689: "bots" optional, 0..9, nie mehr als freie Plaetze, nie bei Xbox Live */
+                static const char kBots[] =
+                    "{\"ok\":true,\"lobbies\":[{\"host\":\"A\",\"players\":2,\"max_players\":6,\"bots\":3,\"state\":\"open\"},"
+                    "{\"host\":\"B\",\"players\":3,\"max_players\":4,\"bots\":5},{\"host\":\"C\",\"players\":1,"
+                    "\"max_players\":4,\"bots\":12},{\"host\":\"D\",\"players\":1,\"max_players\":4,\"bots\":-2},"
+                    "{\"host\":\"E\",\"players\":1,\"max_players\":4}],\"more\":0,\"live\":[{\"host\":\"L\","
+                    "\"players\":1,\"max_players\":10,\"bots\":4,\"live\":true}]}";
+                memset(&lb, 0, sizeof lb);
+                if (lacc_lobbies_parse(kBots, &lb) != 0 || lb.n != 5 || lb.l[0].bots != 3 || lb.l[1].bots != 1 ||
+                    lb.l[2].bots != 0 || lb.l[3].bots != 0 || lb.l[4].bots != 0 || lb.nlive != 1 || lb.lv[0].bots != 0)
+                    _snprintf_s(why, sizeof why, _TRUNCATE, "W689 Parser bots: n %d %d/%d/%d/%d/%d live %d", lb.n, lb.l[0].bots,
+                                lb.l[1].bots, lb.l[2].bots, lb.l[3].bots, lb.l[4].bots, lb.nlive ? lb.lv[0].bots : -1);
+            }
             if (!why[0] && (lacc_lobbies_parse("{\"ok\":true}", &lb) == 0 ||
                             lacc_lobbies_parse("{\"lobbies\":[{\"host\":\"A\"", &lb) == 0))
                 strcpy_s(why, sizeof why, "Parser: kaputte Antwort angenommen");
@@ -8654,6 +8679,29 @@ __declspec(noinline) void mppolish_gui_selftest(int *pass, int *fail)
         loc_rule_set_append(s, sizeof s);
         loc_net_set_append(s, sizeof s);
         if (strstr(s, "mission")) _snprintf_s(why, sizeof why, _TRUNCATE, "Chat im Spiel im --set: '%s'", s);
+        if (!why[0] && strstr(s, "net_warn")) _snprintf_s(why, sizeof why, _TRUNCATE, "W726 Netz-Hinweis im --set: '%s'", s);
+    }
+    if (!why[0]) { /* W726 NET-INDICATOR: "Network warnings in game" - Reiter Lobby & chat, Standard an (fehlt in der Datei),
+                    * Umlegen schreibt loc_net_warn in user_loc.cfg; den Wert, den das ESC-Menue des Clients dort ablegt
+                    * ([overlay] loc_net_warn), zeigt der Launcher ebenso (eine Stelle, beide Wege) */
+        static const char kLocW[] = "# user_loc.cfg Test\nloc_widescreen=2\nloc_chat_mission_sn=1\nloc_chat_mission_lobby=0\n"
+                                    "loc_chat_mission_team=0\n# Ende\n[overlay]\nloc_net_warn=0\n";
+        loctab_vis(ID_LNET_NETWARN, 1, "W726 Netz-Hinweis im Reiter Lobby & chat", why, sizeof why);
+        if (!why[0] && (!g_loc_netwarn || !ui_checked(ID_LNET_NETWARN))) strcpy_s(why, sizeof why, "W726 Standard an");
+        on_command(ID_LNET_NETWARN, BN_CLICKED);
+        gt_read(lcfg, b, sizeof b);
+        if (!why[0] && (g_loc_netwarn || ui_checked(ID_LNET_NETWARN) || !strstr(b, "\nloc_net_warn=0\n")))
+            _snprintf_s(why, sizeof why, _TRUNCATE, "W726 Umlegen -> user_loc.cfg: %.160s", b);
+        mp_gt_write(lcfg, kLocW); /* wie nach "Netzwerk-Hinweise aus" im ESC-Menue (Autospeichern [overlay]) */
+        g_loc_netwarn = 1;
+        lnet_mission_load();
+        onl_sync_ui();
+        if (!why[0] && (g_loc_netwarn || ui_checked(ID_LNET_NETWARN)))
+            strcpy_s(why, sizeof why, "W726 Wert des Clients (ESC) nicht gelesen");
+        mp_gt_write(lcfg, kLoc); /* Ausgangsstand fuer die folgenden Byte-Vergleiche */
+        lnet_mission_load();
+        onl_sync_ui();
+        if (!why[0] && !g_loc_netwarn) strcpy_s(why, sizeof why, "W726 fehlender Schluessel = an");
     }
     /* 4: grau - ohne Chat bzw. steelnet-Chat und im LAN; Wert bleibt gemerkt */
     if (!why[0]) {
@@ -8882,7 +8930,7 @@ __declspec(noinline) void mppolish_gui_selftest(int *pass, int *fail)
     if (!why[0]) {
         GT_OK("77f W473 LAUNCHER-MP-POLISH (Netzwerk-Karte mit Reitern Network / Lobby & chat, Rundweg aller "
               "Einstellungen byte-gleich in user.cfg + user_loc.cfg, Chat im Spiel loc_chat_mission_* Standard 0/1/1, "
-              "grau ohne Chat/steelnet/LAN/Team-Reiter, vorgemerkt ohne user_loc.cfg, nie im --set; Auswahl nur Wert und "
+              "grau ohne Chat/steelnet/LAN/Team-Reiter, vorgemerkt ohne user_loc.cfg, nie im --set; W726 loc_net_warn Standard an, Umlegen/ESC-Wert in user_loc.cfg; Auswahl nur Wert und "
               "ohne Abschneiden, Hinweise/Beschriftungen passen, keine Ueberlappung - EN/DE, Layout A normal/gross, online/"
               "LAN; Konto-Karte nicht angemeldet/ungesichert/Discord/Login/unbekannt mit einer Hauptaktion, gleiche Woerter "
               "wie steelnet > Info; Spiel-Reiter ohne Unterstreichung in Optionen/steelnet)");

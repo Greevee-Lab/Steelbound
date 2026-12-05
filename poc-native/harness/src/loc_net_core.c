@@ -1276,6 +1276,11 @@ typedef struct lnh_ent {
     unsigned long long last_rd; /* letzte echte Lesbarkeit (0 = noch nie abgefragt) */
     unsigned long long hold_at, last_sil;
     int holding, expired, counted;
+    /* W707: Phase, Uebergangs- und Host-Wechsel-Zaehler beim letzten echten Lesen (Beginn der Luecke); Transport hoerte
+     * den Mitspieler in der Luecke (heard) bzw. hoerte nichts (line) */
+    int ph_rd;
+    LONG tr_rd, hm_rd;
+    int heard, line;
 } lnh_ent;
 static lnh_ent s_lnh[LNH_MAX];
 static volatile LONG s_lnh_lock;
@@ -1283,6 +1288,7 @@ static int s_lnh_start = 2500, s_lnh_cap = 0, s_lnh_orig = 10000;
 static locnet_hold_stats s_lnh_st;
 static uint32_t s_lnh_ok_vip;
 static int s_lnh_ok_ms, s_lnh_ok_set;
+static volatile LONG s_lnh_ph, s_lnh_tr, s_lnh_hm; /* W707: Phase, Wechsel der Phase, Host-Wechsel */
 
 static void lnh_lock(void)
 {
@@ -1290,10 +1296,58 @@ static void lnh_lock(void)
 }
 static void lnh_unlock(void) { InterlockedExchange(&s_lnh_lock, 0); }
 
-static void lnh_bucket(unsigned long long sil)
+/* Beginn einer moeglichen Luecke: Zustand beim letzten echten Lesen merken (W707) */
+static void lnh_mark(lnh_ent *e)
 {
-    int k = sil < 5000ull ? 0 : sil < 15000ull ? 1 : sil < 30000ull ? 2 : sil < 60000ull ? 3 : 4;
+    e->ph_rd = (int)s_lnh_ph;
+    e->tr_rd = s_lnh_tr;
+    e->hm_rd = s_lnh_hm;
+    e->heard = e->line = 0;
+}
+
+/* beendete Luecke einordnen: Laenge (W519) und Phase/Ursache (W707). Unter der Sperre. */
+static void lnh_bucket(const lnh_ent *e, unsigned long long sil)
+{
+    int k = sil < 5000ull ? 0 : sil < 15000ull ? 1 : sil < 30000ull ? 2 : sil < 60000ull ? 3 : 4, ph, cause;
     s_lnh_st.gh[k]++;
+    ph = e->hm_rd != s_lnh_hm ? LNH_GP_HOST : e->tr_rd != s_lnh_tr ? LNH_GP_TRANS
+       : e->ph_rd == LNH_PH_MISSION ? LNH_GP_MISSION : LNH_GP_OUT;
+    cause = e->line ? LNH_GC_LINE : e->heard ? LNH_GC_PEER : LNH_GC_NONE; /* einmal still = Leitung (auch teilweise) */
+    s_lnh_st.gp[ph]++;
+    if (ph == LNH_GP_MISSION) {
+        s_lnh_st.gm[k]++;
+        if (cause == LNH_GC_LINE) s_lnh_st.gp[LNH_GP_M_LINE]++;
+        else if (cause == LNH_GC_PEER) s_lnh_st.gp[LNH_GP_M_PEER]++;
+    }
+    s_lnh_st.last_ph = ph;
+    s_lnh_st.last_cause = cause;
+    s_lnh_st.last_ms = (LONG)(sil > 3600000ull ? 3600000ull : sil);
+}
+
+void locnet_hold_set_phase(int ph)
+{
+    ph = ph == LNH_PH_MISSION ? LNH_PH_MISSION : LNH_PH_OUT;
+    if (s_lnh_ph == ph) return; /* haeufigster Fall ohne Sperre (je Abfrage des Spiels) */
+    lnh_lock();
+    if (s_lnh_ph != ph) {
+        InterlockedExchange(&s_lnh_ph, ph);
+        InterlockedIncrement(&s_lnh_tr);
+    }
+    lnh_unlock();
+}
+
+void locnet_hold_note_hostmig(void)
+{
+    lnh_lock();
+    InterlockedIncrement(&s_lnh_hm);
+    lnh_unlock();
+}
+
+int locnet_line_grade(int loss_pm, int jit_ms, int since_out_ms)
+{
+    if (loss_pm >= 50 || jit_ms >= 60 || (since_out_ms >= 0 && since_out_ms < LNQ_OUT_RECENT_MS)) return LNQ_POOR;
+    if (loss_pm >= 10 || jit_ms >= 25) return LNQ_UNSTABLE;
+    return LNQ_GOOD;
 }
 
 static lnh_ent *lnh_find(SOCKET s, int alloc)
@@ -1333,7 +1387,7 @@ int locnet_hold_poll(SOCKET s, uint32_t vip, unsigned long long now_ms, int real
         return 0;
     }
     if (e->vip != vip) { /* Socket-Nummer neu vergeben bzw. kein Mitspieler mehr: frisch beginnen */
-        if (e->counted) lnh_bucket(e->last_sil);
+        if (e->counted) lnh_bucket(e, e->last_sil);
         memset(e, 0, sizeof *e);
         e->s = s;
         e->vip = vip;
@@ -1346,7 +1400,7 @@ int locnet_hold_poll(SOCKET s, uint32_t vip, unsigned long long now_ms, int real
     if (real_rd || !e->last_rd) {
         if (real_rd && e->last_rd) {
             sil = now_ms - e->last_rd;
-            if (e->counted) lnh_bucket(sil);
+            if (e->counted) lnh_bucket(e, sil);
             if (e->holding) {
                 s_lnh_st.held_ok++;
                 s_lnh_ok_vip = vip;
@@ -1357,6 +1411,7 @@ int locnet_hold_poll(SOCKET s, uint32_t vip, unsigned long long now_ms, int real
         }
         e->last_rd = now_ms;
         e->holding = e->expired = e->counted = 0;
+        lnh_mark(e); /* W707 */
         lnh_unlock();
         return 0;
     }
@@ -1383,6 +1438,8 @@ int locnet_hold_poll(SOCKET s, uint32_t vip, unsigned long long now_ms, int real
         lnh_unlock();
         return 0;
     }
+    if (ps == LNH_PEER_ALIVE) e->heard = 1; /* W707: Ursache der Luecke */
+    if (ps == LNH_PEER_SILENT) e->line = 1;
     if (ps != LNH_PEER_ALIVE && ps != LNH_PEER_SILENT) { /* Abgang bzw. keine Verbindung: Original-Grenze */
         if (e->holding) s_lnh_st.held_gone++;
         e->holding = 0;
@@ -1424,7 +1481,7 @@ void locnet_hold_forget(SOCKET s)
     lnh_lock();
     e = lnh_find(s, 0);
     if (e) {
-        if (e->counted) lnh_bucket(e->last_sil); /* Luecke endete mit dem Schliessen (Mitspieler entfernt) */
+        if (e->counted) lnh_bucket(e, e->last_sil); /* Luecke endete mit dem Schliessen (Mitspieler entfernt) */
         memset(e, 0, sizeof *e);
     }
     lnh_unlock();
@@ -1471,5 +1528,8 @@ void locnet_hold_reset(void)
     memset(s_lnh, 0, sizeof s_lnh);
     memset(&s_lnh_st, 0, sizeof s_lnh_st);
     s_lnh_ok_set = 0;
+    InterlockedExchange(&s_lnh_ph, LNH_PH_OUT);
+    InterlockedExchange(&s_lnh_tr, 0);
+    InterlockedExchange(&s_lnh_hm, 0);
     lnh_unlock();
 }

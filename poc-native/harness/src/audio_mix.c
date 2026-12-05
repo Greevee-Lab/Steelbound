@@ -7,6 +7,8 @@
 #include "render_vexp.h" /* W255 VIDEO-EXPORT */
 #include "audio_vol.h" /* W303 AUDIO-VOLUME */
 #include "audio_lat.h" /* W630 AUDIO-ALTTAB */
+#include "sb_mstone.h" /* W713 PROTON-DIAG: Meilenstein audio */
+static int g_ms_audio_skip; /* W713: Meilenstein audio "skip" gesetzt */
 #include <share.h> /* _SH_DENYNO (W102) */
 
 /* W633 ESC-SIMPLE: 1 = Spieler hat im ESC-Menue "Ton" ausgeschaltet (Start mit Ton): alle Stimmen stumm, cfg audio=0
@@ -104,6 +106,7 @@ static void au_wo_open(void)
                         CALLBACK_FUNCTION) != MMSYSERR_NOERROR) {
             g_wo_ok = -1;
             HLOG_W("AUDIO waveOutOpen: kein Geraet (WAV weiter)");
+            sb_ms_mark(SB_MS_AUDIO, SB_MSS_WARN, 1); /* W713: still weiter */
             return;
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -121,6 +124,7 @@ static void au_wo_open(void)
     }
     g_wo_ok = 1;
     HLOG_I("AUDIO live: WinMM waveOut 44100/16/stereo");
+    sb_ms_mark(SB_MS_AUDIO, SB_MSS_OK, 0); /* W713 */
 }
 
 static void au_wo_write(const int16_t *s)
@@ -718,6 +722,7 @@ static DWORD WINAPI au_wa_thread(LPVOID p)
         WAVEFORMATEX *mix = NULL;
         UINT32 rate = 0, bufFrames = 0;
         WORD ch = 0, bits = 0;
+        WORD vbits = 0, ftag = 0; /* W713: gueltige Bits (nur Log), Format-Kennung */
         int isfloat = 0;
         char name[128];
         double step = 1.0, frac = 0.0;
@@ -747,6 +752,7 @@ static DWORD WINAPI au_wa_thread(LPVOID p)
             InterlockedExchange(&g_wa_ch, 2);
             HLOG_I("audio: Null-Ausgabe (W630 TEST, ohne Ton): %u Hz, Puffer %u Frames, Uhr %+d ppm", rate, bufFrames,
                    g_cfg.audio_null_ppm);
+            sb_ms_mark(SB_MS_AUDIO, SB_MSS_SKIP, 2); /* W713: Testausgabe ohne Geraet */
         } else
         { /* A7B: Header-Fenster fuers Setup (COM validiert Image-Header) */
             int htok = au_hdr_to_loader();
@@ -758,6 +764,7 @@ static DWORD WINAPI au_wa_thread(LPVOID p)
             if (hlog_throttle(&wano))
                 HLOG_W("audio: WASAPI ohne COM-Enumerator (hr=0x%lX), still weiter",
                        hr);
+            sb_ms_mark(SB_MS_AUDIO, SB_MSS_WARN, (unsigned)hr); /* W713: still weiter */
             Sleep(5000);
             continue;
         }
@@ -767,6 +774,7 @@ static DWORD WINAPI au_wa_thread(LPVOID p)
             if (hlog_throttle(&wano))
                 HLOG_W("audio: WASAPI kein Ausgabegeraet (hr=0x%lX), still weiter",
                        hr);
+            sb_ms_mark(SB_MS_AUDIO, SB_MSS_WARN, (unsigned)hr); /* W713: still weiter */
             Sleep(2000);
             continue;
         }
@@ -776,6 +784,7 @@ static DWORD WINAPI au_wa_thread(LPVOID p)
         dev->lpVtbl->Release(dev);
         if (FAILED(hr) || !cli) {
             HLOG_W("audio: WASAPI Activate fehlgeschlagen (hr=0x%lX)", hr);
+            sb_ms_mark(SB_MS_AUDIO, SB_MSS_WARN, (unsigned)hr); /* W713 */
             Sleep(2000);
             continue;
         }
@@ -789,18 +798,23 @@ static DWORD WINAPI au_wa_thread(LPVOID p)
         rate = mix->nSamplesPerSec;
         ch = mix->nChannels;
         bits = mix->wBitsPerSample;
+        vbits = bits;
+        ftag = mix->wFormatTag;
         if (mix->wFormatTag == WAVE_FORMAT_IEEE_FLOAT)
             isfloat = 1;
         else if (mix->wFormatTag == WAVE_FORMAT_EXTENSIBLE) {
             WAVEFORMATEXTENSIBLE *x = (WAVEFORMATEXTENSIBLE *)mix;
             if (IsEqualGUID(&x->SubFormat, &kSubFloat))
                 isfloat = 1;
-            if (x->Samples.wValidBitsPerSample)
-                bits = x->Samples.wValidBitsPerSample;
+            /* W713 PROTON-DIAG: geschrieben wird im Container (wBitsPerSample); gueltige Bits nur fuers Log. Vorher
+             * ersetzten sie bits - ein Mix-Format "24 gueltig in 32" (z. B. winealsa) galt als nicht unterstuetzt und
+             * das Spiel blieb still. Int32 voll ausgesteuert ist dort korrekt (linksbuendig, untere Bits ignoriert);
+             * Windows' gemeinsames Mix-Format (float32, 32 gueltig) ist unveraendert. */
+            vbits = x->Samples.wValidBitsPerSample ? x->Samples.wValidBitsPerSample : bits;
             chmask = x->dwChannelMask; /* W356 */
         }
         if (rate < 8000 || rate > 192000 || ch < 1 || ch > 8 ||
-            !(bits == 16 || bits == 32) ||
+            !(bits == 16 || bits == 32) || vbits > bits ||
             (mix->wFormatTag != WAVE_FORMAT_PCM &&
              mix->wFormatTag != WAVE_FORMAT_IEEE_FLOAT &&
              mix->wFormatTag != WAVE_FORMAT_EXTENSIBLE)) {
@@ -830,6 +844,18 @@ static DWORD WINAPI au_wa_thread(LPVOID p)
         if (g_cfg.audio_sync_diag)
             HLOG_I("AVSYNC setup: capacity_ms=%.3f rate=%u low_latency=%d",
                    1000.0 * bufFrames / rate, rate, g_cfg.audio_low_latency);
+        { /* W713 PROTON-DIAG: Ton-Weg im Detail (einmal je Geraet; unter Wine = winepulse/winealsa hinter WASAPI) -
+           * Betriebsart, Format, Puffer, Geraeteperiode, Stream-Latenz. Nur Zahlen. */
+            REFERENCE_TIME pdef = 0, pmin = 0, slat = 0;
+            if (FAILED(cli->lpVtbl->GetDevicePeriod(cli, &pdef, &pmin))) pdef = pmin = 0;
+            if (FAILED(cli->lpVtbl->GetStreamLatency(cli, &slat))) slat = 0;
+            HLOG_I("AUDIO-PATH: backend=wasapi mode=shared feed=polling format=%s tag=0x%X %u Hz %u ch mask=0x%lX "
+                   "bits=%u/%u buffer=%u frames (%.1f ms, requested %s) period_default=%.2f ms period_min=%.2f ms "
+                   "stream_latency=%.2f ms low_latency=%d lat_ctl=%d",
+                   isfloat ? "float" : "pcm", ftag, rate, ch, (unsigned long)chmask, vbits, bits, bufFrames,
+                   1000.0 * bufFrames / rate, g_cfg.audio_low_latency ? "0 = device minimum" : "200 ms",
+                   pdef / 10000.0, pmin / 10000.0, slat / 10000.0, g_cfg.audio_low_latency, g_cfg.audio_lat_ctl);
+        }
         hr = cli->lpVtbl->GetService(cli, &kIID_RenderCli,
                                      (void **)&rc);
         if (FAILED(hr) || !rc) {
@@ -851,6 +877,7 @@ static DWORD WINAPI au_wa_thread(LPVOID p)
         }
         HLOG_I("audio: WASAPI läuft (Gerät %s, %u Hz/%u Kanäle/%u Bit%s)",
                name, rate, ch, bits, isfloat ? " float" : "");
+        sb_ms_mark(SB_MS_AUDIO, SB_MSS_OK, 0); /* W713 */
         wa_build_map(chmask, ch); /* W356 Surround */
         InterlockedExchange(&g_wa_mask, (LONG)chmask);
         InterlockedExchange(&g_wa_ch, (LONG)ch);
@@ -2160,7 +2187,10 @@ static DWORD WINAPI au_mix_thread(LPVOID p)
             au_ensure_wasapi();
         } else if (g_cfg.audio_live == 2) { /* WinMM (alt) */
             au_wo_write(g_outbuf);
-        } /* 0 = nur Capture */
+        } else if (!g_ms_audio_skip) { /* 0 = nur Capture */
+            g_ms_audio_skip = 1;
+            sb_ms_mark(SB_MS_AUDIO, SB_MSS_SKIP, 0); /* W713: ohne Live-Ton (Testlaeufe) */
+        }
         if (g_cfg.audio_capture) {
             if (!g_wav)
                 au_wav_open();

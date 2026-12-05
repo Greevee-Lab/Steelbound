@@ -610,7 +610,7 @@ void sbc_wire_summary(char *out, size_t cap)
         return;
     }
     st = sbc_wire_status();
-    path = !g_cfg.sbc_usb ? "off" : g_cfg.sbc_fixture[0] ? "fixture" : "winusb";
+    path = !g_cfg.sbc_usb ? "off" : g_cfg.sbc_fixture[0] ? "fixture" : sbc_bridge_active() ? "bridge" : "winusb";
     switch (st) {
     case SBC_WIRE_USB_OK: dev = "connected"; break;
     case SBC_WIRE_LOST: dev = "disconnected (searching)"; break;
@@ -639,6 +639,8 @@ void sbc_wire_log_summary(const char *why)
     }
     sbc_wire_summary(b, sizeof b);
     HLOG_I("CTRL: SBC-Diagnose (%s) %s", why ? why : "-", b);
+    sbc_bridge_diag(b, (unsigned)sizeof b); /* W706 SBC-BRIDGE: Linux/Wine-Helfer aktiv? (Ziel nur Loopback) */
+    HLOG_I("CTRL: SBC-Bridge (%s) %s", why ? why : "-", b);
     if (g_cfg.input_diag && (g_dry_old.sent || g_dry_new.sent)) {
         /* ISSUE-GEARLED DIAG: nur Anzahlen (Sendungen, Gang-LED-Wechsel am Geraet). */
         HLOG_I("SBC-LED-TROCKEN (%s): alt alle Ports gesendet=%ld gang_wechsel=%ld | "

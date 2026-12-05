@@ -17,7 +17,10 @@
 #include <string.h>
 #include "json_mini.h"
 #include "sb_pausenet.h" /* W357 LOC-PAUSE-NET */
+#include "loc_ray_rule.h" /* W724 LOC-GUARDPAGE */
+#include "loc_vis_rule.h" /* W740 LOC-RASTER-GUARD */
 #include "loc_rule.h"     /* W420 LOC-CLIPDUMP */
+#include "loc_botroster.h" /* W668 BOT-NEXT */
 #include "loc_chat.h"     /* W437 LOC-CHAT */
 #include "loc_assist.h"   /* W440 LOC-LOBBY-MODES */
 #include "loc_lobbylist.h" /* W443 LOC-LOBBY-LIST */
@@ -31,6 +34,7 @@
 #include "loc_hostmig_prog.h" /* W520 HOSTMIG: Neuaufbau-Ablaeufe */
 #include "loc_solo_rule.h" /* W555 SOLO-MODE: Entscheidungskern */
 #include "sb_crashtel.h" /* W522 CRASH-TELEMETRY */
+#include "loc_netwarn_rule.h" /* W726 NET-INDICATOR */
 
 static int s_ok, s_n;
 #define CHECK(c, msg)                                                   \
@@ -3306,6 +3310,113 @@ static void route_unit_tests(void)
     printf("W395 loc_route: %d/%d OK\n", s_ok - k0, s_n - n0);
 }
 
+/* W740 LOC-RASTER-GUARD (loc_vis_rule.h): Leser der Sichtkarte (256x256-Tabelle), Fenster um die Mitte gegen den
+ * Fensterursprung. */
+static void w740_vis_tests(void)
+{
+    int n0 = s_n, k0 = s_ok;
+    loc_vis_win_t w;
+    /* Tabellengrenzen: Zelle 0x8080 + lin in [0, 0x10000) */
+    CHECK(loc_vis_in_table(0), "W740: Mitte in der Tabelle");
+    CHECK(loc_vis_in_table((uint32_t)-0x8080) && !loc_vis_in_table((uint32_t)-0x8081), "W740: erste Zelle / davor");
+    CHECK(loc_vis_in_table(0x7F7Fu) && !loc_vis_in_table(0x7F80u), "W740: letzte Zelle / dahinter");
+    CHECK(!loc_vis_in_table(0x80000000u) && !loc_vis_in_table(0x7FFFFFFFu) && !loc_vis_in_table(0xFFFF0000u),
+          "W740: weit ausserhalb (auch negativ) nicht in der Tabelle");
+    /* Grobzelle -> Feinzelle 2x+1, lin relativ zum Ursprung */
+    CHECK(loc_vis_lin(200, 150, 401, 301) == 0u, "W740: Mittelzelle auf dem Ursprung -> lin 0");
+    CHECK(loc_vis_lin(201, 150, 401, 301) == 2u && loc_vis_lin(200, 151, 401, 301) == 512u, "W740: Nachbarzellen 2 / 512");
+    /* Mitte und Ursprung aus derselben Position (Normalfall): alles in der Tabelle */
+    loc_vis_window(200, 150, 20, 600, 600, 400, 300, &w);
+    CHECKF(w.x0 == 180 && w.x1 == 221 && w.z0 == 130 && w.z1 == 171 && w.cells == 41u * 41u && w.outside == 0u,
+           "W740: Fenster Mitte +-20 ohne Zellen aussen (%d..%d, %d..%d, %u/%u)", w.x0, w.x1, w.z0, w.z1, w.outside, w.cells);
+    CHECKF(w.lin_lo == -39 * 256 - 39 && w.lin_hi == 41 * 256 + 41, "W740: lin-Bereich %d..%d", w.lin_lo, w.lin_hi);
+    /* Ursprung an alter Stelle (Positionssprung, z. B. Kartenursprung): alles hinter der Tabelle */
+    loc_vis_window(200, 150, 20, 600, 600, 0, 0, &w);
+    CHECKF(w.outside == w.cells && w.lin_lo > 0x7F80, "W740: Sprung 200/150 Grobzellen -> alle %u Zellen aussen (lin ab %d)",
+           w.cells, w.lin_lo);
+    /* Grenze: 86 Feinzeilen Abstand bei Radius 20 noch in der Tabelle, 87 nicht (letzte Zeile = 41 Zellen) */
+    loc_vis_window(200, 150, 20, 600, 600, 400, 300 - 86, &w);
+    CHECKF(w.outside == 0u && w.lin_hi == 127 * 256 + 41, "W740: Abstand 86 noch innen (%u, %d)", w.outside, w.lin_hi);
+    loc_vis_window(200, 150, 20, 600, 600, 400, 300 - 87, &w);
+    CHECKF(w.outside == 41u, "W740: Abstand 87 -> eine Zeile aussen (%u)", w.outside);
+    /* seitlicher Abstand kippt in die Nachbarzeile (falsche Zelle, aber in der Tabelle) - nur der lineare Bereich zaehlt */
+    loc_vis_window(200, 150, 20, 600, 600, 400 + 108, 300, &w);
+    CHECKF(w.outside == 0u && w.lin_lo == -39 * 256 - 147, "W740: seitlicher Abstand 108 bleibt in der Tabelle (%u, %d)",
+           w.outside, w.lin_lo);
+    loc_vis_window(200, 150, 20, 600, 600, 400 + 30000, 300, &w);
+    CHECKF(w.outside > 0u && w.lin_lo < -0x8080, "W740: seitlicher Abstand 30000 -> vor der Tabelle (%u)", w.outside);
+    /* Klemmung nur an den Kartengrenzen (wie das Spiel), nie am Fenster */
+    loc_vis_window(5, 5, 20, 600, 600, 11, 11, &w);
+    CHECK(w.x0 == 0 && w.x1 == 41 && w.z0 == 0 && w.z1 == 41, "W740: Kartenrand unten links geklemmt");
+    loc_vis_window(595, 598, 20, 600, 600, 1191, 1197, &w);
+    CHECK(w.x0 == 559 && w.x1 == 600 && w.z0 == 559 && w.z1 == 600, "W740: Kartenrand oben rechts geklemmt");
+    loc_vis_window(10, 10, 20, 30, 30, 21, 21, &w);
+    CHECKF(w.x0 == -11 && w.x1 == 30 && w.cells == 41u * 41u, "W740: Karte kleiner als das Fenster -> wie das Spiel ab %d", w.x0);
+    /* 32-Bit-Ueberlauf wie im Spiel: Ursprung 0x80000000 wirkt in der Zeile wie 0 (<< 8) */
+    {
+        loc_vis_win_t a, b;
+        loc_vis_window(50, 50, 10, 600, 600, 101, (int32_t)0x80000000, &a);
+        loc_vis_window(50, 50, 10, 600, 600, 101, 0, &b);
+        CHECK(a.lin_lo == b.lin_lo && a.lin_hi == b.lin_hi && a.outside == b.outside, "W740: Ueberlauf wie das Spiel");
+    }
+    printf("W740 loc_vis: %d/%d OK\n", s_ok - k0, s_n - n0);
+}
+
+/* W724 LOC-GUARDPAGE (loc_ray_rule.h): Ignorier-Index des Kollisionsstrahls, eigene Strahl-Koordinaten, Bericht bei
+ * Schutzseiten-Verletzung. */
+static float w724_bits(uint32_t u)
+{
+    float f;
+    memcpy(&f, &u, sizeof f);
+    return f;
+}
+static void w724_ray_tests(void)
+{
+    int n0 = s_n, k0 = s_ok;
+    float p[3] = { 140000.0f, 500.0f, 140000.0f };
+    /* Index: genau [0x30675C] Eintraege, vorzeichenlos (0x7FFF "kein Objekt", Festwert 0x1000, -1) */
+    CHECK(loc_ray_ign_in_table(0, 600), "W724: Index 0 in der Tabelle");
+    CHECK(loc_ray_ign_in_table(599, 600), "W724: letzter Eintrag in der Tabelle");
+    CHECK(!loc_ray_ign_in_table(600, 600), "W724: Index = Anzahl ausserhalb");
+    CHECK(!loc_ray_ign_in_table(0x7FFFu, 600), "W724: 0x7FFF (kein Objekt) ausserhalb");
+    CHECK(!loc_ray_ign_in_table(0x1000u, 600), "W724: Festwert 0x1000 ausserhalb bei 600 Eintraegen");
+    CHECK(loc_ray_ign_in_table(0x1000u, 0x1001u), "W724: 0x1000 in einer grossen Tabelle");
+    CHECK(!loc_ray_ign_in_table(0xFFFFFFFFu, 600), "W724: -1 ausserhalb (vorzeichenlos)");
+    CHECK(!loc_ray_ign_in_table(0x80000000u, 0x7FFFFFFFu), "W724: negativ ausserhalb");
+    CHECK(!loc_ray_ign_in_table(0, 0), "W724: leere Tabelle -> nichts in der Tabelle");
+    /* Koordinaten */
+    CHECK(loc_ray_point_ok(p), "W724: Kartenpunkt gueltig");
+    CHECK(loc_ray_coord_ok(0.0f) && loc_ray_coord_ok(-0.0f), "W724: 0 gueltig");
+    CHECK(loc_ray_coord_ok(LOC_RAY_COORD_MAX) && loc_ray_coord_ok(-LOC_RAY_COORD_MAX), "W724: Grenze gueltig");
+    CHECK(!loc_ray_coord_ok(1.0e9f) && !loc_ray_coord_ok(-2.0e13f), "W724: zu gross ungueltig (ftol-Ueberlauf)");
+    CHECK(!loc_ray_coord_ok(w724_bits(0x7FC00000u)) && !loc_ray_coord_ok(w724_bits(0xFFC00001u)), "W724: NaN ungueltig");
+    CHECK(!loc_ray_coord_ok(w724_bits(0x7F800000u)) && !loc_ray_coord_ok(w724_bits(0xFF800000u)), "W724: Inf ungueltig");
+    CHECK(loc_ray_coord_ok(w724_bits(0x00000001u)), "W724: Denormal gueltig");
+    p[1] = w724_bits(0x7FC00000u);
+    CHECK(!loc_ray_point_ok(p), "W724: Punkt mit NaN in y ungueltig");
+    CHECK(!loc_ray_point_ok(NULL), "W724: kein Punkt ungueltig");
+    /* Bericht bei 0x80000001: Stapel 0x00A00000..0x00B00000; letzter Wert = Stelle liegt in einem DLL-Abbild */
+    CHECK(loc_ray_guard_page_report(0x05400008u, 0x00A00000u, 0x00B00000u, 0x00094CA5u, 0),
+          "W724: Spielcode (0x94CA5) liest fremde Schutzseite -> Bericht");
+    CHECK(loc_ray_guard_page_report(0x05400008u, 0x00A00000u, 0x00B00000u, 0x00094CA5u, 1),
+          "W724: Gastbereich zaehlt auch, wenn als Abbild gemeldet");
+    CHECK(!loc_ray_guard_page_report(0x00A3F000u, 0x00A00000u, 0x00B00000u, 0x00094CA5u, 0),
+          "W724: eigener Stapel (Wachstum) -> kein Bericht");
+    CHECK(!loc_ray_guard_page_report(0x00AFFFFFu, 0x00A00000u, 0x00B00000u, 0x00012345u, 0),
+          "W724: letztes Byte des eigenen Stapels -> kein Bericht");
+    CHECK(loc_ray_guard_page_report(0x00B00000u, 0x00A00000u, 0x00B00000u, 0x00012345u, 0),
+          "W724: erstes Byte ueber dem Stapel -> Bericht");
+    CHECK(!loc_ray_guard_page_report(0x05400008u, 0x00A00000u, 0x00B00000u, 0x30012345u, 1),
+          "W724: eigene DLL (eigenes __try) -> kein Bericht");
+    CHECK(!loc_ray_guard_page_report(0x05400008u, 0x00A00000u, 0x00B00000u, 0x77001234u, 1),
+          "W724: System-DLL (z. B. IsBadWritePtr mit eigenem __try) -> kein Bericht");
+    CHECK(loc_ray_guard_page_report(0x05400008u, 0x00A00000u, 0x00B00000u, 0x053E0000u, 0),
+          "W724: Code im privaten Speicher (kein Abbild) -> Bericht");
+    CHECK(!loc_ray_guard_page_report(0x05400008u, 0x00A00000u, 0x00B00000u, 0x02810000u, 1),
+          "W724: erste Adresse hinter dem Gastbereich (Abbild) -> kein Bericht");
+    printf("W724 loc_ray: %d/%d OK\n", s_ok - k0, s_n - n0);
+}
+
 /* W357 LOC-PAUSE-NET (sb_pausenet.h): Netzspiel-Erkennung und Regel "Overlays halten den Takt nicht an". */
 static void pause_net_tests(void)
 {
@@ -3327,11 +3438,28 @@ static void pause_net_tests(void)
     CHECK(sb_pn_live_step(&s, 20000, 51, 0, 20001, 1, 1) == 1, "W357: Lockstep-Stempel |1 (1 ms voraus)");
     CHECK(sb_pn_live_step(&s, 100, 51, 0, 0, 1, 0) == 0 && !s.seen, "W357: Netz aus setzt zurueck");
     /* Schalter */
-    CHECK(sb_pn_net(0, 1, 1) == 0, "W357: pause_net=0 -> immer wie bisher");
-    CHECK(sb_pn_net(1, 1, 1) == 1, "W357: pause_net=1, LoC + Mitspieler -> Netzspiel");
-    CHECK(sb_pn_net(1, 0, 1) == 0, "W357: pause_net=1, SB -> kein Netzspiel");
-    CHECK(sb_pn_net(1, 1, 0) == 0, "W357: pause_net=1, LoC allein -> kein Netzspiel");
-    CHECK(sb_pn_net(2, 0, 0) == 1, "W357: pause_net=2 (TEST) -> Netzspiel");
+    CHECK(sb_pn_net(0, 1, 1, 1) == 0, "W357: pause_net=0 -> immer wie bisher");
+    CHECK(sb_pn_net(1, 1, 1, 0) == 1, "W357: pause_net=1, LoC + Mitspieler -> Netzspiel");
+    CHECK(sb_pn_net(1, 0, 1, 1) == 0, "W357: pause_net=1, SB -> kein Netzspiel");
+    CHECK(sb_pn_net(1, 1, 0, 0) == 0, "W357/W711: pause_net=1, LoC-Menue allein -> kein Netzspiel");
+    CHECK(sb_pn_net(2, 0, 0, 0) == 1, "W357: pause_net=2 (TEST) -> Netzspiel");
+    /* W711 BOT-UX: eine LoC-Mission haelt nie an - allein (Solo), allein mit Bots (LAN/Solo), online */
+    CHECK(sb_pn_net(1, 1, 0, 1) == 1, "W711: LoC-Mission allein bzw. nur mit Bots -> Netzspiel");
+    CHECK(sb_pn_net(1, 1, 1, 1) == 1, "W711: LoC-Mission mit Mitspielern -> Netzspiel");
+    CHECK(sb_pn_net(1, 0, 0, 1) == 0, "W711: SB (Missionsflag ohne LoC) -> unveraendert");
+    CHECK(sb_pn_match(0x1ul, 0u) == 1, "W711: Maske nur eigener Platz (Solo) -> Mission");
+    CHECK(sb_pn_match(0x3E1ul, 0u) == 1, "W711: Maske eigener Platz + 5 Bots -> Mission");
+    CHECK(sb_pn_match(0x201ul, 1u) == 1, "W711: Spielmodus 1 (nicht Replay) -> Mission");
+    CHECK(sb_pn_match(0x0ul, 0u) == 0, "W711: Maske leer (Menue/Lobby) -> keine Mission");
+    CHECK(sb_pn_match(0x1ul, SB_PN_GMODE_REPLAY) == 0, "W711: Replay-/Demo-Wiedergabe -> keine Mission (eigene Pause)");
+    { /* ganze Kette: LoC-Mission allein -> ESC laeuft, Pause-Taste/Foto gesperrt; LoC-Menue allein -> wie bisher */
+        int nm = sb_pn_net(1, 1, 0, sb_pn_match(0x1ul, 0u)), nl = sb_pn_net(1, 1, 0, sb_pn_match(0x0ul, 0u));
+        CHECK(sb_pn_policy(SB_PN_ESC, nm, 1) == SB_PN_RUN, "W711: Solo-Mission ESC (menu_pause=1) laeuft weiter");
+        CHECK(sb_pn_policy(SB_PN_PAUSEKEY, nm, 1) == SB_PN_BLOCK, "W711: Solo-Mission Pause-Taste gesperrt");
+        CHECK(sb_pn_policy(SB_PN_PHOTO, nm, 1) == SB_PN_BLOCK, "W711: Solo-Mission Fotomodus gesperrt");
+        CHECK(sb_pn_policy(SB_PN_ESC, nl, 1) == SB_PN_PAUSE, "W711: LoC-Menue allein ESC wie bisher");
+        CHECK(sb_pn_policy(SB_PN_ESC, sb_pn_net(1, 0, 0, 1), 1) == SB_PN_PAUSE, "W711: SB ESC pausiert (menu_pause)");
+    }
     /* Regel ohne Netz: unveraendert (Pause wie bisher, ESC nach menu_pause) */
     CHECK(sb_pn_policy(SB_PN_ESC, 0, 1) == SB_PN_PAUSE, "W357: allein ESC pausiert");
     CHECK(sb_pn_policy(SB_PN_ESC, 0, 0) == SB_PN_RUN, "W357: allein ESC mit menu_pause=0 laeuft");
@@ -3344,7 +3472,7 @@ static void pause_net_tests(void)
     CHECK(sb_pn_policy(SB_PN_PHOTO, 1, 1) == SB_PN_BLOCK, "W357: Netz Fotomodus gesperrt");
     CHECK(sb_pn_policy(SB_PN_QSHOT, 1, 1) == SB_PN_ASYNC, "W357: Netz Schnell-Screenshot asynchron");
     for (w = 0; w < SB_PN_N; w++) CHECK(sb_pn_policy(w, 1, 0) != SB_PN_PAUSE, "W357: Netz pausiert nie");
-    printf("W357 pause_net: %d/%d OK\n", s_ok - k0, s_n - n0);
+    printf("W357/W711 pause_net: %d/%d OK\n", s_ok - k0, s_n - n0);
 }
 
 
@@ -3378,6 +3506,218 @@ static int w420_model(int rule, int ticks, int interval, int magsize, int mags, 
     }
     if (hash) *hash = h;
     return shots;
+}
+
+/* W668 BOT-NEXT: Bot-Liste des Hosts (SBBT) - Textform, Paket, Empfang, Entscheidung, Zulassen, Gegenprobe */
+static void w668_roster_tests(void)
+{
+    uint8_t b[LBR_PKT_LEN], c[LBR_PKT_LEN];
+    lbr_roster r, r2, out;
+    lbr_pkt k;
+    lbr_t t;
+    char tx[LBR_TEXT_MAX];
+    int src, i, bad;
+    const uint32_t HOST = 0x0A00007Fu, J2 = 0x0B00007Fu, J3 = 0x0C00007Fu;
+    lbr_clear(&r, 7u);
+    CHECK(lbr_add(&r, LBR_SIDE_ENEMY, LBR_VT_RANDOM, LBR_SK_VETERAN) && lbr_add(&r, LBR_SIDE_ALLY, LBR_VT_GEN3, LBR_SK_ACE) &&
+              !lbr_add(&r, 2, 0, 0) && !lbr_add(&r, 0, 4, 0) && !lbr_add(&r, 0, 0, 4) && r.n == 2, /* W691: Staerke 3 = Godlike gueltig */
+          "W668: Liste - gueltige Eintraege angefuegt, Seite/VT/Staerke ausserhalb verworfen");
+    CHECK(lbr_build_text(&r, tx, sizeof tx) && strcmp(tx, "e1r,a23") == 0, "W668: Textform e1r,a23");
+    CHECK(lbr_parse_text("e1r, a23", &r2, 7u) && lbr_equal(&r, &r2) && lbr_hash(&r) == lbr_hash(&r2) && lbr_hash(&r) != 0,
+          "W668: Textform zurueck gelesen, gleiche Pruefsumme");
+    CHECK(!lbr_parse_text("e1r,", &r2, 7u) && !lbr_parse_text("x1r", &r2, 7u) && !lbr_parse_text("e4r", &r2, 7u) &&
+              !lbr_parse_text("e14", &r2, 7u) && !lbr_parse_text("e1rr", &r2, 7u) &&
+              !lbr_parse_text("e1r,e1r,e1r,e1r,e1r,e1r,e1r,e1r,e1r,e1r", &r2, 7u) && lbr_parse_text("", &r2, 7u) && r2.n == 0,
+          "W668: Textform streng (Komma am Ende, Zeichen, Staerke 4, VT 4, Laenge, mehr als 9); leer = keine Bots");
+    { /* W691: 4. Stufe Godlike (Staerke 3) in Textform und SBBT v1/v2 */
+        lbr_roster g, g2;
+        lbr_pkt kg;
+        uint8_t gb[LBR_PKT_MAXLEN];
+        int ok = lbr_parse_text("e3r,a3v151", &g, 7u) && g.n == 2 && g.b[0].skill == LBR_SK_GODLIKE && g.b[1].skill == LBR_SK_GODLIKE &&
+                 lbr_build_text(&g, tx, sizeof tx) && strcmp(tx, "e3r,a3v151") == 0;
+        ok = ok && lbr_build(gb, sizeof gb, 0x2345u, 0, &g) == LBR_PKT_LEN2 && lbr_parse(gb, LBR_PKT_LEN2, &kg) && lbr_equal(&kg.r, &g);
+        lbr_clear(&g2, 7u);
+        ok = ok && lbr_add(&g2, LBR_SIDE_ENEMY, LBR_VT_GEN2, LBR_SK_GODLIKE) && lbr_build(gb, sizeof gb, 0x2345u, 0, &g2) == LBR_PKT_LEN &&
+             gb[16] == (uint8_t)(0u | (2u << 1) | (3u << 3)) && lbr_parse(gb, LBR_PKT_LEN, &kg) && kg.r.b[0].skill == LBR_SK_GODLIKE;
+        r2 = g2;
+        r2.b[0].skill = LBR_SK_ACE;
+        CHECK(ok && lbr_hash(&g2) != lbr_hash(&r2), "W691: Staerke 3 (Godlike) in Textform, SBBT v1 (Bit 3-4 = 3) und v2, eigene Pruefsumme");
+    }
+    lbr_from_counts(&r2, 3, 1, 2, 9u);
+    CHECK(r2.n == 4 && lbr_count_side(&r2, LBR_SIDE_ENEMY) == 3 && r2.b[3].side == LBR_SIDE_ALLY && r2.b[0].skill == 2 &&
+              r2.b[1].vt == LBR_VT_RANDOM,
+          "W668: Schnellstart-Werte (3 Gegner, 1 Verbuendeter, Ass) -> Liste");
+    lbr_from_counts(&r2, 9, 9, 1, 9u);
+    CHECK(r2.n == LBR_MAX, "W668: hoechstens 9 Bots");
+    r2 = r;
+    r2.seed = 8u;
+    CHECK(!lbr_equal(&r, &r2) && lbr_hash(&r) != lbr_hash(&r2), "W668: anderer Seed = andere Liste");
+    CHECK(lbr_remove(&r2, 0) && r2.n == 1 && r2.b[0].side == LBR_SIDE_ALLY && !lbr_remove(&r2, 1), "W668: Eintrag entfernen");
+    /* Paket */
+    CHECK(lbr_build(b, sizeof b, 0x1234u, 0, &r) == LBR_PKT_LEN && lbr_parse(b, LBR_PKT_LEN, &k) && lbr_equal(&k.r, &r) &&
+              k.in_mission == 0 && k.nonce == 0x1234u,
+          "W668: SBBT bauen und streng lesen");
+    CHECK(lbr_build(b, sizeof b, 0, 0, &r) == 0, "W668: Kennung 0 wird nicht gebaut");
+    lbr_build(b, sizeof b, 0x1234u, 1, &r);
+    for (i = 0, bad = 0; i < 12; i++) { /* je eine Verfaelschung -> verworfen */
+        int len = LBR_PKT_LEN;
+        memcpy(c, b, sizeof c);
+        switch (i) {
+        case 0: len = LBR_PKT_LEN - 1; break;
+        case 1: len = LBR_PKT_LEN + 1; break;
+        case 2: c[1] = 'X'; break;
+        case 3: c[4] = 2; break;             /* Paketversion */
+        case 4: c[5] = 10; break;            /* mehr als 9 Bots */
+        case 5: c[6] = 4; break;             /* unbekanntes Flag (W689: Bit 1 = Bot-Kern bereit) */
+        case 6: memset(c + 8, 0, 4); break;  /* Kennung 0 */
+        case 7: c[16] = 0x20; break;         /* Reservebit im Eintrag */
+        case 8: c[16] = 0x80u; break;        /* Reservebit 7 im Eintrag (W691: Staerke 3 = Godlike ist gueltig) */
+        case 9: c[18] = 1; break;            /* ungenutzter Eintrag != 0 */
+        case 10: c[27] = 1; break;           /* Reserve */
+        case 11: c[5] = 0; c[16] = c[17] = 0; break; /* ohne Bots, aber Seed */
+        }
+        bad += !lbr_parse(c, len, NULL);
+    }
+    CHECK(bad == 12, "W668: SBBT-Verfaelschungen (Laenge, Kennung, Version, Anzahl, Flags, Eintraege, Reserve, Seed) verworfen");
+    /* Empfang, Entscheidung */
+    lbr_init(&t, 0x1111u);
+    lbr_build(b, sizeof b, 0x1111u, 0, &r);
+    CHECK(lbr_rx(&t, 1000, HOST, b, LBR_PKT_LEN) == 0 && t.rx_self == 1, "W668: eigenes SBBT ignoriert");
+    lbr_decide(&t, LBR_ROLE_OFFLINE, 0, &r, &out, &src);
+    CHECK(lbr_equal(&out, &r) && src == LBR_SRC_LOCAL, "W668: offline = eigene Liste");
+    lbr_decide(&t, LBR_ROLE_HOST, 0, &r, &out, &src);
+    CHECK(lbr_equal(&out, &r) && src == LBR_SRC_HOST_SELF, "W668: Host = eigene Liste");
+    lbr_decide(&t, LBR_ROLE_JOIN, HOST, &r, &out, &src);
+    CHECK(out.n == 0 && src == LBR_SRC_HOST_NONE, "W668: Beitretender ohne SBBT des Hosts -> keine Bots (eigene Liste zaehlt nie)");
+    lbr_from_counts(&r2, 2, 0, 0, 0xABCDu);
+    lbr_build(b, sizeof b, 0x2222u, 0, &r2);
+    CHECK(lbr_rx(&t, 1000, HOST, b, LBR_PKT_LEN) == 1, "W668: SBBT des Hosts uebernommen");
+    lbr_decide(&t, LBR_ROLE_JOIN, HOST, &r, &out, &src);
+    CHECK(lbr_equal(&out, &r2) && out.seed == 0xABCDu && src == LBR_SRC_HOST, "W668: Beitretender uebernimmt Liste und Seed des Hosts");
+    lbr_build(b, sizeof b, 0x9999u, 0, &r);
+    lbr_rx(&t, 1100, J2, b, LBR_PKT_LEN);
+    lbr_decide(&t, LBR_ROLE_JOIN, HOST, &r, &out, &src);
+    CHECK(lbr_equal(&out, &r2), "W668: SBBT eines anderen Mitspielers aendert die Liste nicht");
+    /* W689: Xbox Live / Kampagne - auch ein gueltiges SBBT des Hosts ergibt keine Bots, die eigene Liste auch nicht */
+    lbr_decide_mode(&t, LBR_ROLE_JOIN, HOST, &r, 0, &out, &src);
+    CHECK(out.n == 0 && out.seed == 0 && src == LBR_SRC_NOSL, "W689: Beitretender ausserhalb System Link -> keine Bots (Host-SBBT ohne Wirkung)");
+    lbr_decide_mode(&t, LBR_ROLE_HOST, 0, &r, 0, &out, &src);
+    CHECK(out.n == 0 && src == LBR_SRC_NOSL && strcmp(lbr_src_name(src), "kein-systemlink") == 0,
+          "W689: Host ausserhalb System Link -> eigene Liste ohne Wirkung");
+    lbr_decide_mode(&t, LBR_ROLE_JOIN, HOST, &r, 1, &out, &src);
+    CHECK(lbr_equal(&out, &r2) && src == LBR_SRC_HOST, "W689: im System Link wie lbr_decide");
+    lbr_build(b, sizeof b, 0x2222u, 0, &r2);
+    CHECK(lbr_rx(&t, 1200, J3, b, LBR_PKT_LEN) == -1, "W668: fremde Adresse mit frischer Kennung des Hosts verworfen");
+    /* Zulassen */
+    lbr_clear(&out, 0);
+    CHECK(lbr_admit(&t, J3, &out, 50000, 1000) == 1, "W668: Host ohne Bots -> aelterer Client zugelassen");
+    CHECK(lbr_admit(&t, J3, &r, 1000 + LBR_ADMIT_MS - 1, 1000) == 1 && lbr_admit(&t, J3, &r, 1000 + LBR_ADMIT_MS, 1000) == 0,
+          "W668: Host mit Bots -> Frist fuer das erste SBBT, danach getrennt");
+    CHECK(lbr_admit(&t, J2, &r, 60000, 1000) == LBR_ADM_NOCORE,
+          "W689: Mitspieler mit SBBT, aber ohne Bot-Kern (Netzmodus Lockstep) -> getrennt");
+    lbr_build(b, sizeof b, 0x9999u, LBR_FL_READY, &r);
+    lbr_rx(&t, 1150, J2, b, LBR_PKT_LEN);
+    CHECK(lbr_admit(&t, J2, &r, 60000, 1000) == LBR_ADM_OK, "W668/W689: Mitspieler mit SBBT und Bot-Kern zugelassen");
+    lbr_clear(&out, 0);
+    CHECK(lbr_admit(&t, J2, &out, 60000, 1000) == LBR_ADM_OK, "W689: Host ohne Bots -> Mitspieler ohne Bot-Kern zugelassen");
+    /* Gegenprobe */
+    lbr_build(b, sizeof b, 0x9999u, 1, &r);
+    lbr_rx(&t, 3000, J2, b, LBR_PKT_LEN);
+    CHECK(lbr_mismatch(lbr_find(&t, J2), &r2, 3100) == 1 && lbr_mismatch(lbr_find(&t, J2), &r, 3100) == 0,
+          "W668: abweichende angewandte Liste in der Mission erkannt");
+    CHECK(lbr_mismatch(lbr_find(&t, J2), &r2, 3000 + LBR_FRESH_MS + 1) == 0, "W668: veraltetes SBBT zaehlt nicht");
+    lbr_build(b, sizeof b, 0x9999u, 0, &r);
+    lbr_rx(&t, 3200, J2, b, LBR_PKT_LEN);
+    CHECK(lbr_mismatch(lbr_find(&t, J2), &r2, 3300) == 0, "W668: ausserhalb der Mission keine Gegenprobe");
+    /* W689: Rueckfallpruefung beim Missionsstart (Mitspieler rechnet keine Bots) */
+    lbr_mission_reset(&t);
+    lbr_rx(&t, 3300 + LBR_MISSION_MS - 100, J2, b, LBR_PKT_LEN); /* frisch, aber nie "in der Mission" */
+    CHECK(lbr_mission_absent(lbr_find(&t, J2), &r, 3300 + LBR_MISSION_MS - 1, 3300) == 0,
+          "W689: Frist nach dem eigenen Missionsstart laeuft");
+    CHECK(lbr_mission_absent(lbr_find(&t, J2), &r, 3300 + LBR_MISSION_MS, 3300) == 1,
+          "W689: Mitspieler ohne Mission mit Bots nach der Frist erkannt");
+    lbr_clear(&out, 0);
+    CHECK(lbr_mission_absent(lbr_find(&t, J2), &out, 3300 + LBR_MISSION_MS, 3300) == 0, "W689: ohne eigene Bots keine Pruefung");
+    CHECK(lbr_mission_absent(lbr_find(&t, J2), &r, 3300 + LBR_MISSION_MS + LBR_FRESH_MS, 3300) == 0,
+          "W689: veraltetes SBBT (Mitspieler weg) zaehlt nicht");
+    lbr_build(b, sizeof b, 0x9999u, LBR_FL_MISSION | LBR_FL_READY, &r);
+    lbr_rx(&t, 5000, J2, b, LBR_PKT_LEN);
+    lbr_build(b, sizeof b, 0x9999u, LBR_FL_READY, &r); /* Missionsende frueher erkannt als hier */
+    lbr_rx(&t, 9000, J2, b, LBR_PKT_LEN);
+    CHECK(lbr_mission_absent(lbr_find(&t, J2), &r, 9100, 1000) == 0,
+          "W689: einmal \"in der Mission\" gemeldet gilt bis zum naechsten Start (Missionsende je Client verschieden)");
+    lbr_mission_reset(&t);
+    lbr_rx(&t, 9100 + LBR_MISSION_MS - 100, J2, b, LBR_PKT_LEN);
+    CHECK(lbr_mission_absent(lbr_find(&t, J2), &r, 9100 + LBR_MISSION_MS, 9100) == 1,
+          "W689: nach dem Reset gilt die Frist neu (naechste Mission)");
+    CHECK(lbr_build(b, sizeof b, 0x9999u, LBR_FL_MISSION | LBR_FL_READY | 0x80u, &r) == LBR_PKT_LEN && b[6] == 3u,
+          "W689: unbekannte Flags werden nie gesendet");
+    CHECK(lbr_parse(b, LBR_PKT_LEN, &k) && k.ready == 1 && k.in_mission == 1, "W689: Flags Mission + Bot-Kern gelesen");
+    for (i = 0, bad = 0; i < 3000; i++) { /* Zufallspakete: nie uebernommen */
+        int j, len = 1 + (int)(((unsigned)i * 2654435761u) % 32u);
+        uint8_t z[32];
+        for (j = 0; j < 32; j++) z[j] = (uint8_t)(((unsigned)i * 31u + (unsigned)j * 17u) * 2654435761u >> 24);
+        if (i % 3 == 0 && len >= 5) { memcpy(z, "SBBT", 4); z[4] = 1; }
+        bad += lbr_rx(&t, 4000, J3, z, len) == 1;
+    }
+    CHECK(bad == 0, "W668: 3000 Zufallspakete verworfen");
+}
+
+/* W705 BOT-VTPICK: Einzel-VT/Preset in der Bot-Liste - SBBT v2 (nur mit Einzel-VT), streng, Gegenprobe */
+static void w705_roster_tests(void)
+{
+    uint8_t b[LBR_PKT_MAXLEN], c[LBR_PKT_MAXLEN];
+    lbr_roster r, r1;
+    lbr_pkt k;
+    lbr_t t;
+    int i, bad, len;
+    const uint32_t HOST = 0x0A00007Fu;
+    CHECK(lbr_parse_text("e1r,a23", &r1, 7u) && lbr_build(b, sizeof b, 0x1234u, 0, &r1) == LBR_PKT_LEN && b[4] == 1,
+          "W705: Liste ohne Einzel-VT bleibt SBBT v1 (aeltere Clients verstehen sie)");
+    CHECK(lbr_parse_text("e2v151,a1r,e0v290", &r, 9u), "W705: Liste mit Einzel-VT");
+    len = lbr_build(b, sizeof b, 0x1234u, LBR_FL_READY, &r);
+    CHECK(len == LBR_PKT_LEN2 && b[4] == 2 && lbr_parse(b, len, &k) && lbr_equal(&k.r, &r) && k.r.b[0].vtype == 15 &&
+              k.r.b[0].preset == 1 && k.r.b[2].vtype == 29 && k.ready,
+          "W705: SBBT v2 bauen und streng lesen (Typ/Preset gleich)");
+    CHECK(lbr_build(b, LBR_PKT_LEN, 0x1234u, 0, &r) == 0, "W705: v2 passt nicht in einen v1-Puffer -> nicht gebaut");
+    len = lbr_build(b, sizeof b, 0x1234u, 0, &r);
+    for (i = 0, bad = 0; i < 12; i++) { /* je eine Verfaelschung -> verworfen */
+        int l = len;
+        memcpy(c, b, sizeof c);
+        switch (i) {
+        case 0: l = LBR_PKT_LEN; break;          /* v2 mit v1-Laenge */
+        case 1: l = LBR_PKT_LEN2 - 1; break;
+        case 2: c[4] = 1; break;                 /* v1-Version mit v2-Laenge */
+        case 3: c[16] |= 0x40u; break;           /* Reservebit b6 */
+        case 4: c[16] |= 0x02u; break;           /* Einzel-VT und VT-Wahl zugleich */
+        case 5: c[28] = 4; break;                /* Typ 4 (Dammy) */
+        case 6: c[28] = 23 | (1u << 5); break;   /* Sheepdog hat nur Preset 0 */
+        case 7: c[28] |= 0x80u; break;           /* Reservebit Zusatzbyte */
+        case 8: c[29] = 3; break;                /* Zusatzbyte ohne Einzel-VT */
+        case 9: c[34] = 1; break;                /* ungenutzter Eintrag (Zusatz) != 0 */
+        case 10: c[28] = 31u | (3u << 5); break; /* Preset 3 */
+        case 11: c[30] = 0; break;               /* Earth Shaker -> Vitzh Preset 0: gueltig, aber andere Liste */
+        }
+        if (i == 11) bad += lbr_parse(c, l, &k) && !lbr_equal(&k.r, &r);
+        else bad += !lbr_parse(c, l, NULL);
+    }
+    CHECKF(bad == 12, "W705: SBBT-v2-Verfaelschungen (Laenge, Version, Bits, Typ, Preset, Zusatzbytes) verworfen bzw. erkannt (%d/12)",
+          bad);
+    /* Beitretender uebernimmt die v2-Liste des Hosts; Gegenprobe erkennt ein anderes Preset */
+    lbr_init(&t, 0x5555u);
+    CHECK(lbr_rx(&t, 1000u, HOST, b, len) == 1, "W705: v2 vom Host empfangen");
+    {
+        lbr_roster out;
+        int src = -1;
+        lbr_decide_mode(&t, LBR_ROLE_JOIN, HOST, NULL, 1, &out, &src);
+        CHECK(src == LBR_SRC_HOST && lbr_equal(&out, &r) && lbr_hash(&out) == lbr_hash(&r),
+              "W705: Beitretender wendet dieselbe Einzel-VT-Liste an (gleiche Pruefsumme)");
+    }
+    r1 = r;
+    r1.b[0].preset = 0;
+    len = lbr_build(b, sizeof b, 0x1234u, LBR_FL_MISSION, &r1);
+    lbr_rx(&t, 1100u, HOST, b, len);
+    CHECK(lbr_mismatch(lbr_find(&t, HOST), &r, 1200u) == 1, "W705: Gegenprobe - anderes Preset in der Mission = Abweichung");
 }
 
 static void w420_rule_tests(void)
@@ -3672,13 +4012,16 @@ static void w440_mode_tun_tests(void)
         InterlockedExchange(&G.pub_w[0], (LONG)(0u | (1u << 8) | (5u << 16) | (5u << 24)));
         InterlockedExchange(&G.pub_w[1], (LONG)(0u | (2u << 8)));
         InterlockedExchange(&G.pub_w[2], (LONG)(0x22u | (1u << 8) | 0x1000000u));
+        InterlockedExchange(&G.pub_bots, pass ? 3 : 0); /* W689: Bots des Hosts fuer die Lobbyliste */
         for (i = 0; i < 30 && !strstr(out, "lobby_create"); i++) {
             loctun_test_line(G.tun, 0, NULL, out, sizeof out);
             if (!strstr(out, "lobby_create")) Sleep(100);
         }
         CHECK(strstr(out, "\"t\":\"lobby_create\"") &&
-                  strstr(out, pass ? "\"play_mode\":\"arcade\"}" : "\"play_mode\":\"sim\"}") && strstr(out, "\"rules\":{"),
+                  strstr(out, pass ? "\"play_mode\":\"arcade\"," : "\"play_mode\":\"sim\",") && strstr(out, "\"rules\":{"),
               pass ? "W440: Host arcade -> lobby_create mit play_mode arcade" : "W440: Standard -> lobby_create mit play_mode sim");
+        CHECK(strstr(out, pass ? "\"bots\":3}" : "\"bots\":0}") != NULL,
+              pass ? "W689: lobby_create meldet 3 Bots des Hosts" : "W689: lobby_create ohne Bots meldet bots 0");
         /* lobby_state: Modus der Lobby uebernehmen (der Dienst sendet ihn jedem Mitglied) */
         loctun_test_line(G.tun, 0, "{\"t\":\"lobby_state\",\"lobby\":{\"id\":99,\"play_mode\":\"arcade\",\"members\":[{\"client_id\":7,"
                                    "\"pilot\":\"Host\",\"controller\":\"pad\",\"host\":true}],\"visibility\":\"public\"}}", out, sizeof out);
@@ -5006,6 +5349,35 @@ static void w555_solo_unit_tests(void)
             break;
     }
     CHECK(c == 11, "W555: nicht scharf / Mitspieler in der Maske / nicht System Link / andere Aufrufer -> nie unterdrueckt");
+    /* W711 BOT-UX: Bots zaehlen bei BEGIN und im Lobby-Abbruch als Teilnehmer ihrer Seite (nur Bots mit Platz) */
+    CHECK(lsolo_count_bots(2, 0, 3) == 3, "W711: BEGIN Host allein + 3 Gegner-Bots -> Gegenseite 3");
+    CHECK(lsolo_count_bots(2, 1, 2) == 3, "W711: BEGIN 1 Mensch + 2 Bots auf der Gegenseite -> 3");
+    CHECK(lsolo_count_bots(2, 0, 0) == 0, "W711: ohne Bots Originalwert (zu wenige Teilnehmer bleibt)");
+    CHECK(lsolo_count_bots(2, 1, -1) == 1, "W711: ungueltige Bot-Zahl -> Originalwert");
+    CHECK(lsolo_count_bots(0, 0, 3) == 0 && lsolo_count_bots(1, 1, 3) == 1, "W711: Kampagne/Live Free Mission unberuehrt");
+    CHECK(lsolo_cancel_bots_hold(2, 0, 1, 1) && lsolo_cancel_bots_hold(2, 2, 2, 3), "W711: Conquest/CTC Bot auf der Gegenseite haelt die Lobby");
+    CHECK(!lsolo_cancel_bots_hold(2, 0, 0, 2), "W711: nur verbuendete Bots -> Original-Abbruch (Gegenseite leer)");
+    CHECK(lsolo_cancel_bots_hold(2, 1, 0, 1) && !lsolo_cancel_bots_hold(2, 1, 0, 0), "W711: Battle Royal - ein Bot reicht");
+    CHECK(!lsolo_cancel_bots_hold(0, 0, 3, 3), "W711: ausserhalb System Link nie");
+    { /* Kette mit der Belegung des Missionsstarts (lbr_assign, wie loc_bot_seats): Host allein (Platz 0, Seite 0) */
+        lbr_roster r;
+        int occ[10], sl[LBR_MAX], sd[LBR_MAX], i, o = 0, m = 0;
+        for (i = 0; i < 10; i++) occ[i] = -1;
+        occ[0] = 0;
+        lbr_clear(&r, 7u);
+        lbr_add(&r, LBR_SIDE_ENEMY, LBR_VT_RANDOM, 1);
+        lbr_add(&r, LBR_SIDE_ENEMY, LBR_VT_RANDOM, 1);
+        lbr_add(&r, LBR_SIDE_ALLY, LBR_VT_RANDOM, 1);
+        lbr_assign(&r, occ, lbr_host_side(occ, 0), 0, sl, sd);
+        for (i = 0; i < r.n; i++)
+            if (sl[i] >= 0) { if (sd[i] == 0) m++; else o++; }
+        CHECK(o == 2 && m == 1 && lsolo_count_bots(2, 0, o) == 2 && lsolo_cancel_bots_hold(2, 0, o, o + m),
+              "W711: Host allein, Liste e,e,a -> 2 Gegner mit Platz, BEGIN und Lobby gehen");
+        for (i = 1; i < 10; i++) occ[i] = 0; /* alle Plaetze von Menschen der eigenen Seite belegt: kein Bot bekommt Platz */
+        lbr_assign(&r, occ, lbr_host_side(occ, 0), 0, sl, sd);
+        for (o = 0, i = 0; i < r.n; i++) o += sl[i] >= 0;
+        CHECK(o == 0 && lsolo_count_bots(2, 0, o) == 0, "W711: Bots ohne Platz zaehlen nicht");
+    }
 }
 
 static void w519_hold_unit_tests(void)
@@ -5132,6 +5504,45 @@ static void w519_hold_unit_tests(void)
             CHECK(0, "W519: Instanz fuer recv-Fall startet");
         }
     }
+    /* W707 NET-POLISH: Luecken nach Phase (Stand beim letzten echten Lesen gegen das Ende) und Ursache */
+    locnet_hold_reset();
+    locnet_hold_config(2500, 60000, 10000);
+    s_w519_ps = LNH_PEER_ALIVE;
+    locnet_hold_set_phase(LNH_PH_MISSION);
+    locnet_hold_poll(s, v, t0, 1, w519_peer, NULL);
+    locnet_hold_poll(s, v, t0 + 3000, 0, w519_peer, NULL);
+    locnet_hold_poll(s, v, t0 + 4000, 1, w519_peer, NULL);
+    locnet_hold_get_stats(&st);
+    CHECK(st.gp[LNH_GP_MISSION] == 1 && st.gp[LNH_GP_M_PEER] == 1 && st.gp[LNH_GP_M_LINE] == 0 && st.gm[0] == 1 &&
+              st.last_ph == LNH_GP_MISSION && st.last_cause == LNH_GC_PEER && st.last_ms == 4000,
+          "W707: Luecke in der Mission, Transport hoerte den Mitspieler -> Mission/Spiel des Mitspielers stand");
+    s_w519_ps = LNH_PEER_SILENT;
+    locnet_hold_poll(s, v, t0 + 9000, 0, w519_peer, NULL);
+    s_w519_ps = LNH_PEER_ALIVE;
+    locnet_hold_poll(s, v, t0 + 9500, 0, w519_peer, NULL);
+    locnet_hold_poll(s, v, t0 + 10000, 1, w519_peer, NULL);
+    locnet_hold_get_stats(&st);
+    CHECK(st.gp[LNH_GP_MISSION] == 2 && st.gp[LNH_GP_M_LINE] == 1 && st.gm[1] == 1 && st.last_cause == LNH_GC_LINE,
+          "W707: Leitung zeitweise still -> Ursache Leitung (6 s, Klasse 5-15 s)");
+    locnet_hold_set_phase(LNH_PH_MISSION); /* gleiche Phase: kein Uebergang */
+    locnet_hold_poll(s, v, t0 + 13000, 0, w519_peer, NULL);
+    locnet_hold_set_phase(LNH_PH_OUT);     /* Missionsende in der Luecke */
+    locnet_hold_poll(s, v, t0 + 14000, 1, w519_peer, NULL);
+    locnet_hold_poll(s, v, t0 + 17000, 0, w519_peer, NULL);
+    locnet_hold_poll(s, v, t0 + 18000, 1, w519_peer, NULL);
+    locnet_hold_poll(s, v, t0 + 21000, 0, w519_peer, NULL);
+    locnet_hold_note_hostmig();
+    locnet_hold_poll(s, v, t0 + 22000, 1, w519_peer, NULL);
+    locnet_hold_poll(s, v, t0 + 22500, 1, w519_peer, NULL); /* kurze Pause ohne Luecke */
+    locnet_hold_get_stats(&st);
+    CHECK(st.gp[LNH_GP_TRANS] == 1 && st.gp[LNH_GP_OUT] == 1 && st.gp[LNH_GP_HOST] == 1 && st.gp[LNH_GP_MISSION] == 2 &&
+              st.gh[0] == 4 && st.gh[1] == 1,
+          "W707: Missionsende in der Luecke -> Uebergang; Lobby -> ausserhalb; Host-Wechsel in der Luecke -> Host-Wechsel");
+    CHECK(locnet_line_grade(0, 0, -1) == LNQ_GOOD && locnet_line_grade(9, 24, 15000) == LNQ_GOOD &&
+              locnet_line_grade(10, 0, -1) == LNQ_UNSTABLE && locnet_line_grade(0, 25, -1) == LNQ_UNSTABLE &&
+              locnet_line_grade(50, 0, -1) == LNQ_POOR && locnet_line_grade(0, 60, -1) == LNQ_POOR &&
+              locnet_line_grade(0, 0, 14999) == LNQ_POOR && locnet_line_grade(0, 0, 0) == LNQ_POOR,
+          "W707: Leitung gut/unruhig/schlecht (1 %/25 ms, 5 %/60 ms, Aussetzer in den letzten 15 s)");
     locnet_hold_reset();
     locnet_hold_config(2500, 0, 10000); /* aus: andere Faelle unberuehrt */
     printf("W519 Stillstand halten: %d/%d OK\n", s_ok - ok0, s_n - n0);
@@ -5971,6 +6382,86 @@ static void t_hostmig_live(void)
     locnet_shutdown(&G);
 }
 
+/* W728 LOC-STARTDROP (#225): Host geht kurz nach dem Matchstart (Live-Lobby, Dienst bewegt den Host). Dieses Mitglied
+ * spielt mit einem weiteren Mitglied (Spielstrom), hat aber keinen Strom zum neuen Host. Bisher galt es nach 20 s als
+ * "ohne Spielverbindung zum Host" und verliess die Lobby -> alle Verbindungen getrennt, Spiel stand (Feld: Tick 391).
+ * Regel jetzt: Strom zu irgendeinem Mitglied genuegt; ganz ohne Strom wird der Platz weiter nach 20 s frei. */
+static void t_startdrop(void)
+{
+    static const char p77[] = "{\"t\":\"peer_info\",\"peer\":77,\"pair_nonce\":\"00112233445566778899aabbccddeeff\",\"e2e\":{\"suite\":1,"
+                              "\"pub\":\"9f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0\"},\"account\":12,"
+                              "\"lobby_id\":3,\"pilot\":\"Peer\",\"local_eps\":[]}";
+    static const char p78[] = "{\"t\":\"peer_info\",\"peer\":78,\"pair_nonce\":\"ffeeddccbbaa99887766554433221100\",\"e2e\":{\"suite\":1,"
+                              "\"pub\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f09f1e2d3c4b5a69788796a5b4c3d2e1f1\"},\"account\":13,"
+                              "\"lobby_id\":3,\"pilot\":\"Other\",\"local_eps\":[]}";
+    static const char state[] = "{\"t\":\"lobby_state\",\"lobby\":{\"id\":3,\"state\":\"started\",\"visibility\":\"live\","
+                                "\"host_migration\":true,\"members\":[{\"client_id\":5,\"pilot\":\"Alpha\",\"host\":true},"
+                                "{\"client_id\":9,\"pilot\":\"Me\",\"host\":false},{\"client_id\":77,\"pilot\":\"Peer\","
+                                "\"host\":false},{\"client_id\":78,\"pilot\":\"Other\",\"host\":false}]}}";
+    locnet G;
+    loctun_cfg c;
+    loctun_hostmig_ev ev;
+    char out[16384], a[1024];
+    SetEnvironmentVariableA("SB_STEELNET_SPKI", NULL); /* kein Pin -> keine echte Verbindung (nur Einspeisung) */
+    if (!locnet_init(&G, "127.0.0.68", 49500, "none", 10, lg)) {
+        CHECK(0, "W728: Instanz startet");
+        return;
+    }
+    loctun_cfg_default(&c);
+    c.port = 49590;
+    c.proxy_base = 50000;
+    c.live = 1;
+    c.host_mig = 1;
+    strcpy_s(c.lobby, sizeof c.lobby, "127.0.0.1:44997");
+    strcpy_s(c.pilot, sizeof c.pilot, "Me");
+    G.tun = loctun_start(&c, &G, NULL, lg);
+    if (!G.tun) {
+        CHECK(0, "W728: Transport startet");
+        locnet_shutdown(&G);
+        return;
+    }
+    loctun_test_resume(G.tun, 1, 4244, out, sizeof out);
+    loctun_live_mode(G.tun, 1);
+    loctun_test_line(G.tun, 9, "{\"t\":\"welcome\",\"v\":2,\"client_id\":9,\"udp_key\":\"aaaaaaaa00000000000000000000000000"
+                     "000000000000000000000000000000\",\"udp_port\":47000,\"pilot\":\"Me\",\"guest\":false,\"relays\":[]}",
+                     out, sizeof out);
+    loctun_test_line(G.tun, 0, state, out, sizeof out);
+    loctun_test_line(G.tun, 0, p77, out, sizeof out);
+    loctun_test_line(G.tun, 0, p78, out, sizeof out);
+    loctun_test_resume(G.tun, 15, 0x7F40014Du, out, sizeof out); /* c77 (wird Host) steht, vip 127.64.1.77 */
+    loctun_test_resume(G.tun, 15, 0x7F40014Eu, out, sizeof out); /* c78 steht, vip 127.64.1.78 */
+    loctun_test_resume(G.tun, 14, 0x7F400105u, out, sizeof out); /* beigetreten beim Host c5 */
+    loctun_test_resume(G.tun, 16, 0x7F40014Eu, out, sizeof out); /* Spielstrom nur zu c78 (Mesh), keiner zu c77 */
+    loctun_test_resume(G.tun, 4, 0, a, sizeof a);
+    CHECK(w500_num(a, "joined") == 1 && w500_num(a, "links") == 2 && w500_num(a, "phv") == 0x7F400105LL,
+          "W728: Mitglied einer gestarteten Live-Lobby mit zwei Mitspielern, Freigabe-Regel scharf");
+    /* Host c5 stuerzt 1 s nach dem Start ab (BYE) -> Dienst: host_changed auf c77 */
+    loctun_test_line(G.tun, 0, "{\"t\":\"host_changed\",\"lobby_id\":3,\"host\":77,\"pilot\":\"Peer\",\"old\":5,"
+                     "\"old_pilot\":\"Alpha\",\"reason\":\"left\"}", out, sizeof out);
+    memset(&ev, 0, sizeof ev);
+    CHECK(loctun_hostmig_poll(G.tun, &ev) && ev.live == 1 && ev.me_new == 0 && ev.host_cid == 77,
+          "W728: host_changed im laufenden Match -> Mitglied, neuer Host c77");
+    loctun_test_resume(G.tun, 17, 21000, out, sizeof out); /* 21 s spaeter (Feld: Abgang nach 20,13 s) */
+    loctun_test_resume(G.tun, 4, 0, a, sizeof a);
+    CHECK(!strstr(out, "lobby_leave") && w500_num(a, "joined") == 1 && w500_num(a, "links") == 2,
+          "W728: kein Strom zum neuen Host, aber zu c78 -> bleibt nach 21 s in der Lobby (#225: vorher lobby_leave, alle "
+          "Verbindungen getrennt)");
+    loctun_diag(G.tun, a, sizeof a);
+    CHECK(strstr(a, " left=-") != NULL, "W728: F11-Netzzeile ohne eigenen Abgang -> left=-");
+    /* Gegenprobe: ganz ohne Spielstrom wird der Platz weiter frei (W373-Regel), unter 20 s noch nicht */
+    loctun_test_resume(G.tun, 16, 0, out, sizeof out);
+    loctun_test_resume(G.tun, 17, 0, out, sizeof out); /* Stand jetzt: kein Strom mehr, Uhr laeuft ab hier */
+    loctun_test_resume(G.tun, 17, 19000, out, sizeof out);
+    CHECK(!strstr(out, "lobby_leave"), "W728: ohne Spielstrom nach 19 s noch Mitglied");
+    loctun_test_resume(G.tun, 17, 2000, out, sizeof out);
+    loctun_test_resume(G.tun, 4, 0, a, sizeof a);
+    CHECK(strstr(out, "lobby_leave") && w500_num(a, "joined") == 0 && w500_num(a, "links") == 0,
+          "W728: ohne jeden Spielstrom nach 21 s -> lobby_leave, Platz frei (Freigabe-Regel bleibt)");
+    loctun_diag(G.tun, a, sizeof a);
+    CHECK(strstr(a, " left=no_game_link/") != NULL, "W728: F11-Netzzeile nennt den eigenen Abgang (left=no_game_link/<s>)");
+    locnet_shutdown(&G);
+}
+
 /* W520 HOSTMIG: lobby_state (host_migration, auto_host, suggest, Host) und host_changed -> Ereignis fuer das Spiel genau
  * einmal, Namen bereinigt, ungueltige Zeilen ohne Wirkung; lobby_closed loescht den Zustand. */
 static void t_hostmig(void)
@@ -6276,6 +6767,10 @@ static void t_netrep(void)
     loctun_netrep_test(t, 8, 0, 2, 0, NULL, out, sizeof out); /* W519: im Match 2 Luecken < 5 s, 1 Luecke 15-30 s */
     loctun_netrep_test(t, 8, 2, 1, 0, NULL, out, sizeof out);
     loctun_netrep_test(t, 9, 1, 1, 0, NULL, out, sizeof out); /* ... davon 1 gehalten und fortgesetzt */
+    loctun_netrep_test(t, 24, 0, 2, 0, NULL, out, sizeof out); /* W707: 2 Luecken in der Mission (< 5 s) ... */
+    loctun_netrep_test(t, 24, 4, 1, 0, NULL, out, sizeof out); /* ... eine davon mit stiller Leitung */
+    loctun_netrep_test(t, 24, 1, 1, 0, NULL, out, sizeof out); /* ... und eine ueber den Missionsbeginn (Laden) */
+    loctun_netrep_test(t, 25, 2, 7, 3, NULL, out, sizeof out); /* W707: Leitung 2 Aussetzer, 7 s schlecht, 3 s unruhig */
     loctun_netrep_test(t, 2, 30000, 0, 0, NULL, out, sizeof out);
     loctun_netrep_test(t, 1, 0, 400, 1, NULL, out, sizeof out);
     k = loctun_netrep_test(t, 2, 1500, 0, 0, NULL, out, sizeof out);
@@ -6285,11 +6780,15 @@ static void t_netrep(void)
           "W496: Match-Bericht (Ende desync, Rollbacks/s, Neuverbindungen) ohne Namen/Adressen");
     CHECK(strstr(out, "\"sgh\":[2,0,1,0,0],\"sh\":1,\"sho\":1,\"shc\":0") != NULL,
           "W519: Match-Bericht mit Luecken nach Laenge und gehaltenen Stillstaenden (Differenz seit Matchbeginn)");
+    CHECK(strstr(out, "\"sgp\":[2,1,0,0,1,0],\"sgm\":[2,0,0,0,0]") != NULL && strstr(out, "\"lq\":[2,2,7,3]") != NULL &&
+              !nr_private(out) && strlen(out) < 1000,
+          "W707: Match-Bericht mit Luecken nach Phase/Ursache, Mission-Luecken nach Laenge und Leitung (Zahlen)");
     CHECK(strstr(out, "\"psw\":0") && strstr(out, "\"d6\":0") && strstr(out, "\"plb\":0") && strstr(out, "\"plh\":0") &&
               strstr(out, "\"plc\":0"),
           "W521: Match-Bericht traegt Wegwechsel, IPv6-Wege und Trennungsgruende (Zahlen)");
     loctun_netrep_test(t, 8, 4, 1, 0, NULL, out, sizeof out); /* W519: nach dem Match noch eine Luecke >= 60 s (Lobby) */
     loctun_netrep_test(t, 9, 1, 0, 1, NULL, out, sizeof out);
+    loctun_netrep_test(t, 24, 2, 1, 0, NULL, out, sizeof out); /* W707: ... ausserhalb der Mission */
     /* W521 (#118): Host schliesst die Lobby im Match -> "host_left" statt "peer_lost" (vorher gewann peer_lost) */
     loctun_netrep_test(t, 1, 1, 400, 1, NULL, out, sizeof out);
     loctun_netrep_test(t, 2, 1500, 0, 0, NULL, out, sizeof out);
@@ -6327,6 +6826,8 @@ static void t_netrep(void)
           "W496: Lobby verlassen -> Lobby-Bericht");
     CHECK(strstr(out, "\"sgh\":[2,0,1,0,1],\"sh\":2,\"sho\":1,\"shc\":1") != NULL,
           "W519: Lobby-Bericht zaehlt Luecken seit Lobbybeginn (Match eingeschlossen)");
+    CHECK(strstr(out, "\"sgp\":[2,1,1,0,1,0],\"sgm\":[2,0,0,0,0]") != NULL && !strstr(out, "\"lq\":"),
+          "W707: Lobby-Bericht mit Luecken nach Phase seit Lobbybeginn, Leitung nur im Match-Bericht");
     /* Trennung -> Bericht disconnect in der Warteschlange (offline), beim naechsten welcome gesendet */
     loctun_netrep_test(t, 4, 0, 0, 0, "timeout", out, sizeof out);
     k = loctun_netrep_test(t, 6, 0, 0, 0, NULL, line, sizeof line);
@@ -6390,6 +6891,439 @@ static void t_netrep(void)
     RemoveDirectoryA(dir);
 }
 
+/* W726 NET-INDICATOR: Regeln des Netz-Hinweises (Schwellen, Hysterese, Mindestdauer, Zuordnung, Ausblenden) */
+typedef struct {
+    int seen, kind, who, value, max_lines;
+    uint32_t id;
+    float alpha_min;
+} w726_obs;
+
+static void w726_peer(lnw_peer_in *p, uint32_t id, int rtt, int loss_pm, int rx_age)
+{
+    memset(p, 0, sizeof *p);
+    p->id = id;
+    p->up = 1;
+    p->rtt_ms = rtt;
+    p->jit_ms = 5;
+    p->loss_pm = loss_pm;
+    p->rx_age_ms = rx_age;
+}
+
+/* Zeitraum [t0, t1) in Schritten von 250 ms abtasten; erste Meldung (Art/wer/id/Wert) und groesste Zeilenzahl merken */
+static void w726_run(lnw_state *st, lnw_in *in, unsigned t0, unsigned t1, w726_obs *o)
+{
+    unsigned t;
+    lnw_msg m[LNW_LINES];
+    memset(o, 0, sizeof *o);
+    o->alpha_min = 2.0f;
+    for (t = t0; t < t1; t += 250) {
+        int n, j;
+        in->now_ms = t;
+        n = lnw_step(st, in, m, LNW_LINES);
+        if (n > o->max_lines) o->max_lines = n;
+        for (j = 0; j < n; j++)
+            if (m[j].alpha < o->alpha_min) o->alpha_min = m[j].alpha;
+        if (n > 0 && !o->seen) {
+            o->seen = 1;
+            o->kind = m[0].kind;
+            o->who = m[0].who;
+            o->id = m[0].id;
+            o->value = m[0].value;
+        }
+    }
+}
+
+static int w726_now(lnw_state *st, lnw_in *in, unsigned t, lnw_msg *m)
+{
+    in->now_ms = t;
+    return lnw_step(st, in, m, LNW_LINES);
+}
+
+static void w726_netwarn_unit_tests(void)
+{
+    lnw_state st;
+    lnw_in in;
+    lnw_msg m[LNW_LINES];
+    w726_obs o;
+    int n, k, i;
+    unsigned t;
+    const uint32_t A = 0x0A00007Fu, B = 0x0B00007Fu, C = 0x0C00007Fu, D = 0x0D00007Fu, E = 0x0E00007Fu;
+
+    /* 1. Gegenprobe: gute Leitung (2 Mitspieler, 80/120 ms, kein Verlust, Pakete alle 50 ms) - nie sichtbar */
+    lnw_reset(&st);
+    memset(&in, 0, sizeof in);
+    in.npeer = 2;
+    in.in_match = 1;
+    w726_peer(&in.p[0], A, 80, 0, 50);
+    w726_peer(&in.p[1], B, 120, 3, 60);
+    w726_run(&st, &in, 1000, 121000, &o);
+    CHECK(!o.seen, "W726: gute Leitung 2 min - kein Hinweis");
+    /* auch 280 ms (weltweit gut spielbar) und 1-2 % Verlust bleiben unsichtbar */
+    in.p[0].rtt_ms = 280;
+    in.p[1].loss_pm = 15;
+    w726_run(&st, &in, 121000, 241000, &o);
+    CHECK(!o.seen, "W726: 280 ms und 1,5 % Verlust - kein Hinweis (Ping erst ab 300 ms)");
+
+    /* 2. hoher Ping: ab 300 ms erst nach 5 s, einmal 6 s, dann trotz 320 ms nie wieder; nur ein Mitspieler = neutral */
+    lnw_reset(&st);
+    memset(&in, 0, sizeof in);
+    in.npeer = 1;
+    w726_peer(&in.p[0], A, 320, 0, 50);
+    w726_run(&st, &in, 1000, 5750, &o);
+    CHECK(!o.seen, "W726 Ping: unter 5 s am Stueck unsichtbar");
+    w726_run(&st, &in, 6000, 6500, &o);
+    CHECKF(o.seen && o.kind == LNW_K_PING && o.who == LNW_WHO_ANON && o.value == 320,
+           "W726 Ping: nach 5 s sichtbar, neutral (ein Mitspieler: Seite nicht belegbar), 320 ms (seen %d kind %d who %d v %d)",
+           o.seen, o.kind, o.who, o.value);
+    n = w726_now(&st, &in, 11500, m);
+    CHECK(n == 1 && m[0].alpha > 0.99f, "W726 Ping: nach 5,5 s noch voll sichtbar");
+    w726_run(&st, &in, 11750, 13500, &o);
+    w726_run(&st, &in, 13500, 200000, &o);
+    CHECK(!o.seen, "W726 Ping: nach einmal ~6 s weg und bleibt weg (kein erneutes Einblenden bei anhaltend 320 ms)");
+    /* kurz unter 270 und wieder hoch: Pause 3 min - kein erneutes Einblenden im Sekundentakt */
+    in.p[0].rtt_ms = 200;
+    w726_run(&st, &in, 200000, 204000, &o);
+    in.p[0].rtt_ms = 330;
+    w726_run(&st, &in, 204000, 260000, &o);
+    CHECK(!o.seen, "W726 Ping: erneut hoch binnen 3 min - kein zweites Einblenden");
+    in.p[0].rtt_ms = 200;
+    w726_run(&st, &in, 260000, 390000, &o);
+    in.p[0].rtt_ms = 330;
+    w726_run(&st, &in, 390000, 400000, &o);
+    CHECK(o.seen && o.kind == LNW_K_PING && o.value == 330, "W726 Ping: nach der Pause wieder einmal sichtbar");
+    /* Schwanken um 300 (290/310 je Sekunde) - nie 5 s am Stueck -> nie sichtbar */
+    lnw_reset(&st);
+    for (t = 1000; t < 60000; t += 250) {
+        in.p[0].rtt_ms = ((t / 1000) & 1) ? 310 : 290;
+        in.now_ms = t;
+        n = lnw_step(&st, &in, m, LNW_LINES);
+        if (n) break;
+    }
+    CHECK(t >= 60000, "W726 Ping: Schwanken um 300 ms - kein Flackern");
+    /* zwei Mitspieler: nur A hoch -> A mit Namen; beide hoch -> eigene Verbindung */
+    lnw_reset(&st);
+    memset(&in, 0, sizeof in);
+    in.npeer = 2;
+    w726_peer(&in.p[0], A, 340, 0, 50);
+    w726_peer(&in.p[1], B, 90, 0, 50);
+    w726_run(&st, &in, 1000, 7000, &o);
+    CHECK(o.seen && o.kind == LNW_K_PING && o.who == LNW_WHO_PEER && o.id == A, "W726 Ping: nur A hoch -> A mit Namen");
+    lnw_reset(&st);
+    in.p[1].rtt_ms = 310;
+    w726_run(&st, &in, 1000, 7000, &o);
+    CHECK(o.seen && o.kind == LNW_K_PING && o.who == LNW_WHO_SELF && o.value == 340,
+          "W726 Ping: alle Mitspieler hoch -> eigene Verbindung (hoechster Wert)");
+
+    /* 3. Paketverlust: 8 % unter 3 s unsichtbar, danach mit Namen einmal 8 s (das Spiel laeuft meist weiter - bremst es,
+     *    meldet das "slowing"); Hysterese 2..5 %, danach 2 min Pause */
+    lnw_reset(&st);
+    memset(&in, 0, sizeof in);
+    in.npeer = 2;
+    w726_peer(&in.p[0], A, 90, 80, 50);
+    w726_peer(&in.p[1], B, 90, 0, 50);
+    w726_run(&st, &in, 1000, 3750, &o);
+    CHECK(!o.seen, "W726 Verlust: unter 3 s unsichtbar");
+    w726_run(&st, &in, 4000, 4500, &o);
+    CHECKF(o.seen && o.kind == LNW_K_LOSS && o.who == LNW_WHO_PEER && o.id == A && o.value == 8,
+           "W726 Verlust: ab 3 s 'A: packet loss (8 %%)' (kind %d who %d v %d)", o.kind, o.who, o.value);
+    n = w726_now(&st, &in, 11500, m);
+    CHECK(n == 1 && m[0].kind == LNW_K_LOSS && m[0].alpha > 0.99f, "W726 Verlust: nach 7,5 s noch voll sichtbar");
+    w726_run(&st, &in, 11750, 13500, &o);
+    in.p[0].loss_pm = 30; /* zwischen den Schwellen: Lage haelt, keine neue Einblendung */
+    w726_run(&st, &in, 13500, 40000, &o);
+    CHECK(!o.seen, "W726 Verlust: einmal ~8 s, danach weg trotz anhaltendem Verlust (Hysterese haelt die Lage)");
+    in.p[0].loss_pm = 5; /* Lage endet nach 5 s, 2 min Pause */
+    w726_run(&st, &in, 40000, 50000, &o);
+    in.p[0].loss_pm = 80;
+    w726_run(&st, &in, 50000, 150000, &o);
+    CHECK(!o.seen, "W726 Verlust: erneut binnen 2 min - kein zweites Einblenden");
+    in.p[0].loss_pm = 5;
+    w726_run(&st, &in, 150000, 300000, &o);
+    in.p[0].loss_pm = 80;
+    w726_run(&st, &in, 300000, 305000, &o);
+    CHECK(o.seen && o.kind == LNW_K_LOSS, "W726 Verlust: nach der Pause wieder einmal sichtbar");
+    /* flackernder Verlust (6 % / 0 % je Sekunde) - nie sichtbar */
+    lnw_reset(&st);
+    for (t = 1000; t < 60000; t += 250) {
+        in.p[0].loss_pm = ((t / 1000) & 1) ? 60 : 0;
+        in.now_ms = t;
+        if (lnw_step(&st, &in, m, LNW_LINES)) break;
+    }
+    CHECK(t >= 60000, "W726 Verlust: kurz an/aus - kein Flackern");
+
+    /* 4. Unruhe: ein Aussetzer 1,5 s unsichtbar; zwei binnen 20 s bzw. einer >= 2 s -> unruhig */
+    lnw_reset(&st);
+    memset(&in, 0, sizeof in);
+    in.npeer = 2;
+    w726_peer(&in.p[0], A, 90, 0, 50);
+    w726_peer(&in.p[1], B, 90, 0, 50);
+    for (t = 1000; t < 40000; t += 250) {
+        in.p[0].rx_age_ms = (t >= 10000 && t < 11500) ? (int)(t - 10000) : 50;
+        in.now_ms = t;
+        if (lnw_step(&st, &in, m, LNW_LINES)) break;
+    }
+    CHECK(t >= 40000, "W726 Unruhe: ein Aussetzer 1,5 s - unsichtbar (kurzer Ruckler)");
+    for (k = 0, t = 40000; t < 52000; t += 250) {
+        in.p[0].rx_age_ms = ((t >= 41000 && t < 42250) || (t >= 48000 && t < 49250)) ? (int)(t - (t < 45000 ? 41000 : 48000)) : 50;
+        in.now_ms = t;
+        n = lnw_step(&st, &in, m, LNW_LINES);
+        if (n && !k) k = (int)t;
+    }
+    CHECKF(k >= 49250 && k < 50000 && n == 1 && m[0].kind == LNW_K_UNSTABLE && m[0].who == LNW_WHO_PEER && m[0].id == A,
+           "W726 Unruhe: zweiter Aussetzer binnen 20 s -> 'A: connection unstable' (ab %d)", k);
+    in.p[0].rx_age_ms = 50;
+    w726_run(&st, &in, 52000, 58000, &o);
+    CHECK(o.seen, "W726 Unruhe: haelt 10 s nach dem letzten Aussetzer");
+    w726_run(&st, &in, 58000, 61000, &o);
+    w726_run(&st, &in, 61000, 70000, &o);
+    CHECK(!o.seen, "W726 Unruhe: danach weg");
+    lnw_reset(&st);
+    for (k = 0, t = 1000; t < 10000; t += 250) {
+        in.p[1].rx_age_ms = (t >= 3000 && t < 5500) ? (int)(t - 3000) : 50;
+        in.now_ms = t;
+        n = lnw_step(&st, &in, m, LNW_LINES);
+        if (n && !k) k = (int)t;
+    }
+    CHECK(k == 5500 && m[0].kind == LNW_K_UNSTABLE && m[0].id == B, "W726 Unruhe: ein Aussetzer 2,5 s reicht (B)");
+
+    /* 5. bremst das Match: Wartezeit auf A in 3 von 5 Sekunden -> A; einzelner Ruckler unsichtbar; ausserhalb des
+     *    Matches nie; Wartezeit auf alle -> eigene Seite; ein Mitspieler -> mit Namen (seine Eingaben fehlen) */
+    lnw_reset(&st);
+    memset(&in, 0, sizeof in);
+    in.npeer = 2;
+    in.in_match = 1;
+    w726_peer(&in.p[0], A, 90, 0, 50);
+    w726_peer(&in.p[1], B, 90, 0, 50);
+    for (t = 1000; t < 30000; t += 250) {
+        if (t == 10000) in.p[0].slow_ms += 800; /* ein Ruckler 0,8 s */
+        in.now_ms = t;
+        if (lnw_step(&st, &in, m, LNW_LINES)) break;
+    }
+    CHECK(t >= 30000, "W726 Bremse: ein einzelner Ruckler (0,8 s) - unsichtbar");
+    for (k = 0, t = 30000; t < 40000; t += 250) {
+        in.p[0].slow_ms += 40; /* 160 ms Wartezeit je Sekunde */
+        in.now_ms = t;
+        n = lnw_step(&st, &in, m, LNW_LINES);
+        if (n && !k) k = (int)t;
+    }
+    CHECKF(k >= 32000 && k <= 34000 && n == 1 && m[0].kind == LNW_K_SLOW && m[0].who == LNW_WHO_PEER && m[0].id == A,
+           "W726 Bremse: ~160 ms/s Wartezeit auf A -> 'A: slowing the match' nach ~3 s (ab %d)", k);
+    w726_run(&st, &in, 40000, 45000, &o);
+    CHECK(o.seen && o.kind == LNW_K_SLOW, "W726 Bremse: haelt nach dem Ende noch bis 5 s ohne Wartezeit");
+    w726_run(&st, &in, 45000, 48000, &o);
+    w726_run(&st, &in, 48000, 52000, &o);
+    CHECK(!o.seen, "W726 Bremse: danach weg");
+    in.in_match = 0;
+    for (t = 52000; t < 70000; t += 250) {
+        in.p[0].slow_ms += 60;
+        in.now_ms = t;
+        if (lnw_step(&st, &in, m, LNW_LINES)) break;
+    }
+    CHECK(t >= 70000, "W726 Bremse: ausserhalb des Matches nie");
+    in.in_match = 1;
+    lnw_reset(&st);
+    for (t = 1000; t < 8000; t += 250) {
+        in.self_slow_ms += 50;
+        in.now_ms = t;
+        n = lnw_step(&st, &in, m, LNW_LINES);
+    }
+    CHECK(n == 1 && m[0].kind == LNW_K_SLOW && m[0].who == LNW_WHO_SELF, "W726 Bremse: Eingaben aller fehlen -> eigene Seite");
+    lnw_reset(&st);
+    in.npeer = 1;
+    for (t = 1000; t < 8000; t += 250) {
+        in.p[0].slow_ms += 50;
+        in.now_ms = t;
+        n = lnw_step(&st, &in, m, LNW_LINES);
+    }
+    CHECK(n == 1 && m[0].kind == LNW_K_SLOW && m[0].who == LNW_WHO_PEER && m[0].id == A,
+          "W726 Bremse: ein Mitspieler, Leitung lief - mit Namen (seine Eingaben kamen spaet, belegt)");
+    lnw_reset(&st);
+    for (t = 1000; t < 8000; t += 250) {
+        in.p[0].slow_ms += 50;
+        if ((t % 1000) == 0) in.p[0].rx_gaps++; /* Leitung in jeder Sekunde kurz still */
+        in.now_ms = t;
+        n = lnw_step(&st, &in, m, LNW_LINES);
+    }
+    CHECK(n == 1 && m[0].kind == LNW_K_SLOW && m[0].who == LNW_WHO_ANON,
+          "W726 Bremse: ein Mitspieler, Leitung still - neutral (eigene oder seine Seite nicht belegbar)");
+    for (k = 0; t < 14000; t += 250) { /* Labor T6: Nachlauf ohne Luecken - dieselbe Episode bleibt neutral */
+        in.p[0].slow_ms += 30;
+        in.now_ms = t;
+        n = lnw_step(&st, &in, m, LNW_LINES);
+        for (i = 0; i < n; i++) k |= m[i].kind == LNW_K_SLOW && m[i].who == LNW_WHO_PEER;
+    }
+    CHECK(!k, "W726 Bremse: Episode mit stiller Leitung bleibt bis zu ihrem Ende neutral (kein Wechsel auf einen Namen)");
+    in.npeer = 2;
+    lnw_reset(&st);
+    for (t = 1000; t < 8000; t += 250) {
+        in.p[0].slow_ms += 50;
+        if ((t % 1000) == 0) in.p[0].rx_gaps++;
+        in.now_ms = t;
+        n = lnw_step(&st, &in, m, LNW_LINES);
+    }
+    CHECK(n == 1 && m[0].kind == LNW_K_SLOW && m[0].who == LNW_WHO_PEER && m[0].id == A,
+          "W726 Bremse: zwei Mitspieler, nur A still - A mit Namen (B lief, eigene Seite ok)");
+    /* Labor S5: Leitung von A je Sekunde 350 ms still; der Transport liefert A's Rahmen danach gebuendelt, der knappste
+     * Ring ist dann B (B wartete ebenfalls auf A) - die stille Leitung entscheidet: A, nie B */
+    lnw_reset(&st);
+    in.p[0].slow_ms = in.p[1].slow_ms = 0;
+    in.p[0].rx_gaps = in.p[1].rx_gaps = 0;
+    in.stall_ms = 0;
+    for (k = 0, t = 1000; t < 9000; t += 250) {
+        in.stall_ms += 90;
+        in.p[1].slow_ms += 90;                       /* Ring-Zuordnung zeigt auf B */
+        in.p[0].loss_pm = 90;                        /* Schaetzer zaehlt die Pakete der kurzen Aussetzer mit */
+        if ((t % 1000) == 0) in.p[0].rx_gaps++;      /* nur A's Leitung war still */
+        in.now_ms = t;
+        n = lnw_step(&st, &in, m, LNW_LINES);
+        for (i = 0; i < n; i++) k |= (m[i].kind == LNW_K_SLOW && m[i].id == B ? 2 : 0) | (m[i].kind == LNW_K_LOSS ? 4 : 0);
+    }
+    CHECK(!(k & 4), "W726 Bremse: Verlust-Artefakt der kurzen Aussetzer wird nicht gemeldet");
+    in.p[0].loss_pm = 0;
+    CHECKF(n == 1 && m[0].kind == LNW_K_SLOW && m[0].who == LNW_WHO_PEER && m[0].id == A && !(k & 2),
+           "W726 Bremse: stille Leitung entscheidet vor dem Ring - A, nie B (n %d id %08X)", n, n ? m[0].id : 0u);
+    /* Labor U7 (Sicht des Verursachers): Leitung zu A und B still -> "Your connection"; danach Rest-Wartezeit nur ueber A's
+     * Ring - die eigene Episode darf beim Abklingen nicht auf A uebergehen */
+    lnw_reset(&st);
+    in.p[0].loss_pm = 0;
+    for (k = 0, t = 1000; t < 20000; t += 250) {
+        in.stall_ms += 60;
+        if (t < 8000) {
+            if ((t % 1000) == 0) in.p[0].rx_gaps++, in.p[1].rx_gaps++;
+        } else {
+            in.p[0].slow_ms += 30; /* Rest: knappster Ring A, Leitung laeuft */
+        }
+        in.now_ms = t;
+        n = lnw_step(&st, &in, m, LNW_LINES);
+        for (i = 0; i < n; i++) k |= (m[i].kind == LNW_K_SLOW && m[i].who == LNW_WHO_SELF ? 1 : 0) |
+                                    (m[i].kind == LNW_K_SLOW && m[i].who == LNW_WHO_PEER ? 2 : 0);
+    }
+    CHECKF(k == 1, "W726 Bremse: eigene Episode ('Your connection') geht beim Abklingen nicht auf einen Mitspieler ueber (%d)", k);
+    in.stall_ms = 0;
+
+    /* 6. Verbindung weg (W519-Halten): ab 4 s mit Restzeit, "ist zurueck" 4 s; alle still -> eigene Verbindung allein */
+    lnw_reset(&st);
+    memset(&in, 0, sizeof in);
+    in.npeer = 2;
+    in.in_match = 1;
+    w726_peer(&in.p[0], A, 90, 0, 50);
+    w726_peer(&in.p[1], B, 90, 0, 50);
+    in.hold_active = 1;
+    in.hold_tracked = 2;
+    in.hold_id = A;
+    in.hold_silent_ms = 3500;
+    in.hold_left_ms = 56500;
+    n = w726_now(&st, &in, 1000, m);
+    CHECK(n == 0, "W726 weg: 3,5 s still - noch kein Hinweis");
+    in.hold_silent_ms = 4200;
+    in.hold_left_ms = 55800;
+    n = w726_now(&st, &in, 1700, m);
+    CHECK(n == 1 && m[0].kind == LNW_K_LOST && m[0].who == LNW_WHO_PEER && m[0].id == A && m[0].value == 56 &&
+              m[0].alpha < 0.5f,
+          "W726 weg: ab 4 s 'A: connection lost - waiting (56 s)', blendet ein");
+    in.hold_silent_ms = 12000;
+    in.hold_left_ms = 48000;
+    n = w726_now(&st, &in, 9500, m);
+    CHECK(n == 1 && m[0].value == 48 && m[0].alpha > 0.99f, "W726 weg: Restzeit zaehlt herunter");
+    in.hold_active = 0;
+    in.back_id = A;
+    n = w726_now(&st, &in, 9750, m);
+    in.back_id = 0;
+    CHECK(n == 1 && m[0].kind == LNW_K_BACK && m[0].id == A, "W726 weg: Fortsetzung -> 'A is back' (gleiche Zeile)");
+    w726_run(&st, &in, 10000, 13500, &o);
+    CHECK(o.seen && o.kind == LNW_K_BACK, "W726 weg: 'is back' steht ~4 s");
+    w726_run(&st, &in, 13500, 15000, &o);
+    n = w726_now(&st, &in, 15000, m);
+    CHECK(n == 0, "W726 weg: danach weg");
+    /* Ablauf nach einem echten Ausfall (Transport hoert A 12 s nicht): "weg" -> "ist zurueck" 4 s, danach weder "unruhig"
+     * (derselbe Aussetzer) noch "Verlust" (Schaetzer zaehlt die Pakete des Aussetzers: 30 % fuer 25 s) */
+    lnw_reset(&st);
+    in.hold_active = 0;
+    in.back_id = 0;
+    in.p[0].loss_pm = 0;
+    w726_run(&st, &in, 1000, 5000, &o);
+    for (k = 0, t = 5000; t < 17000; t += 250) {
+        in.p[0].rx_age_ms = (int)(t - 5000);
+        in.hold_active = t >= 6000 ? 1 : 0;
+        in.hold_silent_ms = (int)(t - 5000);
+        in.hold_left_ms = 60000 - (int)(t - 5000);
+        in.now_ms = t;
+        n = lnw_step(&st, &in, m, LNW_LINES);
+        if (n && m[0].kind == LNW_K_LOST && !k) k = (int)t;
+    }
+    CHECK(k == 9000, "W726 weg: Ausfall ab 4 s Stille gemeldet");
+    in.hold_active = 0;
+    in.hold_silent_ms = 0;
+    in.p[0].rx_age_ms = 50;
+    in.p[0].loss_pm = 300;
+    in.back_id = A;
+    n = w726_now(&st, &in, 17000, m);
+    in.back_id = 0;
+    CHECK(n == 1 && m[0].kind == LNW_K_BACK && m[0].id == A, "W726 weg: danach 'A is back'");
+    n = w726_now(&st, &in, 20500, m);
+    CHECK(n == 1 && m[0].kind == LNW_K_BACK, "W726 weg: 'is back' behaelt seine 4 s (nicht von 'unruhig'/'Verlust' ueberschrieben)");
+    w726_run(&st, &in, 20750, 22500, &o);
+    w726_run(&st, &in, 22500, 42000, &o);
+    CHECKF(!o.seen, "W726 weg: kein 'unruhig'/'Verlust' aus demselben Ausfall (gesehen Art %d)", o.kind);
+    in.p[0].loss_pm = 10;
+    w726_run(&st, &in, 42000, 60000, &o);
+    CHECK(!o.seen, "W726 weg: Verlust-Schaetzer klingt ab - nichts");
+    /* alle still + gleichzeitig Verlust bei B: nur "Your connection: lost" */
+    lnw_reset(&st);
+    in.p[1].loss_pm = 90;
+    w726_run(&st, &in, 1000, 6000, &o);
+    in.hold_active = 2;
+    in.hold_tracked = 2;
+    in.hold_silent_ms = 5000;
+    in.hold_left_ms = 55000;
+    w726_run(&st, &in, 6000, 7250, &o);
+    n = w726_now(&st, &in, 7250, m);
+    CHECK(n == 1 && m[0].kind == LNW_K_LOST && m[0].who == LNW_WHO_SELF, "W726 weg: alle still -> nur 'Your connection: lost'");
+
+    /* 7. hoechstens 3 Zeilen, Vorrang Bremse > Verlust > Unruhe > Ping */
+    lnw_reset(&st);
+    memset(&in, 0, sizeof in);
+    in.npeer = 5;
+    in.in_match = 1;
+    w726_peer(&in.p[0], A, 90, 70, 50);
+    w726_peer(&in.p[1], B, 90, 90, 50);
+    w726_peer(&in.p[2], C, 350, 0, 50);
+    w726_peer(&in.p[3], D, 90, 60, 50);
+    w726_peer(&in.p[4], E, 90, 0, 50);
+    for (t = 1000; t < 8000; t += 250) {
+        in.p[2].slow_ms += 50;
+        in.now_ms = t;
+        n = lnw_step(&st, &in, m, LNW_LINES);
+    }
+    CHECKF(n == 3 && m[0].kind == LNW_K_SLOW && m[0].id == C && m[1].kind == LNW_K_LOSS && m[2].kind == LNW_K_LOSS,
+           "W726: hoechstens 3 Zeilen, Bremse vor Verlust (n %d k0 %d k1 %d)", n, n > 0 ? m[0].kind : -1, n > 1 ? m[1].kind : -1);
+
+    /* 8. Lockstep-Zuordnung: knappster Mitspieler-Ring nach einem Stau; Gleichstand aller = eigene Seite */
+    {
+        lnw_blame b;
+        uint32_t bl;
+        int all, q[4] = { 6, 1, 3, 3 };
+        unsigned ms;
+        memset(&b, 0, sizeof b);
+        lnw_blame_step(&b, 1000, 100, 50, q, 4, 0xFu, 0, 50, &bl, &all);
+        ms = lnw_blame_step(&b, 1050, 101, 50, q, 4, 0xFu, 0, 50, &bl, &all);
+        CHECK(ms == 0 && bl == 0, "W726 Zuordnung: kein Stau - nichts zugeschrieben");
+        ms = lnw_blame_step(&b, 1350, 102, 56, q, 4, 0xFu, 0, 50, &bl, &all);
+        CHECKF(ms == 250 && bl == 2u && !all, "W726 Zuordnung: Stau 300 ms -> 250 ms an Platz 1 (knappster Ring) (%u, %X)", ms, bl);
+        q[1] = 3;
+        ms = lnw_blame_step(&b, 1700, 103, 60, q, 4, 0xFu, 0, 50, &bl, &all);
+        CHECK(ms == 300 && bl == 0 && all == 1, "W726 Zuordnung: alle Mitspieler-Ringe gleich knapp -> eigene Seite");
+        q[1] = 1;
+        ms = lnw_blame_step(&b, 1800, 104, 61, q, 4, 0xBu, 0, 50, &bl, &all);
+        CHECK(ms == 50 && bl == 2u, "W726 Zuordnung: Platz ausserhalb der Aktiv-Maske zaehlt nicht");
+        ms = lnw_blame_step(&b, 900, 10, 0, q, 4, 0xFu, 0, 50, &bl, &all);
+        CHECK(ms == 0, "W726 Zuordnung: neue Mission (Tick kleiner) beginnt neu");
+        ms = lnw_blame_step(&b, 9000, 11, 5, q, 2, 0x3u, 0, 50, &bl, &all);
+        CHECK(ms == 5000 && bl == 2u, "W726 Zuordnung: Wartezeit gedeckelt (Laden/Pause), ein Mitspieler = er");
+    }
+    printf("W726 NET-INDICATOR: Regeln geprueft\n");
+}
+
 int main(int argc, char **argv)
 {
     locnet A, B, C, X1, X2;
@@ -6409,6 +7343,7 @@ int main(int argc, char **argv)
             w454_lan_unit_tests(); /* W454: LAN-Kern (Vektoren, Fuzz) */
             w519_hold_unit_tests(); /* W519 STALLHOLD */
             w555_solo_unit_tests(); /* W555 SOLO-MODE */
+            w726_netwarn_unit_tests(); /* W726 NET-INDICATOR */
             vector_tests(argv[i + 1], 1);
             printf("loc_net_selftest --vectors: %d/%d OK\n", s_ok, s_n);
             return s_ok == s_n ? 0 : 1;
@@ -6492,6 +7427,7 @@ int main(int argc, char **argv)
     t_netrep(); /* W496 NET-TELEMETRY */
     t_hostmig(); /* W520 HOSTMIG */
     t_hostmig_live(); /* W655 HOSTMIG-CAMP: Host-Wechsel in Xbox-Live-Lobbys */
+    t_startdrop();    /* W728 LOC-STARTDROP (#225): Host-Abgang kurz nach dem Start trennt kein Mitglied mehr */
     t_hostmig_prog(); /* W520: Neuaufbau-Ablaeufe */
     t_hostmig_mem(); /* W540 HOSTMIG-MEM: Treiber im Lobby-Verteiler */
 
@@ -6735,13 +7671,18 @@ int main(int argc, char **argv)
 
     route_unit_tests(); /* W395 */
     w420_rule_tests(); /* W420 LOC-CLIPDUMP: Match-Regel */
+    w668_roster_tests(); /* W668 BOT-NEXT: Bot-Liste des Hosts */
+    w705_roster_tests(); /* W705 BOT-VTPICK: Einzel-VT/Preset, SBBT v2 */
     w440_las_tests();  /* W440 LOC-LOBBY-MODES: Durchsetzungsregel */
     w443_llv_tests();  /* W443 LOC-LOBBY-LIST: Zuordnung Zeile <-> Lobby */
     w541_unit_tests(); /* W541 MENU-WIDGET */
     w454_lan_unit_tests(); /* W454 LOC-LAN-MODE: LAN-Kern */
     w519_hold_unit_tests(); /* W519 STALLHOLD: Stillstand im Spielstrom halten */
     w555_solo_unit_tests(); /* W555 SOLO-MODE */
+    w726_netwarn_unit_tests(); /* W726 NET-INDICATOR */
     pause_net_tests(); /* W357 */
+    w724_ray_tests(); /* W724 LOC-GUARDPAGE */
+    w740_vis_tests(); /* W740 LOC-RASTER-GUARD */
     printf("loc_net_selftest: %d/%d OK\n", s_ok, s_n);
     return s_ok == s_n ? 0 : 1;
 }

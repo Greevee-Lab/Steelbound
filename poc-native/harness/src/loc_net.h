@@ -35,8 +35,16 @@ typedef struct loc_net_hud {
     char route_name[24];           /* "direct" bzw. Relayname, leer = unbekannt */
     int nalt, nswitch;
     struct { char name[24]; int rtt, state, active; } alt[4]; /* rtt < 0 = keine Antwort; state 0 aus, 1 ?, 2 gut */
+    /* W707 NET-POLISH: Leitungsqualitaet (loctun_lq) und Luecken im Spielstrom dieser Mission (nur eigener Transport) */
+    int lq_grade;                  /* -1 unbekannt, LNQ_GOOD/UNSTABLE/POOR */
+    unsigned lq_out_n, lq_out_max_ms, lq_poor_s, lq_mis_s;
+    int lq_since_out_ms;
 } loc_net_hud;
 int loc_net_hud_read(loc_net_hud *o);
+/* W726 NET-INDICATOR: Messwerte je Mitspieler fuer den Netz-Hinweis (Spiel-Thread, nur lesend); names[i] = Pilotname zu
+ * o->p[i] (UTF-8, leer ohne Treffpunkt). 0 = kein eigener Transport (keine Zuordnung moeglich). */
+struct lnw_in;
+int loc_net_warn_sample(struct lnw_in *o, char names[][24], int cap);
 /* W440 LOC-LOBBY-MODES (loc_assist.h): wirksamer Spielmodus des laufenden Spiels (LAS_FREE in SB bzw. LoC ohne Netz,
  * LAS_SIM, LAS_ARCADE), src = Quelle (LAS_SRC_*). Logzeile LOCMODE bei jedem Wechsel. */
 int loc_net_assist_mode(int *src);
@@ -46,6 +54,9 @@ int loc_assist_gate(int cfg_value);
 /* W357 LOC-PAUSE-NET: 1 = Mitspieler verbunden (eigener Transport mit Verbindung, eigener Lockstep-Rahmen oder
  * Empfang auf den Spiel-Sockets in den letzten SB_PN_HOLD_MS); nur lesend, je Bild vom Spiel-Thread (Overlay). */
 int loc_net_peer_live(void);
+/* W711 BOT-UX: 1 = LoC-Mission laeuft (sb_pn_match: Teilnehmermaske [0x306830] != 0, keine Replay-/Demo-Wiedergabe);
+ * nur lesend, je Bild vom Spiel-Thread (Overlay). Auch ohne LoC-Netz (Solo, allein mit Bots). */
+int loc_net_match_live(void);
 /* W447 LOC-NET-AUTO: GetTickCount des letzten eigenen Lockstep-Rahmens (0 = nie / kein LoC-Netz). */
 long loc_net_last34_ms(void);
 /* W447: offene Spiel-TCP-Stroeme (> 0 = Sitzung: Lobby oder Match). */

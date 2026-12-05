@@ -40,6 +40,7 @@ typedef struct {
     u32 drop_pending;
     long long lsum;
     u32 ln, kicked;
+    u32 stall_seen;        /* W707: Stau-Stand beim letzten Regler-Aufruf (Absacken des Vorlaufs nach Stau) */
     u32 log_set[6000];     /* Tick -> Satz, mit dem der Tick gerechnet wurde */
     uint8_t log_x[6000];   /* Tick -> Zusatzrahmen angewandt */
 } mcl;
@@ -47,6 +48,9 @@ typedef struct {
 typedef struct { int owd, jit, spike_t0, spike_t1, spike_ms, phase_b, rtt_meas, pb, per, per_len, per_ms, loss_pm; } mlink;
 /* pb = Takt B (ms, 0 = 50); W577: per/per_len/per_ms = alle per ms eine kurze Spitze (per_len ms lang +per_ms) */
 static int s_m_calm; /* W577: Modell mit loc_ls_calm=1 (add_eps 2 in 600 Ticks) */
+static int s_m_pb;   /* W707: Modell mit gemerkter gescheiterter Absenkung (pb_win 600) */
+static int s_m_sag;  /* W707: der Regler liest den eigenen Vorlauf im ersten Tick nach einem Stau eins zu niedrig (Spiel:
+                      * der eigene Satz des gestauten Ticks ist schon entnommen; Lauf T250 LOCLSTRACE "L=3 sd=1") */
 
 static u32 s_mr = 0x2468ACE1u;
 static int mrnd(int n)
@@ -129,6 +133,8 @@ static void m_pass(mcl *C, int me, mcl *O, const mlink *k, int now)
     C->tick++;
     in.tick = C->tick;
     in.stall_total = C->stall;
+    if (s_m_sag && C->stall != C->stall_seen && in.q[me] > 1) in.q[me]--; /* W707 */
+    C->stall_seen = C->stall;
     /* Rahmenbau (FUN_0001D010) */
     for (i = 0; i <= extra; i++) {
         u32 fl = 0;
@@ -148,7 +154,7 @@ static void m_pass(mcl *C, int me, mcl *O, const mlink *k, int now)
     }
 }
 
-typedef struct { double la, lb; u32 sa, sb, kicked, ticks, same, xa; } mres;
+typedef struct { double la, lb; u32 sa, sb, kicked, ticks, same, xa, drops, adds, pbf, lchg, fast, addst; } mres; /* W707: + Entscheidungen */
 
 static void m_run(const mlink *k, int new_a, int new_b, int ms, mres *r)
 {
@@ -168,6 +174,7 @@ static void m_run(const mlink *k, int new_a, int new_b, int ms, mres *r)
         A.cfg.ep_gap = B.cfg.ep_gap = 20;
         A.cfg.ep_span = B.cfg.ep_span = 40;
     }
+    if (s_m_pb) A.cfg.pb_win = B.cfg.pb_win = 600; /* W707 */
     lsarb_reset(&A.st, &A.cfg);
     lsarb_reset(&B.st, &B.cfg);
     delay0 = (k->owd < 100 ? 100 : k->owd) / 50; /* clamp(Ping = RTT/2, 100, 5000)/50 */
@@ -188,10 +195,103 @@ static void m_run(const mlink *k, int new_a, int new_b, int ms, mres *r)
     r->sb = B.stall;
     r->kicked = A.kicked || B.kicked;
     r->ticks = A.tick < B.tick ? A.tick : B.tick;
+    r->drops = A.st.n_drop + A.st.n_fast;
+    r->adds = A.st.n_add + A.st.n_add_rtt;
+    r->pbf = A.st.n_pb_fail;
+    r->fast = A.st.n_fast;
+    r->addst = A.st.n_add;
+    r->lchg = r->drops + r->adds;
     r->same = 1;
     for (i = 0; i < (int)r->ticks && i < 6000; i++) {
         if (A.log_set[i] != B.log_set[i] || A.log_x[i] != B.log_x[i]) { r->same = 0; break; }
         r->xa += A.log_x[i];
+    }
+}
+
+/* W707 NET-POLISH: gescheiterte Absenkung merken (Taktgeber, synthetische Folge) */
+static int t7_step(const lsarb_cfg *c, lsarb_st *st, lsarb_ovars *ov, u32 tick, int L, int r, u32 stall)
+{
+    lsarb_in in;
+    lsarb_out o;
+    memset(&in, 0, sizeof in);
+    in.npl = 2;
+    in.mask = 3u;
+    in.self = in.local = 0;
+    in.q[0] = L;
+    in.q[1] = r;
+    in.tick = tick;
+    in.stall_total = stall;
+    lsarb_tk_step(c, st, ov, &in, &o);
+    return (int)(o.flags_or >> 28);
+}
+
+static void unit_w707(void)
+{
+    lsarb_cfg c;
+    lsarb_st st;
+    lsarb_ovars ov;
+    u32 tk, stall, tfail, first = 0;
+    int pass, f, k, drops;
+    for (pass = 0; pass < 2; pass++) { /* 0 = mit Merken (pb_win 600), 1 = alt (pb_win 0) */
+        lsarb_cfg_default(&c);
+        LCHECK(c.pb_win == 0 && c.pb_base == 1200 && c.pb_max == 9600, "W707: Standard pb_win/pb_base/pb_max");
+        if (pass == 0) LCHECK(lsarb_cfg_parse(&c, "pb_win=600") == 0 && c.pb_win == 600, "W707: pb_win lesbar");
+        lsarb_reset(&st, &c);
+        memset(&ov, 0, sizeof ov);
+        lsarb_need_update(&st, &c, 300); /* Untergrenze 4 */
+        LCHECK(st.need == 4, "W707: Untergrenze %d statt 4", st.need);
+        stall = 0;
+        drops = 0;
+        for (tk = 1; tk < 400; tk++) {
+            if (t7_step(&c, &st, &ov, tk, 5, 2, stall) & 1) { /* Rahmen weg = Bit 28 */
+                drops++;
+                first = tk;
+                break;
+            }
+        }
+        LCHECK(drops == 1 && (pass == 1 || st.pb_lvl == 4), "W707: erste Absenkung 5 -> 4 als Probe (%d, Stufe %d)", drops,
+               st.pb_lvl);
+        for (tk++; tk < first + 60; tk++) t7_step(&c, &st, &ov, tk, 4, 1, stall);
+        stall++; /* Stau, der Taktgeber liest den Vorlauf eins zu niedrig -> Zusatzrahmen wegen der Untergrenze */
+        f = t7_step(&c, &st, &ov, tk, 3, 1, stall);
+        tfail = tk++;
+        LCHECK(f & 4, "W707: Stau nach der Absenkung hebt sofort an (Sicherheit unveraendert)");
+        if (pass == 0)
+            LCHECK(st.n_pb_fail == 1 && st.pb_block == 4 && st.pb_back == 1200 && st.pb_until == tfail + 1200,
+                   "W707: gescheiterte Probe gemerkt (Fehlschlaege %u, Stufe %d, Sperre %d)", st.n_pb_fail, st.pb_block,
+                   st.pb_back);
+        else
+            LCHECK(st.n_pb_fail == 0 && st.pb_block == 0, "W707: pb_win 0 merkt nichts (alt)");
+        drops = 0;
+        for (; tk < tfail + 1100; tk++)
+            if (t7_step(&c, &st, &ov, tk, 5, 2, stall) & 1) drops++;
+        if (pass == 0) {
+            LCHECK(drops == 0 && st.n_pb_held == 1, "W707: gesperrte Stufe nicht erneut probiert (%d, gehalten %u)", drops,
+                   st.n_pb_held);
+            for (; tk < tfail + 1400 && !drops; tk++)
+                if (t7_step(&c, &st, &ov, tk, 5, 2, stall) & 1) drops++;
+            LCHECK(drops == 1 && st.pb_lvl == 4 && st.pb_block == 0, "W707: nach Ablauf der Sperre neue Probe");
+            for (k = 0; k < 30; k++, tk++) t7_step(&c, &st, &ov, tk, 4, 1, stall);
+            stall++;
+            t7_step(&c, &st, &ov, tk++, 3, 1, stall);
+            LCHECK(st.n_pb_fail == 2 && st.pb_back == 2400, "W707: zweiter Fehlschlag verdoppelt die Sperre (%d)", st.pb_back);
+            lsarb_need_update(&st, &c, 150); /* RTT-Schaetzung sinkt kurz: Untergrenze 2, Sperre bleibt (Lauf B300n) */
+            LCHECK(st.need == 2 && st.pb_block == 4 && st.pb_back == 2400, "W707: schwankende Untergrenze hebt die Sperre nicht auf");
+            st.pb_back = 2400; /* gehaltene Probe halbiert */
+            st.pb_lvl = 3;
+            st.pb_t = tk;
+            for (k = 0; k < 700; k++, tk++) t7_step(&c, &st, &ov, tk, 3, 1, stall);
+            LCHECK(st.pb_lvl == 0 && st.pb_back == 1200, "W707: gehaltene Probe halbiert die Sperre (%d)", st.pb_back);
+            for (k = 0; k < 40; k++) { /* Sperre waechst nie ueber pb_max */
+                st.pb_lvl = 3;
+                st.pb_t = tk;
+                t7_step(&c, &st, &ov, tk++, 1, 1, ++stall);
+                for (f = 0; f < 30; f++, tk++) t7_step(&c, &st, &ov, tk, 4, 1, stall);
+            }
+            LCHECK(st.pb_back == 9600, "W707: Sperre begrenzt auf pb_max (%d)", st.pb_back);
+        } else {
+            LCHECK(drops >= 1, "W707: alt - dieselbe Stufe wird nach ~5 s erneut probiert (Pendel, %d)", drops);
+        }
     }
 }
 
@@ -452,6 +552,7 @@ static void unit_tests(void)
         LCHECK(c.lsolo == 1 && lsarb_cfg_parse(&c, "lsolo=0") == 0 && c.lsolo == 0, "W643 lsolo Standard/Parse");
     }
     unit_w577();
+    unit_w707();
 }
 
 static void scen(const char *name, const mlink *k, int ms, double lmax_new, double lmin_gain)
@@ -560,6 +661,53 @@ int lsarb_selftest(int *ok)
                ra.la, ra.sa, ra.sb, ra.xa, rc.la, rc.sa, rc.sb, rc.xa);
         LCHECK(rc.same && !rc.kicked && rc.sa + rc.sb <= ra.sa + ra.sb + 20u,
                "W577 Jitter: ruhige Regel abweichend/Rauswurf/mehr Stau (%u/%u vs. %u/%u)", rc.sa, rc.sb, ra.sa, ra.sb);
+    }
+    { /* W707 NET-POLISH: Pendel wie im Spiel (Lauf T250): Absenkung auf die Untergrenze -> Stau -> der Taktgeber liest den
+       * Vorlauf eins zu niedrig -> Zusatzrahmen -> nach 5 s wieder Absenkung. Mit Merken der gescheiterten Absenkung deutlich
+       * weniger Wechsel und weniger Stau; synchron, Mitspieler-Schalter ohne Wirkung */
+        mres rc, rp, rpm;
+        memset(&k, 0, sizeof k);
+        k.owd = 125; k.jit = 20; k.phase_b = 23; k.rtt_meas = 300; k.per = 8000; k.per_len = 60; k.per_ms = 100;
+        s_m_calm = s_m_sag = 1;
+        m_run(&k, 1, 1, 300000, &rc);
+        s_m_pb = 1;
+        m_run(&k, 1, 1, 300000, &rp);
+        m_run(&k, 1, 0, 300000, &rpm);
+        s_m_pb = s_m_sag = s_m_calm = 0;
+        printf("  W707 Pendel 250 ms J20+Spitzen ruhig: L %.2f Stau %u/%u Wechsel %u (rauf %u/Stau %u runter %u/Abbau %u) | + Merken: L %.2f "
+               "Stau %u/%u Wechsel %u (Fehlschlaege %u)%s", rc.la, rc.sa, rc.sb, rc.lchg, rc.adds, rc.addst, rc.drops, rc.fast,
+               rp.la, rp.sa, rp.sb, rp.lchg, rp.pbf, "\n");
+        LCHECK(rp.same && rpm.same && !rp.kicked && rpm.xa == rp.xa && rpm.ticks == rp.ticks,
+               "W707 Pendel: abweichend, Rauswurf oder Mitspieler-Schalter wirkt");
+        LCHECK(rc.lchg >= 10u, "W707 Pendel: Modell zeigt das Pendel nicht (%u Wechsel)", rc.lchg);
+        LCHECK(rp.lchg * 2u <= rc.lchg, "W707 Pendel: Merken nicht mindestens halb so viele Wechsel (%u vs. %u)", rp.lchg, rc.lchg);
+        LCHECK(rp.sa + rp.sb <= rc.sa + rc.sb, "W707 Pendel: Merken mehr Stau (%u/%u vs. %u/%u)", rp.sa, rp.sb, rc.sa, rc.sb);
+        LCHECK(rp.la <= rc.la + 0.6, "W707 Pendel: Merken mehr als +0,6 Ticks Vorlauf (%.2f vs. %.2f)", rp.la, rc.la);
+    }
+    { /* W707 NET-POLISH: 250/300 ms mit Jitter und Verlust (Feld 200-300 ms) - ruhige Regel mit/ohne Merken der
+       * gescheiterten Absenkung: nicht mehr Pufferwechsel, nicht mehr Stau, synchron, Mitspieler-Schalter ohne Wirkung */
+        static const int owd[2] = {125, 150}, jit[2] = {25, 40}, lpm[2] = {5, 10};
+        int si;
+        for (si = 0; si < 2; si++) {
+            mres rc, rp, rpm;
+            memset(&k, 0, sizeof k);
+            k.owd = owd[si]; k.jit = jit[si]; k.phase_b = 23; k.rtt_meas = 2 * owd[si] + 2 * jit[si]; k.loss_pm = lpm[si];
+            s_m_calm = 1;
+            m_run(&k, 1, 1, 300000, &rc);
+            s_m_pb = 1;
+            m_run(&k, 1, 1, 300000, &rp);
+            m_run(&k, 1, 0, 300000, &rpm);
+            s_m_pb = 0;
+            s_m_calm = 0;
+            printf("  W707 %3d ms J%-2d V%d   ruhig: L %.2f Stau %u/%u Wechsel %u (rauf %u/Stau %u runter %u/Abbau %u) | + Merken: L %.2f Stau %u/%u "
+                   "Wechsel %u (rauf %u runter %u, Fehlschlaege %u)%s", 2 * owd[si], jit[si], lpm[si], rc.la, rc.sa, rc.sb,
+                   rc.lchg, rc.adds, rc.addst, rc.drops, rc.fast, rp.la, rp.sa, rp.sb, rp.lchg, rp.adds, rp.drops, rp.pbf, "\n");
+            LCHECK(rp.same && rpm.same && !rp.kicked, "W707 %d ms: abweichend oder Rauswurf", 2 * owd[si]);
+            LCHECK(rpm.xa == rp.xa && rpm.ticks == rp.ticks, "W707 %d ms: Mitspieler-Schalter aenderte das Ergebnis", 2 * owd[si]);
+            LCHECK(rp.lchg <= rc.lchg, "W707 %d ms: Merken mehr Wechsel (%u) als ohne (%u)", 2 * owd[si], rp.lchg, rc.lchg);
+            LCHECK(rp.sa + rp.sb <= rc.sa + rc.sb + 10u, "W707 %d ms: Merken mehr Stau (%u/%u vs. %u/%u)", 2 * owd[si], rp.sa,
+                   rp.sb, rc.sa, rc.sb);
+        }
     }
     memset(&k, 0, sizeof k); /* wie Lauf V6: ab 40 s einfache Laufzeit 2,5 s (RTT 5000) */
     k.owd = 85; k.jit = 6; k.phase_b = 31; k.rtt_meas = 5018;

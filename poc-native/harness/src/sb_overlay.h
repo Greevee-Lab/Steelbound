@@ -70,6 +70,12 @@ void sb_ovl_set_photo_binding(const int *vks, const int *mods, int n, unsigned p
 void sb_ovl_set_qshot_binding(const int *vks, const int *mods, int n, unsigned padmask);
 void sb_ovl_request_qshot(const char *why);
 void sb_ovl_request_photo(const char *why);
+/* W668 BOT-NEXT: Tasten der Aktion "bot_menu" (n = 0: aus) / Bot-Overlay anfordern (Pad-Flanke; nur LoC-System-Link-Lobby,
+ * sonst 0 = ohne Wirkung) */
+void sb_ovl_set_bots_binding(const int *vks, const int *mods, int n);
+int sb_ovl_request_bots(const char *why);
+/* W710 BOT-LOBBYLIST: Bot-Overlay direkt auf Eintrag idx (A auf einer Bot-Zeile der Lobby); 1 = angefordert */
+int sb_ovl_request_bot_edit(int idx, const char *why);
 /* W211: attachment hotkeys; empty profile bindings disable the action.
  * Requests are ignored while any menu or clip is active. clip: 0 shot, 1 video. */
 void sb_ovl_set_feedback_binding(int clip, const int *vks, int n);

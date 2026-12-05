@@ -37,7 +37,9 @@
 #include "render_int.h"
 #include "sb_perfhud.h" /* W125 TICK-PERF */
 #include "render_visqz.h" /* W477 SB-SUN-WHITEOUT */
+#include "render_visq_seg.h" /* W722: fremde Arbeit unterbricht den Test, Ergebnis = Summe der Abschnitte */
 #include <d3d11_1.h>
+#include <stdlib.h> /* W722: Abschnitte (realloc) */
 
 #define VISQ_POOL 256u
 #define VISQ_NIDX 0x4000u               /* Xbox-Report-Indizes 0..0x3FFF */
@@ -130,7 +132,7 @@ static ID3D11Query *visq_take(void)
     return q;
 }
 
-static void visq_give(ID3D11Query *q)
+static void visq_give_one(ID3D11Query *q)
 {
     if (!q) { return; }
     if (g_cfg.vis_query_fresh) {
@@ -146,6 +148,110 @@ static void visq_give(ID3D11Query *q)
     }
     if (g_vq_nfree < VISQ_POOL) { g_vq_free[g_vq_nfree++] = q; }
     else { ID3D11Query_Release(q); }
+}
+
+/* FIX(GFX-TICKETS-B,W722, GitHub #211/#216) Abschnitte eines Sichtbarkeitstests (Regel render_visq_seg.h): nimmt ein
+ * fremder Thread (Present-Takt, W138) den Context, waehrend ein Test offen ist, endet der laufende Abschnitt; gibt er ihn ab,
+ * beginnt ein neuer. Beendete Abschnitte des offenen Tests sammelt g_vq_seg; bei End haengen sie am ersten Query-Objekt des
+ * Tests (Kette g_vqc), Ergebnis = Summe (visq_get), Rueckgabe gibt die ganze Kette zurueck (visq_give). Bisher zaehlte die Query
+ * das ganze Zwischenbild mit (warmer Lichtblitz, springendes Umgebungslicht #211/#216); die erste W722-Fassung hielt die
+ * Sperre von Begin bis End und liess den Present-Takt warten (bis 7,2 ms). */
+vqs_t g_vqs;
+static ID3D11Query **g_vq_seg;
+static unsigned g_vq_nseg, g_vq_capseg;
+typedef struct { ID3D11Query *head; ID3D11Query **seg; unsigned n; } vqc_t;
+static vqc_t *g_vqc;
+static unsigned g_vqc_n, g_vqc_cap;
+static unsigned g_vqx_tests, g_vqx_cut, g_vqx_cutmax, g_vqx_nomem; /* Zeile VISQ abschnitte */
+static int vq_seg_push(ID3D11Query *q)
+{
+    if (g_vq_nseg == g_vq_capseg) {
+        unsigned nc = g_vq_capseg ? g_vq_capseg * 2u : 8u;
+        ID3D11Query **p = (ID3D11Query **)realloc(g_vq_seg, nc * sizeof *p);
+        if (!p) { return 0; }
+        g_vq_seg = p; g_vq_capseg = nc;
+    }
+    g_vq_seg[g_vq_nseg++] = q;
+    return 1;
+}
+static vqc_t *vqc_find(ID3D11Query *q)
+{
+    unsigned i;
+    for (i = 0; i < g_vqc_n; i++) { if (g_vqc[i].head == q) { return &g_vqc[i]; } }
+    return NULL;
+}
+static void visq_give(ID3D11Query *q)
+{
+    vqc_t *c = q && g_vqc_n ? vqc_find(q) : NULL;
+    if (c) {
+        unsigned i;
+        for (i = 0; i < c->n; i++) { visq_give_one(c->seg[i]); }
+        free(c->seg);
+        *c = g_vqc[--g_vqc_n];
+    }
+    visq_give_one(q);
+}
+/* Ergebnis eines Tests = Summe seiner Abschnitte; S_OK erst, wenn alle fertig sind (*n sonst unveraendert). */
+static HRESULT visq_get(ID3D11Query *q, UINT64 *n, UINT flags)
+{
+    UINT64 m = 0, sum;
+    HRESULT hr = ID3D11DeviceContext_GetData(g_ctx, (ID3D11Asynchronous *)q, &m, sizeof m, flags);
+    const vqc_t *c;
+    unsigned i;
+    if (hr != S_OK) { return hr; }
+    sum = m;
+    c = g_vqc_n ? vqc_find(q) : NULL;
+    for (i = 0; c && i < c->n; i++) {
+        hr = ID3D11DeviceContext_GetData(g_ctx, (ID3D11Asynchronous *)c->seg[i], &m, sizeof m, flags);
+        if (hr != S_OK) { return hr; }
+        sum += m;
+    }
+    *n = sum;
+    return S_OK;
+}
+/* Offenen Test verwerfen bzw. schliessen: Abschnitte an q haengen (q != NULL) oder zurueckgeben. Rueckgabe: Kopf der Kette. */
+static ID3D11Query *vq_seg_close(ID3D11Query *q)
+{
+    if (!q && g_vq_nseg) { q = g_vq_seg[0]; memmove(g_vq_seg, g_vq_seg + 1, --g_vq_nseg * sizeof *g_vq_seg); }
+    if (g_vq_nseg) {
+        vqc_t *c = NULL;
+        ID3D11Query **cp = (ID3D11Query **)malloc(g_vq_nseg * sizeof *cp);
+        if (cp && g_vqc_n == g_vqc_cap) {
+            unsigned nc = g_vqc_cap ? g_vqc_cap * 2u : 16u;
+            vqc_t *p = (vqc_t *)realloc(g_vqc, nc * sizeof *p);
+            if (p) { g_vqc = p; g_vqc_cap = nc; }
+        }
+        if (cp && g_vqc_n < g_vqc_cap) {
+            c = &g_vqc[g_vqc_n++];
+            memcpy(cp, g_vq_seg, g_vq_nseg * sizeof *cp);
+            c->head = q; c->seg = cp; c->n = g_vq_nseg;
+        } else { /* kein Speicher: Abschnitte zurueck, Ergebnis nur aus dem Kopf (Zeile VISQ abschnitte zaehlt es) */
+            unsigned i;
+            free(cp);
+            for (i = 0; i < g_vq_nseg; i++) { visq_give_one(g_vq_seg[i]); }
+            g_vqx_nomem++;
+        }
+        if (g_vq_nseg > g_vqx_cutmax) { g_vqx_cutmax = g_vq_nseg; }
+        g_vqx_cut++;
+    }
+    g_vq_nseg = 0;
+    vqs_close(&g_vqs);
+    return q;
+}
+/* d3d11_render.c sb_ctx_enter: fremder Thread tid hat den Context (aeusserste Ebene), Test offen. */
+void sb_visq_ctx_cut(unsigned long tid)
+{
+    if (!vqs_enter(&g_vqs, tid) || !g_vq_cur) { return; }
+    ID3D11DeviceContext_End(g_ctx, (ID3D11Asynchronous *)g_vq_cur);
+    if (!vq_seg_push(g_vq_cur)) { visq_give_one(g_vq_cur); g_vqx_nomem++; }
+    g_vq_cur = NULL; /* fremde Draws sind nicht "im Test" (draw_note, ztest, Sonnen-Strahlen) */
+}
+/* d3d11_render.c sb_ctx_leave: der fremde Thread gibt den Context ab - neuer Abschnitt. */
+void sb_visq_ctx_resume(unsigned long tid)
+{
+    if (!vqs_leave(&g_vqs, tid)) { return; }
+    g_vq_cur = visq_take();
+    if (g_vq_cur) { ID3D11DeviceContext_Begin(g_ctx, (ID3D11Asynchronous *)g_vq_cur); }
 }
 
 void sb_visq_draw_note(void) { if (g_vq_cur) { g_vq_ndraw++; } }
@@ -294,24 +400,33 @@ void sb_visq_begin(void)
 {
     if (!g_ctx) { return; }
     sb_ctx_enter();
-    if (g_vq_cur) { /* Begin ohne End: alte Messung verwerfen */
-        ID3D11DeviceContext_End(g_ctx, (ID3D11Asynchronous *)g_vq_cur);
-        visq_give(g_vq_cur);
+    if (g_vqs.owner) { /* Begin ohne End: alte Messung verwerfen (samt Abschnitten) */
+        if (g_vq_cur) { ID3D11DeviceContext_End(g_ctx, (ID3D11Asynchronous *)g_vq_cur); }
+        visq_give(vq_seg_close(g_vq_cur));
         g_vq_cur = NULL;
     }
     g_vq_cur = visq_take();
     g_vq_ndraw = 0;
-    if (g_vq_cur) { ID3D11DeviceContext_Begin(g_ctx, (ID3D11Asynchronous *)g_vq_cur); }
+    if (g_vq_cur) {
+        ID3D11DeviceContext_Begin(g_ctx, (ID3D11Asynchronous *)g_vq_cur);
+        vqs_open(&g_vqs, GetCurrentThreadId()); /* W722: ab hier unterbricht fremde Arbeit den Test (render_visq_seg.h) */
+    }
     sb_ctx_leave();
 }
 
 void sb_visq_end(unsigned index)
 {
     unsigned ix = index & (VISQ_NIDX - 1u);
-    if (!g_ctx || !g_vq_cur) { return; }
+    if (!g_ctx || !g_vqs.owner) { return; }
     if (g_cfg.world_rays > 0 || g_cfg.sbfx_ab) { extern void fxr_sun_end(unsigned index); fxr_sun_end(index); } /* W589 SB-FX2 */
     sb_ctx_enter();
-    ID3D11DeviceContext_End(g_ctx, (ID3D11Asynchronous *)g_vq_cur);
+    if (g_vq_cur) { ID3D11DeviceContext_End(g_ctx, (ID3D11Asynchronous *)g_vq_cur); }
+    g_vq_cur = vq_seg_close(g_vq_cur); /* W722: Abschnitte haengen am Kopf, Ergebnis = Summe (visq_get) */
+    if (++g_vqx_tests % 6000u == 0u) {
+        HLOG_I("VISQ abschnitte: Tests=%u unterbrochen=%u (fremde Arbeit am Context, W722) Abschnitte max=%u ohne_speicher=%u",
+               g_vqx_tests, g_vqx_cut, g_vqx_cutmax + 1u, g_vqx_nomem);
+    }
+    if (!g_vq_cur) { sb_ctx_leave(); return; }
     if (g_vq_q[ix]) { visq_give(g_vq_q[ix]); g_vq_q[ix] = NULL; }
     if (!visq_real_idx(index)) { /* nur Sonnentests (+ W304 Flares) echt: Rest wie bisher ("sichtbar") */
         visq_give(g_vq_cur);
@@ -382,8 +497,7 @@ int sb_visq_result(unsigned index, unsigned *out)
         sb_ctx_enter();
         for (j = g_vqa_n[sidx]; j-- > 0u;) {
             UINT64 m = 0;
-            if (ID3D11DeviceContext_GetData(g_ctx, (ID3D11Asynchronous *)g_vqa_q[sidx][j], &m, sizeof m,
-                                            D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK) {
+            if (visq_get(g_vqa_q[sidx][j], &m, D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK) {
                 g_vqa_last[sidx] = m > 0xFFFFFFFFull ? 0xFFFFFFFFu : (unsigned)m;
                 g_vqa_have[sidx] = 1;
                 vqa_drop_older(sidx, j + 1u); /* diese und aeltere verwerfen */
@@ -397,7 +511,7 @@ int sb_visq_result(unsigned index, unsigned *out)
             ID3D11Query *nq = g_vqa_q[sidx][g_vqa_n[sidx] - 1u];
             UINT64 m = 1;
             for (;;) {
-                hr = ID3D11DeviceContext_GetData(g_ctx, (ID3D11Asynchronous *)nq, &m, sizeof m, 0);
+                hr = visq_get(nq, &m, 0);
                 if (hr != S_FALSE) { break; }
                 if (GetTickCount() - t0 > 250u) { g_vq_timeouts++; break; }
                 YieldProcessor();
@@ -449,7 +563,7 @@ int sb_visq_result(unsigned index, unsigned *out)
             g_vq_endq[index & 1u] = 0;
         }
         for (;;) {
-            hr = ID3D11DeviceContext_GetData(g_ctx, (ID3D11Asynchronous *)q, &n, sizeof n, 0);
+            hr = visq_get(q, &n, 0);
             if (hr != S_FALSE) { break; }
             if (GetTickCount() - t0 > 250u) { g_vq_timeouts++; break; } /* GPU haengt: wie bisher "sichtbar" */
             YieldProcessor();

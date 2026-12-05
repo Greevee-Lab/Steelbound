@@ -24,6 +24,7 @@
 #include "sb_lang.h"
 #include "sb_origview.h"
 #include "loc_sync.h" /* TEST: Fortsetzung der Testfolge */
+#include "loc_rulenet.h" /* W689: Bot-Liste geht an den neuen Host */
 
 #include <windows.h>
 #include <stdio.h>
@@ -562,6 +563,7 @@ void loc_hostmig_frame(unsigned f)
                act == HM_ACT_MEM ? (ls >= HM_LS_INGAME ? " - Mission laeuft weiter, danach Wechsel im Spielspeicher"
                                                        : " - Wechsel im Spielspeicher")
                : rb && !ev.live ? "" : ls >= HM_LS_INGAME ? " - Mission laeuft weiter, kein Neuaufbau" : " - kein Neuaufbau (von Hand weiter)");
+        if (!ev.live) loc_rule_bots_hostmig(ev.me_new); /* W689: System Link - Lobby behaelt ihre Bots */
         s_ho_sent = 0;
         s_watch = 24;
         s_hint_pend = 0;

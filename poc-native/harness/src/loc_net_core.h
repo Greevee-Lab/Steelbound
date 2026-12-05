@@ -60,6 +60,9 @@ typedef struct locnet {
      * [2] Bit 0-7 Lobby-Zustand G+0x15, 8-15 / 16-23 Spieler je Seite (G+0xA4/A5), Bit 24 gueltig;
      * [3..7] W540: Werte des Regel-Menues (Spielzeit 0x307280, 0x3067D4, 0x3071C8, 0x73AD00, 0x73ACDC). */
     volatile LONG pub_w[8];
+    /* W689 BOT-MP: Zahl der Bots des Hosts (0..9, nur Host in einer System-Link-Lobby, sonst 0) - der Regelkanal
+     * (loc_rulenet.c) schreibt, der Transport meldet sie oeffentlichen Lobbys als "bots" (Lobbyliste, SECURITY Ae68) */
+    volatile LONG pub_bots;
     uint16_t tun_base; /* W373: Portbasis fuer Absender ohne Eintrag im Transportbetrieb (= Stellvertreter-Basis) */
     /* W420 LOC-CLIPDUMP: Ziel der letzten eigenen Beitrittsanfrage des Spiels (UDP 1202 Typ 3, Adresse wie im Spiel,
      * Netzwerk-Byte-Reihenfolge) und GetTickCount|1 dazu, 0 = keine. Der Host einer Mitspielergruppe ist fuer den
@@ -161,6 +164,19 @@ enum {
     LNH_PEER_GONE = 3    /* Abgang gemeldet (Treffpunkt: Steuerverbindung per Reset/Ende zu) -> nicht halten */
 };
 typedef int (*locnet_hold_peer_fn)(uint32_t vip, void *ctx); /* LNH_PEER_* */
+/* W707 NET-POLISH: Phase des Spiels fuer die Zuordnung der Luecken (locnet_hold_set_phase, vom Spiel-Thread gesetzt) */
+enum { LNH_PH_OUT = 0, LNH_PH_MISSION = 1 };
+/* Phase einer beendeten Luecke; die letzten beiden Plaetze zaehlen die Mission-Luecken nach Ursache */
+enum {
+    LNH_GP_MISSION = 0, /* Beginn und Ende in derselben laufenden Mission */
+    LNH_GP_TRANS = 1,   /* Missionsbeginn/-ende in der Luecke (Laden, Start, Ende -> Debriefing) */
+    LNH_GP_OUT = 2,     /* ganz ausserhalb einer Mission (Lobby, Menue, Debriefing) */
+    LNH_GP_HOST = 3,    /* Host-Wechsel in der Luecke */
+    LNH_GP_M_LINE = 4,  /* davon (MISSION): Transport hoerte den Mitspieler auch nicht (Leitung/Netz) */
+    LNH_GP_M_PEER = 5,  /* davon (MISSION): Transport hoerte ihn, nur sein Spielstrom stand (Rechner/Spiel des Mitspielers) */
+    LNH_GP_N = 6
+};
+enum { LNH_GC_NONE = 0, LNH_GC_LINE = 1, LNH_GC_PEER = 2 }; /* Ursache: unbekannt / Leitung / Spiel des Mitspielers */
 typedef struct locnet_hold_stats {
     LONG gaps;      /* Luecken >= start_ms im Spielstrom (je Strom und Luecke einmal) */
     LONG gap_max_ms;/* laengste Luecke (ms, auch ohne Halten) */
@@ -171,6 +187,13 @@ typedef struct locnet_hold_stats {
     LONG last_ok_ms;/* Dauer der zuletzt fortgesetzten (gehaltenen) Luecke */
     LONG gh[5];     /* beendete Luecken >= start_ms nach Laenge: < 5 s, < 15 s, < 30 s, < 60 s, >= 60 s (Daten kamen wieder
                      * bzw. Strom geschlossen) */
+    /* W707 NET-POLISH: dieselben beendeten Luecken nach Phase (LNH_GP_*): ganz in der laufenden Mission, ueber einen
+     * Wechsel Mission <-> ausserhalb (Laden/Start/Ende), ganz ausserhalb (Lobby/Menue/Debriefing), mit Host-Wechsel;
+     * dazu fuer die Luecken in der Mission: Transport hoerte den Mitspieler auch nicht (Leitung) bzw. hoerte ihn (sein
+     * Spiel stand) und die Laengen wie gh */
+    LONG gp[LNH_GP_N];
+    LONG gm[5];
+    LONG last_ph, last_cause, last_ms; /* zuletzt beendete Luecke: Phase (LNH_GP_*), Ursache (LNH_GC_*), Dauer */
 } locnet_hold_stats;
 typedef struct locnet_hold_info {
     int active;          /* Stroeme, die gerade gehalten werden */
@@ -195,3 +218,17 @@ void locnet_hold_forget(SOCKET s);
 void locnet_hold_get(locnet_hold_info *o, unsigned long long now_ms);
 void locnet_hold_get_stats(locnet_hold_stats *o);
 void locnet_hold_reset(void); /* Selbsttest: Tabelle und Zaehler leeren */
+/* W707: Phase (LNH_PH_*) fuer neue Luecken bzw. das Ende laufender; ein Wechsel zaehlt als Uebergang */
+void locnet_hold_set_phase(int ph);
+/* W707: ein Host-Wechsel wurde gemeldet (laufende Luecken zaehlen als LNH_GP_HOST) */
+void locnet_hold_note_hostmig(void);
+
+/* W707 NET-POLISH: Leitungsqualitaet (rein, fuer F3/F11/Netzbericht). Ein Aussetzer = mindestens LNQ_OUT_MS ohne ein
+ * Paket des Mitspielers bei bestehender Verbindung (Lebenszeichen alle 200 ms). Bewertung aus Verlust (Promille,
+ * schlechtere Richtung), Schwankung (RTTVAR ms) und der Zeit seit dem letzten Aussetzer (< 0 = keiner):
+ * LNQ_POOR ab 5 % Verlust, 60 ms Schwankung oder einem Aussetzer in den letzten 15 s; LNQ_UNSTABLE ab 1 % bzw. 25 ms.
+ * Verlust und RTTVAR sind im Transport schon geglaettet (schnell hoch, langsam runter). */
+#define LNQ_OUT_MS 1000
+#define LNQ_OUT_RECENT_MS 15000
+enum { LNQ_GOOD = 0, LNQ_UNSTABLE = 1, LNQ_POOR = 2 };
+int locnet_line_grade(int loss_pm, int jit_ms, int since_out_ms);

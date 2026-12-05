@@ -60,6 +60,9 @@ int loc_rb_hud_read(loc_rb_hud *o);
  * (Hallo-Wunsch). Ohne Eingabeschicht (Start mit loc_rb_input=0) nur Lockstep: Rueckgabe 0 = nicht moeglich. */
 int loc_rb_net_mode(void);
 int loc_rb_net_mode_set(int mode);
+/* W729 RB-OFF: 1 = Rollback fuer Spieler voruebergehend gesperrt (Standard; jedes Match Lockstep, ESC-Wahl ausgeblendet,
+ * Anzeigen ohne Auto/Rollback); 0 nur mit dem internen Test-Schluessel loc_rb_test=1 (--set). */
+int loc_rb_off(void);
 /* W447: Lobby-Anzeige (Panel): was Auto waehlen wuerde bzw. gewaehlt hat. 0 = keine Eingabeschicht. */
 #define LOC_RB_LOBBY_PEERS 8
 typedef struct loc_rb_lobby {

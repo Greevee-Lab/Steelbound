@@ -46,6 +46,7 @@
 #include "render_fbclip.h" /* W657 ISSUE191 rhw_fbclip */
 #include "render_interp_shref.h" /* W361 LOC-INTERP-CRASH */
 #include "render_interp_eye.h" /* W448 LOC-CHAFF-LOOK */
+#include "render_p2eye.h" /* W708 SB-M23-LONG */
 #include "render_interp_grain.h" /* W678 MONFX-GRAIN */
 #include "render_sblook.h" /* W459 LOC-FX-LIGHT */
 #include "render_sbfx.h" /* W580 SB-FX */
@@ -65,6 +66,8 @@
 #include "sb_stage_name.h" /* W579 SB-ATMOS */
 #include "sb_view_calc.h" /* W595 VIEW-DIST */
 #include "render_scopy_rule.h" /* W642 RAIN-DROPS */
+#include "sb_gpudiag.h" /* W707 */
+#include "render_visq_seg.h" /* W722 GFX-TICKETS-B (#211/#216) */
 #if SB_EDITION_COMMUNITY
 #include "render_selftest_xbe.h"
 /* Gleiche Formen wie in render_selftest_data.h, aber mit Lade-Puffern
@@ -1372,6 +1375,13 @@ static void test_sigscale(void)
     n++; if (lh_scale_step(&s, d, 0.0, 0.05, 1, 6) != 3 || fabs(s.k - k) > 1e-6) { fail++; printf("SIGSCALE: Ausreisser uebernommen\n"); }
     for (q = 0; q < 4; q++) { d[q] = -1.3 * 0.05; }
     n++; if (lh_scale_step(&s, d, 0.0, 0.05, 0, 6) != 3 || fabs(s.k - k) > 1e-6) { fail++; printf("SIGSCALE: fremdes Teilfenster uebernommen\n"); }
+    /* W722 (#220): naechste Mission/anderer VT - die Leiste hat eine neue Kennung (Zielobjekt, Teilfenster) und bewegt sich mit k:
+     * wiedererkannt (4), Eichung bleibt bestaetigt; bis W722 Rueckgabe 3 fuer immer (Leiste nie mehr markiert, hing nach). */
+    for (q = 0; q < 4; q++) { d[q] = k * 1.1 * 0.05; }
+    n++; if (lh_scale_step(&s, d, 0.0, 0.05, 0, 6) != 4 || s.n < 6 || fabs(s.k - k) > 0.2 * 0.1 * k + 1e-9) { fail++; printf("SIGSCALE: Leiste unter neuer Kennung nicht wiedererkannt\n"); }
+    for (q = 0; q < 4; q++) { d[q] = k * 1.3 * 0.05; } /* ausserhalb 25 %: anderer Zug */
+    n++; if (lh_scale_step(&s, d, 0.0, 0.05, 0, 6) != 3) { fail++; printf("SIGSCALE: Zug mit anderem k als Leiste wiedererkannt\n"); }
+    s.k = k;
     for (i = 1; i < 6; i++) { /* Leiste x(a) = x0 + k a; Tick N bei aN = 0,1, gezeigt aN + Vorgriff - (1 - t) Schritt */
         const double aN = 0.1, step = 0.07, t = i / 6.0, shown = aN + 0.12 - (1.0 - t) * step;
         const double want = 0.3 + k * shown, drawn_new = (0.3 + k * aN) + k * (shown - aN), drawn_old = 0.3 + k * aN;
@@ -1381,6 +1391,71 @@ static void test_sigscale(void)
     n++; if (err_old < 0.1) { fail++; printf("SIGSCALE: Gegenprobe alt zu klein %.4f\n", err_old); }
     printf("SIGSCALE (W653): %d Faelle (Eichung, ruhend/Misch/Ausreisser/fremd, Lage gezeigt; Gegenprobe exakt Tick N %.3f NDC): %d Fehler\n",
            n, err_old, fail);
+    g_fail += fail;
+}
+
+/* W741 (#193): Leisten der Sicht je Draw und Achse. Cockpit der dritten Generation: im selben Teilfenster mit derselben
+ * Signatur die Gier-Leiste (wandert waagerecht mit k * Gier) und die Nick-Leiter (steht waagerecht, wandert senkrecht mit
+ * kp * Nicken). Folge von Ticks mit Schwenken (Gier), Nicken und Ziffernwechsel (Bezuege nicht vergleichbar): die Gier-Leiste
+ * ist nach der Eichung immer Gier-Leiste, die Nick-Leiter nie; nach der Nick-Eichung ist sie Nick-Leiste und bleibt es beim
+ * Schwenken. Lage der Nick-Leiter im Zwischenbild beim Schwenken: neu unverschoben (= Soll), Gegenprobe alte Regel (Kennung)
+ * um k * (gezeigt - simuliert) daneben. */
+static void test_sigaxis741(void)
+{
+    const double k = 2.86, kp = -2.2;
+    lh_scale_t sy, sp;
+    int n = 0, fail = 0, i, q, ct = 0, cl = 0, bad_t = 0, bad_l = 0, bad_lp = 0;
+    double d[4], z[4] = { 0.0, 0.0, 0.0, 0.0 }, err_old = 0.0, err_new = 0.0;
+    memset(&sy, 0, sizeof sy); memset(&sp, 0, sizeof sp);
+    /* lh_follow: Einzelfaelle */
+    for (q = 0; q < 4; q++) { d[q] = k * 0.05; }
+    n++; if (lh_follow(d, 0.0, 0.05, k) != 1) { fail++; printf("SIGAXIS741: Leiste folgt nicht\n"); }
+    n++; if (lh_follow(z, 0.03, 0.05, k) != 0) { fail++; printf("SIGAXIS741: stehender Zug (quer bewegt) folgt\n"); }
+    n++; if (lh_follow(d, 0.0, 0.002, k) != -1) { fail++; printf("SIGAXIS741: Sicht ruht, trotzdem Mass\n"); }
+    d[2] += 0.05;
+    n++; if (lh_follow(d, 0.0, 0.05, k) != -1) { fail++; printf("SIGAXIS741: Ziffernwechsel als Mass\n"); }
+    for (q = 0; q < 4; q++) { d[q] = 0.5 * k * 0.05; }
+    n++; if (lh_follow(d, 0.0, 0.05, k) != -1) { fail++; printf("SIGAXIS741: halbe Bewegung eingestuft\n"); }
+    /* Folge: 0..19 schwenken (Gier +-0,069), 20..39 nicken (+-0,05), 40..59 schwenken; jeder 5. Tick Ziffernwechsel */
+    for (i = 0; i < 60; i++) {
+        const double day = (i < 20 || i >= 40) ? ((i / 6) % 2 ? -0.069 : 0.069) : 0.0;
+        const double dap = (i >= 20 && i < 40) ? ((i / 4) % 2 ? -0.05 : 0.05) : 0.0;
+        const int cmp = (i % 5) != 4;
+        double tx[4], ty[4], lx[4], ly[4];
+        int fy, fp;
+        for (q = 0; q < 4; q++) { tx[q] = k * day; ty[q] = 0.0; lx[q] = 0.0; ly[q] = kp * dap; }
+        fy = fp = -1;
+        if (cmp) { /* Gier-Leiste */
+            (void)lh_scale_step(&sy, tx, 0.0, day, 1, 6); (void)lh_scale_step(&sp, ty, 0.0, dap, 1, 6);
+            if (sy.n >= 6) { fy = lh_follow(tx, 0.0, day, sy.k); }
+            if (sp.n >= 6) { fp = lh_follow(ty, 0.0, dap, sp.k); }
+        }
+        ct = lh_sig_class(fy, fp, ct);
+        fy = fp = -1;
+        if (cmp) { /* Nick-Leiter */
+            (void)lh_scale_step(&sy, lx, fabs(ly[0]), day, 1, 6); (void)lh_scale_step(&sp, ly, 0.0, dap, 1, 6);
+            if (sy.n >= 6) { fy = lh_follow(lx, fabs(ly[0]), day, sy.k); }
+            if (sp.n >= 6) { fp = lh_follow(ly, 0.0, dap, sp.k); }
+        }
+        cl = lh_sig_class(fy, fp, cl);
+        if (i >= 8 && ct != 1) { bad_t++; }
+        if (cl == 1) { bad_l++; }
+        if (i >= 30 && cl != 2) { bad_lp++; }
+        if (i >= 40 && day != 0.0) { /* Lage der Nick-Leiter beim Schwenken (Vorgriff 2 Ticks, Phase 0,5) */
+            const double lead = 2.5 * day, x0 = -0.68;
+            const double drawn_new = x0 + (cl == 1 ? k * lead : 0.0), drawn_old = x0 + k * lead;
+            err_new = fmax(err_new, fabs(drawn_new - x0)); err_old = fmax(err_old, fabs(drawn_old - x0));
+        }
+    }
+    n++; if (sy.n < 6 || fabs(sy.k - k) > 1e-6) { fail++; printf("SIGAXIS741: Gier-Eichung %.4f (n=%d)\n", sy.k, sy.n); }
+    n++; if (sp.n < 6 || fabs(sp.k - kp) > 1e-6) { fail++; printf("SIGAXIS741: Nick-Eichung %.4f (n=%d)\n", sp.k, sp.n); }
+    n++; if (bad_t) { fail++; printf("SIGAXIS741: Gier-Leiste %d Ticks nicht eingestuft\n", bad_t); }
+    n++; if (bad_l) { fail++; printf("SIGAXIS741: Nick-Leiter %d Ticks als Gier-Leiste\n", bad_l); }
+    n++; if (bad_lp) { fail++; printf("SIGAXIS741: Nick-Leiter %d Ticks ohne Nick-Einstufung\n", bad_lp); }
+    n++; if (err_new > 1e-9) { fail++; printf("SIGAXIS741: Nick-Leiter beim Schwenken %.4f daneben\n", err_new); }
+    n++; if (err_old < 0.3) { fail++; printf("SIGAXIS741: Gegenprobe alte Regel zu klein %.4f\n", err_old); }
+    printf("SIGAXIS741 (W741): %d Faelle (lh_follow, Folge Schwenken/Nicken/Ziffernwechsel, Nick-Leiter beim Schwenken; "
+           "Gegenprobe Kennungs-Regel %.3f NDC): %d Fehler\n", n, err_old, fail);
     g_fail += fail;
 }
 
@@ -1450,6 +1525,45 @@ static void test_pairrest(void)
     g_fail += fail;
 }
 
+/* W721: Testkamera fuer AUGE (W675) und EYE721: Sichtraum (x, y, d) mit Clip = (x, y, d - 0,1, d) - Nahebene bei d = 0,1
+ * (Clip-z = 0), w = Sichttiefe; Kamera-Schritt N-1 -> N = Fahrt s entlang der Sicht und Gierung th. */
+static void e721_cam(double M[16], double th, double s) /* Clip N-1 -> Clip N fuer in der Welt ruhende Punkte */
+{
+    double P[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, -0.1, 0 }, Pi[16], T[16], X[16];
+    const double c = cos(th), sn = sin(th);
+    double R[16] = { c, 0, -sn, 0, 0, 1, 0, 0, sn, 0, c, 0, 0, 0, 0, 1 };
+    int k;
+    memcpy(T, R, sizeof T);
+    for (k = 0; k < 3; k++) { T[12 + k] = -s * R[8 + k]; } /* (q - (0, 0, s)) * R */
+    icm_inv(Pi, P); icm_mul(X, Pi, T); icm_mul(M, X, P);
+}
+static void e721_pt(float c[4][4], double x, double z) /* 4 Bezuege (x + 0,1 k, 0, z) im Sichtraum als Clip */
+{
+    int k;
+    for (k = 0; k < 4; k++) { c[k][0] = (float)(x + 0.1 * k); c[k][1] = 0.0f; c[k][2] = (float)(z - 0.1); c[k][3] = (float)z; }
+}
+static void e721_mul(float o[4][4], const float c[4][4], const double M[16])
+{
+    int q, j;
+    for (q = 0; q < 4; q++) { for (j = 0; j < 4; j++) { o[q][j] = (float)(c[q][0] * M[j] + c[q][1] * M[4 + j] + c[q][2] * M[8 + j] + c[q][3] * M[12 + j]); } }
+}
+static int e721_path_front(const float ca[4][4], const float cn[4][4], const double E1[16]) /* Bahn wie die Wiedergabe (icm_disp) */
+{
+    double I[16], K[16], D[16], E[16];
+    float a[4][4], b[4][4];
+    int k, q, it;
+    for (k = 0; k < 16; k++) { I[k] = (k % 5 == 0) ? 1.0 : 0.0; }
+    for (it = 1; it < 1000; it++) {
+        const double t = it / 1000.0;
+        if (!icm_disp(I, E1, t, K, D, E)) { return -1; } /* VP_N-1 = I (Clip N-1 als Bezug), VP_N = E1 */
+        e721_mul(a, ca, E); e721_mul(b, cn, D);
+        for (q = 0; q < 4; q++) {
+            if (a[q][ICM_NEAR_COL] + t * (b[q][ICM_NEAR_COL] - a[q][ICM_NEAR_COL]) > 1e-6f && ca[q][ICM_NEAR_COL] <= 1e-6f &&
+                cn[q][ICM_NEAR_COL] <= 1e-6f) { return 1; }
+        }
+    }
+    return 0;
+}
 /* W674 CAM-CONSOLIDATE: jede Schwelle des Kamera-Modells (render_interp_cam.h, KONZEPT_KAMERA_MODELL Abschnitt 22) beidseitig an
  * ihrer Grenze - knapp innen gilt die Regel, knapp aussen nicht. Konstruktion: 4 Bezugspunkte c1 = (0, 0, 0, 1) in Tick N, der
  * Vortick c0 um ex in Clip-x verschoben (Weg im Kameraraum ex je Punkt), Kamera-Schritt D = Clip-Verschiebung x += a * w (ein in
@@ -1546,25 +1660,29 @@ static void test_camrules(void)
     CR(!icm_ndc_step_ok((const float (*)[4])c0, (const float (*)[4])c1, 0.5f), "Bildweg w-Wechsel angenommen");
     cr_pts(c0, c1, 0.0, -1.0); for (k = 0; k < 4; k++) { c1[k][3] = -1.0f; }
     CR(icm_ndc_step_ok((const float (*)[4])c0, (const float (*)[4])c1, 0.5f), "Bildweg alle hinter dem Auge verworfen");
-    /* W675 (#180) R2 nur, was vor dem Auge bleibt (icm_hold_reveals/icm_eye_reveal). Clip = (x, y, 1, w) mit w = Sichttiefe;
-     * Kamera des Vorticks steht s = 1,3 hinter Tick N (Fahrt): Di addiert s zur Sichttiefe (Zeile z -> Spalte w). */
-    for (k = 0; k < 16; k++) { Di[k] = (k % 5 == 0) ? 1.0 : 0.0; }
-    Di[2 * 4 + 3] = 1.3;
-    for (k = 0; k < 4; k++) { c1[k][0] = 0.1f * (float)k; c1[k][1] = 0.0f; c1[k][2] = 1.0f; c1[k][3] = -0.5f; }
-    CR(icm_hold_reveals((const float (*)[4])c1, NULL, Di), "AUGE hinter dem Auge (0,5), Fahrt 1,3: nicht aufgedeckt");
-    for (k = 0; k < 4; k++) { c1[k][3] = -2.0f; }
-    CR(!icm_hold_reveals((const float (*)[4])c1, NULL, Di), "AUGE weit hinter dem Auge (2,0) als aufgedeckt");
-    c1[2][3] = -1.29f;
-    CR(icm_hold_reveals((const float (*)[4])c1, NULL, Di), "AUGE ein Bezug 1,29 hinter dem Auge nicht aufgedeckt");
-    c1[2][3] = -1.31f;
-    CR(!icm_hold_reveals((const float (*)[4])c1, NULL, Di), "AUGE ein Bezug 1,31 hinter dem Auge aufgedeckt");
-    for (k = 0; k < 4; k++) { c1[k][3] = -0.5f; c0[k][0] = c1[k][0]; c0[k][1] = 0.0f; c0[k][2] = 1.0f; c0[k][3] = 0.8f; }
-    CR(!icm_hold_reveals((const float (*)[4])c1, (const float (*)[4])c0, Di), "AUGE Partner im Vortick vor dem Auge: aufgedeckt");
-    for (k = 0; k < 4; k++) { c1[k][3] = 5.0f; }
-    CR(!icm_hold_reveals((const float (*)[4])c1, NULL, Di), "AUGE vor dem Auge als aufgedeckt");
-    for (k = 0; k < 4; k++) { c1[k][3] = -0.5f; }
-    Di[2 * 4 + 3] = 0.0;
-    CR(!icm_hold_reveals((const float (*)[4])c1, NULL, Di), "AUGE Kamera steht: aufgedeckt");
+    /* W675 (#180) R2 nur, was vor dem Auge bleibt (icm_hold_reveals/icm_eye_reveal), seit W721 an der Nahebene (Clip-z, d = 0,1):
+     * Kamera des Vorticks steht s = 1,3 hinter Tick N (Fahrt), Di = Schritt N -> N-1 (Sichttiefe + 1,3). */
+    {
+        double E1h[16];
+        e721_cam(E1h, 0.0, 1.3); icm_inv(Di, E1h);
+        e721_pt(c1, 0.0, -0.5);
+        CR(icm_hold_reveals((const float (*)[4])c1, NULL, Di), "AUGE hinter dem Auge (0,5), Fahrt 1,3: nicht aufgedeckt");
+        e721_pt(c1, 0.0, -2.0);
+        CR(!icm_hold_reveals((const float (*)[4])c1, NULL, Di), "AUGE weit hinter dem Auge (2,0) als aufgedeckt");
+        c1[2][2] = -1.19f - 0.1f; c1[2][3] = -1.19f;
+        CR(icm_hold_reveals((const float (*)[4])c1, NULL, Di), "AUGE ein Bezug 1,19 hinter dem Auge (Nahebene 0,1) nicht aufgedeckt");
+        c1[2][2] = -1.21f - 0.1f; c1[2][3] = -1.21f;
+        CR(!icm_hold_reveals((const float (*)[4])c1, NULL, Di), "AUGE ein Bezug 1,21 hinter dem Auge aufgedeckt");
+        e721_pt(c1, 0.0, 0.05);
+        CR(icm_hold_reveals((const float (*)[4])c1, NULL, Di), "AUGE zwischen Auge und Nahebene (0,05): nicht aufgedeckt (W721)");
+        e721_pt(c1, 0.0, -0.5); e721_pt(c0, 0.0, 0.8);
+        CR(!icm_hold_reveals((const float (*)[4])c1, (const float (*)[4])c0, Di), "AUGE Partner im Vortick vor dem Auge: aufgedeckt");
+        e721_pt(c1, 0.0, 5.0);
+        CR(!icm_hold_reveals((const float (*)[4])c1, NULL, Di), "AUGE vor dem Auge als aufgedeckt");
+        e721_pt(c1, 0.0, -0.5);
+        for (k = 0; k < 16; k++) { Di[k] = (k % 5 == 0) ? 1.0 : 0.0; }
+        CR(!icm_hold_reveals((const float (*)[4])c1, NULL, Di), "AUGE Kamera steht: aufgedeckt");
+    }
     /* Schnitt-Erkennung (W91): > 4 unplausible Spruenge und > 1/4 der zuordenbaren */
     CR(!icm_cut(4u, 0u) && icm_cut(5u, 0u), "Schnitt: Mindestzahl 5");
     CR(icm_cut(5u, 14u) && !icm_cut(5u, 15u), "Schnitt: Anteil 1/4");
@@ -1583,7 +1701,429 @@ static void test_camrules(void)
     CR(!icm_same_view(mvp, VPb), "VIEW_TOL 2e-4 als Himmel");
 #undef CR
     printf("CAMRULES (W674): %d Faelle (Schwellen beidseitig: MAXJUMP, KFIX x3, PAIR_REL, RAW_NDC, JUMP_NDC, Bildweg, Schnitt, AFFINE, "
-           "VIEW_TOL; W675 AUGE: R2 bleibt hinter dem Auge): %d Fehler\n", n, fail);
+           "VIEW_TOL; W675/W721 AUGE: R2 bleibt hinter der Nahebene): %d Fehler\n", n, fail);
+    g_fail += fail;
+}
+
+/* W718 (#213): Schnitt erkennt die Kamera, wo es eine gibt (icm_cut_note/icm_cut_list). Verworfene Partner von Draws mit
+ * Kamera (Geschosse, Funken, Truemmer beim Dauerfeuer) sind Objektbewegung (R2), kein Schnitt-Beleg; die Schnitt-Regel W91
+ * gilt unveraendert fuer Draws ohne Kamera. Faelle: gemessenes Wuesten-Paar (Lauf v_fire_w0, f=5865: verworfen 94, zuordenbar
+ * 232) ist kein Schnitt mehr (Gegenprobe: alle Draws gezaehlt = Schnitt); Szenenwechsel ohne Kamera (Cockpit/Monitore) bleibt
+ * Schnitt; Grenzen 5 und 1/4 nur aus Draws ohne Kamera, auch neben 1000 verworfenen mit Kamera; Zaehler getrennt. */
+static void test_cut718(void)
+{
+    int n = 0, fail = 0;
+    unsigned k;
+    icm_cut_t c;
+#define CU(cond, msg) do { n++; if (!(cond)) { fail++; printf("CUT718 %s\n", msg); } } while (0)
+    memset(&c, 0, sizeof c);
+    for (k = 0; k < 94u; k++) { icm_cut_note(&c, 1, 1); }
+    for (k = 0; k < 200u; k++) { icm_cut_note(&c, 1, 0); }
+    for (k = 0; k < 32u; k++) { icm_cut_note(&c, 0, 0); }
+    CU(!icm_cut_list(&c), "Dauerfeuer Wueste (94 verworfen mit Kamera) als Schnitt");
+    CU(icm_cut(c.rej + c.crej, c.lerp + c.clerp), "Gegenprobe: alle Draws gezaehlt kein Schnitt");
+    CU(c.crej == 94u && c.clerp == 200u && c.rej == 0u && c.lerp == 32u, "Zaehler mit/ohne Kamera vermischt");
+    memset(&c, 0, sizeof c);
+    for (k = 0; k < 10u; k++) { icm_cut_note(&c, 0, 1); }
+    for (k = 0; k < 20u; k++) { icm_cut_note(&c, 0, 0); }
+    for (k = 0; k < 300u; k++) { icm_cut_note(&c, 1, 0); }
+    CU(icm_cut_list(&c), "Szenenwechsel ohne Kamera nicht als Schnitt");
+    memset(&c, 0, sizeof c);
+    for (k = 0; k < 1000u; k++) { icm_cut_note(&c, 1, 1); }
+    for (k = 0; k < 4u; k++) { icm_cut_note(&c, 0, 1); }
+    CU(!icm_cut_list(&c), "Mindestzahl: 4 ohne Kamera + 1000 mit Kamera als Schnitt");
+    icm_cut_note(&c, 0, 1);
+    CU(icm_cut_list(&c), "Mindestzahl: 5 ohne Kamera kein Schnitt");
+    for (k = 0; k < 14u; k++) { icm_cut_note(&c, 0, 0); }
+    CU(icm_cut_list(&c), "Anteil: 5 von 19 ohne Kamera kein Schnitt");
+    icm_cut_note(&c, 0, 0);
+    CU(!icm_cut_list(&c), "Anteil: 5 von 20 ohne Kamera als Schnitt");
+#undef CU
+    printf("CUT718 (W718): %d Faelle (Schnitt nur aus Draws ohne Kamera; Dauerfeuer Wueste kein Schnitt, Szenenwechsel ohne Kamera "
+           "Schnitt, Grenzen 5 und 1/4): %d Fehler\n", n, fail);
+    g_fail += fail;
+}
+
+/* W722 (#211/#216): ein Sichtbarkeitstest zaehlt nur die Draws seines Threads (render_visq_seg.h). Echte D3D11-Occlusion-Query,
+ * zwei Threads an einem Immediate-Context mit einer Sperre wie sb_ctx_enter/leave: der "Spiel-Thread" misst einen Punkt
+ * (Sonnentest), der "Present-Takt" zeichnet ein ganzes Bild (64x64), sobald der Test offen ist - fest geordnet ueber Ereignisse.
+ * Alt (keine Regel): die Query zaehlt das fremde Bild mit (4097 statt 1 - genau das Muster der Feedback-Pakete). Neu: der Takt
+ * unterbricht den Test (Abschnitt endet bei seinem Eintritt, neuer beginnt bei seiner Abgabe), zeichnet OHNE zu warten, das
+ * Ergebnis (Summe der Abschnitte) ist 1. Dazu die Zustandsregeln: nur ein fremder Thread unterbricht, nur er setzt fort. */
+#define VQ_N 64
+static CRITICAL_SECTION vq_cs;
+static vqs_t vq_s;
+static ID3D11Query *vq_cur, *vq_seg[8];
+static unsigned vq_nseg;
+static HANDLE vq_ev_begun, vq_ev_drawn;
+static ID3D11RenderTargetView *vq_rtv;
+static ID3D11VertexShader *vq_vs, *vq_vsp;
+static ID3D11PixelShader *vq_ps;
+static volatile LONG vq_foreign_done;
+static void vq_draw(int full) /* full: Dreieck ueber das ganze Ziel, sonst ein Punkt in der Mitte */
+{
+    D3D11_VIEWPORT vp = { 0.0f, 0.0f, (float)VQ_N, (float)VQ_N, 0.0f, 1.0f };
+    ID3D11DeviceContext_OMSetRenderTargets(g_c, 1, &vq_rtv, NULL);
+    ID3D11DeviceContext_RSSetViewports(g_c, 1, &vp);
+    ID3D11DeviceContext_IASetInputLayout(g_c, NULL);
+    ID3D11DeviceContext_IASetPrimitiveTopology(g_c, full ? D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST : D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+    ID3D11DeviceContext_VSSetShader(g_c, full ? vq_vs : vq_vsp, NULL, 0);
+    ID3D11DeviceContext_PSSetShader(g_c, vq_ps, NULL, 0);
+    ID3D11DeviceContext_Draw(g_c, full ? 3u : 1u, 0u);
+}
+static ID3D11Query *vq_newq(void)
+{
+    ID3D11Query *q = NULL;
+    D3D11_QUERY_DESC qd = { D3D11_QUERY_OCCLUSION, 0 };
+    return SUCCEEDED(ID3D11Device_CreateQuery(g_d, &qd, &q)) ? q : NULL;
+}
+static void vq_enter(void) /* sb_ctx_enter: aeusserste Ebene, dann sb_visq_ctx_cut */
+{
+    EnterCriticalSection(&vq_cs);
+    if (vqs_enter(&vq_s, GetCurrentThreadId()) && vq_cur) {
+        ID3D11DeviceContext_End(g_c, (ID3D11Asynchronous *)vq_cur);
+        vq_seg[vq_nseg++] = vq_cur; vq_cur = NULL;
+    }
+}
+static void vq_leave(void) /* sb_ctx_leave: sb_visq_ctx_resume, dann abgeben */
+{
+    if (vqs_leave(&vq_s, GetCurrentThreadId())) {
+        vq_cur = vq_newq();
+        if (vq_cur) { ID3D11DeviceContext_Begin(g_c, (ID3D11Asynchronous *)vq_cur); }
+    }
+    LeaveCriticalSection(&vq_cs);
+}
+static DWORD WINAPI vq_present_thread(LPVOID p)
+{
+    (void)p;
+    WaitForSingleObject(vq_ev_begun, 5000);
+    vq_enter(); /* Present-Takt nimmt den Context, waehrend der Test offen ist */
+    vq_draw(1);
+    InterlockedExchange(&vq_foreign_done, 1);
+    vq_leave();
+    SetEvent(vq_ev_drawn);
+    return 0;
+}
+static unsigned vq_measure(int rule, int *foreign_inside, unsigned *nseg)
+{
+    UINT64 sum = 0, m;
+    HANDLE th;
+    unsigned i;
+    DWORD t0;
+    ResetEvent(vq_ev_begun); ResetEvent(vq_ev_drawn);
+    InterlockedExchange(&vq_foreign_done, 0);
+    vq_nseg = 0;
+    vq_cur = vq_newq();
+    if (!vq_cur) { return 0xFFFFFFFFu; }
+    th = CreateThread(NULL, 0, vq_present_thread, NULL, 0, NULL);
+    vq_enter(); /* sb_visq_begin */
+    ID3D11DeviceContext_Begin(g_c, (ID3D11Asynchronous *)vq_cur);
+    if (rule) { vqs_open(&vq_s, GetCurrentThreadId()); }
+    vq_leave();
+    SetEvent(vq_ev_begun);
+    WaitForSingleObject(vq_ev_drawn, 5000); /* der Takt kommt zwischen Begin und End dran - in beiden Faellen ohne Warten */
+    vq_enter(); /* Draw des Spiels (render_im: sb_ctx_enter/leave) */
+    vq_draw(0);
+    *foreign_inside = (int)vq_foreign_done;
+    vq_leave();
+    vq_enter(); /* sb_visq_end */
+    if (vq_cur) { ID3D11DeviceContext_End(g_c, (ID3D11Asynchronous *)vq_cur); vq_seg[vq_nseg++] = vq_cur; vq_cur = NULL; }
+    vqs_close(&vq_s);
+    vq_leave();
+    WaitForSingleObject(th, 5000);
+    CloseHandle(th);
+    t0 = GetTickCount();
+    EnterCriticalSection(&vq_cs);
+    for (i = 0; i < vq_nseg; i++) { /* Ergebnis = Summe der Abschnitte (render_visq.c visq_get) */
+        m = 0;
+        while (ID3D11DeviceContext_GetData(g_c, (ID3D11Asynchronous *)vq_seg[i], &m, sizeof m, 0) == S_FALSE && GetTickCount() - t0 < 2000u) {}
+        sum += m;
+        ID3D11Query_Release(vq_seg[i]);
+    }
+    LeaveCriticalSection(&vq_cs);
+    *nseg = vq_nseg;
+    return (unsigned)sum;
+}
+static void test_visq722(void)
+{
+    int n = 0, fail = 0, inside = 0;
+    unsigned r;
+    ID3D11Texture2D *tx = NULL;
+    D3D11_TEXTURE2D_DESC td;
+    ID3DBlob *vb, *pb, *vpb;
+    vqs_t h = { 0, 0 };
+    unsigned ns = 0;
+#define VQ(cond, msg) do { n++; if (!(cond)) { fail++; printf("VISQ722 %s\n", msg); } } while (0)
+    VQ(!vqs_enter(&h, 8u) && !vqs_leave(&h, 8u), "ohne offenen Test unterbrochen");
+    vqs_open(&h, 7u);
+    VQ(!vqs_enter(&h, 7u), "Thread des Tests unterbricht sich selbst");
+    VQ(!vqs_leave(&h, 8u), "Fortsetzen ohne Unterbrechung");
+    VQ(vqs_enter(&h, 8u), "fremder Thread unterbricht nicht");
+    VQ(!vqs_enter(&h, 9u), "zweite Unterbrechung ohne Fortsetzen");
+    VQ(!vqs_leave(&h, 9u), "anderer Thread setzt fort");
+    VQ(vqs_leave(&h, 8u) && !vqs_leave(&h, 8u), "Fortsetzen nicht genau einmal");
+    vqs_enter(&h, 8u); vqs_close(&h);
+    VQ(!vqs_leave(&h, 8u), "nach End neuer Abschnitt");
+    memset(&td, 0, sizeof td);
+    td.Width = VQ_N; td.Height = VQ_N; td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_RENDER_TARGET;
+    vb = compile("float4 main(uint i : SV_VertexID) : SV_Position { float2 p = float2((i << 1) & 2, i & 2);"
+                 " return float4(p * float2(2, -2) + float2(-1, 1), 0.5, 1); }", "vs_4_0");
+    vpb = compile("float4 main() : SV_Position { return float4(0.015625, -0.015625, 0.5, 1); }", "vs_4_0"); /* Pixelmitte 32,32 */
+    pb = compile("float4 main() : SV_Target { return float4(1, 1, 1, 1); }", "ps_4_0");
+    if (!vb || !pb || FAILED(ID3D11Device_CreateTexture2D(g_d, &td, NULL, &tx)) ||
+        FAILED(ID3D11Device_CreateRenderTargetView(g_d, (ID3D11Resource *)tx, NULL, &vq_rtv)) ||
+        FAILED(ID3D11Device_CreateVertexShader(g_d, vb->lpVtbl->GetBufferPointer(vb), vb->lpVtbl->GetBufferSize(vb), NULL, &vq_vs)) ||
+        !vpb || FAILED(ID3D11Device_CreateVertexShader(g_d, vpb->lpVtbl->GetBufferPointer(vpb), vpb->lpVtbl->GetBufferSize(vpb), NULL, &vq_vsp)) ||
+        FAILED(ID3D11Device_CreatePixelShader(g_d, pb->lpVtbl->GetBufferPointer(pb), pb->lpVtbl->GetBufferSize(pb), NULL, &vq_ps))) {
+        VQ(0, "D3D-Aufbau");
+    } else {
+        InitializeCriticalSection(&vq_cs);
+        vq_ev_begun = CreateEventA(NULL, TRUE, FALSE, NULL);
+        vq_ev_drawn = CreateEventA(NULL, TRUE, FALSE, NULL);
+        r = vq_measure(0, &inside, &ns);
+        VQ(inside && r == VQ_N * VQ_N + 1u, "alt (keine Regel): fremdes Bild nicht mitgezaehlt - Testaufbau zeigt den Fehler nicht");
+        printf("VISQ722 alt: Ergebnis %u (Punkt + fremdes Bild %u), fremd im Test=%d\n", r, VQ_N * VQ_N, inside);
+        r = vq_measure(1, &inside, &ns);
+        VQ(inside && r == 1u && ns == 2u, "neu (fremde Arbeit unterbricht): Ergebnis nicht 1, Takt hat gewartet oder nicht 2 Abschnitte");
+        printf("VISQ722 neu: Ergebnis %u, Takt zeichnete im offenen Test ohne Warten=%d, Abschnitte=%u\n", r, inside, ns);
+        CloseHandle(vq_ev_begun); CloseHandle(vq_ev_drawn);
+        DeleteCriticalSection(&vq_cs);
+    }
+    if (vq_vs) { ID3D11VertexShader_Release(vq_vs); vq_vs = NULL; }
+    if (vq_vsp) { ID3D11VertexShader_Release(vq_vsp); vq_vsp = NULL; }
+    if (vpb) { vpb->lpVtbl->Release(vpb); }
+    if (vq_ps) { ID3D11PixelShader_Release(vq_ps); vq_ps = NULL; }
+    if (vq_rtv) { ID3D11RenderTargetView_Release(vq_rtv); vq_rtv = NULL; }
+    if (tx) { ID3D11Texture2D_Release(tx); }
+    if (vb) { vb->lpVtbl->Release(vb); }
+    if (pb) { pb->lpVtbl->Release(pb); }
+#undef VQ
+    printf("VISQ722 (W722): %d Faelle (fremde Arbeit unterbricht den Sichtbarkeitstest, Ergebnis = Summe der Abschnitte; "
+           "fremdes Zwischenbild nicht mitgezaehlt, kein Warten): %d Fehler\n", n, fail);
+    g_fail += fail;
+}
+
+/* W722 (#212): Instanzen eines Netzes gemeinsam zuordnen (icm_inst_assign). Waffenwahl-Module des LoC-Cockpits der zweiten
+ * Generation (Lauf n_dodge2g): vier gleiche Netze untereinander, beim Ausweichschritt Sprung 0,034 NDC zum eigenen und 0,062 zum
+ * Nachbarmodul - die Einzelwahl (W91: 0,062 < 2 x 0,034) ist mehrdeutig, die gemeinsame Zuordnung trifft jedes Modul. Gegenproben:
+ * echte Mehrdeutigkeit (zwei Kandidaten gleich weit, Gruppe hilft nicht), Instanz neu im Bild (ohne Partner), Grenze der
+ * Eindeutigkeit beidseitig, ICM_INST_TIE, mehr als ICM_INST_MAX Instanzen keine Aussage. */
+static double g_inst722_us;
+static void test_inst722(void)
+{
+    int n = 0, fail = 0, i, j;
+    double c[ICM_INST_MAX * ICM_INST_MAX];
+    static const double step[4] = { 0.034, 0.062, 0.2, 0.35 };
+#define IA(cond, msg) do { n++; if (!(cond)) { fail++; printf("INST722 %s\n", msg); } } while (0)
+    for (i = 0; i < 4; i++) { for (j = 0; j < 4; j++) { c[i * 4 + j] = step[abs(i - j)]; } }
+    IA(step[1] < 2.0 * step[0], "Testaufbau: Einzelwahl nicht mehrdeutig");
+    for (i = 0; i < 4; i++) { IA(icm_inst_assign(c, 4, 4, i) == i, "Waffenwahl-Modul: gemeinsame Zuordnung trifft nicht das eigene Modul"); }
+    /* echte Mehrdeutigkeit: Instanz 0 genau zwischen zwei Kandidaten, kein anderer Draw bindet einen davon */
+    c[0] = 0.05; c[1] = 0.05;
+    IA(icm_inst_assign(c, 1, 2, 0) == -1, "zwei gleich weite Kandidaten ohne Gruppe: trotzdem gewaehlt");
+    /* neu im Bild: Instanz ohne nahen Kandidaten (alle Spruenge > ICM_INST_FREE) */
+    c[0] = 0.9; c[1] = 0.8;
+    IA(icm_inst_assign(c, 1, 2, 0) == -1, "Instanz neu im Bild bekam einen Partner");
+    /* Grenze: Mehrkosten = eigener Sprung (knapp darueber eindeutig, knapp darunter nicht); zwei Instanzen, zwei Kandidaten */
+    c[0] = 0.1; c[1] = 0.2 * 1.01; c[2] = 0.3; c[3] = 0.1; /* Tausch kostet 0,202 + 0,3 - 0,2 = 0,302 mehr >= 0,1 */
+    IA(icm_inst_assign(c, 2, 2, 0) == 0, "Grenze knapp eindeutig: keine Wahl");
+    c[0] = 0.1; c[1] = 0.15; c[2] = 0.13; c[3] = 0.1; /* Tausch 0,28 gegen 0,2: Mehrkosten 0,08 < 0,1 */
+    IA(icm_inst_assign(c, 2, 2, 0) == -1, "Grenze knapp mehrdeutig: gewaehlt");
+    c[0] = 0.005; c[1] = 0.009; c[2] = 0.009; c[3] = 0.005; /* beide Summen praktisch null */
+    IA(icm_inst_assign(c, 2, 2, 0) == 0, "ICM_INST_TIE: praktisch gleich nah nicht gewaehlt");
+    c[0] = 0.02; c[1] = 0.025; c[2] = 0.025; c[3] = 0.02; /* Summen ueber ICM_INST_TIE, Mehrkosten 0,01 < 0,02 */
+    IA(icm_inst_assign(c, 2, 2, 0) == -1, "ICM_INST_TIE knapp aussen gewaehlt");
+    IA(icm_inst_assign(c, ICM_INST_MAX + 1, 2, 0) == -1, "mehr als ICM_INST_MAX Instanzen mit Aussage");
+    { /* Kosten im Swap-Pfad (KONZEPT Abschnitt 28): schlechtester Fall 6 x 6, Module mit Wackeln (Zufall), je Aufruf */
+        LARGE_INTEGER q0, q1, qf;
+        int it, hit = 0;
+        QueryPerformanceFrequency(&qf);
+        QueryPerformanceCounter(&q0);
+        for (it = 0; it < 2000; it++) {
+            for (i = 0; i < 6; i++) { for (j = 0; j < 6; j++) { c[i * 6 + j] = 0.06 * (double)abs(i - j) + (double)frand(0.0f, 0.04f); } }
+            hit += icm_inst_assign(c, 6, 6, it % 6) == it % 6;
+        }
+        QueryPerformanceCounter(&q1);
+        g_inst722_us = (double)(q1.QuadPart - q0.QuadPart) * 1e6 / (double)qf.QuadPart / 2000.0;
+        IA(g_inst722_us < 50.0, "Kosten je Aufruf (6 x 6) ueber 50 us");
+        IA(hit > 1500, "Zufalls-Wackeln: zu wenige richtige Zuordnungen");
+    }
+#undef IA
+    printf("INST722 (W722): %d Faelle (Instanzen eines Netzes gemeinsam zuordnen: Waffenwahl-Module beim Ausweichen, echte "
+           "Mehrdeutigkeit, neu im Bild, Grenzen; 6 x 6 je Aufruf %.1f us): %d Fehler\n", n, g_inst722_us, fail);
+    g_fail += fail;
+}
+
+/* W721 (#219/#221/#218) R1 nur, was vor dem Auge bleibt (icm_lerp_reveals/icm_bez_front), Testkamera e721_cam (Nahebene d = 0,1).
+ * Faelle: Teil faehrt mit der Kamera zwischen Auge und Nahebene (eigener VT) - beim Drehen in voller Fahrt rueckt die R1-Bahn vor
+ * die Nahebene, bei reiner Fahrt bzw. reiner Drehung nicht; knapp hinter dem Auge (w im Zwischenbild > 0, z < 0) unsichtbar;
+ * in der Welt ruhende Punkte nie (Bahn linear); Partner vor der Nahebene ist nicht die Regel (sichtbar wie im Vortick);
+ * Scheitel-Grenze b^2 = ac beidseitig; Abgleich mit der Bahn, die die Wiedergabe zeichnet (lerp(ca * E(t), cn * D(t), t),
+ * K(t) = lerp der Kameras) an 999 Phasen. */
+static void test_eye721(void)
+{
+    int n = 0, fail = 0;
+    double E1[16], Di[16];
+    float ca[4][4], cn[4][4];
+#define EY(cond, msg) do { n++; if (!(cond)) { fail++; printf("EYE721 %s\n", msg); } } while (0)
+    /* eigener VT: in der Kamera ruhend, zwischen Auge und Nahebene (Sichttiefe 0,05), 2 seitlich; Gierung 0,3 rad, Fahrt 6 je Tick */
+    e721_cam(E1, 0.3, 6.0); icm_inv(Di, E1);
+    e721_pt(ca, 2.0, 0.05); e721_pt(cn, 2.0, 0.05);
+    EY(icm_lerp_reveals((const float (*)[4])cn, (const float (*)[4])ca, E1, Di), "am Auge fest, Drehen in Fahrt: Nahebene nicht erkannt");
+    EY(e721_path_front((const float (*)[4])ca, (const float (*)[4])cn, E1) == 1, "Gegenprobe: Wiedergabe-Bahn bleibt hinter der Nahebene");
+    e721_cam(E1, 0.0, 6.0); icm_inv(Di, E1);
+    EY(!icm_lerp_reveals((const float (*)[4])cn, (const float (*)[4])ca, E1, Di), "am Auge fest, reine Fahrt als aufgedeckt");
+    EY(e721_path_front((const float (*)[4])ca, (const float (*)[4])cn, E1) == 0, "Gegenprobe reine Fahrt: Bahn vor der Nahebene");
+    e721_cam(E1, 0.3, 0.0); icm_inv(Di, E1);
+    EY(!icm_lerp_reveals((const float (*)[4])cn, (const float (*)[4])ca, E1, Di), "am Auge fest, reine Drehung als aufgedeckt");
+    EY(e721_path_front((const float (*)[4])ca, (const float (*)[4])cn, E1) == 0, "Gegenprobe reine Drehung: Bahn vor der Nahebene");
+    /* knapp hinter dem Auge (-0,05): Kontrollpunkt vor dem Auge (w > 0), aber hinter der Nahebene - unsichtbar, keine Regel */
+    e721_cam(E1, 0.3, 6.0); icm_inv(Di, E1);
+    e721_pt(ca, 2.0, -0.05); e721_pt(cn, 2.0, -0.05);
+    EY(!icm_lerp_reveals((const float (*)[4])cn, (const float (*)[4])ca, E1, Di), "vor dem Auge, hinter der Nahebene als aufgedeckt");
+    EY(e721_path_front((const float (*)[4])ca, (const float (*)[4])cn, E1) == 0, "Gegenprobe: Bahn vor der Nahebene");
+    /* in der Welt ruhend hinter der Nahebene: cn = ca * E1 -> Bahn linear, nie davor */
+    e721_pt(ca, 2.0, 0.05); e721_mul(cn, (const float (*)[4])ca, E1);
+    EY(cn[0][2] < 0.0f, "Testaufbau: Weltpunkt im Tick N vor der Nahebene");
+    EY(!icm_lerp_reveals((const float (*)[4])cn, (const float (*)[4])ca, E1, Di), "in der Welt ruhend als aufgedeckt");
+    /* Partner vor der Nahebene: sichtbar wie im Vortick, nicht die Regel */
+    e721_pt(ca, 2.0, 0.5); e721_pt(cn, 2.0, 0.05);
+    EY(!icm_lerp_reveals((const float (*)[4])cn, (const float (*)[4])ca, E1, Di), "Partner vor der Nahebene als aufgedeckt");
+    /* weit hinter dem Auge (5): Kontrollpunkt bleibt dahinter */
+    e721_pt(ca, 2.0, -5.0); e721_pt(cn, 2.0, -5.0);
+    EY(!icm_lerp_reveals((const float (*)[4])cn, (const float (*)[4])ca, E1, Di), "am Auge fest 5 hinter dem Auge als aufgedeckt");
+    EY(e721_path_front((const float (*)[4])ca, (const float (*)[4])cn, E1) == 0, "Gegenprobe 5 hinter dem Auge: Bahn davor");
+    /* Scheitel: z(t) = (1-t)^2 a + 2t(1-t) b + t^2 c, a, c < 0 -> positiv genau bei b > 0 und b^2 > ac */
+    EY(!icm_bez_front(-1.0, 0.99, -1.0) && icm_bez_front(-1.0, 1.01, -1.0), "Scheitel a = c = -1: Grenze b = 1");
+    EY(!icm_bez_front(-4.0, 1.99, -1.0) && icm_bez_front(-4.0, 2.01, -1.0), "Scheitel a = -4, c = -1: Grenze b = 2");
+    EY(!icm_bez_front(-1.0, -0.5, -1.0) && !icm_bez_front(-1.0, 0.0, -1.0), "Kontrollpunkt hinter dem Auge als aufgedeckt");
+    EY(!icm_bez_front(0.5, 3.0, -1.0) && !icm_bez_front(-1.0, 3.0, 0.5), "Tick oder Vortick vor dem Auge als Regel");
+    EY(icm_bez_front(0.0, 0.01, -1.0), "Bezug auf der Augenebene im Vortick, Kontrollpunkt davor: nicht erkannt");
+#undef EY
+    printf("EYE721 (W721): %d Faelle (R1-Bahn rueckt vor die Nahebene: am Auge fest beim Drehen in Fahrt ja, reine Fahrt/Drehung/"
+           "hinter der Nahebene/Welt ruhend/Partner sichtbar nein, Scheitelgrenze, Abgleich Wiedergabe-Bahn): %d Fehler\n", n, fail);
+    g_fail += fail;
+}
+
+/* W693 (#202): Kamera eines Ziels aus seinen 3D-Draws (icm_cam_pick). Regel 1: Matrix, die >= ICM_CAM_DRAWS Draws teilen -
+ * LoC zeichnet Objekte mit eigener Matrix VOR dem Gelaende, gemessen bis 55 verschiedene Matrizen vor der ersten Kamera-
+ * Matrix, vollere Szenen mehr als 64 (Gegenprobe: die fruehere 64er-Tabelle verfehlt sie). Regel 2: Karten mit dem Gelaende
+ * als EIN Netz (Mission 06/08/09) - Matrix mit den meisten Vertices, die der Himmel bestaetigt (Spalten x, y, w gleich,
+ * eigene Tiefe, weniger Vertices). Faelle: Kamera hinter 70 Objekten (+ Rang), Kamera zuerst (alt = neu), 2000 Draws mit 8 verstreuten Kamera-
+ * Draws, Gleichstand, leer, -0/+0; Regel 2: Gelaende hinter 150 Objekten, ohne Himmel keine Kamera, groesseres Objekt ohne
+ * Himmel verliert, Himmel allein ist keine Kamera, 7 gleiche Matrizen ohne Himmel = keine Kamera. */
+static float cm_mats[2048][16];
+static unsigned cm_nv[2048];
+static int cm_old_table(const float (*mt)[16], unsigned n, unsigned *cnt) /* fruehere Zaehlung (W376..W674), nur Gegenprobe */
+{
+    enum { NC = 64 };
+    unsigned cidx[NC], cn[NC], nc = 0, i, k, best = 0;
+    for (i = 0; i < n; i++) {
+        for (k = 0; k < nc; k++) { if (memcmp(mt[cidx[k]], mt[i], 64) == 0) { cn[k]++; break; } }
+        if (k == nc && nc < NC) { cidx[nc] = i; cn[nc] = 1; nc++; }
+    }
+    *cnt = 0;
+    if (!nc) { return -1; }
+    for (k = 1; k < nc; k++) { if (cn[k] > cn[best]) { best = k; } }
+    *cnt = cn[best];
+    return (int)cidx[best];
+}
+static void cm_obj(float m[16], unsigned id)
+{
+    int k;
+    for (k = 0; k < 16; k++) { m[k] = (k % 5 == 0) ? 1.0f : 0.0f; }
+    m[12] = 430000.0f + (float)id; m[13] = 33000.0f; m[14] = 484000.0f + 0.5f * (float)id; /* eigene Lage je Objekt */
+}
+static void cm_cam(float m[16])
+{
+    int k;
+    for (k = 0; k < 16; k++) { m[k] = (k % 5 == 0) ? 1.0f : 0.0f; }
+    m[0] = 1.29904f; m[5] = 1.73205f; m[10] = 1.0001f; m[11] = 1.0f; m[14] = -0.5f; m[15] = 0.0f; /* Projektion */
+}
+static void cm_sky(float m[16], const float cam[16]) /* Himmel: Spalten x, y, w der Kamera, eigene Tiefe (Spalte z) */
+{
+    memcpy(m, cam, 64);
+    m[2] = 0.0f; m[6] = 0.0f; m[10] = 0.0f; m[14] = 0.9999f;
+}
+static icm_pick_t cm_res;
+static const float *cm_run(unsigned n)
+{
+    static icm_mv_t v[2048];
+    static icm_run_t runs[2048];
+    unsigned i;
+    for (i = 0; i < n; i++) { v[i].m = cm_mats[i]; v[i].nv = cm_nv[i] ? cm_nv[i] : 3u; }
+    icm_cam_pick(v, n, runs, &cm_res);
+    return cm_res.cam;
+}
+static void test_cammajor(void)
+{
+    int n = 0, fail = 0, old;
+    unsigned i, oc;
+    const float *r;
+    float cam[16];
+#define CM(cond, msg) do { n++; if (!(cond)) { fail++; printf("CAMMAJOR %s\n", msg); } } while (0)
+    cm_cam(cam);
+    memset(cm_nv, 0, sizeof cm_nv);
+    for (i = 0; i < 70u; i++) { cm_obj(cm_mats[i], i); }
+    for (i = 70u; i < 90u; i++) { memcpy(cm_mats[i], cam, sizeof cam); }
+    old = cm_old_table((const float (*)[16])cm_mats, 90u, &oc);
+    CM(old >= 0 && memcmp(cm_mats[old], cam, sizeof cam) != 0 && oc == 1u, "Gegenprobe: 64er-Tabelle verfehlt die Kamera nicht");
+    r = cm_run(90u);
+    CM(r == cm_mats[70] && cm_res.how == 1u && cm_res.mcnt == 20u, "70 Objekte vor dem Gelaende: Kamera (20 Draws) nicht gefunden");
+    CM(cm_res.rank == 70u, "Rang der Kamera hinter 70 Objekten");
+    for (i = 0; i < 90u; i++) { if (i % 3u) { cm_obj(cm_mats[i], i); } else { memcpy(cm_mats[i], cam, sizeof cam); } }
+    old = cm_old_table((const float (*)[16])cm_mats, 90u, &oc);
+    r = cm_run(90u);
+    CM(r == cm_mats[0] && cm_res.mcnt == 30u && cm_res.rank == 0u && old == 0 && oc == 30u, "Kamera zuerst: alt und neu gleich (Rang 0)");
+    for (i = 0; i < 2000u; i++) { cm_obj(cm_mats[i], i); }
+    for (i = 0; i < 8u; i++) { memcpy(cm_mats[100u + i * 237u], cam, sizeof cam); }
+    r = cm_run(2000u);
+    CM(r == cm_mats[100] && cm_res.mcnt == 8u && cm_res.how == 1u, "2000 Draws, 8 Kamera-Draws verstreut");
+    for (i = 0; i < 6u; i++) { cm_obj(cm_mats[i], i < 3u ? 7u : 9u); } /* 3x Objekt 7, 3x Objekt 9 */
+    cm_obj(cm_mats[0], 9u); cm_obj(cm_mats[3], 7u);                     /* Reihenfolge 9 7 7 7 9 9 */
+    r = cm_run(6u);
+    CM(r == NULL && cm_res.major == cm_mats[0] && cm_res.mcnt == 3u, "Gleichstand unter 8: haeufigste = zuerst gezeichnete, keine Kamera");
+    r = cm_run(1u);
+    CM(r == NULL && cm_res.major == cm_mats[0] && cm_res.mcnt == 1u, "ein Draw: keine Kamera");
+    r = cm_run(0u);
+    CM(r == NULL && cm_res.major == NULL && cm_res.how == 0u, "leer");
+    for (i = 0; i < 16u; i++) { memcpy(cm_mats[i], cam, sizeof cam); }
+    for (i = 8u; i < 16u; i++) { cm_mats[i][1] = -0.0f; }
+    r = cm_run(16u);
+    CM(r == cm_mats[0] && cm_res.mcnt == 8u, "-0 und +0 verschieden (bitgleich), Gleichstand -> zuerst gezeichnete");
+    /* Regel 2 (Mission 06): 150 Objekte (eigene Matrix, 100..900 Vertices), Gelaende als ein Netz mit der Kamera, Himmel */
+    for (i = 0; i < 150u; i++) { cm_obj(cm_mats[i], i); cm_nv[i] = 100u + (i * 37u) % 800u; }
+    memcpy(cm_mats[150], cam, sizeof cam); cm_nv[150] = 50487u;
+    cm_sky(cm_mats[151], cam); cm_nv[151] = 6u;
+    r = cm_run(152u);
+    CM(r == cm_mats[150] && cm_res.how == 2u && cm_res.rank == 150u, "Regel 2: Gelaende-Netz mit Himmel nicht als Kamera erkannt");
+    r = cm_run(151u);
+    CM(r == NULL && cm_res.how == 0u, "Regel 2: ohne Himmel keine Kamera");
+    cm_obj(cm_mats[10], 999u); cm_nv[10] = 90000u; /* groesstes Netz ohne Himmel */
+    r = cm_run(152u);
+    CM(r == cm_mats[150] && cm_res.how == 2u, "Regel 2: groesseres Objekt ohne Himmel verdraengt das Gelaende");
+    cm_obj(cm_mats[150], 1500u); /* Gelaende fehlt: der Himmel hat keinen Partner */
+    r = cm_run(152u);
+    CM(r == NULL, "Regel 2: Himmel allein ist keine Kamera");
+    for (i = 0; i < 7u; i++) { memcpy(cm_mats[i], cam, sizeof cam); cm_nv[i] = 600u; }
+    for (i = 7u; i < 20u; i++) { cm_obj(cm_mats[i], i); cm_nv[i] = 600u; }
+    r = cm_run(20u);
+    CM(r == NULL && cm_res.mcnt == 7u, "7 gleiche Matrizen ohne Himmel: keine Kamera (ICM_CAM_DRAWS)");
+    memcpy(cm_mats[7], cam, sizeof cam);
+    r = cm_run(20u);
+    CM(r == cm_mats[0] && cm_res.how == 1u && cm_res.mcnt == 8u, "8 gleiche Matrizen: Kamera nach Regel 1");
+    cm_sky(cm_mats[20], cam); cm_nv[20] = 6u; /* Himmel bestaetigt dieselbe Matrix: Regel 1, keine Abweichung */
+    r = cm_run(21u);
+    CM(r == cm_mats[0] && cm_res.how == 1u && cm_res.dif == 0u, "Regel 1 mit Himmel: gleiche Wahl");
+    for (i = 0; i < 9u; i++) { cm_obj(cm_mats[i], 4242u); cm_nv[i] = 100u; } /* 9 gleiche Objekt-Matrizen (z. B. Bauteile) */
+    memcpy(cm_mats[9], cam, sizeof cam); cm_nv[9] = 40000u;                   /* Gelaende-Netz + Himmel (Index 20) */
+    r = cm_run(21u);
+    CM(r == cm_mats[9] && cm_res.how == 2u && cm_res.dif == 1u, "Himmel schlaegt 9 gleiche Objekt-Matrizen (Mission 06)");
+#undef CM
+    printf("CAMMAJOR (W693): %d Faelle (Regel 1: Kamera hinter 70 Objekt-Matrizen + Rang, Gegenprobe 64er-Tabelle, Kamera zuerst = "
+           "alt, verstreut, Gleichstand, leer, -0, 7/8 Draws; Regel 2: Gelaende-Netz + Himmel, ohne Himmel, groesseres Objekt, "
+           "Himmel allein): %d Fehler\n", n, fail);
     g_fail += fail;
 }
 
@@ -2134,6 +2674,112 @@ static void test_rbgfx(void)
         w1[10] = w0[10]; w1[2] += 0.01f; n++; if (ls_w_same(w0, w1)) { fail++; } /* gedreht */
     }
     printf("RBGFX (W645): %d Faelle (C um K(t) %.5f NDC, Gegenprobe um Liste N %.4f NDC; ortsfest-Regel): %d Fehler\n", n, enew, eold, fail);
+    g_fail += fail;
+}
+
+/* W709 RB-STABLE: Korrektur-Versatz fremder VTs - je Korrektur eine Dreiecks-Rampe, ueberlagert (loc_smooth_math.h ls_ramps_t).
+ * Mass: zweite Differenz je Liste der Abweichung "angezeigt - vorhergesagte Bahn" (davor 0) = Geschwindigkeitssprung gegen den
+ * Boden an der Listengrenze, als Anteil der Korrektur. */
+static double rbs_jmax(const double *d, int n)
+{
+    double m = 0.0;
+    int k;
+    for (k = 0; k < n; k++) {
+        double a1 = k >= 1 ? d[k - 1] : 0.0, a2 = k >= 2 ? d[k - 2] : 0.0, j = fabs(d[k] - 2.0 * a1 + a2);
+        if (j > m) { m = j; }
+    }
+    return m;
+}
+/* Folge mit Korrekturen ev[k] (nur x) durch W709-Rampen (ramp = 1) bzw. W385 linear (ramp = 0), Dauer n Listen */
+static double rbs_run(int ramp, const double *ev, int nl, int n, double *dev)
+{
+    ls_ramps_t r;
+    ls_track_t t;
+    double o[4], cum = 0.0;
+    int k;
+    ls_ramps_reset(&r);
+    memset(&t, 0, sizeof t);
+    for (k = 0; k < nl; k++) {
+        if (ev[k] != 0.0) {
+            double e[4] = {ev[k], 0.0, 0.0, 0.0};
+            if (ramp) { ls_ramps_add(&r, e, n, LS_YAW_ARM); } else { ls_track_add(&t, e, n); }
+            cum += ev[k];
+        }
+        if (ramp) { (void)ls_ramps_step(&r, o); } else { (void)ls_track_step(&t, o); }
+        dev[k] = o[0] - cum;
+    }
+    return rbs_jmax(dev, nl);
+}
+static void test_rbramp(void)
+{
+    int n = 0, fail = 0, k, i;
+    ls_ramps_t r;
+    double o[4], e[4] = {400.0, 0.0, -300.0, 0.0}, prev = 1e30, dev[24], j1r, j1l, j2r, j2l;
+    static const double w3[4] = {1.0, 0.75, 0.25, 0.0};
+    static const double w6[7] = {1.0, 11.0 / 12.0, 9.0 / 12.0, 6.0 / 12.0, 3.0 / 12.0, 1.0 / 12.0, 0.0};
+    double ev1[24], ev2[24];
+    /* (a) Profil: N = 3 -> 1, 3/4, 1/4, 0; N = 6 -> 1, 11/12, 9/12, 1/2, 1/4, 1/12, 0 */
+    for (k = 0; k < 4; k++) { n++; if (fabs(ls_ramp_w(k, 3) - w3[k]) > 1e-12) { fail++; } }
+    for (k = 0; k < 7; k++) { n++; if (fabs(ls_ramp_w(k, 6) - w6[k]) > 1e-12) { fail++; } }
+    /* (b) Dauer nach Groesse (cm): klein 2 x Grunddauer, gross Grunddauer, dazwischen fallend */
+    n++; if (ls_ramp_len(10.0, 3) != 6 || ls_ramp_len(LS_SP_SMALL, 3) != 6 || ls_ramp_len(5000.0, 3) != 3 || ls_ramp_len(100.0, 3) != 4) { fail++; }
+    /* (c) erste Liste genau E, dann monoton ohne Ueberschwingen, danach aus (Rueckgabe 0, Versatz 0) */
+    ls_ramps_reset(&r);
+    n++; if (ls_ramps_step(&r, o) != 0 || o[0] != 0.0) { fail++; }
+    ls_ramps_add(&r, e, 3, LS_YAW_ARM); /* |E| = 500 cm -> 3 Listen */
+    for (k = 0; k < 5; k++) {
+        int nz = ls_ramps_step(&r, o);
+        if (k == 0) { n++; if (!nz || fabs(o[0] - e[0]) > 1e-12 || fabs(o[2] - e[2]) > 1e-12) { fail++; } }
+        else { n++; if (o[0] > prev + 1e-9 || o[0] < -1e-9 || fabs(o[0] * e[2] / e[0] - o[2]) > 1e-9) { fail++; } }
+        prev = o[0];
+    }
+    n++; if (o[0] != 0.0 || ls_ramps_step(&r, o) != 0) { fail++; }
+    for (i = 0; i < LS_RAMP_MAX; i++) { n++; if (r.n[i] != 0) { fail++; } }
+    /* (d) zweite Korrektur waehrend des Abklingens: laufende Rampe unberuehrt (Summe = Rampe 1 + Rampe 2) */
+    {
+        double e2[4] = {-80.0, 0.0, 0.0, 0.0};
+        ls_ramps_reset(&r);
+        ls_ramps_add(&r, e, 3, LS_YAW_ARM);
+        (void)ls_ramps_step(&r, o);
+        ls_ramps_add(&r, e2, 3, LS_YAW_ARM); /* 80 cm -> 5 Listen */
+        (void)ls_ramps_step(&r, o);
+        n++; if (fabs(o[0] - (e[0] * 0.75 + e2[0])) > 1e-9) { fail++; }
+        (void)ls_ramps_step(&r, o);
+        n++; if (fabs(o[0] - (e[0] * 0.25 + e2[0] * ls_ramp_w(1, ls_ramp_len(80.0, 3)))) > 1e-9) { fail++; }
+    }
+    /* (e) Geschwindigkeitssprung je Liste: einzeln und zwei Korrekturen im Abstand 2 Listen, Rampe < linear W385 */
+    memset(ev1, 0, sizeof ev1); memset(ev2, 0, sizeof ev2);
+    ev1[3] = 500.0; ev2[3] = 500.0; ev2[5] = 500.0;
+    j1r = rbs_run(1, ev1, 24, 3, dev) / 500.0; j1l = rbs_run(0, ev1, 24, 3, dev) / 500.0;
+    j2r = rbs_run(1, ev2, 24, 3, dev) / 500.0; j2l = rbs_run(0, ev2, 24, 3, dev) / 500.0;
+    n++; if (!(fabs(j1r - 0.25) < 1e-9 && fabs(j1l - 1.0 / 3.0) < 1e-9)) { fail++; }
+    n++; if (!(j2r < 0.26 && j2l > 0.5)) { fail++; }
+    /* (f) Gier gewickelt, voller Speicher faltet die aelteste ein (Summe bleibt) */
+    {
+        double ey[4] = {0.0, 0.0, 0.0, 3.0}, ex[4] = {10.0, 0.0, 0.0, 0.0}, sum = 0.0;
+        ls_ramps_reset(&r);
+        ls_ramps_add(&r, ey, 3, LS_YAW_ARM); ls_ramps_add(&r, ey, 3, LS_YAW_ARM);
+        (void)ls_ramps_step(&r, o);
+        n++; if (!(o[3] > -LS_PI && o[3] <= LS_PI) || fabs(o[3] - (6.0 - 2.0 * LS_PI)) > 1e-12) { fail++; }
+        ls_ramps_reset(&r);
+        for (k = 0; k < LS_RAMP_MAX + 3; k++) { ls_ramps_add(&r, ex, 3, LS_YAW_ARM); sum += ex[0]; }
+        (void)ls_ramps_step(&r, o);
+        n++; if (fabs(o[0] - sum) > 1e-9) { fail++; }
+    }
+    /* (g) #156 Zuordnung mit Gedaechtnis der VT-Teile (ls_part_world) */
+    {
+        int learn, w;
+        w = ls_part_world(1, 0, 1, 0, &learn); n++; if (!w || learn) { fail++; }       /* Gebaeude: unveraendert, VT bewegt -> Welt */
+        w = ls_part_world(2, 0, 0, 0, &learn); n++; if (!w || learn) { fail++; }       /* einmal ortsfest belegt -> bleibt Welt */
+        w = ls_part_world(0, 1, 1, 0, &learn); n++; if (w || !learn) { fail++; }       /* Teil bewegt sich mit dem VT -> lernen */
+        w = ls_part_world(0, 0, 1, 0, &learn); n++; if (w || learn) { fail++; }        /* neu in dieser Liste: nicht lernen */
+        w = ls_part_world(0, 1, 0, 0, &learn); n++; if (w || learn) { fail++; }        /* VT steht: nicht lernen */
+        w = ls_part_world(1, 0, 1, 1, &learn); n++; if (w || learn) { fail++; }        /* Fuss im Stand (bekannter Teil) -> beim VT */
+        w = ls_part_world(2, 0, 1, 1, &learn); n++; if (w || learn) { fail++; }        /* auch nach W645-Belegung als ortsfest */
+    }
+    printf("RBRAMP (W709): %d Faelle (Dreiecks-Profil N=3/6, Dauer nach Groesse, erste Liste E, monoton, aus, Ueberlagerung, "
+           "Geschwindigkeitssprung je Liste einzeln %.3f (linear %.3f), doppelt %.3f (linear %.3f), Gier-Wrap, voller Speicher, #156 VT-Teile-Gedaechtnis): %d Fehler\n",
+           n, j1r, j1l, j2r, j2l, fail);
     g_fail += fail;
 }
 
@@ -3814,10 +4460,13 @@ static void test_eye448(void)
     /* (3) beide Ticks vor der Kamera -> unberuehrt */
     eye448_refs(pa, 517.0f, 520.0f, 523.0f, 537.0f); eye448_refs(pb, 817.0f, 790.0f, 770.0f, 757.0f);
     n++; if (ip_eye_blind((const float (*)[4])pa, M, 66u, (const float (*)[4])pb, M, 66u)) { fail++; }
-    /* (4) Partikel-Quad (6 Vertices nach Expansion) hinter der Kamera -> unberuehrt (Vertex-Lerp wie bisher) */
+    /* (4) W722 (#212): Stichprobe ab n = 5 (Partikel-Quad mit 6 Vertices, 9 Vertices) hinter der Kamera in beiden Ticks -> exakt;
+     * n <= 4 (einzelnes Dreieck, Quad: Bezuege = alle Vertices) regelt allein die Bahn-Regel W721 (EYE721) -> hier unberuehrt */
     eye448_refs(pa, -542.0f, -542.0f, -542.0f, -542.0f); eye448_refs(pb, -509.0f, -509.0f, -509.0f, -509.0f);
-    n++; if (ip_eye_blind((const float (*)[4])pa, M, 6u, (const float (*)[4])pb, M, 6u)) { fail++; }
-    n++; if (ip_eye_blind((const float (*)[4])pa, M, 8u, (const float (*)[4])pb, M, 8u)) { fail++; }
+    n++; if (ip_eye_blind((const float (*)[4])pa, M, 3u, (const float (*)[4])pb, M, 3u)) { fail++; }
+    n++; if (ip_eye_blind((const float (*)[4])pa, M, 4u, (const float (*)[4])pb, M, 4u)) { fail++; }
+    n++; if (!ip_eye_blind((const float (*)[4])pa, M, 5u, (const float (*)[4])pb, M, 5u)) { fail++; }
+    n++; if (!ip_eye_blind((const float (*)[4])pa, M, 6u, (const float (*)[4])pb, M, 6u)) { fail++; }
     n++; if (!ip_eye_blind((const float (*)[4])pa, M, 9u, (const float (*)[4])pb, M, 9u)) { fail++; }
     /* (5) andere Vertexzahl je Tick -> unberuehrt */
     n++; if (ip_eye_blind((const float (*)[4])pa, M, 66u, (const float (*)[4])pb, M, 60u)) { fail++; }
@@ -3828,7 +4477,98 @@ static void test_eye448(void)
     { static const float Mr[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, -1, -1,  0, 0, 0, 0 };
       eye448_refs(pa, -556.0f, -540.0f, -530.0f, -521.0f); eye448_refs(pb, -314.0f, -290.0f, -260.0f, -246.0f);
       n++; if (ip_eye_blind((const float (*)[4])pa, Mr, 66u, (const float (*)[4])pb, Mr, 66u)) { fail++; } }
-    printf("EYE448 (W448): %d Faelle (Netz hinter der Kamera exakt, Augenebene, vorn, Partikel <= 8 Vertices, Vertexzahl, Matrix): %d Fehler\n", n, fail);
+    printf("EYE448 (W448): %d Faelle (Netz hinter der Kamera exakt, Augenebene, vorn, W722 Stichprobe n > 4, n <= 4 Bahn-Regel W721, Vertexzahl, Matrix): %d Fehler\n", n, fail);
+    g_fail += fail;
+}
+
+/* ---------- W708 SB-M23-LONG: P2-Draws an der Augenebene homogen (render_p2eye.h) ----------
+ * Perspektive n = 1, f = 1000 (cz = A*z + B, cw = z), RT-Viewport 640x480. Eine Kante von A (vor der Kamera) nach B
+ * (hinter der Kamera): vorzeitig geteilt landet B gespiegelt auf der Gegenseite (Keil), homogen schneidet der
+ * Rasterizer an der Nahebene genau am geometrisch richtigen Punkt. Die Regel kennt keinen Blendmodus. */
+static void p2eye_clip_x(const float a[4], const float b[4], float *px)
+{
+    /* D3D11-Schnitt an z = 0 (0 <= z <= w), linear in homogenen Koordinaten */
+    float s = a[2] / (a[2] - b[2]);
+    float x = a[0] + s * (b[0] - a[0]), w = a[3] + s * (b[3] - a[3]);
+    *px = x / w;
+}
+static void test_p2eye(void)
+{
+    const float A = 1000.0f / 999.0f, B = -1000.0f / 999.0f;
+    const float M[4][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, A, B }, { 0, 0, 1, 0 } };
+    const float scx = 320.0f, scy = -240.0f, ofx = 320.0f, ofy = 240.0f;
+    float front[3][4] = { { 2, 1, 10, 1 }, { -2, 1, 20, 1 }, { 0, -1, 30, 1 } };
+    float cross[3][4] = { { 2, 1, 10, 1 }, { 3, 1, -5, 1 }, { 0, -1, 30, 1 } };
+    float behind[2][4] = { { 1, 1, -5, 1 }, { 2, 1, -0.2f, 1 } };
+    float eye0[2][4] = { { 1, 1, 10, 1 }, { 1, 1, 0, 1 } };
+    float c[3][4], o[3][4], px;
+    int fail = 0, n = 0, i, k;
+    /* (1) ganz vor der Kamera -> nicht homogen, vorzeitig geteilt (w = 1, bitgleich zum alten Pfad) */
+    n++; if (p2eye_cross(&front[0][0], 4u, 3u, M)) { fail++; }
+    for (i = 0; i < 3; i++) {
+        for (k = 0; k < 4; k++) { c[i][k] = front[i][0] * M[k][0] + front[i][1] * M[k][1] + front[i][2] * M[k][2] + front[i][3] * M[k][3]; }
+        p2eye_tail(c[i], 0, 1.0f / c[i][3], scx, scy, ofx, ofy, 1, o[i]);
+        n++; if (o[i][3] != 1.0f || o[i][0] != c[i][0] * scx * (1.0f / c[i][3]) + ofx) { fail++; }
+    }
+    /* (2) eine Ecke hinter der Kamera -> homogen */
+    n++; if (!p2eye_cross(&cross[0][0], 4u, 3u, M)) { fail++; }
+    for (i = 0; i < 3; i++) {
+        for (k = 0; k < 4; k++) { c[i][k] = cross[i][0] * M[k][0] + cross[i][1] * M[k][1] + cross[i][2] * M[k][2] + cross[i][3] * M[k][3]; }
+        p2eye_tail(c[i], 1, 0.0f, scx, scy, ofx, ofy, 1, o[i]);
+    }
+    n++; if (!(o[1][3] < 0.0f)) { fail++; }                                   /* w bleibt negativ -> Rasterizer schneidet */
+    n++; if (fabsf(o[0][0] / o[0][3] - (c[0][0] / c[0][3] * scx + ofx)) > 1e-3f) { fail++; } /* vordere Ecke = alter Ort */
+    /* (3) Schnittpunkt A-B an der Nahebene (z = 1): x = 2,6 -> 2,6*320 + 320 = 1152 Pixel (Sichtseite) */
+    p2eye_clip_x(o[0], o[1], &px);
+    n++; if (fabsf(px - 1152.0f) > 0.05f) { fail++; }
+    /* (4) alter Pfad (Beleg der Faltung): B vorzeitig geteilt liegt links der Mitte, obwohl x > 0 */
+    { float ob[4]; p2eye_tail(c[1], 0, 1.0f / c[1][3], scx, scy, ofx, ofy, 1, ob);
+      n++; if (!(ob[0] < ofx)) { fail++; } }
+    /* (5) ganz hinter der Kamera -> homogen, alle w < 0 (komplett verworfen statt gespiegelt) */
+    n++; if (!p2eye_cross(&behind[0][0], 4u, 2u, M)) { fail++; }
+    /* (6) w genau 0 zaehlt als Augenebene */
+    n++; if (!p2eye_cross(&eye0[0][0], 4u, 2u, M)) { fail++; }
+    /* (7) Schrittweite: nur jede zweite Ecke ansehen (stride 8) -> nur vordere Ecken -> nicht homogen */
+    n++; if (p2eye_cross(&cross[0][0], 8u, 1u, M)) { fail++; }
+    /* (8) zon = 0: z = 0 in beiden Pfaden */
+    p2eye_tail(c[0], 1, 0.0f, scx, scy, ofx, ofy, 0, o[0]);
+    n++; if (o[0][2] != 0.0f) { fail++; }
+    /* (9) W742 (#166/#180): halbtransparentes Rauch-Quad rechts dicht am Auge, obere Ecken vor der Nahebene (z 1,5), untere
+     * hinter dem Auge (z -1). Echte Projektion (homogen, Schnitt an z = 0): sichtbar nur rechts der vorderen Ecken
+     * (x >= 427 px). Alt (vorzeitig geteilt, Blend-Draws bis W742): die hinteren Ecken landen gespiegelt links der Mitte
+     * (160 / -160 px) - das Quad wird zu einem Band quer ueber das Bild. Die Regel entscheidet ohne Blendmodus. */
+    {
+        float quad[4][4] = { { 0.5f, 0.6f, 1.5f, 1 }, { 1.5f, 0.6f, 1.5f, 1 }, { 1.5f, -0.6f, -1.0f, 1 }, { 0.5f, -0.6f, -1.0f, 1 } };
+        float q[4][4], poly[8][4], xo_min = 1e30f, xo_max = -1e30f, xn_min = 1e30f, xn_max = -1e30f;
+        int np = 0, j;
+        n++; if (!p2eye_cross(&quad[0][0], 4u, 4u, M)) { fail++; }
+        for (i = 0; i < 4; i++) {
+            float ob[4];
+            for (k = 0; k < 4; k++) { q[i][k] = quad[i][0] * M[k][0] + quad[i][1] * M[k][1] + quad[i][2] * M[k][2] + quad[i][3] * M[k][3]; }
+            p2eye_tail(q[i], 0, 1.0f / q[i][3], scx, scy, ofx, ofy, 1, ob); /* alt: gefaltet */
+            if (ob[0] < xo_min) { xo_min = ob[0]; }
+            if (ob[0] > xo_max) { xo_max = ob[0]; }
+        }
+        for (i = 0; i < 4; i++) { /* homogen: Schnitt des Vierecks an der Nahebene z = 0 (wie der Rasterizer), dann teilen */
+            const float *a = q[i], *b = q[(i + 1) % 4];
+            if (a[2] >= 0.0f) { memcpy(poly[np++], a, sizeof poly[0]); }
+            if ((a[2] >= 0.0f) != (b[2] >= 0.0f)) {
+                const float s = a[2] / (a[2] - b[2]);
+                for (j = 0; j < 4; j++) { poly[np][j] = a[j] + s * (b[j] - a[j]); }
+                np++;
+            }
+        }
+        for (i = 0; i < np; i++) {
+            float x = poly[i][0] / poly[i][3] * scx + ofx;
+            if (x > 640.0f) { x = 640.0f; } /* Viewport */
+            if (x < xn_min) { xn_min = x; }
+            if (x > xn_max) { xn_max = x; }
+        }
+        n++; if (np != 4) { fail++; }                                   /* zwei vordere Ecken + zwei Schnittpunkte */
+        n++; if (!(xn_min > 426.0f && xn_min < 427.5f && xn_max == 640.0f)) { fail++; } /* sichtbar nur rechts */
+        n++; if (!(xo_min < 0.0f && xo_max > 600.0f)) { fail++; }       /* alt: Band ueber die ganze Breite */
+    }
+    printf("P2EYE (W708, W742): %d Faelle (vorn bitgleich, Augenebene homogen, Nahebenen-Schnitt, Faltung alt, hinten, w=0, Schrittweite, z aus, Rauch-Quad am Auge): %d Fehler\n", n, fail);
     g_fail += fail;
 }
 
@@ -4719,6 +5459,41 @@ static void fbc_mvp(float *m, float vw, float vh, unsigned bbw, unsigned bbh, fl
     m[0] = (nR - nL) / vw; m[5] = (nB - nT) / vh; m[10] = 1.0f; m[12] = nL; m[13] = nT; m[15] = 1.0f;
     for (i = 0; i < 4; i++) { m[i * 4] *= z; m[i * 4 + 1] *= z; } /* Cockpit-Zoom wie cp_pause_hook */
 }
+/* W707 NET-POLISH (gpu_lost): Muster der letzten GPU-Arbeit beim Geraeteverlust (reiner Kern, Zeit von aussen) */
+static void test_gpudiag707(void)
+{
+    sb_gpd g;
+    double t = 1000.0, since = 0.0, mx = 0.0;
+    char txt[700];
+    int i, f0 = g_fail;
+    sb_gpd_reset(&g);
+    if (sb_gpd_pattern(&g, t, &since, &mx) != SB_GPP_NONE || since != -1.0) { printf("W707 FAIL leer\n"); g_fail++; }
+    for (i = 0; i < 300; i++) { sb_gpd_present_at(&g, t, t + 1.0); t += 8.3; } /* 120 FPS */
+    if (sb_gpd_pattern(&g, t, &since, &mx) != SB_GPP_SUDDEN || mx > 10.0) { printf("W707 FAIL ruhig (%.1f)\n", mx); g_fail++; }
+    sb_gpd_shader_at(&g, t - 500.0);
+    if (sb_gpd_pattern(&g, t, NULL, NULL) != SB_GPP_SHADER) { printf("W707 FAIL Shader vor 0,5 s\n"); g_fail++; }
+    if (sb_gpd_pattern(&g, t + 2500.0, NULL, NULL) != SB_GPP_HANG) { printf("W707 FAIL 2,5 s ohne Bild\n"); g_fail++; }
+    sb_gpd_reset(&g);
+    t = 1000.0;
+    for (i = 0; i < 50; i++) { sb_gpd_present_at(&g, t, t + 1.0); t += 16.7; }
+    sb_gpd_upload_at(&g, 1024u * 1024u, t - 100.0); /* klein: nicht gemerkt */
+    if (sb_gpd_pattern(&g, t, NULL, NULL) != SB_GPP_SUDDEN || g.upload_n != 0) { printf("W707 FAIL kleiner Upload\n"); g_fail++; }
+    sb_gpd_upload_at(&g, 16u * 1024u * 1024u, t - 100.0);
+    if (sb_gpd_pattern(&g, t, NULL, NULL) != SB_GPP_UPLOAD) { printf("W707 FAIL grosser Upload\n"); g_fail++; }
+    sb_gpd_phase_at(&g, SB_GPH_PRESENT, t);
+    sb_gpd_present_at(&g, t, t + 2100.0); /* der scheiternde Present-Aufruf blockiert 2,1 s */
+    t += 2101.0;
+    if (sb_gpd_pattern(&g, t, &since, &mx) != SB_GPP_HANG || mx < 2000.0) { printf("W707 FAIL Present 2,1 s (%.0f)\n", mx); g_fail++; }
+    sb_gpd_format(&g, t, 1, txt, (int)sizeof txt);
+    if (!strstr(txt, "pattern hang") || !strstr(txt, "big texture uploads 1") || !strstr(txt, "longest present call")) {
+        printf("W707 FAIL Text: %s\n", txt);
+        g_fail++;
+    }
+    sb_gpd_format(&g, t, 0, txt, (int)sizeof txt);
+    if (strstr(txt, "pattern")) { printf("W707 FAIL F11-Text mit Muster\n"); g_fail++; }
+    printf("W707 GPU-Diagnose: %s\n", g_fail == f0 ? "OK" : "FEHLER");
+}
+
 static void test_fbclip657(void)
 {
     static const struct {
@@ -5935,8 +6710,15 @@ int main(int argc, char **argv)
     test_zprec656(); /* W656 Tiefengenauigkeit der Zeichenmatrix */
     test_pairrest(); /* W653 Partner-Paar im ruhenden Bezugsraum (eigener Waffenarm) */
     test_camrules(); /* W674 jede Schwelle des Kamera-Modells beidseitig */
+    test_cammajor(); /* W693 Kamera eines Ziels ohne Tabellengrenze */
+    test_cut718(); /* W718 Schnitt nur aus Draws ohne Kamera (Dauerfeuer) */
+    test_eye721(); /* W721 R1-Bahn nur, was vor dem Auge bleibt */
+    test_inst722(); /* W722 Instanz im Ruhe-Raum ihrer Matrix (#212) */
+    test_visq722(); /* W722 fremde Arbeit unterbricht den Sichtbarkeitstest (#211/#216) */
     test_sigscale(); /* W653 Sicht-Leiste: Eichung und Lage aus der gezeigten Sicht */
+    test_sigaxis741(); /* W741 (#193): Leisten der Sicht je Draw und Achse (Nick-Leiter nicht mit der Gier verschoben) */
     test_rbgfx(); /* W645 Rollback-Darstellung: C um K(t), ortsfest-Regel */
+    test_rbramp(); /* W709 Rampen fuer fremde VTs */
     test_tree506(); /* W506 ISSUE-105 */
     test_locaim();
     test_locaa(); /* W442 */
@@ -5948,6 +6730,7 @@ int main(int argc, char **argv)
     test_lochud(); /* W394 */
     test_w505(); /* W505 ISSUE-106 */
     test_fbclip657(); /* W657 ISSUE191 */
+    test_gpudiag707(); /* W707 gpu_lost */
     test_lsil(); /* W613 LS-INSTANT-LOOK */
     test_ret439(); /* W439 */
     test_retmark444(); /* W444 */
@@ -5955,6 +6738,7 @@ int main(int argc, char **argv)
     test_loclook();
     test_packcrisp(); /* W593 */
     test_eye448(); /* W448 */
+    test_p2eye(); /* W708 */
     test_sblook(); /* W459 */
     test_sbfx(); /* W580 */
     test_sbfx2(); /* W589 */

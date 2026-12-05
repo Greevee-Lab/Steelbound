@@ -709,6 +709,7 @@ static DWORD WINAPI tl_thread(LPVOID arg)
         tl_rx_udp6(t, now); /* W521 */
         lb_poll(t, now);
         nr_tick(t, now); /* W496 NET-TELEMETRY (nur mit Zustimmung) */
+        tl_lq_tick(t, now); /* W707: Leitungsqualitaet (F3/F11) */
         lan_poll(t, now); /* W454 */
         tl_relay_pings(t, now);
         for (i = 0; i < TUN_MAX_LINKS; i++) {
@@ -1426,6 +1427,13 @@ int loctun_peer_hud_get(loctun *t, int idx, loctun_peer_hud *o) /* W374 F3-Overl
         o->nfail = L->rt.nfail;
         o->rt_on = L->rt_on;
         o->decided = L->rt.decided;
+        o->vip = L->vip; /* W726 */
+        o->rx_gaps = (unsigned)L->rx_gaps;
+        o->rx_age_ms = -1;
+        if (L->up) {
+            double age = tl_now(t) - L->last_rx;
+            o->rx_age_ms = age < 0.0 ? 0 : age > 3600000.0 ? 3600000 : (int)age;
+        }
         if (L->rt_on) {
             double now = tl_now(t);
             int s;
@@ -1631,7 +1639,7 @@ int loctun_diag(loctun *t, char *buf, int cap)
 {
     int i, up = 0, relay = 0, known = 0, lin = 0;
     double worst = 0;
-    char rn[24] = "";
+    char rn[24] = "", left[48] = "-";
     if (!buf || cap <= 0) return 0;
     buf[0] = 0;
     if (!t) return 0;
@@ -1649,13 +1657,16 @@ int loctun_diag(loctun *t, char *buf, int cap)
         if (L->srtt > worst) worst = L->srtt;
         if (L->loss_in > lin) lin = L->loss_in;
     }
+    /* W728: letzter eigener Lobby-Abgang (fester Kurzname) und wie lange her - nur Code und Sekunden */
+    if (t->pub_left_code)
+        _snprintf_s(left, sizeof left, _TRUNCATE, "%s/%.0fs", t->pub_left_code, (tl_now(t) - t->pub_left_at) / 1000.0);
     _snprintf_s(buf, (size_t)cap, _TRUNCATE,
-                "meeting_point=%s lobby=%s route=%s%s%s peers=%d/%d ping_ms=%.0f loss_in=%d.%d%% sec=%s err=%s",
+                "meeting_point=%s lobby=%s route=%s%s%s peers=%d/%d ping_ms=%.0f loss_in=%d.%d%% sec=%s err=%s left=%s",
                 t->c.lobby[0] ? "yes" : "no",
                 t->lb_joined ? "joined" : (t->lb_state == LB_OFF ? "off" : "connecting"),
                 up == 0 ? "none" : (relay == 0 ? "direct" : (relay == up ? "relay" : "mixed")), relay ? ":" : "",
                 relay ? rn : "", up, known, worst, lin / 10, lin % 10,
-                tl_sec_name(t), t->lb_err[0] ? t->lb_err : "-");
+                tl_sec_name(t), t->lb_err[0] ? t->lb_err : "-", left);
     LeaveCriticalSection(&t->cs);
     return 1;
 }

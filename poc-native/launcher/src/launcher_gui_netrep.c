@@ -11,6 +11,7 @@
  * Schalter: LoC-Bereich Multiplayer > Match & Netzwerk > Reiter Netzwerk, Zeile mit dem Dialogtitel als Kurztext. */
 #include "launcher_gui_int.h"
 #include "sb_crashtel.h" /* W522 */
+#include "launcher_start.h" /* W713 PROTON-DIAG */
 
 #define NRQ_KEY "launcher_net_report"
 #define NRQ_DISMISS_KEY "launcher_net_report_dismiss"
@@ -94,38 +95,172 @@ static void nrq_crash_forget(void)
  * Selbsttests beruehren nie die echten Ordner. */
 static ld_watch_t g_xw[2];
 static int g_xw_on[2];
+/* W713 PROTON-DIAG: Start-Meilensteine des Spielprozesses (launcher_start.c), Haenger beim Start, start_fail */
+static lst_watch_t g_lst[2];
+static struct { int on, cls, game, ms; unsigned long code; unsigned run_s; sb_ms_state g; } g_ct_pend; /* letzter Startbericht */
+
+/* W713: opt-in-Datensatz um Start-Meilenstein/compat ergaenzen bzw. anlegen - nur mit Zustimmung; sonst fuer den Knopf
+ * "Send anonymous report" merken (Zustimmung per Klick, dann einmal nachtragen). */
+static void xw_ct_note(int cls, unsigned long code, int game, unsigned run_s, int ms, const sb_ms_state *g, int remember)
+{
+    char logs[1200], tok[32];
+    int dx = 0;
+    if (remember) { /* W720: nur im Speicher (auch im Selbsttest); geschrieben wird erst unten mit echten Ordnern */
+        memset(&g_ct_pend, 0, sizeof g_ct_pend);
+        g_ct_pend.on = 1;
+        g_ct_pend.cls = cls;
+        g_ct_pend.code = code;
+        g_ct_pend.game = game;
+        g_ct_pend.run_s = run_s;
+        g_ct_pend.ms = ms;
+        if (g) g_ct_pend.g = *g;
+    }
+    if (!ct_real_dirs() || !nrq_consent()) return;
+    ld_dirs(g_client_dir, NULL, logs, NULL, sizeof logs);
+    lst_compat_token(g, tok, sizeof tok, &dx);
+    sbct_launcher_note_ex(logs, cls, code, game ? SBCT_G_LOC : SBCT_G_SB, run_s, ms, tok, dx);
+}
+
+/* W713: Zustimmung eben erteilt (Knopf auf der Karte): gemerkten Startbericht einmal als Datensatz ablegen */
+void xw_ct_pending_flush(void)
+{
+    if (!g_ct_pend.on || !nrq_consent()) return;
+    g_ct_pend.on = 0;
+    xw_ct_note(g_ct_pend.cls, g_ct_pend.code, g_ct_pend.game, g_ct_pend.run_s, g_ct_pend.ms,
+               g_ct_pend.g.pid ? &g_ct_pend.g : NULL, 0);
+}
+
+int xw_ct_pending(void)
+{
+    return g_ct_pend.on;
+}
+
+/* W713: Start-Versuch (vor CreateProcess) bzw. sein Ergebnis - start_launcher.txt im Log-Ordner */
+void xw_launch_begin(int game, const char *image_u8)
+{
+    char logs[1200];
+    if (!ct_real_dirs()) return;
+    ld_dirs(g_client_dir, NULL, logs, NULL, sizeof logs);
+    lst_launch_begin(logs, game, image_u8);
+}
+
+void xw_launch_spawned(int ok, unsigned gle, void *proc)
+{
+    if (!ct_real_dirs()) return;
+    lst_launch_spawned(ok, gle, proc);
+}
+
+/* W713: Launcher-Start - voriger Lauf ohne beobachtetes Ende (Launcher war zu bzw. wurde mit beendet)? */
+static int g_fb_ms, g_fb_game, g_fb_done;
+void xw_fallback(void)
+{
+    char crash[1200], logs[1200], data[1200], nm[64];
+    if (!ct_real_dirs()) return;
+    ld_dirs(g_client_dir, crash, logs, data, sizeof crash);
+    g_fb_done = lst_fallback(g_client_dir, logs, crash, data, nm, sizeof nm, &g_fb_ms, &g_fb_game) == 1;
+}
+
+void xw_fallback_note(void) /* nach nrq_load (Zustimmung bekannt) */
+{
+    if (!g_fb_done) return;
+    g_fb_done = 0;
+    xw_ct_note(SBCT_C_OTHER, 0, g_fb_game, 0, g_fb_ms, NULL, 1);
+}
 
 void xw_begin(int game, void *proc)
 {
-    char crash[1200];
+    char crash[1200], logs[1200], data[1200];
     int g = game ? 1 : 0;
     g_xw_on[g] = 0;
     if (!proc || !ct_real_dirs()) return;
-    ld_dirs(g_client_dir, crash, NULL, NULL, sizeof crash);
+    ld_dirs(g_client_dir, crash, logs, data, sizeof crash);
     ld_watch_begin(&g_xw[g], proc, crash);
+    lst_watch_begin(&g_lst[g], g_client_dir, logs, crash, data, proc, g); /* W713 */
     g_xw_on[g] = 1;
 }
 
 void xw_tick(int game)
 {
     int g = game ? 1 : 0;
-    if (g_xw_on[g]) ld_watch_tick(&g_xw[g]);
+    if (!g_xw_on[g]) return;
+    ld_watch_tick(&g_xw[g]);
+    if (lst_watch_tick(&g_lst[g], &g_xw[g].x) == 1) { /* W713: Haenger beim Start - Bericht liegt, Spiel laeuft weiter */
+        int st = sb_ms_stop_step(&g_lst[g].l, &g_lst[g].g);
+        xw_ct_note(SBCT_C_HANG, 0, g, (unsigned)((GetTickCount64() - g_lst[g].t0) / 1000u), st ? st : SB_MS_MENU,
+                   &g_lst[g].g, 1);
+        /* Hinweis erst nach dem Ende des Spiels (kein Fokuswechsel, solange es laeuft): xw_end -> dg_after_exit */
+    }
 }
 
-void xw_end(int game, unsigned long code)
+/* W713: Spiel ist zu Ende und es gibt einen neuen Bericht - Launcher sichtbar machen, ohne Fokus zu nehmen
+ * (minimiert -> wiederherstellen ohne Aktivieren, Taskleiste blinkt). Nur echter Betrieb, nie in Tests. */
+static void xw_attention(void)
+{
+    FLASHWINFO fi;
+    if (!g_hwnd || g_o.shot != 0 || g_in_gui_selftest) return;
+    if (IsIconic(g_hwnd)) ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);
+    memset(&fi, 0, sizeof fi);
+    fi.cbSize = sizeof fi;
+    fi.hwnd = g_hwnd;
+    fi.dwFlags = FLASHW_TRAY | FLASHW_TIMERNOFG;
+    FlashWindowEx(&fi);
+}
+
+/* W720 LOC-CRASHCARD: Statuszeile nach dem Spielende - beide Spiele gleich; nie "Client started" stehen lassen.
+ * r wie xw_finish. Eigene Meldung zum Exitcode (lcfg_exit_msg_key) hat Vorrang. */
+static void xw_end_status(int g, unsigned long code, int r)
+{
+    const char *k = lcfg_exit_msg_key(code, g ? LCFG_ED_NONE : g_client_ed);
+    if (k) {
+        set_status_k(LT(k), 2);
+    } else if (r > 0) {
+        set_status_k(LT("gui.st_game_crash"), 2);
+    } else if (r < 0) {
+        set_status_k(LT("gui.st_game_crash_norep"), 2);
+    } else {
+        set_status_k(LT("gui.st_game_closed"), 0);
+    }
+}
+
+/* W720 LOC-CRASHCARD: eine Regel fuer beide Tabs (SB und LoC). Endet das Spiel per Absturz, Haenger oder Abbruch vor
+ * dem Menue - auch mitten im Match -, liegt danach ein Bericht und die Karte (Send anonymously / Diagnostics / GitHub)
+ * erscheint sofort; normales Ende zeigt nichts. lst = Start-Beobachtung (W713) auswerten (Selbsttest: 0).
+ * Rueckgabe: 0 geordnet, 1 Startbericht, 2 exit.txt im Bericht des Clients, 3 eigener Bericht des Clients bei
+ * geordnetem Exitcode, 4 Bericht des Launchers, -1 Fehler (Ende ungeordnet, Bericht nicht geschrieben). */
+int xw_finish(int game, unsigned long code, ld_exit_t *x, const char *since, int lst)
 {
     char crash[1200], logs[1200], data[1200], nm[64];
-    int g = game ? 1 : 0, r;
+    int g = game ? 1 : 0, r = 0, ms = 0;
+    ld_dirs(g_client_dir, crash, logs, data, sizeof crash);
+    if (lst) {
+        r = lst_watch_end(&g_lst[g], code, x, nm, sizeof nm, &ms); /* W713: Abbruch vor dem Menue -> Startbericht */
+    }
+    if (r != 1) {
+        r = ld_exit_report(g_client_dir, crash, logs, data, since, x, nm, sizeof nm);
+        if (r == 1) r = 4;
+        if (r == 0 && ld_crash_since(crash, since, nm, sizeof nm)) r = 3; /* W720: Client-Bericht, Exitcode geordnet */
+    }
+    /* Datensatz nur mit Zustimmung; mit Bericht fuer "Send anonymously" merken (Zustimmung per Klick, W713) */
+    xw_ct_note(r == 3 ? SBCT_C_OTHER : -1, code, g, x->run_s, ms, lst ? &g_lst[g].g : NULL, r > 0);
+    xw_end_status(g, code, r);
+    if (r > 0) {
+        dg_after_exit(); /* Karte "The last session crashed" bzw. "The last start stopped" gleich zeigen */
+        xw_attention();
+    }
+    return r;
+}
+
+int xw_end(int game, unsigned long code)
+{
+    int g = game ? 1 : 0;
     ld_exit_t x;
-    if (!g_xw_on[g]) return;
+    if (!g_xw_on[g]) return 0;
     g_xw_on[g] = 0;
     x = g_xw[g].x;
     x.code = code;
     x.game = g;
     x.run_s = (unsigned)((GetTickCount64() - g_xw[g].t0) / 1000u);
-    ld_dirs(g_client_dir, crash, logs, data, sizeof crash);
-    r = ld_exit_report(g_client_dir, crash, logs, data, g_xw[g].since, &x, nm, sizeof nm);
-    if (r > 0) dg_after_exit(); /* Karte "The last session crashed" gleich zeigen */
+    return xw_finish(g, code, &x, g_xw[g].since, 1);
 }
 
 void nrq_ct_watch(void *proc)
@@ -215,6 +350,7 @@ void nrq_set(int yes)
     g_nrq_cfg = yes ? 1 : 0;
     onl_save_key(NRQ_KEY, g_nrq_cfg); /* Shots/Selbsttest: nie geschrieben */
     if (!g_nrq_cfg) nrq_crash_forget(); /* W522 */
+    if (g_nrq_cfg) xw_ct_pending_flush(); /* W713: Zustimmung per Knopf auf der Startbericht-Karte */
     if (ctl(ID_LNET_NETREP)) ui_set_checked(ID_LNET_NETREP, g_nrq_cfg == 1);
 }
 
@@ -238,6 +374,14 @@ void nrq_dismiss(void)
         redraw_all();
     }
     if (g_hwnd && g_o.shot == 0) sbcq_eval(); /* W629 (nicht beim Schliessen des Fensters: dann ist g_hwnd weg) */
+}
+
+/* W713: Knopf "Send anonymous report" ohne bestehende Zustimmung - dieselbe Frage wie beim Erststart (ein Klick auf
+ * "Yes" erteilt sie, xw_ct_pending_flush legt dann den Datensatz des Startberichts ab). */
+void nrq_ask_now(void)
+{
+    if (g_nrq_open) return;
+    nrq_show(1);
 }
 
 void nrq_build(HWND w)

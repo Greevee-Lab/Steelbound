@@ -201,6 +201,7 @@ typedef struct tlink {
     double echo_at, srtt, rttvar, rtt_min;
     int rtt_n;
     double last_rx, last_tx, ack_due;
+    volatile LONG rx_gaps; /* W726: Empfangsluecken >= 250 ms bei bestehender Verbindung (monoton; im Match kommen Rahmen alle 50 ms) */
     int ack_pending;
     SOCKET lsn;
     tdpx dpx[8];
@@ -346,6 +347,10 @@ struct loctun {
     struct { struct sockaddr_in a; double at; } natf[TUN_NATF]; /* TEST nat_filter */
     int natf_pos;
     volatile LONG path_sw;      /* Wegwechsel direkt <-> Relay seit dem Start (Netzbericht psw) */
+    /* W707 NET-POLISH: Leitungsqualitaet (loc_tun_lq.c, unter cs) */
+    double lq_tick, lq_last_out;
+    int lq_last_out_ms, lq_grade, lq_loss, lq_jit, lq_mis;
+    unsigned lq_out_n, lq_out_max, lq_poor, lq_unst, lq_mis_s, lq_tot_out, lq_tot_poor, lq_tot_unst;
     double netcut_chk;
     volatile LONG sec;  /* SEC_* */
     int lb_code_tries;
@@ -368,8 +373,11 @@ struct loctun {
     int pub_host, pub_started, pub_creating, pub_nmem;
     uint32_t pub_host_cid, pub_host_vip, pub_join_vip;
     uint8_t pub_sig[30];        /* zuletzt veroeffentlichte Spielfelder (W540: + Werte des Regel-Menues) */
+    int pub_bots_sig;           /* W689: zuletzt gemeldete Zahl der Bots ("bots", 0..9) */
     double pub_upd_at, pub_chg_at, pub_off_at, pub_create_at, pub_list_at, pub_t1_at, pub_join_at, pub_idle_at;
     double pub_alone_at; /* W548: gestartete Lobby, Host allein ohne Match seit (0 = nicht) */
+    const char *pub_left_code; /* W728: fester Kurzname des letzten eigenen Lobby-Abgangs (F11), NULL = keiner */
+    double pub_left_at;
     volatile LONG pub_t1_new;   /* Suche des Spiels noch unbeantwortet */
     unsigned pub_seq;
     uint8_t pub_nonce[8];
@@ -584,5 +592,9 @@ void nr_on_host_left(loctun *t);
 void nr_on_link_drop(loctun *t, const tlink *L, const char *why); /* W521: Grund je getrennter Verbindung im Match */
 void nr_tick(loctun *t, double now);
 void nr_exit(loctun *t);
+/* W707 NET-POLISH (loc_tun_lq.c, unter cs): Aussetzer einer bestehenden Verbindung (ms ohne Paket, >= LNQ_OUT_MS) und
+ * Takt 1x/s (Bewertung, Sekunden der Mission) */
+void tl_lq_outage(loctun *t, double gap_ms, double now);
+void tl_lq_tick(loctun *t, double now);
 
 #endif /* LOC_TUN_INT_H */

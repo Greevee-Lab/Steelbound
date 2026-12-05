@@ -219,6 +219,7 @@ typedef enum {
     OVS_SLOT_WATERMARK,  /* Versions-Wasserzeichen */
     OVS_SLOT_TOAST,      /* Original-Vergleich-Hinweis */
     OVS_SLOT_CAMPMAP,    /* W541: Kampagnenkarte des Hauptmenue-Widgets (links unten bzw. linker Seitenbalken) */
+    OVS_SLOT_NETWARN,    /* W726: Netz-Hinweis (Match: oben mittig im Spielbild, Lobby: unten rechts ueber dem Infopanel) */
     OVS_SLOT_N
 } ovs_slot;
 /* Flaeche anmelden (Pixel im Backbuffer); ersetzt eine fruehere Anmeldung desselben Slots in diesem Bild */
@@ -230,6 +231,10 @@ int ovs_layout_place(ovs_slot id, ovs_corner c, unsigned w, unsigned h, unsigned
 /* W508 CHATBAR: wie ovs_layout_place unten, aber in der festen Spalte x (z. B. Seitenbalken): von unten (Abstand
  * margin) nach oben gestapelt hinter allem, was dort schon angemeldet ist. 1 = gefunden (y gesetzt, angemeldet). */
 int ovs_layout_place_col(ovs_slot id, unsigned x, unsigned w, unsigned h, unsigned margin, unsigned gap, unsigned *y);
+/* W726: Platz ab einer gewuenschten Lage (x, y) suchen: ueberlappt eine Anmeldung dieses Bildes, unter sie ruecken (Abstand
+ * gap), bis frei; muss mit margin Abstand in [0, limit_y] passen (Backbuffer-Pixel). 1 = gefunden (*oy, angemeldet). */
+int ovs_layout_place_at(ovs_slot id, unsigned x, unsigned y, unsigned w, unsigned h, unsigned gap, unsigned limit_y,
+                        unsigned *oy);
 /* Anmeldung dieses Bildes abfragen (r = x, y, w, h). 1 = angemeldet. */
 int ovs_layout_get(ovs_slot id, unsigned r[4]);
 /* 1 = Rechteck ueberlappt eine Anmeldung dieses Bildes (ausser self) */
@@ -320,6 +325,7 @@ void ovs_dot(HDC dc, int cx, int cy, int d, COLORREF c);
 /* ------------------------------------------------------------------ Umrechnung nach vormultipliziertem BGRA */
 /* SB-UI: Deckung OVS_ALPHA, Scanlines ab Faktor 2 (in place) */
 void ovs_finish(unsigned *bits, unsigned w, unsigned h, float f);
+void ovs_finish_alpha(unsigned *bits, unsigned w, unsigned h, float f, float amin); /* W715: Deckkraft mindestens amin */
 /* Weisser GDI-Text (Abdeckung = groesster Kanal) als Farbe col (0xRRGGBB) ueber Flaeche bg (0xRRGGBB) mit Deckung
  * bga, n Pixel von src nach dst */
 void ovs_pm_span(unsigned *dst, const unsigned *src, int n, unsigned col, unsigned bg, float bga);

@@ -42,8 +42,12 @@
 #include "render_vexp.h" /* W255 VIDEO-EXPORT */
 #include "sb_crash.h" /* W279 DIAG-CRASH */
 #include "guest_wx.h" /* W339 SEC-A3 */
+#include "loc_ray_rule.h" /* W724 LOC-GUARDPAGE: Bericht bei 0x80000001 */
 #include "loc_net.h" /* W366: loc_net_bye */
 #include "sb_client_mutex.h" /* W575 AV-070: "Spiel laeuft" fuer den Launcher */
+#include "sb_compat.h" /* W713 PROTON-DIAG: Laufzeitumgebung */
+#include "sb_mstone.h" /* W713 PROTON-DIAG: Start-Meilensteine */
+#include "sb_crashtel.h" /* W713: sbct_path */
 
 static int g_run_seconds;
 static volatile LONG g_wd_waited; /* W186: Sekunden seit Watchdog-Start (Rest-Laufzeit) */
@@ -58,6 +62,18 @@ static char g_log_path[600];
 static volatile LONG g_crash_n, g_crash_busy;
 static char g_crash_dir[600]; /* W150 USER-DATA: leer = hcfg_out_dir() (bisher) */
 static char g_crash_buf[24576];
+
+/* W724: Schutzseiten-Verletzung aus Gastcode ausserhalb des eigenen Stapels (Regel loc_ray_guard_page_report)? */
+static int guard_page_foreign(const EXCEPTION_POINTERS *ep)
+{
+    ULONG_PTR slo = 0, shi = 0;
+    MEMORY_BASIC_INFORMATION mi;
+    xb_u32 eip = (xb_u32)ep->ContextRecord->Eip;
+    xb_u32 fa = ep->ExceptionRecord->NumberParameters >= 2 ? (xb_u32)ep->ExceptionRecord->ExceptionInformation[1] : 0u;
+    int img = VirtualQuery((LPCVOID)(uintptr_t)eip, &mi, sizeof mi) == sizeof mi && mi.Type == MEM_IMAGE;
+    GetCurrentThreadStackLimits(&slo, &shi);
+    return loc_ray_guard_page_report(fa, (uint32_t)slo, (uint32_t)shi, eip, img);
+}
 
 static int crash_add(int n, const char *fmt, ...)
 {
@@ -240,8 +256,20 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
     (void)reserved;
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls((HMODULE)inst);
+    } else if (reason == DLL_PROCESS_DETACH && reserved) {
+        /* W713 PROTON-DIAG: geordnetes Prozessende (ExitProcess) in der Meilenstein-Datei vermerken - Abschuss
+         * (TerminateProcess/Taskmanager) und harte Abstuerze kommen hier nicht vorbei. Nie warten (sb_ms_end). */
+        DWORD c = 0;
+        if (!GetExitCodeProcess(GetCurrentProcess(), &c)) c = STILL_ACTIVE;
+        sb_ms_end((unsigned)c, 1);
     }
     return TRUE;
+}
+
+/* W713: Meilensteine ins Log (eine Zeile je Aenderung) */
+static void emu_ms_log(const char *line)
+{
+    HLOG_I("MILESTONE: %s", line);
 }
 
 /* FIX(OOB-CMP,W321): Lese-AV in Spielcode, dessen Seite BULKFIX nicht
@@ -431,6 +459,20 @@ static void veh_tbl_fix(PEXCEPTION_POINTERS ep, DWORD tls,
                        c0, c1, c2);
             }
         }
+    }
+    /* W724 LOC-GUARDPAGE: Schutzseiten-Verletzung (0x80000001) ausserhalb des eigenen Stapels = Zugriff in fremden
+     * Speicher (z. B. Schutzseite eines anderen Thread-Stapels). Endete bisher ohne Bericht (VEH-OTHER, danach
+     * Prozessende mit Exitcode 0x80000001). Jetzt Logzeile + Absturzbericht (erste Chance, wie die Zugriffsverletzung
+     * im LoC-Code); das Verhalten bleibt (weiterreichen). Eigener DLL-Code (eigenes __try) und echtes Stapelwachstum
+     * ausgenommen (Regel loc_ray_guard_page_report). */
+    if (code == STATUS_GUARD_PAGE_VIOLATION && guard_page_foreign(ep)) {
+        HLOG_E("VEH-GUARD: Schutzseiten-Verletzung RIP=0x%08X Adresse=0x%08X (%s) T%04x - Absturzbericht",
+               (unsigned)ep->ContextRecord->Eip,
+               ep->ExceptionRecord->NumberParameters >= 2 ? (unsigned)ep->ExceptionRecord->ExceptionInformation[1] : 0u,
+               ep->ExceptionRecord->NumberParameters >= 1 && ep->ExceptionRecord->ExceptionInformation[0] ? "schreiben"
+                                                                                                     : "lesen",
+               GetCurrentThreadId());
+        crash_report(ep, "VEH: Schutzseiten-Verletzung 0x80000001 (erste Chance)");
     }
     if (code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_ILLEGAL_INSTRUCTION ||
         code == EXCEPTION_PRIV_INSTRUCTION || code == EXCEPTION_INT_DIVIDE_BY_ZERO) {
@@ -834,10 +876,14 @@ static void veh_tbl_fix(PEXCEPTION_POINTERS ep, DWORD tls,
             xb_u32 ebx = ep->ContextRecord->Ebx;
             xb_u32 edi = ep->ContextRecord->Edi;
             xb_u32 s0 = 0xDEADu, s4 = 0xDEADu;
-            __try {
-                s0 = *(xb_u32 *)(uintptr_t)esi;
-                s4 = *(xb_u32 *)(uintptr_t)(esi + 4);
-            } __except (EXCEPTION_EXECUTE_HANDLER) {
+            /* W713: ESI unter 64 KB (z. B. 0) gar nicht erst lesen - die geschuetzte Probe loeste sonst eine zweite
+             * Ausnahme aus, die in Wine-Spuren (+seh) wie ein Absturz des Handlers aussieht (Live-Befund Proton) */
+            if (esi >= 0x10000u) {
+                __try {
+                    s0 = *(xb_u32 *)(uintptr_t)esi;
+                    s4 = *(xb_u32 *)(uintptr_t)(esi + 4);
+                } __except (EXCEPTION_EXECUTE_HANDLER) {
+                }
             }
             HLOG_E("VEH regs: ESI=0x%08X EBX=0x%08X EDI=0x%08X "
                    "[ESI+0]=0x%08X [ESI+4]=0x%08X",
@@ -1071,6 +1117,9 @@ static LONG WINAPI loc_netcrash_veh(EXCEPTION_POINTERS *ep)
     case EXCEPTION_STACK_OVERFLOW:
     case EXCEPTION_BREAKPOINT:
     case 0xC00001A5u: /* ungueltige SEH-Kette */
+        break;
+    case STATUS_GUARD_PAGE_VIOLATION: /* W724: fremde Schutzseite aus Gastcode (Speicherfehler); Stapelwachstum nicht */
+        if (!guard_page_foreign(ep)) return EXCEPTION_CONTINUE_SEARCH;
         break;
     default:
         return EXCEPTION_CONTINUE_SEARCH;
@@ -1993,6 +2042,19 @@ __declspec(dllexport) void __stdcall sb_emulate(void)
     }
     /* W455 UNICODE-PATHS: Pfade laufen nur mit UTF-8-Codepage (sb_utf8.manifest an sb_ldr) Unicode-fest. */
     HLOG_I("CODEPAGE: aktiv %u%s", GetACP(), GetACP() == CP_UTF8 ? " (UTF-8, Pfade Unicode-fest)" : " (ANSI: altes Windows, Nicht-ANSI-Pfade unsicher)");
+    { /* W713 PROTON-DIAG: Start-Meilensteine (start_game.txt im Ausgabeordner) + Laufzeitumgebung einmal je Start */
+        wchar_t mp[700];
+        char cl[600];
+        sb_ms_set_log(emu_ms_log);
+        if (sbct_path(mp, 700, hcfg_out_dir(), 0, SB_MS_FILE_GAME) && sb_ms_open(mp, SB_MSR_GAME, 0)) {
+            sb_ms_mark(SB_MS_LOADER, SB_MSS_OK, 0); /* sb_ldr hat 0x10000 belegt und sb_emu.dll geladen */
+        }
+        sb_compat_detect(sb_compat_global());
+        sb_compat_line(sb_compat_global(), cl, sizeof cl);
+        HLOG_I("COMPAT: %s", cl);
+        sb_compat_token(sb_compat_global(), cl, 24);
+        sb_ms_compat(cl, 0); /* DXVK erst nach dem D3D11-Geraet */
+    }
     hcfg_load(cfg_path);
     /* W159: Start-Parameter --set "k=v;..." (Launcher: vr_enable je Startweg).
      * Gewinnt ueber sb_native.cfg, user.cfg und SB_CFG_SET; die Dateien
@@ -2014,6 +2076,7 @@ __declspec(dllexport) void __stdcall sb_emulate(void)
         g_crash_dir[0] = 0;
     }
     sb_crash_init(g_crash_dir, g_cmdline_set); /* W279 DIAG-CRASH */
+    sb_ms_mark(SB_MS_CONFIG, SB_MSS_OK, g_crash_dir[0] ? 0u : 1u); /* W713: Konfiguration + Datenordner (1 = ohne Absturzordner) */
     { /* W142: Spielertexte (lang/ neben sb_ldr.exe, Code aus [ui] lang) */
         char exe[1024], *s, ldir[1150];
         if (GetModuleFileNameA(NULL, exe, sizeof exe) && (s = strrchr(exe, '\\')) != NULL) {
@@ -2056,17 +2119,20 @@ __declspec(dllexport) void __stdcall sb_emulate(void)
         }
     }
     /* W150 ISO-DIRECT: game_image hat Vorrang vor media_root/xbe_path/--xbe. */
+    sb_ms_begin(SB_MS_IMAGE); /* W713 */
     if (g_cfg.game_image[0]) {
         char err[320];
         unsigned char *xb = NULL;
         unsigned xn = 0;
         if (krnl_vfs_open(g_cfg.game_image, err, sizeof err) != 0) {
             HLOG_E("ISO: Abbild '%s' nicht nutzbar: %s", g_cfg.game_image, err);
+            sb_ms_mark(SB_MS_IMAGE, SB_MSS_FAIL, 4); /* W713: vor der Meldung (der Spieler kann das Fenster offen lassen) */
             emu_user_error("msg.image_bad", err, CP_ACP);
             ExitProcess(4);
         }
         if (krnl_vfs_read_all("default.xbe", &xb, &xn) != 0) {
             HLOG_E("ISO: default.xbe fehlt im Abbild '%s'", g_cfg.game_image);
+            sb_ms_mark(SB_MS_IMAGE, SB_MSS_FAIL, 4);
             emu_user_error("msg.image_bad", "default.xbe", CP_ACP);
             ExitProcess(4);
         }
@@ -2075,6 +2141,7 @@ __declspec(dllexport) void __stdcall sb_emulate(void)
         img.file = xb;
         img.file_size = xn;
     } else if (xbe_read(g_cfg.xbe_path, &img) != 0) {
+        sb_ms_mark(SB_MS_IMAGE, SB_MSS_FAIL, 1); /* W713 */
         ExitProcess(1);
     }
     { /* W150: Spielversion (SHA-256 + Zertifikat); Patch-Adressen gelten nur fuer PAL */
@@ -2111,6 +2178,7 @@ __declspec(dllexport) void __stdcall sb_emulate(void)
             HLOG_E("%s - Start abgebrochen (nur bekanntes PAL-Profil)", gv.text);
             HLOG_E("%s", detail);
             HLOG_E("GAMEVER: unsupported version; exit=5 (before XBE parse/map/hooks)");
+            sb_ms_mark(SB_MS_IMAGE, SB_MSS_FAIL, 5); /* W713 */
             emu_user_error("msg.gamever_bad", detail, CP_UTF8);
             hlog_close();
             ExitProcess(5);
@@ -2123,8 +2191,12 @@ __declspec(dllexport) void __stdcall sb_emulate(void)
         } else {
             strcpy_s(source, sizeof source, g_cfg.xbe_path);
         }
-        if (xbe_parse_buf(img.file, img.file_size, source, &img) != 0) ExitProcess(1);
+        if (xbe_parse_buf(img.file, img.file_size, source, &img) != 0) {
+            sb_ms_mark(SB_MS_IMAGE, SB_MSS_FAIL, 1); /* W713 */
+            ExitProcess(1);
+        }
     }
+    sb_ms_mark(SB_MS_IMAGE, SB_MSS_OK, 0); /* W713: Abbild offen, Fassung und XBE geprueft */
     if (g_cfg.iso_selftest) { /* DIAG(ISO-DIRECT,W150) */
         krnl_vfs_selftest();
     }
@@ -2133,7 +2205,9 @@ __declspec(dllexport) void __stdcall sb_emulate(void)
     HLOG_I("%s", gv.text);
     sb_crash_note_game(&gv); /* W279: feste Angaben fuer Absturzberichte */
     sb_pack_set_game(gv.sha256); /* W256 PACK-ANYVER: Logzeile "PACK fassung:" */
+    sb_ms_begin(SB_MS_MEMORY); /* W713: Abbilden + Adressraum-Reservierungen */
     if (xbe_map(&img) != 0) {
+        sb_ms_mark(SB_MS_MEMORY, SB_MSS_FAIL, 1);
         ExitProcess(1);
     }
     /* FIX(HDRSWAP,W94): PE+XBE-Hybrid-Header statt Tausch je CreateThread. */
@@ -2159,6 +2233,8 @@ __declspec(dllexport) void __stdcall sb_emulate(void)
     /* W339 SEC-A3: W^X fuer das Gastabbild nach dem Setzen der Hooks (SECURITY.md §6.6 Punkt 4). Standard: LoC an
      * (Netzspiel mit fremden Rahmen), SB aus (kein Netz; Abschnitte/Laufzeit-Patches nicht vermessen). */
     guest_wx_apply(&img, g_cfg.guest_wx < 0 ? (g_sba_loc ? 1 : 0) : g_cfg.guest_wx);
+    sb_ms_mark(SB_MS_MEMORY, SB_MSS_OK, 0); /* W713: XBE abgebildet, Kernel/Thunks/Hooks bereit */
+    if (!g_sba_loc) { sb_ms_mark(SB_MS_NET, SB_MSS_SKIP, 0); } /* W713: SB oeffnet kein Netz */
 
     if (g_cfg.hdr_race_test > 0) { /* DIAG(HDRSWAP,W94) */
         HANDLE rt = krnl_CreateThread(hdr_race_thread, NULL, 0, NULL);

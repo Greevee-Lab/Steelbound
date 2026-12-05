@@ -209,6 +209,16 @@ int loctun_diag(loctun *t, char *buf, int cap) /* W353 */
     return 0;
 }
 void loctun_set_game_fn(loctun *t, loctun_game_fn fn) { (void)t; (void)fn; } /* W496 */
+int loctun_lq_get(loctun *t, loctun_lq *o) /* W707: kein eigener Transport, keine Leitungswerte */
+{
+    (void)t;
+    if (o) {
+        memset(o, 0, sizeof *o);
+        o->grade = -1;
+        o->since_out_ms = -1;
+    }
+    return 0;
+}
 int loctun_netrep_test(loctun *t, int op, int a, int b, int c, const char *s, char *out, int cap) /* W496 */
 {
     (void)t; (void)op; (void)a; (void)b; (void)c; (void)s;

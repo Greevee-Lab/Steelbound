@@ -25,6 +25,10 @@
 #include "xdk_hooks.h"
 #include "loc_chatnet.h" /* W437: Chat vor dem Minidump loeschen */
 #include "sb_crashtel.h" /* W522 CRASH-TELEMETRY */
+#include "sb_gpudiag.h" /* W707: letzte GPU-Arbeit im Bericht */
+#include "sb_compat.h" /* W713 PROTON-DIAG */
+#include "sb_mstone.h" /* W713 */
+#include "sb_discwait.h" /* W714 DISC-WAIT */
 
 #pragma comment(lib, "dbghelp.lib")
 
@@ -34,7 +38,8 @@ extern void wd_sym_init(void); /* emu_main.c (SymInitialize einmal je Prozess) *
 static int g_dump_on = 1, g_hang_on = 1, g_hang_secs = 20, g_crash_test, g_hang_test, g_hang_loc = 1;
 static int g_gpu_lost_test; /* TEST(W516) */
 int __cdecl _purecall(void);  /* vcruntime (TEST W644 crash_test_kind=3) */
-static int g_crash_test_kind; /* TEST(W644): Art des crash_test (0 Zugriffsverletzung, 1 CRT-Parameter, 2 abort, 3 pure call) */
+static int g_crash_test_kind; /* TEST(W644): Art des crash_test (0 Zugriffsverletzung, 1 CRT-Parameter, 2 abort, 3 pure call,
+                               * 4 Schutzseiten-Verletzung 0x80000001 aus privatem Code, W724) */
 
 int sb_crash_cfg_key(const char *k, const char *v)
 {
@@ -187,6 +192,16 @@ static void ct_fill(sbct_rec *r, int cls)
     r->gpu = g_sb_gpu_vendor & 0xFFFFu;
     r->ed = SB_EDITION_COMMUNITY ? SBCT_E_COMMUNITY : SBCT_E_PRIVATE;
     strcpy_s(r->ver, sizeof r->ver, g_ct_ver);
+    { /* W713 PROTON-DIAG: Laufzeitumgebung + Schritt, an dem der Start stand (menu = vollstaendig) */
+        const sb_compat_t *cx = sb_compat_global();
+        sb_ms_state ms;
+        if (sb_ms_snapshot(&ms)) {
+            int st = sb_ms_stop_step(NULL, &ms);
+            r->ms = st ? st : SB_MS_MENU;
+        }
+        sb_compat_token(cx, r->cmp, sizeof r->cmp);
+        r->dxvk = cx->dxvk == 1 ? 2 : cx->dxvk == 0 ? 1 : 0;
+    }
 }
 
 /* W522: fataler Absturz -> Klasse, Ausnahmecode, Modul+RVA, Bucket. Fehler hier lassen den Bericht unberuehrt. */
@@ -207,6 +222,25 @@ static void ct_exception(EXCEPTION_POINTERS *ep)
         if (sbct_write(g_ct_path, &r)) {
             InterlockedExchange(&g_ct_fatal, 1);
             InterlockedExchange(&g_ct_hang, 0);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+/* W707 NET-POLISH: ein fataler Absturz, nachdem der Treiber das Grafikgeraet entfernt hat (z. B. ein Zugriff auf eine
+ * Ressource, die ein gescheitertes Map/Create nicht geliefert hat), ist in Wahrheit ein Geraeteverlust: der Datensatz
+ * fuer den Netzbericht bekommt die Klasse gpu_lost und den DXGI-Grund; Ausnahmecode, Modul und Ort bleiben stehen.
+ * why = GetDeviceRemovedReason aus write_info (0 = gesund, -1 = kein Geraet, -2 = unbekannt). */
+static void ct_gpu_removed_after(long why)
+{
+    sbct_rec r;
+    if (!g_ct_on || why == 0 || why == -1 || why == -2) { return; }
+    __try {
+        if (sbct_read(g_ct_path, &r) == 1 && r.cls != SBCT_C_GPU_LOST && r.cls != SBCT_C_HANG) {
+            r.cls = SBCT_C_GPU_LOST;
+            r.dxr = sbct_dxr_from_hr(why);
+            sbct_write(g_ct_path, &r);
+            HLOG_E("CRASH: Absturz nach Geraeteverlust (%s) - Netzbericht-Klasse gpu_lost", sb_render_hr_name(why));
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
@@ -341,6 +375,19 @@ void sb_crash_note_game(const sb_gamever_t *gv)
                 g_cfg.monitor_fx, g_cfg.edge_mode, g_cfg.aa_mode, g_cfg.remaster, g_cfg.hd_textures, g_cfg.vr_enable,
                 g_cfg.lang[0] ? g_cfg.lang : "en", g_cfg.input_profile,
                 sb_userdata_mode_name(sb_userdata_mode()), sb_userdata_mode_source());
+    { /* W713 PROTON-DIAG: Laufzeitumgebung (nur Klassen) */
+        size_t u = strlen(g_fixed);
+        char a[600], b[600];
+        sb_compat_line(sb_compat_global(), a, sizeof a);
+        sb_compat_gfx_line(sb_compat_global(), b, sizeof b);
+        _snprintf_s(g_fixed + u, sizeof g_fixed - u, _TRUNCATE, "compat: %s | %s\r\n", a, b);
+    }
+    { /* W714 DISC-WAIT: Spiellaufwerk (Abbild mit Kennzahlen oder Ordner, ohne Pfad) */
+        size_t u = strlen(g_fixed);
+        char gi[300];
+        krnl_vfs_desc(gi, sizeof gi);
+        _snprintf_s(g_fixed + u, sizeof g_fixed - u, _TRUNCATE, "game-image: %s\r\n", gi);
+    }
     san(g_fixed, sizeof g_fixed);
     /* W522: Renderer-/Experimental-Bits (feste Bedeutung, sb_crashtel.h) */
     g_ct_rb = (g_cfg.shading ? SBCT_RB_SHADING : 0u) | (g_cfg.interp_fps != 0 ? SBCT_RB_INTERP : 0u) |
@@ -603,7 +650,7 @@ static void write_info(const char *dir, const char *kind, const char *status, co
                        const char *dumpnote)
 {
     SYSTEMTIME lt;
-    char st[400];
+    char st[1400]; /* W707: + Zeile "gpu work" */
     static char th[5120]; /* W315: Textur-Gesundheit (letzter Stand, keine DXGI-Abfrage im Absturz); W360: 3072 -> 4096; W477: 5120 */
     GetLocalTime(&lt);
     state_line(st, sizeof st);
@@ -621,6 +668,13 @@ static void write_info(const char *dir, const char *kind, const char *status, co
         _snprintf_s(st + u, sizeof st - u, _TRUNCATE, "\r\ngpu-device: %s (%s, 0x%08lX)",
                     why == 0 ? "ok" : why == -1 ? "not created" : why == -2 ? "unknown" : "removed",
                     why == -2 ? "query failed or timed out" : sb_render_hr_name(why), why);
+    }
+    { /* W707: letzte GPU-Arbeit (Bildabstaende, Present-Dauer, Shader/Uploads; nur Zahlen, ohne Geraeteabfrage) */
+        size_t u = strlen(st);
+        char gd[700] = "";
+        __try { sb_gpudiag_format(g_gpu_why != 0 && g_gpu_why != -1 && g_gpu_why != -2, gd, (int)sizeof gd); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { gd[0] = 0; }
+        if (gd[0]) _snprintf_s(st + u, sizeof st - u, _TRUNCATE, "\r\ngpu work: %s", gd);
     }
     __try { sb_th_format(th, sizeof th, 0); } __except (EXCEPTION_EXECUTE_HANDLER) { strcpy_s(th, sizeof th, "[texture health] (unavailable)\r\n"); }
     _snprintf_s(g_buf, sizeof g_buf, _TRUNCATE,
@@ -697,6 +751,7 @@ int sb_crash_report(EXCEPTION_POINTERS *ep, const char *why, const char *text, i
     }
     if (fatal) { g_fatal_written = 1; }
     write_info(g_crash_dir_cur, "crash", g_fatal_written ? "fatal" : "first-chance", why, exc, dumpnote);
+    if (fatal) { ct_gpu_removed_after(g_gpu_why); } /* W707: Absturz nach Geraeteverlust zaehlt als gpu_lost */
     write_tail(g_crash_dir_cur);
     if (!g_fatal_written) {
         g_fc_frames = hooks_frame_count();
@@ -821,13 +876,22 @@ static void hang_stacks(char *o, size_t cap)
 
 static void hang_report(int still_s)
 {
-    char dumpnote[400] = "", why[160], dp[800];
+    char dumpnote[400] = "", why[700], dp[800], dw[512];
+    unsigned dwn = 0;
     if (!new_dir("hang", g_hang_dir, sizeof g_hang_dir)) {
         HLOG_W("CRASH: Haenger-Ordner nicht anlegbar");
         g_hang_dir[0] = '\0';
         return;
     }
-    _snprintf_s(why, sizeof why, _TRUNCATE, "no new game frame for %d s (not paused)", still_s);
+    if (sb_dw_waiting(GetTickCount64(), dw, sizeof dw, &dwn)) {
+        /* W714 DISC-WAIT: das Spiel wiederholt endlos das Oeffnen einer Datei, die auf D: fehlt (wahrer Grund) */
+        _snprintf_s(why, sizeof why, _TRUNCATE,
+                    "file missing from the game image: %s - the game keeps retrying it (%u attempts in a row, no "
+                    "new game frame for %d s). The game image is incomplete or damaged.",
+                    dw, dwn, still_s);
+    } else {
+        _snprintf_s(why, sizeof why, _TRUNCATE, "no new game frame for %d s (not paused)", still_s);
+    }
     _snprintf_s(g_buf, sizeof g_buf, _TRUNCATE, "SB-HANG: %s\r\n", why);
     if (g_sba_loc) { /* W411: Rollback-Zustand (Render-Thread von uns angehalten?) */
         extern int loc_rb_susp_diag(char *buf, int cap);
@@ -894,6 +958,23 @@ void sb_crash_tick(int waited)
             HLOG_W("CRASH-TEST: crash_test=%d -> C-Laufzeit: pure virtual call", g_crash_test);
             hlog_flush();
             _purecall();
+        } else if (g_crash_test_kind == 4) {
+            /* TEST(W724): Lesen einer fremden Schutzseite aus privatem (nicht eigenem DLL-)Code wie der Spielstrahl
+             * 0x94CA5 -> erwartet VEH-GUARD + Absturzbericht (vorher: kein Bericht, Exitcode 0x80000001). */
+            uint8_t *pg = (uint8_t *)VirtualAlloc(NULL, 0x2000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+            DWORD old;
+            if (pg) {
+                uint32_t ga = (uint32_t)(uintptr_t)(pg + 0x1000);
+                uint8_t code[6] = { 0xA1, 0, 0, 0, 0, 0xC3 }; /* mov eax,[ga]; ret */
+                memcpy(code + 1, &ga, 4);
+                memcpy(pg, code, sizeof code);
+                VirtualProtect(pg, 0x1000, PAGE_EXECUTE_READ, &old);
+                VirtualProtect(pg + 0x1000, 0x1000, PAGE_READWRITE | PAGE_GUARD, &old);
+                HLOG_W("CRASH-TEST: crash_test=%d -> Schutzseiten-Verletzung (Lesen 0x%08X aus Code 0x%08X)", g_crash_test,
+                       ga, (uint32_t)(uintptr_t)pg);
+                hlog_flush();
+                ((void(__cdecl *)(void))(uintptr_t)pg)();
+            }
         }
         HLOG_W("CRASH-TEST: crash_test=%d -> Zugriffsverletzung (Schreiben an 0x8)", g_crash_test);
         hlog_flush();

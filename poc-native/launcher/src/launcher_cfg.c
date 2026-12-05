@@ -2300,29 +2300,82 @@ static int dir_has_ldr(const char *dir)
     return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+/* W713 PROTON-DIAG: Kandidaten der Client-Suche (Art + Ergebnis, ohne Pfade) fuer Meldung und start_env.txt.
+ * Live-Befund Proton (umu, GE-Proton): der Entwickler-Launcher fiel auf den eingebauten Buildpfad zurueck
+ * (C:/... = unter Wine das Laufwerk des Prefix) und meldete nur "Fehler 2". */
+static const char *const k_cd_kind[LCFG_CD_N] = {"-", "--client-dir", "SB_HARNESS_DIR", "launcher folder", "build folder"};
+static const char *const k_cd_res[5] = {"-", "sb_ldr.exe found", "no sb_ldr.exe", "not applicable under Wine",
+                                        "not set"};
+static int g_cd_res[LCFG_CD_N], g_cd_used;
+
+static int cd_under_wine(void)
+{
+    HMODULE nt = GetModuleHandleA("ntdll.dll");
+    return nt && GetProcAddress(nt, "wine_get_version") != NULL;
+}
+
+/* Eingebauter absoluter Entwickler-Pfad (Laufwerk:/...) gilt unter Wine nicht: dort ist C: das Prefix. */
+int lcfg_build_dir_applicable(const char *dir, int under_wine)
+{
+    if (!dir || !dir[0]) return 0;
+    if (under_wine && dir[1] == ':' && (dir[2] == '/' || dir[2] == '\\')) return 0;
+    return 1;
+}
+
+const char *lcfg_client_kind_name(int k) { return k > 0 && k < LCFG_CD_N ? k_cd_kind[k] : k_cd_kind[0]; }
+int lcfg_client_dir_kind(void) { return g_cd_used; }
+
+int lcfg_client_dir_report(char *out, size_t cap)
+{
+    int k;
+    size_t u;
+    if (!cap) return 0;
+    _snprintf_s(out, cap, _TRUNCATE, "client folder: %s (%s); candidates:", lcfg_client_kind_name(g_cd_used),
+                g_cd_used && g_cd_res[g_cd_used] == 1 ? "sb_ldr.exe found" : "sb_ldr.exe NOT found");
+    for (k = 1; k < LCFG_CD_N; k++) {
+        u = strlen(out);
+        _snprintf_s(out + u, cap - u, _TRUNCATE, " %s=%s%s", k_cd_kind[k], k_cd_res[g_cd_res[k] ? g_cd_res[k] : 4],
+                    k + 1 < LCFG_CD_N ? ";" : "");
+    }
+    return (int)strlen(out);
+}
+
 int lcfg_find_client_dir(const char *override_dir, char *out, size_t cap,
                          int *has_ldr)
 {
     char exe[1024];
     char env[1024];
     const char *cands[4];
-    int i, n = 0;
+    int kinds[4];
+    int i, n = 0, wine = cd_under_wine();
 
+    memset(g_cd_res, 0, sizeof g_cd_res);
+    g_cd_used = 0;
     if (override_dir && *override_dir) {
+        kinds[n] = LCFG_CD_OVERRIDE;
         cands[n++] = override_dir;
     }
     if (u8_GetEnv("SB_HARNESS_DIR", env, sizeof env) > 0) {
+        kinds[n] = LCFG_CD_ENV;
         cands[n++] = env;
     }
     if (u8_ExeDir(exe, sizeof exe)) {
+        kinds[n] = LCFG_CD_EXE;
         cands[n++] = exe;
     }
     if (SB_HARNESS_DIR_DEFAULT[0]) {
-        cands[n++] = SB_HARNESS_DIR_DEFAULT;
+        if (lcfg_build_dir_applicable(SB_HARNESS_DIR_DEFAULT, wine)) {
+            kinds[n] = LCFG_CD_BUILD;
+            cands[n++] = SB_HARNESS_DIR_DEFAULT;
+        } else {
+            g_cd_res[LCFG_CD_BUILD] = 3; /* W713: unter Wine nicht anwendbar */
+        }
     }
     for (i = 0; i < n; i++) {
-        if (dir_has_ldr(cands[i])) {
+        g_cd_res[kinds[i]] = dir_has_ldr(cands[i]) ? 1 : 2;
+        if (g_cd_res[kinds[i]] == 1) {
             strcpy_s(out, cap, cands[i]);
+            g_cd_used = kinds[i];
             if (has_ldr) {
                 *has_ldr = 1;
             }
@@ -2331,6 +2384,7 @@ int lcfg_find_client_dir(const char *override_dir, char *out, size_t cap,
     }
     /* Fallback: erster Kandidat (oder CWD), auch ohne Lader. */
     strcpy_s(out, cap, n > 0 ? cands[0] : ".");
+    g_cd_used = n > 0 ? kinds[0] : 0;
     if (has_ldr) {
         *has_ldr = 0;
     }

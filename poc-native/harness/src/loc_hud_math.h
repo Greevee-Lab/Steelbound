@@ -226,7 +226,12 @@ static void lh_smooth_add(lh_smooth_t *s, double ms, double yaw)
  * und den Winkel-Schritt da (rad). Messung nur, wenn alle Bezuege gleich weit waagerecht wandern (reine Verschiebung,
  * < 0,002), der Zug sich merklich bewegt (> 0,002) und der Winkel 0,003..0,3 rad schritt. same = Paar gehoert zur laufenden
  * Eichung (Teilfenster/Signatur). Rueckgabe 0 = keine Messung, 1 = bestaetigt (k nachgefuehrt), 2 = Neubeginn (Aufrufer
- * merkt sich das Teilfenster), 3 = Ausreisser bei bestaetigter Eichung (verworfen). */
+ * merkt sich das Teilfenster), 3 = Ausreisser bei bestaetigter Eichung (verworfen), 4 = (W722, #220) bestaetigte Eichung und
+ * ein Zug, der nicht zur gemerkten Kennung gehoert, bewegt sich mit k: das ist die Leiste unter neuer Kennung (Aufrufer merkt
+ * sich sie). Die Kennung (Signatur samt Zielobjekt, Teilfenster) wechselt mit jedem neuen Ziel (naechste Mission/Runde,
+ * anderer VT); bis W722 blieb sie ab der ersten bestaetigten Eichung der Sitzung fest - danach wurde die Leiste nie mehr
+ * erkannt, stand auf Tick N und hing der vorgegriffenen Sicht (W613, Vorlauf 5 Ticks) um bis zu 250 ms nach. Die Eichung
+ * selbst (k, NDC je rad) bleibt: Eigenschaft des HUD. */
 typedef struct { double k; int n; } lh_scale_t;
 static int lh_scale_step(lh_scale_t *s, const double d[4], double dy, double da, int same, int nmin)
 {
@@ -235,12 +240,47 @@ static int lh_scale_step(lh_scale_t *s, const double d[4], double dy, double da,
     for (q = 1; q < 4; q++) { if (d[q] < dmin) { dmin = d[q]; } if (d[q] > dmax) { dmax = d[q]; } }
     if (fabs(da) <= 0.003 || fabs(da) >= 0.3 || dmax - dmin >= 0.002 || dy >= 0.002 || fabs(dmin + dmax) <= 0.004) { return 0; }
     r = 0.5 * (dmin + dmax) / da;
-    if (same && s->n > 0 && fabs(r - s->k) < 0.25 * fabs(s->k)) {
-        s->k += 0.2 * (r - s->k);
-        if (s->n < 1000) { s->n++; }
-        return 1;
+    if (s->n > 0 && fabs(r - s->k) < 0.25 * fabs(s->k)) {
+        if (same) {
+            s->k += 0.2 * (r - s->k);
+            if (s->n < 1000) { s->n++; }
+            return 1;
+        }
+        if (s->n >= nmin) { /* W722 (#220): bestaetigte Eichung, der Zug bewegt sich mit k unter neuer Kennung */
+            s->k += 0.2 * (r - s->k);
+            return 4;
+        }
     }
     if (s->n >= nmin) { return 3; } /* bestaetigte Eichung bleibt */
     s->k = r; s->n = 1;
     return 2;
+}
+
+/* W741 LOC-AIM-JITTER (#193): Folgt EIN Zug einem Sicht-Winkel? Gleiche Messung wie lh_scale_step, aber je Draw gegen die
+ * bestaetigte Eichung k: d[4] = Schritte der 4 Bezuege in der Achse des Winkels, dc = groesster Schritt quer dazu, da =
+ * Winkel-Schritt (rad). Rueckgabe 1 = folgt (reine Verschiebung um k * da, +-25 %), 0 = folgt nicht (alle Bezuege bleiben
+ * unter einem Viertel des erwarteten Schritts - auch wenn der Zug sich quer bewegt), -1 = kein Mass (Winkel ruht bzw.
+ * ausserhalb 0,003..0,3 rad, oder der Zug aendert sich anders: Ziffern wechseln, Umbruch). Bis W741 galt jeder Zug mit der
+ * Kennung der Eichung (Signatur, Teilfenster) als Leiste; im Cockpit der dritten Generation teilt die Nick-Leiter beide mit
+ * der Gier-Leiste und wanderte beim Schwenken um k * Vorgriff mit (Saegezahn je Tick). */
+static int lh_follow(const double d[4], double dc, double da, double k)
+{
+    double dmin = d[0], dmax = d[0], e = k * da;
+    int q;
+    if (fabs(da) <= 0.003 || fabs(da) >= 0.3 || fabs(e) <= 0.004) { return -1; }
+    for (q = 1; q < 4; q++) { if (d[q] < dmin) { dmin = d[q]; } if (d[q] > dmax) { dmax = d[q]; } }
+    if (dmax - dmin < 0.002 && dc < 0.002 && fabs(0.5 * (dmin + dmax) - e) < 0.25 * fabs(e)) { return 1; }
+    if (fabs(dmin) < 0.25 * fabs(e) && fabs(dmax) < 0.25 * fabs(e)) { return 0; }
+    return -1;
+}
+/* W741: Einstufung eines Zugs aus lh_follow je Achse (fy Gier, fp Nicken) und der Einstufung seines Partners der Vorliste
+ * (prev: 0 keine, 1 Gier-Leiste, 2 Nick-Leiste). Eigene Bewegung entscheidet; ohne Mass bleibt die Einstufung des Partners,
+ * ausser die eigene Achse widerspricht (folgt nicht). Rueckgabe wie prev. */
+static int lh_sig_class(int fy, int fp, int prev)
+{
+    if (fy == 1) { return 1; }
+    if (fp == 1) { return 2; }
+    if (prev == 1 && fy != 0) { return 1; }
+    if (prev == 2 && fp != 0) { return 2; }
+    return 0;
 }

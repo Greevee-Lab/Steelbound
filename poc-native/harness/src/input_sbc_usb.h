@@ -166,6 +166,37 @@ int sbc_usb_get_report(sbc_usb_dev_t *dev, uint8_t raw[SBC_USB_RAW_MAX], unsigne
  * die Lampenfolge --leds seq). Rueckgabe SBC_OK/_IO/_ARG. */
 int sbc_usb_send_out_raw(sbc_usb_dev_t *dev, const uint8_t out[SBC_USB_OUT_LEN]);
 
+/* ---- SBC bridge: original controller under Linux/Wine (community contribution) ----
+ * sbc_usb_open uses a UDP loopback helper (tools/linux/sbc-bridge.py) instead of WinUSB when
+ * running under Wine or when STEELBOUND_SBC_BRIDGE asks for it; see input_sbc_usb.c. The pure
+ * parts below are exported for sbc_bridge_selftest (no network, buffers only). */
+#define SBC_BRIDGE_PORT 47321
+enum {
+    SBC_BRIDGE_OFF = 0,    /* not used (Windows default, or STEELBOUND_SBC_BRIDGE=0/off) */
+    SBC_BRIDGE_AUTO = 1,   /* variable unset, running under Wine: default target */
+    SBC_BRIDGE_FORCED = 2, /* variable 1/on, <port> or 127.x.y.z:<port> */
+    SBC_BRIDGE_REFUSED = 3 /* variable set, but not a loopback target or unparsable: stays off */
+};
+#define SBC_BRIDGE_PKT_WAIT 1 /* sbc_bridge_parse: 'W' (controller open, no report yet) */
+
+/* Evaluate a STEELBOUND_SBC_BRIDGE value (NULL = unset). Returns SBC_BRIDGE_*; *ip (host byte
+ * order) and *port are the target, the default 127.0.0.1:47321 unless a valid one was given. */
+int sbc_bridge_target_parse(const char *val, int under_wine, uint32_t *ip, unsigned *port);
+
+/* One datagram from the helper. SBC_OK = 'I' report (2..32 bytes, copied into last, rest of
+ * last zeroed, *last_len set), SBC_BRIDGE_PKT_WAIT = 'W', SBC_ERR_NODEVICE = 'N',
+ * SBC_ERR_TIMEOUT = foreign or malformed datagram (ignored, last unchanged). */
+int sbc_bridge_parse(const uint8_t *pkt, int n, uint8_t last[SBC_USB_RAW_MAX], unsigned *last_len);
+
+/* Datagram to the helper: "SBC1" + type + data. Returns its length or SBC_ERR_ARG. */
+int sbc_bridge_build(char type, const uint8_t *data, unsigned len, uint8_t *pkt, unsigned cap);
+
+/* 1 = a bridge device is open right now. */
+int sbc_bridge_active(void);
+
+/* One diagnostic line for log and F11 report: mode, loopback target, state, opens. */
+void sbc_bridge_diag(char *out, unsigned cap);
+
 /* ---- W128: Kalibrierung (Raender/Mitte/Totzone je Achse, cfg-Schalter) ----
  * Werte in Spiel-Einheiten = High-Byte der Report-Achse (Aiming/Pedale
  * 0..255, Rotation/Sight -128..127). Nicht gesetzte Achsen bleiben

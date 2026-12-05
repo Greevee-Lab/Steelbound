@@ -29,6 +29,9 @@ void ld_test_dirs(const char *crash, const char *logs, const char *data);
 
 /* Neuer Bericht seit dem letzten Hinweis: 1 + *e (neuester zaehlender). */
 int ld_crash_new(const char *crash_dir, sb_crash_ent_t *e);
+/* W720: zaehlender Bericht neuer als since ("" = jeder) - z. B. eigener Bericht des Clients aus dieser Sitzung,
+ * obwohl der Exitcode geordnet aussieht. 1 + name (neuester). */
+int ld_crash_since(const char *crash_dir, const char *since, char *name, size_t cap);
 /* Hinweis gezeigt: last_seen.txt = name. 1 = ok. */
 int ld_crash_mark_seen(const char *crash_dir, const char *name);
 /* Kurzzeile aus info.txt ("reason" / "exception"). */
@@ -92,6 +95,12 @@ void ld_watch_tick(ld_watch_t *w);
  * (name = Ordnername), 2 = exit.txt im Bericht des Clients (name), -1 = Fehler. */
 int ld_exit_report(const char *client_dir, const char *crash_dir, const char *logs_dir, const char *data_dir,
                    const char *since, const ld_exit_t *x, char *name, size_t cap);
+/* W713: Ende des Client-Logs als <dir>\log_tail.txt (ohne Eingabe-Zeilen, bereinigt); 1 = geschrieben. */
+int ld_write_log_tail(const char *dir, const char *logs_dir, const char *client_dir, const char *data_dir);
+/* W713: Text bereinigen wie die Berichte (<data>/<client>, Benutzer-/Rechnername, Pfade); Anzahl Ersetzungen. */
+int ld_sanitize(char *txt, size_t cap, const char *client_dir, const char *data_dir);
+/* W713: "start_step" aus info.txt eines Berichts ("" = kein Startbericht). */
+void ld_crash_start_step(const char *crash_dir, const char *name, char *out, size_t cap);
 /* Selbsttests (reine Logik, Temp-Ordner): Erkennung + einmalig, Paket-Inhalt,
  * Bereinigung (Testpfade mit Benutzername), Eingabe-Zeilen, URL. */
 void ld_selftest(int *pass, int *fail);

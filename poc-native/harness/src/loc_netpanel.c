@@ -14,6 +14,8 @@
 #include "loc_netpanel.h"
 #include "loc_rulenet.h" /* W453: Host-Regel */
 #include "loc_chat.h"    /* W474: LCH_SES_* */
+#include "loc_botui.h"   /* W668: Bot-Liste */
+#include "loc_botload.h" /* W705 */
 #include "hlog.h"
 #include <stdlib.h>
 #include <string.h>
@@ -21,7 +23,7 @@
 
 typedef uint32_t u32;
 
-#define NP_ROWS 8   /* W520: + Host-Wechsel, Vorschlag. W453: Netzmodus, Verzoegerung, schlechtester Ping, (W494 Hinweis weite Lobby), Modus/Sichtbarkeit, Host-Regel */
+#define NP_ROWS 10  /* W668: + 2 Bot-Zeilen (Gegner/Verbuendete). W520: + Host-Wechsel, Vorschlag. W453: Netzmodus, Verzoegerung, schlechtester Ping, (W494 Hinweis weite Lobby), Modus/Sichtbarkeit, Host-Regel */
 #define NP_COLS 96
 #define NP_PING_OK 80   /* gruen bis hier: Grenze von Auto -> Direkt (loc_rbn.c direct_rtt, W447) */
 #define NP_PING_MID 150 /* gelb bis hier, darueber rot (wie W447: > 150 ms auffaellig) */
@@ -72,6 +74,11 @@ static void np_name(const char *pilot, wchar_t *o, int cap)
     _snwprintf_s(o, (size_t)cap, _TRUNCATE, cut ? L"%s\x2026" : L"%s", w);
 }
 
+void loc_netpanel_name(const char *pilot, wchar_t *o, int cap) /* W726: gleiche Namensform im Netz-Hinweis */
+{
+    np_name(pilot, o, cap);
+}
+
 /* Sichtbarkeit der Lobby aus der Startkonfiguration (gleiche Felder wie der Transport, loc_net.c W324/W334/W373):
  * 0 = System Link (kein Treffpunkt), 1 = privat mit Raumcode, 2 = oeffentlich. */
 static int np_vis(int tun)
@@ -79,6 +86,43 @@ static int np_vis(int tun)
     if (!tun || !g_cfg.loc_lobby[0]) return 0;
     if (g_cfg.loc_lobby_code[0]) return 1; /* Code geht immer privat */
     return strcmp(g_cfg.loc_lobby_vis, "public") == 0 ? 2 : 1;
+}
+
+/* W668 BOT-NEXT: Bots belegen sichtbar Plaetze - je Seite eine Zeile "[BOT] Gegner (3): Vet G2, Ass Zuf, ..." aus der
+ * Liste des Matches (Host: eigene, Beitretende: die des Hosts). Rufnamen und Platz vergibt das Spiel erst beim Start. */
+static void np_bot_rows(np_snap *n)
+{
+    lbr_roster r;
+    int src = 0, side, flip = 0, br = 0, guest;
+    loc_botui_get(&r, &src);
+    if (r.n <= 0) return;
+    guest = src == LBR_SRC_HOST; /* W689: Liste des Hosts - Gaeste sehen sie aus eigener Sicht, mit Hinweis "vom Host" */
+    if (!loc_rule_bots_view(&flip, &br)) flip = 0;
+    for (side = 0; side < 2 && n->nrow < NP_ROWS; side++) {
+        wchar_t lst[NP_COLS], sk[8], vt[24], fmt[NP_COLS];
+        int i, cnt = 0, o = 0;
+        static const char *const ksk[3] = { "ovl.np_bsk0", "ovl.np_bsk1", "ovl.np_bsk2" };
+        static const char *const kvt[4] = { "ovl.np_bvt0", "ovl.np_bvt1", "ovl.np_bvt2", "ovl.np_bvt3" };
+        lst[0] = 0;
+        for (i = 0; i < r.n; i++) {
+            if (loc_rule_bots_view_side(r.b[i].side, flip, br) != (side ? LBR_SIDE_ALLY : LBR_SIDE_ENEMY)) continue;
+            np_lw(ksk[r.b[i].skill < 3 ? r.b[i].skill : 1], sk, 8);
+            if (r.b[i].vt == LBR_VT_SINGLE) /* W705: Einzel-VT mit Namen (Gaeste sehen dieselbe Wahl) */
+                _snwprintf_s(vt, 24, _TRUNCATE, L"%hs", lbl_vt_name(r.b[i].vtype));
+            else
+                np_lw(kvt[r.b[i].vt < 4 ? r.b[i].vt : 0], vt, 24);
+            if (o >= 0 && o < NP_COLS - 1) {
+                int w = _snwprintf_s(lst + o, (size_t)(NP_COLS - o), _TRUNCATE, L"%ls%ls %ls", cnt ? L", " : L"", sk, vt);
+                o = w < 0 ? NP_COLS : o + w;
+            }
+            cnt++;
+        }
+        if (!cnt) continue;
+        np_lw(side ? (guest ? "ovl.np_bots_a_g" : "ovl.np_bots_a") : (guest ? "ovl.np_bots_e_g" : "ovl.np_bots_e"), fmt,
+              NP_COLS);
+        _snwprintf_s(n->row[n->nrow], NP_COLS, _TRUNCATE, fmt, cnt, lst);
+        n->col[n->nrow++] = side ? OVS_RGB_INFO : OVS_RGB_MID;
+    }
 }
 
 static void loc_netpanel_frame_w564(unsigned f);
@@ -124,16 +168,16 @@ static void loc_netpanel_frame_w564(unsigned f)
         n.col[n.nrow++] = OVS_RGB_DIM;
     } else if (n.show) {
         /* Zeile 1: Netzmodus und Profil */
-        const char *pk = lb.net_mode == 2 ? "ovl.np_ls" : lb.net_mode == 1 ? "ovl.np_rb" :
+        const char *pk = loc_rb_off() ? "ovl.np_rboff" /* W729 */ : lb.net_mode == 2 ? "ovl.np_ls" : lb.net_mode == 1 ? "ovl.np_rb" :
                          lb.prof == RBN_PROF_AUTO_LS ? "ovl.np_auto_ls" : /* W562 */
                          lb.prof == RBN_PROF_DIRECT ? "ovl.np_auto_direct" : lb.prof == RBN_PROF_ROLLBACK ? "ovl.np_auto_rb" :
                          lb.npeer > 0 ? "ovl.np_auto_fixed" : "ovl.np_auto_wait";
         np_lw("ovl.np_title", fmt, NP_COLS);
         np_lw(pk, a, NP_COLS);
         _snwprintf_s(n.row[n.nrow], NP_COLS, _TRUNCATE, fmt, a);
-        n.col[n.nrow++] = lb.net_mode == 0 && (lb.prof == RBN_PROF_DIRECT || lb.prof == RBN_PROF_AUTO_LS) ? OVS_RGB_OK : OVS_RGB_MID;
+        n.col[n.nrow++] = loc_rb_off() ? OVS_RGB_OK : lb.net_mode == 0 && (lb.prof == RBN_PROF_DIRECT || lb.prof == RBN_PROF_AUTO_LS) ? OVS_RGB_OK : OVS_RGB_MID;
         /* Zeile 2: Verzoegerung (Start -> Ziel) bzw. Lockstep */
-        if (lb.net_mode != 2 && lb.d_start > 0) {
+        if (lb.net_mode != 2 && lb.d_start > 0 && !loc_rb_off()) { /* W729: ohne Rollback keine R2-Verzoegerung */
             if (lb.d_target > 0 && lb.d_target != lb.d_start) {
                 np_lw("ovl.np_delay2", fmt, NP_COLS);
                 _snwprintf_s(n.row[n.nrow], NP_COLS, _TRUNCATE, fmt, lb.d_start, lb.d_target, lb.d_start * 50,
@@ -143,7 +187,7 @@ static void loc_netpanel_frame_w564(unsigned f)
                 _snwprintf_s(n.row[n.nrow], NP_COLS, _TRUNCATE, fmt, lb.d_start, lb.d_start * 50);
             }
             n.col[n.nrow++] = OVS_RGB_TEXT;
-        } else if (lb.net_mode == 2 || lb.prof == RBN_PROF_AUTO_LS) { /* W562: Auto -> Lockstep wie Lockstep */
+        } else if (lb.net_mode == 2 || lb.prof == RBN_PROF_AUTO_LS || loc_rb_off()) { /* W562: Auto -> Lockstep wie Lockstep */
             np_lw("ovl.np_ls_delay", n.row[n.nrow], NP_COLS);
             n.col[n.nrow++] = OVS_RGB_TEXT;
         }
@@ -208,6 +252,7 @@ static void loc_netpanel_frame_w564(unsigned f)
             n.col[n.nrow++] = OVS_RGB_DIM;
         }
     }
+    if (n.show && loc_botui_avail()) np_bot_rows(&n); /* W668: Bot-Liste des Hosts (auch Solo-Lobby) */
     { /* Log nur bei Aenderung, nur Zahlen (ohne Ping, der schwankt) */
         int cur[8] = { n.show, lb.net_mode, lb.prof, lb.d_start, lb.d_target, lm, vis, have_rule ? r_on : -1 };
         if (memcmp(cur, s_log, sizeof cur) != 0) {

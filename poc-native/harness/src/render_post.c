@@ -16,6 +16,7 @@
 #include "render_fx_rem.h" /* fxr_ckp_active, fxr_post */
 #include "sb_perfhud.h"    /* sb_gp_mark (W146 GPU-COST) */
 #include "render_retro.h"  /* W666 sb_retro_mode/sb_retro_apply */
+#include "sb_gpudiag.h"    /* W707 */
 
 /* ---------- Passes: Aktiv-Bedingung und Anwendung (unveraendert aus d3d11_render.c) ---------- */
 static int pp_shfx_on(void) { return shfx_post_on() && !sb_retro_mode(); /* W666: Retro-Look ohne Remaster-Bildpaesse */ }
@@ -73,6 +74,7 @@ void sb_post_chain(int site, int gate, int marks, sb_post_tgt_get_fn get, sb_pos
 {
     unsigned i;
     (void)site;
+    sb_gpudiag_phase(SB_GPH_POST); /* W707: Phase fuer den Geraeteverlust-Bericht */
     for (i = 0; i < POST_N; i++) {
         const sb_post_pass_t *p = &kPOST[i];
         if (gate && p->on()) {

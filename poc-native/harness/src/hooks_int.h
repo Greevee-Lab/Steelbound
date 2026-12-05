@@ -99,7 +99,8 @@ void replay_steps_tick(void);
 int input_replay_active(void);
 int key_down(int vk);
 int key_peek(int vk); /* W634: wie key_down ohne Nebenwirkung (Render-Thread, Vorschau je Bild) */
-void replay_inject(int vk, int len); /* W297: Test-Slot ab jetzt (LoC loc_replay_tick) */
+int replay_inject(int vk, int len); /* W297: Test-Slot ab jetzt (LoC loc_replay_tick); W709: Rueckgabe Slot (-1 = keiner) */
+void replay_end(int slot, int vk);  /* W709 TEST: Slot jetzt loslassen (loc_replay_ticklen) */
 void replay_release_all(void);       /* W375: alle gerade gehaltenen Test-Slots loslassen (naechste Runde) */
 void aimat_apply(sbc_in_t *s);
 void drive_apply(sbc_in_t *s);

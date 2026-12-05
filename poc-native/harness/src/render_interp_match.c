@@ -30,14 +30,17 @@ static int ip_plausible(const ip_op_t *a, const ip_op_t *o, float maxjump)
     return icm_ndc_step_ok((const float (*)[4])c0, (const float (*)[4])c1, maxjump);
 }
 
-/* FIX(W448 LOC-CHAFF-LOOK, GitHub #83) loc_interp_eyeblind: Matrix-Lerp eines Netzes (gleiche Eingangsdaten, > 8
- * Vertices), dessen 4 Bezugs-Vertices in beiden Ticks hinter der Kamera liegen, nicht zulassen -> exakt aus Tick N
+/* FIX(W448 LOC-CHAFF-LOOK, GitHub #83) loc_interp_eyeblind: Lerp eines Netzes (bis W722 > 8 Vertices und nur Matrix-Lerp;
+ * seit W722 jede Stichprobe n > 4, auch der Vertex-Lerp neuer Eingangsdaten - n <= 4 regelt die Bahn-Regel W721), dessen 4 Bezugs-Vertices in beiden Ticks hinter der Kamera liegen, nicht zulassen -> exakt aus Tick N
  * (Regel und Begruendung in render_interp_eye.h; Chaff-Huelsen an der Augenebene). Nur LoC. 1 = exakt. */
 unsigned st_w448_eye;
 static int w448_eye_blind(const ip_op_t *a, const ip_op_t *o)
 {
+    float wa[4], wb[4];
+    int q;
     if (!g_sba_loc || !g_cfg.loc_interp_eyeblind || g_cfg.vr_enable) { return 0; }
-    return ip_eye_blind((const float (*)[4])a->pref, a->mvp, a->nv, (const float (*)[4])o->pref, o->mvp, o->nv);
+    for (q = 0; q < 4; q++) { wa[q] = a->rn[q][2]; wb[q] = o->rn[q][2]; } /* W722: Clip-w aus der Aufzeichnung (ip_rec_draw_core) */
+    return ip_eye_blind_w(wa, a->nv, wb, o->nv);
 }
 
 /* FIX(W429 M3-ROAD-FIX) interp_p2hom: Welt-Draw mit GLEICHEN Eingangsdaten (gleicher Eingangs-Hash und Vertexzahl:
@@ -310,6 +313,39 @@ static int ip_same_pass(const ip_op_t *x, const ip_op_t *y)
 
 /* interp_inst=1: Partner fuer o (Index oi). -1 = keiner (neu im Bild bzw. nicht
  * eindeutig -> exakt). *amb = 1, wenn es Kandidaten gab, aber keiner eindeutig. */
+/* W722 (#212): Instanzen eines Netzes gemeinsam zuordnen (render_interp_cam.h icm_inst_assign) - nur, wenn die Einzelwahl nicht
+ * eindeutig ist (Kosten im Swap-Pfad, KONZEPT Abschnitt 28). Gruppe = alle Draws gleicher Signatur und Eingangsdaten in B bzw. A
+ * (auch schon vergebene: die Zuordnung gilt fuer das ganze Netz); der Partner muss noch frei sein. -1 = keine Aussage. */
+static int ip_inst_group(const ip_list_t *A, const ip_list_t *B, unsigned oi)
+{
+    const ip_op_t *o = &B->ops[oi];
+    int ib[ICM_INST_MAX], ia[ICM_INST_MAX], nb = 0, na = 0, self = -1, j, k, p;
+    double c[ICM_INST_MAX * ICM_INST_MAX];
+    for (j = ip_hhead[IP_HB(o->sig)]; j >= 0; j = ip_hnext[j]) {
+        const ip_op_t *a = &A->ops[j];
+        if (a->kind != IP_DRAW || a->sig != o->sig || a->rawhash != o->rawhash) { continue; }
+        if (na == ICM_INST_MAX) { return -1; }
+        ia[na++] = j;
+    }
+    for (k = ip_bhead[IP_HB(o->sig)]; k >= 0; k = ip_bnext[k]) {
+        const ip_op_t *o2 = &B->ops[k];
+        if (o2->kind != IP_DRAW || o2->sig != o->sig || o2->rawhash != o->rawhash) { continue; }
+        if (nb == ICM_INST_MAX) { return -1; }
+        if ((unsigned)k == oi) { self = nb; }
+        ib[nb++] = k;
+    }
+    if (self < 0 || !na) { return -1; }
+    for (k = 0; k < nb; k++) {
+        for (j = 0; j < na; j++) {
+            float cc = ip_cost(&A->ops[ia[j]], &B->ops[ib[k]]);
+            c[k * na + j] = cc >= IP_COST_INF ? 1e6 : (double)cc;
+        }
+    }
+    p = icm_inst_assign(c, nb, na, self);
+    if (p < 0 || A->ops[ia[p]].taken) { return -1; }
+    return ia[p];
+}
+
 static int ip_pick_inst(ip_list_t *A, ip_list_t *B, unsigned oi, int *amb)
 {
     const ip_op_t *o = &B->ops[oi];
@@ -319,10 +355,15 @@ static int ip_pick_inst(ip_list_t *A, ip_list_t *B, unsigned oi, int *amb)
     best = ip_inst_best(A, o, &n, &c1, &c2, &second);
     if (best < 0) { return -1; }
     if (n > 1) { st_imulti++; }
-    if (c1 >= IP_COST_INF) { *amb = 1; return -1; }
-    /* eindeutig: Zweitbester deutlich weiter weg (oder beide praktisch gleich nah) */
-    if (second >= 0 && c2 < 2.0f * c1 && c2 > 0.02f && !ip_same_pass(&A->ops[best], &A->ops[second])) { *amb = 1; return -1; }
-    if (ip_inst_closer(B, oi, &A->ops[best], c1)) { *amb = 1; return -1; }
+    /* eindeutig: Zweitbester deutlich weiter weg (oder beide praktisch gleich nah) und gegenseitig naechster */
+    if (c1 >= IP_COST_INF ||
+        (second >= 0 && c2 < 2.0f * c1 && c2 > 0.02f && !ip_same_pass(&A->ops[best], &A->ops[second])) ||
+        ip_inst_closer(B, oi, &A->ops[best], c1)) {
+        int r = ip_inst_group(A, B, oi); /* W722: die Zuordnung aller Instanzen des Netzes entscheidet, wo die Einzelwahl es nicht kann */
+        if (r >= 0) { st_irest++; return r; }
+        *amb = 1;
+        return -1;
+    }
     return best;
 }
 
@@ -622,6 +663,27 @@ static int ip_eye_hold(const ip_list_t *A, const ip_list_t *B, const ip_op_t *o)
     }
     return icm_hold_reveals((const float (*)[4])cn, a ? (const float (*)[4])ca : NULL, Di);
 }
+/* W721 (#219/#221/#218): gelerpter Draw o mit Partner a, dessen R1-Bahn (Objekt-Lerp mal Kamera-Lerp, icm_lerp_reveals) einen
+ * Bezugs-Vertex vor die Nahebene fuehrt, den Tick-Bild und Vortick dahinter zeigen. Nur Draws, die das Kamera-Modell mit K(t)
+ * abbildet (ic_mats0): Weltkamera bzw. Nebenkamera, nicht Augen-Rahmen (dort schon Kameraraum) und nicht Schattenziele (Lichtzeit
+ * L_N, Bahn linear). 1 = im Kameraraum lerpen (lerp(mvp_N-1, mvp_N): die Bahn ist linear, z bleibt zwischen den Ticks). */
+static int ip_eye_lerp(const ic_pair_cam_t *pc, const ip_list_t *B, const ip_op_t *a, const ip_op_t *o)
+{
+    float cn[4][4], ca[4][4];
+    const double *E1, *Di;
+    int q, behind = 0;
+    for (q = 0; q < 4 && !behind; q++) { /* nur Clip-z der Bezuege (Nahebene, ICM_NEAR_COL) - billig im Swap-Pfad (W718) */
+        const int k = ICM_NEAR_COL;
+        const float za = a->pref[q][0] * a->mvp[k] + a->pref[q][1] * a->mvp[4 + k] + a->pref[q][2] * a->mvp[8 + k] + a->pref[q][3] * a->mvp[12 + k];
+        const float zn = o->pref[q][0] * o->mvp[k] + o->pref[q][1] * o->mvp[4 + k] + o->pref[q][2] * o->mvp[8 + k] + o->pref[q][3] * o->mvp[12 + k];
+        behind = za <= 1e-6f && zn <= 1e-6f;
+    }
+    if (!behind) { return 0; } /* Normalfall: kein Bezug in beiden Ticks hinter der Nahebene */
+    if (o->eye || o->lsk || (o->law != 1u && o->xc && o->xc - 1u < B->cam_nx && B->cam_xsh[o->xc - 1u])) { return 0; }
+    if (!ic_op_steps(pc, B, o, &E1, &Di)) { return 0; } /* Schritte einmal je Paar (W718: keine Inversion je Draw im Swap-Pfad) */
+    ip_ref_clip(a, o, ca, cn);
+    return icm_lerp_reveals((const float (*)[4])cn, (const float (*)[4])ca, E1, Di);
+}
 static int ip_pair_rest(const ip_list_t *A, const ip_list_t *B, const ip_op_t *a, const ip_op_t *o)
 {
     icm_rest_t rs;
@@ -636,12 +698,81 @@ static int ip_pair_rest(const ip_list_t *A, const ip_list_t *B, const ip_op_t *a
     return 1;
 }
 
+/* DIAG(W742 #180/#166) loc_interp_dbg Bit 32: volle Nahebenen-Pruefung ueber ALLE Vertices (ip_vpos) - dieselben Bahnen wie
+ * icm_hold_reveals (R2 im Weltraum, Bahnende t -> 0) und icm_lerp_reveals (R1, quadratische Bezier-Kurve), aber je Vertex statt an
+ * den 4 Bezuegen. Je Draw: deckt die Bahn einen Vertex auf, den Tick-Bild (und Partner, gleiche Vertexzahl: Vertex k <-> k wie der
+ * Lerp-VS) hinter der Nahebene zeigen? "regel" = kfix 2 schon gesetzt (4 Bezuege), "luecke" = nur ein Nicht-Bezug deckt auf.
+ * Zeile INTERP auge_voll je 600 Paare, Detailzeilen der ersten 40 Luecken je Block. Nur Diagnose, aendert nichts. */
+static LONG s_ef_pairs, s_ef_draws, s_ef_full, s_ef_rule, s_ef_gap, s_ef_gaph, s_ef_gaps, s_ef_ln, s_ef_lns, s_ef_lnr, s_ef_rulenofull;
+static void ip_eye_full_diag(const ip_list_t *A, const ip_list_t *B, const ic_pair_cam_t *pc)
+{
+    const int ai = (int)(A - g_ipl), bi = (int)(B - g_ipl), k = ICM_NEAR_COL;
+    const float (*PA)[4] = (const float (*)[4])ip_vpos[ai], (*PB)[4] = (const float (*)[4])ip_vpos[bi];
+    unsigned i, v;
+    if (PA && PB) {
+        for (i = 0; i < B->nops; i++) {
+            const ip_op_t *o = &B->ops[i];
+            const ip_op_t *a = (o->match >= 0 && (unsigned)o->match < A->nops) ? &A->ops[o->match] : NULL;
+            const double *E1, *Di;
+            int lerp, pa, q;
+            unsigned nrev = 0, nbeh = 0, vbest = 0;
+            double zbest = 0.0;
+            float cb[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+            if (o->kind != IP_DRAW || !o->cls || o->why == IP_W_STATIC || o->eye || o->lsk || o->kfix == 1u) { continue; }
+            if (!ic_op_steps(pc, B, o, &E1, &Di) || o->vstart + o->nsv > ip_vposcap[bi]) { continue; }
+            lerp = o->flag != 0;
+            pa = a && a->nsv == o->nsv && a->vstart + a->nsv <= ip_vposcap[ai];
+            if (lerp && (!pa || (o->law != 1u && o->xc && o->xc - 1u < B->cam_nx && B->cam_xsh[o->xc - 1u]))) { continue; }
+            s_ef_draws++;
+            for (v = 0; v < o->nsv; v++) {
+                float cn[4], ca[4];
+                double z;
+                ip_clip(PB[o->vstart + v], o->mvp, cn);
+                if (cn[k] > 1e-6f) { continue; }
+                if (pa) { ip_clip(PA[a->vstart + v], a->mvp, ca); if (ca[k] > 1e-6f) { continue; } }
+                nbeh++;
+                if (lerp) {
+                    const double b = 0.5 * (ca[0] * E1[k] + ca[1] * E1[4 + k] + ca[2] * E1[8 + k] + ca[3] * E1[12 + k] +
+                                            cn[0] * Di[k] + cn[1] * Di[4 + k] + cn[2] * Di[8 + k] + cn[3] * Di[12 + k]);
+                    if (!icm_bez_front((double)ca[k], b, (double)cn[k])) { continue; }
+                    z = ((double)ca[k] * cn[k] - b * b) / ((double)ca[k] - 2.0 * b + cn[k]); /* Scheitel der Bahn */
+                } else {
+                    z = cn[0] * Di[k] + cn[1] * Di[4 + k] + cn[2] * Di[8 + k] + cn[3] * Di[12 + k]; /* Bahnende t -> 0 */
+                    if (z <= 1e-6) { continue; }
+                }
+                if (!nrev || z > zbest) { zbest = z; vbest = v; memcpy(cb, cn, sizeof cb); }
+                nrev++;
+            }
+            if (o->kfix == 2u) { s_ef_rule++; if (!nrev) { s_ef_rulenofull++; } }
+            if (nrev) { s_ef_full++; }
+            if (nrev && o->kfix != 2u) { s_ef_gap++; if (!lerp) { s_ef_gaph++; } if (o->nsv <= 64u) { s_ef_gaps++; } }
+            if ((nrev && o->kfix != 2u) ? (o->nsv <= 64u ? s_ef_lns++ < 40 : s_ef_ln++ < 15) : (o->kfix == 2u && s_ef_lnr++ < 20)) {
+                float zr[4];
+                for (q = 0; q < 4; q++) { float c[4]; ip_clip(o->pref[q], o->mvp, c); zr[q] = c[k]; }
+                HLOG_I("INTERP auge_voll: %s f=%u i=%u bahn=%s why=%s n=%u nsv=%u/%d topo=%u law=%u xc=%u wlc=%u fx=%u tex=%X vt1=%u "
+                       "p=%d auf=%u/%u hinter v=%u z_bild=%.3f c_tick=%.2f,%.2f,%.2f,%.2f z_bezug=%.2f,%.2f,%.2f,%.2f",
+                       o->kfix == 2u ? "regel" : "luecke", B->frame, i, lerp ? "r1" : "r2", pr_why(o->why), o->nv, o->nsv,
+                       a ? (int)a->nsv : -1, o->topo, o->law, o->xc, o->wlc, o->fxk, o->has_tex, o->vt1, pa, nrev, nbeh, vbest, zbest,
+                       cb[0], cb[1], cb[2], cb[3], zr[0], zr[1], zr[2], zr[3]);
+            }
+        }
+    }
+    if (++s_ef_pairs % 600 == 0) {
+        HLOG_I("INTERP auge_voll: paare=600 draws=%ld voll=%ld regel=%ld (davon voll 0: %ld) luecke=%ld (r2 %ld, r1 %ld, n<=64 %ld)",
+               (long)s_ef_draws, (long)s_ef_full, (long)s_ef_rule, (long)s_ef_rulenofull, (long)s_ef_gap, (long)s_ef_gaph,
+               (long)(s_ef_gap - s_ef_gaph), (long)s_ef_gaps);
+        s_ef_draws = s_ef_full = s_ef_rule = s_ef_rulenofull = s_ef_gap = s_ef_gaph = s_ef_ln = s_ef_lnr = s_ef_lns = s_ef_gaps = 0;
+    }
+}
+
 int ip_match(ip_list_t *A, ip_list_t *B, int log)
 {
     unsigned i, jp = 0, ndraw = 0, nclr = 0, nworld = 0, nmatch = 0, nlerp = 0,
              nstatic = 0, nnomatch = 0, nrawchg = 0, nreject = 0, n2d = 0, inorder = 0,
              nrawlerp = 0, nrt2d = 0, ngeo = 0;
     unsigned bbdraws = 0;
+    icm_cut_t cut = { 0u, 0u, 0u, 0u }; /* W718 */
+    ic_pair_cam_t pcam;
     for (i = 0; i < A->nops; i++) { A->ops[i].taken = 0; }
     if (!ip_hash_build(A)) { return 0; }
     if (g_cfg.interp_inst) { /* POPIN (W91): ip_inst_closer prueft noch offene Draws von B */
@@ -655,6 +786,7 @@ int ip_match(ip_list_t *A, ip_list_t *B, int log)
         o->flag = 0;
         o->why = IP_W_NONE;
         o->kfix = 0;
+        o->rej = 0;
         if (o->kind != IP_DRAW) { nclr++; continue; }
         ndraw++;
         if (o->rtv == g_rtv) { bbdraws++; }
@@ -714,6 +846,7 @@ int ip_match(ip_list_t *A, ip_list_t *B, int log)
             int pl = ip_plausible(a, o, g_cfg.interp_maxjump * (fx ? 1.0f : 0.3f));
             icm_rest_t rs; /* W623/W628: Weltpunkt-Pruefung mit der Kamera dieses Draws (Welt oder Ziel, ic_op_step) */
             if (pl && !fx && ip_rest(A, B, a, o, &rs) && !icm_rest_same_points(&rs)) { pl = 0; InterlockedIncrement(&ic_st_rawhold); }
+            if (pl && w448_eye_blind(a, o)) { pl = 0; st_w448_eye++; } /* W722: Stichprobe hinter dem Auge in beiden Ticks -> exakt (render_interp_eye.h) */
             if (pl) {
                 a->taken = 1;
                 jp = (unsigned)sigonly + 1u;
@@ -767,12 +900,15 @@ int ip_match(ip_list_t *A, ip_list_t *B, int log)
             else if (ip_plausible(a, o, g_cfg.interp_maxjump)) { o->flag = 1; nlerp++; o->why = IP_W_LERP; }
             else if (g_cfg.interp_p2hom && !g_sba_loc && !g_cfg.vr_enable && ip_rej_relax(A, B, a, o, g_cfg.interp_maxjump)) {
                 /* FIX(W429): reject-Zaehler bleibt (Schnitt-Erkennung "viele unplausible Spruenge" unveraendert) */
-                nreject++; o->flag = 1; o->why = IP_W_LERP; st_p2hom[ip_mvp_affine(o->mvp) ? 1 : 0]++;
+                nreject++; o->flag = 1; o->why = IP_W_LERP; st_p2hom[ip_mvp_affine(o->mvp) ? 1 : 0]++; o->rej = 1;
             }
             else if (ip_pair_rest(A, B, a, o)) { /* W653: Bildweg verworfen, ruhender Bezugsraum passt -> R1 (reject-Zaehler bleibt) */
-                nreject++; o->flag = 1; o->why = IP_W_LERP;
+                nreject++; o->flag = 1; o->why = IP_W_LERP; o->rej = 1;
             }
-            else { nreject++; o->why = IP_W_REJECT; if (g_sba_loc && g_cfg.interp_diag >= 1) { li_rej_note(a, o); } }
+            else {
+                nreject++; o->why = IP_W_REJECT; o->rej = 1;
+                if (g_sba_loc && g_cfg.interp_diag >= 1) { li_rej_note(a, o); }
+            }
             if (iwbest >= 0 && o->why == IP_W_LERP) { ip_iwrong_log(A, B, i, found, iwbest); } /* DIAG(POPIN,W91) */
         }
     }
@@ -809,8 +945,11 @@ int ip_match(ip_list_t *A, ip_list_t *B, int log)
                     if (e->gkey == o->gkey && e->rtv == o->rtv && e->rawhash == o->rawhash && e->nv == o->nv &&
                         memcmp(e->mvp, o->mvp, sizeof o->mvp) == 0 &&
                         /* FIX(W429): P2 (vorab transformiert) traegt nur die Bildraum-Matrix - gleiche Matrix heisst dort
-                         * NICHT gleiche Instanz (dasselbe Gelaende-Netz an anderer Stelle). Instanz = gleiche Bildlage. */
-                        !(g_cfg.interp_p2hom && !g_sba_loc && ip_mvp_affine(o->mvp) && memcmp(e->pref, o->pref, sizeof o->pref) != 0)) {
+                         * NICHT gleiche Instanz (dasselbe Gelaende-Netz an anderer Stelle). Instanz = gleiche Bildlage.
+                         * W722 (#212): gilt fuer jeden Draw - auch das LoC-Cockpit rechnet gleiche Netze an verschiedene
+                         * Plaetze und zeichnet sie mit derselben Matrix (Waffenwahl-Module); ein Modul ohne Partner hielt
+                         * sonst alle anderen mit auf Tick N. Durchgaenge derselben Instanz haben bitgleiche Bezugs-Vertices. */
+                        memcmp(e->pref, o->pref, sizeof o->pref) == 0) {
                         o->exj = j; o->flag = 0; o->exr = 1; npass++;
                         break;
                     }
@@ -832,11 +971,18 @@ int ip_match(ip_list_t *A, ip_list_t *B, int log)
         if (o->kind == IP_DRAW && o->flag && o->match >= 0 && (unsigned)o->match < A->nops &&
             !icm_caster_lerp(A->ops[o->match].outhash, o->outhash) && ic_shadow_hold(B, o)) { o->flag = 0; o->exr = 3; if (nlerp) { nlerp--; } }
     }
+    ic_pair_cam(A, B, &pcam); /* Kameras und Schritte einmal je Paar (ic_op_step-Bedingungen), je Draw nur Abfrage (W718/W721) */
     for (i = 0; i < B->nops; i++) { /* R2 im Kameraraum (ic_mats): W628 (#172) am Auge fest (kfix 1); W675 (#180) die Weltlage
-                                     * deckte Inhalt hinter dem Auge auf (kfix 2) */
+                                     * deckte Inhalt hinter dem Auge auf (kfix 2); W721 dasselbe fuer die R1-Bahn gelerpter Draws */
         ip_op_t *o = &B->ops[i];
         icm_rest_t rs;
-        if (o->kind != IP_DRAW || !o->cls || o->flag || o->why == IP_W_STATIC) { continue; }
+        if (o->kind != IP_DRAW || !o->cls || o->why == IP_W_STATIC) { continue; }
+        if (o->flag) {
+            if (o->match >= 0 && (unsigned)o->match < A->nops && ip_eye_lerp(&pcam, B, &A->ops[o->match], o)) {
+                o->kfix = 2; InterlockedIncrement(&ic_st_eyel);
+            }
+            continue;
+        }
         if (o->match >= 0 && (unsigned)o->match < A->nops && ip_rest(A, B, &A->ops[o->match], o, &rs)) {
             o->kfix = (unsigned char)icm_rest_kfix(&rs);
         }
@@ -928,16 +1074,17 @@ int ip_match(ip_list_t *A, ip_list_t *B, int log)
             }
         }
     }
-    if ((g_cfg.loc_interp_dbg & 2) && g_sba_loc && (g_cfg.pf_ring <= 0 || sb_pf_active())) { /* DIAG(W349): exakte Welt-Draws */
+    if ((g_cfg.loc_interp_dbg & 18) && g_sba_loc && (g_cfg.pf_ring <= 0 || sb_pf_active())) { /* DIAG(W349): exakte Welt-Draws */
         static unsigned nln;
         for (i = 0; i < B->nops && nln < 1500u; i++) {
             const ip_op_t *o = &B->ops[i];
             const ip_op_t *a = (o->match >= 0 && (unsigned)o->match < A->nops) ? &A->ops[o->match] : NULL;
             if (o->kind != IP_DRAW || !o->cls || o->flag || o->why == IP_W_STATIC) { continue; }
+            if (!(g_cfg.loc_interp_dbg & 2) && o->rtv != g_rtv) { continue; } /* DIAG(W722) Bit 16: nur Cockpit (3D im Backbuffer) */
             nln++;
-            HLOG_I("LOCINTERP ex f=%u i=%u why=%s bb=%d n=%u/%d topo=%u vs=%X xp=%X ps=%X raw=%08X m=%d "
+            HLOG_I("LOCINTERP ex f=%u i=%u why=%s exr=%u exj=%d bb=%d n=%u/%d topo=%u vs=%X xp=%X ps=%X raw=%08X m=%d "
                    "ndc=%.2f,%.2f w=%.1f / %.2f,%.2f w=%.1f a=%.2f,%.2f w=%.1f / %.2f,%.2f w=%.1f",
-                   B->frame, i, pr_why(o->why), o->rtv == g_rtv, o->nv, a ? (int)a->nv : -1, o->topo, o->pvs, o->pxp,
+                   B->frame, i, pr_why(o->why), (unsigned)o->exr, (int)o->exj, o->rtv == g_rtv, o->nv, a ? (int)a->nv : -1, o->topo, o->pvs, o->pxp,
                    o->pps, o->rawhash, o->match, o->rn[0][0], o->rn[0][1], o->rn[0][2], o->rn[3][0], o->rn[3][1], o->rn[3][2],
                    a ? a->rn[0][0] : 0.f, a ? a->rn[0][1] : 0.f, a ? a->rn[0][2] : 0.f, a ? a->rn[3][0] : 0.f,
                    a ? a->rn[3][1] : 0.f, a ? a->rn[3][2] : 0.f);
@@ -952,14 +1099,31 @@ int ip_match(ip_list_t *A, ip_list_t *B, int log)
                B->frame, B->nops, ndraw, nclr, bbdraws, n2d, nworld, nmatch, inorder,
                nlerp, nrawlerp, nrt2d, nstatic, nnomatch, nrawchg, nreject, A->nverts, B->nverts);
     }
-    /* Schnitt (Kamerasprung): viele unplausible Spruenge -> Paar exakt. */
-    if (icm_cut(nreject, nlerp)) {
+    /* Schnitt (Kamerasprung): viele unplausible Spruenge der Draws ohne Kamera -> Paar exakt (W718: Draws mit Kamera beurteilt
+     * die Kamera, ic_prep). Gezaehlt nach allen Entscheidungen: verworfen (rej, auch gerettet) bzw. am Ende gelerpt (wie bis W718
+     * nreject/nlerp nach Mehrpass, Baeumen, Ablage, Werfern). st_cut_cam: Paare, die bis W718 als Schnitt galten (alle Draws
+     * gezaehlt), die Kamera aber nicht. */
+    for (i = 0; i < B->nops; i++) {
+        const ip_op_t *o = &B->ops[i];
+        if (o->kind != IP_DRAW || !o->cls || !(o->rej || o->flag)) { continue; }
+        icm_cut_note(&cut, ic_op_cam(&pcam, B, o), o->rej);
+    }
+    if (icm_cut_list(&cut)) {
         st_cut++;
         for (i = 0; i < B->nops; i++) { B->ops[i].flag = 0; }
         if (log || st_cut <= 8u) {
-            HLOG_I("INTERP cut f=%u reject=%u lerp=%u (Paar exakt)", B->frame, nreject, nlerp);
+            HLOG_I("INTERP cut f=%u reject=%u lerp=%u (Paar exakt) | mit Kamera reject=%u lerp=%u", B->frame, cut.rej, cut.lerp,
+                   cut.crej, cut.clerp);
         }
         return 0;
+    }
+    if ((g_cfg.loc_interp_dbg & 32) && !g_cfg.vr_enable) { ip_eye_full_diag(A, B, &pcam); } /* DIAG(W742) */
+    if (icm_cut(cut.rej + cut.crej, cut.lerp + cut.clerp)) {
+        st_cut_cam++;
+        if (log || st_cut_cam <= 4u) {
+            HLOG_I("INTERP cut_kamera f=%u kein Schnitt: ohne Kamera reject=%u lerp=%u, mit Kamera reject=%u lerp=%u (R2)", B->frame,
+                   cut.rej, cut.lerp, cut.crej, cut.clerp);
+        }
     }
     return 1;
 }

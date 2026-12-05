@@ -3,6 +3,7 @@
  * loc_tun bzw. UDP), Zeitbasis/Zeitabgleich, Latenzregler, Netzmodus Auto je Mission, Missionsbeginn/-abfrage,
  * Speicher-Rueckmeldungen, Haken nach dem Tick (rbi_after), Installation und Statuslog der Eingabeschicht. */
 #include "loc_rb_int.h"
+#include "loc_bot.h" /* W662 BOT-SOLO */
 
 /* ================= W338 LOC-ROLLBACK-R2: Eingabeschicht (loc_rb_input=1) =================
  * Hooks: FUN_0004E920 (Entnahme eines Rahmens) -> rbi_take, FUN_0004EC80 (eigener 0x34-Rahmen: TCP an die
@@ -905,7 +906,8 @@ static void rbi_fallback_ls(int why)
     HLOG_I("LOCRBI: Rueckfall-Grund %s%s%s, Mitspieler erwartet %d: %s", why > 0 && why < RBN_WHY_N ? k_rbn_why_slug[why] : "?",
            s_rbi_last_host_why ? ", Grund des Hosts " : "",
            s_rbi_last_host_why && s_rbi_last_host_why < RBN_WHY_N ? k_rbn_why_slug[s_rbi_last_host_why] : "", s_rbi_npeers, pd);
-    if (why != RBN_WHY_SELF_OFF) { /* W370: Hinweis im Spiel (de/en): Rollback aus, hoehere Eingabeverzoegerung */
+    if (why != RBN_WHY_SELF_OFF && !rbn_rb_off(s_rbn)) { /* W370: Hinweis im Spiel (de/en): Rollback aus, hoehere
+                                                            * Eingabeverzoegerung (W729: nicht, wenn Rollback ohnehin gesperrt ist) */
         wchar_t t1[160], fmt[240], t2[240], rs[120];
         int rk = (s_rbi_last_host_why > 0 && s_rbi_last_host_why < RBN_WHY_N) ? (int)s_rbi_last_host_why : why;
         sb_lang_w("loc.rb_off_t", t1, 160);
@@ -951,6 +953,21 @@ void rbi_mission_open(void)
                                             s_pre_test == 1 ? "Verzoegerungswechsel beim Start" : "Beitritt beim Start");
     }
     EnterCriticalSection(&s_rbn_cs);
+    { /* W660/W662/W668: Mission mit Bots (Liste des Hosts, nur System Link) -> diese Seite meldet "kein Rollback" (Lockstep);
+       * danach ohne Bots wieder der vorige Wunsch, sofern ihn niemand (ESC-Menue) geaendert hat */
+        static int s_bot_want = -1, s_bot_auto;
+        if (loc_bot_cfg()) {
+            if (rbn_want(s_rbn)) {
+                if (s_bot_want < 0) { s_bot_want = rbn_want(s_rbn); s_bot_auto = rbn_want_auto(s_rbn); }
+                rbn_set_want(s_rbn, 0, 0);
+                HLOG_I("LOCBOT: Mission mit Bots - Eingabeschicht meldet Lockstep");
+            }
+        } else if (s_bot_want >= 0) {
+            if (!rbn_want(s_rbn)) rbn_set_want(s_rbn, s_bot_want, s_bot_auto);
+            s_bot_want = -1;
+            HLOG_I("LOCBOT: Mission ohne Bots - voriger Netzmodus");
+        }
+    }
     st = rbn_mission_start(s_rbn, GetTickCount(), self, s_rbi_npeers);
     ep = rbn_epoch(s_rbn);
     d = rbn_delay(s_rbn);
@@ -1449,6 +1466,8 @@ static void *rbi_tramp(uint8_t *mem, u32 va, unsigned n)
     return mem;
 }
 
+int loc_rb_input_hooked(void) { return s_rbi && o_e920; } /* W660 BOT-B0: Entnahme-Hook @0x4E920 aktiv */
+
 void rbi_install(void)
 {
     static const uint8_t e920[6] = {0x8B, 0x44, 0x24, 0x04, 0x8B, 0xC8};       /* mov eax,[esp+4]; mov ecx,eax */
@@ -1471,6 +1490,19 @@ void rbi_install(void)
         QueryPerformanceCounter(&q);
         s_rbn = rbn_new(1, (u32)(q.QuadPart ^ (q.QuadPart >> 32) ^ (GetCurrentProcessId() << 16)) | 1u, s_rbi_dmin,
                         s_rbi_dmax, s_rbi_delay);
+        if (s_rbn && !g_cfg.loc_rb_test) { /* W729 RB-OFF: Rollback fuer Spieler gesperrt, gespeicherte Werte bleiben stehen */
+            if (!g_cfg.loc_net_auto || g_cfg.loc_auto_ls_rtt >= 0 || s_rbi_delay)
+                HLOG_I("LOCRBI-AUTO: W729 Rollback voruebergehend abgeschaltet - gespeicherter Wunsch (loc_net_auto=%d, "
+                       "loc_auto_ls_rtt=%d, loc_rb_delay=%d) wirkt nicht, jedes Match laeuft im Lockstep",
+                       g_cfg.loc_net_auto, g_cfg.loc_auto_ls_rtt, s_rbi_delay);
+            else
+                HLOG_I("LOCRBI-AUTO: W729 Rollback voruebergehend abgeschaltet - jedes Match laeuft im Lockstep");
+            g_cfg.loc_net_auto = 1; /* nur im Speicher (Hallo-Flag Auto, Anzeige); die cfg-Dateien schreibt niemand zurueck */
+            g_cfg.loc_auto_ls_rtt = RBN_AUTO_LS_ALWAYS;
+            rbn_set_rb_off(s_rbn, 1);
+        } else if (s_rbn) {
+            HLOG_I("LOCRBI-AUTO: W729 loc_rb_test=1 - Rollback-Netzmodus fuer Tests erlaubt");
+        }
         if (s_rbn) { /* W447: Netzmodus Auto (loc_net_auto) und Grenzen fuer DIREKT */
             rbn_set_want(s_rbn, 1, g_cfg.loc_net_auto);
             rbn_set_direct(s_rbn, s_auto_drtt, s_auto_djit);
@@ -1481,9 +1513,9 @@ void rbi_install(void)
             InterlockedExchange(&s_auto_prof, -1);
             HLOG_I("LOCRBI-AUTO: Netzmodus %s (Grenzen direkt: RTT <= %d ms, Schwankung <= %d ms)",
                    g_cfg.loc_net_auto ? "Auto" : "Rollback (fest)", s_auto_drtt, s_auto_djit);
-            if (g_cfg.loc_net_auto && rbn_auto_ls_rtt(s_rbn) < 0)
+            if (g_cfg.loc_rb_test && g_cfg.loc_net_auto && rbn_auto_ls_rtt(s_rbn) < 0) /* W729: ohne Test-Schluessel oben genannt */
                 HLOG_I("LOCRBI-AUTO: Auto = Lockstep bei jedem Ping (alle Auto -> Lockstep, ein festes Rollback mit Auto -> Rollback, ein festes Lockstep -> Lockstep)");
-            else if (g_cfg.loc_net_auto)
+            else if (g_cfg.loc_rb_test && g_cfg.loc_net_auto)
                 HLOG_I("LOCRBI-AUTO: W562 Auto waehlt Lockstep bis zur groessten RTT %d ms (loc_auto_ls_rtt%s), darueber Rollback",
                        rbn_auto_ls_rtt(s_rbn), rbn_auto_ls_rtt(s_rbn) ? "" : "=0: aus, Verhalten W447");
         }

@@ -19,3 +19,6 @@ void loc_netpanel_draw(struct ID3D11RenderTargetView *rtv, int save);
 void loc_netpanel_restore(void);
 /* TEST (loc_net_panel_test): 1 = jetzt ein Bild aufnehmen (Name in name). Render-Thread. */
 int loc_netpanel_shot_due(char *name, unsigned cap);
+/* W474/W726: Pilotname fuer die Anzeige (Gaeste "~Name", vom Dienst gekuerzte Namen mit "..."), UTF-8 -> o. */
+#include <wchar.h>
+void loc_netpanel_name(const char *pilot, wchar_t *o, int cap);

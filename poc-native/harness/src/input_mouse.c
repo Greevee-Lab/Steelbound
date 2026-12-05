@@ -178,6 +178,15 @@ int imouse_test_post(unsigned msg, uintptr_t wp, intptr_t lp)
     return PostMessageA(g_mwnd, (UINT)msg, (WPARAM)wp, (LPARAM)lp) != 0;
 }
 
+int imouse_test_add(int dx, int dy)
+{
+    if (!g_cfg.input_test_hook || g_installed != 1 || !g_captured) return 0;
+    InterlockedExchangeAdd(&g_raw_dx, (LONG)dx);
+    InterlockedExchangeAdd(&g_raw_dy, (LONG)dy);
+    InterlockedIncrement(&g_raw_n);
+    return 1;
+}
+
 /* W341: 1 = Maus gerade gefangen (Raw-Deltas wirken). */
 int imouse_captured(void)
 {

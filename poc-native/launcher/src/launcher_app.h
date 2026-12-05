@@ -146,6 +146,8 @@ void packs_selftest(int *pass, int *fail);
 void alpha_gui_selftest(const char *client_override, int *pass, int *fail);
 /* W279 DIAG-CRASH (launcher_diag.inc) */
 void dg_gui_selftest(const char *client_override, int *pass, int *fail);
+void dg_start_gui_selftest(const char *client_override, int *pass, int *fail); /* W713 */
+void dg_w720_gui_selftest(const char *client_override, int *pass, int *fail); /* W720 */
 int gui_diag_package_cli(const char *client_override);
 int gui_intro_wav(const char *path); /* W648: Startsound als WAV schreiben (Test-Haken --intro-wav), 0 = ok */
 /* W282 ISSUE6: Faelle zu GitHub-Issue #6 (SBC-Kurznamen, ISO-Fehler/Ordner,

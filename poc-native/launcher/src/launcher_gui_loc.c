@@ -23,7 +23,7 @@ int gametab_id(int id) /* W398: Wortmarken-Tabs im Kopf */
  * Dort liegen Rollback, eigene Bewegung sofort, Gegner glaetten (ID_LOC_SMOOTH, frueher unter dem Start) und
  * niedrigere Eingabeverzoegerung sowie "Standard wiederherstellen". */
 #define ID_LNET_FIRST ID_LNET_RB
-#define ID_LNET_LAST ID_LNET_TAB3 /* W629: + Reiter Rollback (2826). W613: + Schalter Instant look (2825). W577: + Reiter Lockstep und drei Schalter (2821..2824). W541: + Schalter Hauptmenue-Uebersicht (2820). W518b: + Schalter Menue-Hintergrund (2819). W520: + Host-Wechsel/Auto-Host (2817/2818). W508: + Schalter Chat in den Seitenbalken (2816). W496: + Schalter Netzwerkstatistik (2813/2814 = Dialog, nrq_visible zuerst); vorher ID_LNET_CAMP. W454; W473: Reiter + Chat im Spiel (W485 MERGEFIX: Live-Schalter entfiel, Wahl per ID_LNET_KIND); W491: Kampagne (intern) */
+#define ID_LNET_LAST ID_LNET_NETWARN /* W726: + Schalter Netz-Hinweis (2827). W629: + Reiter Rollback (2826). W613: + Schalter Instant look (2825). W577: + Reiter Lockstep und drei Schalter (2821..2824). W541: + Schalter Hauptmenue-Uebersicht (2820). W518b: + Schalter Menue-Hintergrund (2819). W520: + Host-Wechsel/Auto-Host (2817/2818). W508: + Schalter Chat in den Seitenbalken (2816). W496: + Schalter Netzwerkstatistik (2813/2814 = Dialog, nrq_visible zuerst); vorher ID_LNET_CAMP. W454; W473: Reiter + Chat im Spiel (W485 MERGEFIX: Live-Schalter entfiel, Wahl per ID_LNET_KIND); W491: Kampagne (intern) */
 /* W293 LOC-LAYOUT: Spielen = Kopf, Start, Bereitschaft (wie SB), Hinweisband
  * unten; Disc, Spielstaende & Daten und Online liegen links auf Erweitert
  * (rechts die gemeinsamen Teile Feinabstimmung + Launcher). */
@@ -282,6 +282,8 @@ int g_loc_rb_on = 1;   /* W392 (0 = Netzmodus Lockstep) */
  * ungueltig = 1). Nur "Rollback (manuell)" haengt loc_net_auto=0 an (Standard des Clients ist Auto). */
 #define LNET_AUTO_KEY "launcher_loc_net_auto"
 int g_loc_net_auto = 1; /* W447 */
+int g_lnet_rb_off = 1; /* W729 (launcher_gui_int.h) */
+int lnet_rb_eff(void) { return g_loc_rb_on && !g_lnet_rb_off; }
 int g_loc_own_pred = 1; /* W392 */
 int g_loc_lowd = 1;    /* W392 */
 /* W420 LOC-CLIPDUMP: Match-Regel des Hosts "Clip dumping unterbinden" (Nutzerentscheid 22.11.: Standard an), gemerkt in
@@ -367,6 +369,10 @@ static char g_loc_lan_pass[64];
 int g_loc_msn = 0;    /* W473: steelnet-Chat im Spiel (Standard aus) */
 int g_loc_mlobby = 1; /* W473: Lobby-Chat im Spiel */
 int g_loc_mteam = 1;  /* W473: Team-Chat im Spiel */
+/* W726 NET-INDICATOR: Netz-Hinweis im Spiel - wie W473 direkt in user_loc.cfg (der Client liest und schreibt denselben
+ * Schluessel im ESC-Menue Settings > General; kein --set, so zeigen beide Stellen denselben Wert). Fehlt = 1. */
+#define LNET_NETWARN_KEY "loc_net_warn"
+int g_loc_netwarn = 1;
 /* W473: Team-Reiter im Spiel (W474 Teil B) ist bei diesem Stand nicht gemergt -> Schalter grau mit Hinweis
  * "coming later" (Wert wird trotzdem gelesen/geschrieben). 1 setzen, sobald der Client den Team-Reiter hat. */
 #define LNET_HAVE_TEAM_TAB 0
@@ -628,17 +634,19 @@ void loc_net_set_append(char *set, size_t cap)
 {
     char base[LNET_RBOPTS_MAX * 2 + 8], m[LNET_RBOPTS_MAX * 2 + 8];
     size_t l = strlen(set);
+    /* W729: Rollback abgeschaltet - immer mit Eingabeschicht (Bots; der Client entscheidet jedes Match Lockstep), auch
+     * bei gemerktem Lockstep; nichts nur fuer Rollback Wirksames (niedrige Verzoegerung, Rollback fest) */
     _snprintf_s(set + l, cap - l, _TRUNCATE, "%sloc_rb_input=%d;loc_own_predict=%d", l ? ";" : "",
-                g_loc_rb_on ? 1 : 0, g_loc_own_pred ? 1 : 0);
+                g_loc_rb_on || g_lnet_rb_off ? 1 : 0, g_loc_own_pred ? 1 : 0);
     loc_smooth_set_append(set, cap, g_loc_smooth_opp);
-    if (!g_loc_lowd) {
+    if (!g_loc_lowd && !g_lnet_rb_off) {
         lnet_base_rbopts(set, base, sizeof base);
         if (lnet_rbopts_merge(base, 0, m, sizeof m)) {
             l = strlen(set);
             _snprintf_s(set + l, cap - l, _TRUNCATE, ";loc_rb_opts=%s", m);
         }
     }
-    if (g_loc_rb_on && !g_loc_net_auto) { /* W447: Rollback manuell (Auto ist Standard des Clients) */
+    if (lnet_rb_eff() && !g_loc_net_auto) { /* W447: Rollback manuell (Auto ist Standard des Clients) */
         l = strlen(set);
         _snprintf_s(set + l, cap - l, _TRUNCATE, ";loc_net_auto=0");
     }
@@ -694,11 +702,13 @@ void loc_rule_set_append(char *set, size_t cap)
 /* W392: Stimmen alle Netzwerk-Schalter mit dem Standard ueberein? (Hinweis auf LoC-Spielen) */
 int lnet_is_default(void)
 {
-    return g_loc_rb_on && g_loc_net_auto && g_loc_own_pred && g_loc_lowd && g_loc_smooth_opp == 1 && g_loc_clip && g_loc_chat &&
+    return (g_lnet_rb_off || (g_loc_rb_on && g_loc_net_auto && g_loc_own_pred && g_loc_lowd && g_loc_smooth_opp == 1)) && /* W729 */
+           g_loc_clip && g_loc_chat &&
            g_loc_snchat && !g_loc_arcade && g_loc_chatbar && g_loc_menubg && g_loc_menuov && /* W541; W518b; W440: Standard Sim; W446; W447; W508 */
            g_loc_hostmig && !g_loc_autohost && /* W520 */
            g_loc_ls_cu && g_loc_ls_calm && g_loc_ls_hold && g_loc_ls_il && /* W577, W613 */
            !g_loc_msn && g_loc_mlobby && g_loc_mteam && /* W473: Chat im Spiel (steelnet aus, Lobby/Team an) */
+           g_loc_netwarn && /* W726 */
            !g_camp_test; /* W491: Saison (Community immer 0) */
 }
 
@@ -866,7 +876,7 @@ int onl_status_refresh(void)
 /* ------------------------------------------------------------------ */
 /* W454 LOC-LAN-MODE: Hilfen (Raumname, Start, Anzeige, Felder)         */
 /* ------------------------------------------------------------------ */
-static int onl_save_keystr(const char *key, const char *val);
+int onl_save_keystr(const char *key, const char *val);
 void lan_kind_set(int v);
 int acc_local_name(char *out, size_t cap); /* launcher_gui_account.c: Name des lokalen Kontos (ohne Netz) */
 /* Raumname wie der Client (loc_lan.c llan_room_norm): Rand-Leerzeichen egal, leer = Standard, sonst druckbares
@@ -1465,7 +1475,7 @@ void onl_load(void)
  * (erste Zeile ersetzen, Doppelte weg, sonst anhaengen; fremde Zeilen
  * bleiben). 0 = gespeichert, 1 = nicht geschrieben (Shot), -1 = Fehler.
  * W387: Wert wird unveraendert geschrieben (launcher_loc_smooth_opp 0..2; Schalter uebergeben 0/1). */
-static int onl_save_keystr(const char *key, const char *val);
+int onl_save_keystr(const char *key, const char *val);
 int onl_save_key(const char *key, int val)
 {
     char v[24];
@@ -1476,7 +1486,7 @@ int onl_save_key(const char *key, int val)
 /* W454: wie onl_save_key mit Text (nur fuer gepruefte Werte ohne Zeilenumbruch, z. B. den LAN-Raumnamen).
  * W473: Kern mit Dateipfad (cfg_file_setkey), damit die Chat-im-Spiel-Schluessel in user_loc.cfg landen. */
 static int cfg_file_setkey(const char *up, const char *key, const char *val);
-static int onl_save_keystr(const char *key, const char *val)
+int onl_save_keystr(const char *key, const char *val)
 {
     char up[1200];
     if (!loctab_may_write()) {
@@ -1565,7 +1575,7 @@ void onl_sync_ui(void)
             ComboBox_SetCurSel(ctl(ID_LOC_SMOOTH), g_loc_smooth_opp);
         }
         g_updating--;
-        EnableWindow(ctl(ID_LOC_SMOOTH), g_loc_rb_on ? TRUE : FALSE);
+        EnableWindow(ctl(ID_LOC_SMOOTH), lnet_rb_eff() ? TRUE : FALSE); /* W729 */
     }
     /* W392: Netzwerk-Schalter; ohne Rollback wirken die drei anderen nicht -> grau (Wert bleibt gemerkt) */
     if (ctl(ID_LNET_RB)) { /* W447: Auswahl Netzmodus */
@@ -1573,11 +1583,11 @@ void onl_sync_ui(void)
     }
     if (ctl(ID_LNET_OWN)) {
         ui_set_checked(ID_LNET_OWN, g_loc_own_pred);
-        EnableWindow(ctl(ID_LNET_OWN), g_loc_rb_on ? TRUE : FALSE);
+        EnableWindow(ctl(ID_LNET_OWN), lnet_rb_eff() ? TRUE : FALSE); /* W729 */
     }
     if (ctl(ID_LNET_LOWD)) {
         ui_set_checked(ID_LNET_LOWD, g_loc_lowd);
-        EnableWindow(ctl(ID_LNET_LOWD), g_loc_rb_on ? TRUE : FALSE);
+        EnableWindow(ctl(ID_LNET_LOWD), lnet_rb_eff() ? TRUE : FALSE); /* W729 */
     }
     if (ctl(ID_LNET_CLIP)) { /* W420: unabhaengig vom Rollback */
         ui_set_checked(ID_LNET_CLIP, g_loc_clip);
@@ -1590,6 +1600,9 @@ void onl_sync_ui(void)
     }
     if (ctl(ID_LNET_MENUBG)) { /* W518b */
         ui_set_checked(ID_LNET_MENUBG, g_loc_menubg);
+    }
+    if (ctl(ID_LNET_NETWARN)) { /* W726 */
+        ui_set_checked(ID_LNET_NETWARN, g_loc_netwarn);
     }
     if (ctl(ID_LNET_MENUOV)) { /* W541 */
         ui_set_checked(ID_LNET_MENUOV, g_loc_menuov);
@@ -1740,7 +1753,7 @@ static void loc_smooth_fill(void)
     }
     ComboBox_SetCurSel(c, g_loc_smooth_opp);
     g_updating--;
-    EnableWindow(c, g_loc_rb_on ? TRUE : FALSE); /* W392 */
+    EnableWindow(c, lnet_rb_eff() ? TRUE : FALSE); /* W392; W729 */
 }
 
 /* ------------------------------------------------------------------ */
@@ -1808,6 +1821,8 @@ static const lnet_row_t kLnetRows[] = {
     { 1, 4, ID_LNET_CHATBAR, NULL, "gui.lnet_chatbar_hint", 0 }, /* W508 CHATBAR: Lage des Chats bei Seitenbalken */
     { 1, 5, ID_LNET_MENUBG, NULL, "gui.lnet_menubg_hint", 0 }, /* W518b MENUBG: Hintergrundebene in Menues */
 #endif
+    /* W726 NET-INDICATOR: Netz-Hinweis im Spiel - letzte Zeile der Karte Lobby & chat (was im Spiel eingeblendet wird) */
+    { 1, LNET_HAVE_TEAM_TAB ? 7 : 6, ID_LNET_NETWARN, NULL, "gui.lnet_netwarn_hint", 0 },
 #if !SB_EDITION_COMMUNITY
     { 4, 2, ID_LNET_CAMP, "gui.lnet_camp", "gui.lnet_camp_hint", 0 }, /* W491 CAMP-CLIENT: nur intern, Saison/Test */
 #endif
@@ -1840,7 +1855,7 @@ static const lnet_row_t kLnetRows[] = {
 #define MPN_GEN_ROW 30
 #define MPL_Y (CY0 + 52)
 #define MPL_ROW 34
-#define MPL_H 316                            /* Karte Lobby & chat */
+#define MPL_H 350                            /* Karte Lobby & chat (W726: + Zeile Netz-Hinweis, vorher 316) */
 #define MPH_Y LNET_Y                         /* Karte "Lobbies you host" (Match) */
 #if SB_EDITION_COMMUNITY
 #define MPH_H 160
@@ -1940,7 +1955,7 @@ static int lnet_row_grey(const lnet_row_t *r)
 {
     if (r->id == ID_LNET_MTEAM && !LNET_HAVE_TEAM_TAB) return 1;
     if ((r->id == ID_LNET_SNCHAT || r->id == ID_LNET_MSN) && g_loc_lan) return 1;
-    return (r->dep == 1 && !g_loc_rb_on) || (r->dep == 2 && !g_loc_chat) || (r->dep == 3 && !g_loc_snchat) ||
+    return (r->dep == 1 && !lnet_rb_eff()) || (r->dep == 2 && !g_loc_chat) || (r->dep == 3 && !g_loc_snchat) ||
            (r->dep == 4 && !g_loc_hostmig);
 }
 int lnet_id_grey(int id)
@@ -1956,6 +1971,7 @@ static const char *lnet_row_hint(const lnet_row_t *r)
         return camp_text(camp_status(), ct, sizeof ct);
     }
     if ((r->id == ID_LNET_SNCHAT || r->id == ID_LNET_MSN) && g_loc_lan) return LT("gui.lan_na");
+    if (r->dep == 1 && g_lnet_rb_off) return LT("gui.lnet_rb_off_short"); /* W729 */
     if (r->dep == 1 && !g_loc_rb_on) return LT("gui.lnet_needs_rb");
     if (r->dep == 2 && !g_loc_chat) return LT("gui.lnet_needs_chat");
     if (r->dep == 3 && !g_loc_snchat) return LT("gui.lnet_needs_snchat");
@@ -2014,7 +2030,7 @@ static void lnet_redraw(void)
 }
 
 /* W447 LOC-NET-AUTO: Eintraege (Sprache) der Auswahl Netzmodus, Auswahl nach g_loc_rb_on/g_loc_net_auto. */
-static int lnet_netmode_cur(void) { return !g_loc_rb_on ? 2 : (g_loc_net_auto ? 0 : 1); }
+static int lnet_netmode_cur(void) { return !g_loc_rb_on || g_lnet_rb_off ? 2 : (g_loc_net_auto ? 0 : 1); } /* W729: grau Lockstep */
 void lnet_netmode_fill(void)
 {
     HWND c = ctl(ID_LNET_RB);
@@ -2027,6 +2043,7 @@ void lnet_netmode_fill(void)
     combo_add(c, LT("gui.lnet_nm_rb"));
     combo_add(c, LT("gui.lnet_nm_ls"));
     ComboBox_SetCurSel(c, lnet_netmode_cur());
+    EnableWindow(c, g_lnet_rb_off ? FALSE : TRUE); /* W729: nicht waehlbar, Hinweis in der Karte Netzmodus */
     g_updating--;
 }
 /* 1 = Auswahl steht nicht auf Lockstep (frueher: Schalter Rollback an) */
@@ -2037,6 +2054,10 @@ void lnet_netmode_pick(int v)
 {
     static const char *const kSt[3] = { "gui.lnet_nm_auto_on", "gui.lnet_nm_rb_on", "gui.lnet_nm_ls_on" };
     int bad = 0;
+    if (g_lnet_rb_off) { /* W729: Auswahl gesperrt (grau) - nichts merken, Anzeige zurueck auf Lockstep */
+        lnet_netmode_fill();
+        return;
+    }
     if (v < 0 || v > 2 || v == lnet_netmode_cur()) {
         return;
     }
@@ -2174,6 +2195,10 @@ static int *lnet_mvar(int id, const char **key, const char **name, int *bit)
         *key = LNET_MTEAM_KEY, *name = "gui.lnet_mteam", *bit = 4;
         return &g_loc_mteam;
     }
+    if (id == ID_LNET_NETWARN) { /* W726: gleicher Weg (user_loc.cfg, vorgemerkt bis die Datei existiert) */
+        *key = LNET_NETWARN_KEY, *name = "gui.lnet_netwarn", *bit = 8;
+        return &g_loc_netwarn;
+    }
     return NULL;
 }
 
@@ -2203,9 +2228,9 @@ static int lnet_mission_save(int id)
 /* W473: nach dem Speichern der LoC-Datei (do_save; auch vor jedem LoC-Start) die vorgemerkten Werte nachtragen. */
 void lnet_mission_flush(void)
 {
-    static const int kId[3] = { ID_LNET_MSN, ID_LNET_MLOBBY, ID_LNET_MTEAM };
+    static const int kId[4] = { ID_LNET_MSN, ID_LNET_MLOBBY, ID_LNET_MTEAM, ID_LNET_NETWARN }; /* W726 */
     int i;
-    for (i = 0; i < 3 && g_lnet_m_pending; i++) {
+    for (i = 0; i < 4 && g_lnet_m_pending; i++) {
         const char *key, *name;
         int bit;
         lnet_mvar(kId[i], &key, &name, &bit);
@@ -2218,23 +2243,25 @@ void lnet_mission_flush(void)
 /* W473: Werte aus user_loc.cfg (letzte Zeile gewinnt; nur genau 0/1 zaehlt, sonst Standard). */
 void lnet_mission_load(void)
 {
-    static const char *const kK[3] = { LNET_MSN_KEY "=", LNET_MLOBBY_KEY "=", LNET_MTEAM_KEY "=" };
+    static const char *const kK[4] = { LNET_MSN_KEY "=", LNET_MLOBBY_KEY "=", LNET_MTEAM_KEY "=", LNET_NETWARN_KEY "=" };
     char lp[1200], line[256];
     FILE *f = NULL;
-    int *kv[3];
+    int *kv[4];
     g_loc_msn = 0;
     g_loc_mlobby = g_loc_mteam = 1;
+    g_loc_netwarn = 1; /* W726 */
     g_lnet_m_pending = 0;
     kv[0] = &g_loc_msn;
     kv[1] = &g_loc_mlobby;
     kv[2] = &g_loc_mteam;
+    kv[3] = &g_loc_netwarn;
     game_cfg_path(LGAME_LOC, lp, sizeof lp);
     if (u8_fopen_s(&f, lp, "r") != 0 || !f) {
         return;
     }
     while (fgets(line, sizeof line, f)) {
         int k;
-        for (k = 0; k < 3; k++) {
+        for (k = 0; k < 4; k++) {
             size_t kl = strlen(kK[k]);
             const char *v = line + kl;
             if (strncmp(line, kK[k], kl) == 0 && (v[0] == '0' || v[0] == '1') &&
@@ -2278,13 +2305,13 @@ void lnet_toggle(int id)
         return;
     }
     v = lnet_var(id, &key, &name);
-    if (id == ID_LNET_AUTOHOST) { /* W520: grau ohne Host-Wechsel; W523: Auto-Host in 0.6.3 aus (ausgeblendet, wirkungslos) */
+    if (id == ID_LNET_AUTOHOST || (id == ID_LNET_RB && g_lnet_rb_off)) { /* W520: grau ohne Host-Wechsel; W523: Auto-Host in 0.6.3 aus (ausgeblendet, wirkungslos); W729: Netzmodus gesperrt */
         onl_sync_ui();
         return;
     }
     if (id != ID_LNET_RB && id != ID_LNET_CLIP && id != ID_LNET_CHAT && id != ID_LNET_SNCHAT && id != ID_LNET_CHATBAR &&
         id != ID_LNET_HOSTMIG && id != ID_LNET_AUTOHOST && id != ID_LNET_MENUBG && id != ID_LNET_MENUOV &&
-        id != ID_LNET_LSCU && id != ID_LNET_LSCALM && id != ID_LNET_LSHOLD && id != ID_LNET_LSIL && !g_loc_rb_on) { /* W577: Lockstep-Schalter */ /* W420/W437/W446/W508: auch im Lockstep */
+        id != ID_LNET_LSCU && id != ID_LNET_LSCALM && id != ID_LNET_LSHOLD && id != ID_LNET_LSIL && !lnet_rb_eff()) { /* W577: Lockstep-Schalter */ /* W420/W437/W446/W508: auch im Lockstep */
         onl_sync_ui();
         return;
     }
@@ -2317,6 +2344,7 @@ void lnet_reset(void)
     g_loc_arcade = 0; /* W440: Sim */
     g_loc_msn = 0; /* W473 */
     g_loc_mlobby = g_loc_mteam = 1;
+    g_loc_netwarn = 1; /* W726 */
     g_camp_test = 0; /* W491: Saison */
     onl_sync_ui();
     bad |= onl_save_key(LNET_CLIP_KEY, 1) < 0;
@@ -2340,6 +2368,7 @@ void lnet_reset(void)
     bad |= lnet_mission_save(ID_LNET_MSN) < 0; /* W473 */
     bad |= lnet_mission_save(ID_LNET_MLOBBY) < 0;
     bad |= lnet_mission_save(ID_LNET_MTEAM) < 0;
+    bad |= lnet_mission_save(ID_LNET_NETWARN) < 0; /* W726 */
 #if !SB_EDITION_COMMUNITY
     bad |= onl_save_key(LNET_CAMP_KEY, 0) < 0; /* W491 */
 #endif
@@ -2398,18 +2427,27 @@ void paint_lnet(void)
             lnet_net_card(k, &kc[k]);
         }
         card(kc[0].left, kc[0].top, kc[0].right - kc[0].left, kc[0].bottom - kc[0].top, LT("gui.lnet_rb"));
-        for (k = 0; k < 3; k++) { /* Regel: wer was waehlt -> Modus des Matchs */
+        if (g_lnet_rb_off) { /* W729: statt der Regel ein Feld ueber die ganze Breite - Rollback voruebergehend aus */
+            RECT r2;
+            lnet_rule_rect(0, &rr);
+            lnet_rule_rect(2, &r2);
+            L_fill(rr.left, rr.top, r2.right - rr.left, rr.bottom - rr.top, RGB(255, 255, 255), 12, 6);
+            L_text(F_TINY, LT("gui.lnet_rb_off"), rr.left + 6, rr.top, r2.right - rr.left - 12, rr.bottom - rr.top, C_WARN,
+                   DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+        }
+        for (k = 0; k < 3 && !g_lnet_rb_off; k++) { /* Regel: wer was waehlt -> Modus des Matchs */
             lnet_rule_rect(k, &rr);
             L_fill(rr.left, rr.top, rr.right - rr.left, rr.bottom - rr.top, RGB(255, 255, 255), 12, 6);
             L_text(F_TINY, LT(lnet_rule_key(k)), rr.left + 6, rr.top, rr.right - rr.left - 12, rr.bottom - rr.top,
                    k == 1 ? C_WARN : C_DIM, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
         }
         card(kc[1].left, kc[1].top, kc[1].right - kc[1].left, kc[1].bottom - kc[1].top, LT("gui.lnet_tab_ls"));
-        label1(F_TINY, LT("gui.lnet_ls_when"), x + 18, MPN_COL_DESC_Y, COLW - 36, 18, C_DIM);
+        label1(F_TINY, LT(g_lnet_rb_off ? "gui.lnet_ls_when_all" : "gui.lnet_ls_when"), x + 18, /* W729 */ MPN_COL_DESC_Y, COLW - 36, 18, C_DIM);
         card(kc[2].left, kc[2].top, kc[2].right - kc[2].left, kc[2].bottom - kc[2].top, LT("gui.lnet_tab_rb"));
-        L_text(F_TINY, LT("gui.lnet_rb_tag"), COL2 + 18, MPN_COL_Y + 12, COLW - 36, 24, C_WARN, /* W643: experimentell */
+        L_text(F_TINY, LT(g_lnet_rb_off ? "gui.lnet_rb_off_tag" : "gui.lnet_rb_tag"), COL2 + 18, /* W729 */ MPN_COL_Y + 12, COLW - 36, 24, C_WARN, /* W643: experimentell */
                DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
-        label1(F_TINY, LT("gui.lnet_rb_when"), COL2 + 18, MPN_COL_DESC_Y, COLW - 36, 18, C_DIM);
+        label1(F_TINY, LT(g_lnet_rb_off ? "gui.lnet_rb_off_desc" : "gui.lnet_rb_when"), COL2 + 18, MPN_COL_DESC_Y, COLW - 36, 18,
+               C_DIM); /* W729 */
         card(kc[3].left, kc[3].top, kc[3].right - kc[3].left, kc[3].bottom - kc[3].top, LT("gui.lnet_sec_online"));
         label1(F_TINY, LT("gui.lnet_intro"), x + 18, MPN_GEN_CY + MPN_GEN_H - 40, w - 36 - MP_RESET_W - 12, 28, C_FAINT);
     } else {
@@ -2729,7 +2767,8 @@ static void lnet_build(HWND w)
                        { ID_LNET_HOSTMIG, "gui.lnet_hostmig" }, { ID_LNET_AUTOHOST, "gui.lnet_autohost" },
                        { ID_LNET_MENUBG, "gui.lnet_menubg" }, { ID_LNET_MENUOV, "gui.lnet_menuov" },
                        { ID_LNET_LSCU, "gui.lnet_lscu" },     { ID_LNET_LSCALM, "gui.lnet_lscalm" }, /* W577 */
-                       { ID_LNET_LSHOLD, "gui.lnet_lshold" }, { ID_LNET_LSIL, "gui.lnet_lsil" } }; /* W613 */
+                       { ID_LNET_LSHOLD, "gui.lnet_lshold" }, { ID_LNET_LSIL, "gui.lnet_lsil" }, /* W613 */
+                       { ID_LNET_NETWARN, "gui.lnet_netwarn" } }; /* W726 */
             int k;
             for (k = 0; k < (int)(sizeof kT / sizeof kT[0]); k++) {
                 if (kT[k].id == r->id) {
@@ -2766,7 +2805,8 @@ static void lnet_relabel(void)
                { ID_LNET_MENUOV, "gui.lnet_menuov" },   { ID_LNET_TAB2, "gui.lnet_tab_ls" }, /* W577 */
                { ID_LNET_TAB3, "gui.lnet_tab_rb" }, /* W629 */
                { ID_LNET_LSCU, "gui.lnet_lscu" },       { ID_LNET_LSCALM, "gui.lnet_lscalm" },
-               { ID_LNET_LSHOLD, "gui.lnet_lshold" },   { ID_LNET_LSIL, "gui.lnet_lsil" } }; /* W613 */
+               { ID_LNET_LSHOLD, "gui.lnet_lshold" },   { ID_LNET_LSIL, "gui.lnet_lsil" }, /* W613 */
+               { ID_LNET_NETWARN, "gui.lnet_netwarn" } }; /* W726 */
     int i;
     lnet_netmode_fill(); /* W447 */
     for (i = 0; i < (int)(sizeof kL / sizeof kL[0]); i++) {
@@ -2796,6 +2836,9 @@ void onl_paint(void)
     char t[400];
     COLORREF col = C_DIM;
     int x = LOC_NET_X, y = LOC_NET_Y, w = LOC_NET_W;
+    if (dg_paint_play()) { /* W720: Absturz-Karte hat Vorrang (wie bei SB vor der Update-Karte) */
+        return;
+    }
     if (g_upd_ask) {
         netq_paint(x, y, w);
         return;
@@ -3347,6 +3390,9 @@ int loctab_visible(const uictl_t *u, int page)
         return -1;
     }
     /* W572: Pack-Elemente (Seite P_PACKS) wie bei SB; Multiplayer hat eine eigene Seitennummer (P_LNET) */
+    if (u->page == P_PLAY && dg_card_ctl(u->id)) {
+        return -1; /* W720: Absturz-Karte steht in beiden Tabs (Sichtbarkeit dg_ctl_visible) */
+    }
     if (u->page == P_PLAY) {
         return 0; /* SB-Spielen (Start, VR, Abbild, Bereitschaft, Update-Karte) */
     }
@@ -3685,7 +3731,9 @@ void loctab_start(void)
         }
         lcfg_mkdir_p(d);
         void *ct_proc = NULL; /* W522: Exitcode einordnen (Absturz-Datensatz, nur mit Zustimmung) */
+        xw_launch_begin(1, g_loc.loc_image); /* W713: start_launcher.txt */
         if (app_launch_client_env_proc(g_client_dir, xbe_u8, set, env, m, sizeof m, &ct_proc) == 0) {
+            xw_launch_spawned(1, 0, ct_proc); /* W713 */
             nrq_ct_watch(ct_proc); /* W522 */
             int cs = strstr(set, "loc_camp=1") ? camp_status() : LCAMP_OK;
             if (cs != LCAMP_OK && cs != LCAMP_CHECK) { /* W491: Start trotzdem; sagen, warum Campaign im Spiel grau ist */
@@ -3696,6 +3744,7 @@ void loctab_start(void)
             if (g_loc_solo_run) _snprintf_s(m, sizeof m, _TRUNCATE, "%s %s", LT("gui.loc_solo_hint"), LT("gui.loc_solo_how")); /* W555 */
             set_status_k(m, 1);
         } else {
+            xw_launch_spawned(0, GetLastError(), NULL); /* W713 */
             set_status_k(m, 2);
         }
         SetEnvironmentVariableW(L"SB_USER_CFG", NULL); /* W402: Steel Battalion liest weiter user.cfg */

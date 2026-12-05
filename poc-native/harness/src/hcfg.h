@@ -62,7 +62,7 @@ typedef struct {
     int loc_widescreen;   /* W326 LOC-WIDE: Bildformat des Spiels: 0 = 4:3 (Original, Standard), 1 = 16:9 (Spiel meldet WIDESCREEN, 720x480 anamorph), 2 = 720p (1280x720 progressiv, HDTV-AV-Pack) - nur LoC, wirkt beim Start */
     int loc_interp;       /* W323 LOC-INTERP: 1 = Zwischenbilder in der LoC-Mission (20-Hz-Takt, interp_fps bleibt), 0 = wie W320 direkt */
     int loc_ui_diag; /* DIAG(W349): 1 = Farbe/Aufrufkette der LoC-UI-Rahmen loggen (LOCUI rahmen) */
-    int loc_interp_dbg; /* DIAG(W349 LOC-FRAMES-2): Bit 1 = exakte Welt-Draws in Zwischenbildern weglassen (Bildfolge zeigt Loecher), Bit 2 = exakte Welt-Draws je Paar loggen */
+    int loc_interp_dbg; /* DIAG(W349 LOC-FRAMES-2): Bit 1 = exakte Welt-Draws in Zwischenbildern weglassen (Bildfolge zeigt Loecher), Bit 2 = exakte Welt-Draws je Paar loggen, Bit 16 (W722) = nur exakte Cockpit-Draws (3D im Backbuffer) loggen, Bit 32 (W742) = volle Nahebenen-Pruefung ueber alle Vertices (Zeile INTERP auge_voll) */
     int loc_rb_spike;     /* W325 DIAG: Rollback-Machbarkeit messen (1 = Zustand je Tick, 2 = Determinismus-Zyklen), Standard 0 */
     char loc_rb_opts[128]; /* W325 DIAG: Optionen zu loc_rb_spike, z. B. "k=1,2,4,8;render=0;warm=300;max=0;census=1" */
     int loc_rb;           /* W330 LOC-ROLLBACK-R1: 1 = Zustandsring je Tick (inkrementell, Ruhe aller Threads), nur LoC-Profil, Standard 0 */
@@ -159,6 +159,9 @@ typedef struct {
                                * Kurzform loc_net_mode=auto|rollback|lockstep */
     int loc_auto_ls_rtt;     /* W562 NET-DEFAULT (#149): Auto waehlt Lockstep bis zu dieser groessten RTT (ms, Mittel + 2 Schwankung
                                * wie rbn_rtt_max), darueber Rollback-Profil W447; Standard 500 (W570, vorher 400), 0 = aus (W447: nur Direkt/Rollback) */
+    int loc_rb_test;         /* W729 RB-OFF (intern): 1 = Rollback-Netzmodus fuer Tests erlaubt (Verhalten bis 0.8: loc_net_auto=0,
+                               * loc_auto_ls_rtt >= 0, ESC-Wahl). Standard 0 = Rollback fuer Spieler gesperrt: jedes Match Lockstep
+                               * (loc_rbn.h rbn_set_rb_off). Nur ueber --set/SB_CFG_SET wirksam, nie aus einer cfg-Datei, nie vom Launcher. */
     int loc_net_panel;       /* W447: 1 = kleines Panel in der Lobby (Netzmodus, Profil, Verzoegerung, Ping je Spieler, Modus) */
     int loc_lobby_widget;      /* W460 LOC-LOBBY-WIDGET (#95): 1 = Widget offene Lobbys im Hauptmenue/MatchMaking (rechts) */
     int loc_lobby_widget_test; /* W460 TEST: 1 = Bilder des Widgets, 2 = Widget ohne Menueerkennung (Lage pruefen) */
@@ -168,6 +171,10 @@ typedef struct {
                                 * in den Menues (Launcher "Main menu overview"). Standard 1 */
     char loc_menu_overview_key[8]; /* W541: Taste zum Ein-/Ausblenden in den Menues (F1-F12 ohne F10, "0" = keine), Standard F1 */
     int loc_menu_overview_test; /* W541 TEST: 1 = Bilder der Uebersicht, 2 = ohne Menueerkennung (Lage pruefen) */
+    int loc_net_warn;        /* W726 NET-INDICATOR: 1 = Netz-Hinweis im Spiel (wer stoert und warum; Lobby und Match), Standard 1;
+                              * 0 = nur noch "Verbindung weg - warte" (W519). Launcher und ESC-Menue (Settings > General) */
+    int loc_net_warn_test;   /* W726 TEST: 1 = Bilder des Hinweises (hoechstens 8, alle 6 s solange sichtbar), 2 = feste Probezeilen
+                              * ohne Netz (Lage pruefen, mit Bildern), 3 = wie 2 ohne Bilder */
     int loc_net_panel_test;  /* W447 TEST: 1 = Bilder des Panels (W453: hoechstens 6, alle 10 s solange sichtbar), 2 = Panel auch ohne Mitspieler (Lage pruefen) */
     int loc_replay_help;     /* W457: 1 = Bedienhilfe im LoC-Replay-Viewer beim Start sichtbar (F1/replay_help schaltet) */
     int loc_replay_ctrl_test;/* W457 TEST: 1 = Titel-Demo als bedienbarer Replay-Viewer (Demo-Flag aus) + Bilder bei Zustandswechseln */
@@ -186,6 +193,36 @@ typedef struct {
     int loc_sndloop_diag; /* DIAG(W413): 1 = Zeilen LOCSNDLOOP (je verwaistem Cue, je Index-/Quellen-Stopp-Luecke, Netz, alle 10 s aktive Schleifen), 0 = aus */
     int loc_lampdiag;     /* DIAG(W405 LOC-LAMPS): 1 = Cockpit-Lampen im LoC-Atlas beobachten (LAMPD), 2 = + Knoten/VT (loc_lampdiag.c), 0 = aus */
     int loc_raindiag;     /* DIAG(W642 RAIN-DROPS/W669): 1 = Regentropfen/Waschanlage beobachten (LoC RAIND, SB SBRAIND, loc_raindiag.c), 2 = SB zusaetzlich Bilder zu festen Spielzeiten, 0 = aus */
+    int loc_ray_selftest; /* DIAG(W724 LOC-GUARDPAGE): 1 = beim ersten Bot-Missionsstart Kollisionsstrahl 0x94B90 mit Grenz-/Ungueltig-Werten pruefen (loc_ray.c, Log LOCRAY-SELFTEST), 0 = aus */
+    int loc_vis_guard;    /* FIX(W740 LOC-RASTER-GUARD): 1 = Leser der Sichtkarte (0x46840/0x46A00/0x3CEA0/0x3D050) lesen Zellen ausserhalb der 256x256-Tabelle nicht (wie unsichtbar, Log LOCVIS), 0 = alt (Zugriff hinter die Tabelle, nur Labor/Gegenprobe) */
+    int loc_vis_diag;     /* DIAG(W740): 1 = Fensterursprung/Mitte der Sichtkarte je Bild und Tick protokollieren (LOCVIS-DIAG), 2 = + Selbsttest der Rasterregel im Spiel (LOCVIS-SELFTEST), 3 = wie 1 + TEST: Render-Thread liest die ersten 600 Bilder je 100 ms spaeter (Rennen Mitte/Ursprung weiten, nur Labor), 0 = aus */
+    int loc_bots;          /* W662 BOT-SOLO Experimental: 1 = Bots im System Link (Solo/LAN, nur Lockstep, Eingabeschicht noetig; loc_bot.c), 0 = aus (Standard). Alias loc_bot_spike (W660) */
+    int loc_bots_enemies;   /* W662: Gegner-Bots 0..5 (Battle Royal: Gegner + Verbuendete zusammen, hoechstens 9) */
+    int loc_bots_allies;    /* W662: Verbuendete Bots 0..4 neben dem Spieler (Battle Royal: werden Gegner) */
+    int loc_bots_skill;     /* W662: Profil 0 Rekrut, 1 Veteran (Standard), 2 Ass, 3 Godlike (W691) */
+    unsigned loc_bots_seed; /* W662: Seed (u32, auf allen Clients gleich) */
+    char loc_bots_vt[64];   /* W662 TEST: feste VT-Typen je Bot "5,10,8" (zyklisch), leer = nach Archetyp (bot_pick_vt) */
+    char loc_bots_roster[64]; /* W668: eigene Bot-Liste als Host "e1r,a23" (Seite e/a, Staerke 0-2, VT r/1/2/3; W705 Einzel-VT "e2v151"), leer = aus _enemies/_allies/_skill */
+    int loc_bots_tag;       /* W662: Namensform 0 = "[BOT] Rufname" (Standard), 1 = "BOT-Rufname" */
+    int loc_bots_name;      /* W662: 1 = Fichen-Name der Bots setzen (Standard), 0 = Name des Hosts (W660) */
+    int loc_bots_diag;      /* DIAG(W662): 1 = Pilotblock-Felder des Hosts (Testpilot) beim Missionsstart auflisten, 0 = aus */
+    int loc_bots_player;    /* DIAG(W662, nur Solo-Labor): eigener Platz von der KI gefahren - 1 = nur hochfahren und stehen, 2..5 = KI Rekrut/Veteran/Ass/Godlike (Bot gegen Bot), 6 = Referenz-Gegner (W690/W691), 7 = Testfolge Mensch (W717: Referenz faehrt heran, steht ab loc_bots_human_m vor dem Gegner, dreht leicht, lockt und schiesst), 0 = aus */
+    int loc_bots_human_m;   /* DIAG(W717, nur mit loc_bots_player=7): Abstand in m, ab dem die Testfolge Mensch vor einem sichtbaren Gegner stehen bleibt (Standard 180) */
+    char loc_bots_probe[64]; /* DIAG(W698, nur Labor, mit loc_bots_diag): waagrechter Strahl "x0,z0,x1,z1,y" (m) alle 10 s - Treffer, Objekt, Lage (Tueren) */
+    int loc_bots_scan;      /* W663: 1 = Hindernisraster beim Missionsstart aus der Kollision des Spiels abtasten (Standard), 0 = aus (nur Sonde + Lernraster) */
+    char loc_bots_scan_dump[260]; /* DIAG(W663, nur Labor, mit loc_bots_diag): Pfad fuer das Hindernisraster als PGM, leer = aus */
+    int loc_bots_ford_cm, loc_bots_climb_pct; /* DIAG(W663, Labor): Watttiefe (cm) / Steigung (%) fuer alle Bot-VTs vorgeben, 0 = Standard */
+    int loc_bots_ab_side;   /* DIAG(W663): Seite, fuer die loc_bots_ab_off/_on gilt (Standard 1) */
+    unsigned loc_bots_ab_on; /* DIAG(W699, nur Labor): Verhaltensbausteine BOT_F_* (Bitmaske), die fuer diese Seite zusaetzlich eingeschaltet werden, 0 = aus */
+    int loc_bots_skill_side1; /* DIAG(W663, nur Labor): Profil 0..3 fuer die Bots auf Seite 1 (Staerkestufen gegeneinander, 3 = Godlike), 4 = Referenz-Gegner (W690/W691), -1 = wie loc_bots_skill */
+    unsigned loc_bots_ab_off; /* DIAG(W663, nur Labor): Verhaltensbausteine BOT_F_* (Bitmaske), die fuer Seite 1 abgeschaltet werden (A/B im selben Gefecht), 0 = aus */
+    int loc_bots_waterstat; /* DIAG(W663, nur Labor): 1 = Zeile LOCBOT: Wasserstat je VT-Typ (faehrt/steht je Tiefenband) */
+    int loc_bots_projdiag;  /* DIAG(W668, nur Labor): 1 = Geschosslisten A/B des Spiels protokollieren (Zeilen LOCBOT-PROJ), 0 = aus */
+    int loc_bots_trace; /* DIAG(W690, nur Labor): Platz+1 eines Bots (W696: -1 alle Bots, Ticks < 2400) -> alle 5 Ticks Zeile LOCBOT-TRACE (Lage, Befehl, Weg, Feinweg, Ausweichen, Ausparken) */
+    int loc_bots_dodgeprobe; /* DIAG(W690, nur Solo-Labor): 1 = Bots stehen und machen Seitenschritte mit Pedal-Haltedauer 1..30 Ticks; Zeile LOCBOT: Dodgeprobe (Strecke, Querversatz, Energie) */
+    int loc_bots_gearprobe; /* DIAG(W663, nur Solo-Labor): 1 = Bots fahren mit erzwungenem Gang (1.-5., je 20 s wechselnd) und Vollgas; Zeile LOCBOT: Gangprobe (Tempo je Gang und Gelaende) */
+    int loc_bots_view_slot; /* DIAG(W663, nur Labor): Platz fuer loc_bots_view (1..9), 0 = erster Bot */
+    int loc_bots_view;      /* DIAG(W662, nur Solo-Labor): K > 0 = ab Entnahme K Ansicht auf den ersten Bot (Bilder), 0 = aus */
     char loc_ls_opts[128]; /* LOC-LOCKSTEP-ARBITER DIAG: Reglerwerte "lmin=2,drop_rmin=2,..." (loc_lsarb.h), leer = Standard */
     int loc_rb_delay;     /* W338: Eingabeverzoegerung in Ticks mit loc_rb_input (1..8); W346: 0 = adaptiv nach Umlaufzeit (Standard) */
     int loc_fields;       /* W320 TEST: Felder je Missionsbild statt 3 (aendert Spielgeschwindigkeit, nur Messung), 0 = Original */
@@ -228,6 +265,8 @@ typedef struct {
     int loc_trs_diag;       /* W561 TREES-SKY DIAG: Bit 1 = Zeile LOCTRS cam je bewertetem Tick-Paar (Kamera der Welt, hoechstens 600), Bit 2 = nur waehrend pf_ring-Bildfolgen, Bit 4 = Zeile LOCTRS baum je Tick-Paar (Baum-Kandidaten, Weg Vortick->Tick N, groesster Ausreisser LOCTRS baum-top), Bit 64 = Zeile LOCTRS slot (beide Matrix-Puffer der vier Objektlisten, hoechstens 20 je 10 s), Bit 128 = Zeile LOCTRS race (Wettlauf-Probe je 200 Spielbilder, braucht loc_trs_tex), Bit 8 = Zeile LOCTRS bew je sichtbar bewegtem Kandidaten bei stehender Kamera (hoechstens 40 je 10-s-Fenster der Zeile baum561); 0 = aus. Zeile LOCINTERP baum561 (10 s) laeuft immer mit loc_tree_fix */
     int loc_hud_diag;       /* W394 DIAG: Bit 1 HUD-Zensus mit Gegner im Bild (nur mit Testfolge), Bit 2 Zeilen LOCHUD/LOCVPF, Bit 4 Bild-Datei je Wiedergabe (nur mit Testfolge), Bit 8 W634 Bildzeit + gezeigte/simulierte Sicht und Fadenkreuz je Wiedergabe (locvpf_lat.bin, nur mit Testfolge), Bit 16 W634 Bildzeit + Weltkamera je Wiedergabe (camlat.bin, auch SB, nur mit input_test_hook), Bit 32 W653 gezeichnete Lage der Draws des eigenen VT und der unteren HUD-Leisten je Wiedergabe (lochud_parts.bin, nur mit Testfolge) */
     int loc_vpf_test;       /* W394 TEST: Pseudo-Taste 337 -> Mausschritte (Counts je 5 ms) ab zufaelliger Tickphase (nur input_test_hook + loc_mouse_test + Testfolge) */
+    int loc_replay_ticklen; /* W709 TEST: 1 = Laengen der Testtasten aus loc_replay_tick in Lockstep-Rahmen statt Bildern (Rollback/Stau zeichnet mehr Bilder als Ticks; Messbank szenengleich) */
+    int loc_vpf_test_tick;  /* W709 TEST: 1 = Testmaus im Spieltakt (je Poll eines Spieltakts 10 Schritte loc_vpf_test, 8 Polls = 400 ms, synchron vor dem Poll) statt Echtzeit-Thread: szenengleiche Laeufe (Messbank) */
     int loc_dodge_diag;   /* W380 DIAG: Seitenschritt-Zaehler LOCDODGE (Bit 1 Zaehler, Bit 2 je Versuch), nur mit Testfolge */
     int loc_aim_diag_from, loc_aim_diag_n; /* W376 DIAG: Slot-Fenster fuer Bit 4/8 */
     int iso_selftest;     /* W150 DIAG: 1 = D:-Selbsttest (Lesen, Schreibschutz) vor dem Spielstart */
@@ -608,7 +647,7 @@ typedef struct {
     int rq_diag; /* DIAG(RENDER-QA,W77): 1 = Zensus Pixel-/Vertex-Shader, Nebel-/Stufen-Zustand (RQPS/RQVS/RQFOG/RQTSS/RQCOMBO) */
     int rq_every; /* DIAG(RENDER-QA,W77): RQCOMBO-Tabelle alle N Frames (Default 3000) */
     int flash_diag; /* DIAG(W194): 1..6 Vertexproben je Draw in Screenshot-Bildern, Standard 0 */
-    int eye_clip_all; /* OPTION(W224, H1; Standard 0): 1 = P2-Renderziel-Draws mit Ecke w<=0 behalten fuer ALLE Blendmodi homogene Koordinaten bis zum Rasterizer (Augenebenen-Clipping); 0 = alt (nur additiv ONE+ONE, W194) */
+    int p2rt_skip; /* DIAG(W708): Bitmaske P2-Renderziel-Draws weglassen - 1 = mit Ecke w<=0, 2 = ganz vorn mit Blend, 4 = ganz vorn ohne Blend; 0 = aus */
     int eyeclip_diag; /* DIAG(W224): N = hoechstens N Zeilen EYECLIP je P2-Renderziel-Draw mit Ecke w<=0 (Blend, Primitiv, w-Bereich, Shader); 0 = aus */
     int flash_pixel; /* DIAG(W194): 1+x+65536*y, Pixelspur mit bloom_diag; 0 = aus */
     int interp_verify; /* DIAG(FPS-INTERP): N = jeden N-ten Tick exakte Wiedergabe gegen Spiel-Bild pruefen (INTERP verify), 0 = aus */
@@ -946,7 +985,6 @@ typedef struct {
     /* W512 ISSUE-109, nur LoC */
     int loc_shadow_border;      /* FIX: Schattenvergleich ausserhalb der Schattenkarte mit der Randfarbe des Spiels (ADDRESS BORDER, LoC: 0xFFFFFFFF = groesste Tiefe = beleuchtet) statt Randtexel; 0 = alt (Randtexel), Standard 1 */
     /* W553 GROUND-FLICKER (#133/#130/#109), nur LoC */
-    int loc_shadow_eyeclip;     /* FIX: Schattenpass-Draws (Tiefenziel) mit einer Ecke w <= 0 homogen an den Rasterizer (Schnitt an der Augenebene wie NV2A) statt vorzeitig /w - sonst gefaltete Dreiecke ueber den ganzen Puffer, Boden kippt in den Schatten; 0 = alt, Standard 1 */
     int loc_shadow_dedupe;      /* FIX: Schattenpuffer frueherer Szenen mit derselben Datenadresse freigeben, Kopf mit neuer Adresse neu anlegen, Suche nimmt den zuletzt gerenderten; 0 = alt (erster Treffer), Standard 1 */
     int loc_shadow_dump;        /* DIAG: ab Spiel-Bild N die Tiefe des 1800^2-Schattenpuffers als PGM (shots/lsd_*) */
     int loc_shadow_dump_n;      /* DIAG: Anzahl Bilder fuer loc_shadow_dump (Standard 1) */

@@ -2187,11 +2187,17 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
             w487_gt_gui_selftest(pass, fail); /* W487 LIVE-GAMERTAG (Fall 75d) */
             w502_accpage_gui_selftest(pass, fail); /* W502 ACCOUNT-PAGE (Fall 75e) */
             onl_gui_selftest(pass, fail); /* W334 LOC-SEC: Online (steelnet) (Fall 77) */
+            /* W729: 77b/77c/77f/74y pruefen den ruhenden Netzmodus-Pfad (Rollback waehlbar, g_lnet_rb_off = 0); den
+             * ausgelieferten Zustand (Rollback aus) prueft 77i */
+            g_lnet_rb_off = 0;
             smooth_gui_selftest(pass, fail); /* W387 LOC-SMOOTH-OPP: Gegner glaetten (Fall 77b) */
             lnet_gui_selftest(pass, fail);   /* W392 LAUNCHER-NETTAB: Seite Netzwerk (Fall 77c) */
+            g_lnet_rb_off = 1;
             privacy_gui_selftest(pass, fail); /* W450 LAUNCHER-PRIVACY-INFO (Fall 77d) */
             hub_gui_selftest(pass, fail); /* W470 LAUNCHER-HUB (Fall 77e) */
+            g_lnet_rb_off = 0; /* W729: ruhender Pfad */
             mppolish_gui_selftest(pass, fail); /* W473 LAUNCHER-MP-POLISH (Fall 77f) */
+            g_lnet_rb_off = 1;
             w629_gui_selftest(pass, fail); /* W629 LAUNCHER-REVIEW (Fall 74o) */
             w632_gui_selftest(pass, fail); /* W632 LAUNCHER-POLISH + Launcher-Dialog (Fall 74p) */
             w633_gui_selftest(pass, fail); /* W633 ESC-SIMPLE: ESC-Werte -> Launcher (Fall 74q) */
@@ -2202,7 +2208,10 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
             w650_gui_selftest(pass, fail); /* W650 PACK-MGR: Packs > Community (GameBanana, ohne Netz) (74w) */
             w648_gui_selftest(pass, fail); /* W648 INTRO-PLUS: Vorspann, Startsound, Schalter Interface (74v) */
             w666_gui_selftest(pass, fail); /* W666 SB-EXTRAS: Seite Extras nur SB, Look/ESC-Gleichlauf, Vorschau (74x) */
+            g_lnet_rb_off = 0; /* W729: ruhender Pfad */
             w658_gui_selftest(pass, fail); /* W658 LNET-LAYOUT: Netzwerk-Seite in Karten, cfg unveraendert (74y) */
+            g_lnet_rb_off = 1;
+            w729_gui_selftest(pass, fail); /* W729 RB-OFF: Rollback voruebergehend aus (77i) */
             w665_gui_selftest(pass, fail); /* W665 LAUNCHER-MOTION: Hoehe, Leiste nie gequetscht, Animationen (74z) */
             w676_gui_selftest(pass, fail); /* W676 MONQ-SHARP: Schalter Sharp monitor image (75a) */
             w683_gui_selftest(pass, fail); /* W683 GRAIN-CLOCK: Auswahl Grain timing (75f) */

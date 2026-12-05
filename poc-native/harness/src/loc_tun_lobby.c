@@ -1084,10 +1084,10 @@ static void hm_on_changed(loctun *t, const char *m, const char *e)
     memset(t->hm_ru_sig, 0, sizeof t->hm_ru_sig); /* W540: ein neuer Host meldet die Regeln erneut */
     t->hm_ru_chg = 0;
     if (t->pub) { /* W373: oeffentliche Lobby bzw. Xbox Live - der neue Host veroeffentlicht (lobby_update), der alte nicht
-                   * mehr. W655 (#183): ein laufendes Match bleibt gestartet (kein zweites lobby_start), und die Regel
-                   * "Mitglied ohne Spielverbindung zum Host gibt den Platz frei" (pub_join_tick) gilt ab jetzt dem neuen
-                   * Host - sonst verliesse ein Mitglied 20 s nach dem Ende seines Stroms zum gegangenen Host die Lobby
-                   * und trennte damit alle Mitspieler. */
+                   * mehr. W655 (#183): ein laufendes Match bleibt gestartet (kein zweites lobby_start); pub_host_vip
+                   * merkt den neuen Host. Die Regel "Mitglied ohne Spielverbindung gibt den Platz frei" (pub_join_tick)
+                   * prueft seit W728 (#225) Stroeme zu allen Mitgliedern, nicht nur zum Host - ein fehlender Strom zum
+                   * neuen Host trennt ein Mitglied, das mit den uebrigen spielt, nicht mehr. */
         const tlink *H = ev.me_new ? NULL : tl_link_by_cid(t, ev.host_cid, 0);
         t->pub_host = ev.me_new;
         t->pub_started = t->hm_started;
@@ -2056,6 +2056,43 @@ int loctun_test_resume(loctun *t, int op, uint32_t arg, char *out, int cap)
         t->pub_host = 0;
         t->pub_host_vip = arg;
         t->pub_idle_at = now;
+        break;
+    case 15: /* W728: naechste Verbindung ohne vip gilt als aufgebaut mit vip arg (wie 12, fuer weitere Mitspieler) */
+        for (i = 0; i < TUN_MAX_LINKS; i++) {
+            tlink *L = &t->links[i];
+            if (!L->used || !L->cid || L->vip) continue;
+            L->up = 1;
+            L->vip = arg;
+            L->last_rx = now;
+            L->last_tx = now + 3600000.0;
+            break;
+        }
+        break;
+    case 16: /* W728: Spielstrom zur Verbindung mit vip arg (gehalten wie W409, ohne Socket); arg 0 = alle wieder weg */
+        for (i = 0; i < TUN_MAX_STREAMS; i++) {
+            tstream *st = &t->streams[i];
+            if (!arg) {
+                if (st->used && st->held && st->s == INVALID_SOCKET) tl_stream_free(t, st);
+                continue;
+            }
+            if (st->used) continue;
+            for (nl = 0; nl < TUN_MAX_LINKS; nl++)
+                if (t->links[nl].used && t->links[nl].cid && t->links[nl].vip == arg) break;
+            if (nl < TUN_MAX_LINKS) {
+                memset(st, 0, sizeof *st);
+                st->used = 1;
+                st->link = nl;
+                st->peer = 1;
+                st->held = 1;
+                st->retry_at = now + 1e9;
+                st->s = INVALID_SOCKET;
+            }
+            break;
+        }
+        break;
+    case 17: /* W728: arg ms ohne Spielverbindung vergangen (Freigabe-Regel), dann pub_tick wie im Netz-Thread */
+        t->pub_idle_at -= (double)arg;
+        if (t->pub && t->my_cid) pub_tick(t, now);
         break;
     default:
         break;

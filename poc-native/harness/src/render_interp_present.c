@@ -42,10 +42,10 @@ unsigned ip_shot_ser; /* Liste, deren Bilder gespeichert werden (0 = keine) */
 /* Statistik */
 unsigned st_ticks, st_pairs, st_presents, st_lerp, st_static, st_nomatch,
     st_rawchg, st_reject, st_2d, st_cut, st_skip, st_hold, st_late, st_nopair, st_ovf,
-    st_verify, st_verify_bad, st_exact, st_rawlerp, st_rt2d, st_geo;
+    st_verify, st_verify_bad, st_exact, st_rawlerp, st_rt2d, st_geo, st_cut_cam;
 /* POPIN (W91): Instanz-Zuordnung (gleiche Signatur + gleiche Eingangsdaten,
  * mehrere Kandidaten = mehrfach gezeichnetes Modell, z. B. Haeuser) */
-unsigned st_imulti, st_iwrong, st_iamb, st_ipass;
+unsigned st_imulti, st_iwrong, st_iamb, st_ipass, st_irest; /* W722 st_irest */
 double st_rec_ms, st_rep_ms, st_rep_max, st_pres_ms, st_r_ms, st_r_max, st_lat_ms;
 unsigned st_r_n, st_rep_n, st_lat_n;
 LONGLONG st_cap_q, st_t0;
@@ -1035,8 +1035,12 @@ static void pd_stat_log(LONGLONG now)
             InterlockedExchange(&li_vpf_n[0], 0); InterlockedExchange(&li_vpf_n[1], 0);
             InterlockedExchange(&li_vpf_n[2], 0); InterlockedExchange(&li_vpf_n[3], 0);
             /* W653: eigene Zeile (LOCHUD bleibt unveraendert), nur Zaehler */
-            HLOG_I("LOCHUD sicht: %.1fs Sicht-Leiste Listen=%ld Wiedergaben verschoben=%ld | Eichung %.3f NDC/rad (n=%d)", secs,
-                   (long)InterlockedExchange(&li_sig_lists, 0), (long)InterlockedExchange(&li_sig_rep, 0), li_sig_k, li_sig_n);
+            HLOG_I("LOCHUD sicht: %.1fs Sicht-Leiste Listen=%ld Wiedergaben verschoben=%ld | Eichung %.3f NDC/rad (n=%d) | neue Kennung=%ld"
+                   " | Nick-Leiste Listen=%ld Wiedergaben verschoben=%ld Eichung %.3f NDC/rad (n=%d) | Zuege ohne Sicht=%ld", secs,
+                   (long)InterlockedExchange(&li_sig_lists, 0), (long)InterlockedExchange(&li_sig_rep, 0), li_sig_k, li_sig_n,
+                   (long)InterlockedExchange(&li_sig_newid, 0), /* W722 (#220): neue Kennung = Leiste nach Ziel-/Teilfensterwechsel wiedererkannt */
+                   (long)InterlockedExchange(&li_sigp_lists, 0), (long)InterlockedExchange(&li_sigp_rep, 0), li_sigp_k, li_sigp_n,
+                   (long)InterlockedExchange(&li_sig_still, 0)); /* W741: Leiste des Nickens; Zuege im Teilfenster, die keiner Sicht folgen */
         }
         if (g_cfg.loc_local_aim) { /* W505 ISSUE-106: eigene Zeile (LOCHUD bleibt unveraendert), nur Zaehler */
             unsigned sm[3];

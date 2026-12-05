@@ -13,6 +13,7 @@
 #include "hlog.h"
 #include "loc_net.h"
 #include "loc_net_core.h"
+#include "loc_netwarn_rule.h" /* W726 NET-INDICATOR: wessen Eingaben fehlen */
 
 #include <string.h>
 
@@ -65,6 +66,11 @@ static int s_nq_on, s_ns_on, s_nc_on, s_mx_q, s_mx_s, s_mx_c, s_cu_logged, s_cu_
 static u32 s_near_q, s_near_s, s_near_c, s_cu_t0;
 static unsigned s_tot0[5];
 static volatile LONG s_pub[5], s_hud_cu;
+/* W726 NET-INDICATOR (nur Anzeige): Wartezeit je Platz, wenn nach einem Stau dessen Ring der knappste war (ms, monoton);
+ * s_bl_all = alle Mitspieler-Ringe gleich knapp (eigene Seite). Liest nur Fuellstaende, schreibt nichts ins Spiel. */
+static lnw_blame s_bl;
+static volatile LONG s_bl_ms[LSARB_MAXP], s_bl_all, s_bl_tot; /* s_bl_tot = Wartezeit insgesamt */
+static volatile LONG s_bl_pmask; /* Plaetze mit Netz-Mitspieler (loc_net.c), 0 = unbekannt; Bots/leere Plaetze zaehlen nie */
 
 static u32 la_xtra_sum(int npl)
 {
@@ -172,10 +178,11 @@ static void la_jit_log(u32 tick, const char *what)
 {
     HLOG_I("LOCLSJIT: %s t=%us Aufholen Tempo=%d%% Phasen=%u Bilder=%u (%.1f s, laengste %u) Zusatzschritte=%u "
            "Puffer L=%d rauf=%u (+%u) runter=%u (-%u) Beinahe-Rauswurf=%u (Warteschlange %u max %d/45, Stau %u max %d/600, "
-           "Stille %u max %d/200) Spitze-gehalten=%u Absacken-gehalten=%u Sperre=%d (x2 %u)",
+           "Stille %u max %d/200) Spitze-gehalten=%u Absacken-gehalten=%u Sperre=%d (x2 %u) Probe-gescheitert=%u "
+           "Absenken-gesperrt=%u",
            what, tick / 20u, s_pace, s_cu.ph_n, s_cu.want_frames, (double)s_cu.want_frames / 20.0, s_cu.ph_max,
            s_cu.xsteps, s_bu.stable, s_bu.up, s_bu.up_t, s_bu.dn, s_bu.dn_t, la_near_sum(), s_near_q, s_mx_q, s_near_s,
-           s_mx_s, s_near_c, s_mx_c, s_st.n_calm, s_st.n_low_held, s_st.hold, s_st.n_bf);
+           s_mx_s, s_near_c, s_mx_c, s_st.n_calm, s_st.n_low_held, s_st.hold, s_st.n_bf, s_st.n_pb_fail, s_st.n_pb_held);
 }
 
 /* W577: je Tick - Pufferwechsel, Beinahe-Rauswuerfe, Ende einer Aufhol-Phase */
@@ -203,9 +210,27 @@ static void la_jit_tick(const lsarb_in *in, const lsarb_out *o)
     la_publish();
 }
 
+/* W726: Wartezeit dem knappsten Mitspieler-Ring zuschreiben (je Tick, nur Zaehler) */
+static void la_blame(const lsarb_in *in)
+{
+    uint32_t m = 0, pm = (uint32_t)s_bl_pmask, mask = pm ? (in->mask & pm) : in->mask;
+    int all = 0, i;
+    unsigned ms = lnw_blame_step(&s_bl, GetTickCount(), in->tick, in->stall_total, in->q, in->npl, mask, in->self, 50u,
+                                 &m, &all);
+    if (!ms) return;
+    InterlockedExchangeAdd(&s_bl_tot, (LONG)ms);
+    if (all) {
+        InterlockedExchangeAdd(&s_bl_all, (LONG)ms);
+        return;
+    }
+    for (i = 0; i < in->npl && i < LSARB_MAXP; i++)
+        if (m & (1u << i)) InterlockedExchangeAdd(&s_bl_ms[i], (LONG)ms);
+}
+
 static void la_stats(const lsarb_in *in, const lsarb_out *o)
 {
     int tk = lsarb_timekeeper(in->npl, in->mask);
+    la_blame(in); /* W726 */
     if (!s_have || in->tick < s_stat_tick) { /* neue Mission */
         if (s_have && s_cu.have) la_jit_log(s_stat_tick, "Mission vorbei:");
         la_jit_reset();
@@ -312,6 +337,18 @@ static void __cdecl la_new(u32 *flags)
         lsarb_need_update(&s_st, &s_cfg, s_rtt_last);
     }
     *flags |= o.flags_or;
+    if (s_cfg.trace) { /* W707 DIAG (loc_ls_opts trace=1): Entscheidungen, Stau und Vorlauf-Wechsel je Tick (nur Zahlen) */
+        static int s_tr_l = -1;
+        static u32 s_tr_n;
+        if (s_tr_n < 4000u && ((o.tk_pass && ((s_st.last_dec && s_st.last_dec != LSARB_DEC_PBHELD) || s_st.last_sd)) ||
+                                o.lead != s_tr_l)) {
+            s_tr_n++;
+            HLOG_I("LOCLSTRACE: tick=%u L=%d r=%d qmax=%d qmin=%d sd=%u need=%d dec=%d flags=%X tk=%d rtt=%d", in.tick, o.lead,
+                   o.r, o.qmax, o.qmin, o.tk_pass ? s_st.last_sd : 0u, s_st.need, o.tk_pass ? s_st.last_dec : -1,
+                   o.flags_or >> 28, o.tk_pass, s_rtt_last);
+        }
+        s_tr_l = o.lead;
+    }
     if (o.tk_pass && o.qmax > LSARB_KICK_Q && s_spike_logged < 20 && (s_st.n_spike % 100u) == 1u) {
         s_spike_logged++;
         HLOG_I("LOCLSARB: qmax %d > 45 bei Tick %u - kein Rauswurf (Original haette Platz mit vollstem Ring entfernt), "
@@ -366,6 +403,22 @@ int loc_lsarb_hud_catchup(int *pace)
     return (int)s_hud_cu;
 }
 
+void loc_lsarb_blame_peers(unsigned slot_mask)
+{
+    InterlockedExchange(&s_bl_pmask, (LONG)slot_mask);
+}
+
+int loc_lsarb_blame(unsigned ms[10], unsigned *all_ms, unsigned *tot_ms, int *self)
+{
+    LONG t = s_hud_ms;
+    int k;
+    for (k = 0; k < 10; k++) ms[k] = k < LSARB_MAXP ? (unsigned)s_bl_ms[k] : 0u;
+    if (all_ms) *all_ms = (unsigned)s_bl_all;
+    if (tot_ms) *tot_ms = (unsigned)s_bl_tot;
+    if (self) *self = GI(LA_SELF);
+    return s_on && t && GetTickCount() - (DWORD)t <= 2000u;
+}
+
 void loc_lsarb_counters(unsigned out[5])
 {
     int k;
@@ -385,6 +438,9 @@ int loc_lsarb_install(void)
         s_cfg.eps_win = 600;
         s_cfg.ep_gap = 20;  /* Stau-Ticks binnen 1 s = eine Phase (Nachliefern nach einem Aussetzer) */
         s_cfg.ep_span = 40; /* nur Phasen bis 2 s zurueckhalten */
+        s_cfg.pb_win = 600; /* W707: gescheiterte Absenkung merken (Sperre 60 s, je Fehlschlag x2 bis 8 min) */
+        s_cfg.pb_base = 1200;
+        s_cfg.pb_max = 9600;
         /* low_hold/bf_all bleiben DIAG (0): beide nahmen dem Regler die schnelle Reaktion auf Verlust - mehr Haenger
          * (K_N480, F_N200) bzw. Vorlauf bis zur Kappe (H_N200), LOC_BOOT §109.4 */
     }
@@ -416,8 +472,10 @@ int loc_lsarb_install(void)
            s_cfg.hold_max, s_cfg.need_add_ms,
            s_mode ? "kein Rauswurf nach Warteschlange" : "Original-Regeln inkl. Grenze 45 (@0x1D31D)");
     HLOG_I("LOCLSJIT: Aufholen %s (loc_ls_catchup=%d, Original @0x1D232 = 200), Stau-Zusatzrahmen ab %d Stau-Phasen in %d "
-           "Ticks, Untergrenze erst nach %d Ticks, Sperre waechst bei jedem Hin und Her %d (loc_ls_calm=%d), Beinahe-Rauswurf ab Warteschlange %d/45, Stau %d/600, Stille %d/200",
+           "Ticks, Untergrenze erst nach %d Ticks, Sperre waechst bei jedem Hin und Her %d, gescheiterte Absenkung gesperrt %d..%d "
+           "Ticks (Probe %d, loc_ls_calm=%d), Beinahe-Rauswurf ab Warteschlange %d/45, Stau %d/600, Stille %d/200",
            s_mode ? (s_pace >= 200 ? "Original x2" : "sanft") : "Original x2 (nur Messung)", s_mode ? s_pace : 200,
-           s_cfg.add_eps, s_cfg.eps_win, s_cfg.low_hold, s_cfg.bf_all, g_cfg.loc_ls_calm, LA_NEAR_Q, LA_NEAR_S, LA_NEAR_C);
+           s_cfg.add_eps, s_cfg.eps_win, s_cfg.low_hold, s_cfg.bf_all, s_cfg.pb_base, s_cfg.pb_max, s_cfg.pb_win,
+           g_cfg.loc_ls_calm, LA_NEAR_Q, LA_NEAR_S, LA_NEAR_C);
     return 1;
 }

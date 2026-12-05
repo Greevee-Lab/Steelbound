@@ -106,8 +106,12 @@ static float g_last_game_aspect, g_last_out_aspect;
 #include "loc_chatnet.h" /* W437 LOC-CHAT */
 #include "loc_lobbylist_ovl.h" /* W443 LOC-LOBBY-LIST */
 #include "loc_netpanel.h" /* W447 LOC-NET-AUTO */
+#include "loc_netwarn.h" /* W726 NET-INDICATOR */
 #include "loc_replayctl.h" /* W457 */
 #include "loc_lobbywidget.h" /* W460 LOC-LOBBY-WIDGET */
+#include "sb_gpudiag.h" /* W707: letzte GPU-Arbeit fuer den Geraeteverlust-Bericht */
+#include "sb_compat.h" /* W713 PROTON-DIAG: DXVK/wined3d, Treiber-Familie, Shader-Compiler */
+#include "sb_mstone.h" /* W713 PROTON-DIAG: Meilensteine d3d11/shader/frame/menu */
 int g_vr_blit; /* W134 VR-PROTO: sb_render_blit zeigt ein Augenbild (ohne Nachbearbeitung des Monobilds) */
 
 static LRESULT CALLBACK sb_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
@@ -435,6 +439,10 @@ void sb_iml_log(double secs)
  * Erwerb, QPC-Ticks) - Zeile CTXWAIT im Present-Takt-Thread alle 10 s. */
 volatile LONGLONG g_ctxw_q, g_ctxw_tick_q, g_ctxw_tick_max;
 volatile LONG g_ctxw_n;
+#include "render_visq_seg.h" /* W722: Sichtbarkeitstest zaehlt nur die Draws seines Threads */
+extern vqs_t g_vqs;
+void sb_visq_ctx_cut(unsigned long tid);
+void sb_visq_ctx_resume(unsigned long tid);
 __declspec(noinline) void sb_ctx_enter(void)
 {
     DWORD tid;
@@ -456,6 +464,7 @@ __declspec(noinline) void sb_ctx_enter(void)
             sb_ctx_pd_yield_wait(); /* W138: Present-Takt zuerst */
         }
         hlock_enter(&g_ctx_cs);
+        if (outer && g_vqs.owner && g_vqs.owner != tid) { sb_visq_ctx_cut(tid); } /* W722: fremde Arbeit unterbricht den Sichtbarkeitstest */
         if (wd) {
             LARGE_INTEGER wq1;
             QueryPerformanceCounter(&wq1);
@@ -558,6 +567,9 @@ __declspec(noinline) void sb_ctx_leave(void)
                        g_ctxd_ret, _ReturnAddress(), g_present_no);
             }
             g_ctxd_q0 = 0;
+        }
+        if (g_vqs.cutter && g_ctx_cs.recursion == 1 && g_vqs.cutter == GetCurrentThreadId()) {
+            sb_visq_ctx_resume(g_vqs.cutter); /* W722: Test laeuft mit neuem Abschnitt weiter (render_visq_seg.h) */
         }
         hlock_leave(&g_ctx_cs);
     }
@@ -699,6 +711,48 @@ static IDXGIAdapter *sb_adapter_pick(int hw)
     return pick;
 }
 
+static unsigned g_cx_vendor; /* W713: benutzter Adapter (sb_adapter_used) */
+static char g_cx_desc[128];
+
+/* W713 PROTON-DIAG: nach dem D3D11-Geraet - DXVK? (nur DXVK kennt IDXGIVkInteropDevice bzw. ID3D11VkExtDevice),
+ * wined3d (d3d11.dll ist eine Wine-eigene DLL), Treiber-Familie, Shader-Compiler-Probe (Meilenstein "shader":
+ * d3dcompiler_47 laden + kleinen vs_4_0/ps_4_0 uebersetzen - unter Wine oft unvollstaendig), Sleep(1)-Aufloesung.
+ * Eine Logzeile COMPAT-GFX; auf Windows nur Logzeilen, sonst unveraendert. */
+static const GUID kIID_DXGIVkInteropDevice = {0x3a6d8f2c, 0xb0e8, 0x4ab4, {0xb4, 0xdc, 0x4f, 0xd2, 0x48, 0x91, 0xbf, 0xa5}};
+static const GUID kIID_D3D11VkExtDevice = {0x8a6e3c42, 0xf74c, 0x45b7, {0x82, 0x65, 0xa2, 0x31, 0xb6, 0x77, 0xca, 0x17}};
+static void sb_compat_gfx_after_device(void)
+{
+    sb_compat_t *c = sb_compat_global();
+    IUnknown *u = NULL;
+    int dx = 0, st;
+    char ln[600];
+    if (!g_dev) { return; }
+    if (SUCCEEDED(ID3D11Device_QueryInterface(g_dev, &kIID_DXGIVkInteropDevice, (void **)&u)) && u) {
+        dx = 1;
+        IUnknown_Release(u);
+        u = NULL;
+    } else if (SUCCEEDED(ID3D11Device_QueryInterface(g_dev, &kIID_D3D11VkExtDevice, (void **)&u)) && u) {
+        dx = 1;
+        IUnknown_Release(u);
+    }
+    sb_compat_set_gpu(c, g_cx_vendor, g_cx_desc, (unsigned)ID3D11Device_GetFeatureLevel(g_dev), dx);
+    sb_compat_token(c, ln, 24);
+    sb_ms_compat(ln, c->dxvk == 1 ? 2 : c->dxvk == 0 ? 1 : 0);
+    sb_ms_begin(SB_MS_SHADER);
+    st = sb_compat_dcomp_probe(c);
+    sb_ms_mark(SB_MS_SHADER, st == SB_CS_OK ? SB_MSS_OK : SB_MSS_FAIL, st == SB_CS_OK ? 0u : c->dcomp_hr);
+    c->timer_us = sb_compat_timer_us();
+    sb_compat_vaprobe(c); /* nach dem Geraet: Treiber-/DXVK-Abbildungen belegen jetzt ihren Platz */
+    sb_compat_gfx_line(c, ln, sizeof ln);
+    HLOG_I("COMPAT-GFX: %s", ln);
+    if (st != SB_CS_OK) {
+        HLOG_E("COMPAT: Shader-Compiler d3dcompiler_47.dll %s (%s, hr=0x%08X) - ohne ihn startet das Spiel nicht%s",
+               sb_compat_dcomp_name(st), sb_compat_mod_name(c->dcomp_mod), c->dcomp_hr,
+               c->wine ? " (Wine/Proton: eingebaute d3dcompiler_47 zu alt bzw. per WINEDLLOVERRIDES ersetzt? "
+                         "tools/linux/PROTON.md)" : "");
+    }
+}
+
 /* Benutzter Adapter; Warnung, wenn es mehrere Grafikchips gibt und der benutzte deutlich weniger eigenen Speicher hat. */
 static void sb_adapter_used(void)
 {
@@ -715,6 +769,8 @@ static void sb_adapter_used(void)
             g_sb_gpu_vendor = (unsigned)d.VendorId; /* W496 */
             HLOG_I("render: Grafik laeuft auf '%s' (Hersteller 0x%04X, eigener Speicher %u MB, %u Adapter, gpu_pref=%d)", nm,
                    (unsigned)d.VendorId, mb, g_ad_n, g_cfg.gpu_pref);
+            g_cx_vendor = (unsigned)d.VendorId; /* W713: fuer sb_compat_gfx_after_device */
+            memcpy(g_cx_desc, nm, sizeof g_cx_desc);
             if (g_ad_n > 1 && g_ad_best_mb >= 2u * (mb + 256u)) {
                 HLOG_W("render: Spiel laeuft nicht auf dem staerksten Grafikchip ('%s', %u MB, Hersteller 0x%04X) - "
                        "Launcher > Grafik > Grafikchip 'Hohe Leistung' (gpu_pref=1) oder Windows-Grafikeinstellungen: "
@@ -740,6 +796,7 @@ void sb_render_init(void)
     if (g_dev) {
         return;
     }
+    sb_ms_begin(SB_MS_D3D11); /* W713: Fenster + D3D11-Geraet */
     g_bb_w = g_cfg.width ? g_cfg.width : 640;
     g_bb_h = g_cfg.height ? g_cfg.height : 480;
     /* 1-ms-Timergranularitaet, sonst taktet Sleep() nur 64 FPS (15,6 ms). */
@@ -771,17 +828,20 @@ void sb_render_init(void)
         g_ui_ready = CreateEventA(NULL, TRUE, FALSE, NULL);
         if (!g_ui_ready) {
             HLOG_E("render: UI-Event fehlgeschlagen (GLE=%lu)", GetLastError());
+            sb_ms_mark(SB_MS_D3D11, SB_MSS_FAIL, (unsigned)HRESULT_FROM_WIN32(GetLastError())); /* W713 */
             ExitProcess(7);
         }
         hui = CreateThread(NULL, 0, sb_ui_thread, NULL, 0, &g_ui_tid);
         if (!hui) {
             HLOG_E("render: UI-Thread fehlgeschlagen (GLE=%lu)", GetLastError());
+            sb_ms_mark(SB_MS_D3D11, SB_MSS_FAIL, (unsigned)HRESULT_FROM_WIN32(GetLastError())); /* W713 */
             ExitProcess(7);
         }
         CloseHandle(hui);
         WaitForSingleObject(g_ui_ready, INFINITE);
         if (!g_hwnd) {
             HLOG_E("render: CreateWindow (UI-Thread) fehlgeschlagen");
+            sb_ms_mark(SB_MS_D3D11, SB_MSS_FAIL, (unsigned)E_HANDLE); /* W713: kein Fenster */
             ExitProcess(7);
         }
         /* Pump-Beweis: WM_NULL wird erst zugestellt, wenn die UI-Loop laeuft. */
@@ -820,6 +880,7 @@ void sb_render_init(void)
     } /* else ui_thread: Fenster steht (alter Block oben unveraendert) */
     if (!g_hwnd) {
         HLOG_E("render: CreateWindow fehlgeschlagen (GLE=%lu)", GetLastError());
+        sb_ms_mark(SB_MS_D3D11, SB_MSS_FAIL, (unsigned)HRESULT_FROM_WIN32(GetLastError())); /* W713 */
         ExitProcess(7);
     }
     memset(&sd, 0, sizeof sd);
@@ -886,6 +947,7 @@ void sb_render_init(void)
     }
     if (FAILED(hr)) {
         HLOG_E("render: D3D11CreateDeviceAndSwapChain (hr=0x%lX)", (long)hr);
+        sb_ms_mark(SB_MS_D3D11, SB_MSS_FAIL, (unsigned)hr); /* W713 */
         ExitProcess(7);
     }
     sb_adapter_used(); /* W370 */
@@ -906,6 +968,8 @@ void sb_render_init(void)
     g_open = 1;
     HLOG_I("render: D3D11 bereit (%ux%u, FL=0x%X, Fenster=0x%p)", g_bb_w, g_bb_h,
            (unsigned)got, g_hwnd);
+    sb_ms_mark(SB_MS_D3D11, SB_MSS_OK, (unsigned)got); /* W713: Code = Feature-Level */
+    sb_compat_gfx_after_device(); /* W713: DXVK/wined3d, Treiber-Familie, Shader-Compiler (Meilenstein shader) */
     sb_warm_start(); /* W139 PERF-WARM: warm_shaders (Standard 0) */
     sb_warm_gpu_start(); /* W139 PERF-WARM: warm_gpu */
 }
@@ -1404,6 +1468,7 @@ static void sb_render_present_body(unsigned flags)
     }
     n_present++;
     g_present_no = n_present;
+    if (n_present <= SB_MS_MENU_FRAMES + 1u) { sb_ms_frame(); } /* W713: Meilensteine frame / menu */
     { extern void loc_lampdiag_frame(unsigned); loc_lampdiag_frame(n_present); } /* DIAG(W405) loc_lampdiag */
     { extern void loc_raindiag_frame(unsigned); loc_raindiag_frame(n_present); } /* DIAG(W642) loc_raindiag */
     if (g_cfg.test_render_slow_ms > 0 && g_sba_loc && krnl_main_thread() &&
@@ -1512,6 +1577,9 @@ static void sb_render_present_body(unsigned flags)
     if (loc_lobbywidget_visible() && !g_swap_res) { /* W460 LOC-LOBBY-WIDGET: wie das Lobby-Infopanel */
         sb_ctx_enter(); loc_lobbywidget_draw(g_rtv, 1); sb_ctx_leave();
     }
+    if (loc_netwarn_visible() && !g_swap_res) { /* W726 NET-INDICATOR: als letztes LoC-Element (weicht allen angemeldeten aus), gesichert */
+        sb_ctx_enter(); loc_netwarn_draw(g_rtv, 1); sb_ctx_leave();
+    }
     /* W118 REM-OVERLAY: offenes Overlay auf den Spiel-BB (Bereich gesichert,
      * nach dem Present zurueck); mit FPS-INTERP in sb_render_blit. */
     if (g_cfg.overlay && (sb_ovl_open() || sb_clip_active()) && !g_swap_res) {
@@ -1543,6 +1611,10 @@ static void sb_render_present_body(unsigned flags)
     if (g_cfg.loc_net_panel_test && !g_swap_res) { /* TEST(W447): Netz-Panel */
         char pnm[48];
         if (loc_netpanel_shot_due(pnm, sizeof pnm)) { sb_render_shot_name(pnm, NULL); }
+    }
+    if (g_cfg.loc_net_warn_test && !g_swap_res) { /* TEST(W726): Netz-Hinweis */
+        char wnm2[48];
+        if (loc_netwarn_shot_due(wnm2, sizeof wnm2)) { sb_render_shot_name(wnm2, NULL); }
     }
     if (g_cfg.loc_replay_ctrl_test && !g_swap_res) { /* TEST(W457): Replay-Viewer */
         char rnm[48];
@@ -1739,7 +1811,11 @@ static void sb_render_present_body(unsigned flags)
     if (g_phud_meas) { sb_ctx_enter(); sb_phud_present_pre(); sb_ctx_leave(); } /* W122 PERF-HUD: GPU-Zeit */
     if (g_cfg.gpu_burn > 0 && g_cfg.gpu_burn_menu > 0) { extern void sb_gpu_burn(void); sb_ctx_enter(); sb_gpu_burn(); sb_ctx_leave(); } /* DIAG(W377): langsame GPU auch in Menues */
     { UINT pfl = sb_flip_pre_present((UINT)interval); /* W468 swap_flip */
-    hr = IDXGISwapChain_Present(g_swap, (unsigned)interval, pfl); }
+    long long gq0;
+    sb_gpudiag_phase(SB_GPH_PRESENT); /* W707 */
+    gq0 = rq_qpc();
+    hr = IDXGISwapChain_Present(g_swap, (unsigned)interval, pfl);
+    sb_gpudiag_present(gq0, rq_qpc()); }
     g_pd_last_q = rq_qpc(); /* W138 */
     sb_warm_note_game_present(g_pd_last_q); /* W139 warm_gpu: Ladephase erkennen */
     { extern void sb_lm_note_game_present(LONGLONG q, int locked); sb_lm_note_game_present(g_pd_last_q, g_cfg.vr_enable || pdl); } /* W377 LOC-MENU-FPS */
@@ -1761,6 +1837,7 @@ static void sb_render_present_body(unsigned flags)
         sb_ctx_leave();
         sb_ovl_present_end();
     }
+    loc_netwarn_restore(); /* W726: nach dem Lobby-Widget gesichert -> davor zurueck */
     loc_lobbywidget_restore(); /* W460: nach dem Replay-Viewer gesichert -> davor zurueck */
     loc_rpc_restore(); /* W457: nach dem Netz-Panel gesichert -> davor zurueck */
     loc_netpanel_restore(); /* W447: nach der Suchliste gesichert -> davor zurueck */
@@ -1986,6 +2063,12 @@ void sb_render_blit(ID3D11Resource *src)
         loc_lobbywidget_draw(g_swap_rtv, 0);
         sb_ctx_leave();
     }
+    if (loc_netwarn_visible()) { /* W726 NET-INDICATOR: auf jedes gezeigte Bild, als letztes LoC-Element */
+        sb_ctx_enter();
+        if (!g_swap_rtv) { ID3D11Device_CreateRenderTargetView(g_dev, g_swap_res, NULL, &g_swap_rtv); }
+        loc_netwarn_draw(g_swap_rtv, 0);
+        sb_ctx_leave();
+    }
     if (g_cfg.overlay && (sb_ovl_open() || sb_clip_active())) { /* W118 REM-OVERLAY: auf jedes gezeigte Bild (Kopie ueberschreibt ganz) */
         sb_ctx_enter();
         if (!g_swap_rtv &&
@@ -2038,6 +2121,12 @@ void sb_render_blit(ID3D11Resource *src)
         char pnm[48];
         sb_ctx_enter();
         if (loc_netpanel_shot_due(pnm, sizeof pnm)) { sb_render_shot_name(pnm, g_swap_res); }
+        sb_ctx_leave();
+    }
+    if (g_cfg.loc_net_warn_test) { /* TEST(W726): Netz-Hinweis (gezeigtes Bild) */
+        char wnm2[48];
+        sb_ctx_enter();
+        if (loc_netwarn_shot_due(wnm2, sizeof wnm2)) { sb_render_shot_name(wnm2, g_swap_res); }
         sb_ctx_leave();
     }
     if (g_cfg.loc_replay_ctrl_test) { /* TEST(W457): Replay-Viewer (gezeigtes Bild) */
@@ -2093,7 +2182,12 @@ void sb_render_present_raw(void)
     if (pf_on) { pf_capture(pf_note_t >= 1.0f ? 'x' : 'i'); } /* DIAG(POPIN,W91), unter ctx_lock */
     if (g_cfg.gpu_burn > 0) { extern void sb_gpu_burn(void); sb_gpu_burn(); } /* DIAG(PERF-SPIKE,W318) */
     if (g_phud_meas) { sb_phud_present_pre(); } /* W122 PERF-HUD */
-    hr = IDXGISwapChain_Present(g_swap, 0, sb_flip_pre_present(0)); /* W468 swap_flip */
+    { UINT pfl = sb_flip_pre_present(0); /* W468 swap_flip */
+    long long gq0;
+    sb_gpudiag_phase(SB_GPH_PRESENT); /* W707 */
+    gq0 = rq_qpc();
+    hr = IDXGISwapChain_Present(g_swap, 0, pfl);
+    sb_gpudiag_present(gq0, rq_qpc()); }
     g_pd_last_q = rq_qpc(); /* W138 */
     if (g_phud_meas) { sb_phud_present_post(q0, 0); } /* W122 PERF-HUD */
     if (devlost_test_hit()) { hr = DXGI_ERROR_DEVICE_REMOVED; } /* TEST(W516) gpu_lost_test */
@@ -2655,7 +2749,7 @@ static int devlost_test_hit(void)
 void sb_render_device_lost(const char *where, long hr)
 {
     static volatile LONG once;
-    char reason[320], detail[1400];
+    char reason[320], detail[2400], gd[700];
     long why;
     int sim = s_devlost_sim != 0;
     if (InterlockedExchange(&once, 1)) {
@@ -2664,8 +2758,10 @@ void sb_render_device_lost(const char *where, long hr)
     }
     if (sim) { OutputDebugStringA("W516 gpu_lost_test: simulated device removal\n"); } /* TEST: VEH-Debug-Text (wie #114) */
     why = sb_render_device_reason();
+    sb_gpudiag_format(1, gd, (int)sizeof gd); /* W707: letzte GPU-Arbeit (Muster, Phase, Bildabstaende, Shader/Upload) */
     HLOG_E("render: Device verloren (hr=0x%lX %s, Grund=0x%lX %s, Ort=%s, Bild=%u%s)", hr, sb_render_hr_name(hr),
            why, sb_render_hr_name(why), where ? where : "?", hooks_frame_count(), sim ? ", TEST gpu_lost_test" : "");
+    HLOG_E("render: GPU zuletzt - %s", gd);
     hlog_flush();
     _snprintf_s(reason, sizeof reason, _TRUNCATE, "GPU device lost at %s: %s (0x%08lX), removed reason %s (0x%08lX)%s",
                 where ? where : "?", sb_render_hr_name(hr), hr, sb_render_hr_name(why), why,
@@ -2673,11 +2769,15 @@ void sb_render_device_lost(const char *where, long hr)
     _snprintf_s(detail, sizeof detail, _TRUNCATE,
                 "SB-GPU-LOST: %s\r\n"
                 "frame: %u, backbuffer %ux%u, interp: %s, feedback clip active: %d\r\n"
+                "last GPU work: %s\r\n"
+                "(pattern: hang = the last frame took >= 1.5 s before the loss - the GPU stopped responding, typical for a\r\n"
+                " driver timeout (TDR); shader/upload = a new shader compile or a big texture upload within 2 s before;\r\n"
+                " sudden = no warning sign - driver error or an outside cause)\r\n"
                 "\r\nThe graphics driver removed or reset the GPU device while the game was running. The game cannot\r\n"
                 "continue on a lost device and closed itself (exit code %d).\r\n"
                 "Typical causes: a driver timeout after the GPU stopped responding (TDR), a driver crash or update,\r\n"
                 "an unstable GPU overclock or undervolt, or the GPU running out of video memory.\r\n",
-                reason, hooks_frame_count(), g_bb_w, g_bb_h, g_swap_res ? "offscreen" : "off", sb_clip_active(),
+                reason, hooks_frame_count(), g_bb_w, g_bb_h, g_swap_res ? "offscreen" : "off", sb_clip_active(), gd,
                 SB_EXIT_GPU_LOST);
     sb_crash_tel_gpu(hr, why); /* W522: Datensatz fuer den Netzbericht (nur mit Zustimmung) */
     sb_crash_gpu_lost(reason, detail);

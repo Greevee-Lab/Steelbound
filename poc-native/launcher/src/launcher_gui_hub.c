@@ -419,6 +419,7 @@ void hub_lobby_fixture(int n)
         e->players = 1 + i % 3;
         e->started = n >= 6 && i == n - 1; /* bei 6: fuenf offen, eine laeuft (Server: offene zuerst) */
         if (e->started) e->players = e->max_players;
+        e->bots = (i == 0 || i == 3) && !e->started ? (i == 0 ? 2 : 3) : 0; /* W689: Lobbys mit Bots des Hosts */
     }
     g_hubl.n = n > 0 ? (n < LACC_LOB_MAX ? n : LACC_LOB_MAX) : 0;
     g_hubl.ok = n >= 0;
@@ -614,8 +615,14 @@ static void paint_neti_lobbies(void)
             const lacc_lobby_t *e = &g_hubl.l[i];
             int ry = hy + 26 + shown * NETI_ROW;
             COLORREF bg = e->arcade ? RGB(0xD2, 0x78, 0x0F) : RGB(0x3C, 0x6E, 0x9B); /* Farben der Suchliste (W443) */
-            L_text(F_TINY, e->host, x + 18, ry, 132, 22, e->started ? C_DIM : C_TEXT,
+            L_text(F_TINY, e->host, x + 18, ry, e->bots > 0 ? 92 : 132, 22, e->started ? C_DIM : C_TEXT,
                    DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+            if (e->bots > 0) { /* W689: Bots des Hosts belegen Plaetze - klar gekennzeichnet ("+3 BOT") */
+                char bt[24];
+                _snprintf_s(bt, sizeof bt, _TRUNCATE, LT("gui.hub_lob_bots"), e->bots);
+                L_text(F_TINY, bt, x + 110, ry, 42, 22, e->started ? C_FAINT : C_ACCENT,
+                       DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+            }
             L_fill(x + 156, ry + 3, 58, 16, bg, e->started ? 140 : 255, 4);
             L_text(F_TINY, LT(e->arcade ? "gui.hub_lob_arc" : "gui.hub_lob_sim"), x + 156, ry + 3, 58, 16,
                    RGB(255, 255, 255), DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);

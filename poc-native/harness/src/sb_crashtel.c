@@ -2,6 +2,7 @@
  * Gemeinsam fuer sb_emu.dll (Absturz-Handler, Netzbericht), Steelbound.exe (Exitcode) und die Selbsttests.
  * Alles hier ist im Absturz-Handler aufrufbar: keine Allokation, nur Stack-Puffer und Win32-Dateiaufrufe. */
 #include "sb_crashtel.h"
+#include "sb_mstone.h" /* W713: Meilenstein-Namen */
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
@@ -261,8 +262,22 @@ int sbct_format(char *out, int cap, const sbct_rec *r)
     if (r->gpu) o = ap(out, cap, o, " gpu=%u", NULL, r->gpu & 0xFFFFu);
     if (r->ed > 0 && r->ed < 3) o = ap(out, cap, o, " ed=%s", k_ed[r->ed], 0);
     if (r->ver[0]) o = ap(out, cap, o, " ver=%s", r->ver, 0);
+    if (sbct_cmp_ok(r->cmp)) o = ap(out, cap, o, " cmp=%s", r->cmp, 0); /* W713 */
+    if (r->dxvk == 1 || r->dxvk == 2) o = ap(out, cap, o, " dxvk=%u", NULL, (unsigned)(r->dxvk - 1));
+    if (sb_ms_name(r->ms)) o = ap(out, cap, o, " ms=%s", sb_ms_name(r->ms), 0);
     o = ap(out, cap, o, "\n", "", 0);
     return o;
+}
+
+int sbct_cmp_ok(const char *s)
+{
+    size_t i;
+    if (!s || !s[0]) return 0;
+    for (i = 0; s[i]; i++) {
+        char c = s[i];
+        if (i >= 20 || !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-')) return 0;
+    }
+    return 1;
 }
 
 static int find_name(const char *const *tab, int n, const char *v)
@@ -345,6 +360,17 @@ int sbct_parse(const char *line, sbct_rec *r)
             bit = 1u << 16;
             sbct_clean_ver(v, r->ver, sizeof r->ver);
             ok = r->ver[0] != 0;
+        } else if (strcmp(k, "cmp") == 0) { /* W713 */
+            bit = 1u << 17;
+            ok = sbct_cmp_ok(v);
+            if (ok) strcpy_s(r->cmp, sizeof r->cmp, v);
+        } else if (strcmp(k, "dxvk") == 0) {
+            bit = 1u << 18;
+            ok = dec(v, 1, &u);
+            r->dxvk = (int)u + 1;
+        } else if (strcmp(k, "ms") == 0) {
+            bit = 1u << 19;
+            ok = (r->ms = sb_ms_from_name(v)) != 0;
         }
         if (!ok || (seen & bit)) { /* unbekannt, ungueltig oder doppelt: ganze Zeile verwerfen */
             memset(r, 0, sizeof *r);
@@ -378,6 +404,9 @@ int sbct_json(char *out, int cap, const sbct_rec *r, unsigned now)
     if (sbct_dxr_name(r->dxr)) o = ap(out, cap, o, ",\"dxr\":\"%s\"", k_dxr[r->dxr], 0);
     o = ap(out, cap, o, ",\"rb\":%u", NULL, r->rb & SBCT_RB_MASK);
     if (r->ts && now >= r->ts && now - r->ts <= SBCT_RESTART_S) o = ap(out, cap, o, ",\"rs\":1", NULL, 0);
+    if (sbct_cmp_ok(r->cmp)) o = ap(out, cap, o, ",\"compat\":\"%s\"", r->cmp, 0); /* W713 */
+    if (r->dxvk == 1 || r->dxvk == 2) o = ap(out, cap, o, ",\"dxvk\":%u", NULL, (unsigned)(r->dxvk - 1));
+    if (sb_ms_name(r->ms)) o = ap(out, cap, o, ",\"ms\":\"%s\"", sb_ms_name(r->ms), 0);
     return o;
 }
 
@@ -437,6 +466,7 @@ int sbct_exit_cls(unsigned long code, int marker)
     case 16: return SBCT_C_GPU_LOST;                     /* W516 */
     case 3: return SBCT_C_ABORT;                         /* CRT abort(), Xbox-Panik (KeBugCheck) */
     case 4: case 7: case 9: case 14: case 39: return SBCT_C_OTHER; /* Client-Abbrueche (Renderer, Kernel, W339) */
+    case 11: case 12: case 13: case 15: return SBCT_C_OTHER;       /* W713: Loader-Abbrueche (sb_ldr.exe, vor sb_emu) */
     default: break;
     }
     if ((code & 0xF0000000ul) == 0xC0000000ul || code == 0x80000003ul || code == 0x40000015ul)
@@ -446,18 +476,39 @@ int sbct_exit_cls(unsigned long code, int marker)
 
 int sbct_launcher_note(const char *dir_u8, unsigned long code, int game, unsigned run_s)
 {
+    return sbct_launcher_note_ex(dir_u8, -1, code, game, run_s, 0, NULL, 0);
+}
+
+/* W713: fehlende Start-/Umgebungsfelder nachtragen; 1 = etwas geaendert */
+static int ct_fill_w713(sbct_rec *r, int ms, const char *cmp, int dxvk)
+{
+    int ch = 0;
+    if (!r->ms && sb_ms_name(ms)) { r->ms = ms; ch = 1; }
+    if (!r->cmp[0] && sbct_cmp_ok(cmp)) { strcpy_s(r->cmp, sizeof r->cmp, cmp); ch = 1; }
+    if (!r->dxvk && (dxvk == 1 || dxvk == 2)) { r->dxvk = dxvk; ch = 1; }
+    return ch;
+}
+
+int sbct_launcher_note_ex(const char *dir_u8, int cls, unsigned long code, int game, unsigned run_s, int ms,
+                          const char *cmp, int dxvk)
+{
     wchar_t cp[700], mp[700];
     sbct_rec r;
     int marker, have, xc;
     if (!sbct_path(cp, 700, dir_u8, 1, SBCT_FILE) || !sbct_path(mp, 700, dir_u8, 1, SBCT_MARK)) return -1;
     marker = GetFileAttributesW(mp) != INVALID_FILE_ATTRIBUTES;
     have = sbct_read(cp, &r);
-    xc = sbct_exit_cls(code, marker);
+    xc = cls >= 0 ? cls : sbct_exit_cls(code, marker);
     if (have == 1) {
         /* Datensatz des Clients: nur ein Haenger bekommt die Einordnung des Endes (danach von aussen beendet bzw.
-         * geschlossen); bei Ausnahmen ist der Exitcode der eigene des Handlers (1) und sagt nichts Neues. */
-        if (r.cls != SBCT_C_HANG || r.xc || !xc) return 0;
-        r.xc = xc;
+         * geschlossen); bei Ausnahmen ist der Exitcode der eigene des Handlers (1) und sagt nichts Neues. W713: fehlende
+         * Start-/Umgebungsfelder kommen dazu. */
+        int ch = ct_fill_w713(&r, ms, cmp, dxvk);
+        if (r.cls == SBCT_C_HANG && !r.xc && xc && cls < 0) {
+            r.xc = xc;
+            ch = 1;
+        }
+        if (!ch) return 0;
         return sbct_write(cp, &r) ? 2 : -1;
     }
     if (!xc) return 0;
@@ -467,5 +518,6 @@ int sbct_launcher_note(const char *dir_u8, unsigned long code, int game, unsigne
     if ((code & 0xF0000000ul) == 0xC0000000ul) r.exc = (unsigned)code;
     r.game = game == SBCT_G_SB || game == SBCT_G_LOC ? game : SBCT_G_NONE;
     r.rt = run_s ? sbct_rt_class(run_s) : 0;
+    ct_fill_w713(&r, ms, cmp, dxvk);
     return sbct_write(cp, &r) ? 1 : -1;
 }

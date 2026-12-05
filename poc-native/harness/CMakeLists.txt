@@ -97,6 +97,7 @@ add_library(sb_emu SHARED
   src/fs_emu.c
   src/sctrace.c
   src/d3d11_render.c
+  src/sb_gpudiag.c # W707: letzte GPU-Arbeit fuer den Geraeteverlust-Bericht
   src/render_im.c
   src/render_dsc.c
   src/render_shader.c
@@ -146,9 +147,12 @@ add_library(sb_emu SHARED
   src/sb_packscan.c
   src/sb_sha256.c
   src/iso_vfs.c
+  src/sb_discwait.c
   src/sb_profile.c
   src/sb_gamever.c
   src/loc_boot.c
+  src/loc_ray.c # W724 LOC-GUARDPAGE: Kollisionsstrahl 0x94B90 (Ignorier-Index ausserhalb der Objekttabelle)
+  src/loc_vis.c # W740 LOC-RASTER-GUARD: Leser der Sichtkarte (Zelle ausserhalb der 256x256-Tabelle)
   src/loc_mem.c
   src/loc_render.c
   src/loc_pad.c
@@ -182,13 +186,32 @@ add_library(sb_emu SHARED
   src/loc_rbi.c
   src/loc_rbn.c
   src/loc_rule.c
+  src/loc_botroster.c # W668 BOT-NEXT: Bot-Liste des Hosts
+  src/loc_botload.c # W705 BOT-VTPICK: VT-Tabelle und Waffen-Presets der Bots
+  src/loc_botui.c # W668 BOT-NEXT: Bot-Overlay (Modell)
   src/loc_rulenet.c
   src/loc_chat.c
   src/loc_chatnet.c
   src/loc_lobbylist.c
   src/loc_hostmig.c
   src/loc_solo.c # W555 SOLO-MODE (#144)
+  src/loc_bot.c # W662 BOT-SOLO: Bots in LoC (loc_bots), KI aus src/bot
+  src/loc_botlobby.c # W710 BOT-LOBBYLIST: Bots in der Lobby-Spielerliste
+  src/bot/bot_math.c
+  src/bot/bot_caps.c
+  src/bot/bot_sense.c
+  src/bot/bot_nav.c
+  src/bot/bot_fine.c
+  src/bot/bot_tactic.c
+  src/bot/bot_team.c
+  src/bot/bot_fire.c
+  src/bot/bot_ammo.c
+  src/bot/bot_evade.c
+  src/bot/bot_pilot.c
+  src/bot/bot_core.c
   src/loc_netpanel.c
+  src/loc_netwarn.c # W726 NET-INDICATOR
+  src/loc_netwarn_rule.c
   src/loc_replayctl.c
   src/loc_lobbywidget.c
   src/loc_menuinfo.c # W541 MENU-WIDGET: Kampagnenkarte (Feldbesitz, Frontlinie)
@@ -214,6 +237,8 @@ add_library(sb_emu SHARED
   src/sb_diagcore.c
   src/sb_crash.c
   src/sb_crashtel.c # W522 CRASH-TELEMETRY: Absturzklasse fuer den Netzbericht
+  src/sb_compat.c # W713 PROTON-DIAG: Laufzeitumgebung (Windows/Wine/Proton, DXVK, Grafiktreiber-Familie)
+  src/sb_mstone.c # W713 PROTON-DIAG: Start-Meilensteine (start_game.txt)
   src/sb_perfhud.c
   src/sb_nethud.c
   src/sb_watermark.c
@@ -259,6 +284,7 @@ set(SB_LOC_TUN_FULL src/loc_tun.c src/loc_tun_link.c src/loc_tun_wire.c src/loc_
     src/loc_tun_lan.c # W454 LOC-LAN-MODE: Entdeckung im LAN (ohne steelnet)
     src/loc_tun_live.c # W482 LIVE-MATCH: Xbox-Live-Sessions ueber steelnet
     src/loc_tun_netrep.c # W496 NET-TELEMETRY: Netzbericht an steelnet (nur mit Zustimmung)
+    src/loc_tun_lq.c # W707 NET-POLISH: Leitungsqualitaet (F3/F11/Netzbericht)
     src/loc_tun_menu.c) # W541 MENU-WIDGET: menu_info (Lobby-Uebersicht + Kampagne fuer das Hauptmenue-Widget)
 if(SB_EDITION_COMMUNITY AND SB_LOC_PLAY)
   if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/loc_tun.c)
@@ -367,6 +393,15 @@ target_include_directories(input_selftest PRIVATE src)
 target_link_libraries(input_selftest PRIVATE setupapi winusb)
 target_compile_options(input_selftest PRIVATE /W3)
 
+# ---- sbc_bridge_selftest: Paketformat der Linux/Wine-Controller-Bridge (W706 SBC-BRIDGE, ohne Netz/Geraet) ----
+add_executable(sbc_bridge_selftest
+  src/sbc_bridge_selftest.c
+  src/input_sbc_usb.c
+)
+target_include_directories(sbc_bridge_selftest PRIVATE src)
+target_link_libraries(sbc_bridge_selftest PRIVATE setupapi winusb)
+target_compile_options(sbc_bridge_selftest PRIVATE /W3) # /W4 sauber bis auf alten C4132 in input_sbc_usb.c
+
 # ---- hlock_selftest: Suspend-Fenster der Host-Sperren (W119 LOADLOCK) ----
 add_executable(hlock_selftest
   src/hlock_selftest.c
@@ -385,11 +420,13 @@ add_executable(loc_mem_selftest
 target_include_directories(loc_mem_selftest PRIVATE src)
 target_link_libraries(loc_mem_selftest PRIVATE synchronization)
 target_compile_options(loc_mem_selftest PRIVATE /W4 /WX)
+target_link_options(loc_mem_selftest PRIVATE "/LARGEADDRESSAWARE") # W713: echte Platzsuche mit Spiegeln ueber 2 GB (wie sb_ldr)
 
 # ---- iso_vfs_check: XDVDFS-Abbild pruefen/vergleichen (W150 ISO-DIRECT) ----
 add_executable(iso_vfs_check
   tests/iso_vfs_check.c
   src/iso_vfs.c
+  src/sb_discwait.c
   src/sb_gamever.c
   src/sb_sha256.c
   src/sb_userdata.c
@@ -420,6 +457,8 @@ add_executable(loc_net_selftest
   src/loc_rbn.c
   src/loc_net_core.c
   src/loc_rule.c
+  src/loc_botroster.c # W668
+  src/loc_botload.c # W705
   src/loc_chat.c
   src/loc_netsim.c
   src/loc_route.c
@@ -429,7 +468,9 @@ add_executable(loc_net_selftest
   ${SB_LOC_SEC_SRC}
   src/sb_sha256.c
   src/sb_crashtel.c # W522
+  src/sb_mstone.c # W713 (Meilenstein-Namen im Absturz-Datensatz)
   src/loc_menuinfo.c # W541
+  src/loc_netwarn_rule.c # W726 NET-INDICATOR
 )
 target_include_directories(loc_net_selftest PRIVATE src)
 target_link_libraries(loc_net_selftest PRIVATE sb_bearssl ws2_32 winmm bcrypt secur32 crypt32)
@@ -528,6 +569,28 @@ add_executable(loc_rbi_selftest
 target_include_directories(loc_rbi_selftest PRIVATE src)
 target_compile_options(loc_rbi_selftest PRIVATE /W3)
 
+# ---- bot_selftest: eigene Bot-KI fuer LoC als reines Modul (src/bot), Ersatzwelt synthetisch (W661) ----
+add_executable(bot_selftest
+  tests/bot_selftest.c
+  tests/bot_sim.c
+  src/bot/bot_math.c
+  src/bot/bot_caps.c
+  src/bot/bot_sense.c
+  src/bot/bot_nav.c
+  src/bot/bot_fine.c
+  src/bot/bot_tactic.c
+  src/bot/bot_team.c
+  src/bot/bot_fire.c
+  src/bot/bot_ammo.c
+  src/bot/bot_evade.c
+  src/bot/bot_pilot.c
+  src/bot/bot_core.c
+  src/loc_botroster.c
+  src/loc_botload.c # W705
+)
+target_include_directories(bot_selftest PRIVATE src tests)
+target_compile_options(bot_selftest PRIVATE /W3)
+
 # ---- render_selftest: VSH-Interpreter/-Uebersetzung + Combiner (W77 RENDER-QA) ----
 # W152 COMM-SELFTEST: privat mit render_selftest_data.h (Spiel-Testvektoren),
 # community ohne (Vektoren zur Laufzeit aus der eigenen default.xbe) -> beide.
@@ -538,6 +601,7 @@ add_executable(render_selftest
   src/render_vsh.c
   src/render_vshgen.c
   src/render_psgen.c
+  src/sb_gpudiag.c # W707
 )
 target_include_directories(render_selftest PRIVATE src)
 target_link_libraries(render_selftest PRIVATE d3d11 gdi32)
@@ -647,6 +711,12 @@ if(SB_EDITION_COMMUNITY)
     target_compile_definitions(hcfg_selftest PRIVATE SB_LOC_PLAY=1)
   endif()
 endif()
+
+# W713 PROTON-DIAG: Umgebungs-Erkennung mit simulierten Werten (Windows, Wine, Proton, GE-Proton/umu), DXVK/wined3d,
+# Grafiktreiber-Familie, Meilenstein-Kette (Format, Auswertung, Fristen, Ursachen), Absturz-Datensatz mit compat/ms.
+add_executable(compat_selftest tests/compat_selftest.c src/sb_compat.c src/sb_mstone.c src/sb_crashtel.c)
+target_include_directories(compat_selftest PRIVATE src)
+target_compile_options(compat_selftest PRIVATE /W3)
 
 # W255: Video-Export - Zeitachse, Farbwandlung, synthetische MP4 (kein Spiel, kein Fenster).
 add_executable(vexp_selftest tests/vexp_selftest.c src/vexp_enc.c)

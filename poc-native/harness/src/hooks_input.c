@@ -21,6 +21,9 @@
 #include "sb_cchain.h" /* W303 CAMPAIGN-CHAIN */
 #include "loc_chatnet.h" /* W437 LOC-CHAT */
 #include "loc_net.h" /* W440 LOC-LOBBY-MODES: loc_assist_gate */
+#include "sb_mstone.h" /* W713 PROTON-DIAG: Meilenstein input */
+#include "input_sbc_usb.h" /* W713: sbc_bridge_active */
+static int g_ms_input_seen; /* W713: Meilenstein input gesetzt */
 
 static uint8_t g_fake_input[512];
 unsigned g_last_pstate;
@@ -101,6 +104,9 @@ static void prof_ensure(void)
         /* W437 LOC-CHAT: Tasten der Aktion "chat" (Standard Enter, falls frei; leere Zeile = aus) */
         nn = imap_bind_key_combos(&g_prof.chat, nvk, nmod, 4);
         loc_chat_set_binding(nvk, nmod, nn);
+        /* W668 BOT-NEXT: Tasten der Aktion "bot_menu" (Standard Umschalt+F6 wie orig_view Umschalt+F8; leere Zeile = aus) */
+        nn = imap_bind_key_combos(&g_prof.bot_menu, nvk, nmod, 4);
+        sb_ovl_set_bots_binding(nvk, nmod, nn);
         loc_rpc_set_profile(&g_prof); /* W457: Tastennamen der Replay-Bedienhilfe */
     }
     {
@@ -925,6 +931,11 @@ u32 __stdcall hook_XInputGetState(u32 h, u32 pState)
     static u32 calls;
     (void)h;
     g_act_xin++;
+    if (!g_ms_input_seen) { /* W713 PROTON-DIAG: Meilenstein "input" = erster Eingabe-Poll des Spiels (Code = Controller-Pfad) */
+        g_ms_input_seen = 1;
+        sb_ms_mark(SB_MS_INPUT, SB_MSS_OK,
+                   g_cfg.sbc_usb ? (sbc_bridge_active() ? SB_MSI_SBC_BRIDGE : SB_MSI_SBC_USB) : SB_MSI_KBM);
+    }
     if (!pState) {
         return 0x48Fu; /* ERROR_DEVICE_NOT_CONNECTED */
     }
@@ -1211,6 +1222,8 @@ u32 __stdcall hook_XInputGetState(u32 h, u32 pState)
                 }
                 /* W374 LOC-NET-OVERLAY: net_hud aus Pad/Controller (Flanke) */
                 if (imap_action_net_hud(&g_prof, &g_prof_st, &snap)) { sb_nhud_toggle(); }
+                /* W668 BOT-NEXT: bot_menu aus Pad/Controller (Flanke) */
+                if (imap_action_bot_menu(&g_prof, &g_prof_st, &snap)) { (void)sb_ovl_request_bots("Belegung"); }
                 /* W290 QUICK-SHOT: quick_shot aus Pad/Controller (Flanke) */
                 if (g_cfg.overlay && imap_action_quick_shot(&g_prof, &g_prof_st, &snap)) {
                     sb_ovl_request_qshot("Belegung");

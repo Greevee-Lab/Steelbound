@@ -19,7 +19,7 @@ void imap_state_init(imap_state_t *st)
     /* W423 LOC-XSB-LOOP (#71): Client-Aktionen (Menue/Pause, Foto, Feedback, ...) reagieren nur auf eine echte
      * Flanke nach dem Start - eine schon beim Start gehaltene Taste/Achse muss erst losgelassen werden. */
     st->prev_vr_recenter = st->prev_pause = st->prev_feedback_shot = st->prev_feedback_clip = 1;
-    st->prev_photo = st->prev_orig_view = st->prev_quick_shot = st->prev_net_hud = 1;
+    st->prev_photo = st->prev_orig_view = st->prev_quick_shot = st->prev_net_hud = st->prev_bot_menu = 1;
 }
 
 void imap_mouse_center(imap_state_t *st)
@@ -1141,6 +1141,7 @@ static void imap_collect_suppression(const imap_profile_t *prof,
     imap_supp_bind(&prof->net_hud, snap); /* W374 */
     imap_supp_bind(&prof->menu_back, snap); /* W438 */
     imap_supp_bind(&prof->chat, snap); /* W437 */
+    imap_supp_bind(&prof->bot_menu, snap); /* W668 */
     for (k = 0; k < IMAP_LRP_N; k++) imap_supp_bind(&prof->lrp[k], snap); /* W457 */
 }
 
@@ -1584,6 +1585,24 @@ int imap_action_quick_shot(const imap_profile_t *prof, imap_state_t *st,
     return hit;
 }
 
+/* W668 BOT-NEXT: Aktion "bot_menu" (Pad/Controller/Joystick, Flanke; Tasten wertet das Fenster aus). */
+int imap_action_bot_menu(const imap_profile_t *prof, imap_state_t *st, const imap_snap_t *snap)
+{
+    imap_snap_t loc;
+    int lvl, hit;
+    if (prof->bot_menu.n == 0) {
+        st->prev_bot_menu = 0;
+        return 0;
+    }
+    loc = *snap;
+    loc.key = imap_key_off;
+    imap_collect_suppression(prof, &loc);
+    lvl = imap_bind_active(&prof->bot_menu, &loc) ? 1 : 0;
+    hit = (lvl && !st->prev_bot_menu) ? 1 : 0;
+    st->prev_bot_menu = lvl;
+    return hit;
+}
+
 /* W374 LOC-NET-OVERLAY: Aktion "net_hud" (Pad/Controller/Joystick, Flanke; Tasten wertet das Fenster aus). */
 int imap_action_net_hud(const imap_profile_t *prof, imap_state_t *st, const imap_snap_t *snap)
 {
@@ -1865,7 +1884,8 @@ enum {
     IMAP_ACT_NET_HUD = 9, /* W374: Netz-Overlay */
     IMAP_ACT_MENU_BACK = 10, /* W438: LoC-Menue-Pad B (Zurueck) */
     IMAP_ACT_CHAT = 11, /* W437: Chatzeile (LoC online) */
-    IMAP_ACT_LRP0 = 12 /* W457: Replay-Aktionen LoC, IMAP_ACT_LRP0 + imap_lrp_t (bis + IMAP_LRP_N - 1) */
+    IMAP_ACT_LRP0 = 12, /* W457: Replay-Aktionen LoC, IMAP_ACT_LRP0 + imap_lrp_t (bis + IMAP_LRP_N - 1) */
+    IMAP_ACT_BOT_MENU = IMAP_ACT_LRP0 + IMAP_LRP_N /* W668: Bot-Overlay */
 };
 
 static const char *const kLrpNames[IMAP_LRP_N] = IMAP_LRP_NAMES; /* W457 */
@@ -1921,6 +1941,10 @@ static int imap_elem_parse(const char *name, imap_elem_t *e)
     }
     if (imap_strieq(name, "net_hud")) { /* W374: Netz-Overlay */
         e->action = IMAP_ACT_NET_HUD;
+        return 0;
+    }
+    if (imap_strieq(name, "bot_menu")) { /* W668: Bot-Overlay */
+        e->action = IMAP_ACT_BOT_MENU;
         return 0;
     }
     if (imap_strieq(name, "menu_back")) { /* W438: LoC-Menue-Pad B */
@@ -2482,6 +2506,7 @@ static unsigned imap_profile_joy_used(const imap_profile_t *p)
     m |= imap_bind_joy_used(&p->quick_shot); /* W290 */
     m |= imap_bind_joy_used(&p->replay_exit); /* W299 */
     m |= imap_bind_joy_used(&p->net_hud);     /* W374 */
+    m |= imap_bind_joy_used(&p->bot_menu);    /* W668 */
     for (i = 0; i < IMAP_LRP_N; i++) m |= imap_bind_joy_used(&p->lrp[i]); /* W457 */
     return m;
 }
@@ -2570,6 +2595,10 @@ int imap_profile_parse(const char *text, const char *name, imap_profile_t *out)
             out->net_hud.n = 0;
             out->net_hud_set = 1;
         }
+        if (e.action == IMAP_ACT_BOT_MENU) { /* W668: letzte Zeile gewinnt, leer = aus */
+            out->bot_menu.n = 0;
+            out->bot_menu_set = 1;
+        }
         if (e.action == IMAP_ACT_MENU_BACK) { /* W438: letzte Zeile gewinnt, leer = aus */
             out->menu_back.n = 0;
             out->menu_back_set = 1;
@@ -2610,6 +2639,8 @@ int imap_profile_parse(const char *text, const char *name, imap_profile_t *out)
                 rc = imap_bind_add(&out->replay_exit, alt, &out->has_pad, &out->has_sbc);
             } else if (e.action == IMAP_ACT_NET_HUD) { /* W374 */
                 rc = imap_bind_add(&out->net_hud, alt, &out->has_pad, &out->has_sbc);
+            } else if (e.action == IMAP_ACT_BOT_MENU) { /* W668 */
+                rc = imap_bind_add(&out->bot_menu, alt, &out->has_pad, &out->has_sbc);
             } else if (e.action == IMAP_ACT_MENU_BACK) { /* W438 */
                 rc = imap_bind_add(&out->menu_back, alt, &out->has_pad, &out->has_sbc);
             } else if (e.action == IMAP_ACT_CHAT) { /* W437 */
@@ -2663,6 +2694,11 @@ int imap_profile_parse(const char *text, const char *name, imap_profile_t *out)
         int dp = 0, ds = 0;
         out->net_hud.n = 0;
         (void)imap_bind_add(&out->net_hud, IMAP_NET_HUD_DEFAULT, &dp, &ds);
+    }
+    if (!out->bot_menu_set) { /* W668: Profil ohne Zeile -> Standard Umschalt+F6 */
+        int dp = 0, ds = 0;
+        out->bot_menu.n = 0;
+        (void)imap_bind_add(&out->bot_menu, IMAP_BOT_MENU_DEFAULT, &dp, &ds);
     }
     if (!out->menu_back_set) { /* W438: Profil ohne Zeile -> BACKSPACE (wie bisher), INSERT wenn START dort liegt */
         int dp = 0, ds = 0, vks[8], mods[8], n, i, back_start = 0;
@@ -2796,7 +2832,8 @@ static const char kBuiltinKeyboard[] =
     "quick_shot = KEY:F12\n"
     "orig_view = KEY:SHIFT+KEY:F8\n"
     "replay_exit = KEY:BACKSPACE\n"
-    "net_hud = KEY:F3\n"; /* W283; W290 photo/quick_shot; W299 replay_exit; W374 net_hud */
+    "net_hud = KEY:F3\n"
+    "bot_menu = KEY:SHIFT+KEY:F6\n"; /* W283; W290 photo/quick_shot; W299 replay_exit; W374 net_hud; W668 bot_menu */
 
 static const char kBuiltinXbox[] =
     "# xbox_pad_default - Xbox-Gamepad + Tastatur parallel (OR / Max-Abs).\n"
@@ -2860,7 +2897,8 @@ static const char kBuiltinXbox[] =
     "quick_shot = KEY:F12\n"
     "orig_view = KEY:SHIFT+KEY:F8\n"
     "replay_exit = KEY:BACKSPACE\n"
-    "net_hud = KEY:F3\n"; /* W283; W290 photo/quick_shot; W299 replay_exit; W374 net_hud */
+    "net_hud = KEY:F3\n"
+    "bot_menu = KEY:SHIFT+KEY:F6\n"; /* W283; W290 photo/quick_shot; W299 replay_exit; W374 net_hud; W668 bot_menu */
 
 int imap_profile_builtin(const char *name, imap_profile_t *out)
 {
@@ -3026,6 +3064,8 @@ int imap_profile_equal(const imap_profile_t *a, const imap_profile_t *b)
     if (a->tog_pulse != b->tog_pulse) return 1; /* W558 */
     if (imap_bind_equal(&a->net_hud, &b->net_hud)) return 1; /* W374 */
     if (a->net_hud_set != b->net_hud_set) return 1;
+    if (imap_bind_equal(&a->bot_menu, &b->bot_menu)) return 1; /* W668 */
+    if (a->bot_menu_set != b->bot_menu_set) return 1;
     if (imap_bind_equal(&a->menu_back, &b->menu_back)) return 1; /* W438 */
     if (a->menu_back_set != b->menu_back_set) return 1;
     if (imap_bind_equal(&a->chat, &b->chat)) return 1; /* W437 */

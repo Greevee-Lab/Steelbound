@@ -164,6 +164,18 @@ int main(void)
     set_key("gibt_es_nicht", "1");
     CHECK(strstr(g_log, "unbekannter Key 'gibt_es_nicht'") != NULL, "Warnung fuer unbekannten Schluessel fehlt");
 
+    /* W729 RB-OFF: interner Test-Schluessel loc_rb_test nur ueber Start-Parameter (--set/SB_CFG_SET), nie aus einer Datei */
+    g_cfg.loc_rb_test = 0;
+    g_logn = 0;
+    set_key("loc_rb_test", "1"); /* Weg einer cfg-Datei (hcfg_parse_file -> set_key) */
+    CHECK(g_cfg.loc_rb_test == 0 && strstr(g_log, "loc_rb_test nur ueber --set") != NULL, "W729 loc_rb_test aus Datei ignoriert");
+    hcfg_apply_set("loc_rb_test=1", "selftest");
+    CHECK(g_cfg.loc_rb_test == 1, "W729 loc_rb_test ueber --set wirksam");
+    hcfg_apply_set("loc_rb_test=0", "selftest");
+    CHECK(g_cfg.loc_rb_test == 0, "W729 loc_rb_test=0 ueber --set");
+    hcfg_defaults();
+    CHECK(g_cfg.loc_rb_test == 0, "W729 Standard: Rollback gesperrt (loc_rb_test 0)");
+
     /* 5. mitgelieferte cfg-Dateien nur mit bekannten Schluesseln */
     check_cfg_file(HCFG_SELFTEST_DIR "/sb_native.cfg", 0);
     check_cfg_file(HCFG_SELFTEST_DIR "/sb_player.cfg", 1);

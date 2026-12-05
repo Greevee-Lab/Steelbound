@@ -1655,6 +1655,76 @@ static void w562_cases(void)
     }
 }
 
+/* W729 RB-OFF (Nutzer 5.12.): Rollback gesperrt (rbn_set_rb_off) - jedes Match Lockstep, auch gegen einen Mitspieler mit
+ * altem Wert (Rollback fest, Schwelle, feste Verzoegerung) bzw. einen Host ohne Sperre (aelterer Stand im LAN). offA/offB =
+ * Sperre Host/Client, autoA/autoB = Auto-Wunsch, thr = Schwelle (beide), dfix = feste Verzoegerung. */
+static void w729_one(int offA, int offB, int autoA, int autoB, int thr, int dfix, int *st_a, int *st_b, int *why_a, int *why_b,
+                     int *r2_seen)
+{
+    nnet_t N;
+    u32 t;
+    nn_init(&N, 1, 1, 40, dfix);
+    rbn_set_want(N.n[0], 1, autoA);
+    rbn_set_want(N.n[1], 1, autoB);
+    rbn_set_auto_ls(N.n[0], thr);
+    rbn_set_auto_ls(N.n[1], thr);
+    rbn_set_rb_off(N.n[0], offA);
+    rbn_set_rb_off(N.n[1], offB);
+    nn_step(&N, 3000);
+    rbn_mission_start(N.n[0], N.now, 0, 1);
+    nn_step(&N, 300);
+    rbn_mission_start(N.n[1], N.now, 1, 1);
+    *r2_seen = 0;
+    for (t = 0; t < 14000; t += 100) { /* bis ueber die Frist: kein Zeitpunkt mit R2 auf irgendeiner Seite */
+        nn_step(&N, 100);
+        if (rbn_state(N.n[0]) == RBN_ST_R2 || rbn_state(N.n[1]) == RBN_ST_R2) *r2_seen = 1;
+    }
+    *st_a = rbn_state(N.n[0]);
+    *st_b = rbn_state(N.n[1]);
+    *why_a = rbn_why(N.n[0]);
+    *why_b = rbn_why(N.n[1]);
+    nn_free(&N);
+}
+static void w729_cases(void)
+{
+    int a, b, wa, wb, r2, k;
+    static const struct {
+        int offA, offB, autoA, autoB, thr, dfix;
+        const char *what;
+    } kC[] = {
+        { 1, 1, 1, 1, RBN_AUTO_LS_ALWAYS, 0, "beide gesperrt, Auto" },
+        { 1, 1, 1, 0, RBN_AUTO_LS_ALWAYS, 0, "beide gesperrt, Client Rollback fest (alter Wert)" },
+        { 1, 1, 0, 1, RBN_AUTO_LS_ALWAYS, 0, "beide gesperrt, Host Rollback fest (alter Wert)" },
+        { 1, 1, 1, 1, 0, 0, "beide gesperrt, Schwelle 0 (W447, alter Wert)" },
+        { 1, 1, 1, 1, 500, 0, "beide gesperrt, Schwelle 500 ms (alter Wert)" },
+        { 1, 1, 0, 0, RBN_AUTO_LS_ALWAYS, 2, "beide gesperrt, feste Verzoegerung" },
+        { 1, 0, 1, 0, RBN_AUTO_LS_ALWAYS, 0, "Host gesperrt, Client ohne Sperre Rollback fest" },
+        { 0, 1, 0, 1, RBN_AUTO_LS_ALWAYS, 0, "Host ohne Sperre Rollback fest, Client gesperrt" },
+        { 0, 1, 0, 0, 0, 2, "Host ohne Sperre, feste Verzoegerung, Client gesperrt" },
+    };
+    printf("Aushandlung W729 (Rollback gesperrt: jedes Match Lockstep)\n");
+    for (k = 0; k < (int)(sizeof kC / sizeof kC[0]); k++) {
+        w729_one(kC[k].offA, kC[k].offB, kC[k].autoA, kC[k].autoB, kC[k].thr, kC[k].dfix, &a, &b, &wa, &wb, &r2);
+        CHECK(a == RBN_ST_LS && b == RBN_ST_LS && !r2 && wa != RBN_WHY_TIMEOUT && wb != RBN_WHY_TIMEOUT,
+              "W729 %s -> beide Lockstep, nie R2 (Host %d/%d Client %d/%d R2 %d)", kC[k].what, a, wa, b, wb, r2);
+        if (kC[k].offA)
+            CHECK(wa == RBN_WHY_AUTO_LS, "W729 %s: Host entscheidet Auto-Lockstep (kein Rueckfall, Grund %d)", kC[k].what, wa);
+        else
+            CHECK(wa == RBN_WHY_PEER_LS && wb == RBN_WHY_SELF_OFF,
+                  "W729 %s: Client lehnt R2 ab, Host faellt zurueck (Grund %d/%d)", kC[k].what, wa, wb);
+    }
+    { /* Hilfsregeln: Vorschau Lockstep auch ohne Auto und mit fester Verzoegerung; ohne Wunsch nichts */
+        rbn_t *n = rbn_new(1, 0xD4440000u + 3u, 2, 3, 2);
+        rbn_set_want(n, 1, 0);
+        CHECK(!rbn_auto_ls_now(n, 1000) && !rbn_rb_off(n), "W729 ohne Sperre: Rollback fest bleibt Rollback (Standard)");
+        rbn_set_rb_off(n, 1);
+        CHECK(rbn_auto_ls_now(n, 1000) && rbn_rb_off(n), "W729 gesperrt: Vorschau Lockstep trotz Rollback fest + fester Verzoegerung");
+        rbn_set_want(n, 0, 0);
+        CHECK(!rbn_auto_ls_now(n, 1000), "W729 gesperrt ohne Wunsch: keine Auto-Regel (fest Lockstep entscheidet vorher)");
+        rbn_free(n);
+    }
+}
+
 /* W570: Host des vorigen Matches bleibt in der steelnet-Lobby und meldet weiter Platz 0, "in Mission" und seine alte
  * Lockstep-Entscheidung (Folge 1), waehrend ein anderer Spieler das naechste Match hostet (Labor M_SERIES5: Client
  * wartete 12 s und fiel auf Lockstep). Der alte Host liegt in der Tabelle des Clients vorn (zuerst gehoert). */
@@ -1892,6 +1962,7 @@ static void rbn_tests(void)
     w540_host_change_case(); /* W540 HOSTMIG-MEM */
     w447_cases();
     w562_cases(); /* W562 NET-DEFAULT */
+    w729_cases(); /* W729 RB-OFF */
     w570_cases(); /* W570 NET-REVIEW: alter Host meldet weiter Platz 0 */
     /* Frist: keine Pakete mehr -> beide Lockstep */
     nn_init(&N, 1, 1, 20, 0);

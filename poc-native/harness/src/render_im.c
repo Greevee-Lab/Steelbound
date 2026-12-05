@@ -16,6 +16,22 @@
 #include "render_fbclip.h" /* W657 rhw_fbclip */
 #include "render_vsh.h" /* W518b rqv_ui2d_fullbleed_x */
 #include "sb_view.h" /* W595 VIEW-DIST */
+#include "render_p2eye.h" /* W708 SB-M23-LONG */
+
+/* W708 SB-M23-LONG: Zaehler der P2-Renderziel-Draws an der Augenebene fuer das F11-Paket (seit Start, nur Zahlen).
+ * Blendklasse 0 = ohne Blend, 1 = additiv ONE+ONE, 2 = anderer Blend; clip = homogen (Rasterizer schneidet),
+ * seit W742 werden alle an der Augenebene geschnitten (keine Faltung mehr). huge = Ecken mit |Pixel| > 32768 nach der
+ * vorzeitigen Division (nur Draws ganz vor der Kamera, w knapp > 0). */
+static unsigned s_p2e_draws, s_p2e_clip[3], s_p2e_huge_v;
+static float s_p2e_huge_max;
+int sb_render_p2eye_diag_line(char *o, int cap)
+{
+    if (!o || cap < 64) { return 0; }
+    _snprintf_s(o, (size_t)cap, _TRUNCATE,
+                "draws=%u crossing (w<=0) clipped=%u/%u/%u (opaque/additive/blend); pre-divided corners beyond 32768 px=%u "
+                "max=%.3g", s_p2e_draws, s_p2e_clip[0], s_p2e_clip[1], s_p2e_clip[2], s_p2e_huge_v, (double)s_p2e_huge_max);
+    return 1;
+}
 
 /* ---------- Immediate-Mode (Xbox Begin/End, M2b-Geometrie) ----------
  * Semantik (Cxbx XbVertexBuffer.cpp): Register -1 (VERTEX) -> Slot 0
@@ -1556,33 +1572,27 @@ static void sb_im_submit_body(void)
             float scz = g_vp_game.maxz - g_vp_game.minz;
             float ofx = vpw * 0.5f + (float)g_vp_game.x;
             float ofy = vph * 0.5f + (float)g_vp_game.y;
-            int eye_clip = 0;
             unsigned flash_blend, flash_src, flash_dst;
+            /* FIX(W742 #166/#180, Regel W708 render_p2eye.h): JEDER P2-RT-Draw mit einer Ecke w <= 0 bleibt homogen bis zum
+             * Rasterizer, der an der Augenebene schneidet wie die NV2A - fuer alle Blendmodi und Ziele, ohne Schalter.
+             * Bis W742 galt das nur fuer additive ONE+ONE-Draws (W194) und den LoC-Schattenpass (W553); alle anderen wurden
+             * vorzeitig durch w geteilt, die Ecke hinter dem Auge an der Augenebene gespiegelt und das Dreieck zu einem
+             * langen Keil bzw. Band ueber das Bild gefaltet: halbtransparente Rauch-/Staub-/Muendungsfeuer-Sprites dicht am
+             * Auge (Hauptmonitor und Lock-On-Monitor) - in jedem Spielbild, auch bei 20 FPS. Draws ganz vor der Kamera
+             * bleiben bitgleich (vorzeitige Division, w = 1). */
+            const int eye_clip = p2eye_cross(IMPOS(0), (unsigned)pst, n, (const float (*)[4])vsh_mat);
             sb_render_blend_state(&flash_blend, &flash_src, &flash_dst);
-            /* W194 M3-FLASH: Additive P2-Effekte koennen die Augenebene schneiden.
-             * Vorzeitiges /w mit anschliessendem w=1 faltet deren Dreiecke
-             * auf die sichtbare Seite (additive Blitze brennen dann aus).
-             * Fuer diesen Draw homogene Pixelkoordinaten bis zum Rasterizer
-             * erhalten. Andere Blendpfade und vollstaendig vordere Draws
-             * bleiben bitgleich (keine allgemeine P2-Umstellung). */
-            /* W224 LINE-FLICKER: Dieselbe Faltung trifft auch nicht-additive
-             * P2-Draws (lange Linie quer ueber den Hauptmonitor in M4).
-             * eye_clip_all=1 (Option, Standard 0): fuer jeden Blendmodus. Die
-             * flackernde Linie war ein Zwischenbild-Fehler (interp_eyefix). */
-            /* FIX(W553 GROUND-FLICKER, loc_shadow_eyeclip): LoC-Schattenpass (Tiefenziel). Grosse Netze (Faecher mit
-             * 342 Vertices, Himmel/Kuppel) schneiden in manchen Bildern die Augenebene der Sonnenprojektion; das
-             * vorzeitige /w faltete ihre Dreiecke ueber den ganzen 1800^2-Puffer (Pixelkoordinaten bis 1e7, z quer
-             * durch 0..1) -> Tiefe vor dem Boden, ganzer Boden im Schatten (#133/#130/#109). Homogen wie W194, der
-             * Rasterizer schneidet an w = 0 wie die NV2A. Nur Draws mit einer Ecke w <= 0, sonst bitgleich. */
-            int eye_any = g_cfg.eye_clip_all ||
-                          (flash_blend && flash_src == 2u && flash_dst == 2u) ||
-                          (g_sba_loc && g_cfg.loc_shadow_eyeclip && g_rtt_bound >= 0 && g_rtt_bound < g_rtt_n &&
-                           g_rtt[g_rtt_bound].isdepth);
-            for (i = 0; (eye_any || g_cfg.eyeclip_diag > 0 || g_cfg.cam_diag > 0) && i < n; i++) {
-                const float *pp = IMPOS(i);
-                float cw = pp[0] * vsh_mat[3][0] + pp[1] * vsh_mat[3][1] +
-                           pp[2] * vsh_mat[3][2] + pp[3] * vsh_mat[3][3];
-                if (cw <= 0.0f) { eye_clip = eye_any ? 1 : 2; break; }
+            {   /* W708: Zaehler fuer das F11-Paket (Zeile "p2 eye plane", nur Zahlen) */
+                const int bc = !flash_blend ? 0 : (flash_src == 2u && flash_dst == 2u) ? 1 : 2;
+                s_p2e_draws++;
+                if (eye_clip) { s_p2e_clip[bc]++; }
+            }
+            if (g_cfg.p2rt_skip) { /* DIAG(W708): Draw-Klasse weglassen (Zuordnung von Bildfehlern) */
+                if ((eye_clip && (g_cfg.p2rt_skip & 1)) || (!eye_clip && flash_blend && (g_cfg.p2rt_skip & 2)) ||
+                    (!eye_clip && !flash_blend && (g_cfg.p2rt_skip & 4))) {
+                    g_rq_active = 0;
+                    return;
+                }
             }
             if (g_cfg.cam_diag > 0 && n > g_camd_best_n) { /* DIAG(CAMD,W269): WVP des groessten P2-RT-Draws */
                 memcpy(g_camd_best_m, vsh_mat, sizeof g_camd_best_m);
@@ -1592,7 +1602,6 @@ static void sb_im_submit_body(void)
             if (eye_clip && g_cfg.cam_diag > 0) { /* DIAG(CAMD,W269): P2-RT-Draws mit Ecke w <= 0 */
                 g_camd_fold_draws++;
                 g_camd_fold_verts += n;
-                if (eye_clip == 2 && g_cfg.eyeclip_diag <= 0) { eye_clip = 0; }
             }
             if (eye_clip && g_cfg.eyeclip_diag > 0) { /* DIAG(W224) */
                 static int ecd_n;
@@ -1608,11 +1617,9 @@ static void sb_im_submit_body(void)
                         if (cw <= 0.0f) { nneg++; }
                     }
                     ecd_n++;
-                    HLOG_W("EYECLIP f=%u fix=%d blend=%u src=%u dst=%u prim=%u n=%u neg=%u w=%.3f..%.3f vs=0x%X",
-                           g_present_no, eye_clip == 1, flash_blend, flash_src, flash_dst,
-                           g_im_prim, n, nneg, wmin, wmax, g_im_shader);
+                    HLOG_W("EYECLIP f=%u blend=%u src=%u dst=%u prim=%u n=%u neg=%u w=%.3f..%.3f vs=0x%X",
+                           g_present_no, flash_blend, flash_src, flash_dst, g_im_prim, n, nneg, wmin, wmax, g_im_shader);
                 }
-                if (eye_clip == 2) { eye_clip = 0; }
             }
             static float ip_twb[IM_VB_MAX]; /* W237: echte Clip-w (interp_hlerp / interp_eyediag) */
             /* W237: echte Clip-w fuer den homogenen Zwischenbild-Lerp (interp_hlerp) bzw. die Diagnose;
@@ -1627,17 +1634,16 @@ static void sb_im_submit_body(void)
                 float cz = x * vsh_mat[2][0] + y * vsh_mat[2][1] + z * vsh_mat[2][2] + w * vsh_mat[2][3] + vsh_zadd[2];
                 float cw = x * vsh_mat[3][0] + y * vsh_mat[3][1] + z * vsh_mat[3][2] + w * vsh_mat[3][3];
                 if (twr) { ip_twb[i] = cw; }
-                if (eye_clip) {
-                    pp[0] = cx * scx + ofx * cw;
-                    pp[1] = cy * scy + ofy * cw;
-                    pp[2] = (scz != 0.0f) ? cz : 0.0f;
-                    pp[3] = cw;
-                } else {
-                    float rw = vsh_rcc(cw);
-                    pp[0] = cx * scx * rw + ofx;
-                    pp[1] = cy * scy * rw + ofy;
-                    pp[2] = (scz != 0.0f) ? (cz * rw) : 0.0f; /* inverser Viewport: (pz-ofz)/scz */
-                    pp[3] = 1.0f;
+                {   /* W708: Schwanz nach render_p2eye.h (homogen bzw. vorzeitig /w, inverser Viewport (pz-ofz)/scz) */
+                    const float cc[4] = { cx, cy, cz, cw };
+                    p2eye_tail(cc, eye_clip, eye_clip ? 0.0f : vsh_rcc(cw), scx, scy, ofx, ofy, scz != 0.0f, pp);
+                    if (!eye_clip) { /* W708: Riesenkoordinaten nach vorzeitiger Division (w knapp > 0) */
+                        float mxy = fmaxf(fabsf(pp[0]), fabsf(pp[1]));
+                        if (mxy > 32768.0f) {
+                            s_p2e_huge_v++;
+                            if (mxy > s_p2e_huge_max) { s_p2e_huge_max = mxy; }
+                        }
+                    }
                 }
             }
             if (twr) { g_ip_tw = ip_twb; g_ip_tw_n = n; g_ip_tw_prim = g_im_prim; } /* W237 */

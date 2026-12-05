@@ -13,6 +13,7 @@
 #include "sb_origview.h"  /* W434: Einblendung */
 #include "music_box.h"    /* W601 BOOMBOX-OWN */
 #include "sb_stage.h"     /* W579 SB-ATMOS: stage_dir */
+#include "sb_discwait.h"  /* W714 DISC-WAIT */
 #include <aclapi.h>       /* W434: Selbsttest (Ordner sperren) */
 #include <sddl.h>
 #include <ctype.h>
@@ -786,7 +787,63 @@ int krnl_vfs_open(const char *image, char *err, unsigned cap)
     HLOG_I("ISO: Abbild '%s' geoeffnet (Partition @0x%llX, %u Eintraege, %u Verzeichnisse) - D: liest nur aus dem Abbild",
            image, (unsigned long long)iso_vfs_part_base(g_iso), iso_vfs_count(g_iso),
            iso_vfs_dir_count(g_iso));
+    { /* W714: still uebersprungene Tabellenteile = Abbild beschaedigt oder ungewoehnlich gebaut */
+        unsigned bo = 0, cy = 0, et = 0;
+        iso_vfs_anomalies(g_iso, &bo, &cy, &et);
+        if (bo || cy) {
+            HLOG_W("ISO: Verzeichnistabellen auffaellig (Verweise hinter das Tabellenende %u, Zyklen %u, leere Tabellen %u)"
+                   " - Teile des Abbilds fehlen, Abbild beschaedigt?", bo, cy, et);
+        } else if (et) {
+            HLOG_I("ISO: %u Verzeichnisse mit leerer Tabelle", et);
+        }
+    }
     return 0;
+}
+
+/* W714: Art des Spiellaufwerks fuer Berichte (ohne Pfad): "iso (partition @0x0, 1251 entries, ...)" / "folder". */
+void krnl_vfs_desc(char *out, unsigned cap)
+{
+    unsigned bo = 0, cy = 0, et = 0;
+    if (!out || !cap) return;
+    if (!g_iso) {
+        _snprintf_s(out, cap, _TRUNCATE, "folder (extracted game files)");
+        return;
+    }
+    iso_vfs_anomalies(g_iso, &bo, &cy, &et);
+    _snprintf_s(out, cap, _TRUNCATE,
+                "iso (partition @0x%llX, %u entries, %u directories, table anomalies %u/%u, empty tables %u)",
+                (unsigned long long)iso_vfs_part_base(g_iso), iso_vfs_count(g_iso), iso_vfs_dir_count(g_iso), bo,
+                cy, et);
+}
+
+/* W714 DISC-WAIT: Fehlversuch auf D: (Datei/Ordner nicht da) zaehlen. Beim SB_DW_MIN-ten gleichen Versuch in Folge
+ * eine Warnung (das Spiel wartet endlos darauf, siehe sb_discwait.h), im ISO-Modus mit der Eintragszahl des
+ * Elternordners. Rueckgabe 1 = die FILE-open-Zeile dieses Versuchs schreiben (1., 10., 100., ...); own_log = 0: der
+ * Aufrufer drosselt selbst (LoC-Ordner-Modus, W275 LOCFILE), dann keine eigene "fehlt weiter"-Zeile. */
+static int disc_fail_note(const char *drel, int own_log)
+{
+    unsigned n = sb_dw_fail(drel, GetTickCount64());
+    if (n == SB_DW_MIN) {
+        char extra[200] = "";
+        if (g_iso) {
+            char par[1024];
+            char *s;
+            int pi;
+            strcpy_s(par, sizeof par, drel);
+            s = strrchr(par, '\\');
+            if (s) { *s = '\0'; } else { par[0] = '\0'; }
+            pi = iso_vfs_lookup(g_iso, par, NULL);
+            if (pi >= 0) {
+                _snprintf_s(extra, sizeof extra, _TRUNCATE, ", Ordner '%s' hat im Abbild %u Eintraege", par,
+                            iso_vfs_child_count(g_iso, pi));
+            }
+        }
+        HLOG_W("DISC: das Spiel wartet auf eine Datei, die im Spielabbild (D:) fehlt: '%s' (%u Versuche in Folge%s)"
+               " - Abbild unvollstaendig oder beschaedigt?", drel, n, extra);
+    } else if (own_log && n > 1 && sb_dw_log_this(n)) {
+        HLOG_I("DISC: '%s' (D:) fehlt weiter (%u Versuche in Folge)", drel, n);
+    }
+    return sb_dw_log_this(n);
 }
 
 int krnl_vfs_active(void)
@@ -1098,11 +1155,14 @@ static u32 vfs_open(const char *host, const char *drel, u32 access, u32 disp,
     }
     if (node < 0) {
         DWORD e = po ? ERROR_FILE_NOT_FOUND : ERROR_PATH_NOT_FOUND;
-        HLOG_I("FILE open '%s' (disp=%u opt=0x%X) -> FEHLER %lu", host, disp,
-               options, e);
+        if (disc_fail_note(drel, 1)) { /* W714: Wiederholungen gedrosselt */
+            HLOG_I("FILE open '%s' (disp=%u opt=0x%X) -> FEHLER %lu", host, disp,
+                   options, e);
+        }
         replay_note_file(host);
         return winerr_to_status(e);
     }
+    sb_dw_ok();
     xh = ht_alloc(HT_FILE, NULL);
     if (!xh) {
         return X_STATUS_NO_MEMORY;
@@ -1452,7 +1512,10 @@ static u32 open_by_attrs(u32 pAttr, u32 access, u32 share, u32 disp, u32 options
     u32 xh;
     unsigned char *stale = NULL; /* W63 FATXSTALE */
     u32 stale_len = 0;
+    char drel[1024];             /* Pfad relativ zu D: (nur wenn is_d) */
+    int is_d = 0;
 
+    drel[0] = '\0';
     if (!pAttr) {
         return X_STATUS_OBJECT_NAME_INVALID;
     }
@@ -1477,8 +1540,6 @@ static u32 open_by_attrs(u32 pAttr, u32 access, u32 share, u32 disp, u32 options
         if (nrd < 4) { nrd++; HLOG_W("NtCreateFile: RootDirectory=0x%X wird ignoriert", oa->root_directory); }
     }
     {
-        char drel[1024];
-        int is_d = 0;
         if (xb_path_to_host_ex(as->buffer, as->length, host, sizeof host, drel,
                                sizeof drel, &is_d) != 0) {
             return X_STATUS_OBJECT_NAME_INVALID;
@@ -1604,9 +1665,17 @@ resolved:
                    options, (unsigned long)e);
         }
         if (stale) { free(stale); stale = NULL; }
-        if (!g_sba_loc || loc_open_fail_log(host)) { /* W275: LoC drosselt Wiederholungen */
-            HLOG_I("FILE open '%s' (disp=%u opt=0x%X) -> FEHLER %lu", host, disp,
-                   options, e);
+        {
+            /* W714 DISC-WAIT: fehlende Datei auf D: (lesend) zaehlen und Wiederholungen drosseln; LoC drosselt im
+             * Ordner-Modus weiter selbst (W275 LOCFILE, auch Z:/HDD). */
+            int dmiss = is_d && disp == X_FILE_OPEN && !(want & GENERIC_WRITE) &&
+                        (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND);
+            int show = dmiss ? disc_fail_note(drel, !g_sba_loc) : 1;
+            if (g_sba_loc) show = loc_open_fail_log(host);
+            if (show) {
+                HLOG_I("FILE open '%s' (disp=%u opt=0x%X) -> FEHLER %lu", host, disp,
+                       options, e);
+            }
         }
         {   /* A4: auch fehlgeschlagene Opens sind Spielzustand (mslog00.sav) */
             extern void replay_note_file(const char *path);
@@ -1615,6 +1684,9 @@ resolved:
         return winerr_to_status(e);
     }
 opened:
+    if (is_d) {
+        sb_dw_ok(); /* W714: Datei auf D: geoeffnet - das Spiel wartet auf nichts */
+    }
     xh = ht_alloc(HT_FILE, h);
     if (!xh) {
         CloseHandle(h);

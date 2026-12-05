@@ -7,6 +7,9 @@
 #include "render_vsh.h" /* W518 ISSUE111: rqv_ui2d */
 #include "render_vsh_zadd.h" /* W563 LOC-LIGHTS: z-Versatz cK.xxxx */
 #include "render_interp_grain.h" /* W678 MONFX-GRAIN: b0-Korn-Felder */
+#include "sb_gpudiag.h" /* W707 */
+#include "sb_mstone.h" /* W713: Meilenstein shader */
+#include "sb_compat.h" /* W713: Ergebnis der Compiler-Probe */
 
 /* ---------- M2b-Geometriepfad (IM -> D3D11) ---------- */
 /* Fixed-Function-Ersatz: Spiel nutzt Vertex-Shader-PROGRAMME (kein FVF).
@@ -77,6 +80,7 @@ int sb_im_compile(const char *src, const char *target, ID3DBlob **out)
 /* W371 LOC-PERF: wie sb_im_compile, aber mit waehlbaren D3DCompile-Flags (schneller Erstweg render_shade.c). */
 int sb_im_compile_flags(const char *src, const char *target, unsigned flags, ID3DBlob **out)
 {
+    sb_gpudiag_shader(); /* W707: letzte Shader-Uebersetzung (Geraeteverlust-Bericht) */
     HMODULE dc;
     fn_d3dcompile comp;
     ID3DBlob *code = NULL, *err = NULL;
@@ -126,6 +130,9 @@ void sb_im_init(void)
     sb_im_ps_source();
     if (!sb_im_compile(kIM_VS, "vs_4_0", &vsb) ||
         !sb_im_compile(g_ps_src, "ps_4_0", &psb)) {
+        if (sb_compat_global()->dcomp == SB_CS_OK) { /* W713: Probe war gut, der Grund-Shader nicht (E_FAIL); sonst bleibt der Code der Probe */
+            sb_ms_mark(SB_MS_SHADER, SB_MSS_FAIL, 0x80004005u);
+        }
         ExitProcess(7);
     }
     hr = ID3D11Device_CreateVertexShader(g_dev,

@@ -369,6 +369,8 @@ void tl_rx_sbt(loctun *t, const uint8_t *pkt, int plen, const struct sockaddr_in
         InterlockedIncrement(&t->st.e2e_bad);
         return;
     }
+    if (L->up && L->last_rx > 0.0 && now - L->last_rx >= (double)LNQ_OUT_MS) tl_lq_outage(t, now - L->last_rx, now); /* W707 */
+    if (L->up && L->last_rx > 0.0 && now - L->last_rx >= 250.0) InterlockedIncrement(&L->rx_gaps); /* W726: Leitung kurz still */
     L->last_rx = now;
     InterlockedIncrement(&L->s_rx);
     InterlockedIncrement(&t->st.pkt_rx);

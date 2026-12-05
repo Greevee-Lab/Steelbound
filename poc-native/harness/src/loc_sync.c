@@ -61,6 +61,39 @@ static struct { LONG at; int vk, len; } s_rt[LS_RT_MAX];
 static int s_rt_n, s_rt_cur;
 static struct { LONG next, period, at; int vk, len; } s_rp[LS_RP_MAX]; /* W375: at = Start (neue Mission) */
 static u32 s_ls_missions; /* W375: Missionswechsel im selben Prozess (Zaehler/Hash/Testtasten neu) */
+/* W709 TEST loc_replay_ticklen: gehaltene Testtasten mit Ende in Lockstep-Rahmen (das Spiel zeichnet bei Rollbacks/Stau mehr
+ * Bilder als Ticks - Laengen in Bildern machten die Folge je Lauf verschieden) */
+#define LS_TH_MAX 64
+static struct { int slot, vk; LONG until; } s_th[LS_TH_MAX];
+static int s_th_n;
+static void ls_rt_press(int vk, int len, LONG n)
+{
+    int slot;
+    if (!g_cfg.loc_replay_ticklen) {
+        replay_inject(vk, len);
+        return;
+    }
+    slot = replay_inject(vk, 1 << 30);
+    if (slot < 0) return;
+    if (s_th_n < LS_TH_MAX) {
+        s_th[s_th_n].slot = slot; s_th[s_th_n].vk = vk; s_th[s_th_n].until = n + len;
+        s_th_n++;
+    } else {
+        replay_end(slot, vk);
+    }
+}
+static void ls_rt_release(LONG n, int all)
+{
+    int i = 0;
+    while (i < s_th_n) {
+        if (all || s_th[i].until <= n) {
+            replay_end(s_th[i].slot, s_th[i].vk);
+            s_th[i] = s_th[--s_th_n];
+        } else {
+            i++;
+        }
+    }
+}
 static int s_rp_n;
 
 static void ls_rt_parse(const char *p)
@@ -466,6 +499,7 @@ static void __cdecl ls_record(void)
         s_rt_cur = 0;
         for (i = 0; i < s_rp_n; i++) s_rp[i].next = s_rp[i].at;
         s_desync_logged = 0;
+        ls_rt_release(0, 1); /* W709 */
     }
     n = InterlockedIncrement(&s_frames);
     nl_record(delay); /* W322 */
@@ -480,15 +514,16 @@ static void __cdecl ls_record(void)
     }
     if (!s_ext) s_hash = fnv_u32(fnv_u32(s_hash, acc), tick);
     s_last_tick = tick;
+    ls_rt_release(n, 0); /* W709: Ende in Rahmen (loc_replay_ticklen) */
     while (s_rt_cur < s_rt_n && s_rt[s_rt_cur].at <= n) { /* Testtasten am Lockstep-Rahmen */
-        replay_inject(s_rt[s_rt_cur].vk, s_rt[s_rt_cur].len);
+        ls_rt_press(s_rt[s_rt_cur].vk, s_rt[s_rt_cur].len, n);
         s_rt_cur++;
     }
     {
         int i;
         for (i = 0; i < s_rp_n; i++) { /* W336: wiederholte Testtasten */
             if (s_rp[i].next <= n) {
-                replay_inject(s_rp[i].vk, s_rp[i].len);
+                ls_rt_press(s_rp[i].vk, s_rp[i].len, n);
                 s_rp[i].next += s_rp[i].period * (1 + (n - s_rp[i].next) / s_rp[i].period);
             }
         }

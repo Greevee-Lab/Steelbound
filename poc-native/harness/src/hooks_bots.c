@@ -109,6 +109,12 @@ static void replay_parse(void)
  *     (rechtes Pedal), bis Distanz < R; danach Gas los + Bremse. Drehsinn
  *     des Hebels wird an der Rumpf-Gierung [0x3521C0] selbst kalibriert.
  *     IDX=0 = aus. Log: DRIVETO-Zeilen alle 100 Frames.
+ *   drivexz:R,G[,AX,AY[,VY,VP]]:X,Z/X,Z/..[+N] W708 Fahr-Bot auf Wegpunkte in Welt-
+ *     koordinaten (Entity +0x0C/+0x14, hoechstens 16): wie driveto, naechster
+ *     Punkt ab Distanz < R, am letzten Punkt Bremse; AX/AY = Zielhebel fest
+ *     (0..255, 128 = Mitte), VY/VP = Ziel-Blick Gier/Nick in Milliradiant
+ *     ([0x35212C]/[0x355F04], Sight-Change-Stick als P-Regler, der Stick ist
+ *     ein Geschwindigkeitsgeber). Log DRIVETO ... wp=i/n arm=.. view=...
  * Ein ausgeloester Schritt haengt einen Slot an g_replay an (gleiche
  * Tastenlogik wie replay=). Datei-Ereignisse via replay_note_file(). */
 /* A1: 128 = vollstaendiges Standard-Replay (101 Schritte) passt; wie g_replay.
@@ -120,6 +126,17 @@ static float g_aimat_range = 1e9f;
 u32 g_drive_idx; /* W63: driveto-Fahr-Bot (0 = aus) */
 static float g_drive_r = 100.0f; /* W63: Zieldistanz */
 static uint8_t g_drive_gear = 10; /* W63: Gang beim Fahren (9..13 = 1..5) */
+/* W708: drivexz-Wegpunkte (Weltkoordinaten x/z, g_drive_idx = DRIVE_WP); Weiterschalten bei Distanz < g_drive_r,
+ * am letzten Punkt Bremse wie driveto. */
+#define DRIVE_WP 997u
+#define DRIVE_WP_MAX 16
+static float g_drive_wp[DRIVE_WP_MAX][2];
+static int g_drive_wpn, g_drive_wpi;
+static float g_wp_pool[4 * DRIVE_WP_MAX][2]; /* Wegpunkte aller drivexz-Schritte (Schritt: vk = Start, len = Anzahl) */
+static int g_wp_pool_n;
+static u32 g_drive_cur; /* aktuelles Ziel (Entity bzw. DRIVE_WP + Wegpunkt) */
+static int g_drive_aim, g_drive_ax, g_drive_ay; /* W708: Zielhebel waehrend drivexz fest (0..255, 128 = Mitte) */
+static int g_drive_sight, g_drive_sx, g_drive_sy; /* W708: Ziel-Blick Gier/Nick in Milliradiant (Sight-Stick geregelt) */
 enum { STEP_FRAMES, STEP_FILE, STEP_MEM, STEP_POKE, STEP_MEMALL, STEP_EPOKE, STEP_AIMAT, STEP_DRIVE, STEP_REL };
 static struct {
     int kind, delay, vk, len;
@@ -163,7 +180,7 @@ static void replay_steps_parse(void)
     if (g_nsteps >= 0) return;
     g_nsteps = 0;
     while (*p && g_nsteps < STEP_MAX) {
-        char tok[160];
+        char tok[320]; /* W708: drivexz mit bis zu 16 Wegpunkten */
         unsigned n = 0;
         char *gt, *plus;
         while (*p == ' ' || *p == ';') p++;
@@ -171,7 +188,7 @@ static void replay_steps_parse(void)
         while (*p && *p != ';' && n < sizeof tok - 1) tok[n++] = *p++;
         tok[n] = 0;
         gt = strchr(tok, '>');
-        if (!gt && strncmp(tok, "poke:", 5) != 0 && strncmp(tok, "epoke:", 6) != 0 && strncmp(tok, "aimat:", 6) != 0 && strncmp(tok, "aimfire:", 8) != 0 && strncmp(tok, "driveto:", 8) != 0 && strncmp(tok, "rel:", 4) != 0) { HLOG_W("REPLAY-STEP ohne '>': %s", tok); continue; }
+        if (!gt && strncmp(tok, "poke:", 5) != 0 && strncmp(tok, "epoke:", 6) != 0 && strncmp(tok, "aimat:", 6) != 0 && strncmp(tok, "aimfire:", 8) != 0 && strncmp(tok, "driveto:", 8) != 0 && strncmp(tok, "drivexz:", 8) != 0 && strncmp(tok, "rel:", 4) != 0) { HLOG_W("REPLAY-STEP ohne '>': %s", tok); continue; }
         if (gt) *gt = 0; /* A11c: poke ohne '>' laesst tok ganz */
         g_steps[g_nsteps].vk = gt ? atoi(gt + 1) : 0;
         { const char *c = gt ? strchr(gt + 1, ',') : NULL;
@@ -258,6 +275,45 @@ static void replay_steps_parse(void)
             g_steps[g_nsteps].addr = strtoul(tok + 8, NULL, 0);
             g_steps[g_nsteps].val = c1 ? strtoul(c1 + 1, NULL, 0) : 100u;
             g_steps[g_nsteps].eoff = c2 ? strtoul(c2 + 1, NULL, 0) : 10u;
+        } else if (strncmp(tok, "drivexz:", 8) == 0) {
+            /* W708: drivexz:R,G:X,Z/X,Z/.. (Fahr-Bot auf Wegpunkte, Weltkoordinaten). */
+            char *q = strchr(tok + 8, ':');
+            char *c1 = strchr(tok + 8, ',');
+            g_steps[g_nsteps].kind = STEP_DRIVE;
+            g_steps[g_nsteps].addr = DRIVE_WP;
+            g_steps[g_nsteps].val = strtoul(tok + 8, NULL, 0);
+            g_steps[g_nsteps].eoff = (c1 && (!q || c1 < q)) ? strtoul(c1 + 1, NULL, 0) : 10u;
+            g_steps[g_nsteps].addrs[2] = 0; /* Zielhebel frei */
+            if (c1 && (!q || c1 < q)) {
+                char *c2 = strchr(c1 + 1, ','), *c3 = c2 ? strchr(c2 + 1, ',') : NULL;
+                if (c2 && c3 && (!q || c3 < q)) {
+                    g_steps[g_nsteps].addrs[0] = strtoul(c2 + 1, NULL, 0);
+                    g_steps[g_nsteps].addrs[1] = strtoul(c3 + 1, NULL, 0);
+                    g_steps[g_nsteps].addrs[2] = 1;
+                    {   char *c4 = strchr(c3 + 1, ','), *c5 = c4 ? strchr(c4 + 1, ',') : NULL;
+                        g_steps[g_nsteps].addrs[3] = 0;
+                        if (c4 && c5 && (!q || c5 < q)) {
+                            g_steps[g_nsteps].addrs[3] = 1;
+                            g_steps[g_nsteps].addrs[4] = (u32)strtol(c4 + 1, NULL, 0);
+                            g_steps[g_nsteps].addrs[5] = (u32)strtol(c5 + 1, NULL, 0);
+                        }
+                    }
+                }
+            }
+            g_steps[g_nsteps].vk = g_wp_pool_n;
+            g_steps[g_nsteps].len = 0;
+            while (q && g_wp_pool_n < 4 * DRIVE_WP_MAX && g_steps[g_nsteps].len < DRIVE_WP_MAX) {
+                char *e;
+                float x = (float)strtod(q + 1, &e), z;
+                if (e == q + 1 || *e != ',') break;
+                z = (float)strtod(e + 1, &q);
+                g_wp_pool[g_wp_pool_n][0] = x;
+                g_wp_pool[g_wp_pool_n][1] = z;
+                g_wp_pool_n++;
+                g_steps[g_nsteps].len++;
+                if (*q != '/') break;
+            }
+            if (!g_steps[g_nsteps].len) { HLOG_W("REPLAY-STEP drivexz ohne Wegpunkte: %s", tok); continue; }
         } else if (tok[0] == 'f') {
             g_steps[g_nsteps].kind = STEP_FRAMES;
         } else {
@@ -488,6 +544,22 @@ void replay_steps_tick(void)
         if (g_steps[s].kind == STEP_DRIVE) {
             g_drive_idx = g_steps[s].addr;
             g_drive_r = (float)g_steps[s].val;
+            if (g_drive_idx == DRIVE_WP) { /* W708: Wegpunkte des Schritts aktivieren */
+                int k;
+                g_drive_wpn = g_steps[s].len;
+                for (k = 0; k < g_drive_wpn; k++) {
+                    g_drive_wp[k][0] = g_wp_pool[g_steps[s].vk + k][0];
+                    g_drive_wp[k][1] = g_wp_pool[g_steps[s].vk + k][1];
+                }
+                g_drive_wpi = 0;
+                g_drive_cur = 0;
+                g_drive_aim = (int)g_steps[s].addrs[2];
+                g_drive_ax = (int)(g_steps[s].addrs[0] & 0xFFu);
+                g_drive_ay = (int)(g_steps[s].addrs[1] & 0xFFu);
+                g_drive_sight = g_drive_aim && g_steps[s].addrs[3];
+                g_drive_sx = (int)g_steps[s].addrs[4];
+                g_drive_sy = (int)g_steps[s].addrs[5];
+            }
             g_drive_gear = (uint8_t)((g_steps[s].eoff >= 7u && g_steps[s].eoff <= 13u) ? g_steps[s].eoff : 10u);
             HLOG_I("REPLAY-DRIVETO %d/%d: Fahr-Bot -> Entity %u bis %.0f (Gang %u) bei Frame %u",
                    s + 1, g_nsteps, g_drive_idx, (double)g_drive_r, g_drive_gear, g_frames);
@@ -555,7 +627,7 @@ void replay_steps_tick(void)
 
 /* W297 LOC-MISSION (Test): Slot ab dem aktuellen Frame anhaengen - fuer Tastenfolgen, die an
  * den LoC-Lockstep-Rahmen statt an Bildzaehler gekoppelt sind (loc_sync.c, loc_replay_tick). */
-void replay_inject(int vk, int len)
+int replay_inject(int vk, int len)
 {
     int i;
     replay_parse();
@@ -570,7 +642,7 @@ void replay_inject(int vk, int len)
             g_replay[i].vk = vk;
             g_replay[i].len = len;
             g_replay[i].logged = 0;
-            return;
+            return i;
         }
     }
     if (g_replay_n < REPLAY_MAX) {
@@ -578,7 +650,7 @@ void replay_inject(int vk, int len)
         g_replay[g_replay_n].vk = vk;
         g_replay[g_replay_n].len = len;
         g_replay[g_replay_n].logged = 0;
-        g_replay_n++;
+        return g_replay_n++;
     } else {
         static int warned;
         if (!warned) {
@@ -586,6 +658,15 @@ void replay_inject(int vk, int len)
             HLOG_W("XIN replay: alle %d Slots belegt - Testtaste %d verworfen", REPLAY_MAX, vk);
         }
     }
+    return -1;
+}
+
+/* W709 TEST: Slot i (Taste vk, von replay_inject) jetzt loslassen - Tastenlaenge in Lockstep-Rahmen statt Bildern. */
+void replay_end(int i, int vk)
+{
+    if (i < 0 || i >= g_replay_n || g_replay[i].vk != vk) return;
+    if (g_replay[i].start <= (int)g_frames && (int)g_frames < g_replay[i].start + g_replay[i].len)
+        g_replay[i].len = (int)g_frames - g_replay[i].start;
 }
 
 /* W375: alle gerade gehaltenen Slots beenden (LoC-Testfolgen beim Missionsende: Kippschalter der Missionsfolge
@@ -996,7 +1077,7 @@ void aimat_apply(sbc_in_t *s)
  * Selbstkalibrierung (|Hebel| >= 40 ueber 30 Frames, Gierung muss in
  * Hebelrichtung laufen, sonst einmal umdrehen). Gas nur bei |d| < 0.5,
  * sonst Drehen im Stand. Ab Distanz < R: Gas los, Bremse (mittleres Pedal). */
-static u32 g_drive_cur, g_drive_logf, g_drive_calf;
+static u32 g_drive_logf, g_drive_calf;
 static int g_drive_sign = 1, g_drive_cal; /* 0 = offen, 1 = bestaetigt */
 static float g_drive_hy0;
 static int g_drive_reached;
@@ -1028,18 +1109,50 @@ void drive_apply(sbc_in_t *s)
             idx = campaign_target(tab, n, mx, mz);
             if (!idx) return;
         }
-        if (idx >= n) return;
-        if (idx != g_drive_cur) {
-            g_drive_cur = idx;
-            g_drive_reached = 0;
-            HLOG_I("DRIVETO Ziel -> %u bei f=%u", idx, g_frames);
+        if (idx == DRIVE_WP && g_drive_aim) { /* W708: Zielhebel fest (Blick wie im Tester-Paket) */
+            s->aiming_x = (uint8_t)g_drive_ax;
+            s->aiming_y = (uint8_t)g_drive_ay;
+            if (g_drive_sight) {
+                /* Sight-Stick = Geschwindigkeit (W708 g0/g1: sx < 0 -> Gier steigt, sy < 0 -> Nick sinkt) */
+                float ey = 0.001f * (float)g_drive_sx - aimat_rdf(SBA(0x35212Cu), 0);
+                float ep = 0.001f * (float)g_drive_sy - aimat_rdf(SBA(0x355F04u), 0);
+                float vx = (ey > 0.005f || ey < -0.005f) ? -600.0f * ey : 0.0f;
+                float vy = (ep > 0.005f || ep < -0.005f) ? 600.0f * ep : 0.0f;
+                s->sight_x = (int8_t)(vx < -127.0f ? -127 : vx > 127.0f ? 127 : (int)vx);
+                s->sight_y = (int8_t)(vy < -127.0f ? -127 : vy > 127.0f ? 127 : (int)vy);
+            }
         }
-        eb = tab + idx * 0x5Cu;
-        if (*(volatile uint16_t *)(uintptr_t)eb == 0) return; /* Ziel tot */
-        tx = *(volatile float *)(uintptr_t)(eb + 0x0C);
-        tz = *(volatile float *)(uintptr_t)(eb + 0x14);
-        dx = tx - mx; dz = tz - mz;
-        dist = sqrtf(dx * dx + dz * dz);
+        if (idx == DRIVE_WP) {
+            /* W708: Wegpunkte; naechster Punkt ab Distanz < R, letzter Punkt = Ziel mit Bremse. */
+            if (g_drive_wpn <= 0) return;
+            for (;;) {
+                tx = g_drive_wp[g_drive_wpi][0];
+                tz = g_drive_wp[g_drive_wpi][1];
+                dx = tx - mx; dz = tz - mz;
+                dist = sqrtf(dx * dx + dz * dz);
+                if (dist >= g_drive_r || g_drive_wpi + 1 >= g_drive_wpn) break;
+                g_drive_wpi++;
+            }
+            if (DRIVE_WP + (u32)g_drive_wpi * 0x10000u != g_drive_cur) {
+                g_drive_cur = DRIVE_WP + (u32)g_drive_wpi * 0x10000u;
+                g_drive_reached = 0;
+                HLOG_I("DRIVETO Wegpunkt %d/%d -> %.1f,%.1f bei f=%u pos=%.1f,%.1f", g_drive_wpi + 1, g_drive_wpn,
+                       tx, tz, g_frames, mx, mz);
+            }
+        } else {
+            if (idx >= n) return;
+            if (idx != g_drive_cur) {
+                g_drive_cur = idx;
+                g_drive_reached = 0;
+                HLOG_I("DRIVETO Ziel -> %u bei f=%u", idx, g_frames);
+            }
+            eb = tab + idx * 0x5Cu;
+            if (*(volatile uint16_t *)(uintptr_t)eb == 0) return; /* Ziel tot */
+            tx = *(volatile float *)(uintptr_t)(eb + 0x0C);
+            tz = *(volatile float *)(uintptr_t)(eb + 0x14);
+            dx = tx - mx; dz = tz - mz;
+            dist = sqrtf(dx * dx + dz * dz);
+        }
         d = (float)atan2((double)dx, (double)dz) - hy;
         while (d > 3.14159265f) d -= 6.2831853f;
         while (d < -3.14159265f) d += 6.2831853f;
@@ -1136,9 +1249,13 @@ void drive_apply(sbc_in_t *s)
         }
         if (g_frames - g_drive_logf >= 100u) {
             g_drive_logf = g_frames;
-            HLOG_I("DRIVETO f=%u ziel=%u dist=%.1f d=%.3f hy=%.3f pos=%.1f,%.1f,%.1f rot=%d gang=%u gas=%d",
+            HLOG_I("DRIVETO f=%u ziel=%u dist=%.1f d=%.3f hy=%.3f pos=%.1f,%.1f,%.1f rot=%d gang=%u gas=%d wp=%d/%d "
+                   "arm=%.3f/%.3f view=%.3f/%.3f",
                    g_frames, idx, dist, d, hy, mx, *(volatile float *)(uintptr_t)(ob + 0x10), mz,
-                   rv, g_drive_gear, gas);
+                   rv, g_drive_gear, gas, idx == DRIVE_WP ? g_drive_wpi + 1 : 0, idx == DRIVE_WP ? g_drive_wpn : 0,
+                   /* W708: Arm/Sicht wie die F11-Zeile aim (W550) */
+                   aimat_rdf(SBA(0x356D08u), 0), aimat_rdf(SBA(0x3521BCu), 0), aimat_rdf(SBA(0x35212Cu), 0),
+                   aimat_rdf(SBA(0x355F04u), 0));
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }

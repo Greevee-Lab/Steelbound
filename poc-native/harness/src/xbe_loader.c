@@ -248,6 +248,8 @@ void xbe_swap_headers(xbe_image_t *img, int to_loader)
 
 static volatile LONG g_hdr_hybrid_on;
 
+static uint32_t g_hdr_dirs_cleared; /* W713: geleerte Verzeichnisse der PE-Kopie (Bitmaske nach Index) */
+
 int xbe_hdr_hybrid_active(void)
 {
     return g_hdr_hybrid_on != 0;
@@ -311,6 +313,33 @@ int xbe_hdr_hybrid(xbe_image_t *img)
     memcpy(&dllch, b + off + 24u + 70u, 2);
     dllch = (uint16_t)(dllch & ~0x0400u);
     memcpy(b + off + 24u + 70u, &dllch, 2);
+    { /* W713 PROTON-DIAG (Live-Befund GE-Proton: Schreibzugriff auf 0xFFFFFFFF in Wine-Code nach dem Tausch, nach
+       * WINE_UPSCALER_REPLACE): die PE-Kopie ist der unveraenderte Kopf von sb_ldr.exe. Seine Verzeichnisse Import,
+       * IAT und Debug zeigen auf 0x12000-0x12238 - dort liegen jetzt XBE-Bytes. Wer danach die Importe des
+       * Hauptmoduls durchgeht (Wine/Proton-Anpassungen, Werkzeuge), liest Muell und schreibt ueber falsche Thunks.
+       * Saubere Sicht: jedes Verzeichnis, das in den vom XBE belegten Bereich zeigt, wird geleert (gilt fuer Windows
+       * und Wine gleich; die Importe sind beim Tausch laengst gebunden, Ressourcen hinter dem XBE bleiben). */
+        uint32_t xbe_end = img->base + img->size_image, ndir, d, cleared = 0;
+        uint8_t *opt = b + off + 24u;
+        for (i = 0; i < img->n_sections; i++) {
+            uint32_t e = img->sections[i].vaddr + img->sections[i].vsize;
+            if (e > xbe_end) xbe_end = e;
+        }
+        memcpy(&ndir, opt + 92u, 4);
+        if (ndir > 16u) ndir = 16u;
+        for (d = 0; d < ndir && 96u + 8u * d + 8u <= opt_size; d++) {
+            uint32_t rva, sz, va;
+            memcpy(&rva, opt + 96u + 8u * d, 4);
+            memcpy(&sz, opt + 96u + 8u * d + 4u, 4);
+            if (!rva && !sz) continue;
+            va = img->base + rva;
+            if (d == 4u || (va < xbe_end && va + sz > img->base)) { /* 4 = Security: Dateioffset, nie im Speicher */
+                memset(opt + 96u + 8u * d, 0, 8);
+                cleared |= 1u << d;
+            }
+        }
+        g_hdr_dirs_cleared = cleared;
+    }
     memcpy(save_mz, b, 2);
     memcpy(save_lf, b + 0x3C, 4);
     b[0] = 'M';
@@ -339,6 +368,8 @@ int xbe_hdr_hybrid(xbe_image_t *img)
            off, nt_size, img->base + off + nt_size, img->size_headers,
            save_mz[0], save_mz[1], save_lf[0], save_lf[1], save_lf[2], save_lf[3],
            (unsigned)dllch);
+    HLOG_I("HDRSWAP hybrid: PE-Verzeichnisse im XBE-Bereich geleert (Maske 0x%X, Bit 1 Import, 2 Ressourcen, 6 Debug, "
+           "12 IAT; W713 - Wine/Proton liest sonst XBE-Bytes als Importe)", g_hdr_dirs_cleared);
     return 0;
 }
 

@@ -35,22 +35,13 @@ ID3D11RenderTargetView *la_world_rtv(const ip_list_t *L, unsigned *split)
     *split = 0;
     return NULL;
 }
+/* Weltkamera der Liste: haeufigste mvp der 3D-Draws im Weltziel vor dessen Kopie (W693: dieselbe Zaehlung wie das
+ * Kamera-Modell, ic_major_of, ohne Tabellengrenze). */
 static int la_cam_of(const ip_list_t *L, float cam[16], unsigned *cnt, unsigned *split)
 {
-    enum { NC = 64 };
-    unsigned cidx[NC], cn[NC], nc = 0, i, k, best = 0, sp = L->nops;
+    unsigned sp = L->nops;
     ID3D11RenderTargetView *wt = la_world_rtv(L, &sp);
-    if (!wt) { return 0; }
-    for (i = 0; i < sp; i++) {
-        const ip_op_t *o = &L->ops[i];
-        if (o->kind != IP_DRAW || o->rtv != wt || o->nv < 3u || !o->cls) { continue; }
-        for (k = 0; k < nc; k++) { if (memcmp(L->ops[cidx[k]].mvp, o->mvp, 64) == 0) { cn[k]++; break; } }
-        if (k == nc && nc < NC) { cidx[nc] = i; cn[nc] = 1; nc++; }
-    }
-    if (!nc) { return 0; }
-    for (k = 1; k < nc; k++) { if (cn[k] > cn[best]) { best = k; } }
-    memcpy(cam, L->ops[cidx[best]].mvp, 64);
-    *cnt = cn[best];
+    if (!wt || !ic_major_of(L, (const void *)wt, sp, cam, cnt)) { return 0; }
     *split = sp;
     return 1;
 }
@@ -320,6 +311,34 @@ static int ls_st_find(int b, unsigned sig, unsigned nv, const float w[12])
     }
     return 0;
 }
+/* W709: in der Vorliste vorhanden (beliebige Weltmatrix)? */
+static int ls_st_has(int b, unsigned sig, unsigned nv)
+{
+    int k;
+    for (k = ls_st_head[b][sig & 255u]; k >= 0; k = ls_st[b][k].next) {
+        if (ls_st[b][k].sig == sig && ls_st[b][k].nv == nv) { return 1; }
+    }
+    return 0;
+}
+/* W709 (#156): Teile eines VT, die schon einmal MIT ihm bewegt wurden (Weltmatrix gegen die Vorliste geaendert, waehrend der VT
+ * sich bewegt hat). Sie bleiben Teil des VT, auch wenn ihre Matrix einmal ruht (Fuss im Stand, Teil, das das Spiel in diesem Tick
+ * nicht neu gesetzt hat) - sonst fielen sie unter "ortsfest" (W645), bekaemen in dieser Liste keinen Versatz und zitterten gegen
+ * den Rumpf. Ortsfeste Welt bewegt sich nie mit einem VT und wird so nie aufgenommen. Je VT bis LS_VPN Signaturen. */
+#define LS_VPN 256u
+static struct { unsigned sig, nv; } ls_vp[LS_MAXV][LS_VPN];
+static unsigned ls_vp_n[LS_MAXV], ls_vp_keep;
+static uint32_t ls_vp_gt;
+static int ls_vp_find(int j, unsigned sig, unsigned nv)
+{
+    unsigned k;
+    for (k = 0; k < ls_vp_n[j]; k++) { if (ls_vp[j][k].sig == sig && ls_vp[j][k].nv == nv) { return 1; } }
+    return 0;
+}
+static void ls_vp_add(int j, unsigned sig, unsigned nv)
+{
+    if (ls_vp_n[j] >= LS_VPN || ls_vp_find(j, sig, nv)) { return; }
+    ls_vp[j][ls_vp_n[j]].sig = sig; ls_vp[j][ls_vp_n[j]].nv = nv; ls_vp_n[j]++;
+}
 static void ls_st_add(int b, unsigned sig, unsigned nv, const float w[12], int world)
 {
     ls_st_t *e;
@@ -362,8 +381,9 @@ void li_smooth_apply(ip_list_t *L)
     if (!apply && wlag) { /* DIAG(W412): auch ohne Versatz Klassen und Kamera messen (Gegenprobe) */
         if (!loc_smooth_peek(&pb)) { memset(&pb, 0, sizeof pb); pb.own = -1; }
     } else if (!apply) {
-        if (!(diag || meas) || !loc_smooth_peek(&pb)) { return; }
-        if (!meas && ((++s_dl % 200u) != 0u || s_dn >= 12u)) { return; } /* DIAG-Zensus: jede 200. Liste, hoechstens 12 */
+        const int rbo = (g_cfg.loc_hud_diag & 256) != 0; /* DIAG(W709): Zuordnung auch ohne Versatz (Messbank rbobj) */
+        if (!(diag || meas || rbo) || !loc_smooth_peek(&pb)) { return; }
+        if (!meas && !rbo && ((++s_dl % 200u) != 0u || s_dn >= 12u)) { return; } /* DIAG-Zensus: jede 200. Liste, hoechstens 12 */
         if (meas && diag && ((++s_dl % 200u) != 0u || s_dn >= 12u)) { diag = 0; }
     }
     memset(scnt, 0, sizeof scnt);
@@ -460,9 +480,20 @@ void li_smooth_apply(ip_list_t *L)
         }
         loc_smooth_render_mark(wmax, wown);
     }
-    if (!camon && !objon && !diag && !meas && !wlag) { return; }
+    L->vt_own = pb.own;
+    L->vt_ok = 0; /* W709: simulierte Lage und Anzeige-Versatz je VT dieser Liste (Messbank rbobj, Wiedergabe) */
+    for (j = 0; j < LS_MAXV; j++) {
+        int k;
+        if (!pb.v[j].ok) { continue; }
+        L->vt_ok |= 1u << j;
+        for (k = 0; k < 3; k++) { L->vt_p[j][k] = pb.v[j].p[k]; }
+        for (k = 0; k < 4; k++) { L->vt_off[j][k] = pb.v[j].on ? pb.v[j].off[k] : 0.0f; }
+    }
+    if (!camon && !objon && !diag && !meas && !wlag && !(g_cfg.loc_hud_diag & 256)) { return; }
     memset(hist, 0, sizeof hist);
     r2 = (double)pb.radius * (double)pb.radius;
+    if (pb.gtick + 100u < ls_vp_gt) { memset(ls_vp_n, 0, sizeof ls_vp_n); } /* W709: neue Mission (Tick wieder klein) */
+    ls_vp_gt = pb.gtick;
     { /* W645: neue Ablage fuer diese Liste; VT bewegt/gedreht seit der Vorliste? */
         const int nb = ls_st_cur < 0 ? 0 : ls_st_cur ^ 1;
         ls_st_n[nb] = 0;
@@ -544,13 +575,20 @@ void li_smooth_apply(ip_list_t *L)
             }
             { /* W645: ortsfest (Weltmatrix wie in der Vorliste), waehrend der VT sich bewegt hat bzw. schon frueher so belegt -> Welt */
                 const int st = ls_st_cur >= 0 ? ls_st_find(ls_st_cur, o->sig, o->nv, w12) : 0; /* Ablage der Vorliste */
-                int world = st == 2;
-                if (st && best >= 0 && stmov[best]) { world = 1; }
+                int world = st == 2, learn = 0;
+                if (best >= 0) { /* W709: VT-Teile, die sich schon mit dem VT bewegt haben, bleiben beim VT */
+                    const int known = ls_vp_find(best, o->sig, o->nv);
+                    const int has = !st && ls_st_cur >= 0 && ls_st_has(ls_st_cur, o->sig, o->nv);
+                    world = ls_part_world(st, has, stmov[best], known, &learn);
+                    if (learn) { ls_vp_add(best, o->sig, o->nv); }
+                    if (known && (st == 2 || (st && stmov[best]))) { ls_vp_keep++; }
+                }
                 if (world && best >= 0) { best = -1; ls_st_drop++; }
                 ls_st_add(stnb, o->sig, o->nv, w12, world);
             }
         }
         o->eye = 0;
+        o->vt1 = (unsigned char)(best >= 0 ? best + 1 : 0); /* W709 */
         if (best >= 0 && best == pb.own) { /* bewegt sich mit der Kamera */
             o->wlc = 2; /* W412 */
             if (camon) { o->eye = 1; ls_st_eye++; } /* W645: ohne K im Augen-Rahmen gezeichnet -> Kamera-Modell im Kameraraum */
@@ -586,9 +624,13 @@ void li_smooth_apply(ip_list_t *L)
     }
     ls_st_cur = stnb; /* W645 */
     if (++ls_st_lists >= 1200u) {
-        HLOG_I("LOCSMOOTH ortsfest: listen=%u vt-zuordnung_verworfen/liste ortsfest=%.2f geometrie=%.2f augen-rahmen/liste=%.1f (W645)",
-               ls_st_lists, (double)ls_st_drop / ls_st_lists, (double)ls_st_geo / ls_st_lists, (double)ls_st_eye / ls_st_lists);
-        ls_st_lists = ls_st_drop = ls_st_eye = ls_st_geo = 0;
+        unsigned vpn = 0;
+        for (j = 0; j < LS_MAXV; j++) { vpn += ls_vp_n[j]; }
+        HLOG_I("LOCSMOOTH ortsfest: listen=%u vt-zuordnung_verworfen/liste ortsfest=%.2f geometrie=%.2f augen-rahmen/liste=%.1f (W645) "
+               "vt-teile_ruhend_behalten/liste=%.2f bekannte_vt-teile=%u (W709)",
+               ls_st_lists, (double)ls_st_drop / ls_st_lists, (double)ls_st_geo / ls_st_lists, (double)ls_st_eye / ls_st_lists,
+               (double)ls_vp_keep / ls_st_lists, vpn);
+        ls_st_lists = ls_st_drop = ls_st_eye = ls_st_geo = ls_vp_keep = 0;
     }
     if (apply) {
         loc_smooth_render_note(nobj, ncam, nown, nvt);
@@ -957,52 +999,81 @@ void li_hud_census(const ip_list_t *L)
  * aus der gezeigten Sicht dieses Bilds (ip_la_prep: k * (gezeigt - simuliert B)).
  * Erkennung: k wird aus der Bewegung selbst geeicht (nur Paare mit gleicher Vertexzahl, alle Bezuege gleich weit
  * verschoben, Sicht-Schritt 0,003..0,3 rad, Verhaeltnis innerhalb 25 % der laufenden Eichung); markiert wird erst nach
- * LI_SIG_MIN gleichen Eichungen, und dann nur der Zug dieses Teilfensters und dieser Signatur (ohne Vertexzahl - die
- * Zahl der Ziffern-Striche wechselt). Ruhende Zuege im selben Teilfenster bewegen sich nicht mit der Sicht und werden nie
- * geeicht. */
+ * LI_SIG_MIN gleichen Eichungen. W741: markiert wird je Draw nach seiner eigenen Bewegung (li_sight_scale), nicht mehr jeder
+ * Zug mit der Kennung der Eichung; dieselbe Regel fuer das Sicht-Nicken (senkrecht, eigene Eichung). */
 #define LI_SIG_MIN 6
-static lh_scale_t li_sig; /* Eichung (loc_hud_math.h lh_scale_step) */
-double li_sig_k;
-int li_sig_n;
-static unsigned li_sig_sig0;
-static unsigned short li_sig_vp[4];
-volatile LONG li_sig_lists, li_sig_rep;
+typedef struct { lh_scale_t s; unsigned sig0; unsigned short vp[4]; } li_axis_t; /* Eichung einer Achse + Kennung (W653/W722) */
+static li_axis_t li_ax[2]; /* 0 = Sicht-Gier (waagerecht), 1 = Sicht-Nicken (senkrecht, W741) */
+double li_sig_k, li_sigp_k;
+int li_sig_n, li_sigp_n;
+volatile LONG li_sig_lists, li_sig_rep, li_sig_newid; /* W722: li_sig_newid = Leiste unter neuer Kennung erkannt */
+volatile LONG li_sigp_lists, li_sigp_rep, li_sig_still; /* W741 */
 static int li_sig_subvp(const ip_op_t *o)
 {
     return o->rtl[0] && o->rtl[1] && o->vpg[2] && o->vpg[3] &&
            !(o->vpg[0] == 0 && o->vpg[1] == 0 && o->vpg[2] == o->rtl[0] && o->vpg[3] == o->rtl[1]);
 }
+/* Eichung k einer Achse aus der Bewegung (lh_scale_step, unveraendert W653/W722): d = Schritte der Bezuege in der Achse,
+ * dc = groesster Schritt quer, da = Winkel-Schritt der simulierten Sicht. */
+static void li_axis_cal(li_axis_t *x, const ip_op_t *o, const double d[4], double dc, double da)
+{
+    const int same = x->s.n > 0 && o->sig0 == x->sig0 && memcmp(o->vpg, x->vp, sizeof x->vp) == 0;
+    const int rc = lh_scale_step(&x->s, d, dc, da, same, LI_SIG_MIN);
+    if (rc == 2 || rc == 4) { /* neue Eichung bzw. (W722, #220) die Leiste unter neuer Kennung: dieses Teilfenster */
+        x->sig0 = o->sig0; memcpy(x->vp, o->vpg, sizeof x->vp);
+        if (rc == 4 && x == &li_ax[0]) { InterlockedIncrement(&li_sig_newid); }
+    }
+}
+/* W741 LOC-AIM-JITTER (#193): Welche Zuege folgen der Sicht? Regel R7 je Draw und Achse: ein Zug ist Leiste der Gier
+ * (LA_LAW_SIG, waagerecht k * Gier) bzw. des Nickens (LA_LAW_SIGP, senkrecht k_p * Nicken), wenn ER sich zuletzt so bewegt
+ * hat (lh_follow gegen die bestaetigte Eichung der Achse); ohne Mass in diesem Tick (Sicht ruht, Ziffern wechseln) gilt die
+ * Einstufung seines Partners der Vorliste, ausser die eigene Bewegung widerspricht. Bis W741 war jeder Zug mit der Kennung der
+ * Eichung Leiste - die Nick-Leiter des Cockpits der dritten Generation (gleiche Signatur, gleiches Teilfenster) wanderte so
+ * beim Schwenken waagerecht um k * Vorgriff mit und sprang je Tick zurueck. */
 static void li_sight_scale(ip_list_t *L, const ip_list_t *A)
 {
-    unsigned sp = 0, i, nsig = 0;
+    unsigned sp = 0, i, nsig = 0, nsigp = 0;
     ID3D11RenderTargetView *wt;
     if (!L->la_ok) { return; }
     wt = la_world_rtv(L, &sp);
     if (!wt || !sp) { return; }
     for (i = sp + 1u; i < L->nops; i++) {
         ip_op_t *o = &L->ops[i];
+        const ip_op_t *a = NULL;
+        int fy = -1, fp = -1;
+        unsigned char law = 0;
         if (o->kind != IP_DRAW || o->cls || o->rtv != wt || o->law || o->has_tex || o->nv < 100u || !li_sig_subvp(o)) { continue; }
-        if (A && A->la_ok && o->match >= 0 && (unsigned)o->match < A->nops) { /* Eichung aus der Bewegung */
-            const ip_op_t *a = &A->ops[o->match];
-            if (a->nv == o->nv && a->sig0 == o->sig0) {
-                double d[4], dy = 0.0;
-                int q;
-                const int same = li_sig.n > 0 && o->sig0 == li_sig_sig0 && memcmp(o->vpg, li_sig_vp, sizeof li_sig_vp) == 0;
-                for (q = 0; q < 4; q++) { d[q] = (double)o->rn[q][0] - a->rn[q][0]; dy = fmax(dy, fabs((double)o->rn[q][1] - a->rn[q][1])); }
-                if (lh_scale_step(&li_sig, d, dy, la_wrap((double)L->la_s[0] - A->la_s[0]), same, LI_SIG_MIN) == 2) {
-                    li_sig_sig0 = o->sig0; memcpy(li_sig_vp, o->vpg, sizeof li_sig_vp); /* neue Eichung: dieses Teilfenster */
-                }
-                li_sig_k = li_sig.k; li_sig_n = li_sig.n;
+        if (A && A->la_ok && o->match >= 0 && (unsigned)o->match < A->nops) { a = &A->ops[o->match]; }
+        if (a && a->nv == o->nv && a->sig0 == o->sig0) { /* Bezuege vergleichbar: Eichung und Einstufung aus der Bewegung */
+            double dx[4], dy[4], mx = 0.0, my = 0.0;
+            const double day = la_wrap((double)L->la_s[0] - A->la_s[0]), dap = la_wrap((double)L->la_s[1] - A->la_s[1]);
+            int q;
+            for (q = 0; q < 4; q++) {
+                dx[q] = (double)o->rn[q][0] - a->rn[q][0]; dy[q] = (double)o->rn[q][1] - a->rn[q][1];
+                mx = fmax(mx, fabs(dx[q])); my = fmax(my, fabs(dy[q]));
             }
+            li_axis_cal(&li_ax[0], o, dx, my, day);
+            li_axis_cal(&li_ax[1], o, dy, mx, dap);
+            li_sig_k = li_ax[0].s.k; li_sig_n = li_ax[0].s.n; li_sigp_k = li_ax[1].s.k; li_sigp_n = li_ax[1].s.n;
+            if (li_sig_n >= LI_SIG_MIN) { fy = lh_follow(dx, my, day, li_sig_k); }
+            if (li_sigp_n >= LI_SIG_MIN) { fp = lh_follow(dy, mx, dap, li_sigp_k); }
         }
-        if (li_sig_n >= LI_SIG_MIN && o->sig0 == li_sig_sig0 && memcmp(o->vpg, li_sig_vp, sizeof li_sig_vp) == 0) {
-            o->law = LA_LAW_SIG;
-            o->flag = 0; /* Inhalt Tick N: kein Vertex-Lerp ueber wandernde Ziffern */
-            nsig++;
+        { /* Einstufung (loc_hud_math.h lh_sig_class): eigene Bewegung, sonst die des Partners */
+            const int c = lh_sig_class(fy, fp, !a ? 0 : a->law == LA_LAW_SIG ? 1 : a->law == LA_LAW_SIGP ? 2 : 0);
+            law = c == 1 ? LA_LAW_SIG : c == 2 ? LA_LAW_SIGP : 0;
         }
+        if (!law) {
+            if (fy == 0 || fp == 0) { InterlockedIncrement(&li_sig_still); }
+            continue;
+        }
+        o->law = law;
+        o->flag = 0; /* Inhalt Tick N: kein Vertex-Lerp ueber wandernde Ziffern */
+        if (law == LA_LAW_SIG) { nsig++; } else { nsigp++; }
     }
     L->hm_nsig = nsig;
+    L->hm_nsigp = nsigp;
     if (nsig) { InterlockedIncrement(&li_sig_lists); }
+    if (nsigp) { InterlockedIncrement(&li_sigp_lists); }
 }
 
 void li_hud_mark(ip_list_t *L, const ip_list_t *A)

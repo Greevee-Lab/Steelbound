@@ -39,11 +39,16 @@
 #include "loc_lsarb_game.h" /* LOC-LOCKSTEP-ARBITER */
 #include "loc_rulenet.h" /* W420 LOC-CLIPDUMP */
 #include "loc_solo.h" /* W555 SOLO-MODE */
+#include "loc_bot.h" /* W662 BOT-SOLO */
+#include "loc_botlobby.h" /* W710 BOT-LOBBYLIST */
 #include "loc_chatnet.h" /* W437 LOC-CHAT */
 #include "loc_camp.h" /* W492 CAMP-E2E: Reinforcements-Schutz */
+#include "loc_ray.h" /* W724 LOC-GUARDPAGE: Kollisionsstrahl */
+#include "loc_vis.h" /* W740 LOC-RASTER-GUARD: Leser der Sichtkarte */
 #include "sb_tex.h" /* W297: Texttextur nach Lock neu hochladen */
 #include "loc_render.h" /* W297: Textebene */
 #include "d3d11_render.h" /* W342: sb_render_im_vdata (SetVertexData2s/4s) */
+#include "sb_mstone.h" /* W713 PROTON-DIAG: Meilenstein input (virtuelles Pad) */
 
 #include <stdio.h>
 #include <string.h>
@@ -424,6 +429,11 @@ static u32 __stdcall loc_XInputOpen(u32 type, u32 port, u32 flags, u32 poll)
 }
 static u32 __stdcall loc_XInputGetState(u32 h, u32 pState)
 {
+    static int ms_seen; /* W713 PROTON-DIAG: Meilenstein input (virtuelles Pad; Tastatur-Weg setzt ihn in hook_XInputGetState) */
+    if (!ms_seen && loc_pad_is_handle(h)) {
+        ms_seen = 1;
+        sb_ms_mark(SB_MS_INPUT, SB_MSS_OK, SB_MSI_PAD);
+    }
     return loc_pad_is_handle(h) ? loc_pad_get_state(pState) : hook_XInputGetState(h, pState);
 }
 
@@ -959,6 +969,34 @@ static void loc_xdk_internals(void)
                                               0x58, 0x04, 0x74, 0x24 };
         loc_patch_checked(0xB6919u, k_ground, 28, (void *)loc_ground_check, "Bodenmaterial-Index(0x7FFF)");
     }
+    { /* W724: Kollisionsstrahl 0x94B90, Ausblenden des ignorierten Objekts (24 Bytes bis 0x94CB7, loc_ray.c) */
+        static const uint8_t k_rayign[24] = { 0x8B, 0x0D, 0xAC, 0x70, 0x2F, 0x00, 0x66, 0x8B, 0x6C, 0x08, 0x08, 0x2B,
+                                              0xF3, 0x89, 0x44, 0x24, 0x48, 0x66, 0xC7, 0x44, 0x08, 0x08, 0xFF, 0xFF };
+        loc_patch_checked(LOC_RAY_IGN_SITE, k_rayign, 24, (void *)loc_ray_ign_guard, "Strahl-Ignorierindex(0x94B90)");
+    }
+    { /* W740: Leser der Sichtkarte (256x256-Tabelle [0x300D70]), Zelle ausserhalb der Tabelle nicht lesen (loc_vis.c) */
+        static const uint8_t k_vis0[15] = { 0xA1, 0x70, 0x0D, 0x30, 0x00, 0x03, 0xD7, 0x80, 0xBC, 0x90, 0x00, 0x02, 0x02,
+                                            0x00, 0x00 };
+        static const uint8_t k_vis1[16] = { 0x8B, 0x15, 0x70, 0x0D, 0x30, 0x00, 0x03, 0xC7, 0x80, 0xBC, 0x82, 0x01, 0x02,
+                                            0x02, 0x00, 0x00 };
+        static const uint8_t k_vis2[16] = { 0x8B, 0x15, 0x70, 0x0D, 0x30, 0x00, 0x03, 0xC7, 0x80, 0xBC, 0x82, 0x02, 0x02,
+                                            0x02, 0x00, 0x00 };
+        static const uint8_t k_vis3[16] = { 0x8B, 0x15, 0x70, 0x0D, 0x30, 0x00, 0x03, 0xC7, 0x80, 0xBC, 0x82, 0x03, 0x02,
+                                            0x02, 0x00, 0x00 };
+        loc_vis_init();
+        if (g_cfg.loc_vis_guard) { /* 0 = Originalcode (nur Labor/Gegenprobe) */
+            loc_patch_checked(LOC_VIS_SITE0, k_vis0, 15, (void *)loc_vis_guard0, "Sichtkarte Byte 0 (0x46840)");
+            loc_patch_checked(LOC_VIS_SITE1, k_vis1, 16, (void *)loc_vis_guard1, "Sichtkarte Byte 1 (0x46A00)");
+            loc_patch_checked(LOC_VIS_SITE2, k_vis2, 16, (void *)loc_vis_guard2, "Sichtkarte Byte 2 (0x3CEA0)");
+            loc_patch_checked(LOC_VIS_SITE3, k_vis3, 16, (void *)loc_vis_guard3, "Sichtkarte Byte 3 (0x3D050)");
+        }
+        if (g_cfg.loc_vis_diag) { /* DIAG: Eintritt FUN_00048F40 (Render-Thread), Aufruf FUN_00045AC0 (Spiel-Thread) */
+            static const uint8_t k_frame[7] = { 0x33, 0xC0, 0xA3, 0xF4, 0x6F, 0x30, 0x00 };
+            static const uint8_t k_tick[5] = { 0xE8, 0xAB, 0x68, 0x01, 0x00 };
+            loc_patch_checked(LOC_VIS_FRAME_SITE, k_frame, 7, (void *)loc_vis_frame_hook, "Sichtkarte DIAG Bild (0x48F40)");
+            loc_patch_checked(LOC_VIS_TICK_SITE, k_tick, 5, (void *)loc_vis_tick_hook, "Sichtkarte DIAG Tick (0x2F210)");
+        }
+    }
     { /* W277: D3DSurface_LockRect @0x188750 (Wrapper, ruft Lock2DSurface 0x18B940) */
         static const uint8_t k_slock[8] = { 0x8B, 0x44, 0x24, 0x10, 0x8B, 0x4C, 0x24, 0x0C };
         loc_patch_checked(0x188750u, k_slock, 8, (void *)ls_D3DSurface_LockRect, "D3DSurface_LockRect(diag)");
@@ -1131,6 +1169,8 @@ void loc_boot_install(void)
         loc_lsarb_install(); /* LOC-LOCKSTEP-ARBITER: Pufferregler im Lockstep (nach loc_rb_install) */
         loc_hostmig_install(); /* W540 HOSTMIG-MEM: Host-Wechsel im Spielspeicher (nur online, Experimental) */
         loc_solo_install(); /* W555 SOLO-MODE (#144): System Link allein (nur offline, loc_solo_start) */
+        loc_bot_install(); /* W662 BOT-SOLO: Bots (loc_bots, Standard aus, Experimental) */
+        loc_botlobby_install(); /* W710 BOT-LOBBYLIST: Bots als Zeilen der Lobby-Spielerliste */
     } else { /* sonst "Netz nicht bereit" wie W275 */
         LOC_STUB(XNetStartup);
         LOC_STUB(WSAStartup);

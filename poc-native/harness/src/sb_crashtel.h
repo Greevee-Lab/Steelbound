@@ -71,6 +71,10 @@ typedef struct sbct_rec {
     unsigned gpu;   /* PCI-Hersteller-ID (0 = unbekannt) */
     int ed;         /* SBCT_E_* */
     char ver[17];   /* [0-9A-Za-z.+-]{1,16} oder leer */
+    /* W713 PROTON-DIAG: Laufzeitumgebung und Start-Meilenstein (aeltere Dienste verwerfen unbekannte Felder still) */
+    char cmp[21];   /* Kurzkennung sb_compat_token ([a-z0-9.-]{1,20}) oder leer */
+    int dxvk;       /* 0 unbekannt, 1 nein, 2 ja (Datei/JSON: 0/1) */
+    int ms;         /* SB_MS_* (sb_mstone.h): Schritt, an dem der Start stand; SB_MS_MENU = Start vollstaendig */
 } sbct_rec;
 
 /* Namen der Codes (NULL = ungueltig/0) */
@@ -113,6 +117,13 @@ int sbct_exit_cls(unsigned long code, int marker);
 /* Launcher: Datensatz ergaenzen (2) bzw. anlegen (1), 0 = nichts zu tun, -1 = Fehler. dir_u8 = Ausgabeordner
  * des Clients (UTF-8), game = SBCT_G_*, run_s = Laufzeit in Sekunden (0 = unbekannt). */
 int sbct_launcher_note(const char *dir_u8, unsigned long code, int game, unsigned run_s);
+/* W713: wie sbct_launcher_note, dazu Start-Meilenstein, Kurzkennung und DXVK; cls < 0 = aus dem Exitcode, sonst fest
+ * (SBCT_C_HANG = Launcher erkannte Haenger beim Start, SBCT_C_OTHER = Ende unbekannt). Einen Datensatz des Clients
+ * ergaenzt er nur um fehlende W713-Felder. */
+int sbct_launcher_note_ex(const char *dir_u8, int cls, unsigned long code, int game, unsigned run_s, int ms,
+                          const char *cmp, int dxvk);
+/* W713: Kurzkennung pruefen ([a-z0-9.-]{1,20}); 1 = gueltig */
+int sbct_cmp_ok(const char *s);
 
 #ifdef __cplusplus
 }

@@ -73,11 +73,15 @@ SRC = [
     "harness/src/krnl_file.c",  # W434 LOC-PILOT-LOST: Spielstand-Ordner (loc.save_*)
     "harness/src/loc_chatnet.c",  # W437 LOC-CHAT: Systemzeilen und Eingabeaufforderung (chat.*)
     "harness/src/loc_netpanel.c",  # W447 LOC-NET-AUTO: Netz-Panel der Lobby (ovl.np_*)
+    "harness/src/loc_netwarn.c",  # W726 NET-INDICATOR: Netz-Hinweis im Spiel (ovl.nw_*)
     "harness/src/loc_replayctl.c",  # W457 LOC-REPLAY-CTRL: Replay-Bedienhilfe (ovl.lrp_*)
     "harness/src/loc_lobbywidget.c",  # W460 LOC-LOBBY-WIDGET: offene Lobbys (ovl.lw_*)
     "harness/src/loc_menuwidget.c",  # W541 MENU-WIDGET: Hauptmenue-Uebersicht (ovl.mw_*)
     "harness/src/loc_net.c",  # W517 HOSTRESUME: Hinweis Fortsetzung der Treffpunkt-Verbindung (loc.relink_*)
     "harness/src/loc_hostmig.c",  # W520 HOSTMIG (loc.hostmig_*)
+    "harness/src/loc_botroster.c",  # W668 BOT-NEXT: Werte des Bot-Overlays (ovl.bt_*)
+    "harness/src/loc_botload.c",  # W705 BOT-VTPICK: Arten der Waffen-Presets (ovl.bt_ld_*)
+    "harness/src/loc_botui.c",  # W668 BOT-NEXT: Status des Bot-Overlays (ovl.bt_st_*)
     "harness/src/loc_hostmig_prog.h",  # W523 HOSTMIG-SCOPE (hm_decide: Toast-Beschreibungen)
 ]
 

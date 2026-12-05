@@ -169,6 +169,9 @@ add_executable(sb_launcher WIN32
   ../harness/src/sb_savecheck.c
   ../harness/src/sb_diagcore.c
   ../harness/src/sb_crashtel.c # W522 CRASH-TELEMETRY: Exitcode einordnen
+  ../harness/src/sb_compat.c # W713 PROTON-DIAG: Laufzeitumgebung (gemeinsam mit dem Client)
+  ../harness/src/sb_mstone.c # W713 PROTON-DIAG: Start-Meilensteine (start_launcher.txt, Auswertung start_game.txt)
+  src/launcher_start.c # W713 PROTON-DIAG: Startbeobachtung, Haenger beim Start, start_fail, Rueckfall beim naechsten Start
   ../harness/src/music_lib.c # W601 BOOMBOX-OWN: Musikbibliothek (gemeinsam mit dem Client, keine Dekoder)
   src/hlog_stub.c
 )
@@ -271,6 +274,7 @@ if(SB_LAUNCHER_SELFTEST_ON)
                  src/launcher_gui_test_w665.c # W665 LAUNCHER-MOTION (Fall 74z)
                  src/launcher_gui_test_w666.c # W666 SB-EXTRAS: Seite Extras (Fall 74x)
                  src/launcher_gui_test_w658.c # W658 LNET-LAYOUT: Netzwerk-Seite in Karten (Fall 74y)
+                 src/launcher_gui_test_w729.c # W729 RB-OFF: Rollback voruebergehend aus (Fall 77i)
                  src/launcher_gui_test_w676.c # W676 MONQ-SHARP: Schalter Sharp monitor image (Fall 75a)
                  src/launcher_gui_test_w683.c # W683 GRAIN-CLOCK: Auswahl Grain timing (Fall 75f)
                  src/launcher_gui_test_w687.c) # W687 NAV-GHOST: Seitenleiste pixelgleich mit Neuaufbau (Fall 75g)

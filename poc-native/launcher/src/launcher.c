@@ -30,6 +30,7 @@
 #include "launcher_alpha.h" /* W272 ALPHA-TEST: Teststart Mission + VT */
 #include "launcher_games.h" /* W276 LOC-LAUNCH */
 #include "launcher_diag.h" /* W279 DIAG-CRASH */
+#include "launcher_start.h" /* W713 PROTON-DIAG */
 #include "launcher_orig.h" /* W278 ORIG-FLAG */
 #include "launcher_layout.h" /* W281 LAUNCHER-SIZE */
 #include "launcher_account.h"
@@ -4380,7 +4381,10 @@ static int cli_selftest(const char *client_override)
     la_selftest(&pass, &fail); /* W272 ALPHA-TEST: VT-Liste, Pruefung, Kette, Testordner, A/B */
     alpha_gui_selftest(client_override, &pass, &fail); /* W272: Seite Alpha Test */
     ld_selftest(&pass, &fail); /* W279 DIAG-CRASH: Erkennung, einmalig, Issue-Link, Paket, Bereinigung */
+    lst_selftest(&pass, &fail); /* W713 PROTON-DIAG: Start-Meilensteine, start_fail, Haenger beim Start, Rueckfall */
     dg_gui_selftest(client_override, &pass, &fail); /* W279: Absturz-Karte */
+    dg_start_gui_selftest(client_override, &pass, &fail); /* W713: Startbericht-Karte */
+    dg_w720_gui_selftest(client_override, &pass, &fail); /* W720: Absturz-Karte in beiden Tabs */
     w282_gui_selftest(client_override, &pass, &fail); /* W282 ISSUE6 */
     w283_gui_selftest(client_override, &pass, &fail); /* W283 ORIG-KEY-BIND */
     w290_gui_selftest(client_override, &pass, &fail); /* W290 QUICK-SHOT */
@@ -4983,6 +4987,20 @@ unsigned long app_client_flags(void)
     return app_client_spawn_flags(g_app_show_console, GetConsoleWindow() != NULL);
 }
 
+/* W713 PROTON-DIAG: CreateProcess scheiterte - "Datei/Pfad nicht gefunden" verstaendlich (Ordner + Herkunft des
+ * Client-Ordners, z. B. eingebauter Buildpfad), sonst wie bisher mit Fehlercode. GetLastError bleibt erhalten. */
+static void app_launch_err(const char *client_dir, char *err, size_t errcap)
+{
+    DWORD e = GetLastError();
+    if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND || e == ERROR_DIRECTORY) {
+        _snprintf_s(err, errcap, _TRUNCATE, LT("app.launch_noldr"), client_dir,
+                    lcfg_client_kind_name(lcfg_client_dir_kind()), e);
+    } else {
+        _snprintf_s(err, errcap, _TRUNCATE, LT("app.launch_fail"), e);
+    }
+    SetLastError(e);
+}
+
 /* Client starten (CWD = Client-Ordner). 0 = ok, 1 = Fehler (Text in err).
  * W82: W-API (Pfade UTF-8). W159: set_args = --set-Kette des Startwegs
  * (Einzelstart-Override, user.cfg bleibt unveraendert). */
@@ -4997,7 +5015,7 @@ int app_launch_client_proc(const char *client_dir, const char *xbe_path,
         *proc = NULL;
     }
     if (!u8_CreateProcess(cmd, client_dir, app_client_flags(), 0, NULL, 0, &pid, proc)) {
-        _snprintf_s(err, errcap, _TRUNCATE, LT("app.launch_fail"), GetLastError());
+        app_launch_err(client_dir, err, errcap); /* W713 */
         return 1;
     }
     _snprintf_s(err, errcap, _TRUNCATE, LT("app.launched"), pid);
@@ -5022,7 +5040,7 @@ int app_launch_client_env_proc(const char *client_dir, const char *xbe_path, con
         *proc = NULL;
     }
     if (!u8_CreateProcessEnv(cmd, client_dir, app_client_flags(), 0, NULL, 0, env_w, &pid, proc)) { /* W639 */
-        _snprintf_s(err, errcap, _TRUNCATE, LT("app.launch_fail"), GetLastError());
+        app_launch_err(client_dir, err, errcap); /* W713 */
         return 1;
     }
     _snprintf_s(err, errcap, _TRUNCATE, LT("app.launched"), pid);
@@ -5280,6 +5298,11 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR cmd, int show)
     if (!argv || argc < 1) {
         return 1;
     }
+#if SB_LAUNCHER_SELFTEST
+    if (argc >= 2 && strcmp(argv[1], "--w713-child") == 0) { /* W713: Testprozess des Selbsttests (nur Test-Build) */
+        return lst_child_main(argc, argv);
+    }
+#endif
     memset(&o, 0, sizeof o);
     o.page = -1;
     o.bg = -1;

@@ -42,6 +42,12 @@ void iso_vfs_close(iso_vfs_t *v);
 uint64_t iso_vfs_part_base(const iso_vfs_t *v);
 unsigned iso_vfs_count(const iso_vfs_t *v);
 unsigned iso_vfs_dir_count(const iso_vfs_t *v);
+/* W714: still uebersprungene Teile der Verzeichnistabellen (Verweis hinter das Tabellenende, Zyklus) und Verzeichnisse
+ * mit Tabelle, aber ohne Eintrag. Bei einem heilen Abbild bad_ofs = cycles = 0; leere Tabellen kommen in heilen
+ * Abbildern vor (leere Ordner), sind also nur ein Hinweis. */
+void iso_vfs_anomalies(const iso_vfs_t *v, unsigned *bad_ofs, unsigned *cycles, unsigned *empty_tables);
+/* W714: Zahl der Eintraege eines Verzeichnisses (0 bei Datei/ungueltig). */
+unsigned iso_vfs_child_count(const iso_vfs_t *v, int dir);
 void iso_vfs_volume_time(const iso_vfs_t *v, uint32_t *lo, uint32_t *hi);
 
 /* Pfad (relativ zur Wurzel, '\\' oder '/', Gross/Klein egal; "" = Wurzel)

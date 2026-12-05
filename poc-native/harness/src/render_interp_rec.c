@@ -43,6 +43,27 @@ static void ip_cw_rec(int li, unsigned vbcap, unsigned vstart, unsigned n, const
     }
 }
 
+/* DIAG(W742 #180/#166) loc_interp_dbg Bit 32: Objekt-Lage ALLER Vertices je Liste (Index wie im Tick-VB, o->vstart + k,
+ * k < o->nsv), fuer die volle Nahebenen-Pruefung in ip_match (ip_eye_full_diag): wie viele Draws deckt das Zwischenbild an
+ * einem Vertex auf, den keiner der 4 Bezuege vertritt? */
+float (*ip_vpos[IP_LISTS])[4];
+unsigned ip_vposcap[IP_LISTS];
+static void ip_vpos_rec(int li, unsigned vbcap, unsigned vstart, unsigned nsv, const im_vertex_t *v, const im_vertex_t *src,
+                        unsigned prim, unsigned nsrc, unsigned ib1)
+{
+    unsigned k;
+    if (ip_vposcap[li] < vbcap) {
+        free(ip_vpos[li]);
+        ip_vpos[li] = (float (*)[4])malloc((size_t)vbcap * sizeof ip_vpos[li][0]);
+        ip_vposcap[li] = ip_vpos[li] ? vbcap : 0u;
+    }
+    if (!ip_vposcap[li] || vstart + nsv > ip_vposcap[li]) { return; }
+    for (k = 0; k < nsv; k++) {
+        const float *p = v ? v[k].pos : src[ib1 ? k : sb_im_exp_src(prim, nsrc, k)].pos;
+        memcpy(ip_vpos[li][vstart + k], p, sizeof ip_vpos[li][0]);
+    }
+}
+
 ip_list_t g_ipl[IP_LISTS];
 static ID3D11Buffer *ip_hw_one; /* FIX(W237): w = 1 (Stride 0) */
 
@@ -1149,6 +1170,7 @@ void sb_interp_rec_draw(const im_vertex_t *v, unsigned n, unsigned topo,
         }
         if (g_cfg.interp_eyediag > 0) { ip_cw_rec(ip_rec, L->vbcap, vstart, n, mvp, v, NULL, 0, 0, tw, twn, twp); } /* DIAG(W224) */
     }
+    if (g_cfg.loc_interp_dbg & 32) { ip_vpos_rec(ip_rec, L->vbcap, vstart, n, v, NULL, 0u, 0u, 0u); } /* DIAG(W742) */
     ip_rec_draw_core((const float (*)[4])pref, sb_interp_hash(v, sizeof *v, n), n, topo, mvp,
                      has_tex, cls, sig, rawhash, vstart, q0, 0u, n);
 }
@@ -1223,6 +1245,7 @@ void sb_interp_rec_draw_src(const im_vertex_t *src, unsigned prim, unsigned nsrc
         }
         if (g_cfg.interp_eyediag > 0) { ip_cw_rec(ip_rec, L->vbcap, vstart, n, mvp, NULL, src, prim, nsrc, tw, twn, twp); } /* DIAG(W224) */
     }
+    if (g_cfg.loc_interp_dbg & 32) { ip_vpos_rec(ip_rec, L->vbcap, vstart, nsv, NULL, src, prim, nsrc, ib1); } /* DIAG(W742) */
     step = n > 64u ? n / 64u : 1u; /* Stichprobe exakt wie sb_interp_hash */
     for (i = 0; i < n; i += step) {
         const unsigned *w = (const unsigned *)src[sb_im_exp_src(prim, nsrc, i)].pos;

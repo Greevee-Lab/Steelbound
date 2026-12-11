@@ -38,6 +38,7 @@ typedef struct {
     int has_ldr;
     int vr_runtime;
     int sbc_found;          /* 1 = gefunden, 0 = nicht gefunden, -1 = ungeprueft */
+    int sbc_linux;          /* W748: Launcher laeuft unter Wine/Proton (Controller ueber die SBC-Bridge) */
     /* Anzeige (R7, R10, R11) */
     int display_hz;         /* 0 = unbekannt */
     unsigned mon_w, mon_h;  /* Monitoraufloesung (Vollbild) */

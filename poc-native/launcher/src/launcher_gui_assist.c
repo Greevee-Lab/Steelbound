@@ -85,6 +85,7 @@ typedef struct {
     int c_axis;
     int c_dead[8];
     int c_has[8];
+    int c_def_axis, c_def_pedal; /* W749: Standard-Totzone (sbc_axis_dead / sbc_pedal_dead, Client-Standard 6 / 16) */
     int c_lo[8], c_mid[8], c_hi[8];
     char c_lines[16][96];
     int c_nlines;
@@ -1065,12 +1066,21 @@ static void assist_cal_stage(HWND hd, int a)
     const char *nm = sbc_usb_axis_name(sbc_test_axes[a].cal_axis);
     int i, w = 0;
     char lines[16][96];
+    int only_dead = 0;
     if (!g_ad.c_has[a]) {
-        return;
+        /* W749: ohne Messung nur die Totzone (federnde Achsen, Pedale); der Zielhebel hat keine (W141). */
+        if (sbc_usb_axis_is_aim(sbc_test_axes[a].cal_axis)) {
+            return;
+        }
+        only_dead = 1;
     }
     /* Zeilen aus Spiel-Einheiten (gleiche Formel wie der Kern:
      * Raender 2 nach innen, s. sbc_test_axis_suggest). */
-    if (sbc_usb_axis_is_aim(sbc_test_axes[a].cal_axis)) {
+    if (only_dead) {
+        cal[0] = '\0';
+        _snprintf_s(dead, sizeof dead, _TRUNCATE, "sbc_dead_%s=%d", nm,
+                    g_ad.c_dead[a]);
+    } else if (sbc_usb_axis_is_aim(sbc_test_axes[a].cal_axis)) {
         _snprintf_s(cal, sizeof cal, _TRUNCATE, "sbc_cal_%s=%d,%d", nm,
                     g_ad.c_lo[a], g_ad.c_hi[a]);
         dead[0] = '\0';
@@ -1094,13 +1104,16 @@ static void assist_cal_stage(HWND hd, int a)
             *eq = '\0';
         }
         if ((strncmp(k, "sbc_cal_", 8) == 0 || strncmp(k, "sbc_dead_", 9) == 0) &&
-            strcmp(k + (k[4] == 'c' ? 8 : 9), nm) == 0) {
+            strcmp(k + (k[4] == 'c' ? 8 : 9), nm) == 0 &&
+            !(only_dead && k[4] == 'c')) { /* W749: ohne Messung bleibt eine gespeicherte Kalibrierzeile */
             continue;
         }
         strcpy_s(lines[w], sizeof lines[0], g_ad.c_lines[i]);
         w++;
     }
-    strcpy_s(lines[w++], sizeof lines[0], cal);
+    if (cal[0] && w < 16) {
+        strcpy_s(lines[w++], sizeof lines[0], cal);
+    }
     if (dead[0] && w < 16) {
         strcpy_s(lines[w++], sizeof lines[0], dead);
     }
@@ -1241,6 +1254,24 @@ static int assist_save_report(HWND hd, char *out, size_t cap)
     return 1;
 }
 
+/* W749: Standard-Totzonen des Clients (nur lesen, gehoeren nicht dem Assistenten). */
+static int assist_owns_dead_default(const char *key)
+{
+    return key && (strcmp(key, "sbc_axis_dead") == 0 || strcmp(key, "sbc_pedal_dead") == 0);
+}
+
+/* W749: Regler/Vorschau auf Achse a stellen (Combo, Totzone dieser Achse). */
+static void assist_cal_select(HWND hd, int a)
+{
+    if (a < 0 || a >= 8) {
+        return;
+    }
+    g_ad.c_axis = a;
+    SendMessageW(actl(hd, IDA_C_AXIS), CB_SETCURSEL, (WPARAM)a, 0);
+    SendMessageW(actl(hd, IDA_C_DEAD), TBM_SETPOS, TRUE, (LPARAM)g_ad.c_dead[a]);
+    ui_settext(actl(hd, IDA_C_VALS), "");
+}
+
 /* ---- Assistent: Vorgaben aus user.cfg lesen ---- */
 static void assist_load_staged(HWND hd)
 {
@@ -1248,6 +1279,22 @@ static void assist_load_staged(HWND hd)
     char path[1200];
     int n, i, a;
     assist_user_cfg(path, sizeof path);
+    /* W749: Totzone je Achse vorbelegen = Client-Standard (sbc_axis_dead 6 federnd, sbc_pedal_dead 16 Pedale,
+     * Zielhebel keine); eigene sbc_dead_<achse>-Zeilen (unten) gewinnen. */
+    g_ad.c_def_axis = 6;
+    g_ad.c_def_pedal = 16;
+    n = assist_cfg_read_fn(path, lines, 24, assist_owns_dead_default);
+    for (i = 0; i < n; i++) {
+        int v = atoi(strchr(lines[i], '=') ? strchr(lines[i], '=') + 1 : "0");
+        if (v < 0) v = 0;
+        if (v > 100) v = 100;
+        if (strncmp(lines[i], "sbc_axis_dead=", 14) == 0) g_ad.c_def_axis = v;
+        if (strncmp(lines[i], "sbc_pedal_dead=", 15) == 0) g_ad.c_def_pedal = v;
+    }
+    for (a = 0; a < 8; a++) {
+        g_ad.c_dead[a] = sbc_usb_axis_is_aim(sbc_test_axes[a].cal_axis) ? 0
+                         : sbc_test_axes[a].kind == 2 ? g_ad.c_def_pedal : g_ad.c_def_axis;
+    }
     n = assist_cfg_read(path, lines, 24);
     for (i = 0; i < n; i++) {
         char *eq = strchr(lines[i], '=');
@@ -1319,6 +1366,7 @@ static void assist_load_staged(HWND hd)
             list_add(lb, g_ad.c_lines[i], 0, 0);
         }
     }
+    assist_cal_select(hd, g_ad.c_axis); /* W749: Regler = Totzone der gewaehlten Achse */
 }
 
 /* ---- Assistent: Canvas-Rechtecke (logisch) ---- */
@@ -1368,7 +1416,13 @@ static void assist_shot_tick(HWND hd);
 
 static void assist_on_command(HWND hd, int id, int code)
 {
-    (void)code;
+    if (id == IDA_C_AXIS) {
+        /* W749: Achswahl wirkt sofort (Totzone/Vorschau dieser Achse), Messen bleibt optional. */
+        if (code == CBN_SELCHANGE) {
+            assist_cal_select(hd, (int)SendMessageW(actl(hd, IDA_C_AXIS), CB_GETCURSEL, 0, 0));
+        }
+        return;
+    }
     switch (id) {
     case IDA_CLOSE:
     case IDCANCEL:
@@ -1599,6 +1653,9 @@ static void assist_on_event(HWND hd, int ev, assist_evt_t *e)
                     g_ad.c_has[a] = 1;
                 } else {
                     int d = (rh - mid > mid - rl ? rh - mid : mid - rl) + 2;
+                    if (d < g_ad.c_def_axis) {
+                        d = g_ad.c_def_axis; /* W749: Messung schlaegt vor, nie unter dem Standard (Ruhe wandert) */
+                    }
                     g_ad.c_lo[a] = lo + 2;
                     g_ad.c_mid[a] = mid;
                     g_ad.c_hi[a] = hi - 2;
@@ -1704,7 +1761,7 @@ static void assist_on_timer(HWND hd)
         }
         ui_settext(actl(hd, IDA_C_PREV), t);
         ui_settext(actl(hd, IDA_C_HINT),
-                   LT(is_aim ? "as.cal_hint_aim" : "as.cal_hint_nocal"));
+                   LT(is_aim ? "as.cal_hint_aim" : "as.cal_hint_dead")); /* W749 */
     }
     /* Pad-Reglertexte. */
     if (g_ad.mode == AM_PAD) {

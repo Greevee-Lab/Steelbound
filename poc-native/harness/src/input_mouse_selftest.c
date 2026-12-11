@@ -12,6 +12,8 @@ static HWND foreground = (HWND)(INT_PTR)1;
 unsigned test_mode, test_scene, test_loop, test_demo;
 static int test_loc_mission; /* W341: Stub fuer loc_pad.c */
 int loc_mouse_mission(void) { return test_loc_mission; }
+static int test_ctl_dev = -1; /* W789: Stub fuer ctrl_light.c (Geraeteklasse) */
+void ctl_note_dev(int dev) { test_ctl_dev = dev; }
 unsigned imouse_test_state(unsigned addr)
 {
     return addr == 0x2EEA34u ? test_mode : addr == 0x6B96DCu ? test_scene :

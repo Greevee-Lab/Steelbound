@@ -86,6 +86,25 @@ static int ia_reg_kind(const float a[4], const float b[4])
     return d <= 0.5f * s + 1e-6f ? IA_R_LERP : IA_R_JUMP;
 }
 
+/* FIX(W772 SB-SLIVER-FLASH): Ein Konstanten-Fenster wird nur registerweise interpoliert, wenn seine Belegung in beiden Ticks
+ * gleich ist. Springt ein Register (Sprung > 50 % oder Ganzzahl-Bits verschieden, ia_reg_kind), ist nicht belegt, dass Register r
+ * in Tick N-1 und N dasselbe bedeutet - SB schiebt z. B. seine Lichtliste (Lage/Farbe je Licht in Registerpaaren), wenn ein Licht
+ * dazukommt: registerweise gepaart entstand im Zwischenbild ein Licht, das es in keinem Tick gab (Farbe aus N, Lage zwischen zwei
+ * verschiedenen Lichtern -> Bodenblitz nur bei einem t). Dann gilt das ganze Fenster aus Tick N (wie das Audit es als 'H' zaehlt).
+ * Ausgenommen: skip (PS-Flags, immer N) und die Register mit eigener Bildung (ex, Bit r: R4-Kamera, W623-Schattenmatrix).
+ * Rueckgabe 1 = Fenster ganz aus Tick N. */
+static int ia_win_jumps(const float *a, const float *b, unsigned n, int skip, const unsigned long long *ex)
+{
+    unsigned r;
+    for (r = 0; r < n; r++) {
+        int k;
+        if ((int)r == skip || (ex && r < 256u && (ex[r >> 6] >> (r & 63u)) & 1ull)) { continue; }
+        k = ia_reg_kind(a + r * 4u, b + r * 4u);
+        if (k == IA_R_JUMP || k == IA_R_INT) { return 1; }
+    }
+    return 0;
+}
+
 /* Ein Register zur Phase t: interpolierbar -> a + t (b - a), sonst b (Tick N). Rueckgabe wie ia_reg_kind. */
 static int ia_reg_phase(float out[4], const float a[4], const float b[4], float t)
 {
@@ -97,13 +116,15 @@ static int ia_reg_phase(float out[4], const float a[4], const float b[4], float 
 
 /* Fenster aus n Registern zur Phase t (Ziel darf nicht ueberlappen). Rueckgabe: Bit 0 = mindestens ein Register
  * interpoliert, Bit 1 = mindestens eines gehalten (Ganzzahl/Sprung); *nl/*nh = Anzahl. skip = Register, die immer
- * aus Tick N kommen (-1 = keins, PS: 23 Flags als uint). */
+ * aus Tick N kommen (-1 = keins, PS: 23 Flags als uint). W772: springt ein Register, kommt das ganze Fenster aus Tick N
+ * (ia_win_jumps); Bezugsmodell zu ia_plan_win (ohne R4/W623-Ausnahmen). */
 static int ia_win_phase(float *out, const float *a, const float *b, unsigned n, float t, int skip, unsigned *nl, unsigned *nh)
 {
     unsigned r, l = 0, h = 0;
+    const int hold = ia_win_jumps(a, b, n, skip, NULL);
     for (r = 0; r < n; r++) {
         int k, c;
-        if ((int)r == skip) { memcpy(out + r * 4u, b + r * 4u, 16); if (memcmp(a + r * 4u, b + r * 4u, 16)) { h++; } continue; }
+        if ((int)r == skip || hold) { memcpy(out + r * 4u, b + r * 4u, 16); if (memcmp(a + r * 4u, b + r * 4u, 16)) { h++; } continue; }
         k = ia_reg_kind(a + r * 4u, b + r * 4u);
         if (k == IA_R_LERP) {
             for (c = 0; c < 4; c++) { out[r * 4u + c] = a[r * 4u + c] + t * (b[r * 4u + c] - a[r * 4u + c]); }

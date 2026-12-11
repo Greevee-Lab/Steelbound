@@ -118,13 +118,22 @@ typedef struct {
     int alpha_on;              /* W272: --gui-start-dry --alpha-mission N (Teststart-Weg) */
     int alpha_mission, alpha_vt, alpha_diff, alpha_skip; /* W272: Wahl wie auf der Seite Alpha Test */
     char layout[4];            /* W281: --layout 0|a|b (leer = launcher_ui.cfg) */
-    char sim_mon[64];          /* W309: --sim-monitors "165" | "60/144,165" (Selbsttest/Shots; leer = echt) */
+    char sim_mon[64];          /* W309: --sim-monitors "165" | "60/144,165" | W745 "60@1024x768" (Selbsttest/Shots; leer = echt) */
+    int font_classic;          /* W745: --ui-font classic = ohne Segoe UI Variable (wie Windows 10/Server) */
+    int sim_work_w, sim_work_h; /* W745: --sim-work WxH = Arbeitsflaeche fuer den Erststart (Pixel; 0 = echt) */
     char ui_size[12];          /* W281: --ui-size compact|normal|large */
     int lay_work_w, lay_work_h; /* W281: --work WxH (Einpassen testen, Pixel) */
     int no_intro;              /* W639: --no-intro (Fenster ohne Startanimation; Shots/Selbsttest haben nie eine) */
 } gui_opts_t;
 
+/* W745 CI-TAG-GREEN (nur Test-Build): Umgebung des Selbsttests nachstellen (--dpi, --sim-monitors, --sim-work,
+ * --ui-font aus der CLI). gui_opts_test() = leere Optionen + diese Felder; jeder GUI-Fall, der g_o neu aufsetzt, nimmt
+ * sie mit. */
+extern gui_opts_t g_o_sim;
+void gui_opts_test(gui_opts_t *o);
+
 int gui_main(const char *client_override, const gui_opts_t *o);
+int xmas_parse_date(const char *s); /* W792: "JJJJ-MM-TT" -> JJJJMMTT, 0 = ungueltig (launcher_xmas.c) */
 /* W281 LAUNCHER-SIZE: Layout-Vorgabe aus der CLI (auch fuer --selftest). */
 void gui_layout_override(const char *layout, const char *size);
 /* W171 LAUNCHER-P2P3: Seiten (8, W272: + alpha) fuer CLI/Tests. gui_page_from_name kennt
@@ -149,6 +158,9 @@ void dg_gui_selftest(const char *client_override, int *pass, int *fail);
 void dg_start_gui_selftest(const char *client_override, int *pass, int *fail); /* W713 */
 void dg_w720_gui_selftest(const char *client_override, int *pass, int *fail); /* W720 */
 int gui_diag_package_cli(const char *client_override);
+/* W755 LINUX-SETUP: Pruefung des Einrichtungsassistenten ohne Fenster (Zeile "LXS ...", nie Pfade); start = 1:
+ * mitgelieferte Bridge starten, wenn das ginge (reines Wine, Datei geprueft, keine Bridge). Exit 0 = ok */
+int gui_lx_probe_cli(int start);
 int gui_intro_wav(const char *path); /* W648: Startsound als WAV schreiben (Test-Haken --intro-wav), 0 = ok */
 /* W282 ISSUE6: Faelle zu GitHub-Issue #6 (SBC-Kurznamen, ISO-Fehler/Ordner,
  * Layoutname, leeres Layout, Mehrgeraete-Achsen) - Ende von launcher_gui.c. */

@@ -51,6 +51,8 @@
 #include "sb_state.h" /* W232: sb_in_mission */
 #include "render_sblook.h" /* W459: SB look (LoC) */
 #include "render_bloomlag.h" /* W507: Bloom-Nachlauf (LoC) */
+#include "render_interp_cam.h" /* W783: icm_cam_pick_pre (Kamera des Spielbilds, wie das Kamera-Modell) */
+#include "vr.h" /* W783: sb_vr_active */
 #include "loc_render.h" /* W465: loc_render_post_scene */
 #include "render_post.h" /* W559: g_post_capture */
 #include "render_aa.h" /* W620: aa_note_write nach der Kopie in den Schatten */
@@ -397,7 +399,7 @@ static const char kSFX_VS[] =
  * Ersetzt W583 (Bruchteil ab B(N-1), loc_bloom_frac): dort sprang der Verlauf an jedem Tickwechsel auf den Spielstand,
  * dessen Glow aus der Spielkamera kommt, waehrend die Zwischenbilder die angezeigte Kamera zeigen (F4). */
 #define BH_N 4
-enum { BH_H = 0, BH_G, BH_E, BH_NT };
+enum { BH_H = 0, BH_G, BH_E, BH_P, BH_NT }; /* BH_P: Kopie von H fuer die Umprojektion (W781) */
 typedef struct {
     ID3D11Resource *res;            /* Schatten-Textur des Bloom-Ziels (Schluessel, eigene Referenz) */
     ID3D11RenderTargetView *srtv;   /* Schatten als Ziel (Ergebnis -> Schatten) */
@@ -409,12 +411,14 @@ typedef struct {
                                          * tser = Tick, dessen Schritt in G/E steckt */
     float t, s;                     /* s = Schritt dieses Bilds (Ticks) */
     int ok, tick;                   /* tick: dieses Bild fuehrt G/E einen Tick weiter */
+    bloomlag_cam_t cam;             /* W781/W783: Weltkamera des Bilds, dessen Schritt in H steckt (render_bloomlag.h) */
 } bh_t;
 static bh_t s_bh[BH_N];
 static unsigned s_bh_use;
 static int s_bh_state; /* 0 noch nicht, 1 bereit, -1 gescheitert */
 static ID3D11VertexShader *s_bh_vs;
-static ID3D11PixelShader *s_bh_ps[2]; /* 0 Kopie, 1 H + (G - E) */
+#define BH_NPS 3
+static ID3D11PixelShader *s_bh_ps[BH_NPS]; /* 0 Kopie, 1 H + (G - E), 2 Umprojektion (W781) */
 static ID3D11RasterizerState *s_bh_rs;
 static ID3D11DepthStencilState *s_bh_dss;
 static ID3D11BlendState *s_bh_bs;
@@ -428,15 +432,33 @@ typedef struct { /* zwischen shfx_bh_pre und shfx_bh_post (je Wiedergabe-Thread)
 } bh_cur_t;
 static __declspec(thread) bh_cur_t s_bh_cur;
 LONG g_bh_draws, g_bh_frames, g_bh_restart, g_bh_fail; /* Zeile INTERP bloomR6 */
+LONG g_bh_reproj; /* W781: Bilder mit umprojizierter Historie (Zeile INTERP bloomR6, umprojiziert=) */
+#define BH_RP_CB 5u /* W781: PS-Konstanten der Umprojektion (b5, sonst ungenutzt; wird wiederhergestellt) */
 
 static int bh_ready(void)
 {
-    static const char *const kPS[2] = {
+    /* 2 (W781): H des vorigen Bilds an der Bildstelle dieses Bilds lesen - Homographie h (render_bloomlag.h, Zeilen h0..h2),
+     * sz = Zielgroesse; Catmull-Rom 4x4 (wiederholtes bilineares Lesen wuerde H je Bild weichzeichnen), Rand geklemmt. */
+    static const char *const kPS[BH_NPS] = {
         "Texture2D t0 : register(t0);\n"
         "float4 main(float4 p : SV_Position, float2 uv : TEXCOORD0) : SV_Target { return t0.Load(int3(p.xy, 0)); }\n",
         "Texture2D t0 : register(t0); Texture2D t1 : register(t1); Texture2D t2 : register(t2);\n"
         "float4 main(float4 p : SV_Position, float2 uv : TEXCOORD0) : SV_Target { int3 q = int3(p.xy, 0);\n"
-        "  return saturate(t0.Load(q) + t1.Load(q) - t2.Load(q)); }\n" };
+        "  return saturate(t0.Load(q) + t1.Load(q) - t2.Load(q)); }\n",
+        "Texture2D t0 : register(t0); cbuffer R : register(b5) { float4 h0; float4 h1; float4 h2; float4 sz; };\n"
+        "float4 tap(int2 q) { return t0.Load(int3(clamp(q, int2(0, 0), int2(sz.xy) - 1), 0)); }\n"
+        "float4 cr(float f) { return float4(f * (-0.5 + f * (1.0 - 0.5 * f)), 1.0 + f * f * (-2.5 + 1.5 * f),\n"
+        "  f * (0.5 + f * (2.0 - 1.5 * f)), f * f * (-0.5 + 0.5 * f)); }\n"
+        "float4 main(float4 p : SV_Position, float2 uv : TEXCOORD0) : SV_Target {\n"
+        "  float2 n = float2(p.x / sz.x * 2.0 - 1.0, 1.0 - p.y / sz.y * 2.0);\n"
+        "  float3 q = n.x * h0.xyz + n.y * h1.xyz + h2.xyz;\n"
+        "  if (q.z <= 1e-6) { return t0.Load(int3(p.xy, 0)); }\n"
+        "  float2 m = q.xy / q.z, s = float2((m.x + 1.0) * 0.5 * sz.x, (1.0 - m.y) * 0.5 * sz.y) - 0.5, b = floor(s);\n"
+        "  float4 wx = cr(s.x - b.x), wy = cr(s.y - b.y), r = 0;\n"
+        "  int2 o = int2(b) - 1;\n"
+        "  [unroll] for (int j = 0; j < 4; j++) { float4 row = wx.x * tap(o + int2(0, j)) + wx.y * tap(o + int2(1, j)) +\n"
+        "    wx.z * tap(o + int2(2, j)) + wx.w * tap(o + int2(3, j)); r += wy[j] * row; }\n"
+        "  return saturate(r); }\n" };
     ID3DBlob *b = NULL;
     D3D11_RASTERIZER_DESC rd;
     D3D11_DEPTH_STENCIL_DESC dsd;
@@ -447,7 +469,7 @@ static int bh_ready(void)
     if (!g_dev || !sb_im_compile(kSFX_VS, "vs_4_0", &b)) { return 0; }
     ID3D11Device_CreateVertexShader(g_dev, SFX_BPTR(b), SFX_BSIZE(b), NULL, &s_bh_vs);
     SFX_BREL(b);
-    for (k = 0; k < 2; k++) {
+    for (k = 0; k < BH_NPS; k++) {
         b = NULL;
         if (!sb_im_compile(kPS[k], "ps_4_0", &b)) { return 0; }
         ID3D11Device_CreatePixelShader(g_dev, SFX_BPTR(b), SFX_BSIZE(b), NULL, &s_bh_ps[k]);
@@ -609,12 +631,42 @@ static int bh_bind_pc(ID3D11DeviceContext *c, ID3D11DeviceContext1 *c1, ID3D11Bu
     return 1;
 }
 
+/* W781/W783: gemeinsamer Umprojektions-Pass beider Wege. Ziel dst (Ressource dres, View drtv, w x h) mit der Homographie h
+ * (render_bloomlag.h bloomlag_reproj) an die Kamera dieses Schritts anpassen: dst -> tmp kopieren (Mip 0), tmp umprojiziert
+ * (PS 2, Catmull-Rom) nach dst. Konstanten im DYNAMIC-Puffer cb (WRITE_DISCARD; Zwischenbilder: cbl des Wiedergabe-Contexts,
+ * der folgende Bloom-Draw bekommt mit bh_bind_pc eigenen Speicher), gebunden an b5 und danach zurueckgesetzt. Alle Zustaende
+ * ausser OM stellt bh_blit wieder her; OM bindet der Aufrufer. Zaehler g_bh_reproj nur fuer die Zwischenbilder. 1 = umprojiziert. */
+static int bl_reproj_rt(ID3D11DeviceContext *c, ID3D11Buffer *cb, ID3D11Resource *dres, ID3D11RenderTargetView *drtv,
+                        ID3D11Resource *tmp, ID3D11ShaderResourceView *tsrv, unsigned w, unsigned h, const float hm[9])
+{
+    D3D11_MAPPED_SUBRESOURCE m;
+    ID3D11Buffer *ob = NULL;
+    float *p;
+    int i;
+    if (FAILED(ID3D11DeviceContext_Map(c, (ID3D11Resource *)cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { return 0; }
+    p = (float *)m.pData;
+    memset(p, 0, 16u * sizeof(float));
+    for (i = 0; i < 3; i++) { p[4 * i + 0] = hm[3 * i + 0]; p[4 * i + 1] = hm[3 * i + 1]; p[4 * i + 2] = hm[3 * i + 2]; }
+    p[12] = (float)w; p[13] = (float)h;
+    ID3D11DeviceContext_Unmap(c, (ID3D11Resource *)cb, 0);
+    ID3D11DeviceContext_PSGetConstantBuffers(c, BH_RP_CB, 1, &ob);
+    ID3D11DeviceContext_PSSetConstantBuffers(c, BH_RP_CB, 1, &cb);
+    ID3D11DeviceContext_CopySubresourceRegion(c, tmp, 0, 0, 0, 0, dres, 0, NULL);
+    bh_blit(c, drtv, &tsrv, 1, 2, w, h);
+    ID3D11DeviceContext_PSSetConstantBuffers(c, BH_RP_CB, 1, &ob);
+    if (ob) { ID3D11Buffer_Release(ob); }
+    return 1;
+}
+
 /* Vor einem aufgezeichneten Bloom-Draw (Klasse cls, Abklingwert a, W507-Faktor k, PS-Fenster pc = 32 float4 aus der
  * Aufzeichnung, Op-Index op) im Zwischenbild der Liste ser zur Phase t: Schritt dieses Bilds bestimmen, PS-Konstanten
  * mit dem Schritt binden (b4, Puffer cbl) und H statt des Schattens als Ziel setzen. 1 = gebunden (danach
- * shfx_bh_post), 0 = Draw unveraendert (Tick-Schritt ab B(N-1)). */
+ * shfx_bh_post), 0 = Draw unveraendert (Tick-Schritt ab B(N-1)).
+ * W781: V = Weltkamera dieses Bilds (ic_frame_view, NULL = keine). LoC-Hauptbild-Bloom (Ziel > 11^2, nicht die Lock-On-Kamera)
+ * mit Enhanced-Bloom (k > 1; Original bleibt bitgleich): H vor dem Schritt mit der Kameradrehung seit dem letzten Bild
+ * umprojizieren. */
 int shfx_bh_pre(ID3D11DeviceContext *c, ID3D11DeviceContext1 *c1, ID3D11Buffer *cbl, ID3D11RenderTargetView *sh_rtv,
-                unsigned cls, float a, float k, const float *pc, unsigned op, unsigned ser, float t)
+                unsigned cls, float a, float k, const float *pc, unsigned op, unsigned ser, float t, const double *V)
 {
     bh_t *e;
     union { float f; unsigned u; } fl;
@@ -625,13 +677,23 @@ int shfx_bh_pre(ID3D11DeviceContext *c, ID3D11DeviceContext1 *c1, ID3D11Buffer *
     if (!(e = bh_get(sh_rtv))) { InterlockedIncrement(&g_bh_fail); return 0; }
     if (!(e->ok && e->ser == ser && e->t == t)) { /* neues Bild fuer dieses Ziel */
         float s = e->ok ? bloomlag_span(e->ser, e->t, ser, t) : -1.0f;
-        if (s < 0.0f) { /* Neubeginn ab dem Tick-Stand B(N-1) (Schatten nach dem Wiedergabe-Start) */
+        const int restart = s < 0.0f;
+        if (restart) { /* Neubeginn ab dem Tick-Stand B(N-1) (Schatten nach dem Wiedergabe-Start) */
             bh_blit(c, e->rtv[BH_H], &e->ssrv, 1, 0, e->w, e->h);
             bh_blit(c, e->rtv[BH_E], &e->ssrv, 1, 0, e->w, e->h);
             ID3D11DeviceContext_CopyResource(c, (ID3D11Resource *)e->tex[BH_G], e->res);
             e->tser = ser - 1u;
             s = t;
             InterlockedIncrement(&g_bh_restart);
+        }
+        { /* W781/W783: Umprojektion nach der gemeinsamen Regel (nicht beim Neubeginn: H kommt dann aus B(N-1)) */
+            float hm[9];
+            const int on = !restart && s > 0.0f && k > 1.0f && g_sba_loc && e->w > 11u;
+            if (bloomlag_cam_step(&e->cam, V, on, hm) &&
+                bl_reproj_rt(c, cbl, (ID3D11Resource *)e->tex[BH_H], e->rtv[BH_H], (ID3D11Resource *)e->tex[BH_P],
+                             e->srv[BH_P], e->w, e->h, hm)) {
+                InterlockedIncrement(&g_bh_reproj);
+            }
         }
         e->tick = e->tser != ser; /* erstes Bild dieses Ticks: G/E einen Spiel-Schritt weiter */
         e->tser = ser;
@@ -727,6 +789,324 @@ static int bhd_mean(ID3D11Resource *res, float m[4])
     ID3D11Texture2D_Release(st);
     for (k = 0; k < 4u; k++) { m[k] = n ? (float)(s[k] * 255.0 / n) : 0.0f; } /* in 8-Bit-Stufen */
     return 1;
+}
+
+/* ---------- W783 LOC-HALO-LAG-20: dieselbe Umprojektion im Spielpfad ohne Zwischenbilder (20 FPS) ----------
+ * Ohne Aufzeichnung gibt es kein Kamera-Modell; die Kamera kommt aus dem Spielbild selbst, nach derselben Regel wie das
+ * Kamera-Modell fuer LoC (la_world_rtv/ic_cam_attach): 3D-Draws (auch P2 im RT) je Ziel zaehlen; Weltziel = das erste Ziel, das
+ * bei seiner Kopie mindestens 32 Draws hat - Backbuffer (loc_render.c bbc_copy) oder RT (Selbstkopie render_rtt.c; Messung W783:
+ * je nach Lage zeichnet LoC die Welt in den Backbuffer oder in ein RT); kleinere Gruppen (z. B. Kartenfenster): Zaehlung dieses
+ * Ziels neu, weiter suchen. Kamera = icm_cam_pick_pre ueber die Draws des Weltziels (haeufigste Matrix bzw. Himmel-Regel, Vorrang
+ * der Draws mit Weltlage). An dieser Kopie (einmal je Spielbild) laeuft der Schritt der gemeinsamen Regel (blg_step): 14^2-Spielziel
+ * mit bloomlag_cam_step/bl_reproj_rt an die Kamera der Welt anpassen. Keine Umprojektion (Historie bleibt) ohne sichere Kamera in
+ * diesem oder im vorigen Schritt, ohne laufendes Hauptbild-Bloom bzw. nach einer Luecke > 0,25 s (Menue, Ladebild, Szenenwechsel),
+ * bei Schnitt/Sprung (bloomlag_reproj), mit Zwischenbildern (die Historie fuehrt dann shfx_bh_pre), VR, MSAA-Ziel und
+ * Original-Bloom (k = 1: Spielpfad bitgleich). Lock-On-Kamera (9^2-Bloom) unberuehrt. Reine Darstellung: kein Spielzustand. */
+#define BLG_NMAX 4096u
+typedef struct {
+    unsigned f, n, done;   /* Spielbild der Sammlung, gesammelte Draws, 1 = Kamera bestimmt, 2 = keine */
+    double V[16];
+    float m[BLG_NMAX][16]; /* Matrizen in Zeichenreihenfolge (Adresse = Reihenfolge, wie die Ops einer Liste) */
+    const void *key[BLG_NMAX]; /* Ziel des Draws (RTV) */
+    icm_mv_t v[BLG_NMAX], sel[BLG_NMAX], tmp[BLG_NMAX];
+    icm_run_t runs[BLG_NMAX];
+    unsigned char pre[BLG_NMAX], spre[BLG_NMAX];
+} blg_cam_t;
+static blg_cam_t *s_blg;
+static unsigned s_blg_st[10]; /* Zeile LOCBLOOM rp: Schritte, umprojiziert, ohne Kamera, ohne Hauptbild-Bloom, Weltziel RT, Draws
+                               * ueber BLG_NMAX, Fehler; ohne Umprojektion bei bekannter Kamera: Bedingung aus, gleiche Kamera,
+                               * Schnitt */
+static ID3D11Texture2D *s_blg_tmp;
+static ID3D11ShaderResourceView *s_blg_tsrv;
+static ID3D11Buffer *s_blg_cb;
+static unsigned s_blg_tw, s_blg_th;
+static DXGI_FORMAT s_blg_tf;
+static void blg_step(const double *V);
+
+static int blg_on(void)
+{
+    return g_sba_loc && !g_ip_recording &&
+           bloomlag_k(g_sba_loc, g_cfg.loc_bloom_fast, sfx_bloom_pct(), g_cfg.bloom_threshold) > 1;
+}
+static void blg_frame(void)
+{
+    if (s_blg->f != g_present_no) { s_blg->f = g_present_no; s_blg->n = 0; s_blg->done = 0; }
+}
+/* 3D-Draw (render_im.c) in das Ziel key: Matrix sammeln, bis die Kamera dieses Spielbilds feststeht. pre = P2 im RT. */
+void shfx_bl_cam_note(const float mvp[16], unsigned nv, int pre, const void *key)
+{
+    unsigned n;
+    if (!key || !blg_on() || (!s_blg && !(s_blg = (blg_cam_t *)calloc(1, sizeof *s_blg)))) { return; }
+    blg_frame();
+    if (s_blg->done) { return; }
+    if ((n = s_blg->n) >= BLG_NMAX) { s_blg_st[5]++; return; }
+    memcpy(s_blg->m[n], mvp, sizeof s_blg->m[n]);
+    s_blg->v[n].m = s_blg->m[n]; s_blg->v[n].nv = nv; s_blg->pre[n] = (unsigned char)(pre != 0); s_blg->key[n] = key;
+    s_blg->n = n + 1u;
+}
+/* Kopie des Ziels key (Backbuffer: loc_render.c bbc_copy; RT: render_rtt.c Selbstkopie). Erstes Ziel mit >= 32 Draws bei seiner
+ * Kopie = Weltziel (la_world_rtv): Kamera aus seinen Draws, dann der Schritt. Sonst Draws dieses Ziels verwerfen (kleine Gruppe). */
+void shfx_bl_cam_copy(const void *key)
+{
+    static unsigned nlog;
+    unsigned i, ns = 0, nk = 0;
+    icm_pick_t r;
+    if (!s_blg || !key || !blg_on()) { return; }
+    blg_frame();
+    if (s_blg->done) { return; }
+    for (i = 0; i < s_blg->n; i++) {
+        if (s_blg->key[i] == key) { s_blg->sel[ns] = s_blg->v[i]; s_blg->spre[ns] = s_blg->pre[i]; ns++; }
+    }
+    if (ns < 32u) { /* kleine Gruppe: Zaehlung dieses Ziels neu (die Draws der uebrigen Ziele bleiben in Reihenfolge) */
+        for (i = 0; i < s_blg->n; i++) {
+            if (s_blg->key[i] == key) { continue; }
+            if (nk != i) { memcpy(s_blg->m[nk], s_blg->m[i], sizeof s_blg->m[nk]); } /* nach vorn: Reihenfolge bleibt */
+            s_blg->v[nk].m = s_blg->m[nk]; s_blg->v[nk].nv = s_blg->v[i].nv;
+            s_blg->pre[nk] = s_blg->pre[i]; s_blg->key[nk] = s_blg->key[i];
+            nk++;
+        }
+        s_blg->n = nk;
+        return;
+    }
+    icm_cam_pick_pre(s_blg->sel, s_blg->spre, ns, s_blg->tmp, s_blg->runs, &r);
+    s_blg->done = 2;
+    if (r.cam) {
+        for (i = 0; i < 16u; i++) { s_blg->V[i] = r.cam[i]; }
+        s_blg->done = 1;
+    }
+    if (key != (const void *)g_rtv) { s_blg_st[4]++; }
+    if ((g_cfg.loc_bloom_diag & 2) && nlog < 60u && (g_present_no % 100u) == 0u) { /* DIAG(W783): Kamerawahl am Weltziel */
+        unsigned w = 0, h = 0;
+        int k;
+        for (k = 0; k < g_rtt_n; k++) { if ((const void *)g_rtt[k].rtv == key) { w = g_rtt[k].w; h = g_rtt[k].h; break; } }
+        nlog++;
+        HLOG_I("LOCBLOOM cam: f=%u Weltziel %s %ux%u Draws=%u alle=%u Kamera=%d Regel=%u haeufigste=%u", g_present_no,
+               key == (const void *)g_rtv ? "BB" : "RT", w, h, ns, s_blg->n, r.cam != NULL, r.how, r.mcnt);
+    }
+    blg_step(s_blg->done == 1 ? s_blg->V : NULL);
+}
+/* Hilfsziel (Kopie des Spielziels, Format der Ziel-View) und Konstantenpuffer bereitstellen; 1 = bereit (s_blg_tw/th/tf). */
+static int blg_prep(rtt_entry_t *r)
+{
+    D3D11_TEXTURE2D_DESC dd;
+    D3D11_RENDER_TARGET_VIEW_DESC rd;
+    if (!g_dev || !g_ctx || !bh_ready()) { return 0; }
+    ID3D11Texture2D_GetDesc(r->tex, &dd);
+    ID3D11RenderTargetView_GetDesc(r->rtv, &rd);
+    if (dd.SampleDesc.Count != 1 || rd.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2D || rd.Texture2D.MipSlice != 0) { return 0; }
+    if (!s_blg_cb) {
+        D3D11_BUFFER_DESC bd;
+        memset(&bd, 0, sizeof bd);
+        bd.ByteWidth = 16u * sizeof(float); bd.Usage = D3D11_USAGE_DYNAMIC;
+        bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        if (FAILED(ID3D11Device_CreateBuffer(g_dev, &bd, NULL, &s_blg_cb))) { s_blg_cb = NULL; return 0; }
+    }
+    if (s_blg_tmp && (s_blg_tw != dd.Width || s_blg_th != dd.Height || s_blg_tf != rd.Format)) {
+        ID3D11ShaderResourceView_Release(s_blg_tsrv); ID3D11Texture2D_Release(s_blg_tmp);
+        s_blg_tsrv = NULL; s_blg_tmp = NULL;
+    }
+    if (!s_blg_tmp) {
+        D3D11_TEXTURE2D_DESC td;
+        memset(&td, 0, sizeof td);
+        td.Width = dd.Width; td.Height = dd.Height; td.MipLevels = 1; td.ArraySize = 1; td.Format = rd.Format;
+        td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &td, NULL, &s_blg_tmp)) ||
+            FAILED(ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)s_blg_tmp, NULL, &s_blg_tsrv))) {
+            if (s_blg_tmp) { ID3D11Texture2D_Release(s_blg_tmp); }
+            s_blg_tmp = NULL; s_blg_tsrv = NULL;
+            return 0;
+        }
+        s_blg_tw = dd.Width; s_blg_th = dd.Height; s_blg_tf = rd.Format;
+    }
+    return 1;
+}
+/* Spielziel r an die Kamera dieses Schritts anpassen (bl_reproj_rt); OM des Spiels bleibt. */
+static int blg_reproj(rtt_entry_t *r, const float hm[9])
+{
+    ID3D11RenderTargetView *ort = NULL;
+    ID3D11DepthStencilView *ods = NULL;
+    int ok;
+    if (!blg_prep(r)) { return 0; }
+    sb_ctx_enter();
+    ID3D11DeviceContext_OMGetRenderTargets(g_ctx, 1, &ort, &ods);
+    ok = bl_reproj_rt(g_ctx, s_blg_cb, (ID3D11Resource *)r->tex, r->rtv, (ID3D11Resource *)s_blg_tmp, s_blg_tsrv, s_blg_tw,
+                      s_blg_th, hm);
+    ID3D11DeviceContext_OMSetRenderTargets(g_ctx, 1, &ort, ods);
+    if (ort) { ID3D11RenderTargetView_Release(ort); }
+    if (ods) { ID3D11DepthStencilView_Release(ods); }
+    sb_ctx_leave();
+    if (ok) { r->wgen++; } /* W106 rtt_selfcopy: Ziel geschrieben */
+    return ok;
+}
+/* DIAG(W783) loc_bloom_diag Bit 2: Versatz Schein gegen Glow aus dem echten Spielziel. Je Schritt n wird das 14^2-Ziel vor der
+ * Umprojektion (= B nach Schritt n-1) und nach ihr (= B' vor dem Abklingen) zurueckgelesen (blockiert). Glow des Schritts n-1:
+ * G = B(n-1) - (1 - a') B'(n-1) (das Spiel rechnet B = B' (1 - a') + c G). Verschiebung d von B gegen G (beide normiert, eine
+ * Translation nach Lucas-Kanade, Texel) und Bildfluss f des Schritts n-1 aus den Kameras (Bildmitte, Texel): ohne Umprojektion
+ * liegt B um das mittlere Alter hinter G, d = -f (1 - a') / a'. Ausgabe Alter = -sum(d f) / sum(f f) in Ticks (Enhanced erwartet
+ * ~2,6 ohne, ~0 mit Umprojektion). Bit 4: ohne Umprojektion messen (Gegenprobe). Zeile LOCBLOOM lag je 100 Schritte mit Fluss. */
+#define BLG_DG_N 1024u
+typedef struct {
+    int ok;                 /* pre/f/a gelten fuer den vorigen Schritt */
+    float pre[BLG_DG_N];    /* B' des vorigen Schritts (Helligkeit 0..1) */
+    float f[2], a;          /* Bildfluss (Texel) und a' des vorigen Schritts */
+    unsigned w, h;
+    double sdf, sff, sabs;  /* Summen der Ausgabe */
+    unsigned nst, nmv, nrun, nmv_run;
+    double sdf_run, sff_run;
+} blg_dg_t;
+static blg_dg_t s_blg_dg;
+static ID3D11Texture2D *s_blg_stage;
+
+static int blg_dg_read(rtt_entry_t *r, float *L, unsigned w, unsigned h)
+{
+    D3D11_TEXTURE2D_DESC sd;
+    D3D11_MAPPED_SUBRESOURCE m;
+    unsigned x, y;
+    int ok = 0;
+    if (w * h > BLG_DG_N) { return 0; }
+    if (s_blg_stage) {
+        ID3D11Texture2D_GetDesc(s_blg_stage, &sd);
+        if (sd.Width != w || sd.Height != h || sd.Format != s_blg_tf) { ID3D11Texture2D_Release(s_blg_stage); s_blg_stage = NULL; }
+    }
+    if (!s_blg_stage) {
+        memset(&sd, 0, sizeof sd);
+        sd.Width = w; sd.Height = h; sd.MipLevels = 1; sd.ArraySize = 1; sd.Format = s_blg_tf; sd.SampleDesc.Count = 1;
+        sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &sd, NULL, &s_blg_stage))) { s_blg_stage = NULL; return 0; }
+    }
+    sb_ctx_enter();
+    ID3D11DeviceContext_CopySubresourceRegion(g_ctx, (ID3D11Resource *)s_blg_stage, 0, 0, 0, 0, (ID3D11Resource *)r->tex, 0, NULL);
+    if (SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)s_blg_stage, 0, D3D11_MAP_READ, 0, &m))) {
+        for (y = 0; y < h; y++) {
+            const unsigned char *s = (const unsigned char *)m.pData + y * m.RowPitch;
+            for (x = 0; x < w; x++) { L[y * w + x] = (float)(s[x * 4u] + s[x * 4u + 1u] + s[x * 4u + 2u]) / 765.0f; }
+        }
+        ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)s_blg_stage, 0);
+        ok = 1;
+    }
+    sb_ctx_leave();
+    return ok;
+}
+
+/* Verschiebung d von b gegen g (b(x) ~ g(x - d)), beide auf Mittel 0/Streuung 1 normiert, eine Lucas-Kanade-Stufe im Inneren. */
+static int blg_dg_shift(const float *b, const float *g, unsigned w, unsigned h, float d[2])
+{
+    double mb = 0, mg = 0, vb = 0, vg = 0, a11 = 0, a12 = 0, a22 = 0, r1 = 0, r2 = 0, det;
+    unsigned x, y, n = w * h;
+    for (x = 0; x < n; x++) { mb += b[x]; mg += g[x]; }
+    mb /= n; mg /= n;
+    for (x = 0; x < n; x++) { vb += (b[x] - mb) * (b[x] - mb); vg += (g[x] - mg) * (g[x] - mg); }
+    if (!(vb > 1e-8 && vg > 1e-8)) { return 0; }
+    vb = sqrt(vb / n); vg = sqrt(vg / n);
+    for (y = 1; y + 1 < h; y++) {
+        for (x = 1; x + 1 < w; x++) {
+            const unsigned i = y * w + x;
+            const double gx = (g[i + 1] - g[i - 1]) * 0.5 / vg, gy = (g[i + w] - g[i - w]) * 0.5 / vg;
+            const double e = (b[i] - mb) / vb - (g[i] - mg) / vg;
+            a11 += gx * gx; a12 += gx * gy; a22 += gy * gy; r1 += gx * e; r2 += gy * e;
+        }
+    }
+    det = a11 * a22 - a12 * a12;
+    if (!(det > 1e-9)) { return 0; }
+    d[0] = (float)(-(a22 * r1 - a12 * r2) / det);
+    d[1] = (float)(-(a11 * r2 - a12 * r1) / det);
+    return 1;
+}
+
+static void blg_dg_step(rtt_entry_t *r, const float *cur, float a1, const float *hd, int reproj)
+{
+    blg_dg_t *q = &s_blg_dg;
+    float g[BLG_DG_N], d[2];
+    const unsigned w = s_blg_tw, h = s_blg_th;
+    unsigned k;
+    if (q->ok && q->w == w && q->h == h) { /* Schritt n-1 auswerten */
+        const float fm = q->f[0] * q->f[0] + q->f[1] * q->f[1];
+        for (k = 0; k < w * h; k++) { g[k] = cur[k] - (1.0f - q->a) * q->pre[k]; }
+        q->nst++;
+        if (fm > 0.01f && fm < 9.0f && blg_dg_shift(cur, g, w, h, d)) {
+            q->sdf += d[0] * q->f[0] + d[1] * q->f[1]; q->sff += fm; q->sabs += sqrt(d[0] * d[0] + d[1] * d[1]); q->nmv++;
+        }
+    }
+    q->ok = 0;
+    if (!hd) { return; }
+    { /* Bildfluss dieses Schritts: Bildmitte dieser Kamera lag im vorigen Bild bei (xp, yp) */
+        float xp = 0.0f, yp = 0.0f;
+        if (!bloomlag_rp_map(hd, 0.0f, 0.0f, &xp, &yp)) { return; }
+        q->f[0] = -xp * 0.5f * (float)w; q->f[1] = yp * 0.5f * (float)h; /* Texel, y nach unten */
+    }
+    if (reproj) { if (!blg_dg_read(r, q->pre, w, h)) { return; } }
+    else { memcpy(q->pre, cur, w * h * sizeof(float)); }
+    q->a = a1; q->w = w; q->h = h; q->ok = 1;
+    if (q->nmv >= 100u) {
+        q->nrun += q->nst; q->nmv_run += q->nmv; q->sdf_run += q->sdf; q->sff_run += q->sff;
+        HLOG_I("LOCBLOOM lag: Schritte=%u mit_Fluss=%u Fluss=%.3f Texel/Tick Versatz=%.3f Texel Alter=%.2f Ticks (gesamt %u: %.2f) "
+               "Umprojektion=%s (W783 DIAG)", q->nst, q->nmv, sqrt(q->sff / q->nmv), q->sabs / q->nmv, -q->sdf / q->sff,
+               q->nmv_run, q->sff_run > 0.0 ? -q->sdf_run / q->sff_run : 0.0, (g_cfg.loc_bloom_diag & 4) ? "aus" : "an");
+        q->nst = q->nmv = 0; q->sdf = q->sff = q->sabs = 0.0;
+    }
+}
+
+/* Abkling-Quad in das Hauptbild-Bloom-Ziel (render_shade.c, vor dem Draw): Ziel und Zeit merken. LoC zeichnet Abklingen und Glow
+ * des Spielbilds vor der Welt (der Glow stammt aus der Kopie des vorigen Spielbilds, Messung LOCBLOOM rp W783); die Umprojektion
+ * laeuft deshalb, sobald die Kamera der Welt feststeht (blg_step an der Kopie des Weltziels): B liegt dann fuer die
+ * Komposition in der Kamera der angezeigten Welt, und der naechste Abklingschritt mischt den Glow derselben Kamera hinein. */
+static int s_blg_tgt = -1;
+static LONGLONG s_blg_tdec;
+void shfx_bl_game_decay(int tgt)
+{
+    LARGE_INTEGER now;
+    if (!g_sba_loc || tgt < 0 || tgt >= g_rtt_n || g_rtt[tgt].w <= 11u) { return; } /* nur Hauptbild 14^2 */
+    QueryPerformanceCounter(&now);
+    s_blg_tgt = tgt;
+    s_blg_tdec = now.QuadPart;
+}
+
+/* Schritt der gemeinsamen Regel im Spielpfad (an der Kopie des Weltziels, einmal je Spielbild): V = Kamera der Welt dieses
+ * Spielbilds, NULL = keine sichere Kamera. */
+static void blg_step(const double *V)
+{
+    static bloomlag_cam_t st;
+    static LONGLONG t_last;
+    LARGE_INTEGER now, fq;
+    rtt_entry_t *r;
+    float hm[9], hd[9], cur[BLG_DG_N];
+    int on, rp = 0, hdok = 0, dgcur = 0, tgt = s_blg_tgt;
+    const int dg = (g_cfg.loc_bloom_diag & 2) != 0; /* DIAG(W783) Versatzmessung */
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&fq);
+    s_blg_st[0]++;
+    if (!V) { s_blg_st[2]++; }
+    if (tgt < 0 || tgt >= g_rtt_n || g_rtt[tgt].w <= 11u || now.QuadPart - s_blg_tdec >= fq.QuadPart / 4) {
+        st.ok = 0; s_blg_st[3]++; /* kein laufendes Hauptbild-Bloom (Menue, Ladebild): Kamera vergessen */
+        return;
+    }
+    r = &g_rtt[tgt];
+    on = !sb_vr_active() && r->aak == AA_K_NONE && r->tex && r->rtv && bloomlag_a(sfx_bl_a8(tgt)) > 0.0f && t_last &&
+         now.QuadPart - t_last < fq.QuadPart / 4;
+    t_last = now.QuadPart;
+    if (dg) { /* DIAG(W783): B vor der Umprojektion und Bildfluss dieses Schritts (auch ohne Umprojektion) */
+        if (g_cfg.loc_bloom_diag & 4) { on = 0; } /* Gegenprobe */
+        hdok = V && st.ok && bloomlag_reproj(st.V, V, hd);
+        dgcur = blg_prep(r) && blg_dg_read(r, cur, s_blg_tw, s_blg_th);
+    }
+    if (V && st.ok) { /* Gruende (Zeile LOCBLOOM rp): Bedingung aus, gleiche Kamera, sonst Schnitt (unten zurueckgezaehlt) */
+        if (!on) { s_blg_st[7]++; } else if (!memcmp(st.V, V, sizeof st.V)) { s_blg_st[8]++; } else { s_blg_st[9]++; }
+    }
+    if (bloomlag_cam_step(&st, V, on, hm)) {
+        s_blg_st[9]--;
+        if ((rp = blg_reproj(r, hm)) != 0) { s_blg_st[1]++; } else { s_blg_st[6]++; }
+    }
+    if (dg && dgcur) {
+        blg_dg_step(r, cur, bloomlag_alpha(bloomlag_a(sfx_bl_a8(tgt)),
+                                           bloomlag_k(g_sba_loc, g_cfg.loc_bloom_fast, sfx_bloom_pct(), g_cfg.bloom_threshold)),
+                    hdok ? hd : NULL, rp);
+    }
+    if (s_blg_st[0] >= 400u) {
+        HLOG_I("LOCBLOOM rp: Spielpfad Schritte=%u umprojiziert=%u ohne_Kamera=%u ohne_Bloom=%u Weltziel_RT=%u Draws_ueber=%u "
+               "Fehler=%u Ziel=%ux%u aus=%u gleich=%u Schnitt=%u (W783)", s_blg_st[0], s_blg_st[1], s_blg_st[2], s_blg_st[3],
+               s_blg_st[4], s_blg_st[5], s_blg_st[6], r->pw, r->ph, s_blg_st[7], s_blg_st[8], s_blg_st[9]);
+        memset(s_blg_st, 0, sizeof s_blg_st);
+    }
 }
 
 void shfx_bh_diag(unsigned n_present)

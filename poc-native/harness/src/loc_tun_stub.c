@@ -83,6 +83,7 @@ int loctun_link_direct(loctun *t, int i, int *direct_ok, int *v6, int *late, int
     return 0;
 }
 int loctun_has_v6(loctun *t) { (void)t; return 0; }
+int loctun_nat_class(loctun *t) { (void)t; return LOCNAT_UNK; } /* W751 */
 int loctun_link_info(loctun *t, int i, int *path, double *srtt_ms, int *red, uint32_t *vip, char *relay, int rlen)
 {
     (void)t; (void)i; (void)path; (void)srtt_ms; (void)red; (void)vip; (void)relay; (void)rlen;
@@ -191,6 +192,10 @@ int loctun_pub_list(loctun *t, loctun_pub_entry *out, int cap, int *total) /* W4
     return LOCTUN_PL_OFF;
 }
 void loctun_menu_watch(loctun *t, int on) { (void)t; (void)on; } /* W541 */
+void loctun_camp_side(loctun *t, int side) { (void)t; (void)side; } /* W790 */
+void loctun_avail_campaign(loctun *t, const char *campaign) { (void)t; (void)campaign; } /* W790 */
+void loctun_avail_watch(loctun *t, int on) { (void)t; (void)on; } /* W790 */
+int loctun_live_wait(loctun *t) { (void)t; return 0; } /* W790 */
 int loctun_menu_get(loctun *t, struct lmi_info *out, unsigned *camp_age_ms) /* W541: ohne Transport kein steelnet */
 {
     (void)t; (void)out; (void)camp_age_ms;
@@ -199,6 +204,11 @@ int loctun_menu_get(loctun *t, struct lmi_info *out, unsigned *camp_age_ms) /* W
 int loctun_peer_hud_get(loctun *t, int i, loctun_peer_hud *o) /* W374 */
 {
     (void)t; (void)i; (void)o;
+    return 0;
+}
+int loctun_pairs_get(loctun *t, loctun_pair *o, int cap) /* W788: kein eigener Transport, keine Paar-Info */
+{
+    (void)t; (void)o; (void)cap;
     return 0;
 }
 

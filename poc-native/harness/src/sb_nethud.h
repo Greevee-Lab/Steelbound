@@ -39,6 +39,8 @@ void sb_nhud_restore(void);
 void sb_nhud_toggle(void);
 void sb_nhud_cycle_pos(void);
 void sb_nhud_test_log(void);
+/* W788 TEST (loc_net_pilots_test): 1 = jetzt ein Bild des Panels mit Pilotentabelle aufnehmen (Name in name). Render-Thread. */
+int sb_nhud_shot_due(char *name, unsigned cap);
 
 #ifdef __cplusplus
 }

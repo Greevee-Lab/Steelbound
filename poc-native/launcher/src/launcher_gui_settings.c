@@ -72,10 +72,12 @@ void cself_fill(HWND cb)
 /* W309 FPS-MONITOR: Monitore fuer die Bildratenliste. "a/b,c" = Simulation
  * (--sim-monitors, Selbsttest/Shots): erster Eintrag = Hauptmonitor = Start-
  * monitor mit aktueller Rate a und Hoechstrate b, weitere = andere Monitore.
+ * W745: "a@WxH" (nur erster Eintrag) setzt zusaetzlich dessen Aufloesung
+ * (R7/R11, "Monitor (auto)"), z. B. "60@1024x768" wie der CI-Runner.
  * 0 = gueltig. */
 int mon_sim_apply(const char *spec)
 {
-    int k = 0, hz = 0, mx = 0, alt = 0;
+    int k = 0, hz = 0, mx = 0, alt = 0, sw = 0, sh = 0;
     const char *p = spec;
     if (!p || !*p) { return 1; }
     while (*p) {
@@ -88,6 +90,16 @@ int mon_sim_apply(const char *spec)
             b = atoi(p);
             while (*p >= '0' && *p <= '9') { p++; }
         }
+        if (k == 0 && *p == '@') { /* W745: "60@1024x768" = Aufloesung des Startmonitors (z. B. CI-Runner) */
+            p++;
+            sw = atoi(p);
+            while (*p >= '0' && *p <= '9') { p++; }
+            if (*p != 'x' && *p != 'X') { return 1; }
+            p++;
+            sh = atoi(p);
+            while (*p >= '0' && *p <= '9') { p++; }
+            if (sw < 320 || sw > 16384 || sh < 200 || sh > 16384) { return 1; }
+        }
         if (k == 0) { hz = a; mx = b > a ? b : a; }
         else if (alt == 0 && a > 0 && sb_fps_nominal_hz(a) != sb_fps_nominal_hz(hz)) { alt = a; }
         k++;
@@ -96,6 +108,10 @@ int mon_sim_apply(const char *spec)
     g_disp_hz = hz;
     g_disp_hz_max = mx;
     g_mon_alt_hz = alt;
+    if (sw > 0) {
+        g_mon_w = (unsigned)sw;
+        g_mon_h = (unsigned)sh;
+    }
     return 0;
 }
 
@@ -1001,6 +1017,7 @@ static void rules_env(lr_env_t *e, launcher_settings_t *s)
     e->has_ldr = g_has_ldr;
     e->vr_runtime = g_vr_present;
     e->sbc_found = g_sbc_rc < 0 ? -1 : g_sbc_rc == 0;
+    e->sbc_linux = lx_under_wine(); /* W748 */
     e->display_hz = g_disp_hz;
     e->mon_w = g_mon_w;
     e->mon_h = g_mon_h;
@@ -1677,6 +1694,8 @@ void client_exit_poll(void)
     }
     nrq_crash_after_exit(code, SBCT_G_SB, g_client_t0); /* W522: Exitcode einordnen (nur mit Zustimmung) */
     int xr = xw_end(0, code); /* W644 EXIT-WATCH: ungeordnetes Ende ohne Client-Bericht -> Launcher-Bericht; W720: Status */
+    prq_after_exit(); /* W768: Leistungsbericht liegt, Vorschau fehlt -> Hinweis */
+    nrq_flush_kick(); /* W757: Absturz-Datensatz des SB-Spiels gleich senden (vorher erst beim naechsten LoC-Online-Start) */
     {
         /* W259: im ESC-Menue gespeicherte Werte sofort im Launcher zeigen (W720: nicht statt der Absturzmeldung) */
         int n = disk_refresh();
@@ -1750,6 +1769,7 @@ int do_start_ex(int dry, int vr, const char *extra)
         strcat_s(set_args, sizeof set_args, ed);
     }
     nrq_sb_set_append(set_args, sizeof set_args); /* W522: Absturz-Datensatz nur mit Zustimmung (SB sendet nie selbst) */
+    prq_set_append(set_args, sizeof set_args); /* W768: Leistungsbericht genau mit eigener Zustimmung (0 = nichts messen) */
     if (extra && *extra) { /* W254: Replay-Start ("replay_autoplay=<id>;...", nur dieser Start) */
         strcat_s(set_args, sizeof set_args, ";");
         strcat_s(set_args, sizeof set_args, extra);
@@ -2606,7 +2626,7 @@ void build_controls(void)
     /* W185: Anleitung in der Titelzeile der Geraete-Karte (Titel links,
      * Freiflaeche rechts; einziger freier Platz ohne Umbau). */
     mk(w, K_BTN, ID_CTRL_ZADIG, P_CTRL, CX0 + COLW - 18 - 156, CY0 + 10,
-       156, 26, LT("gui.zadig_btn"), 0);
+       156, 26, sbc_guide_btn_label(), 0); /* W748: unter Wine "Linux setup" */
     mk(w, K_TOGGLE, ID_CTRL_SBC, P_CTRL, CX0 + 18, CY0 + 44, 210, 28, LT("gui.sbc"), 0);
     mk(w, K_BTN, ID_CTRL_SBCCHK, P_CTRL, CX0 + 232, CY0 + 42, 90, 32, LT("gui.btn_check"), 0);
     /* W128: Maus-Achsen aus, solange der Original-Controller aktiv ist */
@@ -2712,6 +2732,16 @@ void build_controls(void)
         c = mk(w, K_COMBO, ID_OVLSCHEME, P_IFACE, COL2 + 140, CY0 + 44, COLW - 158, 30, "", 0);
         for (j = 0; j < 6; j++) combo_add(c, LT(sch[j]));
         ComboBox_SetCurSel(c, 0);
+        /* W787 NOTIFY: Zeile "Notifications" unter dem Hinweis aufs ESC-Menue (gleiche Spalte wie "Overlay style") */
+        c = mk(w, K_COMBO, ID_NOTIFY, P_IFACE, CX0 + 140, IF_NOTIFY_Y, COLW - 158, 30, "", 0);
+        combo_add(c, LT("gui.notify_0"));
+        combo_add(c, LT("gui.notify_1"));
+        combo_add(c, LT("gui.notify_2"));
+        ComboBox_SetCurSel(c, 2);
+        /* W789 CTRL-LIGHT-OVERLAY: Zeile "Controller light overlay" unter Notifications (Schalter mit Beschriftung links,
+         * Hinweis rechts wie bei Notifications) */
+        mk(w, K_TOGGLE, ID_CTRLLIGHT, P_IFACE, CX0 + 18, IF_CTRLLIGHT_Y, COLW - 36, 28, LT("gui.ctrllight"), 0);
+        ui_set_checked(ID_CTRLLIGHT, 0);
     }
     /* W648 INTRO-PLUS: Interface > Karte Launcher (unten): Schalter "Start sound" in der Kopfzeile, wie die Listen oben
      * bei CX0 + 140 (Launcher-Einstellung fuer beide Spiele, launcher_ui.cfg start_sound) */

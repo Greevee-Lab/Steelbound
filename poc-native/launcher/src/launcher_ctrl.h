@@ -84,6 +84,22 @@ void lctrl_key_combo(int mod_vk, int vk, char *out, size_t cap);
 /* Geraet kurz oeffnen (wie sbc_probe) und wieder schliessen.
  * Rueckgabe 0 = bereit, sonst SBC_ERR_* (input_sbc_usb.h). Text in out. */
 int lctrl_sbc_status(char *out, size_t cap);
+/* W748: wie lctrl_sbc_status; xpad = 1: unter Wine ist ein Gamepad mit VID/PID des Original-Controllers
+ * sichtbar (Linux-Treiber xpad) -> Hinweis statt "keine Bridge". */
+int lctrl_sbc_status2(char *out, size_t cap, int xpad);
+/* W748 (rein, testbar): Statustext aus Ergebnis von sbc_usb_open, SBC_BRIDGE_* (sbc_bridge_mode) und SBC_BST_*
+ * (sbc_bridge_state). Bridge-Modus (Wine oder STEELBOUND_SBC_BRIDGE): Bridge-Texte statt Zadig/WinUSB.
+ * Rueckgabe wie lctrl_sbc_status (0 = bereit). */
+int lctrl_sbc_status_text(int rc, int bridge_mode, int bridge_state, int xpad, char *out, size_t cap);
+
+/* --- W748: Startbefehle fuer die SBC-Bridge unter Linux (rein, testbar) --- */
+#define LCTRL_LX_PLACEHOLDER "/path/to/Steelbound/linux/sbc-bridge.py"
+enum { LCTRL_LX_STEAM = 0, LCTRL_LX_LUTRIS, LCTRL_LX_MONITOR, LCTRL_LX_UDEV };
+/* POSIX-sh: in einfache Anfuehrungszeichen setzen (' -> '\''), Steuerzeichen abgelehnt. 0 = ok, -1 = nein. */
+int lctrl_sh_quote(const char *in, char *out, size_t cap);
+/* Befehl fuer kind (Steam-Startoption, Lutris-Pre-Launch, Pruefung, udev-Regel) mit dem Unix-Pfad der
+ * mitgelieferten sbc-bridge.py (absolut, sonst Platzhalter). 1 = mit echtem Pfad, 0 = Platzhalter, -1 = Fehler. */
+int lctrl_linux_cmd(int kind, const char *bridge_unix, char *out, size_t cap);
 
 /* --- Gamepad (XInput, dynamisch geladen, kein Treiber) ----------------- */
 typedef struct {
@@ -195,7 +211,7 @@ typedef struct {
     lctrl_kind_t kind;
 } lctrl_elem_t;
 
-#define LCTRL_ELEM_N 87 /* W668: + bot_menu; W457: + 6 LoC-Replay-Aktionen; W437: + chat; W438: + menu_back; W188: + Client-Aktion pause, W195: + photo, W271: + aim_center, W283: + orig_view, W290: + quick_shot, W299: + replay_exit, W374: + net_hud */
+#define LCTRL_ELEM_N 88 /* W756: + grain_gif; W668: + bot_menu; W457: + 6 LoC-Replay-Aktionen; W437: + chat; W438: + menu_back; W188: + Client-Aktion pause, W195: + photo, W271: + aim_center, W283: + orig_view, W290: + quick_shot, W299: + replay_exit, W374: + net_hud */
 extern const lctrl_elem_t kCtrlElems[LCTRL_ELEM_N];
 /* W159: Original-Controller-Tasten als Belegungs-Quellen (SBC:<name>).
  * Kanonische Namen bi0..38, parserstabil wie input_map.c (kBiAlias).

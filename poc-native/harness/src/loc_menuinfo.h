@@ -50,11 +50,70 @@ typedef struct lmi_camp {
     lmi_sector sec[LMI_SECTORS];
 } lmi_camp;
 
+/* W790 CAMP-AVAILABLE (#209): Kampagnenpiloten je Art und Seite, der eigene Pilot nie mitgezaehlt (Dienst zaehlt). */
+#define LMI_AV_FREE 0       /* frei: verbunden, in der Kampagne, in keiner Match-Lobby, in keinem Match */
+#define LMI_AV_LOBBY 1      /* wartet in einer Match-Lobby */
+#define LMI_AV_BATTLE 2     /* im Gefecht */
+#define LMI_AV_MAX 100000
+typedef struct lmi_avail {
+    int n[3][4];            /* [Art][Summe, HSD, PRF, RB]; Summe >= Seiten (Rest = Piloten ohne Seite) */
+} lmi_avail;
+
 typedef struct lmi_info {
     lmi_block b[LMI_BLOCKS];
     int camp_state;         /* 1 = Zusammenfassung da, 0 = nicht angefragt/nicht in dieser Antwort, -1 = Dienst hat keine */
     lmi_camp camp;
+    int avail_state;        /* W790: 1 = Pilotenzahlen da, 0 = nicht in der Antwort (aelterer Dienst, nicht gefragt) */
+    lmi_avail avail;
 } lmi_info;
+
+/* W790: was die Anzeige zeigt (rein, Selbsttest). LMI_AVS_NONE = keine Zahlen (Dienst alt/aus, keine Antwort) ->
+ * Anzeige aus; LMI_AVS_ZERO = niemand frei ("No other pilots available right now"); > 0 = Zahl der freien Piloten. */
+#define LMI_AVS_NONE (-1)
+#define LMI_AVS_ZERO 0
+static __inline int lmi_avail_show(const lmi_info *mi)
+{
+    if (!mi || mi->avail_state != 1) return LMI_AVS_NONE;
+    return mi->avail.n[LMI_AV_FREE][0] > 0 ? mi->avail.n[LMI_AV_FREE][0] : LMI_AVS_ZERO;
+}
+/* W790: Seiten mit Piloten der Art kind als "HSD 1 - PRF 1" (Trenner U+00B7, nur Seiten > 0; leer = keine). */
+#include <wchar.h>
+#include <stdio.h>
+static __inline void lmi_avail_sides(const lmi_info *mi, int kind, wchar_t *out, int cap)
+{
+    static const wchar_t *const nm[3] = { L"HSD", L"PRF", L"RB" };
+    int s, o = 0;
+    if (!out || cap <= 0) return;
+    out[0] = 0;
+    if (!mi || mi->avail_state != 1 || kind < 0 || kind > 2) return;
+    for (s = 1; s <= 3; s++) {
+        int r;
+        if (mi->avail.n[kind][s] <= 0) continue;
+        r = _snwprintf_s(out + o, (size_t)(cap - o), _TRUNCATE, L"%s%s %d", o ? L" \u00B7 " : L"", nm[s - 1],
+                         mi->avail.n[kind][s]);
+        if (r < 0) break;
+        o += r;
+    }
+}
+/* W790 camp_presence (rein, Selbsttest): gewuenschte Meldung - Seite 0..3 nur im Xbox-Live-Fluss mit Kampagnen-Ticket
+ * dieser Sitzung und einem gelisteten Piloten (side von der Bruecke), sonst -1. */
+static __inline int lmi_presence_want(int live, int have_ticket, int side)
+{
+    return live && have_ticket && side >= 0 && side <= 3 ? side : -1;
+}
+/* Was jetzt senden: -2 nichts, -1 "verlassen" (side null), 0..3 Seite. sent = zuletzt gesendet (-9 nichts, -1 verlassen,
+ * 0..3), age_ms = seit dem letzten Senden, period = Wiederholung (Dienst zaehlt eine Meldung 300 s). */
+static __inline int lmi_presence_step(int want, int sent, double age_ms, double period)
+{
+    if (want < 0) return sent >= 0 ? -1 : -2;
+    return sent != want || age_ms >= period ? want : -2;
+}
+/* W790: alle anderen Kampagnenpiloten (frei + Lobby + Gefecht); 0 = niemand (Widget: knapper Satz). */
+static __inline int lmi_avail_total(const lmi_info *mi)
+{
+    if (!mi || mi->avail_state != 1) return 0;
+    return mi->avail.n[0][0] + mi->avail.n[1][0] + mi->avail.n[2][0];
+}
 
 /* Antwortzeile "menu_info" (m..e, eine JSON-Zeile) streng pruefen und nach o schreiben. Jede Zahl im Wertebereich,
  * Namen nur druckbares ASCII (sonst '?'), hoechstens LMI_ROWS je Block. 1 = gueltig, 0 = verworfen.

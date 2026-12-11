@@ -30,6 +30,8 @@ typedef struct {
     int volume_master, volume_music, volume_sfx, volume_voice;
     int overlay_scheme;   /* W564b: [overlay] overlay_scheme 0 Default, 1 PRF, 2 HSD, 3 RB, 4 JAR, 5 Auto (je Spiel) */
     int overlay_skin;     /* W564 OVERLAY-SKIN: [overlay] overlay_skin 0 = Steelbound (Standard), 1 = Steel Battalion, 2 = Chromatic (je Spiel, wie ESC) */
+    int notify_level;     /* W787 NOTIFY: [overlay] notify_level 0 = aus, 1 = nur Warnungen, 2 = alle (Standard; je Spiel, wie ESC > General) */
+    int ctrl_light_overlay; /* W789 CTRL-LIGHT-OVERLAY: [overlay] ctrl_light_overlay 1 = Controller-Lampe + belegte Taste unten mittig, 0 = aus (Standard; je Spiel, wie ESC > General) */
     int audio_hrtf;       /* W356 AUDIO-2: [audio] audio_hrtf 1 = Kopfhoerer (3D-Klang/HRTF wie die Konsole), 0 = Lautsprecher */
     int aspect_mode;     /* W47: 1 = Pillarbox + Hor+ (nie strecken, S3.10) */
     char input_profile[64]; /* W78: Eingabe-Profil (profiles/<name>.ini), Standard default_full (W636) */

@@ -26,17 +26,24 @@
 #include "loc_aim_law.h" /* W376: Kamera-Korrektur la_cam_corr */
 #include "loc_smooth.h" /* W385 LOC-SMOOTH */
 #include "loc_smooth_math.h"
+#include "loc_proj.h" /* W762 PROJ-INTERP */
 #include "render_pace.h" /* W393 LOC-PACING */
 #include "loc_rollback.h" /* W439: Rollback-Zaehler (DIAG locret_rep.bin) */
 /* W394: Matrizen je Wiedergabe: 0 Kamera (W376), 1 Fadenkreuz (W376), 2 + j Marken des VT j, Kompass, Radar, Fadenkreuz exakt,
- * Sicht-Leiste Gier (W653), Sicht-Leiste Nicken (W741) */
-#define LA_NM (2 + LS_MAXV + 5)
+ * Sicht-Element Verschiebung (W653 Gier, W741 Nicken, W743 beide Achsen), Sicht-Element Drehung (W743), weltfestes 2D-Element
+ * (W743) - die Sicht-Elemente
+ * bilden ihre Matrix je Draw (ic_view_mat: eigene Faktoren/Drehpunkt), ihr Platz in la_M traegt nur das Bit in la_on */
+#define LA_NM (2 + LS_MAXV + 6)
 #define IC_NX 3 /* W621: Nebenkameras je Liste (Kamera-Modell R5 Lichtkamera, R8 weitere Ziele) */
 #define LA_LAW_CMP (3 + LS_MAXV)
 #define LA_LAW_RAD (4 + LS_MAXV)
 #define LA_LAW_RETX (5 + LS_MAXV) /* W439: Fadenkreuz-Draw, der im Zwischenbild exakt aus Tick N gezeichnet wird */
-#define LA_LAW_SIG (6 + LS_MAXV)  /* W653: Sicht-Leiste (Zahlen der Sicht-Gier im eigenen Teilfenster): Inhalt Tick N, Lage aus der gezeigten Sicht */
-#define LA_LAW_SIGP (7 + LS_MAXV) /* W741: Leiste, die dem Sicht-Nicken folgt (Nick-Leiter): Inhalt Tick N, senkrechte Lage aus der gezeigten Sicht */
+#define LA_LAW_SIG (6 + LS_MAXV)  /* W653/W741/W743: Sicht-Element mit Verschiebung (Gier-Leiste waagerecht, Nick-Leiter senkrecht, beide
+                                   * Achsen z. B. Querbalken am Fadenkreuz der 2. Generation): Inhalt Tick N, Lage aus der gezeigten Sicht */
+#define LA_LAW_SIGR (7 + LS_MAXV) /* W743: Sicht-Element, das sich mit der Sicht-Gier dreht (Sicht-Kegel der Karte): Inhalt Tick N, Drehung aus der gezeigten Sicht */
+#define LA_LAW_W2D (8 + LS_MAXV) /* W743: weltfestes 2D-Element der Hauptsicht (folgt der Weltkamera, z. B. Querbalken am Fadenkreuz der
+                                  * 2. Generation): Inhalt Tick N, Lage = Sicht-Korrektur C der Welt an seiner Mitte */
+#define LA_IS_VIEW(law) ((law) == LA_LAW_SIG || (law) == LA_LAW_SIGR || (law) == LA_LAW_W2D) /* W743: Sicht-Elemente (R7) */
 #define LA_IS_RET(law) ((law) == 2 || (law) == LA_LAW_RETX)
 #define LA_ON(on, law) ((law) && (((unsigned)(on) >> ((law) - 1)) & 1u))
 #include "xdk_hooks.h" /* W376: hooks_frame_count (DIAG) */
@@ -48,7 +55,7 @@
 #define IP_CLR_RTV 2
 #define IP_CLR_DSV 3
 #define IP_COPY 4 /* W340 LOC-FRAMES: Kopie BB-Ausschnitt -> Textur (LoC-Glow-Kette), Wiedergabe Schatten -> Schatten */
-#define IP_VERTS_INIT (1024u * 1024u)      /* Tick-VB 40 MB (Mission ~0,7-1,2 Mio Vertices/Tick) */
+#define IP_VERTS_INIT (512u * 1024u)       /* FIX(W746): Tick-VB 20 MB zum Start (LoC-Menue <= 0,4 Mio Vertices/Tick), waechst nach Bedarf */
 #define IP_VERTS_MAX (4u * 1024u * 1024u) /* Deckel je Tick (160 MB) -> sonst Tick ohne Interp */
 #define IP_OPS_MAX 65536u
 #define IP_SH_MAX 64
@@ -101,6 +108,14 @@ typedef struct {
     float rn[4][3];   /* POPIN (W91): deren NDC x/y + w (einmal je Draw, fuer ip_cost) */
     float prefw[4];   /* FIX(W429): echte Clip-w der Bezugs-Vertices bei P2 im RT (Strom schon durch w geteilt) */
     unsigned char p2w; /* W429: 1 = prefw gueltig (w-Nebenpuffer dieses Draws aufgezeichnet) */
+    unsigned char pre; /* W759: 1 = Vertices vorab ins Bild transformiert (P2 im RT): mvp ist die Bildabbildung des Ziels, keine Kamera */
+    unsigned char sdiv; /* W769 SB-FX-WORLD: Merkmal "Strom geteilt" (P2 im RT, render_im.c teilte vorzeitig durch w, ohne Augenebene
+                         * W742): der Zwischenbild-VS mit homogenem Lerp (SB, IP_HW) lerpt mit der echten w und teilt wieder (b1 ip_sdiv) */
+    unsigned char p2mv; /* W764: 1 = p2m gueltig (Projektion des Spiels dieses P2-Draws aufgezeichnet), 2 = dazu Bezug zur Kamera seines
+                         * Ziels ueber p2m (law 1 bzw. xc, ic_cam_attach) */
+    float p2m[16];     /* W764 FX-WORLD-INTERP: Projektion des Spiels dieses P2-Draws, Objekt -> Clip wie gezeichnet (Zeilenvektoren,
+                        * = Projektion * Viewport-Schwanz * mvp). Strom = Clip / w: Weltlage belegt, wenn p2m zur Weltkamera passt
+                        * (icm_p2_rel, ic_cam_attach0) -> law 1 wie jeder Welt-Draw */
     int exj;           /* W429 DIAG: exakter Durchgang, der die Mehrpass-Konsistenz ausloeste */
     unsigned char exr; /* W429 DIAG: gelerpter Draw nachtraeglich exakt (1 = Mehrpass-Konsistenz, 2 = Ablage Liste/indiziert, 3 = W654 Werfer mit neuen Vertexdaten) */
     unsigned sig, rawhash, outhash;
@@ -146,6 +161,15 @@ typedef struct {
     unsigned char rej; /* W718: Partner vom Bildweg verworfen (Zaehler reject, auch wenn danach gerettet) - Schnitt-Beleg (icm_cut_note) */
     unsigned char vt1; /* W709: 1 + j = Draw gehoert zu VT j (li_smooth_apply, Geometrie im VT-Radius, nicht ortsfest), 0 = Welt */
     unsigned ah;       /* W594 INTERP-ALL: Hash Vertexfarbe/Texturkoordinaten (Stichprobe wie sb_interp_hash), 0 = nicht erfasst */
+    float hk;          /* W743: Sicht-Element (LA_IS_VIEW): Faktor waagerecht je rad Gier (NDC/rad) bzw. Drehung (rad/rad), 0 = folgt nicht */
+    float hky;         /* W743: Faktor senkrecht je rad Nicken (LA_LAW_SIG), 0 = folgt nicht */
+    float hp[2];       /* W743: Drehpunkt (NDC des Teilfensters) bei LA_LAW_SIGR */
+    unsigned char w2v; /* W750: eigene letzte Weltfest-Messung ueber die Partnerkette (lh_w2d_own): 0 keine, 1 folgte, 2 widersprach */
+    unsigned char hmo; /* W750: eigene letzte Marken-Messung ueber die Partnerkette (lh_mark_own): 0 keine, 1 + j folgte a_j, LH_MK_FIX widersprach */
+    unsigned short pj; /* W762 PROJ-INTERP: 1 + k = Draw traegt Geschoss k der Liste an seinem Kopf (pj_e, li_proj_attach), 0 = keins */
+    int pjm;           /* W762: Partner im Vortick ueber das Geschoss (ip_proj_reserve), -1 = keiner */
+    unsigned long long pjk; /* W762: Bit k = Vertex k gehoert zum Kopf (lpm_head) */
+    float pjr;         /* W762: Kopf-Abstand rho */
 } ip_op_t;
 
 /* W209: sparse originals, allocated only for CPU-shifted P2 draws. */
@@ -186,6 +210,7 @@ typedef struct {
     ID3D11Buffer *rqx, *rqc;
     ID3D11ShaderResourceView *rqxsrv; /* SHADE-PERF (W80): rqx als Buffer<uint> */
     unsigned rqxcap, rqxpos, rqxwant, rqccap, rqcpos, rqcwant;
+    unsigned vneed, rqxneed, rqcneed; /* FIX(W746): im Tick angeforderte Menge (zaehlt nach einem Ueberlauf weiter) */
     unsigned nodisc;  /* PERF(TICK-PERF,W125): Bit 1/2/4 = vb/rqx/rqc frei (GPU-Fence) -> erstes Map NO_OVERWRITE */
     ID3D11SamplerState *smp0; /* PERF(RENDER-THREAD,W126): s0 des Spiels beim Aufnahme-Start (AddRef) - Anfangszustand der Deferred-Wiedergabe */
     /* PERF(PERF-M2,W174) ip_vb_gpu: GPU-Kopien (DEFAULT) von Tick-VB/Stream 2 je Liste (bleiben bei der Liste, nicht im Reserve-Satz) */
@@ -242,12 +267,19 @@ typedef struct {
     unsigned hm_n;    /* markierte Draws (Zaehler) */
     unsigned hm_ncmp; /* Kompass-Draws */
     unsigned hm_nrad; /* Radar-Draws */
-    unsigned hm_nsig; /* W653: Draws der Sicht-Leiste (LA_LAW_SIG) */
-    unsigned hm_nsigp; /* W741: Draws, die dem Sicht-Nicken folgen (LA_LAW_SIGP) */
+    unsigned hm_nsig; /* W653/W743: Sicht-Elemente, die der Gier folgen (LA_LAW_SIG, hk != 0) */
+    unsigned hm_nsigp; /* W741/W743: Sicht-Elemente, die dem Nicken folgen (LA_LAW_SIG, hky != 0) */
+    unsigned hm_nsigr; /* W743: Draws, die sich mit der Sicht-Gier drehen (LA_LAW_SIGR) */
+    unsigned hm_nw2d;  /* W743: weltfeste 2D-Draws der Hauptsicht (LA_LAW_W2D) */
     unsigned vt_ok;   /* W709: Bit j = vt_p[j] gueltig (simulierte Lage je VT dieser Liste, li_smooth_apply) */
     float vt_p[LS_MAXV][3];
     int vt_own;       /* W709: eigener Spielerindex (-1 unbekannt) */
     float vt_off[LS_MAXV][4]; /* W709: Anzeige-Versatz je VT dieser Liste (W385/W387/W390, Spieleinheiten, rad) */
+    /* W762 PROJ-INTERP: Geschossliste des Spiels zu dieser Liste (loc_proj_peek am Swap) */
+    int pj_ok;        /* 1 = Stand gelesen und Weltkamera gueltig */
+    unsigned pj_gt;   /* Spieltick des Stands */
+    unsigned pj_n;    /* Eintraege */
+    loc_proj_ent_t pj_e[LP_MAX];
     /* W583 LOC-HIFPS-FX: W507-Bloom-Draws dieses Ticks (Abklingen/additiv in 14^2 bzw. 9^2) mit ihren PS-Konstanten
      * (b4-Fenster, 32 float4); das Zwischenbild bindet eine Kopie mit dem Bruchteil des Schritts (render_bloomlag.h). */
     unsigned nbl;
@@ -294,10 +326,13 @@ typedef struct {
 
 /* RENDER-QA (W77): Tick-Puffer fuer Stream 2 / Konstanten-Fenster des
  * Shading-Pfads (nur shading=1). 1 = vorhanden. */
-#define IP_RQX_INIT (64u << 20)
+#define IP_RQX_INIT (16u << 20) /* FIX(W746): Start 16 MB (LoC-Menue <= 11 MB/Tick), waechst nach Bedarf */
 #define IP_RQX_MAX (256u << 20)
 #define IP_RQC_INIT (256u * 1024u)
 #define IP_RQC_MAX (2048u * 1024u)
+/* FIX(W746 INTEL-VA): Tick-Puffer (DYNAMIC + GPU-Kopien) nur anlegen/vergroessern, solange danach mindestens so viel
+ * Adressraum des 32-Bit-Prozesses frei bleibt (Treiber, Umbenennungen beim DISCARD-Map, Texturen). */
+#define IP_VA_FLOOR_MB 768u
 /* DIAG(PERF-M2,W174) ip_gdiag: GPU-Zeit der Kopien am Swap (Timestamps, asynchron) */
 #define GC_N 8
 
@@ -559,6 +594,8 @@ extern unsigned st_p2x_draws, st_p2x_verts, st_p2x_hit, st_jmp_verts, st_jmp_fp,
 extern unsigned st_p2hom[2];
 extern unsigned st_jf[IP_W_N], st_jb[IP_W_N], st_jfd[IP_W_N];
 extern unsigned st_wwhy[IP_W_N];
+extern unsigned st_ip_va_deny; /* W746: verweigerte Tick-Puffer (Adressraum knapp) */
+int sb_interp_va_room(unsigned long long bytes); /* W746: 1 = nach bytes bleiben >= ip_va_floor_mb frei */
 extern ip_list_t g_ipl[IP_LISTS];
 extern unsigned st_hw_up, st_hw_fail;
 extern unsigned st_hw_draws, st_hw_one;
@@ -573,6 +610,7 @@ extern ID3D11Buffer *ip_cbl; /* W583 */
 extern ID3D11PixelShader *ip_dbg_ps;
 extern ID3D11PixelShader *ip_id_ps;
 extern unsigned ip_dd_lo, ip_dd_ser;
+extern unsigned ip_dd_stop; /* DIAG(W772) interp_ddop: > 0 = Wiedergabe endet vor Op ip_dd_stop (nur waehrend ip_id_dump gesetzt) */
 extern ID3D11Buffer *ip_dbg_cb;
 extern LARGE_INTEGER ip_qpf;
 extern int ip_K;
@@ -670,6 +708,8 @@ extern double li_sig_k; extern int li_sig_n; /* W653: Sicht-Leiste NDC je rad Si
 extern volatile LONG li_sig_lists, li_sig_rep, li_sig_newid; /* W653: Listen mit Sicht-Leiste, Wiedergaben mit Verschiebung */
 extern double li_sigp_k; extern int li_sigp_n; /* W741: Leiste des Sicht-Nickens NDC je rad, Zahl gleicher Eichungen */
 extern volatile LONG li_sigp_lists, li_sigp_rep, li_sig_still; /* W741: Listen/Wiedergaben mit Nick-Leiste; Zuege im Teilfenster, die keiner Sicht folgen */
+extern double li_sigr_k; extern int li_sigr_n; /* W743: Sicht-Element mit Drehung, rad je rad Sicht-Gier, Zahl gleicher Eichungen */
+extern volatile LONG li_sigr_lists, li_sigr_rep, li_sig_cand, li_w2d_lists, li_w2d_rep, li_w2d_held; /* W750: li_w2d_held; W743: Listen/Wiedergaben mit Dreh-Element; gepruefte 2D-Zuege je Liste (Summe) */
 extern double li_hm_px_max, li_hm_px_sum;
 extern unsigned li_hm_px_n;
 /* render_interp_diag.c */
@@ -767,6 +807,10 @@ void ip_hist_clear(void);
 /* render_interp_photo.c */
 void ip_shots_tick(ip_list_t *B);
 int ip_m4inv(float out[16], const float m[16]);
+/* render_interp_proj.c (W762 PROJ-INTERP) */
+void li_proj_attach(ip_list_t *L);
+void ip_proj_reserve(ip_list_t *A, ip_list_t *B);
+void ip_proj_note(const ip_list_t *A, const ip_list_t *B);
 /* render_interp_loc.c */
 ID3D11RenderTargetView *la_world_rtv(const ip_list_t *L, unsigned *split);
 void li_aim_diag(const ip_list_t *L);
@@ -782,6 +826,7 @@ void li_hud_mark(ip_list_t *L, const ip_list_t *A);
 
 /* W594 INTERP-ALL (render_interp_audit.c) */
 void ia_audit_replay(const ip_list_t *B, const ip_list_t *A, int lerp_ok, float t);
+void ia_dd_regs(const ip_list_t *B, const ip_list_t *A, unsigned i); /* DIAG(W772) interp_ddreg */
 void ia_audit_swap(void);
 int ia_clerp_prep(const ip_cx_t *x, const ip_list_t *B, const ip_list_t *A, int lerp_ok, float t, int la_on, float (*la_M)[16]);
 /* render_interp_cam.c (W617/W618 Kamera-Modell, docs/KONZEPT_KAMERA_MODELL.md) */
@@ -808,6 +853,8 @@ void ic_frame_cam(int ctx, const ip_list_t *B, double K[16]);
 /* W709: Abbildung Welt -> Clip dieses Bilds fuer Welt-Draws (K(t) bzw. Kamera der Liste, mal Sicht-Korrektur C). */
 void ic_frame_view(int ctx, const ip_list_t *B, double V[16]);
 void ic_set_corr(int ctx, const double C[16]); /* W656: Sicht-Korrektur C in double (eine Rundung je Zeichenmatrix), NULL = keine */
+void ic_set_view(int ctx, double dyaw, double dpitch); /* W743: gezeigte - simulierte Sicht dieser Wiedergabe (rad) fuer die Sicht-Elemente */
+int ic_view_mat(int ctx, const ip_op_t *o, double Y[16]); /* W743: Matrix eines Sicht-Elements (LA_IS_VIEW) dieser Wiedergabe; 0 = keine */
 int ic_lerp(int ctx, const ip_list_t *B, const ip_list_t *A, unsigned i, int lerp_ok);
 int ic_mats(int ctx, const ip_list_t *B, const ip_list_t *A, unsigned i, int lerp, int la_on, float (*la_M)[16], float m0[16],
             float m1[16]);
@@ -817,13 +864,18 @@ int ic_draw_matrix(int ctx, const ip_list_t *B, const ip_list_t *A, unsigned i, 
 void ic_radar_note(int ctx, const ip_list_t *B, const ip_list_t *A, unsigned i, int lerp, int k, float t); /* W675: A/t Merkmal auge */
 extern volatile LONG ic_st_rep, ic_st_fb;
 extern volatile LONG ic_st_shhold, ic_st_tgh; /* W654 */
+extern volatile LONG ia_st_whold; /* W772: Konstanten-Fenster ganz aus Tick N (Register sprang, Belegung nicht gleich), je geplantem Tick-Paar */
 extern volatile LONG ic_st_tgr, ic_st_tgm; /* W623: geplante Schatten-Empfaenger (Tick-Paare) / davon bewegt */
 extern volatile LONG ic_st_eyel; /* W721: R1-Bahn kreuzte die Augenebene -> Kameraraum */
+extern volatile LONG ic_st_rawfull[3]; /* W744: Vertex-Lerp neuer Eingangsdaten, alle Vertices geprueft: geprueft, gehalten, Vertices */
+extern volatile LONG ic_st_p2rest[4]; /* W764: gehaltene P2-Draws mit Partner (Bezug ueber p2m): deutlich (Faktor 4) ruhiger in der Welt bzw. im Kameraraum,
+                                       * R2 im Kameraraum W628 (kfix 1) bzw. W675 (kfix 2) - nur Zaehler */
+extern volatile LONG64 ic_st_rawfull_q; /* W744: deren Zeit (QPC) */
 extern volatile LONG ic_st_rawhold; /* W623: Welt-Draws mit neuen Vertices an anderen Weltpunkten -> R2 statt Vertex-Lerp */
 extern volatile LONG ic_st_prest[2], ic_st_prej, ic_st_prh[6]; /* W653: Paare R1 ueber den ruhenden Bezugsraum (Welt/Kamera), abgelehnt, Verteilung */
 int ia_clerp_bind(const ip_cx_t *x, const ip_list_t *B, unsigned i, int lerp);
 float ia_alerp_a(const ip_list_t *B, const ip_op_t *o, const ip_op_t *a);
-void ip_cb_write_a(const ip_cx_t *x, ID3D11Buffer *cb, const float m[16], float t, float ia);
+void ip_cb_write_a(const ip_cx_t *x, ID3D11Buffer *cb, const float m[16], float t, float ia, int sdiv); /* W769: sdiv = ip_sdiv (@72) */
 extern volatile LONG g_ia_cl_draws, g_ia_cl_miss;
 
 #endif /* RENDER_INTERP_INT_H */

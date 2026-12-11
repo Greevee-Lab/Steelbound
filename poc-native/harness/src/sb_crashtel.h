@@ -30,6 +30,10 @@ extern "C" {
 #define SBCT_FILE "net_crash.txt"
 #define SBCT_MARK "net_report_run.txt" /* Laufmarke von loc_tun_netrep.c (W496) */
 #define SBCT_RESTART_S 120              /* Neustart-Merker: naechster Start innerhalb von 2 Minuten */
+/* W757 REPORT-FLUSH: Warteschlange des Clients (W496) und Versand-Ablage des Launchers (gehoert nur ihm) */
+#define SBCT_QFILE "net_report_q.txt"
+#define SBCT_SFILE "net_report_send.txt"
+#define SBCT_QLINE 1000 /* hoechste Zeilenlaenge (Dienst: Bericht bis 1024 Byte) */
 
 enum { SBCT_C_NONE = 0, SBCT_C_EXIT_OK, SBCT_C_CLOSED, SBCT_C_KILLED, SBCT_C_HANG, SBCT_C_GPU_LOST, SBCT_C_AV,
        SBCT_C_STACK, SBCT_C_OOM, SBCT_C_ABORT, SBCT_C_OTHER, SBCT_C_N };
@@ -75,7 +79,16 @@ typedef struct sbct_rec {
     char cmp[21];   /* Kurzkennung sb_compat_token ([a-z0-9.-]{1,20}) oder leer */
     int dxvk;       /* 0 unbekannt, 1 nein, 2 ja (Datei/JSON: 0/1) */
     int ms;         /* SB_MS_* (sb_mstone.h): Schritt, an dem der Start stand; SB_MS_MENU = Start vollstaendig */
+    /* W746 INTEL-GPU-CRASH: Adressraum, Grafikspeicher, Treiberstand, Werfer einer C++-Ausnahme (nur Codes/Zahlen) */
+    int thr;        /* SBCT_M_*: Modul der Ausnahme-Beschreibung (ThrowInfo) einer C++-Ausnahme (e06d7363) */
+    int cxx;        /* SBCT_X_*: Art der C++-Ausnahme */
+    int vfb;        /* groesster freier Adressraum-Block 1..4: <64 MB, 64-256 MB, 256 MB-1 GB, >=1 GB (0 = unbekannt) */
+    int vram;       /* eigener Grafikspeicher 1..4: <512 MB (Chipsatzgrafik), 512 MB-2 GB, 2-8 GB, >=8 GB */
+    int rthr;       /* 0 unbekannt, 1 ohne Render-Thread (keine treibereigenen Command Lists), 2 mit (Datei/JSON: 0/1) */
+    char drv[24];   /* Treiberversion der Grafik (UMD) "a.b.c.d", je 0..65535, oder leer */
 } sbct_rec;
+
+enum { SBCT_X_NONE = 0, SBCT_X_BAD_ALLOC, SBCT_X_STD, SBCT_X_OTHER, SBCT_X_N };
 
 /* Namen der Codes (NULL = ungueltig/0) */
 const char *sbct_cls_name(int c);
@@ -94,6 +107,18 @@ unsigned sbct_bucket_frames(const int *mod, const unsigned *rva, int n); /* dass
 int sbct_is_sys(int mod);                           /* ntdll/kernel/crt: Wartestellen, fuer den Ort uebersprungen */
 int sbct_rt_class(unsigned secs);
 int sbct_mem_class(void);                           /* belegter Adressraum des Prozesses */
+/* W746: groesster freier Block (VirtualQuery, keine Allokation) bzw. Klasse aus MB; Grafikspeicher-Klasse aus MB */
+int sbct_vfb_class(void);
+int sbct_vfb_class_mb(unsigned mb);
+/* W811: Adressraum des eigenen Prozesses in MB (belegt/frei aus GlobalMemoryStatusEx, groesster freier Block per
+ * VirtualQuery, keine Allokation - im Absturz-Handler aufrufbar). 0 = nicht lesbar. sbct_va_line: eine Zeile Text. */
+typedef struct { unsigned total_mb, used_mb, free_mb, big_mb; } sbct_va_t;
+int sbct_va_stat(sbct_va_t *v);
+void sbct_va_line(const sbct_va_t *v, char *o, size_t cap);
+int sbct_vram_class(unsigned mb);
+/* W746: C++-Ausnahme (e06d7363, x86): Modul der ThrowInfo + Art (bad_alloc/std/other); 0 = keine/unlesbar */
+int sbct_cxx_info(const EXCEPTION_RECORD *er, int *thr);
+int sbct_drv_ok(const char *s);                     /* "a.b.c.d" je 1..5 Ziffern (<= 65535); 1 = gueltig */
 int sbct_dxr_from_hr(long hr);
 unsigned sbct_now(void);                            /* Unix-Sekunden */
 void sbct_clean_ver(const char *in, char *out, int cap); /* nur [0-9A-Za-z.+-], 1..16, sonst leer */
@@ -106,6 +131,13 @@ int sbct_phase(void);
 int sbct_format(char *out, int cap, const sbct_rec *r);        /* Zeile mit '\n'; Laenge, -1 = zu klein */
 int sbct_parse(const char *line, sbct_rec *r);                 /* 1 = gueltig, 0 = verworfen */
 int sbct_json(char *out, int cap, const sbct_rec *r, unsigned now); /* ",\"cls\":..." (ohne ts); Laenge, -1 */
+/* W757: ganze Warteschlangen-Zeile des Berichts "crash" ({"t":"net_report","r":{"v":1,"kind":"crash",...}}), gleich fuer
+ * Client und Launcher. r = Datensatz (NULL = nur der Code "crash"); ver/gpu/comm gelten, wenn der Datensatz sie nicht
+ * traegt (ver wird bereinigt). Laenge (ohne '\n'), -1 = passt nicht (dann keine Zeile). */
+int sbct_report_line(char *out, int cap, const sbct_rec *r, const char *ver, unsigned gpu, int comm, unsigned now);
+/* W757: Zeile der Warteschlange in eigener Form (nur solche werden geladen bzw. weitergesendet): Laenge 1..SBCT_QLINE-1,
+ * Anfang {"t":"net_report","r":{"v":1, , Ende }, kein Backslash, nur druckbares ASCII. 1 = ok. */
+int sbct_qline_ok(const char *line, size_t len);
 
 /* Datei (UTF-16-Pfad; dir in ACP oder UTF-8) */
 int sbct_path(wchar_t *out, int cap, const char *dir, int utf8, const char *name);

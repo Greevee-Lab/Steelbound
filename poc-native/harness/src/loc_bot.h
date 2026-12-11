@@ -36,3 +36,7 @@ int loc_bot_lobby_humans(int *ally, int *enemy, int *br);
  * wirkt; take: nach der Original-Entnahme (Rahmen verbraucht) - Rueckgabe Zeiger auf den ersetzten 14-Byte-Satz. */
 int loc_bot_player_is(uint32_t i);
 uint32_t loc_bot_player_take(uint32_t i, uint32_t in);
+/* W731 BOT-COMMS: Funk-Schnittstelle fuer F2 (Ereignis -> Funkspruch). Je Befehls-Ereignis (BOT_EV_*, bot_api.h) genau einmal, nur lokal,
+ * Spiel-Thread; local = 1, wenn der eigene Platz der Fuehrer ist. NULL = keine (Standard: nur die Text-Einblendung). */
+typedef void (*loc_bot_radio_fn)(int kind, int leader, int bot, int ord, int local);
+void loc_bot_set_radio(loc_bot_radio_fn fn);

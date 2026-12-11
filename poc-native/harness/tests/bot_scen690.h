@@ -181,5 +181,24 @@ static void s28_weak_target(void)
     printf("  S28 Schwaeche (Ziel 6 = schwach): 1/4 LP Rekrut %d Veteran %d Ass %d; Ruecken Rekrut %d Veteran %d Ass %d\n", pick[0][0],
            pick[1][0], pick[2][0], pick[0][1], pick[1][1], pick[2][1]);
     CHECK(pick[2][0] == 6 && pick[1][0] == 6, "S28 1/4 LP: Ass %d Veteran %d", pick[2][0], pick[1][0]);
-    CHECK(pick[2][1] == 6, "S28 Ruecken: Ass %d", pick[2][1]);
+    /* W804 (LOC_BOT_AI §35): Gegner 5 schaut mich an (Arm auf mich) - mit Lagebild nimmt das Ass den, der auf mich zielt, vor dem abgewandten; der Ruecken
+     * zaehlt weiter, wenn keiner auf mich zielt (S69). Ohne Lagebild bleibt die W690-Wahl (Ruecken) */
+    {
+        bot_profile ns = *P(BOT_PROFILE_ACE);
+        bot_map *m = new_map();
+        sim_world *w;
+        int t;
+        ns.feat &= ~BOT_F_SIT;
+        bot_mission_init(m, 28);
+        w = new_world(m, 2800u + 7u + 2, 600.0);
+        sim_add(w, 0, 0, ST_MEDIUM, SIM_CTL_BOT, &ns, 0.0, 0.0, 0.0);
+        sim_add(w, 5, 1, ST_MEDIUM, SIM_CTL_IDLE, 0, -300.0, 520.0, 3.14);
+        sim_add(w, 6, 1, ST_MEDIUM, SIM_CTL_IDLE, 0, 300.0, 520.0, 0.0);
+        sim_loadout(w, 0, SW_LONG, -1, -1, -1);
+        for (t = 0; t < 30; t++) sim_step(w);
+        printf("  S28 Ruecken Ass ohne Lagebild %d\n", w->bot[0].target);
+        CHECK(pick[2][1] == 5 && w->bot[0].target == 6, "S28 Ruecken: Ass %d (zielt auf mich), ohne Lagebild %d", pick[2][1], w->bot[0].target);
+        free(w);
+        free(m);
+    }
 }

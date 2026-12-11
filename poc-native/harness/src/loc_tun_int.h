@@ -21,6 +21,7 @@
 #include "loc_lan.h"    /* W454: LAN-Modus (Raumschluessel im Transkript) */
 #include "loc_chat.h"   /* W446: lch_json_str_u8 (steelnet-Chat), LCH_SN_LINE_MAX */
 #include "loc_menuinfo.h" /* W541 MENU-WIDGET */
+#include "loc_netpilots.h" /* W788 NET-PANEL-PILOTS: Paar-Info (Format, Grund des Wegs) */
 #include <ws2tcpip.h>
 #include <mmsystem.h>
 #include <math.h>
@@ -51,6 +52,13 @@
 #define T_BYE 6
 #define T_PROBE 7     /* W334: Durchstich als SBT2 (u64 probe_id) */
 #define T_PROBE_ACK 8 /* W334: Antwort an die Absenderadresse des PROBE */
+/* W788 NET-PANEL-PILOTS: Paar-Info als Transport-Datagramm auf eigenem Spielport (wie R2 1260, Regeln 1261, Chat 1262 -
+ * kein neuer innerer Typ, kein neuer Port nach aussen; aeltere Clients haben den Port nicht gebunden und verwerfen es).
+ * Rumpf "SBPI" + lnp_wire (loc_netpilots.h), nie an das Spiel, nie an den Gast. */
+#define TL_PI_GP 1263u
+#define TL_PI_MAGIC "SBPI"
+#define TL_PI_MS 2000.0    /* Sendetakt je Verbindung */
+#define TL_PI_AGE_MS 6000.0 /* aelter: nicht mehr anzeigen */
 /* W395: Wegprobe = T_PING mit 8 Byte Rumpf ['R']['T'][u8 Slot][u8 0][u16 seq][u16 0], Echo als T_PONG gleicher Groesse
  * ueber denselben Weg (keine neuen inneren Typen: sb_e2e laesst nur die bekannten zu; alte Gegenstellen antworten mit
  * 4 Byte und werden ignoriert, ihre k-Pruefung (k < 5) verwirft unsere Probe). */
@@ -82,6 +90,8 @@
 #define SN_TBIND_ACK 0x07
 #define SN_TBIND_COOKIE 0x0A
 #define SN_TBIND_CONFIRM 0x0B
+#define SN_PING2 0x0C /* W751: wie PING, 19 Byte (Nonce + 6 Nullbytes); PONG2 nennt die vom Relay gesehene Adresse */
+#define SN_PONG2 0x0D
 #define SN_RELAY 0x10
 #define SN_RELAY_FROM 0x11
 #define SN_BIND2 0x21
@@ -95,6 +105,8 @@
 #define TUN_PUB_ALONE_MS 5000.0 /* W548 (#139): gestartete oeffentliche Lobby, Host allein ohne Match -> verlassen */
 #define TUN_MENU_MS 5000.0       /* W541: menu_info hoechstens alle 5 s (Dienst: 1 je 2 s, Stoss 4) */
 #define TUN_MENU_CAMP_MS 60000.0 /* W541: Kampagnen-Zusammenfassung hoechstens einmal je Minute */
+#define TUN_AVAIL_MS 15000.0     /* W790: Pilotenzahlen beim Hosten alle 15 s (ohne sichtbares Widget) */
+#define TUN_PRES_MS 120000.0     /* W790: camp_presence wiederholen (Dienst zaehlt sie 300 s) */
 #define TUN_QOS_ONLINE_MAX 598 /* W494: online gemeldete QoS-RTT hoechstens (RttMed/2 < 300 -> Klasse 2, Beitritt klappt) */
 #define LAN_MAX_PEERS 24     /* W454: bekannte LAN-Clients (Paare hoechstens TUN_MAX_LINKS) */
 #define LAN_MAX_TG 4         /* W454: TEST-Ziele loc_lan_targets */
@@ -132,6 +144,12 @@ typedef struct trelay {
     int resolved, pings, nrtt;
     double ping_at[5], rtt[5], ms;
     uint8_t nonce[8];
+    /* W751 PUNCH-DIAG: Zuordnung, unter der dieses Relay unseren UDP-Socket sieht (PONG2; nur im Speicher, nie ins
+     * Log oder an den Dienst - gemeldet wird nur die daraus abgeleitete Klasse) */
+    uint8_t nonce2[8];
+    int m2_n, map_ok;
+    uint32_t map_ip; /* Netzbyte-Reihenfolge */
+    uint16_t map_port;
 } trelay;
 
 typedef struct tlink {
@@ -202,6 +220,13 @@ typedef struct tlink {
     int rtt_n;
     double last_rx, last_tx, ack_due;
     volatile LONG rx_gaps; /* W726: Empfangsluecken >= 250 ms bei bestehender Verbindung (monoton; im Match kommen Rahmen alle 50 ms) */
+    /* W788 NET-PANEL-PILOTS: Aussetzer dieser Verbindung im Match und die Paar-Info des Mitspielers (Kanal SBPI) */
+    unsigned out_n;        /* Aussetzer >= 1 s (LNQ_OUT_MS) seit Missionsbeginn */
+    double out_last;       /* Zeitpunkt des letzten Aussetzers (0 = keiner) */
+    double pi_tx, pi_at;   /* eigene Paar-Info zuletzt gesendet / seine zuletzt angenommen (0 = nie) */
+    int pi_n, pi_nat;      /* seine Eintraege, seine NAT-Klasse */
+    lnp_wire_ent pi[LNP_MAXQ];
+    lguard_bucket b_app4;  /* Bremse fuer seine Paar-Info (erwartet 0,5/s) */
     int ack_pending;
     SOCKET lsn;
     tdpx dpx[8];
@@ -327,6 +352,7 @@ struct loctun {
     uint32_t hm_host, hm_sugg;
     int hm_mig, hm_auto, hm_have, hm_gone_sent, hm_hand_sent, hm_nmem;
     int hm_started;     /* W655: Lobby laut lobby_state gestartet (Match laeuft bzw. danach) */
+    int hm_chat;        /* W790: Lobby ist ein Xbox-Live-Chatraum (lobby_state.live.kind "chat") */
     loctun_hostmig_ev hm_ev;
     /* W540 HOSTMIG-MEM: Regeln des Hosts aus lobby_state (rules: fa fb ma mb tm ms cf op, pt = Spielzeit), Zaehler je
      * gueltigem Eingang; Code-Lobby als Host: zuletzt gemeldete Regeln (lobby_update) */
@@ -358,6 +384,8 @@ struct loctun {
     trelay relays[TUN_MAX_RELAYS];
     int nrelays, relays_done;
     double relays_start;
+    volatile LONG nat_class; /* W751: LOCNAT_* (loc_natclass.c), gemessen je Relay-Runde */
+    int nat_done, nat_logged;
     char route_mode[16];
     double route_max;
     double status_last;
@@ -391,6 +419,13 @@ struct loctun {
     double mi_req_at, mi_camp_at, mi_rx_at, mi_retry_at;
     DWORD mi_camp_tick;      /* GetTickCount beim Empfang der Kampagne (Countdown) */
     lmi_info mi;
+    /* W790 CAMP-AVAILABLE (loc_tun_menu.c): eigene Seite an den Dienst (camp_presence), Pilotenzahlen in menu_info */
+    volatile LONG cp_side;   /* von der Kampagnen-Bruecke: -9 noch nichts, -1 kein gelisteter Pilot, 0..3 */
+    int cp_sent, cp_ref, cp_old, cp_logged; /* cp_sent: -9 nichts, -1 "verlassen" gesendet, 0..3 Seite */
+    uint32_t cp_cid;         /* Sitzung (client_id), in der zuletzt gesendet wurde */
+    double cp_at, cp_retry_at;
+    char av_camp[33];        /* Kampagne fuer die Pilotenzahlen ("" = keine) */
+    volatile LONG av_watch;  /* Hosting-Anzeige sichtbar -> menu_info alle TUN_AVAIL_MS */
     LONG pub_answered;
     /* W482 LIVE-MATCH (loc_tun_live.c): Xbox-Live-Modus - keine Lobby beim Start, Sessions ueber live_* */
     int live;                   /* W501: Laufzeitzustand - 1 nur, solange das Spiel im Xbox-Live-Fluss ist */
@@ -436,6 +471,8 @@ struct loctun {
     char *test_cap;             /* W373 TEST (loctun_test_line): gesendete Steuerzeilen mitschneiden */
     int test_cap_len, test_cap_max;
     struct tnetrep *nr;         /* W496 NET-TELEMETRY (loc_tun_netrep.c), NULL = Netzbericht aus */
+    int pq_srv, pq_done;        /* W768 PERF-REPORT: Dienst nimmt Leistungsberichte ("perflog") / Warteschlange einmal versucht */
+    double pq_at;               /* W768: letzter Takt (1 s) */
     char lb_last_drop[12];      /* W496 Stufe 1: Code der letzten Trennung einer stehenden Anmeldung (hello "rc"), "" = keine */
     loctun_game_fn volatile game_fn;
     /* W500 LOBBY-RESUME (SECURITY.md §47): Abriss der Steuerverbindung -> dieselbe Sitzung fortsetzen */
@@ -510,6 +547,7 @@ void tl_stream_refused(loctun *t, tstream *st, int err);
 void tl_deliver_msg(loctun *t, int li, tmsg *m);
 int tl_seen_dg(tlink *L, uint16_t id);
 void tl_deliver_dg(loctun *t, tlink *L, uint16_t src, uint16_t dst, const uint8_t *d, int len);
+void tl_pi_rx(loctun *t, tlink *L, const uint8_t *d, int len); /* W788: Paar-Info (loc_tun.c) */
 
 /* ---- loc_tun_wire.c ---- */
 int tl_build_send(loctun *t, tlink *L, double now, int force);
@@ -591,6 +629,7 @@ void nr_on_drop(loctun *t, const char *why, double now);
 void nr_on_host_left(loctun *t);
 void nr_on_link_drop(loctun *t, const tlink *L, const char *why); /* W521: Grund je getrennter Verbindung im Match */
 void nr_tick(loctun *t, double now);
+void pq_on_welcome(loctun *t, const char *m, const char *e); /* W768 PERF-REPORT */
 void nr_exit(loctun *t);
 /* W707 NET-POLISH (loc_tun_lq.c, unter cs): Aussetzer einer bestehenden Verbindung (ms ohne Paket, >= LNQ_OUT_MS) und
  * Takt 1x/s (Bewertung, Sekunden der Mission) */

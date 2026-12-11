@@ -2,6 +2,7 @@
  * Export: void __stdcall sb_emulate(void). Liest eigene Commandline.
  * Log: <SB_OUT_DIR|out>/sb_harness.log (s. hcfg_out_dir).
  */
+#include "sb_perfrep.h" /* W768 PERF-REPORT */
 #include "sb_texhealth.h" /* W315 */
 #include <stdio.h>
 #include "sb_profile.h" /* W229 SBA() */
@@ -24,6 +25,7 @@
 #include "fs_emu.h"
 #include "d3d11_render.h"
 #include "watch_dr.h" /* W41 WATCHDR */
+#include "wd_fx.h" /* W786 WATCHDOG-MUTE: Diagnose-Thread */
 #include "sb_gamever.h" /* W150 ISO-DIRECT */
 #include "loc_boot.h" /* W275 LOC-BOOT */
 #include "loc_mem.h" /* W277 LOC-DISC */
@@ -42,6 +44,7 @@
 #include "render_vexp.h" /* W255 VIDEO-EXPORT */
 #include "sb_crash.h" /* W279 DIAG-CRASH */
 #include "guest_wx.h" /* W339 SEC-A3 */
+#include "veh_oob.h" /* W763 OOB-READ */
 #include "loc_ray_rule.h" /* W724 LOC-GUARDPAGE: Bericht bei 0x80000001 */
 #include "loc_net.h" /* W366: loc_net_bye */
 #include "sb_client_mutex.h" /* W575 AV-070: "Spiel laeuft" fuer den Launcher */
@@ -272,64 +275,23 @@ static void emu_ms_log(const char *line)
     HLOG_I("MILESTONE: %s", line);
 }
 
-/* FIX(OOB-CMP,W321): Lese-AV in Spielcode, dessen Seite BULKFIX nicht
- * anlegen kann (z. B. freier, aber unbelegbarer Rest einer 64-KB-Granule
- * hinter einer fremden Allokation: VirtualAlloc rundet die Reservierung auf
- * die Granule ab und scheitert). Ist der Befehl ein reiner Vergleich
- * `cmp [mem], imm` (80/81/83 /7, optional 66), wird er mit Speicherwert 0
- * ausgefuehrt - genau das Ergebnis, das eine von BULKFIX frisch angelegte
- * (genullte) Seite liefern wuerde. Kein Register ausser EFLAGS/EIP aendert
- * sich. Rueckgabe: Befehlslaenge, 0 = nicht behandelt.
- * Anlass: M07-Skript 0x4AD5C (und M17 0x4B9E3) prueft den Typ des letzten
- * Strahl-Opfers [0x346F80] ohne Abfrage auf 0x7FFF (Original-Fehler, das
- * Spiel selbst prueft es z. B. in 0x173E46) und liest ~3 MB hinter der
- * Entity-Tabelle (GitHub #35). */
-static unsigned veh_oob_cmp(CONTEXT *cx, xb_u32 rip)
+/* FIX(OOB-READ,W763; vorher OOB-CMP,W321): Lese-AV in Spielcode, dessen Seite
+ * BULKFIX nicht anlegen kann (freier, aber unbelegbarer Rest einer 64-KB-
+ * Granule hinter einer fremden Allokation: VirtualAlloc rundet die Reservierung
+ * auf die Granule ab und scheitert, GLE 487). Reine Lesebefehle (cmp/test/mov/
+ * movzx/movsx mit Speicheroperand, Liste in veh_oob.h) laufen dann mit
+ * Speicherwert 0 - genau das Ergebnis, das eine von BULKFIX frisch angelegte
+ * (genullte) Seite liefern wuerde. Rueckgabe: Befehlslaenge, 0 = nicht
+ * behandelt. Anlaesse: M07/M17-Skript 0x4AD6E (cmp, GitHub #35), Zellenkarten-
+ * Abfrage 0x22064 mit NaN-Partikelposition (mov r8, GitHub #186). */
+static unsigned veh_oob_fix(CONTEXT *cx, xb_u32 rip, const char **kind)
 {
-    unsigned char b[12];
-    unsigned i = 0, osz = 32, len, rm, mod;
-    xb_u32 imm, mask, r;
-    DWORD f;
+    unsigned char b[16];
+    *kind = "";
     __try { memcpy(b, (const void *)(uintptr_t)rip, sizeof b); }
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
-    if (b[0] == 0x66u) { osz = 16; i = 1; }
-    if (b[i] != 0x80u && b[i] != 0x81u && b[i] != 0x83u) { return 0; }
-    if (b[i] == 0x80u) { if (i) { return 0; } osz = 8; }
-    mod = b[i + 1] >> 6;
-    rm = b[i + 1] & 7u;
-    if (mod == 3u || ((b[i + 1] >> 3) & 7u) != 7u) { return 0; } /* nur CMP mit Speicheroperand */
-    len = i + 2;
-    if (rm == 4u) { /* SIB */
-        unsigned sbase = b[len] & 7u;
-        len++;
-        if (mod == 0u && sbase == 5u) { len += 4; }
-    } else if (mod == 0u && rm == 5u) {
-        len += 4;
-    }
-    if (mod == 1u) { len += 1; } else if (mod == 2u) { len += 4; }
-    if (b[i] == 0x83u) { /* imm8, vorzeichenerweitert */
-        imm = (xb_u32)(int)(signed char)b[len]; len += 1;
-    } else if (osz == 8) {
-        imm = b[len]; len += 1;
-    } else if (osz == 16) {
-        imm = (xb_u32)b[len] | ((xb_u32)b[len + 1] << 8); len += 2;
-    } else {
-        imm = (xb_u32)b[len] | ((xb_u32)b[len + 1] << 8) | ((xb_u32)b[len + 2] << 16) | ((xb_u32)b[len + 3] << 24);
-        len += 4;
-    }
-    if (len > sizeof b) { return 0; }
-    mask = (osz == 32) ? 0xFFFFFFFFu : ((1u << osz) - 1u);
-    imm &= mask;
-    r = (0u - imm) & mask; /* cmp 0, imm */
-    f = cx->EFlags & ~(DWORD)0x8D5u; /* CF PF AF ZF SF OF */
-    if (imm) { f |= 0x001u; }                                   /* CF: Borgen */
-    { unsigned p = r & 0xFFu; p ^= p >> 4; p ^= p >> 2; p ^= p >> 1; if (!(p & 1u)) { f |= 0x004u; } } /* PF */
-    if ((imm ^ r) & 0x10u) { f |= 0x010u; }                     /* AF */
-    if (!r) { f |= 0x040u; }                                    /* ZF */
-    if (r & (1u << (osz - 1))) { f |= 0x080u; }                 /* SF */
-    if ((imm & r) & (1u << (osz - 1))) { f |= 0x800u; }         /* OF */
-    cx->EFlags = f;
-    return len;
+    *kind = veh_oob_read_kind(b, sizeof b);
+    return veh_oob_read(cx, b, sizeof b);
 }
 
 static unsigned g_flt0;
@@ -714,18 +676,19 @@ static void veh_tbl_fix(PEXCEPTION_POINTERS ep, DWORD tls,
                         TlsSetValue(tls_veh, (void *)0);
                         return EXCEPTION_CONTINUE_EXECUTION;
                     }
-                    { /* W321: Seite nicht anlegbar -> Diagnose (erste 8) + FIX(OOB-CMP) */
+                    { /* W321: Seite nicht anlegbar -> Diagnose (erste 8) + FIX(OOB-READ,W763) */
                         static unsigned nbf;
                         DWORD gle = GetLastError();
-                        unsigned ilen = veh_oob_cmp(ep->ContextRecord, rip0);
+                        const char *kind = "";
+                        unsigned ilen = veh_oob_fix(ep->ContextRecord, rip0, &kind);
                         if (nbf < 8u) {
                             nbf++;
                             HLOG_W("VEH commit fehlgeschlagen (W321): RIP=0x%X Fault=0x%p qr=%u state=0x%X prot=0x%X type=0x%X "
-                                   "allocbase=0x%p region=0x%p+0x%X GLE=%lu -> %s", rip0, flt, (unsigned)qr,
+                                   "allocbase=0x%p region=0x%p+0x%X GLE=%lu -> %s%s", rip0, flt, (unsigned)qr,
                                    qr ? (unsigned)mi.State : 0u, qr ? (unsigned)mi.Protect : 0u, qr ? (unsigned)mi.Type : 0u,
                                    qr ? mi.AllocationBase : NULL, qr ? mi.BaseAddress : NULL,
                                    qr ? (unsigned)mi.RegionSize : 0u, gle,
-                                   ilen ? "cmp mit 0 (veh_oob_cmp)" : "unbehandelt");
+                                   ilen ? kind : "unbehandelt", ilen ? " mit 0 (veh_oob_read, W763)" : "");
                         }
                         if (ilen) {
                             ep->ContextRecord->Eip += ilen;
@@ -1267,11 +1230,60 @@ static int wd_syminit;
 static unsigned char *wd_snap;
 static DWORD wd_snap_lo, wd_snap_n;
 
-void wd_sym_init(void) /* W279: auch sb_crash.c (Haenger-Stacks) */
+/* W786 WATCHDOG-MUTE: Stack-Forensik im eigenen Diagnose-Thread (wd_fx.h). DbgHelp ist nicht threadsicher: alle
+ * Sym-/StackWalk-Aufrufe (Diagnose-Thread, Watchdog: Haenger-Bericht/VR) laufen unter wd_dbg_cs. Der Watchdog wartet
+ * darauf hoechstens WD_DBG_WAIT_MS und laesst den Stack sonst aus - er bleibt nie an der Symbolaufloesung haengen. */
+#define WD_DBG_WAIT_MS 2000u
+static wdfx_state wd_fx;
+static HANDLE wd_fx_ev;
+static volatile DWORD wd_fx_tid;
+static CRITICAL_SECTION wd_dbg_cs;
+static volatile LONG wd_dbg_ready;
+
+int wd_dbg_enter(unsigned ms) /* auch sb_crash.c (Haenger-Stacks) */
+{
+    ULONGLONG t0 = GetTickCount64();
+    if (!wd_dbg_ready) { return 1; }
+    if (wd_fx.run && GetTickCount64() - (ULONGLONG)wd_fx.t0 > ms) { ms = 0; } /* Auftrag haengt schon: nicht warten */
+    for (;;) {
+        if (TryEnterCriticalSection(&wd_dbg_cs)) { return 1; }
+        if (GetTickCount64() - t0 >= ms) { return 0; }
+        Sleep(10);
+    }
+}
+
+void wd_dbg_leave(void)
+{
+    if (wd_dbg_ready) { LeaveCriticalSection(&wd_dbg_cs); }
+}
+
+static void wd_fx_mark(LONG step) /* Schritt fuer die Haenger-Meldung, nur im Diagnose-Thread */
+{
+    if (GetCurrentThreadId() == wd_fx_tid) { wdfx_mark(&wd_fx, step); }
+}
+
+#ifndef SYMOPT_DISABLE_SYMSRV_AUTODETECTION
+#define SYMOPT_DISABLE_SYMSRV_AUTODETECTION 0x02000000
+#endif
+void wd_sym_init(void) /* W279: auch sb_crash.c (Haenger-Stacks); Aufrufer haelt wd_dbg_cs */
 {
     if (!wd_syminit) {
+        /* W786: Symbole nur aus dem Programmordner (sb_emu.pdb), keine Pfade aus den Modulen (CodeView, ggf.
+         * Netzpfade fremder Treiber), keine Umgebungs-Symbolpfade (Symbolserver = Download), keine Dialoge. */
+        char dir[MAX_PATH];
+        HMODULE self = NULL;
+        DWORD n = 0;
+        char *bs;
         wd_syminit = 1;
-        SymInitialize(GetCurrentProcess(), NULL, TRUE);
+        wd_fx_mark(WDFX_S_SYM);
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               (LPCSTR)&wd_sym_init, &self) && self) {
+            n = GetModuleFileNameA(self, dir, sizeof dir);
+        }
+        if (n && n < sizeof dir && (bs = strrchr(dir, 0x5C)) != NULL) { *bs = 0; } else { dir[0] = 0; }
+        SymSetOptions(SymGetOptions() | SYMOPT_UNDNAME | SYMOPT_FAIL_CRITICAL_ERRORS | SYMOPT_NO_PROMPTS |
+                      SYMOPT_IGNORE_CVREC | SYMOPT_DISABLE_SYMSRV_AUTODETECTION);
+        SymInitialize(GetCurrentProcess(), dir[0] ? dir : NULL, TRUE);
     }
 }
 
@@ -1299,7 +1311,94 @@ static const char *wd_role(DWORD tid)
     return "Host-Thread";
 }
 
-static void wd_holder_stacks(void)
+/* W786: Kontext + Stack-Kopie eines Threads. Angehalten wird nur gelesen (GetThreadContext, VirtualQuery, memcpy in den
+ * vorab reservierten Puffer) - keine Allokation, kein Log, kein Modulname (Ladesperre), keine DbgHelp-Aufrufe, denn der
+ * angehaltene Thread kann Heap- oder Ladesperre halten. 1 = Kontext gelesen. */
+static int wd_capture(HANDLE h, CONTEXT *cx)
+{
+    MEMORY_BASIC_INFORMATION mbi;
+    int ok = 0;
+    if (!wd_snap) { wd_snap = (unsigned char *)VirtualAlloc(NULL, WD_SNAP_MAX, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); }
+    wd_snap_n = 0;
+    wd_fx_mark(WDFX_S_SUSP);
+    if (SuspendThread(h) == (DWORD)-1) { return 0; }
+    memset(cx, 0, sizeof *cx);
+    cx->ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+    if (GetThreadContext(h, cx)) {
+        ok = 1;
+        if (wd_snap && VirtualQuery((void *)(uintptr_t)cx->Esp, &mbi, sizeof mbi) && mbi.State == MEM_COMMIT) {
+            DWORD top = (DWORD)(uintptr_t)mbi.BaseAddress + (DWORD)mbi.RegionSize;
+            DWORD len = top > cx->Esp ? top - cx->Esp : 0;
+            if (len > WD_SNAP_MAX) { len = WD_SNAP_MAX; }
+            __try {
+                memcpy(wd_snap, (const void *)(uintptr_t)cx->Esp, len);
+                wd_snap_lo = cx->Esp;
+                wd_snap_n = len;
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                wd_snap_n = 0;
+            }
+        }
+    }
+    ResumeThread(h);
+    return ok;
+}
+
+/* W786: fuer den Haenger-Bericht (sb_crash.c, Watchdog-Thread); Aufrufer haelt wd_dbg_cs (gemeinsame Stack-Kopie). */
+int wd_stack_capture(void *h, CONTEXT *cx)
+{
+    return wd_capture((HANDLE)h, cx);
+}
+
+BOOL CALLBACK wd_stack_read(HANDLE proc, DWORD64 base, PVOID buf, DWORD size, LPDWORD got)
+{
+    return wd_snap_read(proc, base, buf, size, got);
+}
+
+/* Basisname des Moduls an einer Adresse (keine Pfade ins Log). */
+static const char *wd_modname(DWORD a, char *buf, size_t cap)
+{
+    MEMORY_BASIC_INFORMATION mbi;
+    const char *bn;
+    buf[0] = 0;
+    if (!VirtualQuery((void *)(uintptr_t)a, &mbi, sizeof mbi) || !mbi.AllocationBase) { return "?"; }
+    GetModuleFileNameA((HMODULE)mbi.AllocationBase, buf, (DWORD)cap);
+    bn = strrchr(buf, 0x5C);
+    return bn ? bn + 1 : buf[0] ? buf : "?";
+}
+
+/* Stack-Walk ueber die Kopie aus wd_capture (Thread laeuft schon wieder), je Rahmen "<pfx> #n: 0x.. modul!symbol+0x..".
+ * Aufrufer haelt wd_dbg_cs. */
+static void wd_walk(HANDLE h, CONTEXT *cx, int maxf, const char *pfx)
+{
+    STACKFRAME64 sf;
+    int di;
+    wd_sym_init();
+    wd_fx_mark(WDFX_S_WALK);
+    memset(&sf, 0, sizeof sf);
+    sf.AddrPC.Offset = cx->Eip; sf.AddrPC.Mode = AddrModeFlat;
+    sf.AddrFrame.Offset = cx->Ebp; sf.AddrFrame.Mode = AddrModeFlat;
+    sf.AddrStack.Offset = cx->Esp; sf.AddrStack.Mode = AddrModeFlat;
+    for (di = 0; di < maxf; di++) {
+        BYTE sbuf[sizeof(SYMBOL_INFO) + 64];
+        SYMBOL_INFO *si = (SYMBOL_INFO *)sbuf;
+        DWORD64 disp = 0;
+        char fmod[MAX_PATH];
+        const char *bn;
+        if (!StackWalk64(IMAGE_FILE_MACHINE_I386, GetCurrentProcess(), h, &sf, cx, wd_snap_read,
+                         SymFunctionTableAccess64, SymGetModuleBase64, NULL)) { break; }
+        if (!sf.AddrPC.Offset) { break; }
+        bn = wd_modname((DWORD)sf.AddrPC.Offset, fmod, sizeof fmod);
+        si->SizeOfStruct = sizeof(SYMBOL_INFO);
+        si->MaxNameLen = 64;
+        if (SymFromAddr(GetCurrentProcess(), sf.AddrPC.Offset, &disp, si)) {
+            HLOG_W("%s #%d: 0x%08X %s!%s+0x%X", pfx, di, (unsigned)sf.AddrPC.Offset, bn, si->Name, (unsigned)disp);
+        } else {
+            HLOG_W("%s #%d: 0x%08X %s", pfx, di, (unsigned)sf.AddrPC.Offset, bn);
+        }
+    }
+}
+
+static void wd_holder_stacks(void) /* Aufrufer: Diagnose-Thread (haelt wd_dbg_cs) */
 {
     extern int krnl_lock_foreign_owners(unsigned long *, const char **, int);
     unsigned long tids[4];
@@ -1308,71 +1407,14 @@ static void wd_holder_stacks(void)
     for (k = 0; k < n; k++) {
         HANDLE h;
         CONTEXT cx;
-        MEMORY_BASIC_INFORMATION mbi;
-        STACKFRAME64 sf;
-        int di, ok = 0;
+        char pfx[48];
         h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, tids[k]);
         HLOG_W("DIAG(LOADLOCK): Halter %s T%04x = %s (kein Xbox-Thread)%s", names[k], tids[k] & 0xFFFFu,
                wd_role(tids[k]), h ? ", Stack:" : " - OpenThread scheitert");
         if (!h) { continue; }
-        if (!wd_snap) { wd_snap = (unsigned char *)VirtualAlloc(NULL, WD_SNAP_MAX, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); }
-        wd_sym_init();
-        wd_snap_n = 0;
-        if (SuspendThread(h) == (DWORD)-1) { CloseHandle(h); continue; }
-        memset(&cx, 0, sizeof cx);
-        cx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
-        if (GetThreadContext(h, &cx)) {
-            ok = 1;
-            if (wd_snap && VirtualQuery((void *)(uintptr_t)cx.Esp, &mbi, sizeof mbi) && mbi.State == MEM_COMMIT) {
-                DWORD top = (DWORD)(uintptr_t)mbi.BaseAddress + (DWORD)mbi.RegionSize;
-                DWORD len = top > cx.Esp ? top - cx.Esp : 0;
-                if (len > WD_SNAP_MAX) { len = WD_SNAP_MAX; }
-                __try {
-                    memcpy(wd_snap, (const void *)(uintptr_t)cx.Esp, len);
-                    wd_snap_lo = cx.Esp;
-                    wd_snap_n = len;
-                } __except (EXCEPTION_EXECUTE_HANDLER) {
-                    wd_snap_n = 0;
-                }
-            }
-        }
-        ResumeThread(h);
-        if (ok) {
-            memset(&sf, 0, sizeof sf);
-            sf.AddrPC.Offset = cx.Eip;
-            sf.AddrPC.Mode = AddrModeFlat;
-            sf.AddrFrame.Offset = cx.Ebp;
-            sf.AddrFrame.Mode = AddrModeFlat;
-            sf.AddrStack.Offset = cx.Esp;
-            sf.AddrStack.Mode = AddrModeFlat;
-            for (di = 0; di < 20; di++) {
-                BYTE sbuf[sizeof(SYMBOL_INFO) + 64];
-                SYMBOL_INFO *si = (SYMBOL_INFO *)sbuf;
-                DWORD64 disp = 0;
-                MEMORY_BASIC_INFORMATION fmbi;
-                char fmod[MAX_PATH];
-                const char *bn = "?";
-                if (!StackWalk64(IMAGE_FILE_MACHINE_I386, GetCurrentProcess(), h, &sf, &cx, wd_snap_read,
-                                 SymFunctionTableAccess64, SymGetModuleBase64, NULL)) {
-                    break;
-                }
-                if (!sf.AddrPC.Offset) { break; }
-                fmod[0] = 0;
-                if (VirtualQuery((void *)(uintptr_t)sf.AddrPC.Offset, &fmbi, sizeof fmbi)) {
-                    GetModuleFileNameA((HMODULE)fmbi.AllocationBase, fmod, sizeof fmod);
-                    bn = strrchr(fmod, 0x5C);
-                    bn = bn ? bn + 1 : fmod;
-                }
-                si->SizeOfStruct = sizeof(SYMBOL_INFO);
-                si->MaxNameLen = 64;
-                if (SymFromAddr(GetCurrentProcess(), sf.AddrPC.Offset, &disp, si)) {
-                    HLOG_W("DIAG(LOADLOCK): Halter T%04x #%d: 0x%08X %s!%s+0x%X", tids[k] & 0xFFFFu, di,
-                           (unsigned)sf.AddrPC.Offset, bn, si->Name, (unsigned)disp);
-                } else {
-                    HLOG_W("DIAG(LOADLOCK): Halter T%04x #%d: 0x%08X %s", tids[k] & 0xFFFFu, di,
-                           (unsigned)sf.AddrPC.Offset, bn);
-                }
-            }
+        if (wd_capture(h, &cx)) {
+            _snprintf_s(pfx, sizeof pfx, _TRUNCATE, "DIAG(LOADLOCK): Halter T%04x", (unsigned)(tids[k] & 0xFFFFu));
+            wd_walk(h, &cx, 20, pfx);
         }
         CloseHandle(h);
     }
@@ -1380,70 +1422,26 @@ static void wd_holder_stacks(void)
 
 /* DIAG(VR-FIX3,W183): Stack eines Host-Threads (VR-Thread steht ausserhalb eines
  * OpenXR-Aufrufs). Nur Suspendieren + CONTEXT + Stack-Kopie, Symbolisieren danach
- * (wie wd_holder_stacks). Aufruf aus dem Watchdog. */
+ * (wie wd_holder_stacks). W786: unter wd_dbg_cs; ist die Symbolaufloesung belegt (Diagnose-Thread), wartet der Aufrufer
+ * hoechstens WD_DBG_WAIT_MS und laesst den Stack aus. */
 static void wd_thread_stack_tag(unsigned long tid, const char *tag, const char *label)
 {
     HANDLE h;
     CONTEXT cx;
-    MEMORY_BASIC_INFORMATION mbi;
-    STACKFRAME64 sf;
-    int di, ok = 0;
+    char pfx[128];
     h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, tid);
     if (!h) { HLOG_W("%s: %s T%04x - OpenThread scheitert", tag, label, (unsigned)(tid & 0xFFFFu)); return; }
-    if (!wd_snap) { wd_snap = (unsigned char *)VirtualAlloc(NULL, WD_SNAP_MAX, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); }
-    wd_sym_init();
-    wd_snap_n = 0;
-    if (SuspendThread(h) == (DWORD)-1) { CloseHandle(h); return; }
-    memset(&cx, 0, sizeof cx);
-    cx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
-    if (GetThreadContext(h, &cx)) {
-        ok = 1;
-        if (wd_snap && VirtualQuery((void *)(uintptr_t)cx.Esp, &mbi, sizeof mbi) && mbi.State == MEM_COMMIT) {
-            DWORD top = (DWORD)(uintptr_t)mbi.BaseAddress + (DWORD)mbi.RegionSize;
-            DWORD len = top > cx.Esp ? top - cx.Esp : 0;
-            if (len > WD_SNAP_MAX) { len = WD_SNAP_MAX; }
-            __try {
-                memcpy(wd_snap, (const void *)(uintptr_t)cx.Esp, len);
-                wd_snap_lo = cx.Esp;
-                wd_snap_n = len;
-            } __except (EXCEPTION_EXECUTE_HANDLER) {
-                wd_snap_n = 0;
-            }
-        }
+    if (!wd_dbg_enter(WD_DBG_WAIT_MS)) {
+        HLOG_W("%s: %s T%04x - Stack ausgelassen (Diagnose-Thread belegt, W786)", tag, label, (unsigned)(tid & 0xFFFFu));
+        CloseHandle(h);
+        return;
     }
-    ResumeThread(h);
-    if (ok) {
-        memset(&sf, 0, sizeof sf);
-        sf.AddrPC.Offset = cx.Eip; sf.AddrPC.Mode = AddrModeFlat;
-        sf.AddrFrame.Offset = cx.Ebp; sf.AddrFrame.Mode = AddrModeFlat;
-        sf.AddrStack.Offset = cx.Esp; sf.AddrStack.Mode = AddrModeFlat;
-        for (di = 0; di < 24; di++) {
-            BYTE sbuf[sizeof(SYMBOL_INFO) + 64];
-            SYMBOL_INFO *si = (SYMBOL_INFO *)sbuf;
-            DWORD64 disp = 0;
-            MEMORY_BASIC_INFORMATION fmbi;
-            char fmod[MAX_PATH];
-            const char *bn = "?";
-            if (!StackWalk64(IMAGE_FILE_MACHINE_I386, GetCurrentProcess(), h, &sf, &cx, wd_snap_read,
-                             SymFunctionTableAccess64, SymGetModuleBase64, NULL)) { break; }
-            if (!sf.AddrPC.Offset) { break; }
-            fmod[0] = 0;
-            if (VirtualQuery((void *)(uintptr_t)sf.AddrPC.Offset, &fmbi, sizeof fmbi)) {
-                GetModuleFileNameA((HMODULE)fmbi.AllocationBase, fmod, sizeof fmod);
-                bn = strrchr(fmod, 0x5C);
-                bn = bn ? bn + 1 : fmod;
-            }
-            si->SizeOfStruct = sizeof(SYMBOL_INFO);
-            si->MaxNameLen = 64;
-            if (SymFromAddr(GetCurrentProcess(), sf.AddrPC.Offset, &disp, si)) {
-                HLOG_W("%s: %s T%04x #%d: 0x%08X %s!%s+0x%X", tag, label, (unsigned)(tid & 0xFFFFu), di,
-                       (unsigned)sf.AddrPC.Offset, bn, si->Name, (unsigned)disp);
-            } else {
-                HLOG_W("%s: %s T%04x #%d: 0x%08X %s", tag, label, (unsigned)(tid & 0xFFFFu), di,
-                       (unsigned)sf.AddrPC.Offset, bn);
-            }
-        }
+    wd_sym_init(); /* vor dem Anhalten: laedt Symbole, darf nie bei angehaltenem Ziel laufen */
+    if (wd_capture(h, &cx)) {
+        _snprintf_s(pfx, sizeof pfx, _TRUNCATE, "%s: %s T%04x", tag, label, (unsigned)(tid & 0xFFFFu));
+        wd_walk(h, &cx, 24, pfx);
     }
+    wd_dbg_leave();
     CloseHandle(h);
 }
 
@@ -1475,6 +1473,111 @@ unsigned sb_test_frame_count(void)
     return hooks_frame_count();
 }
 
+/* W786: STALL-Zeilen eines Spiel-Threads. Bisher im Watchdog mit Modulname und Stack-Walk bei angehaltenem Thread
+ * (Ladesperre/Heap des angehaltenen Threads konnten beide dauerhaft blockieren); jetzt Kopie, Fortsetzen, dann Log. */
+static void wd_stall_thread(int i, HANDLE h, unsigned rt, int walk)
+{
+    extern unsigned g_tex_last_data, g_tex_last_size;
+    CONTEXT cx;
+    char smod[MAX_PATH], pfx[32];
+    const char *bn;
+    if (!wd_capture(h, &cx)) { return; }
+    bn = wd_modname(cx.Eip, smod, sizeof smod);
+    HLOG_W("watchdog: TEXLAST data=0x%X size=0x%X", g_tex_last_data, g_tex_last_size);
+    HLOG_W("watchdog: STALL thr%d rt=0x%X EIP=0x%08X ESP=0x%08X (%s)", i, rt, cx.Eip, cx.Esp, bn);
+    if (walk) { /* M2c: Call-Stack (nur STALL #1-2) */
+        _snprintf_s(pfx, sizeof pfx, _TRUNCATE, "watchdog: STALL thr%d", i);
+        wd_walk(h, &cx, 14, pfx);
+    }
+}
+
+/* W786: Auftrag STALL-Forensik im Diagnose-Thread (bisher im Watchdog-Takt): bei STALL #1-2 Halter- und Host-Stacks
+ * und je Spiel-Thread der Stack, bei #3-6 nur EIP/ESP. */
+static void wd_fx_stall(int full)
+{
+    extern int krnl_xb_thread_count(void);
+    extern int krnl_xb_thread_get(int, void **, unsigned *);
+    int i, n;
+    if (full) {
+        wd_holder_stacks(); /* W145 DIAG(LOADLOCK): Stack fremder Halter (VR/Takt) */
+        sb_wd_host_stacks("STALL"); /* W644: UI-Thread + Present-Takt */
+    }
+    n = krnl_xb_thread_count();
+    for (i = 0; i < n; i++) {
+        void *h = NULL;
+        unsigned rt = 0;
+        if (!krnl_xb_thread_get(i, &h, &rt) || !h) { continue; }
+        wd_stall_thread(i, (HANDLE)h, rt, full);
+    }
+}
+
+static void wd_fx_early(void);
+static void wd_fx_run(LONG job)
+{
+    EnterCriticalSection(&wd_dbg_cs); /* der Diagnose-Thread darf warten, der Watchdog nicht */
+    if (job == WDFX_EARLY) { wd_fx_early(); } else { wd_fx_stall(job == WDFX_STALL_FULL); }
+    LeaveCriticalSection(&wd_dbg_cs);
+}
+
+static DWORD WINAPI wd_fx_thread(LPVOID unused)
+{
+    (void)unused;
+    wd_fx_tid = GetCurrentThreadId();
+    for (;;) {
+        LONG job;
+        WaitForSingleObject(wd_fx_ev, INFINITE);
+        while ((job = wdfx_take(&wd_fx, GetTickCount64())) != 0) {
+            wd_fx_run(job);
+            wdfx_done(&wd_fx, GetTickCount64());
+            hlog_flush();
+        }
+    }
+}
+
+/* Beim Start des Watchdogs (nicht erst im Stillstand: Thread-Start braucht die Ladesperre). */
+static void wd_fx_start(void)
+{
+    unsigned long tid = 0;
+    HANDLE t = NULL;
+    InitializeCriticalSection(&wd_dbg_cs);
+    InterlockedExchange(&wd_dbg_ready, 1);
+    wd_fx_ev = CreateEventA(NULL, FALSE, FALSE, NULL);
+    if (wd_fx_ev) { t = (HANDLE)krnl_CreateThread(wd_fx_thread, NULL, 0, &tid); }
+    if (t) {
+        wd_fx_tid = tid;
+        CloseHandle(t);
+    } else {
+        HLOG_W("watchdog: Diagnose-Thread nicht erstellbar (GLE=%lu) - Forensik im Watchdog-Takt", GetLastError());
+    }
+}
+
+/* Watchdog: Forensik-Auftrag abgeben, nie warten. 0 = verworfen (Diagnose-Thread belegt). */
+static int wd_fx_post(LONG job)
+{
+    if (!wd_fx_tid) { /* ohne Diagnose-Thread wie bisher direkt */
+        wd_fx_run(job);
+        return 1;
+    }
+    if (!wdfx_post(&wd_fx, job)) { return 0; }
+    SetEvent(wd_fx_ev);
+    return 1;
+}
+
+/* Watchdog, je Sekunde: haengt ein Auftrag > 10 s, einmal melden (wo), und spaeter, wenn er doch endet. */
+static void wd_fx_watch(void)
+{
+    unsigned age = 0;
+    LONG job = 0, step = 0;
+    int ev = wdfx_check(&wd_fx, GetTickCount64(), &age, &job, &step);
+    if (ev == WDFX_EV_HANG) {
+        HLOG_W("watchdog: Diagnose-Thread haengt seit %.1f s (%s, Schritt %s) - Watchdog berichtet weiter (W786)",
+               (double)age / 1000.0, wdfx_job_name(job), wdfx_step_name(step));
+    } else if (ev == WDFX_EV_FREE) {
+        HLOG_W("watchdog: Diagnose-Thread wieder frei nach %.1f s (W786, verworfene Auftraege %u)", (double)age / 1000.0,
+               wd_fx.skipped);
+    }
+}
+
 /* W644 CRASH-ALTTAB (GitHub #178): Frueh-Forensik bei ploetzlichem Stillstand. Im Nutzerlog standen die Spiel-Threads
  * still und ~4 s spaeter war der Prozess weg - die STALL-Forensik unten greift erst 5-10 s nach dem letzten Bild (ein
  * Takt von 5 s ohne neues Bild). Hier: je Sekunde pruefen; liefen die Bilder davor >= 10 s stetig und kommt seit 3 s
@@ -1484,14 +1587,11 @@ unsigned sb_test_frame_count(void)
 static void wd_early_stall(void)
 {
     extern volatile LONG g_sb_paused;
-    extern int krnl_xb_thread_count(void);
-    extern int krnl_xb_thread_get(int, void **, unsigned *);
     static unsigned last_f;
     static ULONGLONG t_change, t_run0, t_last_rep;
     static int reported, n_rep;
     ULONGLONG now = GetTickCount64();
     unsigned f = hooks_frame_count();
-    int i, n;
     if (f != last_f || g_sb_paused) {
         if (!t_run0 || reported || g_sb_paused) { t_run0 = now; }
         last_f = f;
@@ -1509,6 +1609,19 @@ static void wd_early_stall(void)
     t_last_rep = now;
     HLOG_W("watchdog: STILLSTAND seit %.1f s (Frames=%u, davor %.0f s stetig) - Frueh-Forensik #%d (W644)",
            (double)(now - t_change) / 1000.0, f, (double)(t_change - t_run0) / 1000.0, n_rep);
+    /* W786: Stacks im Diagnose-Thread; der Watchdog berichtet weiter, auch wenn die Forensik haengt */
+    if (!wd_fx_post(WDFX_EARLY)) {
+        HLOG_W("watchdog: Frueh-Forensik #%d ausgelassen (Diagnose-Thread belegt, W786)", n_rep);
+    }
+    hlog_flush();
+}
+
+/* W786: Auftrag Fruehforensik im Diagnose-Thread (bisheriger Rumpf von wd_early_stall). */
+static void wd_fx_early(void)
+{
+    extern int krnl_xb_thread_count(void);
+    extern int krnl_xb_thread_get(int, void **, unsigned *);
+    int i, n;
     sb_wd_host_stacks("Stillstand");
     n = krnl_xb_thread_count();
     for (i = 0; i < n; i++) {
@@ -1527,15 +1640,24 @@ static DWORD WINAPI watchdog(LPVOID unused)
 {
     int waited = 0;
     (void)unused;
+    wd_fx_start(); /* W786: Diagnose-Thread fuer die Stack-Forensik */
     for (;;) {
         int sub;
         for (sub = 0; sub < 5; sub++) { /* W644: 5 s Takt wie bisher, dazwischen je Sekunde die Frueh-Forensik */
             Sleep(1000);
             wd_early_stall();
+            wd_fx_watch(); /* W786 */
         }
         waited += 5;
         InterlockedExchange(&g_wd_waited, waited); /* W186 */
         HLOG_I("watchdog: %.0fs, Frames=%u", (double)waited, hooks_frame_count());
+        if (waited % 60 == 0) { /* W811 ISSUE-246: Verlauf des Adressraums im Log (log_tail.txt eines Absturzberichts) */
+            sbct_va_t va;
+            if (sbct_va_stat(&va)) {
+                HLOG_I("watchdog: Adressraum belegt=%u frei=%u groesster-Block=%u MB (von %u)", va.used_mb, va.free_mb,
+                       va.big_mb, va.total_mb);
+            }
+        }
         if (g_sba_loc) { loc_boot_tick(waited); } /* W275 LOC-BOOT */
         threadwatch(waited);
         sb_crash_tick(waited); /* W279 DIAG-CRASH: Test-Schalter, Haenger-Bericht, Erholung */
@@ -1548,9 +1670,6 @@ static DWORD WINAPI watchdog(LPVOID unused)
             if (f == last_f && waited > 10 && g_sb_paused) {
                 HLOG_I("watchdog: PAUSE (Frames=%u, Spiel angehalten - kein STALL)", f);
             } else if (f == last_f && waited > 10) {
-                extern int krnl_xb_thread_count(void);
-                extern int krnl_xb_thread_get(int, void **, unsigned *);
-                int i, n = krnl_xb_thread_count();
                 int loadpause; /* W32: bekannte Lade-Pause statt STALL */
                 stall_n++;
                 loadpause = g_cfg.stall_loadpause && stall_n <= 2 &&
@@ -1567,79 +1686,10 @@ static DWORD WINAPI watchdog(LPVOID unused)
                            sb_render_device_reason());
                     krnl_lock_diag(); /* DIAG(SUSPSAFE): Sperren-Owner beim STALL */
                     if (g_sba_loc) { extern void loc_rb_stall_diag(void); loc_rb_stall_diag(); } /* W411 */
-                    wd_holder_stacks(); /* W145 DIAG(LOADLOCK): Stack fremder Halter (VR/Takt) */
-                    sb_wd_host_stacks("STALL"); /* W644: UI-Thread + Present-Takt */
                 }
-                if (!loadpause && stall_n <= 6) {
-                    for (i = 0; i < n; i++) {
-                        void *h = NULL; unsigned rt = 0;
-                        CONTEXT cx;
-                        if (!krnl_xb_thread_get(i, &h, &rt) || !h) continue;
-                        if (SuspendThread((HANDLE)h) == (DWORD)-1) continue;
-                        memset(&cx, 0, sizeof cx);
-                        cx.ContextFlags = CONTEXT_CONTROL;
-                        if (GetThreadContext((HANDLE)h, &cx)) {
-                            MEMORY_BASIC_INFORMATION smbi;
-                            char smod[MAX_PATH];
-                            smod[0] = 0;
-                            if (VirtualQuery((void *)(uintptr_t)cx.Eip,
-                                             &smbi, sizeof smbi)) {
-                                GetModuleFileNameA((HMODULE)smbi.AllocationBase,
-                                                   smod, sizeof smod);
-                            }
-                            { extern unsigned g_tex_last_data, g_tex_last_size; HLOG_W("watchdog: TEXLAST data=0x%X size=0x%X", g_tex_last_data, g_tex_last_size); } HLOG_W("watchdog: STALL thr%d rt=0x%X EIP=0x%08X ESP=0x%08X (%s)",
-                                   i, rt, cx.Eip, cx.Esp, smod);
-                            /* M2c: Call-Stack (nur STALL #1-2, selten = sicher). */
-                            if (stall_n <= 2) {
-                                STACKFRAME64 sf;
-                                int di;
-                                wd_sym_init(); /* W145: gemeinsam mit dem Halter-Stack */
-                                memset(&sf, 0, sizeof sf);
-                                sf.AddrPC.Offset = cx.Eip;
-                                sf.AddrPC.Mode = AddrModeFlat;
-                                sf.AddrFrame.Offset = cx.Ebp;
-                                sf.AddrFrame.Mode = AddrModeFlat;
-                                sf.AddrStack.Offset = cx.Esp;
-                                sf.AddrStack.Mode = AddrModeFlat;
-                                for (di = 0; di < 14; di++) {
-                                    BYTE sbuf[sizeof(SYMBOL_INFO) + 64];
-                                    SYMBOL_INFO *si = (SYMBOL_INFO *)sbuf;
-                                    DWORD64 disp = 0;
-                                    MEMORY_BASIC_INFORMATION fmbi;
-                                    char fmod[MAX_PATH];
-                                    const char *bn = "?";
-                                    if (!StackWalk64(IMAGE_FILE_MACHINE_I386,
-                                                     GetCurrentProcess(),
-                                                     (HANDLE)h, &sf, &cx, NULL,
-                                                     SymFunctionTableAccess64,
-                                                     SymGetModuleBase64, NULL)) {
-                                        break;
-                                    }
-                                    if (!sf.AddrPC.Offset) { break; }
-                                    fmod[0] = 0;
-                                    if (VirtualQuery((void *)(uintptr_t)sf.AddrPC.Offset,
-                                                     &fmbi, sizeof fmbi)) {
-                                        GetModuleFileNameA((HMODULE)fmbi.AllocationBase,
-                                                           fmod, sizeof fmod);
-                                        bn = strrchr(fmod, 0x5C);
-                                        bn = bn ? bn + 1 : fmod;
-                                    }
-                                    si->SizeOfStruct = sizeof(SYMBOL_INFO);
-                                    si->MaxNameLen = 64;
-                                    if (SymFromAddr(GetCurrentProcess(),
-                                                    sf.AddrPC.Offset, &disp, si)) {
-                                        HLOG_W("watchdog: STALL thr%d #%d: 0x%08X %s!%s+0x%X",
-                                               i, di, (unsigned)sf.AddrPC.Offset,
-                                               bn, si->Name, (unsigned)disp);
-                                    } else {
-                                        HLOG_W("watchdog: STALL thr%d #%d: 0x%08X %s",
-                                               i, di, (unsigned)sf.AddrPC.Offset, bn);
-                                    }
-                                }
-                            }
-                        }
-                        ResumeThread((HANDLE)h);
-                    }
+                /* W786: Halter-/Host-Stacks (W145/W644) und je Spiel-Thread EIP + Stack (M2c) im Diagnose-Thread */
+                if (!loadpause && stall_n <= 6 && !wd_fx_post(stall_n <= 2 ? WDFX_STALL_FULL : WDFX_STALL_EIP)) {
+                    HLOG_W("watchdog: STALL #%d Stacks ausgelassen (Diagnose-Thread belegt, W786)", stall_n);
                 }
             } else { last_f = f; stall_n = 0; }
         }
@@ -1705,6 +1755,7 @@ static DWORD WINAPI watchdog(LPVOID unused)
         if (g_run_seconds > 0 && waited >= g_run_seconds) {
             HLOG_I("watchdog: --run-seconds erreicht, Exit(0)");
             loc_net_bye(); /* W366: Mitspieler sehen den Abgang sofort */
+            sb_perfrep_exit(NULL); /* W768: geordnetes Ende eines Testlaufs = Sitzungsende (nur mit Zustimmung) */
             sbc_wire_log_summary("Ende"); /* W305: nur sbc_usb=1 */
             sb_th_log("Ende"); /* W315: Textur-Gesundheit ins Log */
             sb_rem_shutdown(); /* W103: index.json/VRAM-Zeile */

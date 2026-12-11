@@ -429,6 +429,9 @@ static HFONT mkfont(const wchar_t *const *faces, int pt10, int weight,
     int i;
     for (i = 0; faces[i]; i++) {
         wchar_t got[64];
+        if (g_o.font_classic && wcsstr(faces[i], L"Variable") && faces[i + 1]) {
+            continue; /* W745 --ui-font classic: Windows 10/Server haben keine Segoe UI Variable */
+        }
         f = CreateFontW(-MulDiv(pt10, g_dpi_font, 720), 0, 0, 0, weight, FALSE, /* W281 */
                         FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                         CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
@@ -955,8 +958,14 @@ int ui_cfg_save_bg(const char *client_dir, int bg)
     if (!g_start_sound) { /* W648: Startsound (Standard an = Zeile fehlt) */
         fprintf(f, "start_sound=0\n");
     }
+    if (g_lx_autostart) { /* W755: SBC-Bridge mit Steelbound starten (nur reines Wine; Standard aus = Zeile fehlt) */
+        fprintf(f, "lx_bridge_start=1\n");
+    }
     if (!g_motion_on) { /* W665: Animationen (Standard an = Zeile fehlt) */
         fprintf(f, "animations=0\n");
+    }
+    if (!g_xmas_on) { /* W792: saisonales Design (Standard an = Zeile fehlt) */
+        fprintf(f, "seasonal=0\n");
     }
     if (g_loctp_mode_cfg >= 0) { /* W351: Testpartner-Ablauf */
         fprintf(f, "loctp_mode=%d\n", g_loctp_mode_cfg);
@@ -1732,6 +1741,8 @@ void ui_relayout(void)
 /* ------------------------------------------------------------------ */
 /* Bild zusammensetzen                                                 */
 /* ------------------------------------------------------------------ */
+static int g_in_compose; /* W792: compose_body laeuft (card() notiert Karten fuer den Weihnachts-Skin) */
+
 void base_build(void)
 {
     int W = SX(lay_tw()), H = SX(lay_th()), x, y, NW = SX(lay_nav()); /* W281 */
@@ -1778,6 +1789,18 @@ void base_build(void)
 
 void card(int x, int y, int w, int h, const char *title)
 {
+    if (g_in_compose) { /* W792: Lage der Karte fuer die Schneekante des Weihnachts-Skins (nur Geometrie) */
+        RECT q;
+        if (lay_b()) {
+            lay_paint_px(x, y, w, h, &q);
+        } else {
+            q.left = SX(x);
+            q.top = SX(y);
+            q.right = SX(x + w);
+            q.bottom = SX(y + h);
+        }
+        xmas_card_note(&q);
+    }
     L_fill(x, y, w, h, C_PANEL, 214, 10);
     L_ring(x, y, w, h, RGB(255, 255, 255), 20, 10);
     if (title && *title) {
@@ -2967,13 +2990,16 @@ static void compose_body(void);
 static void compose(void)
 {
     LPERF_T0(t0); /* W641: Messzaehler (Test-Launcher) */
+    g_in_compose = 1; /* W792: card() merkt sich die Kartenlage */
     compose_body();
+    g_in_compose = 0;
     LPERF_ADD(compose_n, compose_t, t0);
 }
 
 static void compose_body(void)
 {
     int W = SX(lay_tw()), H = SX(lay_th()), i; /* W281 */
+    xmas_cards_reset(); /* W792: Karten dieses Bildes */
     if (!g_base.px || g_base.w != W || g_base.h != H) {
         base_build();
     }
@@ -3100,6 +3126,11 @@ void ui_batch_end(void)
         }
     }
     g_bat_composed = 0;
+}
+
+int ui_batch_busy(void)
+{
+    return g_bat > 0;
 }
 
 void ui_batch_paint(void)

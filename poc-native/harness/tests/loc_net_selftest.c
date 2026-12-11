@@ -19,6 +19,8 @@
 #include "sb_pausenet.h" /* W357 LOC-PAUSE-NET */
 #include "loc_ray_rule.h" /* W724 LOC-GUARDPAGE */
 #include "loc_vis_rule.h" /* W740 LOC-RASTER-GUARD */
+#include "loc_wsel_rule.h" /* W752 LOC-CRASH-67C55 */
+#include "loc_commteam_rule.h" /* W760 LOC-VTSEL-DROP */
 #include "loc_rule.h"     /* W420 LOC-CLIPDUMP */
 #include "loc_botroster.h" /* W668 BOT-NEXT */
 #include "loc_chat.h"     /* W437 LOC-CHAT */
@@ -32,9 +34,11 @@
 #include "sb_sha256.h"
 #include "loc_camp.h" /* W491 CAMP-CLIENT */
 #include "loc_hostmig_prog.h" /* W520 HOSTMIG: Neuaufbau-Ablaeufe */
+#include "sb_perfrep_core.h" /* W768 PERF-REPORT */
 #include "loc_solo_rule.h" /* W555 SOLO-MODE: Entscheidungskern */
 #include "sb_crashtel.h" /* W522 CRASH-TELEMETRY */
 #include "loc_netwarn_rule.h" /* W726 NET-INDICATOR */
+#include "loc_netpilots.h"    /* W788 NET-PANEL-PILOTS */
 
 static int s_ok, s_n;
 #define CHECK(c, msg)                                                   \
@@ -62,12 +66,14 @@ static int s_ok, s_n;
 static int s_verbose;
 static volatile LONG s_lg_selfvip; /* W332: Logzeilen "dieselbe virtuelle Adresse" (Log-Flut durch Mitspieler) */
 static volatile LONG s_lg_n; /* W332: alle Logzeilen (Log-Obergrenze) */
+static volatile LONG s_lg_pibad, s_lg_piok; /* W788: Logzeilen "LOCPAIRS: ... ungueltig" / "... meldet seine Verbindungen" */
 static void lg(const char *m)
 {
     InterlockedIncrement(&s_lg_n);
     if (strstr(m, "dieselbe virtuelle Adresse")) {
         InterlockedIncrement(&s_lg_selfvip);
     }
+    if (strstr(m, "LOCPAIRS: ")) InterlockedIncrement(strstr(m, "ungueltig") ? &s_lg_pibad : &s_lg_piok); /* W788 */
     if (s_verbose) {
         printf("  [log] %s\n", m);
     }
@@ -522,6 +528,8 @@ static int tun_pair_start(tun_pair *P, int base, const char *simspec, const char
         cb.nat_filter = s_natf_b;
         ca.cand_skew = s_skew_a;
         cb.cand_skew = s_skew_b;
+        ca.map_skew = s_skew_b ? 1 : 0; /* W751: B sieht A versetzt = A hinter symmetrischem NAT (Zuordnung je Relay anders) */
+        cb.map_skew = s_skew_a ? 1 : 0;
         ca.punch_legacy = cb.punch_legacy = s_legacy;
         ca.v6_loop = cb.v6_loop = s_v6loop == 1; /* 1 = ::1 (TEST), 2 = echte globale Adresse dieses Rechners */
         ca.ipv6 = cb.ipv6 = s_v6loop != 0;
@@ -2960,13 +2968,27 @@ static int tun_punch_lab(const char *lobby, int reps, const char *only)
                     if (da && db && pa == 1 && pb == 1 && now_ms() - t0 > 3000.0) break; /* beide direkt und umgeschaltet */
                     Sleep(100);
                 }
+                if (up && (pa == 2 || pb == 2)) {
+                    /* W751: Relay-Weg mit etwas Spielverkehr (TCP 1000), damit RTT-Proben entstehen und der Client den
+                     * Weg samt Fehlschlagart/NAT-Klasse meldet (link_report) - ohne Verkehr kam im Labor nie eine
+                     * Meldung (im Feld laeuft immer Spielverkehr) */
+                    SOCKET acon, bacc, blis;
+                    double mg;
+                    int io;
+                    if (tun_tcp(&P, &acon, &bacc, &blis)) {
+                        tun_frames(acon, bacc, 40, 10, &mg, &io);
+                        Sleep(1500);
+                        closesocket(acon); closesocket(bacc); closesocket(blis);
+                    }
+                }
                 n_m[mode]++;
                 ok_m[mode] += up && da && db;
                 printf("W521PUNCH %-12s %-7s lauf=%d paar=%s direkt=%d/%d t=%.1f/%.1f s v6=%d/%d spaet=%d/%d weg=%s/%s "
-                       "gescheitert=%d/%d gesehen=%d/%d v6kand=%d/%d\n",
+                       "gescheitert=%d/%d gesehen=%d/%d v6kand=%d/%d nat=%s/%s\n",
                        cs[c].name, mode ? "nachher" : "vorher", r + 1, up ? "ok" : "FEHLT", da, db, ta, tb, va, vb, la, lb2,
                        pa == 1 ? "direkt" : pa == 2 ? "relay" : "-", pb == 1 ? "direkt" : pb == 2 ? "relay" : "-", fa, fb, sa,
-                       sb, loctun_has_v6(P.A.tun), loctun_has_v6(P.B.tun));
+                       sb, loctun_has_v6(P.A.tun), loctun_has_v6(P.B.tun), loctun_nat_name(loctun_nat_class(P.A.tun)),
+                       loctun_nat_name(loctun_nat_class(P.B.tun))); /* W751 */
                 fflush(stdout);
                 tun_pair_stop(&P);
                 Sleep(300);
@@ -2999,6 +3021,11 @@ static int tun_lobby_test(const char *lobby, int nodirect, const char *simspec)
     }
     if (P.ok) {
         Sleep(1500); /* Wegwahl des Treffpunkts abwarten */
+        for (k = 0; k < 30 && (loctun_nat_class(P.A.tun) == LOCNAT_UNK || loctun_nat_class(P.B.tun) == LOCNAT_UNK); k++)
+            Sleep(100);
+        /* W751: Loopback-Treffpunkt (PING2 an alle Relays, gleiche IP) sieht unsere eigene Adresse = keine Uebersetzung */
+        CHECK(loctun_nat_class(P.A.tun) == LOCNAT_OPEN && loctun_nat_class(P.B.tun) == LOCNAT_OPEN,
+              "W751: NAT-Klasse ueber PING2 gemessen (Loopback = open)");
         loctun_link_info(P.A.tun, 0, &path, &srtt, &red, &vip, relay, sizeof relay);
         printf("Treffpunkt: Weg %s%s, RTT %.1f ms, N=%d\n", path == 1 ? "direkt" : (path == 2 ? "Relay " : "keiner"),
                path == 2 ? relay : "", srtt, red);
@@ -3310,6 +3337,37 @@ static void route_unit_tests(void)
     printf("W395 loc_route: %d/%d OK\n", s_ok - k0, s_n - n0);
 }
 
+/* W751 PUNCH-DIAG: NAT-Klasse aus den Relay-Beobachtungen (reine Regel loc_natclass.c, auch fuer die Anzeige W753).
+ * Faelle wie die NAT-Nachbildung: offen, cone (voll/eingeschraenkt/port-eingeschraenkt sehen fuer die Zuordnung gleich
+ * aus), symmetrisch (Port bzw. Adresse je Ziel), CGNAT (endpunkt-abhaengig = sym; mit fester Port-Zuordnung = cone). */
+static void w751_natclass_tests(void)
+{
+    uint32_t own = htonl(0xC0A8010Au), pub = htonl(0xCB007105u), pub2 = htonl(0xCB007106u); /* 192.168.1.10 / Doku-Netz */
+    uint32_t r2[3], r1[3], ip[3]; /* Relays auf 2 verschiedenen IPs bzw. alle auf einer IP */
+    uint16_t pt[3];
+    r2[0] = htonl(0xC6336401u); r2[1] = htonl(0xC6336402u); r2[2] = r2[1];
+    r1[0] = r1[1] = r1[2] = r2[0];
+    ip[0] = ip[1] = pub; pt[0] = pt[1] = 40001;
+    CHECK(loctun_nat_classify(ip, pt, r2, 2, own, 3074) == LOCNAT_CONE, "W751: gleiche Zuordnung bei 2 Relay-IPs = cone");
+    CHECK(loctun_nat_classify(ip, pt, r1, 2, own, 3074) == LOCNAT_UNK, "W751: gleiche Zuordnung, nur eine Relay-IP = unk");
+    pt[1] = 40002;
+    CHECK(loctun_nat_classify(ip, pt, r2, 2, own, 3074) == LOCNAT_SYM, "W751: anderer Port je Relay = sym");
+    CHECK(loctun_nat_classify(ip, pt, r1, 2, own, 3074) == LOCNAT_SYM, "W751: anderer Port je Relay-Port (gleiche IP) = sym");
+    pt[1] = 40001; ip[1] = pub2;
+    CHECK(loctun_nat_classify(ip, pt, r2, 2, own, 3074) == LOCNAT_SYM, "W751: andere Adresse je Relay (CGNAT-Pool) = sym");
+    ip[0] = ip[1] = ip[2] = own; pt[0] = pt[1] = pt[2] = 3074;
+    CHECK(loctun_nat_classify(ip, pt, r2, 3, own, 3074) == LOCNAT_OPEN, "W751: Zuordnung = eigene Adresse = open");
+    CHECK(loctun_nat_classify(ip, pt, r1, 1, own, 3074) == LOCNAT_OPEN, "W751: open schon mit einem Relay");
+    ip[0] = pub; pt[0] = 3074;
+    CHECK(loctun_nat_classify(ip, pt, r2, 1, own, 3074) == LOCNAT_UNK, "W751: ein Relay hinter NAT = unk");
+    CHECK(loctun_nat_classify(ip, pt, r2, 0, own, 3074) == LOCNAT_UNK, "W751: keine Antwort (aelterer Dienst) = unk");
+    ip[0] = ip[1] = ip[2] = pub; pt[0] = pt[1] = 3074; pt[2] = 3075;
+    CHECK(loctun_nat_classify(ip, pt, r2, 3, own, 3074) == LOCNAT_SYM, "W751: drittes Relay weicht ab = sym");
+    CHECK(strcmp(loctun_nat_name(LOCNAT_OPEN), "open") == 0 && strcmp(loctun_nat_name(LOCNAT_CONE), "cone") == 0 &&
+              strcmp(loctun_nat_name(LOCNAT_SYM), "sym") == 0 && strcmp(loctun_nat_name(99), "unk") == 0,
+          "W751: Klassennamen = protocol.NAT_CLASSES");
+}
+
 /* W740 LOC-RASTER-GUARD (loc_vis_rule.h): Leser der Sichtkarte (256x256-Tabelle), Fenster um die Mitte gegen den
  * Fensterursprung. */
 static void w740_vis_tests(void)
@@ -3360,6 +3418,152 @@ static void w740_vis_tests(void)
         CHECK(a.lin_lo == b.lin_lo && a.lin_hi == b.lin_hi && a.outside == b.outside, "W740: Ueberlauf wie das Spiel");
     }
     printf("W740 loc_vis: %d/%d OK\n", s_ok - k0, s_n - n0);
+}
+
+/* W760 LOC-VTSEL-DROP (#239, loc_commteam_rule.h): Teamkanaele wie FUN_000708B0 aus der Lobby-Seitentabelle, dann der
+ * Abgleich mit Maske und VT-Team. w760_orig = Nachbau des Originals (gleiche Seite, Platzreihenfolge, 5 je Zeile). */
+static void w760_orig(int32_t *chan, int n, const uint8_t *side)
+{
+    int i, j, k;
+    for (i = 0; i < LCT_SLOTS * LCT_CH; i++) chan[i] = -1;
+    for (i = 0; i < n; i++)
+        for (j = 0; j < n; j++)
+            for (k = 0; k < LCT_CH; k++)
+                if (side[i] == side[j] && chan[i * LCT_CH + k] == -1) {
+                    chan[i * LCT_CH + k] = j;
+                    break;
+                }
+}
+
+static int w760_has(const int32_t *chan, int i, int j)
+{
+    int k;
+    for (k = 0; k < LCT_CH; k++)
+        if (chan[i * LCT_CH + k] == j) return 1;
+    return 0;
+}
+
+static void w760_commteam_tests(void)
+{
+    int n0 = s_n, k0 = s_ok, r, i, j, it, sym = 1, cross = 0, gone = 0;
+    int32_t c[LCT_SLOTS * LCT_CH], c0[LCT_SLOTS * LCT_CH];
+    uint32_t rs = 0x760u;
+    {   /* 2 gegen 2, Seitentabelle = VT-Team, alle im Match: unveraendert */
+        static const uint8_t side[4] = { 0, 1, 0, 1 };
+        static const uint16_t team[LCT_SLOTS] = { 0, 1, 0, 1 };
+        w760_orig(c, 4, side);
+        memcpy(c0, c, sizeof c);
+        r = lct_filter(c, 4, 0xFu, team);
+        CHECKF(r == 0 && memcmp(c, c0, sizeof c) == 0 && c[0] == 0 && c[1] == 2 && c[5] == 1 && c[6] == 3,
+               "W760: stimmige Tabelle bleibt bitgleich (%d entfernt)", r);
+    }
+    {   /* #239: Host (Platz 0) steht in der Seitentabelle noch auf Seite 0 wie Platz 1, sein VT aber im anderen Team */
+        static const uint8_t side[2] = { 0, 0 };
+        static const uint16_t team[LCT_SLOTS] = { 1, 0 };
+        w760_orig(c, 2, side);
+        CHECK(c[5] == 0 && c[6] == 1, "W760: Original - Gegner-Host auf Kanal 1 von Platz 1 (Anruf/Live-Cam ueber die Teamgrenze)");
+        r = lct_filter(c, 2, 0x3u, team);
+        CHECKF(r == 2 && c[0] == 0 && c[1] == -1 && c[5] == 1 && c[6] == -1,
+               "W760: Gegner aus beiden Zeilen entfernt, eigener Eintrag bleibt (%d entfernt)", r);
+    }
+    {   /* Platz 1 in der VT-Auswahl abgefallen (Maske ohne Bit 1), Seitentabelle behaelt seine alte Seite */
+        static const uint8_t side[3] = { 0, 0, 0 };
+        static const uint16_t team[LCT_SLOTS] = { 0, 0, 0 };
+        w760_orig(c, 3, side);
+        r = lct_filter(c, 3, 0x5u, team);
+        CHECKF(r == 4 && c[0] == 0 && c[1] == 2 && c[2] == -1 && c[10] == 0 && c[11] == 2 && c[5] == 1 && c[6] == -1,
+               "W760: abgefallener Platz aus allen Zeilen, Rest zusammengeschoben (Reihenfolge wie das Spiel, %d)", r);
+    }
+    {   /* Bot-Platz ohne Seiteneintrag (3 = frei) bleibt draussen; Bot mit gleicher Seite und gleichem Team bleibt drin */
+        static const uint8_t side[4] = { 0, 3, 0, 1 };
+        static const uint16_t team[LCT_SLOTS] = { 0, 0, 0, 1 };
+        w760_orig(c, 4, side);
+        memcpy(c0, c, sizeof c);
+        r = lct_filter(c, 4, 0xFu, team);
+        CHECK(r == 0 && memcmp(c, c0, sizeof c) == 0 && !w760_has(c, 0, 1) && w760_has(c, 0, 2),
+              "W760: Bot-Zugehoerigkeit unveraendert (nur Teamgrenze/Maske wirken)");
+    }
+    {   /* Battle Royal: Tabelle leer (FUN_000708B0 fuellt nichts) */
+        static const uint16_t team[LCT_SLOTS] = { 0 };
+        for (i = 0; i < LCT_SLOTS * LCT_CH; i++) c[i] = -1;
+        r = lct_filter(c, 10, 0x3FFu, team);
+        CHECK(r == 0 && c[0] == -1 && c[49] == -1, "W760: leere Tabelle bleibt leer");
+    }
+    for (it = 0; it < 2000; it++) { /* Zufall: symmetrisch, nie ueber die Teamgrenze, nie zu Plaetzen ausser Match */
+        uint8_t side[LCT_SLOTS];
+        uint16_t team[LCT_SLOTS];
+        uint32_t mask;
+        int n;
+        rs = rs * 1103515245u + 12345u;
+        n = 1 + (int)((rs >> 16) % 10u);
+        rs = rs * 1103515245u + 12345u;
+        mask = (rs >> 8) & 0x3FFu;
+        for (i = 0; i < LCT_SLOTS; i++) {
+            rs = rs * 1103515245u + 12345u;
+            side[i] = (uint8_t)((rs >> 16) % 4u);
+            team[i] = (uint16_t)((rs >> 20) & 1u);
+        }
+        w760_orig(c, n, side);
+        memcpy(c0, c, sizeof c);
+        lct_filter(c, n, mask, team);
+        for (i = 0; i < n; i++)
+            for (j = 0; j < n; j++) {
+                if (i == j) continue;
+                /* mehr als 5 Plaetze mit gleichem Seitenbyte: schon das Original ist asymmetrisch (5 Kanaele je Zeile) */
+                if (w760_has(c0, i, j) == w760_has(c0, j, i) && w760_has(c, i, j) != w760_has(c, j, i)) sym = 0;
+                if (w760_has(c, i, j) && team[i] != team[j]) cross++;
+                if (w760_has(c, i, j) && (!((mask >> i) & 1u) || !((mask >> j) & 1u))) gone++;
+            }
+    }
+    CHECKF(sym && !cross && !gone, "W760: 2000 Zufallstabellen: Symmetrie erhalten, 0 ueber Teamgrenze (%d), 0 ausser Match (%d)", cross,
+           gone);
+    printf("W760 loc_commteam: %d/%d OK\n", s_ok - k0, s_n - n0);
+}
+
+/* W752 LOC-CRASH-67C55 (loc_wsel_rule.h): Waffenwahl der Ausruestung FUN_00067B70 - Auswahlliste (20 Byte, gefiltert)
+ * und Suche der Slot-Waffe nur im Puffer. Daten synthetisch nach dem Muster der VT-Listen (0xFF leer, Ende 0xFE). */
+static void w752_wsel_tests(void)
+{
+    int n0 = s_n, k0 = s_ok, i, n, bitgleich = 1;
+    uint8_t filt[256], buf[LOC_WSEL_BUF], mem[64], longl[24];
+    static const uint8_t list[] = { 0x03, 0x05, 0x18, 0x19, 0xFF, 0xFE }; /* Neben, Werkswaffen 0x18/0x19 gefiltert */
+    memset(filt, 0, sizeof filt);
+    filt[0x18] = filt[0x19] = 1;
+    n = loc_wsel_build(list, (int)sizeof list, filt, buf);
+    CHECKF(n == 4 && buf[0] == 0x03 && buf[1] == 0x05 && buf[2] == 0xFF && buf[3] == 0xFE && buf[4] == 0 && buf[19] == 0,
+           "W752: Liste wie das Spiel gefiltert (%d: %02X %02X %02X %02X, Rest 0)", n, buf[0], buf[1], buf[2], buf[3]);
+    for (i = 0; i < n; i++)
+        if (loc_wsel_find(buf, buf[i]) != loc_wsel_orig_scan(buf, LOC_WSEL_BUF, buf[i])) bitgleich = 0;
+    CHECK(bitgleich && loc_wsel_find(buf, 0x05) == 1 && loc_wsel_find(buf, 0x03) == 0,
+          "W752: Waffe in der Liste -> Index wie das Original (bitgleich)");
+    CHECK(loc_wsel_find(buf, 0x00) == 4 && loc_wsel_orig_scan(buf, LOC_WSEL_BUF, 0x00) == 4,
+          "W752: Waffe 0 ausserhalb der Liste trifft wie das Original die Nullen im Puffer");
+    CHECK(loc_wsel_find(buf, 0x18) == -1 && loc_wsel_find(buf, 0x19) == -1,
+          "W752: gefilterte Werkswaffe (fester Slot) -> nicht gefunden, kein Lesen hinter dem Puffer");
+    /* Gegenprobe Original: Stapel hinter dem Puffer ohne das Byte -> laeuft bis zum Ende; mit Byte -> zufaelliger Treffer */
+    memset(mem, 0x11, sizeof mem);
+    memcpy(mem, buf, LOC_WSEL_BUF);
+    CHECK(loc_wsel_orig_scan(mem, (int)sizeof mem, 0x18) == -1, "W752: Original ohne Treffer bis zum Stapelende (Absturz 0x67C55)");
+    mem[37] = 0x18;
+    CHECKF(loc_wsel_orig_scan(mem, (int)sizeof mem, 0x18) == 37 && loc_wsel_find(mem, 0x18) == -1,
+           "W752: Original trifft ein fremdes Byte 18 hinter dem Puffer (Xbox), Schutz nicht (%d)",
+           loc_wsel_orig_scan(mem, (int)sizeof mem, 0x18));
+    /* 0xFF/0xFE werden nie gefiltert (FUN_000CFC10 gibt dafuer 0) */
+    filt[0xFF] = filt[0xFE] = 1;
+    n = loc_wsel_build(list, (int)sizeof list, filt, buf);
+    CHECKF(n == 4 && buf[2] == 0xFF && buf[3] == 0xFE, "W752: 0xFF/0xFE bleiben in der Liste (%d)", n);
+    /* Puffergrenzen: 19 Waffen + Ende passen genau, 20 + Ende nicht; ohne Endezeichen -> ungueltig */
+    for (i = 0; i < 24; i++) longl[i] = (uint8_t)(0x20 + i);
+    longl[19] = 0xFE;
+    memset(filt, 0, sizeof filt);
+    n = loc_wsel_build(longl, 24, filt, buf);
+    CHECKF(n == LOC_WSEL_BUF && buf[19] == 0xFE && loc_wsel_find(buf, 0x32) == 18 && loc_wsel_find(buf, 0x40) == -1,
+           "W752: volle Liste (20 Byte) -> letzte Waffe gefunden, fremde nicht (%d)", n);
+    longl[19] = 0x33;
+    longl[20] = 0xFE;
+    CHECK(loc_wsel_build(longl, 24, filt, buf) == -1, "W752: Liste laenger als der Puffer -> ungueltig");
+    CHECK(loc_wsel_build(list, 4, filt, buf) == -1, "W752: Liste ohne Endezeichen -> ungueltig");
+    printf("W752 loc_wsel: %d/%d OK\n", s_ok - k0, s_n - n0);
 }
 
 /* W724 LOC-GUARDPAGE (loc_ray_rule.h): Ignorier-Index des Kollisionsstrahls, eigene Strahl-Koordinaten, Bericht bei
@@ -3720,6 +3924,197 @@ static void w705_roster_tests(void)
     CHECK(lbr_mismatch(lbr_find(&t, HOST), &r, 1200u) == 1, "W705: Gegenprobe - anderes Preset in der Mission = Abweichung");
 }
 
+/* ---------- W736 BOT-EDIT-AFTER-MATCH (GitHub #233): Missionsklammer endet mit dem Verlassen des Matches ----------
+ * Modell des Regelkanal-Threads (loc_rulenet.c lrn_thread) mit denselben reinen Bausteinen: lru_clamp_lobby, Rolle und
+ * Bot-Liste nur ausserhalb der Mission (lbr_decide_mode), lru_clamp_mission; Bearbeiten wie loc_rule_bots_set_local. */
+typedef struct {
+    lru_clamp c;
+    lbr_roster local, eff;
+    uint32_t t_host, jmark, host_ip;
+    int role, freed, frozen_n;
+} w736_sim;
+
+static void w736_tick(w736_sim *s, const lbr_t *t, int ls, uint32_t now, uint32_t hint)
+{
+    uint32_t h[3];
+    int src;
+    h[0] = hint;
+    h[1] = h[2] = 0;
+    if (ls == 0x22 || ls == 0x23) s->t_host = now | 1u;
+    s->freed = lru_clamp_lobby(&s->c, ls, now, s->t_host, s->jmark);
+    if (!s->c.ph.frozen) {
+        s->role = (s->t_host && (!s->jmark || (int32_t)(s->t_host - s->jmark) > 0)) ? LBR_ROLE_HOST
+                  : s->jmark ? LBR_ROLE_JOIN : LBR_ROLE_OFFLINE;
+        lbr_decide_mode(t, s->role, s->role == LBR_ROLE_JOIN ? s->host_ip : 0u, &s->local, 1, &s->eff, &src);
+    }
+    s->frozen_n += lru_clamp_mission(&s->c, h, 3, now, ls == 0x22 || ls == 0x23, s->t_host, s->jmark);
+}
+
+static int w736_edit(w736_sim *s, const lbr_roster *r) /* wie loc_rule_bots_set_local */
+{
+    if (s->c.ph.frozen || s->role == LBR_ROLE_JOIN) return 0;
+    s->local = *r;
+    return 1;
+}
+
+/* ls je Abfrage ueber [t0, t1) im 200-ms-Takt; hint_on = Lockstep-Rahmen laufen (Hinweis = jetzt) */
+static int w736_run(w736_sim *s, const lbr_t *t, int ls, uint32_t *now, uint32_t ms, int hint_on, uint32_t *last_hint)
+{
+    uint32_t end = *now + ms;
+    int frees = 0;
+    for (; (int32_t)(end - *now) > 0; *now += 200u) {
+        if (hint_on) *last_hint = *now;
+        w736_tick(s, t, ls, *now, *last_hint);
+        frees += s->freed != 0;
+    }
+    return frees;
+}
+
+static void w736_clamp_tests(void)
+{
+    lbr_t t;
+    lbr_roster A, B, C, D;
+    w736_sim s;
+    uint32_t now = 100000u, lh = 0;
+    int ok, i;
+    lbr_init(&t, 1u);
+    lbr_parse_text("e3r,e3r,a0r", &A, 777u);
+    lbr_parse_text("e1r,e1r,a0r", &B, 777u);
+    lbr_parse_text("e2r,e2r,e2r,a0r", &C, 777u);
+    lbr_parse_text("e0r", &D, 777u);
+    CHECK(lru_ls_in_match(0x4C) && lru_ls_in_match(0x4E) && lru_ls_in_match(0x4F) && lru_ls_in_match(0x50) &&
+              !lru_ls_in_match(0x4A) && !lru_ls_in_match(0x2F) && !lru_ls_in_match(0x22) && !lru_ls_in_match(0x00) &&
+              !lru_ls_in_match(0x31) && !lru_ls_in_match(0x51) && !lru_ls_in_match(-1),
+          "W736: Match-Zustaende 0x4C..0x50 (Missionsstart, Match, Ergebnis, Nachbesprechung)");
+    {
+        lru_leave lv = {0, 0};
+        uint32_t n0;
+        ok = lru_leave_step(&lv, 0x22) == 0 && lru_leave_step(&lv, 0x2F) == 0 && lru_leave_step(&lv, 0x4A) == 0;
+        ok &= lru_leave_step(&lv, 0x4C) == 0 && lru_leave_step(&lv, 0x4E) == 0;
+        ok &= lru_leave_step(&lv, -1) == 0 && lru_leave_step(&lv, 0x4F) == 0 && lru_leave_step(&lv, 0x50) == 0;
+        n0 = lru_leave_step(&lv, 0x00);
+        ok &= n0 == 1 && lru_leave_step(&lv, 0x01) == 1 && lru_leave_step(&lv, 0x4E) == 1 && lru_leave_step(&lv, 0x31) == 2;
+        CHECK(ok, "W736: Marke Match verlassen - zaehlt nur Match -> anderer Zustand, nicht lesbar haelt den Stand");
+    }
+    CHECK(lru_mission_hint(5000, 5100, 0) && !lru_mission_hint(0, 5100, 0) && !lru_mission_hint(5000, 8000, 0) &&
+              !lru_mission_hint(5000, 5100, 5050) && lru_mission_hint(5100, 5200, 5050),
+          "W736: Missionshinweis - frisch (< 3 s) und nach dem letzten Verlassen des Matches");
+
+    /* Host (Solo bzw. System Link): Lobby, Mission 1, Nachbesprechung, SIGN OUT, MAIN MENU, neue Lobby, Mission 2 */
+    memset(&s, 0, sizeof s);
+    s.local = A;
+    w736_run(&s, &t, 0x01, &now, 2000, 0, &lh);                       /* MAIN MENU */
+    w736_run(&s, &t, 0x22, &now, 3000, 0, &lh);                       /* Create Match: Lobby, Host bietet an */
+    ok = s.role == LBR_ROLE_HOST && !s.c.ph.frozen && w736_edit(&s, &B);  /* Lobby: aenderbar */
+    w736_run(&s, &t, 0x22, &now, 600, 0, &lh);
+    ok &= lbr_equal(&s.eff, &B);
+    w736_run(&s, &t, 0x32, &now, 1000, 0, &lh);                       /* BEGIN */
+    w736_run(&s, &t, 0x2F, &now, 3000, 0, &lh);                       /* VT-Wahl */
+    w736_run(&s, &t, 0x4C, &now, 1000, 1, &lh);                       /* Missionsstart: Rahmen laufen */
+    ok &= s.c.ph.frozen && s.frozen_n == 1 && lbr_equal(&s.eff, &B) && !w736_edit(&s, &C);
+    w736_run(&s, &t, 0x4E, &now, 60000, 1, &lh);                      /* Match */
+    ok &= s.c.ph.frozen && !w736_edit(&s, &C);
+    CHECK(ok, "W736: Host - in der Lobby aenderbar, ab Missionsbeginn gesperrt, Liste B fest");
+    ok = w736_run(&s, &t, 0x4E, &now, 5000, 0, &lh) == 0;             /* TIME UP: Rahmen stehen */
+    ok &= w736_run(&s, &t, 0x4F, &now, 5000, 0, &lh) == 0;            /* Ergebnis */
+    ok &= w736_run(&s, &t, 0x50, &now, 30000, 0, &lh) == 0;           /* Nachbesprechung */
+    ok &= s.c.ph.frozen && !w736_edit(&s, &C);
+    CHECK(ok, "W736: Host - Ergebnis/Nachbesprechung (0x4F/0x50) gehoeren noch zum Match: gesperrt (W420 Luecken)");
+    lh = now - 100u;                                                     /* letzter Rahmen kurz vor SIGN OUT (frisch, alt) */
+    w736_tick(&s, &t, 0x00, now, lh);                                   /* SIGN OUT -> Replay-Seite */
+    ok = s.freed == LRU_FREE_LEFT && !s.c.ph.frozen;
+    now += 200u;
+    w736_run(&s, &t, 0x00, &now, 2000, 0, &lh);
+    w736_run(&s, &t, 0x01, &now, 4000, 0, &lh);                         /* MAIN MENU (Issue: hier "match is in progress") */
+    ok &= !s.c.ph.frozen && s.frozen_n == 1 && w736_edit(&s, &C);
+    w736_run(&s, &t, 0x01, &now, 600, 0, &lh);
+    ok &= lbr_equal(&s.eff, &C);
+    CHECK(ok, "W736: Host - nach SIGN OUT frei (Grund Match verlassen), alte Rahmen frieren nicht neu ein, MAIN MENU aenderbar");
+    w736_run(&s, &t, 0x22, &now, 3000, 0, &lh);                       /* neue Lobby */
+    ok = !s.c.ph.frozen && w736_edit(&s, &D) && w736_edit(&s, &C);
+    w736_run(&s, &t, 0x22, &now, 400, 0, &lh);
+    w736_run(&s, &t, 0x32, &now, 1000, 0, &lh);
+    w736_run(&s, &t, 0x4C, &now, 1000, 1, &lh);
+    ok &= s.c.ph.frozen && s.frozen_n == 2 && lbr_equal(&s.eff, &C) && !lbr_equal(&s.eff, &B) && !w736_edit(&s, &A);
+    w736_run(&s, &t, 0x4E, &now, 10000, 1, &lh);
+    ok &= s.c.ph.frozen && lbr_equal(&s.eff, &C);
+    CHECK(ok, "W736: Host - Mission 2 nutzt die nach Mission 1 geaenderte Liste C, wieder gesperrt");
+
+    /* Abbruch/Verbindungsabbruch im Match (Lobby-Zustand verlaesst 0x4E ohne Nachbesprechung), nicht lesbarer Zustand */
+    ok = w736_run(&s, &t, -1, &now, 2000, 1, &lh) == 0 && s.c.ph.frozen;  /* G nicht lesbar: Stand halten */
+    w736_run(&s, &t, 0x4E, &now, 1000, 1, &lh);
+    w736_tick(&s, &t, 0x51, now, lh);                                   /* Spiel bricht das Match ab */
+    ok &= s.freed == LRU_FREE_LEFT && !s.c.ph.frozen;
+    now += 200u;
+    w736_run(&s, &t, 0x51, &now, 2000, 0, &lh);
+    ok &= !s.c.ph.frozen && w736_edit(&s, &B);
+    CHECK(ok, "W736: Abbruch im Match - frei, sobald das Spiel das Match verlaesst; nicht lesbar aendert nichts");
+
+    /* Klammer vor dem Match (Hinweis schon in der VT-Wahl): Zustandswechsel vor dem Match geben nicht frei */
+    memset(&s, 0, sizeof s);
+    s.local = A;
+    lh = 0;
+    w736_run(&s, &t, 0x22, &now, 1000, 0, &lh);
+    w736_run(&s, &t, 0x2F, &now, 1000, 1, &lh);
+    ok = s.c.ph.frozen;
+    ok &= w736_run(&s, &t, 0x49, &now, 1000, 1, &lh) == 0 && w736_run(&s, &t, 0x4A, &now, 400, 1, &lh) == 0;
+    ok &= w736_run(&s, &t, 0x4C, &now, 400, 1, &lh) == 0 && w736_run(&s, &t, 0x4E, &now, 2000, 1, &lh) == 0;
+    ok &= s.c.ph.frozen && s.frozen_n == 1;
+    CHECK(ok, "W736: Hinweis vor dem Match - Wechsel 0x2F/0x49/0x4A/0x4C vor dem Match geben nicht frei");
+    /* Zustand allein beginnt keine Mission (0x49-0x4C: Mindestzahlpruefung des Spiels braucht die Bots ausserhalb der
+     * Mission, loc_bot_seats); erst der Hinweis sperrt */
+    memset(&s, 0, sizeof s);
+    s.local = A;
+    lh = 0;
+    w736_run(&s, &t, 0x22, &now, 1000, 0, &lh);
+    w736_run(&s, &t, 0x4A, &now, 1000, 0, &lh);
+    w736_run(&s, &t, 0x4C, &now, 1000, 0, &lh);
+    ok = !s.c.ph.frozen && s.frozen_n == 0;
+    w736_run(&s, &t, 0x4C, &now, 200, 1, &lh);
+    ok &= s.c.ph.frozen && s.frozen_n == 1;
+    CHECK(ok, "W736: Lobby-Zustand 0x4C allein sperrt nicht (Mindestzahl des Spiels), der erste Missionshinweis schon");
+    /* Match ohne Lobby-Handlung abgebrochen, Host bietet wieder an: Freigabe wie bisher (Angebot) */
+    memset(&s, 0, sizeof s);
+    s.local = A;
+    lh = 0;
+    w736_run(&s, &t, 0x22, &now, 1000, 0, &lh);
+    w736_run(&s, &t, 0x2F, &now, 1000, 1, &lh);
+    ok = s.c.ph.frozen && w736_run(&s, &t, 0x22, &now, 400, 0, &lh) == 1 && !s.c.ph.frozen && w736_edit(&s, &B);
+    CHECK(ok, "W736: Abbruch in der VT-Wahl, zurueck in der Lobby - frei (Grund Match-Angebot, W420 unveraendert)");
+
+    /* Gast: Liste immer vom Host, bearbeiten nie; nach dem Match uebernimmt er die neue Host-Liste fuer Mission 2 */
+    {
+        uint8_t b[LBR_PKT_MAXLEN];
+        const uint32_t HIP = 0x0A00007Fu;
+        int len;
+        memset(&s, 0, sizeof s);
+        s.local = D;          /* eigener Wert des Gastes bleibt ohne Wirkung */
+        s.host_ip = HIP;
+        lh = 0;
+        len = lbr_build(b, (int)sizeof b, 0x55u, LBR_FL_READY, &B);
+        ok = len > 0 && lbr_rx(&t, now, HIP, b, len) == 1;
+        s.jmark = now | 1u;   /* Beitrittsanfrage */
+        w736_run(&s, &t, 0x2E, &now, 2000, 0, &lh);
+        ok &= s.role == LBR_ROLE_JOIN && lbr_equal(&s.eff, &B) && !w736_edit(&s, &C);
+        w736_run(&s, &t, 0x4C, &now, 1000, 1, &lh);
+        w736_run(&s, &t, 0x4E, &now, 20000, 1, &lh);
+        len = lbr_build(b, (int)sizeof b, 0x55u, LBR_FL_READY, &C); /* Host aendert nach dem Match (kommt im Match an) */
+        ok &= lbr_rx(&t, now, HIP, b, len) == 1;
+        w736_run(&s, &t, 0x4E, &now, 1000, 1, &lh);
+        ok &= s.c.ph.frozen && lbr_equal(&s.eff, &B);                     /* im Match bleibt B fest */
+        w736_run(&s, &t, 0x50, &now, 10000, 0, &lh);
+        ok &= s.c.ph.frozen && lbr_equal(&s.eff, &B);
+        ok &= w736_run(&s, &t, 0x00, &now, 1000, 0, &lh) == 1 && !s.c.ph.frozen; /* SIGN OUT */
+        ok &= s.role == LBR_ROLE_JOIN && !w736_edit(&s, &A) && lbr_equal(&s.eff, &C);
+        s.jmark = now | 1u;   /* tritt wieder bei */
+        w736_run(&s, &t, 0x2E, &now, 2000, 0, &lh);
+        w736_run(&s, &t, 0x4C, &now, 1000, 1, &lh);
+        ok &= s.c.ph.frozen && s.frozen_n == 2 && lbr_equal(&s.eff, &C);
+        for (i = 0; i < 3; i++) ok &= !w736_edit(&s, &A);
+        CHECK(ok, "W736: Gast - nie bearbeitbar, Liste vom Host; nach dem Match neue Host-Liste C fuer Mission 2");
+    }
+}
+
 static void w420_rule_tests(void)
 {
     uint8_t b[LRU_PKT_LEN], c[LRU_PKT_LEN];
@@ -3810,25 +4205,26 @@ static void w420_rule_tests(void)
     }
     CHECK(bad == 0, "W420: 3000 Zufallspakete verworfen");
     { /* Missionsklammer: Luecken der Hinweise aendern nichts, neue Runde gibt frei (W375-Ablauf) */
-        lru_phase ph = {0, 0, 0};
+        lru_phase ph = {0, 0, 0, 0};
         int ok = 1, k2;
-        ok &= !lru_phase_lobby(&ph, 100, 0) && !ph.frozen;           /* Lobby, Host bietet an */
-        ok &= lru_phase_mission(&ph, 1, 100, 0) && ph.frozen;         /* Mission 1 beginnt */
-        for (k2 = 0; k2 < 20; k2++) {                                  /* Luecken (Rollback, Nachbesprechung) */
-            ok &= !lru_phase_lobby(&ph, 100, 0);
-            ok &= !lru_phase_mission(&ph, k2 & 1, 100, 0) && ph.frozen;
+        ok &= !lru_phase_lobby(&ph, 100, 0, 0) && !ph.frozen;           /* Lobby, Host bietet an */
+        ok &= lru_phase_mission(&ph, 1, 100, 0, 0) && ph.frozen;         /* Mission 1 beginnt */
+        for (k2 = 0; k2 < 20; k2++) {                                     /* Luecken (Rollback, Nachbesprechung) */
+            ok &= !lru_phase_lobby(&ph, 100, 0, 0);
+            ok &= !lru_phase_mission(&ph, k2 & 1, 100, 0, 0) && ph.frozen;
         }
-        ok &= lru_phase_lobby(&ph, 900, 0) && !ph.frozen;              /* Runde 2: Host bietet neu an */
-        ok &= lru_phase_mission(&ph, 1, 900, 0) && ph.frozen;
-        ok &= !lru_phase_lobby(&ph, 900, 0) && ph.frozen;
+        ok &= lru_phase_lobby(&ph, 900, 0, 0) && !ph.frozen;              /* Runde 2: Host bietet neu an */
+        ok &= lru_phase_mission(&ph, 1, 900, 0, 0) && ph.frozen;
+        ok &= !lru_phase_lobby(&ph, 900, 0, 0) && ph.frozen;
         CHECK(ok, "W420: Missionsklammer Host - fest ueber Luecken, frei erst mit neuem Match-Angebot");
         memset(&ph, 0, sizeof ph);
-        ok = lru_phase_mission(&ph, 1, 0, 5000) && !lru_phase_lobby(&ph, 0, 5000) && ph.frozen; /* Beitretender */
-        ok &= !lru_phase_mission(&ph, 0, 0, 5000) && ph.frozen;        /* Missionsende ohne Lobby-Handlung */
-        ok &= lru_phase_lobby(&ph, 0, 9000) && !ph.frozen;             /* neue Beitrittsanfrage */
-        ok &= !lru_phase_mission(&ph, 0, 0, 9000) && !ph.frozen;
+        ok = lru_phase_mission(&ph, 1, 0, 5000, 0) && !lru_phase_lobby(&ph, 0, 5000, 0) && ph.frozen; /* Beitretender */
+        ok &= !lru_phase_mission(&ph, 0, 0, 5000, 0) && ph.frozen;        /* Missionsende ohne Lobby-Handlung */
+        ok &= lru_phase_lobby(&ph, 0, 9000, 0) && !ph.frozen;             /* neue Beitrittsanfrage */
+        ok &= !lru_phase_mission(&ph, 0, 0, 9000, 0) && !ph.frozen;
         CHECK(ok, "W420: Missionsklammer Beitretender - frei erst mit neuer Beitrittsanfrage");
     }
+    w736_clamp_tests();
     /* Spielstelle als Modell: Regel aus = Original (Pause 0 nach Nachladen), Regel an = nie schneller als Dauerfeuer */
     {
         int s_off_n = w420_model(0, 100, 60, 3, 3, 0, NULL), s_off = w420_model(0, 100, 60, 3, 3, 4, &h1);
@@ -4192,8 +4588,140 @@ static void w541_unit_tests(void)
               !lmi_want_camp(0, 0.0, 1000.0, 60000.0) && !lmi_want_camp(2, 1000.0, 30000.0, 60000.0) &&
               lmi_want_camp(2, 1000.0, 61000.0, 60000.0),
           "W557: Kampagne nur anfragen, wenn die Karte sichtbar ist (hoechstens 1x/min)");
+    { /* W790 CAMP-AVAILABLE (#209): Pilotenzahlen in menu_info, Anzeige-Entscheidung, Seite aus GetUserInfo */
+        static const char av_ok[] = "{\"t\":\"menu_info\",\"v\":1,\"lobbies\":{" W541_SL0 "," W541_EMPTY "},"
+                                    "\"avail\":{\"free\":[3,1,1,0],\"lobby\":[1,0,0,1],\"battle\":[2,1,1,0]}}";
+        static const char av_zero[] = "{\"t\":\"menu_info\",\"v\":1,\"lobbies\":{" W541_SL0 "," W541_EMPTY "},"
+                                      "\"avail\":{\"free\":[0,0,0,0],\"lobby\":[0,0,0,0],\"battle\":[0,0,0,0]}}";
+        static const char av_old[] = "{\"t\":\"menu_info\",\"v\":1,\"lobbies\":{" W541_SL0 "," W541_EMPTY "}}";
+        static const char *const av_bad[] = {
+            "{\"t\":\"menu_info\",\"v\":1,\"lobbies\":{" W541_SL0 "," W541_EMPTY "},"
+            "\"avail\":{\"free\":[3,1,1],\"lobby\":[0,0,0,0],\"battle\":[0,0,0,0]}}", /* 3 Felder */
+            "{\"t\":\"menu_info\",\"v\":1,\"lobbies\":{" W541_SL0 "," W541_EMPTY "},"
+            "\"avail\":{\"free\":[1,1,1,0],\"lobby\":[0,0,0,0],\"battle\":[0,0,0,0]}}", /* Seiten > Summe */
+            "{\"t\":\"menu_info\",\"v\":1,\"lobbies\":{" W541_SL0 "," W541_EMPTY "},"
+            "\"avail\":{\"free\":[-1,0,0,0],\"lobby\":[0,0,0,0],\"battle\":[0,0,0,0]}}", /* negativ */
+            "{\"t\":\"menu_info\",\"v\":1,\"lobbies\":{" W541_SL0 "," W541_EMPTY "},"
+            "\"avail\":{\"free\":[0,0,0,0],\"lobby\":[0,0,0,0]}}", /* battle fehlt */
+            "{\"t\":\"menu_info\",\"v\":1,\"lobbies\":{" W541_SL0 "," W541_EMPTY "},"
+            "\"avail\":{\"free\":[100001,0,0,0],\"lobby\":[0,0,0,0],\"battle\":[0,0,0,0]}}", /* zu gross */
+            "{\"t\":\"menu_info\",\"v\":1,\"lobbies\":{" W541_SL0 "," W541_EMPTY "},\"avail\":[1,2,3]}", /* kein Objekt */
+            "{\"t\":\"menu_info\",\"v\":1,\"lobbies\":{" W541_SL0 "," W541_EMPTY "},"
+            "\"avail\":{\"free\":[true,0,0,0],\"lobby\":[0,0,0,0],\"battle\":[0,0,0,0]}}", /* true */
+        };
+        wchar_t sd[64];
+        uint8_t uf[4 + 20 + 32];
+        lmi_info m2;
+        for (i = 0; i < (int)(sizeof av_bad / sizeof av_bad[0]); i++)
+            CHECKF(!lmi_parse(av_bad[i], av_bad[i] + strlen(av_bad[i]), &m2), "W790: ungueltige Pilotenzahlen %d -> Antwort verworfen", i);
+        ok = lmi_parse(av_ok, av_ok + strlen(av_ok), &m2);
+        CHECK(ok && m2.avail_state == 1 && m2.avail.n[LMI_AV_FREE][0] == 3 && m2.avail.n[LMI_AV_FREE][2] == 1 &&
+                  m2.avail.n[LMI_AV_LOBBY][3] == 1 && m2.avail.n[LMI_AV_BATTLE][0] == 2 && lmi_avail_show(&m2) == 3 &&
+                  lmi_avail_total(&m2) == 6,
+              "W790: Pilotenzahlen frei/Lobby/Gefecht je Seite gelesen, Anzeige 3 frei, 6 gesamt");
+        lmi_avail_sides(&m2, LMI_AV_FREE, sd, 64);
+        CHECK(wcscmp(sd, L"HSD 1 \u00B7 PRF 1") == 0, "W790: Seiten nur mit Piloten (RB 0 fehlt), ohne Seite nur in der Summe");
+        lmi_avail_sides(&m2, LMI_AV_LOBBY, sd, 64);
+        CHECK(wcscmp(sd, L"RB 1") == 0, "W790: eine Seite ohne Trenner");
+        ok = lmi_parse(av_zero, av_zero + strlen(av_zero), &m2);
+        lmi_avail_sides(&m2, LMI_AV_FREE, sd, 64);
+        CHECK(ok && lmi_avail_show(&m2) == LMI_AVS_ZERO && lmi_avail_total(&m2) == 0 && sd[0] == 0,
+              "W790: niemand da -> 0-Fall (\"No other pilots available right now\")");
+        ok = lmi_parse(av_old, av_old + strlen(av_old), &m2);
+        CHECK(ok && m2.avail_state == 0 && lmi_avail_show(&m2) == LMI_AVS_NONE && lmi_avail_show(NULL) == LMI_AVS_NONE,
+              "W790: alter Dienst (Feld fehlt) -> Antwort gueltig, Anzeige aus");
+        CHECK(lmi_presence_want(1, 1, 2) == 2 && lmi_presence_want(0, 1, 2) == -1 && lmi_presence_want(1, 0, 2) == -1 &&
+                  lmi_presence_want(1, 1, -1) == -1 && lmi_presence_want(1, 1, -9) == -1 && lmi_presence_want(1, 1, 0) == 0 &&
+                  lmi_presence_want(1, 1, 4) == -1,
+              "W790: Anwesenheit nur im Live-Fluss, mit Ticket und gelistetem Piloten (Seite 0..3)");
+        CHECK(lmi_presence_step(2, -9, 0, 120000) == 2 && lmi_presence_step(2, 2, 1000, 120000) == -2 &&
+                  lmi_presence_step(2, 2, 120000, 120000) == 2 && lmi_presence_step(3, 2, 10, 120000) == 3 &&
+                  lmi_presence_step(-1, 2, 10, 120000) == -1 && lmi_presence_step(-1, -1, 10, 120000) == -2 &&
+                  lmi_presence_step(-1, -9, 10, 120000) == -2,
+              "W790: melden bei Wechsel und alle 120 s, verlassen einmal, sonst nichts");
+        memset(uf, 0, sizeof uf);
+        uf[0] = 50; /* Laenge 50 >= 18 */
+        uf[2] = 0x21;
+        uf[3] = 0x20;
+        uf[4] = 0;           /* gelistet */
+        memcpy(uf + 5, "SynthPilot", 10);
+        uf[4 + 17] = 2;      /* PRF */
+        CHECK(loccamp_user_side(uf, 54) == 2, "W790: GetUserInfo (0x2021) gelistet, Lager PRF -> Seite 2");
+        uf[4 + 17] = 4;
+        CHECK(loccamp_user_side(uf, 54) == 0, "W790: Lager JAR/sonst -> ohne Seite (0)");
+        uf[4] = 1;
+        CHECK(loccamp_user_side(uf, 54) == -1, "W790: nicht gelistet -> -1 (keine Anwesenheit)");
+        uf[4] = 0;
+        uf[2] = 0x40;
+        CHECK(loccamp_user_side(uf, 54) == LOCCAMP_SIDE_SKIP, "W790: anderer Befehl (0x2040) -> uebergangen");
+        uf[2] = 0x21;
+        uf[0] = 10;
+        CHECK(loccamp_user_side(uf, 14) == LOCCAMP_SIDE_SKIP && loccamp_user_side(uf, 3) == LOCCAMP_SIDE_SKIP &&
+                  loccamp_user_side(NULL, 0) == LOCCAMP_SIDE_SKIP,
+              "W790: zu kurz (Status 0 ohne Lager) bzw. unvollstaendig -> uebergangen");
+    }
 #undef W541_EMPTY
 #undef W541_SL0
+}
+
+/* W790 CAMP-AVAILABLE: Transport - menu_info fragt die Pilotenzahlen der eingestellten Kampagne beim Hosten (ohne
+ * Widget), Antwort mit/ohne Zahlen, kaputte Zahlen verworfen; ohne Live-Fluss bzw. Ticket keine camp_presence; Fehler
+ * zu camp_presence (ref cp) ist kein Lobby-Fehler. */
+static void w790_avail_tun_tests(void)
+{
+    locnet G;
+    loctun_cfg c;
+    static char out[16384];
+    lmi_info mi;
+    unsigned age = 0;
+    static const char ans[] = "{\"t\":\"menu_info\",\"v\":1,\"lobbies\":{\"sl\":{\"n\":0,\"open\":0,\"w\":0,\"e\":[]},"
+                              "\"qm\":{\"n\":0,\"open\":0,\"w\":0,\"e\":[]},\"cr\":{\"n\":0,\"open\":0,\"w\":0,\"e\":[]}},"
+                              "\"avail\":{\"free\":[2,1,1,0],\"lobby\":[0,0,0,0],\"battle\":[1,0,0,1]},\"ref\":\"mi1\"}";
+    SetEnvironmentVariableA("SB_STEELNET_SPKI", NULL);
+    if (!locnet_init(&G, "127.0.0.69", 49700, "none", 10, lg)) {
+        CHECK(0, "W790: Instanz startet");
+        return;
+    }
+    loctun_cfg_default(&c);
+    c.port = 49790;
+    c.proxy_base = 49800;
+    c.allow_public = 1;
+    c.live = 1;
+    strcpy_s(c.lobby, sizeof c.lobby, "127.0.0.1:44996");
+    strcpy_s(c.pilot, sizeof c.pilot, "AvailA");
+    G.tun = loctun_start(&c, &G, NULL, lg);
+    if (!G.tun) {
+        CHECK(0, "W790: Transport startet");
+        locnet_shutdown(&G);
+        return;
+    }
+    loctun_test_line(G.tun, 7, NULL, out, sizeof out);
+    CHECK(!strstr(out, "menu_info") && !strstr(out, "camp_presence"), "W790: ohne Widget/Hosten keine Anfrage, keine Anwesenheit");
+    loctun_avail_watch(G.tun, 1);
+    loctun_test_line(G.tun, 7, NULL, out, sizeof out);
+    CHECK(!strstr(out, "menu_info"), "W790: Hosten ohne eingestellte Kampagne -> keine Anfrage");
+    loctun_avail_campaign(G.tun, "Bad Id");
+    loctun_avail_campaign(G.tun, "steelbound-s1");
+    loctun_test_line(G.tun, 7, NULL, out, sizeof out);
+    CHECK(strstr(out, "\"t\":\"menu_info\"") && strstr(out, "\"avail\":\"steelbound-s1\"") && strstr(out, "\"camp\":false"),
+          "W790: Hosten -> menu_info mit avail der Kampagne (ohne Kampagnenkarte)");
+    loctun_test_line(G.tun, 7, ans, out, sizeof out);
+    CHECK(!strstr(out, "menu_info"), "W790: binnen 15 s keine zweite Anfrage");
+    memset(&mi, 0, sizeof mi);
+    CHECK(loctun_menu_get(G.tun, &mi, &age) == LMI_OK && mi.avail_state == 1 && lmi_avail_show(&mi) == 2 &&
+              mi.avail.n[LMI_AV_BATTLE][3] == 1,
+          "W790: Antwort -> 2 frei (HSD 1, PRF 1), 1 RB im Gefecht");
+    loctun_camp_side(G.tun, 2); /* Bruecke sah GetUserInfo PRF - aber nicht im Live-Fluss und ohne Ticket */
+    loctun_test_line(G.tun, 7, NULL, out, sizeof out);
+    CHECK(!strstr(out, "camp_presence"), "W790: ohne Live-Fluss/Ticket keine camp_presence");
+    loctun_live_mode(G.tun, 1);
+    loctun_test_line(G.tun, 7, NULL, out, sizeof out);
+    CHECK(!strstr(out, "camp_presence"), "W790: im Live-Fluss, aber ohne Kampagnen-Ticket keine camp_presence");
+    loctun_test_line(G.tun, 7, "{\"t\":\"error\",\"code\":\"not_found\",\"ref\":\"cp1\"}", out, sizeof out);
+    CHECK(!strstr(out, "lobby_leave") && loctun_menu_get(G.tun, &mi, &age) == LMI_OK,
+          "W790: Fehler zu camp_presence (ref cp) - kein Lobby-Fehler, Uebersicht bleibt");
+    loctun_avail_watch(G.tun, 0);
+    locnet_shutdown(&G);
 }
 
 static void w443_llv_tests(void)
@@ -5548,6 +6076,54 @@ static void w519_hold_unit_tests(void)
     printf("W519 Stillstand halten: %d/%d OK\n", s_ok - ok0, s_n - n0);
 }
 
+/* W784 LS-HITCH-DESYNC: Stille-Regel des Spiels (FUN_00053B20: Zaehler +1 je Abfrage ohne lesbaren Strom, 0 bei lesbar;
+ * FUN_00050EF0: > 200 = Mitspieler entfernt) mit dem Halten, eine Abfrage je 50 ms, Luecke im Spielstrom ab 1 s.
+ * ps = Transport-Zustand in der Luecke. Rueckgabe: Dauer der Luecke bis zum Entfernen in ms (-1 = nie entfernt). */
+static int w784_drop_ms(int cap_ms, int gap_ms, int ps, int total_ms)
+{
+    const SOCKET s = (SOCKET)0x2234;
+    const uint32_t v = 0x0401407Fu;
+    const unsigned long long t0 = 7000000ull;
+    int k, c = 0, n = total_ms / 50;
+    locnet_hold_reset();
+    locnet_hold_config(2500, cap_ms, 10000);
+    s_w519_ps = ps;
+    for (k = 0; k < n; k++) {
+        int ms = k * 50, real = !(ms >= 1000 && ms < 1000 + gap_ms);
+        int rd = locnet_hold_poll(s, v, t0 + (unsigned long long)ms, real, w519_peer, NULL) || real;
+        if (rd)
+            c = 0;
+        else if (++c > 200)
+            return ms - 1000;
+    }
+    return -1;
+}
+
+static void w784_hitch_unit_tests(void)
+{
+    static const int k_gap[5] = {1100, 3000, 9950, 14400, 30000}; /* 9950/14400 ms: Luecken im Befund F1_desync_0908c */
+    int n0 = s_n, ok0 = s_ok, i, d, all = 1;
+    const int cap = locnet_hold_cap_for(1, 60);
+    CHECK(cap == 60000 && locnet_hold_cap_for(0, 60) == 0 && locnet_hold_cap_for(1, 0) == 0 &&
+              locnet_hold_cap_for(1, 500) == 120000,
+          "W784: Halten mit eigenem Transport (auch LAN/feste Mitspieler ohne Treffpunkt), ohne Transport bzw. 0 = Original");
+    for (i = 0; i < 5; i++) all &= w784_drop_ms(cap, k_gap[i], LNH_PEER_SILENT, k_gap[i] + 5000) < 0;
+    CHECK(all, "W784: Aussetzer 1,1/3/9,95/14,4/30 s (Transport hoert nichts) -> kein Abgang");
+    CHECK(w784_drop_ms(cap, 12000, LNH_PEER_ALIVE, 17000) < 0, "W784: Haenger des Mitspieler-Spiels 12 s (Transport hoert ihn) -> kein Abgang");
+    d = w784_drop_ms(cap, 15000, LNH_PEER_GONE, 20000);
+    CHECK(d >= 10000 && d <= 10100, "W784: echter Abgang (gemeldet) -> Original-Grenze ~10 s");
+    d = w784_drop_ms(cap, 15000, LNH_PEER_NONE, 20000);
+    CHECK(d >= 10000 && d <= 10100, "W784: Verbindung im Transport beendet (BYE/LAN-Eintrag weg) -> Original-Grenze ~10 s");
+    d = w784_drop_ms(cap, 120000, LNH_PEER_SILENT, 125000);
+    CHECK(d >= 59000 && d <= 61000, "W784: still ohne Abgangsmeldung (hart beendet) -> Abgang an der Obergrenze ~60 s");
+    d = w784_drop_ms(locnet_hold_cap_for(0, 60), 12000, LNH_PEER_SILENT, 17000);
+    CHECK(d >= 10000 && d <= 10100 && w784_drop_ms(0, 3000, LNH_PEER_SILENT, 8000) < 0,
+          "W784: ohne Transport (System Link TCP) Original: 3 s bleibt, 12 s entfernt nach ~10 s");
+    locnet_hold_reset();
+    locnet_hold_config(2500, 0, 10000); /* aus: andere Faelle unberuehrt */
+    printf("W784 Haenger ohne Abgang: %d/%d OK\n", s_ok - ok0, s_n - n0);
+}
+
 static void w454_lan_unit_tests(void)
 {
     char room[32], pil[32], hx[80];
@@ -6134,6 +6710,7 @@ static int hmm_sim(int role, int start_ls, int host_up_at, int *n_drop)
         case 0x26: if (o.param == 0x12) nx = 0x01; break;
         case 0x24: if (in_state >= 3) nx = 0x2D; break;
         case 0x2D: if (in_state >= 3) { nx = 0x2E; slot0 = 1; } break;
+        case 0x51: if (o.param == 0x3D) nx = 0x01; break; /* W777: FUN_0005CBE0 -> FUN_0005CCD0 */
         }
         ls = nx;
     }
@@ -6288,6 +6865,48 @@ static void t_hostmig_mem(void)
         CHECK(hmm_pt_ok(12000) && hmm_pt_ok(72000) && hmm_pt_ok(1200) && !hmm_pt_ok(0) && !hmm_pt_ok(1199) &&
                   !hmm_pt_ok(0x6CC3C1) && !hmm_pt_ok(-5), "W540: Spielzeit im Bereich des Originals");
     }
+    /* W777 LOC-HOSTDROP-VTSEL: Host faellt in VT-Auswahl/Briefing ab -> das Spiel bricht die Session mit der Meldung 0x51
+     * ab (Labor V1h). Sie gilt wie 0x31: bestaetigen (0x3D) und beim neuen Host neu aufbauen, kein Warten, kein
+     * Hinweis „Mission laeuft weiter“. Match/Start/Ergebnis unveraendert. */
+    {
+        hmm_in in;
+        memset(&in, 0, sizeof in);
+        in.role = HMM_JOIN;
+        in.ls = HM_LS_CANCELED;
+        in.post = 1;
+        in.active = HMM_T_POST - 1;
+        hmm_step(&in, &o);
+        ok = o.param == 0x3D && !(o.act & (HMM_A_WAIT | HMM_A_FAIL));
+        in.role = HMM_NEW;
+        hmm_step(&in, &o);
+        ok = ok && o.param == 0x3D && !(o.act & (HMM_A_WAIT | HMM_A_FAIL));
+        in.ls = 0x4C;
+        hmm_step(&in, &o);
+        ok = ok && o.act == HMM_A_WAIT && o.param == -1;
+        in.ls = 0x31;
+        hmm_step(&in, &o);
+        CHECK(ok && o.param == 0x1D, "W777: Meldung 0x51 -> Menue-Ergebnis 0x3D (wie 0x31 -> 0x1D), Briefing 0x4C wartet weiter");
+    }
+    CHECK(!hm_ls_post(0x51) && hm_ls_post(0x49) && hm_ls_post(0x4C) && hm_ls_post(0x4E) && hm_ls_post(0x50) &&
+              hm_ls_post(0x52) && hm_ls_post(0x33) && !hm_ls_post(0x31) && !hm_ls_post(0x2E) && !hm_ls_ingame(0x51) &&
+              hm_ls_ingame(0x4E) && hm_ls_ingame(0x50) && !hm_ls_ingame(0x4C) && hm_ls_lost_msg(0x51) && hm_ls_lost_msg(0x31) &&
+              !hm_ls_lost_msg(0x4C),
+          "W777: 0x51 ist Meldung (wie 0x31), weder Match noch Start; uebrige Zustaende unveraendert");
+    f = hmm_sim(HMM_JOIN, HM_LS_CANCELED, 0, &n_drop);
+    CHECKF(f >= 0 && n_drop == 0, "W777: Modell Mitspieler ab Meldung 0x51 fertig nach %d Bildern, nichts zu entfernen", f);
+    f = hmm_sim(HMM_NEW, HM_LS_CANCELED, 0, &n_drop);
+    CHECKF(f >= 0 && f <= 12 && n_drop == 0, "W777: Modell neuer Host ab Meldung 0x51 bietet nach %d Bildern an", f);
+    f = hmm_sim(HMM_JOIN, HM_LS_CANCELED, 100000, &n_drop);
+    CHECK(f == -1, "W777: Modell ab 0x51 ohne neuen Host -> gescheitert (Zeitgrenze), kein Haengen");
+    CHECK(hm_decide_mem(0, 1, 0x51, 1, 0, 2, 0, &d) == HM_ACT_MEM && strcmp(d, "loc.hostmig_mem_new_d") == 0 &&
+              hm_decide_mem(0, 1, 0x51, 0, 0, 2, 0, &d) == HM_ACT_MEM && strcmp(d, "loc.hostmig_mem_d") == 0 &&
+              hm_decide_mem(0, 1, 0x4C, 0, 0, 2, 0, &d) == HM_ACT_MEM && strcmp(d, "loc.hostmig_mem_inmatch_d") == 0,
+          "W777: Wechsel waehrend der Meldung 0x51 -> Speicher-Wechsel mit Lobby-Hinweis; im Briefing (Mission folgt) wie bisher");
+    CHECK(hm_decide(0, 0x51, 0, 0, 2, 0, &d) == HM_ACT_NONE && strcmp(d, "loc.hostmig_hand_d") == 0 &&
+              hm_decide(0, 0x4C, 0, 0, 2, 0, &d) == HM_ACT_HINT_31 && hm_decide(0, 0x4E, 0, 0, 2, 0, &d) == HM_ACT_HINT_AFTER &&
+              hm_decide_live(0x51, 0, 0, &d) == HM_ACT_NONE && strcmp(d, "loc.hostmig_live_d") == 0 &&
+              hm_decide_live(0x4E, 0, 0, &d) == HM_ACT_HINT_AFTER,
+          "W777: ohne Speicher-Wechsel bzw. Xbox Live: 0x51 wie 0x31 (Hinweis von Hand), Match unveraendert");
 }
 
 /* W655 HOSTMIG-CAMP (#183): Host-Wechsel in einer Xbox-Live-Lobby mit laufendem Match. Entscheidung (nie ein Neuaufbau
@@ -6622,6 +7241,89 @@ static void ct_mkrec(sbct_rec *r, int cls)
     r->ed = SBCT_E_PRIVATE;
     strcpy_s(r->ver, sizeof r->ver, "0.6.3");
 }
+/* W746: x86-Abbild einer MSVC-ThrowInfo (absolute Zeiger) fuer sbct_cxx_info - ohne C++ im Test */
+typedef struct { const void *vft; void *spare; char name[24]; } w746_td;
+typedef struct { unsigned props; const w746_td *type; int disp[3]; int size; const void *copy; } w746_ct;
+typedef struct { int n; const w746_ct *arr[2]; } w746_cta;
+typedef struct { unsigned attr; const void *unwind; const void *fwd; const w746_cta *cta; } w746_ti;
+static int w746_cxx(const w746_ti *ti, int *thr)
+{
+    EXCEPTION_RECORD er;
+    memset(&er, 0, sizeof er);
+    er.ExceptionCode = 0xE06D7363u;
+    er.NumberParameters = 3;
+    er.ExceptionInformation[0] = 0x19930520u;
+    er.ExceptionInformation[2] = (ULONG_PTR)ti;
+    return sbct_cxx_info(&er, thr);
+}
+static void t_crashtel746(void)
+{
+    static const w746_td td_ba = {NULL, NULL, ".?AVbad_alloc@std@@"}, td_ex = {NULL, NULL, ".?AVexception@std@@"},
+                         td_rt = {NULL, NULL, ".?AVruntime_error@std@@"}, td_x = {NULL, NULL, ".?AVDrvErr@@"};
+    static const w746_ct ct_ba = {0, &td_ba, {0, -1, 0}, 12, NULL}, ct_ex = {0, &td_ex, {0, -1, 0}, 12, NULL},
+                         ct_rt = {0, &td_rt, {0, -1, 0}, 12, NULL}, ct_x = {0, &td_x, {0, -1, 0}, 4, NULL};
+    static const w746_cta a_ba = {2, {&ct_ba, &ct_ex}}, a_rt = {2, {&ct_rt, &ct_ex}}, a_x = {1, {&ct_x, NULL}};
+    static const w746_ti ti_ba = {0, NULL, NULL, &a_ba}, ti_rt = {0, NULL, NULL, &a_rt}, ti_x = {0, NULL, NULL, &a_x},
+                         ti_bad = {0, NULL, NULL, (const w746_cta *)(uintptr_t)0x10u};
+    sbct_rec r, q;
+    char line[512], js[768];
+    int thr = -1, n;
+    EXCEPTION_RECORD er;
+    unsigned rva = 0;
+    CHECK(w746_cxx(&ti_ba, &thr) == SBCT_X_BAD_ALLOC && thr != 0 && thr == sbct_mod_at((uintptr_t)&ti_ba, &rva),
+          "W746: C++-Ausnahme bad_alloc + Werfer-Modul (Ort der ThrowInfo)");
+    CHECK(w746_cxx(&ti_rt, NULL) == SBCT_X_STD && w746_cxx(&ti_x, NULL) == SBCT_X_OTHER,
+          "W746: Standardausnahme (Basis std::exception) bzw. fremder Typ");
+    CHECK(w746_cxx(&ti_bad, &thr) == SBCT_X_OTHER && w746_cxx(NULL, NULL) == 0, "W746: unlesbare Liste ohne Absturz");
+    memset(&er, 0, sizeof er);
+    er.ExceptionCode = 0xC0000005u;
+    CHECK(sbct_cxx_info(&er, &thr) == 0 && thr == 0, "W746: keine C++-Ausnahme -> keine Angabe");
+    CHECK(sbct_vfb_class_mb(63) == 1 && sbct_vfb_class_mb(64) == 2 && sbct_vfb_class_mb(1023) == 3 && sbct_vfb_class_mb(1024) == 4 &&
+              sbct_vfb_class() >= 1 && sbct_vram_class(128) == 1 && sbct_vram_class(512) == 2 && sbct_vram_class(8191) == 3 &&
+              sbct_vram_class(24564) == 4, "W746: Klassen groesster freier Block / Grafikspeicher");
+    { /* W811 ISSUE-246: Adressraum-Zeile (Absturzbericht/Watchdog); ein 64-MB-Block verkleinert "frei" um ~64 MB */
+        sbct_va_t a, b;
+        char ln[200];
+        void *blk;
+        int ok_a = sbct_va_stat(&a);
+        blk = VirtualAlloc(NULL, 64u << 20, MEM_RESERVE, PAGE_NOACCESS);
+        CHECK(ok_a && a.total_mb >= 1024u && a.used_mb + a.free_mb == a.total_mb && a.big_mb <= a.free_mb && blk &&
+                  sbct_va_stat(&b) && b.free_mb + 70u >= a.free_mb && b.free_mb + 58u <= a.free_mb,
+              "W811: Adressraum belegt/frei/groesster Block (MEM_RESERVE zaehlt)");
+        if (blk) { VirtualFree(blk, 0, MEM_RELEASE); }
+        sbct_va_line(&a, ln, sizeof ln);
+        CHECK(strstr(ln, "address space: used ") == ln && strstr(ln, "largest free block") && !strstr(ln, "exhausted"),
+              "W811: Adressraum-Zeile");
+        a.big_mb = 12u;
+        sbct_va_line(&a, ln, sizeof ln);
+        CHECK(strstr(ln, "(nearly exhausted)") != NULL, "W811: Adressraum fast erschoepft markiert");
+        memset(&a, 0, sizeof a);
+        sbct_va_line(&a, ln, sizeof ln);
+        CHECK(strcmp(ln, "address space: unknown") == 0 && !sbct_va_stat(NULL), "W811: unbekannt / ohne Ziel");
+    }
+    CHECK(sbct_drv_ok("31.0.101.5590") && sbct_drv_ok("32.0.15.6094") && !sbct_drv_ok("31.0.101") && !sbct_drv_ok("1.2.3.65536") &&
+              !sbct_drv_ok("1.2.3.4.5") && !sbct_drv_ok("1..3.4") && !sbct_drv_ok("C:/x") && !sbct_drv_ok(""),
+          "W746: Treiberversion nur a.b.c.d");
+    ct_mkrec(&r, SBCT_C_OTHER);
+    r.exc = 0xE06D7363u;
+    r.mod = SBCT_M_KERNEL;
+    r.thr = SBCT_M_INTEL;
+    r.cxx = SBCT_X_BAD_ALLOC;
+    r.vfb = 2;
+    r.vram = 1;
+    r.rthr = 1;
+    strcpy_s(r.drv, sizeof r.drv, "31.0.101.5590");
+    n = sbct_format(line, sizeof line, &r);
+    CHECK(n > 0 && strstr(line, " thr=intel cxx=bad_alloc vfb=64_256 vram=lt512 rthr=0 drv=31.0.101.5590\n") &&
+              sbct_parse(line, &q) == 1 && memcmp(&q, &r, sizeof q) == 0, "W746: neue Felder verlustfrei in der Zeile");
+    CHECK(!sbct_parse("SBCT1 ts=1 cls=av thr=evil.dll\n", &q) && !sbct_parse("SBCT1 ts=1 cls=av cxx=Foo\n", &q) &&
+              !sbct_parse("SBCT1 ts=1 cls=av vfb=2\n", &q) && !sbct_parse("SBCT1 ts=1 cls=av rthr=2\n", &q) &&
+              !sbct_parse("SBCT1 ts=1 cls=av drv=Intel(R)\n", &q) && !sbct_parse("SBCT1 ts=1 cls=av vram=gt8g vram=lt512\n", &q),
+          "W746: falsche Werte der neuen Felder -> verworfen");
+    n = sbct_json(js, sizeof js, &r, 0);
+    CHECK(n > 0 && strstr(js, ",\"thr\":\"intel\",\"cxx\":\"bad_alloc\",\"vfb\":\"64_256\",\"vram\":\"lt512\",\"rthr\":0,"
+                              "\"drv\":\"31.0.101.5590\""), "W746: JSON-Felder");
+}
 static void t_crashtel(void)
 {
     sbct_rec r, q;
@@ -6715,6 +7417,181 @@ static void t_crashtel(void)
     }
     DeleteFileA(mk);
     RemoveDirectoryA(dir);
+}
+
+static int w757_qok(const char *l)
+{
+    return sbct_qline_ok(l, strlen(l));
+}
+
+/* W757 REPORT-FLUSH: Instanz ohne Treffpunkt (LAN-Modus, System Link mit Bots) */
+static loctun *nr_tun_lan(locnet *N, int consent, const char *dir)
+{
+    loctun_cfg c;
+    if (!locnet_init(N, "127.0.0.59", 48100, "none", 10, lg)) return NULL;
+    loctun_cfg_default(&c);
+    c.port = 48191;
+    c.proxy_base = 48600;
+    c.lan = 1;
+    c.lan_port = 48197;
+    strcpy_s(c.lan_room, sizeof c.lan_room, "w757");
+    c.lan_targets[0] = 0;
+    strcpy_s(c.pilot, sizeof c.pilot, "Seeker");
+    strcpy_s(c.netrep_dir, sizeof c.netrep_dir, dir);
+    c.net_report = consent;
+    c.gpu_vendor = 0x10DE;
+    N->tun = loctun_start(&c, N, NULL, lg);
+    return N->tun;
+}
+
+/* W757: LAN-Modus mit Absturz-Datensatz -> eingereiht (nicht mehr geloescht/liegen gelassen), offline bleibt die
+ * Warteschlange, beim naechsten Kontakt (Online-Start bzw. Launcher) geht sie raus; ohne Zustimmung alles weg. */
+static void t_netrep_lan(const char *dir, const char *qp, const char *mp, const char *cpa, const sbct_rec *cr)
+{
+    locnet N;
+    loctun *t;
+    char out[8192], line[1024], sp[MAX_PATH], b[1100];
+    wchar_t cpw[700];
+    int k;
+    _snprintf_s(sp, sizeof sp, _TRUNCATE, "%s\\%s", dir, SBCT_SFILE);
+    sbct_path(cpw, 700, dir, 0, SBCT_FILE);
+    DeleteFileA(qp);
+    /* gemeinsame Bausteine: Zeile ohne Datensatz, Formpruefung */
+    k = sbct_report_line(b, (int)sizeof b, NULL, "0.9.1", 0x8086, 1, sbct_now());
+    CHECK(k > 0 && strcmp(b, "{\"t\":\"net_report\",\"r\":{\"v\":1,\"kind\":\"crash\",\"ver\":\"0.9.1\",\"ed\":\"community\","
+                             "\"gpu\":32902}}") == 0 && sbct_qline_ok(b, strlen(b)),
+          "W757: crash-Zeile ohne Datensatz (gemeinsamer Bauer Client/Launcher), Form gueltig");
+    k = sbct_report_line(b, (int)sizeof b, NULL, "C:\\Users\\x", 0, 0, sbct_now());
+    CHECK(k > 0 && !strstr(b, "ver") && !strstr(b, "Users"), "W757: Pfad statt Version -> Feld weggelassen");
+    CHECK(!w757_qok("{\"t\":\"lobby_create\",\"r\":{\"v\":1,}") &&
+              !w757_qok("{\"t\":\"net_report\",\"r\":{\"v\":1,\"x\":\"a\\b\"}}") &&
+              !w757_qok("{\"t\":\"net_report\",\"r\":{\"v\":1,\"x\":\"\xc3\xa4\"}}") &&
+              !w757_qok("{\"t\":\"net_report\",\"r\":{\"v\":1,\"x\":1") &&
+              w757_qok("{\"t\":\"net_report\",\"r\":{\"v\":1,\"kind\":\"crash\"}}"),
+          "W757: fremde/kaputte Zeilen (anderer Typ, Backslash, Nicht-ASCII, offen) werden nicht geladen");
+    /* 1. LAN + Zustimmung, Datensatz + Laufmarke des abgestuerzten Laufs -> eingereiht, Datensatz weg, neue Marke */
+    sbct_write(cpw, cr);
+    nr_put(mp, "1\n");
+    t = nr_tun_lan(&N, 1, dir);
+    k = t ? loctun_netrep_test(t, 6, 0, 0, 0, NULL, line, sizeof line) : -9;
+    CHECK(k == 1 && strstr(line, "\"kind\":\"crash\"") && strstr(line, "\"cls\":\"av\"") && !nr_private(line),
+          "W757: LAN-Modus - Absturz-Datensatz wird eingereiht (vorher geloescht)");
+    CHECK(!nr_exists(cpa) && nr_exists(qp) && nr_exists(mp), "W757: LAN - Datensatz weg, Warteschlange als Datei, eigene Laufmarke");
+    if (t) {
+        loctun_netrep_test(t, 1, 1, 0, 0, NULL, out, sizeof out); /* Mission laeuft (Bots) */
+        k = loctun_netrep_test(t, 2, 1500, 0, 0, NULL, out, sizeof out);
+        loctun_netrep_test(t, 1, 0, 0, 0, NULL, out, sizeof out);
+        loctun_netrep_test(t, 2, 1500, 0, 0, NULL, out, sizeof out);
+        CHECK(k == 1 && !strstr(out, "net_report") && sbct_phase() == SBCT_P_MENU,
+              "W757: LAN - keine Match-/Lobby-Berichte, kein Senden ohne Steuerkanal, Phase fuer den Datensatz");
+        k = loctun_netrep_test(t, 7, 0, 0, 0, NULL, out, sizeof out);
+        CHECK(k == 1 && nr_exists(qp) && !nr_exists(mp), "W757: LAN - geordnetes Ende: Warteschlange bleibt, Laufmarke weg");
+    }
+    locnet_shutdown(&N);
+    /* 2. offline weiter im LAN: Warteschlange bleibt (kein doppelter crash) */
+    t = nr_tun_lan(&N, 1, dir);
+    k = t ? loctun_netrep_test(t, 6, 0, 0, 0, NULL, line, sizeof line) : -9;
+    CHECK(k == 1 && strstr(line, "\"cls\":\"av\""), "W757: offline (LAN) - Warteschlange bleibt, kein zweiter crash");
+    if (t) loctun_netrep_test(t, 7, 0, 0, 0, NULL, out, sizeof out);
+    locnet_shutdown(&N);
+    /* 3. naechster Kontakt (Online-Start mit Zustimmung): angemeldet + Dienst nimmt Berichte -> gesendet, Datei weg */
+    t = nr_tun(&N, 1, dir);
+    if (t) {
+        loctun_netrep_test(t, 3, 1, 0, 0, NULL, out, sizeof out);
+        k = loctun_netrep_test(t, 2, 1500, 0, 0, NULL, out, sizeof out);
+        CHECK(k == 0 && strstr(out, "\"kind\":\"crash\"") && strstr(out, "\"cls\":\"av\"") && !nr_exists(qp),
+              "W757: im LAN eingereihter Absturz geht beim naechsten Kontakt raus, Warteschlange geloescht");
+        loctun_netrep_test(t, 7, 0, 0, 0, NULL, out, sizeof out);
+    } else {
+        CHECK(0, "W757: Online-Instanz startet");
+    }
+    locnet_shutdown(&N);
+    /* 4. ohne Zustimmung im LAN: Warteschlange, Versand-Ablage des Launchers, Datensatz und Laufmarke geloescht */
+    nr_put(qp, "{\"t\":\"net_report\",\"r\":{\"v\":1,\"kind\":\"crash\"}}\n");
+    nr_put(sp, "{\"t\":\"net_report\",\"r\":{\"v\":1,\"kind\":\"crash\"}}\n");
+    nr_put(mp, "1\n");
+    sbct_write(cpw, cr);
+    t = nr_tun_lan(&N, 0, dir);
+    CHECK(t && !nr_exists(qp) && !nr_exists(sp) && !nr_exists(mp) && !nr_exists(cpa),
+          "W757: ohne Zustimmung (LAN) - Warteschlange, Versand-Ablage, Datensatz und Laufmarke geloescht");
+    locnet_shutdown(&N);
+    DeleteFileA(qp);
+    DeleteFileA(sp);
+    DeleteFileA(mp);
+    DeleteFileA(cpa);
+}
+
+/* W768 PERF-REPORT: Leistungsberichte des vorigen Laufs gehen beim Anmelden raus - eigene Zustimmung (auch ohne
+ * Netzbericht), Dienst meldet "perflog", nur im Menue (nicht in Lobby/Mission), einmal je Lauf, danach Datei weg. */
+static loctun *pq_tun(locnet *N, int perf, int net, const char *dir)
+{
+    loctun_cfg c;
+    if (!locnet_init(N, "127.0.0.59", 48100, "none", 10, lg)) return NULL;
+    loctun_cfg_default(&c);
+    c.port = 48191;
+    c.proxy_base = 48600;
+    c.lan = 1;
+    c.lan_port = 48197;
+    strcpy_s(c.lan_room, sizeof c.lan_room, "w768");
+    c.lan_targets[0] = 0;
+    strcpy_s(c.pilot, sizeof c.pilot, "Seeker");
+    strcpy_s(c.netrep_dir, sizeof c.netrep_dir, dir);
+    c.net_report = net;
+    c.perf_report = perf;
+    N->tun = loctun_start(&c, N, NULL, lg);
+    return N->tun;
+}
+
+static void t_perfq(const char *dir)
+{
+    locnet N;
+    loctun *t;
+    sbpr_report r;
+    char line[SBPR_QLINE], out[16384];
+    int k;
+    memset(&r, 0, sizeof r);
+    strcpy_s(r.id, sizeof r.id, "1234abcd");
+    r.game = SBPR_G_LOC;
+    r.dur = 60;
+    sbpr_q_forget(dir, 0);
+    k = sbpr_line(line, (int)sizeof line, &r);
+    CHECK(k > 0 && sbpr_q_push(dir, 0, SBPR_QFILE, line) && sbpr_q_push(dir, 0, SBPR_QFILE, line),
+          "W768: zwei Leistungsberichte des vorigen Laufs liegen");
+    /* Zustimmung nur fuer den Leistungsbericht (Netzbericht aus) */
+    t = pq_tun(&N, 1, 0, dir);
+    if (t) {
+        loctun_perfq_test(t, 1, 0, out, sizeof out); /* Dienst ohne perflog (aelter) */
+        k = loctun_perfq_test(t, 2, 0, out, sizeof out);
+        CHECK(k == 0 && !strstr(out, "perf_report") && sbpr_q_count(dir, 0, SBPR_QFILE) == 2,
+              "W768: Dienst ohne perflog - nichts gesendet, Warteschlange bleibt");
+        loctun_perfq_test(t, 1, 1, out, sizeof out);
+        loctun_perfq_test(t, 3, 1, out, sizeof out); /* in einer Lobby */
+        k = loctun_perfq_test(t, 2, 0, out, sizeof out);
+        CHECK(k == 0 && !strstr(out, "perf_report"), "W768: in einer Lobby - nichts gesendet");
+        loctun_perfq_test(t, 3, 0, out, sizeof out);
+        k = loctun_perfq_test(t, 2, 1, out, sizeof out); /* Mission laeuft */
+        CHECK(k == 0 && !strstr(out, "perf_report"), "W768: waehrend einer Mission - nichts gesendet");
+        k = loctun_perfq_test(t, 2, 0, out, sizeof out);
+        CHECK(k == 2 && strstr(out, "{\"t\":\"perf_report\",\"r\":{\"v\":1,\"id\":\"1234abcd\"") &&
+                  sbpr_q_count(dir, 0, SBPR_QFILE) == 0,
+              "W768: im Menue angemeldet - beide gesendet (perf_report), Datei weg");
+        sbpr_q_push(dir, 0, SBPR_QFILE, line);
+        k = loctun_perfq_test(t, 2, 0, out, sizeof out);
+        CHECK(k == 0 && sbpr_q_count(dir, 0, SBPR_QFILE) == 1, "W768: einmal je Lauf (neue Zeile wartet auf den naechsten)");
+    } else {
+        CHECK(0, "W768: Instanz startet");
+    }
+    locnet_shutdown(&N);
+    /* ohne Zustimmung: nichts gesendet (Loeschen macht der Sammler beim Start, sb_perfrep.c) */
+    t = pq_tun(&N, 0, 1, dir);
+    if (t) {
+        loctun_perfq_test(t, 1, 1, out, sizeof out);
+        loctun_perfq_test(t, 4, 0, out, sizeof out);
+        k = loctun_perfq_test(t, 2, 0, out, sizeof out);
+        CHECK(k == 0 && !strstr(out, "perf_report"), "W768: ohne Zustimmung (nur Netzbericht) - kein Leistungsbericht gesendet");
+    }
+    locnet_shutdown(&N);
+    sbpr_q_forget(dir, 0);
 }
 
 static void t_netrep(void)
@@ -6887,6 +7764,8 @@ static void t_netrep(void)
         t = nr_tun(&N, 0, dir);
         CHECK(t && !nr_exists(cpa) && !nr_exists(qp), "W522: ohne Zustimmung Absturz-Datensatz geloescht");
         locnet_shutdown(&N);
+        t_netrep_lan(dir, qp, mp, cpa, &cr); /* W757 REPORT-FLUSH */
+        t_perfq(dir); /* W768 PERF-REPORT */
     }
     RemoveDirectoryA(dir);
 }
@@ -7324,6 +8203,394 @@ static void w726_netwarn_unit_tests(void)
     printf("W726 NET-INDICATOR: Regeln geprueft\n");
 }
 
+/* ---------- W788 NET-PANEL-PILOTS (#222): Netz-Uebersicht je Pilot (loc_netpilots.h) ---------- */
+static lnp_link w788_l(int path, int why, int rtt, int jit, int loss, int outs, int so)
+{
+    lnp_link l;
+    l.path = path;
+    l.why = why;
+    l.rtt = rtt;
+    l.jit = jit;
+    l.loss_pm = loss;
+    l.outs = outs;
+    l.since_out_ms = so;
+    return l;
+}
+static uint32_t w788_id(int k) { return 0x0A00007Fu + ((uint32_t)k << 24); } /* 127.0.0.(10+k), Netzbyte-Reihenfolge */
+static void w788_peer(lnp_in *in, int k, int up, lnp_link l, int slow)
+{
+    lnp_peer *p = &in->p[in->npeer++];
+    memset(p, 0, sizeof *p);
+    p->id = w788_id(k);
+    p->up = up;
+    p->l = l;
+    p->slow = slow;
+}
+static void w788_rep(lnp_in *in, int from, int to, lnp_link l)
+{
+    lnp_rep *r = &in->r[in->nrep++];
+    r->from = w788_id(from);
+    r->to = w788_id(to);
+    r->l = l;
+}
+
+static void w788_pilots_tests(void)
+{
+    int k0 = s_ok, n0 = s_n, n, nat, i;
+    lnp_link l;
+    lnp_wire_ent e[LNP_MAXQ + 1], d[LNP_MAXQ];
+    uint8_t b[LNP_WIRE_MAX + 32];
+    lnp_in in;
+    lnp_out o;
+    /* --- Einstufung --- */
+    l = w788_l(1, LNP_W_DIRECT, 45, 3, 0, 0, -1);
+    CHECK(lnp_grade(&l) == LNP_G_GOOD, "W788: 45 ms, 3 ms Schwankung, 0 % Verlust -> gut");
+    l.jit = 30;
+    CHECK(lnp_grade(&l) == LNP_G_UNST, "W788: Schwankung 30 ms -> instabil (W707 ab 25 ms)");
+    l.jit = 3; l.loss_pm = 60;
+    CHECK(lnp_grade(&l) == LNP_G_POOR, "W788: 6 % Verlust -> schlecht (W707 ab 5 %)");
+    l.loss_pm = 0; l.since_out_ms = 5000;
+    CHECK(lnp_grade(&l) == LNP_G_POOR, "W788: Aussetzer vor 5 s -> schlecht");
+    l.since_out_ms = 20000;
+    CHECK(lnp_grade(&l) == LNP_G_GOOD, "W788: Aussetzer vor 20 s -> wieder gut");
+    l.rtt = 320;
+    CHECK(lnp_grade(&l) == LNP_G_UNST, "W788: 320 ms bei sauberer Leitung -> instabil (Ping ab 300 ms, W726)");
+    l.rtt = 520;
+    CHECK(lnp_grade(&l) == LNP_G_POOR, "W788: 520 ms -> schlecht (ab 500 ms, W570)");
+    l = w788_l(0, LNP_W_NONE, 45, 3, 0, 0, -1);
+    CHECK(lnp_grade(&l) == LNP_G_NONE && lnp_cost(&l) < 0, "W788: ohne Weg keine Einstufung, keine Kosten");
+    l = w788_l(2, LNP_W_RELAY_SILENT, -1, -1, 0, 0, -1);
+    CHECK(lnp_grade(&l) == LNP_G_NONE, "W788: ohne RTT keine Einstufung");
+    l = w788_l(1, LNP_W_DIRECT, 100, 20, 0, 0, -1);
+    CHECK(lnp_cost(&l) == 140, "W788: Kosten = RTT + 2 x Schwankung (Formel des Lockstep-Reglers)");
+    /* --- Kennung: nur virtuelle Spielkennungen (127/8), keine Netzadressen --- */
+    CHECK(lnp_id_ok(w788_id(0)) && !lnp_id_ok(ip4("127.0.0.1")) && !lnp_id_ok(ip4("10.0.0.5")) &&
+              !lnp_id_ok(ip4("8.8.8.8")) && !lnp_id_ok(ip4("127.1.2.0")) && !lnp_id_ok(ip4("127.1.2.255")) &&
+              lnp_id_ok(ip4("127.44.9.17")),
+          "W788: Kennung nur 127/8 ausser 127.0.0.1, .0, .255");
+    /* --- Draht: Rundreise --- */
+    memset(e, 0, sizeof e);
+    e[0].id = w788_id(1);
+    e[0].l = w788_l(2, LNP_W_RELAY_ONEWAY, 402, 22, 8, 3, 40000);
+    e[1].id = w788_id(2);
+    e[1].l = w788_l(1, LNP_W_DIRECT, -1, -1, 0, 0, -1);
+    n = lnp_wire_pack(b, sizeof b, LNP_NAT_SYM, e, 2);
+    CHECK(n == LNP_WIRE_HDR + 2 * LNP_WIRE_ENT && n == 31, "W788: Paar-Info 2 Eintraege = 31 Byte (3 + 2 x 14)");
+    nat = -1;
+    i = lnp_wire_parse(b, n, &nat, d, LNP_MAXQ);
+    CHECK(i == 2 && nat == LNP_NAT_SYM && d[0].id == e[0].id && d[0].l.path == 2 && d[0].l.why == LNP_W_RELAY_ONEWAY &&
+              d[0].l.rtt == 402 && d[0].l.jit == 22 && d[0].l.loss_pm == 8 && d[0].l.outs == 3 &&
+              d[0].l.since_out_ms == 40000 && d[1].l.rtt == -1 && d[1].l.jit == -1 && d[1].l.since_out_ms == -1,
+          "W788: Rundreise: Weg, Grund, Werte, Aussetzer, unbekannte Werte, NAT-Klasse");
+    CHECK(lnp_wire_parse(b, LNP_WIRE_HDR, &nat, d, LNP_MAXQ) == LNP_PARSE_BAD, "W788: Laenge passt nicht zu n -> verworfen");
+    b[2] = 0;
+    CHECK(lnp_wire_parse(b, LNP_WIRE_HDR, &nat, d, LNP_MAXQ) == 0, "W788: leere Paar-Info (n = 0) ist gueltig");
+    b[2] = 2;
+    CHECK(lnp_wire_parse(b, n + 1, &nat, d, LNP_MAXQ) == LNP_PARSE_BAD && lnp_wire_parse(b, n - 1, &nat, d, LNP_MAXQ) == LNP_PARSE_BAD,
+          "W788: ein Byte zu viel/zu wenig -> verworfen");
+    b[0] = 2;
+    CHECK(lnp_wire_parse(b, n, &nat, d, LNP_MAXQ) == LNP_PARSE_NEWER, "W788: neuere Fassung -> still ignoriert");
+    b[0] = 0;
+    CHECK(lnp_wire_parse(b, n, &nat, d, LNP_MAXQ) == LNP_PARSE_BAD, "W788: Fassung 0 -> verworfen");
+    b[0] = 1;
+    b[1] = 4;
+    CHECK(lnp_wire_parse(b, n, &nat, d, LNP_MAXQ) == LNP_PARSE_BAD, "W788: NAT-Klasse ausserhalb 0..3 -> verworfen");
+    b[1] = 3;
+    {
+        static const struct { int off; uint8_t v; const char *m; } kb[5] = {
+            { 4, 3, "W788: Weg 3 -> verworfen" },
+            { 5, LNP_W_N, "W788: unbekannter Grund -> verworfen" },
+            { 13, 0x03, "W788: Verlust > 1000 Promille -> verworfen" },
+            { 11, 0xEA, "W788: RTT 60001..65534 -> verworfen" },
+            { 0, 0x08, "W788: Kennung 8.x.x.x (Netzadresse) -> verworfen" },
+        };
+        uint8_t c[64];
+        for (i = 0; i < 5; i++) {
+            memcpy(c, b, (size_t)n);
+            if (kb[i].off == 11) { c[LNP_WIRE_HDR + 8] = 0x61; c[LNP_WIRE_HDR + 9] = 0xEA; } /* 60001 */
+            else if (kb[i].off == 13) { c[LNP_WIRE_HDR + 12] = 0xE9; c[LNP_WIRE_HDR + 13] = 0x03; } /* 1001 */
+            else c[LNP_WIRE_HDR + kb[i].off] = kb[i].v;
+            CHECK(lnp_wire_parse(c, n, &nat, d, LNP_MAXQ) == LNP_PARSE_BAD, kb[i].m);
+        }
+        memcpy(c, b, (size_t)n);
+        memcpy(c + LNP_WIRE_HDR + LNP_WIRE_ENT, c + LNP_WIRE_HDR, 4); /* zweiter Eintrag mit derselben Kennung */
+        CHECK(lnp_wire_parse(c, n, &nat, d, LNP_MAXQ) == LNP_PARSE_BAD, "W788: doppelte Kennung -> verworfen");
+    }
+    for (i = 0; i <= LNP_MAXQ; i++) {
+        e[i].id = w788_id(i);
+        e[i].l = w788_l(1, LNP_W_DIRECT, 50 + i, 2, 0, 0, -1);
+    }
+    n = lnp_wire_pack(b, sizeof b, 0, e, LNP_MAXQ);
+    CHECK(n == LNP_WIRE_MAX && n == 157 && lnp_wire_parse(b, n, &nat, d, LNP_MAXQ) == LNP_MAXQ,
+          "W788: groesste Paar-Info 11 Eintraege = 157 Byte, gueltig");
+    CHECK(lnp_wire_pack(b, sizeof b, 0, e, LNP_MAXQ + 1) == 0 && lnp_wire_pack(b, 30, 0, e, 2) == 0,
+          "W788: mehr als 11 Eintraege bzw. zu kleiner Puffer -> nicht gebaut");
+    b[2] = LNP_MAXQ + 1;
+    CHECK(lnp_wire_parse(b, LNP_WIRE_HDR + (LNP_MAXQ + 1) * LNP_WIRE_ENT, &nat, d, LNP_MAXQ) == LNP_PARSE_BAD,
+          "W788: n = 12 -> verworfen");
+    e[0].l = w788_l(2, LNP_W_RELAY_SILENT, 70000, 300, 5000, 999, 999999);
+    n = lnp_wire_pack(b, sizeof b, 9, e, 1);
+    i = lnp_wire_parse(b, n, &nat, d, LNP_MAXQ);
+    CHECK(i == 1 && nat == 3 && d[0].l.rtt == 60000 && d[0].l.loss_pm == 1000 && d[0].l.outs == 255 &&
+              d[0].l.since_out_ms == 254000,
+          "W788: Werte ausserhalb werden beim Bauen begrenzt (Empfaenger nimmt sie an)");
+    /* --- Uebersicht --- */
+    memset(&in, 0, sizeof in);
+    in.in_match = 1;
+    w788_peer(&in, 1, 1, w788_l(1, LNP_W_DIRECT, 400, 10, 0, 0, -1), 0);
+    lnp_build(&in, &o);
+    CHECK(o.nrow == 1 && o.row[0].mark == LNP_M_NONE && o.row[0].grade == LNP_G_UNST && o.drive_kind == 0,
+          "W788: 1v1 - die einzige Verbindung bekommt keine Marke 'bestimmt die Verzoegerung'");
+    in.p[0].slow = 1;
+    lnp_build(&in, &o);
+    CHECK(o.row[0].mark == LNP_M_SLOW, "W788: 1v1 im Match, W726-Regel meldet die Verbindung -> bremst");
+    in.in_match = 0;
+    lnp_build(&in, &o);
+    CHECK(o.row[0].mark == LNP_M_NONE, "W788: in der Lobby kein 'bremst' (nur Lockstep im Match)");
+    memset(&in, 0, sizeof in);
+    w788_peer(&in, 1, 1, w788_l(1, LNP_W_DIRECT, 40, 3, 0, 0, -1), 0);
+    w788_peer(&in, 2, 1, w788_l(1, LNP_W_DIRECT, 200, 10, 0, 0, -1), 0);
+    lnp_build(&in, &o);
+    CHECK(o.row[1].mark == LNP_M_DRIVE && o.row[0].mark == LNP_M_NONE && o.drive_kind == 1,
+          "W788: drei Piloten - die langsamste eigene Verbindung (220 > 150) bestimmt die Verzoegerung");
+    in.p[1].l.rtt = 120;
+    lnp_build(&in, &o);
+    CHECK(o.row[1].mark == LNP_M_NONE && o.drive_kind == 0, "W788: alle unter 150 ms Kosten -> niemand bestimmt etwas");
+    in.p[1].l.rtt = 200;
+    in.in_match = 1;
+    in.p[1].slow = 1;
+    lnp_build(&in, &o);
+    CHECK(o.row[1].mark == LNP_M_SLOW, "W788: gemeldetes 'bremst' hat auf derselben Zeile Vorrang");
+    in.p[1].slow = 0;
+    in.self_slow = 1;
+    lnp_build(&in, &o);
+    CHECK(o.self_slow == 1 && o.row[0].mark != LNP_M_SLOW && o.row[1].mark != LNP_M_SLOW,
+          "W788: W726 meldet die eigene Seite -> eigene Zeile, keine Pilotenmarke 'bremst'");
+    in.in_match = 0;
+    lnp_build(&in, &o);
+    CHECK(o.self_slow == 0, "W788: eigene Seite bremst nur im Match");
+    in.in_match = 1;
+    in.self_slow = 0;
+    w788_rep(&in, 1, 2, w788_l(1, LNP_W_DIRECT, 100, 5, 0, 0, -1));
+    w788_rep(&in, 2, 1, w788_l(2, LNP_W_RELAY_SILENT, 450, 20, 30, 1, -1));
+    lnp_build(&in, &o);
+    CHECK(o.npair == 1 && o.pair[0].a == 0 && o.pair[0].b == 1 && o.pair[0].l.path == 2 &&
+              o.pair[0].l.why == LNP_W_RELAY_SILENT && o.pair[0].relay_by == 1 && o.pair[0].l.rtt == 450 &&
+              o.pair[0].l.jit == 20 && o.pair[0].l.loss_pm == 30 && o.pair[0].l.outs == 1,
+          "W788: Paar aus beiden Meldungen: Relay vor direkt, Grund von der Relay-Seite, schlechtere Werte");
+    CHECK(o.pair[0].mark == LNP_M_DRIVE && o.drive_kind == 2 && o.row[1].mark == LNP_M_NONE,
+          "W788: langsamstes Paar der anderen (490) bestimmt die Verzoegerung, nicht die eigene Verbindung (220)");
+    CHECK(o.pair[0].grade == LNP_G_UNST, "W788: Paar 450 ms, 3 % Verlust -> instabil");
+    w788_rep(&in, 1, 9, w788_l(2, LNP_W_RELAY_SILENT, 900, 20, 0, 0, -1)); /* unbekannter Pilot */
+    lnp_build(&in, &o);
+    CHECK(o.npair == 1 && o.drive_kind == 2, "W788: Meldung ueber einen unbekannten Piloten wird ignoriert");
+    memset(&in, 0, sizeof in);
+    for (i = 0; i < 4; i++) w788_peer(&in, i, 1, w788_l(1, LNP_W_DIRECT, 40, 2, 0, 0, -1), 0);
+    for (i = 0; i < 4; i++)
+        for (n = 0; n < 4; n++)
+            if (i != n) w788_rep(&in, i, n, w788_l(1, LNP_W_DIRECT, 50, 2, 0, 0, -1));
+    lnp_build(&in, &o);
+    CHECK(o.npair == 0 && o.pairs_ok == 6 && o.pairs_more == 0 && o.drive_kind == 0 && o.worst == -1,
+          "W788: 5 Piloten, alle direkt und gut -> eine Sammelzeile (6 Paare), keine Marke, nichts auffaellig");
+    memset(&in, 0, sizeof in);
+    for (i = 0; i < 9; i++) w788_peer(&in, i, 1, w788_l(1, LNP_W_DIRECT, 40, 2, 0, 0, -1), 0);
+    for (i = 0; i < 9; i++)
+        for (n = i + 1; n < 9; n++) w788_rep(&in, i, n, w788_l(2, LNP_W_RELAY_SILENT, 100 + i * 10 + n, 2, 0, 0, -1));
+    lnp_build(&in, &o);
+    CHECK(o.npair == LNP_PAIRS_SHOW && o.pairs_more == 36 - LNP_PAIRS_SHOW && o.pair[0].mark == LNP_M_DRIVE &&
+              o.pair[0].a == 7 && o.pair[0].b == 8,
+          "W788: 10 Piloten, 36 Relay-Paare -> 6 Zeilen (das bestimmende zuerst), Rest als '+30 weitere'");
+    memset(&in, 0, sizeof in);
+    w788_peer(&in, 1, 1, w788_l(1, LNP_W_DIRECT, 40, 2, 0, 0, -1), 0);
+    w788_peer(&in, 2, 1, w788_l(2, LNP_W_RELAY_FASTER, 60, 2, 0, 0, -1), 0);
+    w788_peer(&in, 3, 1, w788_l(1, LNP_W_DIRECT, 40, 30, 0, 0, -1), 0);
+    lnp_build(&in, &o);
+    CHECK(o.worst == 2, "W788: auffaelligste eigene Verbindung: instabil vor Relay (Infopanel)");
+    in.p[0].up = 0;
+    lnp_build(&in, &o);
+    CHECK(o.worst == 0 && o.row[0].grade == LNP_G_NONE, "W788: getrennte Verbindung ist die auffaelligste");
+    { /* Beruhigung (Labor L1: Ping um 300 ms und zwei fast gleich langsame Verbindungen sprangen je Abtastung) */
+        lnp_hold hd;
+        int flips = 0, last = -1;
+        lnp_hold_reset(&hd);
+        memset(&in, 0, sizeof in);
+        w788_peer(&in, 1, 1, w788_l(1, LNP_W_DIRECT, 310, 0, 0, 0, -1), 0);
+        lnp_build_ex(&in, &hd, 0, &o);
+        CHECK(o.row[0].grade == LNP_G_UNST, "W788 Beruhigung: 310 ms -> instabil");
+        in.p[0].l.rtt = 290;
+        lnp_build_ex(&in, &hd, 1000, &o);
+        lnp_build_ex(&in, &hd, 9000, &o);
+        CHECK(o.row[0].grade == LNP_G_UNST, "W788 Hysterese: 290 ms (ueber der Aus-Schwelle 270) -> bleibt instabil, auch nach 8 s");
+        CHECK(lnp_grade(&in.p[0].l) == LNP_G_GOOD && lnp_grade_from(&in.p[0].l, LNP_G_UNST) == LNP_G_UNST,
+              "W788 Hysterese: 290 ms frisch gut, aus instabil kommend instabil");
+        in.p[0].l.rtt = 260;
+        lnp_build_ex(&in, &hd, 10000, &o);
+        lnp_build_ex(&in, &hd, 12000, &o);
+        CHECK(o.row[0].grade == LNP_G_UNST, "W788 Beruhigung: 2 s unter 270 ms -> noch instabil");
+        lnp_build_ex(&in, &hd, 13500, &o);
+        CHECK(o.row[0].grade == LNP_G_GOOD, "W788 Beruhigung: 3 s am Stueck unter 270 ms -> gut");
+        in.p[0].l.rtt = 40;
+        in.p[0].l.loss_pm = 12;
+        lnp_build_ex(&in, &hd, 14000, &o);
+        CHECK(o.row[0].grade == LNP_G_UNST, "W788 Hysterese: 1,2 % Verlust -> instabil (sofort)");
+        in.p[0].l.loss_pm = 7;
+        lnp_build_ex(&in, &hd, 20000, &o);
+        CHECK(o.row[0].grade == LNP_G_UNST, "W788 Hysterese: 0,7 % (ueber 0,5 %) -> bleibt instabil");
+        in.p[0].l.loss_pm = 4;
+        lnp_build_ex(&in, &hd, 21000, &o);
+        lnp_build_ex(&in, &hd, 24500, &o);
+        CHECK(o.row[0].grade == LNP_G_GOOD, "W788 Hysterese: 0,4 % 3 s lang -> gut (gezeigter Wert passt zur Farbe)");
+        in.p[0].l.loss_pm = 0;
+        in.p[0].l.rtt = 305;
+        lnp_build_ex(&in, &hd, 25000, &o);
+        CHECK(o.row[0].grade == LNP_G_UNST, "W788 Beruhigung: schlechter sofort (305 ms)");
+        in.p[0].l.rtt = 305;
+        lnp_build_ex(&in, &hd, 25500, &o);
+        CHECK(o.row[0].grade == LNP_G_UNST, "W788 Beruhigung: bleibt instabil bei gleichem Wert");
+        for (i = 0; i < 40; i++) { /* Pendeln 295/305 je Abtastung: Farbe springt nicht */
+            in.p[0].l.rtt = (i & 1) ? 305 : 295;
+            lnp_build_ex(&in, &hd, 26000u + 500u * (unsigned)i, &o);
+            if (last >= 0 && o.row[0].grade != last) flips++;
+            last = o.row[0].grade;
+        }
+        CHECKF(flips == 0 && last == LNP_G_UNST, "W788 Beruhigung: Ping pendelt um 300 ms 20 s lang -> %d Wechsel (0 erwartet)", flips);
+        lnp_build(&in, &o);
+        CHECK(o.row[0].grade == LNP_G_UNST, "W788: lnp_build ohne Beruhigung unveraendert (305 ms -> instabil)");
+        lnp_hold_reset(&hd);
+        memset(&in, 0, sizeof in);
+        w788_peer(&in, 1, 1, w788_l(1, LNP_W_DIRECT, 345, 0, 0, 0, -1), 0);
+        w788_peer(&in, 2, 1, w788_l(2, LNP_W_RELAY_SILENT, 340, 0, 0, 0, -1), 0);
+        lnp_build_ex(&in, &hd, 0, &o);
+        CHECK(o.row[0].mark == LNP_M_DRIVE && o.row[1].mark == LNP_M_NONE, "W788 Beruhigung: Dreieck bei der langsamsten (345)");
+        flips = 0;
+        for (i = 0; i < 20; i++) { /* 340/345 wechseln sich ab */
+            in.p[0].l.rtt = (i & 1) ? 345 : 340;
+            in.p[1].l.rtt = (i & 1) ? 340 : 345;
+            lnp_build_ex(&in, &hd, 500u * (unsigned)(i + 1), &o);
+            flips += o.row[0].mark != LNP_M_DRIVE;
+        }
+        CHECKF(flips == 0, "W788 Beruhigung: zwei fast gleich langsame Verbindungen - Dreieck bleibt (%d Spruenge)", flips);
+        in.p[1].l.rtt = 400;
+        lnp_build_ex(&in, &hd, 20000, &o);
+        CHECK(o.row[1].mark == LNP_M_DRIVE && o.row[0].mark == LNP_M_NONE, "W788 Beruhigung: deutlich langsamer (400 > 340 + 10 %) -> wechselt");
+        in.p[0].l.rtt = 100;
+        in.p[1].l.rtt = 140;
+        lnp_build_ex(&in, &hd, 20500, &o);
+        CHECK(o.row[1].mark == LNP_M_DRIVE, "W788 Beruhigung: Traeger faellt auf 140 ms (> 150 - 20) -> Dreieck bleibt");
+        in.p[1].l.rtt = 120;
+        lnp_build_ex(&in, &hd, 21000, &o);
+        CHECK(o.row[1].mark == LNP_M_NONE && o.drive_kind == 0, "W788 Beruhigung: unter 130 ms -> kein Dreieck mehr");
+    }
+    printf("W788 loc_netpilots: %d/%d OK\n", s_ok - k0, s_n - n0);
+}
+
+/* W788: Paar-Info Ende zu Ende - drei Transporte im LAN-Modus ueber Loopback (wie W454: TEST-Ziele statt Broadcast,
+ * Vollvermaschung; der Testweg mit festen Mitspielern kennt nur einen). Jeder meldet den anderen seine Verbindungen;
+ * nichts davon erreicht das Spiel; ungueltige bzw. adresshaltige Meldungen werden verworfen; Gegenprobe
+ * loc_net_pairs = 0 auf einer Seite. */
+static void w788_tun_tests(void)
+{
+    static const char *const kpl[3] = { "Alpha", "Bravo", "Charlie" }; /* erfunden */
+    int k0 = s_ok, n0 = s_n, pass, i, k;
+    for (pass = 0; pass < 2; pass++) {
+        locnet N[3];
+        loctun_cfg c;
+        loctun_pair pr[16];
+        loctun_peer_hud h;
+        int base = 57000 + pass * 500, up = 0, np0 = 0, np2 = 0, okv = 1;
+        LONG bad0;
+        size_t l;
+        memset(N, 0, sizeof N);
+        for (i = 0; i < 3 && okv; i++) {
+            if (!locnet_init(&N[i], "random", base + i * 10, "none", 10, lg)) { okv = 0; break; }
+            loctun_cfg_default(&c);
+            c.proxy_base = (uint16_t)(base + 3000 + i * 100);
+            c.port = (uint16_t)(base + 900 + i);
+            c.lan = 1;
+            c.lan_port = (uint16_t)(base + 10 + i);
+            strcpy_s(c.lan_room, sizeof c.lan_room, "W788");
+            strcpy_s(c.pilot, sizeof c.pilot, kpl[i]);
+            c.lan_targets[0] = 0;
+            for (k = 0; k < 3; k++) {
+                if (k == i) continue;
+                l = strlen(c.lan_targets);
+                _snprintf_s(c.lan_targets + l, sizeof c.lan_targets - l, _TRUNCATE, "%s127.0.0.1:%d", l ? "," : "", base + 10 + k);
+            }
+            if (pass == 1 && i == 2) c.pair_info = 0; /* Gegenprobe: C meldet nichts und nimmt nichts an */
+            N[i].tun = loctun_start(&c, &N[i], NULL, lg);
+            if (!N[i].tun) okv = 0;
+        }
+        for (k = 0; k < 1000 && okv; k++) {
+            up = 0;
+            for (i = 0; i < 3; i++) up += loctun_links_up(N[i].tun);
+            if (up == 6) break;
+            Sleep(10);
+        }
+        CHECKF(okv && up == 6, "W788 Transport (Lauf %d): drei Piloten untereinander verbunden (%d/6)", pass, up);
+        if (!okv || up != 6) {
+            for (i = 0; i < 3; i++) locnet_shutdown(&N[i]);
+            continue;
+        }
+        bad0 = loctun_get_stats(N[0].tun)->bad;
+        for (k = 0; k < 600; k++) { /* bis A die Meldungen der anderen hat (Takt 2 s) */
+            np0 = loctun_pairs_get(N[0].tun, pr, 16);
+            if (np0 >= (pass ? 1 : 2)) break;
+            Sleep(10);
+        }
+        Sleep(2500); /* noch eine Runde: Gegenprobe darf auch dann nichts zeigen */
+        np0 = loctun_pairs_get(N[0].tun, pr, 16);
+        np2 = loctun_pairs_get(N[2].tun, pr + 8, 8);
+        if (pass == 0) {
+            int fb = 0, fc = 0;
+            for (i = 0; i < np0; i++) {
+                if (pr[i].from == N[1].self_ip && pr[i].to == N[2].self_ip && pr[i].path == 1 && pr[i].why == LNP_W_LAN &&
+                    pr[i].rtt >= 0 && pr[i].loss_pm >= 0 && pr[i].loss_pm <= 1000)
+                    fb = 1;
+                if (pr[i].from == N[2].self_ip && pr[i].to == N[1].self_ip && pr[i].path == 1) fc = 1;
+            }
+            CHECKF(np0 == 2 && fb && fc, "W788 Transport: A kennt B->C und C->B aus deren Paar-Info (%d Eintraege)", np0);
+            CHECK(np2 == 2, "W788 Transport: C kennt A->B und B->A");
+            CHECK(loctun_peer_hud_get(N[0].tun, 0, &h) && h.up && h.why == LNP_W_LAN && h.out_n == 0 && h.since_out_ms == -1 &&
+                      h.nat == LOCNAT_UNK,
+                  "W788 Transport: eigene Verbindung direkt im LAN (Grund LAN), keine Aussetzer, NAT-Klasse unbekannt (ohne Relays)");
+        } else {
+            int fromc = 0;
+            for (i = 0; i < np0; i++) fromc |= pr[i].from == N[2].self_ip;
+            CHECKF(np0 == 1 && !fromc && np2 == 0,
+                   "W788 Gegenprobe loc_net_pairs=0 bei C: A nur B->C (%d), nichts von C, C nimmt nichts an (%d)", np0, np2);
+        }
+        CHECKF(loctun_get_stats(N[0].tun)->bad == bad0,
+               "W788 Transport (Lauf %d): Paar-Info erreicht nie das Spiel (kein Verstoss am ungebundenen Port 1263)", pass);
+        if (pass == 0) { /* ungueltige Meldungen ueber den echten Weg: Kennung, Laenge, Netzadresse */
+            uint8_t m[64];
+            lnp_wire_ent e1;
+            LONG bb = loctun_get_stats(N[1].tun)->bad, pb = s_lg_pibad;
+            int ml;
+            memcpy(m, "SBPI", 4);
+            e1.id = ip4("8.8.8.8");
+            e1.l = w788_l(1, LNP_W_DIRECT, 40, 2, 0, 0, -1);
+            ml = lnp_wire_pack(m + 4, (int)sizeof m - 4, 0, &e1, 1);
+            if (ml > 0) { m[4 + 3 + 0] = 8; m[4 + 3 + 1] = 8; m[4 + 3 + 2] = 8; m[4 + 3 + 3] = 8; }
+            loctun_dgram(N[0].tun, N[1].self_ip, 1263, 1263, (const char *)m, 4 + ml);
+            Sleep(600);
+            CHECKF(loctun_get_stats(N[1].tun)->bad > bb && s_lg_pibad > pb,
+                   "W788 Transport: Paar-Info mit einer Netzadresse als Kennung verworfen (bad +%ld, Log %ld)",
+                   loctun_get_stats(N[1].tun)->bad - bb, s_lg_pibad - pb);
+            bb = loctun_get_stats(N[1].tun)->bad;
+            memcpy(m, "XXXX", 4);
+            Sleep(1100); /* Bremse 1/s */
+            loctun_dgram(N[0].tun, N[1].self_ip, 1263, 1263, (const char *)m, 4 + 3);
+            Sleep(600);
+            CHECK(loctun_get_stats(N[1].tun)->bad > bb, "W788 Transport: falsche Kennung (nicht SBPI) verworfen");
+            np0 = loctun_pairs_get(N[1].tun, pr, 16);
+            CHECKF(np0 == 2, "W788 Transport: gueltige Meldungen bleiben stehen (%d)", np0);
+            CHECK(s_lg_piok >= 4, "W788 Transport: Logzeile 'meldet seine Verbindungen' je Verbindung (nur Kennung cN, Zahl, Klasse)");
+        }
+        for (i = 0; i < 3; i++) locnet_shutdown(&N[i]);
+    }
+    printf("W788 Paar-Info (Transport): %d/%d OK\n", s_ok - k0, s_n - n0);
+}
+
 int main(int argc, char **argv)
 {
     locnet A, B, C, X1, X2;
@@ -7337,11 +8604,20 @@ int main(int argc, char **argv)
     for (i = 1; i < argc; i++) { /* W324: --lobby host:port [--nodirect] [--sim SPEC] */
         if (strcmp(argv[i], "-v") == 0) s_verbose = 1;
     }
+    for (i = 1; i < argc; i++) { /* W788: --w788 = nur die W788-Faelle (Modell + Transport) */
+        if (strcmp(argv[i], "--w788") == 0) {
+            w788_pilots_tests();
+            w788_tun_tests();
+            printf("loc_net_selftest --w788: %d/%d OK\n", s_ok, s_n);
+            return s_ok == s_n ? 0 : 1;
+        }
+    }
     for (i = 1; i < argc; i++) { /* W334: --vectors <pfad>: Krypto/Filter gegen sbt2_vectors.json */
         if (strcmp(argv[i], "--vectors") == 0 && i + 1 < argc) {
             sec_unit_tests();
             w454_lan_unit_tests(); /* W454: LAN-Kern (Vektoren, Fuzz) */
             w519_hold_unit_tests(); /* W519 STALLHOLD */
+            w784_hitch_unit_tests(); /* W784 LS-HITCH-DESYNC */
             w555_solo_unit_tests(); /* W555 SOLO-MODE */
             w726_netwarn_unit_tests(); /* W726 NET-INDICATOR */
             vector_tests(argv[i + 1], 1);
@@ -7424,6 +8700,7 @@ int main(int argc, char **argv)
 
     t_camp_redirect(&A); /* W491 CAMP-CLIENT */
     t_crashtel(); /* W522 CRASH-TELEMETRY */
+    t_crashtel746(); /* W746 INTEL-GPU-CRASH */
     t_netrep(); /* W496 NET-TELEMETRY */
     t_hostmig(); /* W520 HOSTMIG */
     t_hostmig_live(); /* W655 HOSTMIG-CAMP: Host-Wechsel in Xbox-Live-Lobbys */
@@ -7664,6 +8941,7 @@ int main(int argc, char **argv)
         w487_gamertag_tests(); /* W487 LIVE-GAMERTAG: Gamertag im welcome */
         w482_live_tun_tests();   /* W482 LIVE-MATCH: Live-Sessions im Transport */
         w514_chat_tun_tests();   /* W514 ISSUE-112: Chatraum-Beitritt (Typ 4) und Handelstypen */
+        w790_avail_tun_tests();  /* W790 CAMP-AVAILABLE: Pilotenzahlen beim Hosten, camp_presence */
         w454_lan_tun_tests();    /* W454 LOC-LAN-MODE: LAN ohne steelnet */
     } else {
         printf("Hinweis: eigener Transport nur in der privaten Fassung - Transport-Pruefungen uebersprungen\n");
@@ -7678,11 +8956,17 @@ int main(int argc, char **argv)
     w541_unit_tests(); /* W541 MENU-WIDGET */
     w454_lan_unit_tests(); /* W454 LOC-LAN-MODE: LAN-Kern */
     w519_hold_unit_tests(); /* W519 STALLHOLD: Stillstand im Spielstrom halten */
+    w784_hitch_unit_tests(); /* W784 LS-HITCH-DESYNC: Haenger ohne Abgang */
     w555_solo_unit_tests(); /* W555 SOLO-MODE */
     w726_netwarn_unit_tests(); /* W726 NET-INDICATOR */
     pause_net_tests(); /* W357 */
     w724_ray_tests(); /* W724 LOC-GUARDPAGE */
     w740_vis_tests(); /* W740 LOC-RASTER-GUARD */
+    w751_natclass_tests(); /* W751 PUNCH-DIAG */
+    w752_wsel_tests(); /* W752 LOC-CRASH-67C55 */
+    w760_commteam_tests(); /* W760 LOC-VTSEL-DROP */
+    w788_pilots_tests(); /* W788 NET-PANEL-PILOTS: Einstufung, Marken, Paar-Info-Format */
+    w788_tun_tests();    /* W788: Paar-Info Ende zu Ende (drei Transporte, Gegenprobe) */
     printf("loc_net_selftest: %d/%d OK\n", s_ok, s_n);
     return s_ok == s_n ? 0 : 1;
 }

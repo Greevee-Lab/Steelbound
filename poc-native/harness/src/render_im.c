@@ -5,6 +5,7 @@
  * Backbuffer bleiben in d3d11_render.c. W68 SPLIT: 1:1 aus d3d11_render.c. */
 #include "render_int.h"
 #include "render_aa.h" /* W592 EDGE-AA */
+#include "render_cull.h" /* W747 loc_cull */
 #include "sb_profile.h" /* W229 SBA() */
 #include "loc_render.h" /* W285 LOC-RENDER */
 #include "render_fx_rem.h" /* W133 REM-FX */
@@ -17,6 +18,7 @@
 #include "render_vsh.h" /* W518b rqv_ui2d_fullbleed_x */
 #include "sb_view.h" /* W595 VIEW-DIST */
 #include "render_p2eye.h" /* W708 SB-M23-LONG */
+#include "render_visqz.h" /* W758 LOC-SUN-OCCLUSION: Tiefentest im Sichtbarkeitstest fuer jede Primitive */
 
 /* W708 SB-M23-LONG: Zaehler der P2-Renderziel-Draws an der Augenebene fuer das F11-Paket (seit Start, nur Zahlen).
  * Blendklasse 0 = ohne Blend, 1 = additiv ONE+ONE, 2 = anderer Blend; clip = homogen (Rasterizer schneidet),
@@ -673,6 +675,47 @@ static int rhw_fbclip_rect(const float *mvp, const float *pb, size_t pst, unsign
     }
     return 1;
 }
+/* FIX(W747 #230) loc_cull: 3D-Dreiecke mit der CullMode des Spiels (Regel und Begruendung render_cull.h). Der gerade
+ * gebundene Rasterizer-Zustand (Standard, Scissor, Schattenpass mit Polygon-Offset ...) bleibt in allem gleich, nur
+ * CullMode wechselt: Variante je vollstaendiger Beschreibung (Tabelle), nach dem Draw wieder der alte Zustand. Die
+ * Aufzeichnung der Zwischenbilder uebernimmt den Zustand je Draw (ip_snap), Wiedergaben cullen also gleich. */
+#define IM_CULL_N 16
+static struct { D3D11_RASTERIZER_DESC d; ID3D11RasterizerState *s; } g_im_cull[IM_CULL_N];
+static unsigned g_im_cull_n;
+static int im_cull_begin(ID3D11RasterizerState **prev)
+{
+    extern unsigned sb_render_cullmode(void);
+    const int want = sb_cull_mode_d3d11(sb_render_cullmode());
+    ID3D11RasterizerState *cur = NULL;
+    D3D11_RASTERIZER_DESC d;
+    unsigned q;
+    if (want == (int)D3D11_CULL_NONE) { return 0; }
+    ID3D11DeviceContext_RSGetState(g_ctx, &cur);
+    if (cur) { ID3D11RasterizerState_GetDesc(cur, &d); }
+    else { memset(&d, 0, sizeof d); d.FillMode = D3D11_FILL_SOLID; d.CullMode = D3D11_CULL_BACK; d.DepthClipEnable = TRUE; }
+    if ((int)d.CullMode == want) { if (cur) { ID3D11RasterizerState_Release(cur); } return 0; }
+    d.CullMode = (D3D11_CULL_MODE)want;
+    for (q = 0; q < g_im_cull_n && memcmp(&g_im_cull[q].d, &d, sizeof d) != 0; q++) { }
+    if (q == g_im_cull_n) {
+        if (q >= IM_CULL_N || FAILED(ID3D11Device_CreateRasterizerState(g_dev, &d, &g_im_cull[q].s)) || !g_im_cull[q].s) {
+            if (cur) { ID3D11RasterizerState_Release(cur); }
+            return 0;
+        }
+        g_im_cull[q].d = d;
+        g_im_cull_n++;
+        HLOG_I("LOCCULL: Rasterizer-Variante #%u cull=%d scissor=%d bias=%d f=%u (W747)", g_im_cull_n, (int)d.CullMode,
+               (int)d.ScissorEnable, (int)d.DepthBias, g_present_no);
+    }
+    ID3D11DeviceContext_RSSetState(g_ctx, g_im_cull[q].s);
+    *prev = cur;
+    return 1;
+}
+static void im_cull_end(ID3D11RasterizerState *prev)
+{
+    ID3D11DeviceContext_RSSetState(g_ctx, prev);
+    if (prev) { ID3D11RasterizerState_Release(prev); }
+}
+
 static void sb_selfclip_end(void)
 {
     if (!g_rs_scis || !g_rs_norm) { return; }
@@ -1266,6 +1309,8 @@ void sb_im_submit(void)
     unsigned inv = g_im_nverts;
     int z0 = g_ph_zone; /* DIAG(PERF-TICK,W168) */
     g_ph_zone = 1;
+    g_ip_p2m_ok = 0; /* W764: Projektion gilt nur fuer den P2-Draw, der sie setzt */
+    g_ip_p2div = 0;  /* W769: ebenso das Merkmal Strom geteilt */
     if (g_sba_loc) { g_loc_draws++; } /* W285 DIAG(LOC-RENDER): Draws je Bild (nur LoC) */
     /* W297 LOC-MISSION: Schatten-Tiefenpass der LoC-Mission (1800x1800, Aufrufer 0x32546) bindet eine
      * Dummy-Farbflaeche (Data=0) und schreibt Farbe (Maske 0x01010101). Auf der Xbox unsichtbar, bei uns
@@ -1546,11 +1591,11 @@ static void sb_im_submit_body(void)
      * Optionen aus -> fxr_active() = 0, nichts geaendert. */
     fxr_on = fxr_active();
     if (fxr_on) { fxr_cls = fxr_pre(vsh_em, (const float (*)[4])vsh_mat, vsh_zadd, pb, pst, n, rhw, g_im_prim); }
-    if (g_cfg.vis_diag && g_im_prim == 1u) { /* DIAG(FLARE-OCCL,W304): Rohdaten des Testpunkts */
+    if (g_cfg.vis_diag) { extern int sb_visq_in_test(void); if (g_im_prim == 1u || sb_visq_in_test()) { /* DIAG(FLARE-OCCL,W304): Rohdaten des Testpunkts (W758: jeder Test-Draw) */
         extern float g_vqd_raw[4], g_vqd_mat[4][4]; extern int g_vqd_em, g_vqd_rowe; extern unsigned g_vqd_vs;
         memcpy(g_vqd_raw, IMPOS(0), sizeof g_vqd_raw); memcpy(g_vqd_mat, vsh_mat, sizeof g_vqd_mat);
         g_vqd_em = vsh_em; g_vqd_rowe = vsh_p ? (int)vsh_p->rowe : -1; g_vqd_vs = g_im_shader;
-    }
+    } }
     /* VSH2D: Positionen emulieren (P1 = Pixel, P2 = Clip/Tail). */
     if (vsh_em == 1) {
         for (i = 0; i < n; i++) {
@@ -1625,10 +1670,12 @@ static void sb_im_submit_body(void)
             /* W237: echte Clip-w fuer den homogenen Zwischenbild-Lerp (interp_hlerp) bzw. die Diagnose;
              * eye_clip-Draws tragen w schon im Strom (dort bleibt g_ip_tw leer = w 1). */
             const int twr = g_ip_recording && (sb_ip_hlerp() || g_cfg.interp_eyediag > 0) && !eye_clip && n <= IM_VB_MAX;
+            int p2w1 = 1; /* W764: alle Objekt-w = 1 (dann ist der Tiefen-Zusatz vsh_zadd Teil der Matrix) */
             for (i = 0; i < n; i++) {
                 float *pp = IMPOS(i);
                 float x = pp[0], y = pp[1];
                 float z = pp[2], w = pp[3];
+                if (w != 1.0f) { p2w1 = 0; }
                 float cx = x * vsh_mat[0][0] + y * vsh_mat[0][1] + z * vsh_mat[0][2] + w * vsh_mat[0][3];
                 float cy = x * vsh_mat[1][0] + y * vsh_mat[1][1] + z * vsh_mat[1][2] + w * vsh_mat[1][3];
                 float cz = x * vsh_mat[2][0] + y * vsh_mat[2][1] + z * vsh_mat[2][2] + w * vsh_mat[2][3] + vsh_zadd[2];
@@ -1647,6 +1694,20 @@ static void sb_im_submit_body(void)
                 }
             }
             if (twr) { g_ip_tw = ip_twb; g_ip_tw_n = n; g_ip_tw_prim = g_im_prim; } /* W237 */
+            g_ip_p2div = !eye_clip; /* W769: Strom geteilt (w = 1) - Merkmal fuer den Zwischenbild-VS, unabhaengig von der Zeichenmatrix */
+            /* W764 FX-WORLD-INTERP: Projektion des Spiels fuer die Aufzeichnung, Objekt p -> Strom s (Zeilenvektoren, homogen):
+             * c = vsh_mat * p (+ vsh_zadd in z), s = (c.x*scx + c.w*ofx, c.y*scy + c.w*ofy, zon ? c.z : 0, c.w) - wie p2eye_tail
+             * homogen; der vorzeitig geteilte Strom ist s / w (derselbe Punkt). Ohne alle Objekt-w = 1 ist vsh_zadd keine Matrix. */
+            if (g_ip_recording && (p2w1 || vsh_zadd[2] == 0.0f)) {
+                int k_;
+                for (k_ = 0; k_ < 4; k_++) {
+                    g_ip_p2m[k_ * 4 + 0] = vsh_mat[0][k_] * scx + vsh_mat[3][k_] * ofx;
+                    g_ip_p2m[k_ * 4 + 1] = vsh_mat[1][k_] * scy + vsh_mat[3][k_] * ofy;
+                    g_ip_p2m[k_ * 4 + 2] = scz != 0.0f ? vsh_mat[2][k_] + (k_ == 3 ? vsh_zadd[2] : 0.0f) : 0.0f;
+                    g_ip_p2m[k_ * 4 + 3] = vsh_mat[3][k_];
+                }
+                g_ip_p2m_ok = 1;
+            }
             rhw = 1;
         } else {
             /* BB: Clip + Hor+ weiter unten (exakt wie m3d_vs_mvp). */
@@ -2001,8 +2062,9 @@ static void sb_im_submit_body(void)
             if (fast) { e = (n > 2u) ? (n - 2u) * 3u : 0u; break; } /* PERF(IM-PERF,W99): nur zaehlen */
             for (i = 2; i < n && e + 3 <= sizeof exp / sizeof exp[0]; i++) {
                 if (g_im_prim == 6) {
-                    exp[e++] = out[i - 2];
-                    exp[e++] = out[i - 1];
+                    const int sw = ((i - 2u) & 1u) && sb_strip_wind(); /* W747: Umlaufrichtung */
+                    exp[e++] = out[sw ? i - 1 : i - 2];
+                    exp[e++] = out[sw ? i - 2 : i - 1];
                     exp[e++] = out[i];
                 } else {
                     exp[e++] = out[0];
@@ -2309,8 +2371,10 @@ static void sb_im_submit_body(void)
     }
     /* COLORMASK (W33): Blend-Maske + DepthStencil aus Spiel-States;
      * rs_*=0 nimmt exakt den alten Pfad (RHW->off, sonst on). */
-    { int rhw_ds = rhw; /* W304 FLARE-OCCL: Testpunkt im Sichtbarkeitstest (P2 ins RT) mit Tiefentest wie NV2A */
-      if (rhw && g_im_prim == 1u && vsh_em == 2 && rtt_active()) { extern int sb_visq_ztest(void); if (sb_visq_ztest()) { rhw_ds = 0; } }
+    { int rhw_ds = rhw; /* W304 FLARE-OCCL: Test-Draw im Sichtbarkeitstest (P2 ins RT) mit Tiefentest wie NV2A */
+      if (rhw && vsh_em == 2 && rtt_active()) { /* W758 (#232): jede Primitive (LoC-Sonne = Faecher), render_visqz.h */
+          extern int sb_visq_ztest(void);
+          if (sb_visqz_game_depth(rhw, 1, sb_visq_ztest())) { rhw_ds = 0; } }
       g_im_p2zt = 0; /* W313 P2-ZTEST: P2-Pixel ins Spiel-RT mit Tiefenflaeche -> Tiefenzustand des Spiels wie NV2A */
       if (rhw_ds && vsh_em == 2 && rtt_active() && p2z_ztest()) { rhw_ds = 0; g_im_p2zt = 1; }
       rs_apply_states(rhw_ds); }
@@ -2679,6 +2743,11 @@ static void sb_im_submit_body(void)
                       aa_direct_begin(g_ctx, &aad_r, &aad_d, &aad_t);
     if (g_aa_on && !aadir) { extern int g_aa_a2c_draw; aa_predraw(g_ctx, g_rq_active && g_aa_a2c_draw); } /* W592 EDGE-AA: Laden + A2C vor der Aufzeichnung */
     g_ip_aadir = aadir; /* W642: Zwischenbilder zeichnen diesen Draw ebenso direkt */
+    if (g_sba_loc && !g_ip_recording && nout >= 3u && (!rhw || vsh_em == 2)) { /* W783: Kamera des Spielbilds fuer den Bloom */
+        shfx_bl_cam_note(mvp, nout, rhw != 0, rtt_active() ? (const void *)g_rtt[g_rtt_bound].rtv : (const void *)g_rtv);
+    }
+    ID3D11RasterizerState *cull_prev = NULL; /* FIX(W747) loc_cull: CullMode des Spiels (render_cull.h) */
+    const int cull_set = sb_cull_applies(g_sba_loc, g_cfg.loc_cull, g_im_prim, !rhw || vsh_em == 2) ? im_cull_begin(&cull_prev) : 0;
     if (g_ip_recording) { /* FPS-INTERP (W69): Draw samt Zustand aufzeichnen */
         long long q0 = RQP_ON ? rq_qpc() : 0;
         g_phud_in_cap = 1; /* W125: Zwischenbilder hier stecken in cap */
@@ -2687,12 +2756,12 @@ static void sb_im_submit_body(void)
         g_ip_sigparts[2] = g_im_pshader;
         if (fast) { /* PERF(IM-PERF,W99): Stichproben aus den Quell-Vertices */
             g_ip_ib1 = (ibf != 0xFFFFFFFFu) ? ibf + 1u : 0u; /* W264 DRAW-OPT2 */
-            sb_interp_rec_draw_src(ov, g_im_prim, n, nout, topo, mvp, ip_tex, (!rhw || vsh_em == 2) ? 1 : 0,
+            sb_interp_rec_draw_src(ov, g_im_prim, n, nout, topo, mvp, ip_tex, !rhw ? 1 : vsh_em == 2 ? IP_CLS_PRE : 0, /* W759: P2 im RT markiert */
                                    (g_im_shader * 16777619u) ^ (sb_tex_xptr() * 2654435761u) ^
                                        (g_im_pshader * 40503u) ^ g_im_prim,
                                    ip_raw, ip_vb ? vb_start : 0xFFFFFFFFu);
         } else
-        sb_interp_rec_draw(out, nout, topo, mvp, ip_tex, (!rhw || vsh_em == 2) ? 1 : 0,
+        sb_interp_rec_draw(out, nout, topo, mvp, ip_tex, !rhw ? 1 : vsh_em == 2 ? IP_CLS_PRE : 0, /* W759: P2 im RT markiert */
                            (g_im_shader * 16777619u) ^ (sb_tex_xptr() * 2654435761u) ^
                                (g_im_pshader * 40503u) ^ g_im_prim,
                            ip_raw, ip_vb ? vb_start : 0xFFFFFFFFu);
@@ -2718,6 +2787,7 @@ static void sb_im_submit_body(void)
         WD_CALL("draw_im", g_ctx, ID3D11DeviceContext_DrawIndexed(g_ctx, nout, ibf, (INT)vb_start));
     }
     else { WD_CALL("draw_im", g_ctx, ID3D11DeviceContext_Draw(g_ctx, nout, vb_start)); }
+    if (cull_set) { im_cull_end(cull_prev); } /* W747 */
     if (lgs) { ID3D11DeviceContext_GSSetShader(g_ctx, NULL, NULL, 0); g_line_gs_rec = NULL; } /* FIX(ISSUE-EMP,W352): Spiel-Draws sonst ohne GS */
     if (aadir) { aa_direct_end(g_ctx, aad_r, aad_d, aad_t); } /* W642: Zwilling wieder binden, T gilt als neuer */
     if (fxr_cls) { fxr_after(fast ? ov : out, fast ? n : nout); } /* W133 REM-FX: Glut/Licht, Energie */

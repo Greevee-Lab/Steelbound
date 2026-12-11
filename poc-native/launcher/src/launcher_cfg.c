@@ -112,6 +112,8 @@ void lcfg_defaults(launcher_settings_t *s)
     s->audio_hrtf = 0; /* W356: Lautsprecher (Kopfhoerer-HRTF nur auf Wunsch) */
     s->overlay_skin = 0; /* W564: Steelbound */
     s->overlay_scheme = 0; /* W564b: Default */
+    s->notify_level = 2; /* W787 NOTIFY: alle */
+    s->ctrl_light_overlay = 0; /* W789 CTRL-LIGHT-OVERLAY: aus */
     s->aspect_mode = 1; /* W47: Pillarbox + Hor+, nie strecken (S3.10) */
     strcpy_s(s->input_profile, sizeof s->input_profile, LCFG_PROFILE_DEFAULT); /* W636: Standardprofil */
     s->sbc_usb = 0;             /* W78: USB-Controller aus */
@@ -703,6 +705,10 @@ static void set_key(launcher_settings_t *s, const char *k, const char *v)
         s->overlay_scheme = (atoi(v) >= 0 && atoi(v) <= 5) ? atoi(v) : 0;
     } else if (strcmp(k, "overlay_skin") == 0) { /* W564 OVERLAY-SKIN, 0..2 (sonst Steelbound) */
         s->overlay_skin = (atoi(v) >= 0 && atoi(v) <= 2) ? atoi(v) : 0;
+    } else if (strcmp(k, "notify_level") == 0) { /* W787 NOTIFY, 0..2 (sonst alle, wie hcfg) */
+        s->notify_level = (atoi(v) >= 0 && atoi(v) <= 2) ? atoi(v) : 2;
+    } else if (strcmp(k, "ctrl_light_overlay") == 0) { /* W789 CTRL-LIGHT-OVERLAY, 0/1 (wie hcfg HK_B: ungleich 0 = an) */
+        s->ctrl_light_overlay = atoi(v) != 0;
     } else if (strcmp(k, "volume_master") == 0 || strcmp(k, "volume_music") == 0 || /* W303 AUDIO-VOLUME */
                strcmp(k, "volume_sfx") == 0 || strcmp(k, "volume_voice") == 0) {
         int vol = atoi(v); /* 0..100 klemmen (wie hcfg) */
@@ -1007,6 +1013,8 @@ static const char *kManaged[][2] = {
     { "audio_hrtf", "audio" }, /* W356 */
     { "overlay_skin", "overlay" }, /* W564 */
     { "overlay_scheme", "overlay" }, /* W564b */
+    { "notify_level", "overlay" }, /* W787 NOTIFY */
+    { "ctrl_light_overlay", "overlay" }, /* W789 CTRL-LIGHT-OVERLAY */
     { "input_profile", "input" },  { "sbc_usb", "input" },
     { "sbc_mouse_off", "input" }, /* W128 */
     { "aim_assist", "input" },     { "auto_gear", "input" }, /* W218, W236 */
@@ -1170,6 +1178,10 @@ static void key_value(const launcher_settings_t *s, const char *k,
             v = (s->overlay_scheme >= 0 && s->overlay_scheme <= 5) ? s->overlay_scheme : 0;
         } else if (strcmp(k, "overlay_skin") == 0) { /* W564 */
             v = (s->overlay_skin >= 0 && s->overlay_skin <= 2) ? s->overlay_skin : 0;
+        } else if (strcmp(k, "notify_level") == 0) { /* W787 */
+            v = (s->notify_level >= 0 && s->notify_level <= 2) ? s->notify_level : 2;
+        } else if (strcmp(k, "ctrl_light_overlay") == 0) { /* W789 */
+            v = s->ctrl_light_overlay ? 1 : 0;
         } else if (strcmp(k, "volume_master") == 0) { /* W303 AUDIO-VOLUME */
             v = s->volume_master < 0 ? 0 : (s->volume_master > 100 ? 100 : s->volume_master);
         } else if (strcmp(k, "volume_music") == 0) {

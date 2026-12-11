@@ -78,12 +78,50 @@ const char *lru_src_name(int src); /* "lokal", "host", ... (Log) */
  * frei, wenn eine Lobby-Handlung nach dem Einfrieren erkennbar ist: eigenes Spiel bietet ein Match an (Marke des
  * Host-Lobby-Zustands aendert sich) oder schickt eine neue Beitrittsanfrage (Marke aendert sich). Luecken der
  * Missionshinweise (Rollback-Rahmen, Nachbesprechung, Spieltick) aendern also nichts; eine neue Runde (Host erstellt
- * neu bzw. Beitritt) gibt die Regel frei, bevor die naechste Mission sie wieder einfriert. */
+ * neu bzw. Beitritt) gibt die Regel frei, bevor die naechste Mission sie wieder einfriert.
+ * W736 (GitHub #233): dritte Marke = Match verlassen. Das Spiel verlaesst die Match-Zustaende (Lobby-Zustand G+0x15
+ * 0x4C Missionsstart, 0x4E Match, 0x4F/0x50 Ergebnis/Nachbesprechung) Richtung Menue/Lobby (SIGN OUT, Host weg,
+ * Verbindungsabbruch, Abbruch).
+ * Damit endet die Klammer auch, wenn danach (noch) keine Lobby-Handlung kommt - z. B. im MAIN MENU nach dem Match; vorher
+ * blieb sie dort stehen und mit ihr die Bot-Liste ("Mission laeuft") bis zum naechsten Match-Angebot. */
 typedef struct {
     int frozen;
-    uint32_t host_mark, join_mark; /* Marken beim Einfrieren */
+    uint32_t host_mark, join_mark, left_mark; /* Marken beim Einfrieren */
 } lru_phase;
 /* Lobby-Teil: 1 = gerade freigegeben (Regel neu bestimmen). */
-int lru_phase_lobby(lru_phase *p, uint32_t host_mark, uint32_t join_mark);
+int lru_phase_lobby(lru_phase *p, uint32_t host_mark, uint32_t join_mark, uint32_t left_mark);
 /* Missions-Teil: mission_ev = Hinweis "Mission laeuft". 1 = gerade eingefroren. */
-int lru_phase_mission(lru_phase *p, int mission_ev, uint32_t host_mark, uint32_t join_mark);
+int lru_phase_mission(lru_phase *p, int mission_ev, uint32_t host_mark, uint32_t join_mark, uint32_t left_mark);
+
+/* W736: Marke "Match verlassen" aus dem Lobby-Zustand (je Abfrage). ls = G+0x15, -1 = nicht lesbar (aendert nichts).
+ * n zaehlt die Uebergaenge Match-Zustand (0x4C..0x50) -> anderer Zustand. Rueckgabe: n. */
+typedef struct {
+    int in_match;
+    uint32_t n;
+} lru_leave;
+#define LRU_LS_MATCH_FIRST 0x4C /* Missionsstart (Bot-Kern wendet die Liste an, LOC_BOT §1.1), dann 0x4E Match */
+#define LRU_LS_MATCH_LAST 0x50  /* Ergebnis/Nachbesprechung (0x4F/0x50), Mission noch nicht verlassen */
+int lru_ls_in_match(int ls);
+uint32_t lru_leave_step(lru_leave *t, int ls);
+/* Missionshinweis frisch? ts = Zeit des Hinweises (ms, 0 = nie), juenger als 3 s und - falls since != 0 (Zeit des
+ * letzten Verlassens des Matches) - danach entstanden. Hinweise aus dem alten Match beginnen keine neue Mission. */
+int lru_mission_hint(uint32_t ts, uint32_t now, uint32_t since);
+
+/* W736: Missionsklammer je Abfrage des Regelkanal-Threads (rein, Selbsttest loc_net_selftest "W736"). "Match aktiv" =
+ * c->ph.frozen: beginnt mit dem ersten frischen Missionshinweis (nie, solange das eigene Spiel ein Match anbietet), endet
+ * mit einer Lobby-Handlung (Match-Angebot, Beitrittsanfrage) oder dem Verlassen des Matches. Zwischen den Teilen bestimmt
+ * der Thread Rolle, Regel und Bot-Liste (nur ausserhalb der Mission). */
+typedef struct {
+    lru_phase ph;
+    lru_leave lv;
+    uint32_t left_at; /* Zeit des letzten Verlassens (0 = nie) */
+} lru_clamp;
+enum { LRU_FREE_OFFER = 1, LRU_FREE_JOIN, LRU_FREE_LEFT }; /* Grund der Freigabe */
+/* Teil 1: ls = Lobby-Zustand (-1 = nicht lesbar). Rueckgabe 0 bzw. LRU_FREE_* = gerade freigegeben. */
+int lru_clamp_lobby(lru_clamp *c, int ls, uint32_t now, uint32_t host_mark, uint32_t join_mark);
+/* Teil 2: hint[0..nh-1] = Zeiten der Missionshinweise (0 = keiner), offer = eigenes Spiel bietet gerade ein Match an.
+ * 1 = gerade eingefroren (Mission beginnt). Der Lobby-Zustand allein beginnt bewusst keine Mission: in 0x49-0x4C prueft
+ * das Spiel noch die Mindestzahl (FUN_00052BA0), und dort zaehlen Bots nur ausserhalb der Mission (loc_bot_seats). */
+int lru_clamp_mission(lru_clamp *c, const uint32_t *hint, int nh, uint32_t now, int offer, uint32_t host_mark,
+                      uint32_t join_mark);
+const char *lru_free_name(int why); /* Log */

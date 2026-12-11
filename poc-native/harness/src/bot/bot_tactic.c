@@ -30,6 +30,12 @@ static const at_prior AT_PRIOR[BOT_AT_COUNT] = {
     /* FORTRESS*/ { 0.5, 0.6, 0.0, 1.0 },
 };
 
+/* W804: Flanken-Gewicht wie in der Stellungswahl (Profil x Archetyp) - Bedrohungsbild rechnet den toten Winkel des Gegners damit ein */
+double bot_flank_w(const bot_ctx *c)
+{
+    return bclamp(c->s->prof.w_flank * AT_PRIOR[c->me->archetype].flank * 1.2, 0.0, 1.0);
+}
+
 int bot_slot_rounds(const bot_wslot *sl, const bot_map *m)
 {
     int mag;
@@ -41,6 +47,15 @@ int bot_slot_rounds(const bot_wslot *sl, const bot_map *m)
 /* Erwarteter Schaden je Sekunde von att auf tgt bei Distanz d (§4.1). slots == NULL: Vorannahme (prior). */
 double bot_dmg_rate(const bot_map *m, const bot_vt_caps *att, const bot_wslot *slots, int n_slots,
                     const bot_vt_caps *tgt, double d, double v_cross, double lead, int seen)
+{
+    return bot_dmg_rate_u(m, att, slots, n_slots, tgt, d, v_cross, lead, seen, 0.0);
+}
+
+/* W800: u = Flaechenwirkung nach Stufe (bot_area_use). Der eigene Schaden (Stellungswahl, Deckungsregel) rechnet mit der Flaeche der eigenen
+ * Stufe; die Bedrohung durch Gegner (enemy_dmg) bleibt bei der alten Annahme (u 0) - Bedrohung je Gegnerwaffe ist Schritt "Lage" der
+ * Bot-Reihe (Labor A: mit oder ohne Flaeche in der Bedrohung praktisch dieselben Partien) */
+double bot_dmg_rate_u(const bot_map *m, const bot_vt_caps *att, const bot_wslot *slots, int n_slots,
+                      const bot_vt_caps *tgt, double d, double v_cross, double lead, int seen, double u)
 {
     double best_main = 0.0, best_sub = 0.0;
     int k;
@@ -60,29 +75,19 @@ double bot_dmg_rate(const bot_map *m, const bot_vt_caps *att, const bot_wslot *s
         if (sl->mag <= 0 && sl->reserve <= 0) continue;
         wc = &m->wcaps[sl->weapon];
         if (!wc->usable || (!seen && !wc->indirect)) continue;
-        r = wc->dps * bot_p_hit(wc, d, v_cross, lead, 0.0, 0.0, tgt->radius);
+        /* W800: Schadensrate mit Flaechenwirkung je Stufe (in der Flaeche nur der Mindestschaden) */
+        bot_p_hit_u(wc, d, v_cross, lead, 0.0, 0.0, tgt->radius, u, &r);
+        r *= wc->dps;
         if (k < 3) { if (r > best_main) best_main = r; }
         else if (r > best_sub) best_sub = r;
     }
     return best_main + best_sub;
 }
 
-/* Gegner-Schaden auf uns: beobachtete Waffe, sonst Vorannahme seines Typs (Fairness §6) */
+/* Gegner-Schaden auf uns: beobachtete Waffe, sonst Vorannahme seines Typs (Fairness §6); W804: Rechnung in bot_threat.c */
 static double enemy_dmg(const bot_ctx *c, int e, double d, double v_cross)
 {
-    const bot_vt_caps *ec = &c->m->vcaps[c->w->vt[e].type];
-    uint16_t ow = c->s->obs_weapon[e];
-    if (ow != BOT_NONE && ow < c->m->n_weapons) {
-        bot_wslot sl[1];
-        double obs, pri;
-        sl[0].weapon = ow;
-        sl[0].mag = 1;
-        sl[0].reserve = 0;
-        obs = bot_dmg_rate(c->m, ec, sl, 1, c->me, d, v_cross, 0.5, 1);
-        pri = bot_dmg_rate(c->m, ec, 0, 0, c->me, d, v_cross, 0.5, 1);
-        return bmax(obs, 0.5 * pri);
-    }
-    return bot_dmg_rate(c->m, ec, 0, 0, c->me, d, v_cross, 0.5, 1);
+    return bot_enemy_dmg_u(c, e, d, v_cross, 0.0);
 }
 
 static double hp_frac(const bot_ctx *c)
@@ -129,7 +134,7 @@ static double weakness(const bot_ctx *c, int i)
     const bot_vt_caps *vc = &c->m->vcaps[v->type];
     double f = 1.0, wgt = ACETAC(p) ? 1.0 : (p->model >= 1 ? 0.5 : 0.0), hpq;
     if (wgt <= 0.0) return 1.0;
-    if ((c->w->valid & BOT_W_VT_HP) && v->hp_max > 0.0) {
+    if ((c->w->valid & BOT_W_VT_HP) && v->hp_max > 0.0 && !c->thr.valid) { /* W804: mit Bedrohungsbild zaehlen die LP in der Zeit bis zum Abschuss */
         hpq = bmax(0.25, -floor(-v->hp / v->hp_max * 4.0) / 4.0);
         f *= 1.0 - 0.45 * wgt * (1.0 - hpq);            /* 1/4 LP: x0,66 (Ass) */
     }
@@ -155,20 +160,60 @@ static double weakness(const bot_ctx *c, int i)
 
 static int ally_near(const bot_ctx *c, bot_vec3 p, double r);
 
+/* W800: Faktor fuer Gegner i mit weiteren wahrgenommenen Gegnern in der Flaeche der Flaechenwaffe aw (je area_share, hoechstens 3), 1 = keiner */
+static double area_grp(const bot_ctx *c, const bot_weapon_caps *aw, double au, int i)
+{
+    double dv;
+    int j, n = 0;
+    if (!aw) return 1.0;
+    dv = dist2d(c->own->pos, c->w->vt[i].pos);
+    if (dv < aw->r_min || dv > aw->r_max) return 1.0;
+    for (j = 0; j < BOT_MAX_VT; j++)
+        if (j != i && bot_enemy(c, j) && (c->s->known & (1u << j)) && dist2d(c->w->vt[j].pos, c->w->vt[i].pos) < aw->area_reach) n++;
+    return n > 0 ? 1.0 / (1.0 + au * aw->area_share * (double)(n > 3 ? 3 : n)) : 1.0;
+}
+
 static void select_target(bot_ctx *c)
 {
     bot_state *s = c->s;
     const bot_profile *p = &s->prof;
-    int i, best = -1, best_raw = -1;
-    double bs = 1e18, cur = 1e18, bs_raw = 1e18;
+    int i, best = -1, best_raw = -1, best_nogrp = -1;
+    double bs = 1e18, cur = 1e18, bs_raw = 1e18, bs_nogrp = 1e18;
+    /* W800: Flaechenwaffe an Bord (Wirkradius aus dem Waffensatz, Munition) - weitere Gegner in der Flaeche um ein Ziel nehmen je area_share
+     * Schaden mit (FUN_000CF8F0: jeder Gegner-VT darunter); nur wahrgenommene Gegner (known), je Stufe dosiert. Ohne bot_slot_ready: das prueft
+     * die Lage zum JETZIGEN Ziel (Lock-Wartezeit, Lohnt-sich) - damit kippte die Wahl, sobald die Wartezeit auf das Gruppenziel ablief */
+    const bot_weapon_caps *aw = NULL;
+    double au = bot_area_use(p), vmax = 0.0, bs_val = 1e18;
+    int best_val = -1;
+    if (au > 0.0) {
+        int k;
+        for (k = 0; k < BOT_WSLOTS; k++) {
+            const bot_wslot *sl = &c->own->slot[k];
+            const bot_weapon_caps *wk;
+            if (sl->weapon == BOT_NONE || sl->weapon >= c->m->n_weapons || bot_slot_rounds(sl, c->m) <= 0) continue;
+            wk = &c->m->wcaps[sl->weapon];
+            if (!wk->usable || wk->burst_r <= 0.0) continue;
+            if (!aw || wk->area_share * wk->dps > aw->area_share * aw->dps) aw = wk;
+        }
+    }
+    /* W804: bester Wert im Bild (Bezug des Wert-Faktors; die Flaeche bleibt der eigene Faktor von W800) */
+    if (c->thr.valid)
+        for (i = 0; i < BOT_MAX_VT; i++)
+            if (((c->thr.perc >> i) & 1u) && bot_enemy(c, i) && c->thr.val[i] > vmax) vmax = c->thr.val[i];
     for (i = 0; i < BOT_MAX_VT; i++) {
         const bot_vt *v = &c->w->vt[i];
-        double sc;
+        double sc, grp = 1.0;
         if (!bot_enemy(c, i) || !(s->known & (1u << i))) continue;
         sc = dist2d(c->own->pos, v->pos);
-        if (((c->w->valid & BOT_W_OWN_LOCKED_BY) && (c->own->locked_by >> i) & 1) ||
-            ((c->w->valid & BOT_W_OWN_ATTACKER) && c->own->last_attacker == i))
-            sc *= 1.0 - 0.4 * p->w_target;                          /* Bedroher ~60 % seiner Distanz */
+        /* Bedroher ~60 % seiner Distanz. W804: mit Bedrohungsbild zaehlt statt der rohen Lock-Maske nur der wahrgenommene Locker (Warnton der Stufe,
+         * einem Gegner im Blick zugeordnet - bot_thr.lock) bzw. der letzte Angreifer (Treffer, wie bot_sense). Der Wert-Faktor kommt dazu; ihn allein
+         * zu nehmen (Lock nur x 1,2 im Wert, ueber der Totzone, geteilt durch die Zeit bis zum Abschuss) liess den Locker im Turnier seltener Ziel
+         * werden als vorher (Veteran 87 -> 77 %, Ass 84 -> 75 %, Godlike rundum 91 -> 84 %). Der Vorzug fuer jeden, dessen Arm auf mich zeigt
+         * (bot_thr.on_me), war breiter als die alte Regel und verlor in der Ersatzwelt (S69 Trupp 19:35 statt 25:27) */
+        if (c->thr.valid ? (((c->thr.lock >> i) & 1u) ||((c->w->valid & BOT_W_OWN_ATTACKER) && c->own->last_attacker == i))
+                         : (((c->w->valid & BOT_W_OWN_LOCKED_BY) && (c->own->locked_by >> i) & 1) ||
+                            ((c->w->valid & BOT_W_OWN_ATTACKER) && c->own->last_attacker == i)))
+            sc *= 1.0 - 0.4 * p->w_target;
         if (p->model == 0 && (c->w->valid & BOT_W_VT_HP) && v->hp_max > 0.0 && v->hp < 0.35 * v->hp_max) sc *= 1.0 - 0.25 * p->w_target;
         if (v->carrying) sc *= 0.7;
         /* W663: Gegner, den das Spiel schon als Lock-Kandidaten im Fadenkreuz hat, bevorzugen (sofort aufschaltbar) */
@@ -193,7 +238,7 @@ static void select_target(bot_ctx *c)
             if (n >= 1) sc *= n >= 2 ? 0.55 : 0.75;
         }
         /* W691 Teamtaktik: Fokusziel des Teams und Gegner, die einen angeschlagenen Verbuendeten bedraengen (Rueckzug decken), bevorzugen;
-         * Artillerie nimmt gebundene Ziele (stehen im Gefecht) und nie solche nahe an Verbuendeten (Eigenbeschuss) */
+         * Artillerie nimmt gebundene Ziele (stehen im Gefecht) */
         if (c->team.valid) {
             /* Fokus nur, wenn ich ihn bald wirksam treffe (Ersatzwelt S47, 80 Gefechte: Fokus x 0,7 ueberall 38:28 Siege, nur in ~Wirkreichweite
              * x 0,85 53:23 - ein ferner Fokus zog Bots vom naechsten Bedroher weg; das Buendeln auf sichtbar beschossene Ziele macht ACETAC) */
@@ -202,18 +247,24 @@ static void select_target(bot_ctx *c)
             if (i == c->team.focus && dist2d(c->own->pos, v->pos) < 1.3 * bmax(c->me->prior_reff, 250.0))
                 sc *= 1.0 - (0.15 + ((p->feat & BOT_F_FOCUS) ? 0.15 * p->w_pos : 0.0)) * c->team.w;
             if (i == c->team.protect) sc *= 1.0 - 0.3 * c->team.w;
-            if (s->team_role == BOT_ROLE_ARTY) {
-                if (c->team.engaged[i]) sc *= 1.0 - 0.3 * c->team.w;
-                if (ally_near(c, v->pos, 80.0)) sc *= 1.0 + 2.0 * c->team.w;
-            }
+            /* W800: kein Abschlag mehr fuer Ziele nahe an Verbuendeten (vorher x 3 innerhalb 80 m, "Eigenbeschuss") - Friendly Fire ist
+             * standardmaessig aus und in der Kampagne immer aus (Nutzer 8.12.), die Artillerie soll dadurch nicht vorsichtiger spielen */
+            if (s->team_role == BOT_ROLE_ARTY && c->team.engaged[i]) sc *= 1.0 - 0.3 * c->team.w;
         }
+        grp = area_grp(c, aw, au, i);
         if (i == s->target) sc *= 0.75;
+        if (sc < bs_nogrp) { bs_nogrp = sc; best_nogrp = i; }
+        sc *= grp;
         if (sc < bs_raw) { bs_raw = sc; best_raw = i; }
         sc *= weakness(c, i); /* W690 */
+        if (sc < bs_val) { bs_val = sc; best_val = i; }
+        sc *= bot_threat_pick(c, i, vmax); /* W804: Wert (Bedrohung, Hilfe, Abschluss) */
         if (i == s->target) cur = sc;
         if (sc < bs) { bs = sc; best = i; }
     }
-    if (best != best_raw && best != s->target) s->ctr.weak_pick++;
+    if (best != best_raw && best == best_val && best != s->target) s->ctr.weak_pick++;
+    if (best != best_val && best != s->target) s->ctr.sit_pick++; /* W804 */
+    if (best == best_raw && best != best_nogrp && best != s->target) s->ctr.ar_pick++; /* W800 */
     if (best != s->target) {
         if (s->target >= 0 && cur < 1e17 && c->tick - s->target_since < 40) return; /* Ziel ~2 s halten */
         s->target = best;
@@ -350,13 +401,18 @@ static void eval_positions(bot_ctx *c)
     bot_state *s = c->s;
     const bot_profile *p = &s->prof;
     const at_prior *ap = &AT_PRIOR[c->me->archetype];
-    double reff = 300.0, rmax = 400.0, rmin = 0.0, er, bands[6], best = -1e18, best_alpha = 0.0, hpf = hp_frac(c);
+    double reff = 300.0, rmax = 400.0, rmin = 0.0, er, bands[BOT_RANGE_BANDS], best = -1e18, best_alpha = 0.0, hpf = hp_frac(c);
     double fear = (1.0 - hpf) * 2.0 * ap->fear, wflank = bclamp(p->w_flank * ap->flank * 1.2, 0.0, 1.0);
     double tv = bot_hypot2(c->tvel.x, c->tvel.z), my_hp = bmax(c->me->hp * hpf, 1.0); /* eigene LP ueber den Typ (Anteil aus dem Weltbild) */
     double phi_me = bot_wrap(bearing(c->tpos, c->own->pos) - c->tyaw);
-    double wpos = (p->feat & BOT_F_POSLOS) ? p->w_pos : 0.0;
-    int nb = 0, b, a, nang = p->model >= 1 ? 12 : 1, e = s->target, far, pair, hid2, best_hid2 = 0;
-    bot_vec3 bestp = c->own->pos, tc = c->tpos, cg;
+    double wpos = (p->feat & BOT_F_POSLOS) ? p->w_pos : 0.0, rw;
+    int nb = 0, b, a, nang = p->model >= 1 ? 12 : 1, e = s->target, far, pair, hid2, best_hid2 = 0, keep;
+    int best_cell = -1, had, hold_ok = 0, icpt = 0; /* W809: Rasterzelle der Wahl; bisheriges Stellungsziel stammt aus der letzten Stellungswahl; gueltig
+                                                      * bewertet; Stellungen um den Abfangpunkt */
+    double los2, grid0, gref, rready, hold_sc = 0.0, hy;
+    double h_raw = 0.0, h_bf = 1.0, h_in = 0.0, h_in2 = 0.0, b_raw = 0.0, b_bf = 1.0, b_in = 0.0, b_in2 = 0.0; /* W809 Messung: Terme am gehaltenen/gewaehlten Punkt */
+    int h_los = 1, b_los = 1;
+    bot_vec3 bestp = c->own->pos, tc = c->tpos, cg, hp;
     bot_wslot rs[BOT_WSLOTS]; /* W717: feuerbereite Waffen */
     bot_ready_slots(c, rs);
     has_weapon(c, 0, 0, &rmin, &rmax, &reff);
@@ -367,12 +423,16 @@ static void eval_positions(bot_ctx *c)
         wflank = bclamp(wflank * (1.0 + 0.6 * c->team.w), 0.0, 1.0);
     /* W696 Abfangen statt Hinterherfahren: fern vom Ziel (> 2,5 x r_eff) die Stellungen um den Punkt legen, an dem das fahrende Ziel
      * bei meiner Ankunft etwa sein wird (beobachtete Geschwindigkeit, 60 %, hoechstens 12 s voraus) */
-    if (c->tdist > 2.5 * reff && tv > 3.0) {
+    /* W809: had = das bisherige Stellungsziel stammt aus der Stellungswahl des letzten Takts gegen dasselbe Ziel; mit Stellung halten haben die Umschalter
+     * Abfangen und Anfahrt eine Hysterese (bot_pos_hyst: wer schon abfaengt bzw. anfaehrt, hoert erst unter der um BOT_HOLD_HYST x w_hold kleineren Schwelle auf) */
+    had = s->ep_t > 0 && c->tick - s->ep_t <= 2 * TACTIC_TICKS && s->ep_tgt == e && (s->intent == BOT_INT_ATTACK || s->intent == BOT_INT_FLANK);
+    hy = bot_pos_hyst(c, had && s->ep_icpt);
+    if (c->tdist > 2.5 * reff * hy && tv > 3.0 * hy) {
         double tl = bclamp((c->tdist - reff) / bmax(0.6 * c->me->v_max, 5.0), 0.0, 12.0) * 0.6;
         bot_vec3 q = c->tpos;
         q.x += c->tvel.x * tl;
         q.z += c->tvel.z * tl;
-        if (bot_nav_passable(c->m, c->me->mclass, q.x, q.z)) tc = q;
+        if (bot_nav_passable(c->m, c->me->mclass, q.x, q.z)) { tc = q; icpt = 1; }
     }
     er = c->tcaps->prior_reff;
     if (s->obs_weapon[e] != BOT_NONE && s->obs_weapon[e] < c->m->n_weapons) er = c->m->wcaps[s->obs_weapon[e]].r_eff;
@@ -386,34 +446,54 @@ static void eval_positions(bot_ctx *c)
         bands[nb++] = 1.0 * reff;
         if (er * 1.15 < rmax * 0.95 && er * 1.15 > 0.5 * reff) bands[nb++] = er * 1.15; /* Kiting-Band */
     }
+    /* W810 Kampfentfernung nach Waffe: Wunschentfernung aus eigener und wahrgenommener Gegnerwaffe als weiteres Band (bot_range.c) */
+    rw = bot_range_use(p);
+    if (rw > 0.0) nb = bot_range_bands(c, bot_range_want(c, rs, p->w_aggression * ap->aggr, BOT_ENGAGE_FEAR0 + fear, my_hp), rw, rmin, bands, nb);
     /* W719 Anfahrt: weiter als 1,3 x Reichweite der bereiten Direktwaffen erst auf meiner Seite auf Kampfdistanz (Stellungen +-0,5 rad um die
      * eigene Richtung vom Ziel aus), Flanke/Ruecken erst in Reichweite - vorher lag das Stellungsziel oft hinter dem Ziel und der Weg dorthin
      * fuehrte ausserhalb der Reichweite um das Ziel herum (Turnier W719-Basis: 30-55 % der Lebenszeit "reichweite", davon viel in Absicht
      * Flanke bzw. Band 1-3 x Reichweite). Bindet ein Partner das Ziel, bleibt die volle Wahl (Flanke zu zweit). */
     pair = c->team.valid && c->team.binder[e] >= 0 && c->team.binder[e] != s->platz; /* ein Partner bindet das Ziel (Kreuzfeuer) */
-    far = p->model >= 1 && !pair && c->tdist > 1.3 * ready_rmax(rs, c->m);
+    rready = ready_rmax(rs, c->m);
+    far = p->model >= 1 && !pair && c->tdist > 1.3 * rready * bot_pos_hyst(c, had && s->ep_far);
     /* W723: Sichtlinien der weiteren Gegner nur, wenn ich das Ziel allein bekaempfe - bindet ein Partner es, hat die Kreuzfeuer-Stellung
      * (bot_team_cross/bot_team_sep) Vorrang: mit Sichtlinien auch im Verbund zerfiel das Kreuzfeuer (Ersatzwelt S47 Teamtaktik an gegen aus
      * 43-50:53-60 statt 74:28, Kreuzfeuer 16/16 %); allein gewinnt die Seite mit Sichtlinien (S47 64:46 mit dieser Regel) */
     if (pair) wpos = 0.0;
+    wflank = bclamp(wflank * bot_pos_flank_mul(c, e, pair), 0.0, 1.0); /* W807: Flanke nur gegen ein gebundenes Ziel */
+    los2 = bot_pos_los2_w(c, pair); /* W807: Sichtlinie zum zweiten Bedroher */
+    grid0 = bot_pos_grid0(c, phi_me); /* W807: Raster der Stellungen an meiner Peilung statt an der Rumpfgier des Ziels (0 = wie bisher) */
     if (far) nang = 5;
-    for (b = 0; b < nb; b++) {
-        double d = bmax(bands[b], 50.0);
-        for (a = 0; a < nang; a++) {
-            double phi = far ? bot_wrap(phi_me + (a - 2) * 0.25) : p->model >= 1 ? (a * (BOT_PI / 6.0)) - BOT_PI : phi_me;
-            double alpha = fabs(bot_wrap(phi)), omega, vc_t, vc_me, out, in, bf, sc, travel;
-            bot_vec3 cand = polar(tc, c->tyaw + phi, d);
+    /* W809 Messung: Bezugsrichtung des Rasters (Anfahrt bzw. B4: meine Peilung vom Ziel; sonst die Rumpfgier des Ziels) */
+    gref = (far || grid0 != 0.0) ? bearing(tc, c->own->pos) : c->tyaw;
+    /* W809 Stellung halten (BOT_F_POSKEEP, Profil w_hold, bot_position.c): das bisherige Stellungsziel ist ein eigener Kandidat (Band nb) mit Wechselschwelle.
+     * Ohne den Baustein wird es nur fuer die Messung bewertet (pq_hm, W813: nur im Labor, s->measure) und nimmt an der Wahl nicht teil. */
+    hp = s->goal; /* W809: bisherige Stellung relativ zum Ziel (gleiche Weltrichtung und Abstand vom Mittelpunkt) - faehrt das Ziel, faehrt sie mit */
+    if (had) {
+        hp.x += tc.x - s->ep_tcx;
+        hp.z += tc.z - s->ep_tcz;
+    }
+    keep = bot_pos_keep_ok(c, tc, hp, bands, nb, rready, had);
+    for (b = 0; b < nb + (keep || (had && s->measure)); b++) {
+        double d = b < nb ? bmax(bands[b], 50.0) : bmax(dist2d(tc, hp), 50.0);
+        for (a = 0; a < (b < nb ? nang : 1); a++) {
+            double phi = b == nb ? bot_wrap(bearing(tc, hp) - c->tyaw)
+                                 : far ? bot_wrap(phi_me + (a - 2) * 0.25) : p->model >= 1 ? (grid0 != 0.0 ? bot_wrap(grid0 + a * (BOT_PI / 6.0) - BOT_PI) : (a * (BOT_PI / 6.0)) - BOT_PI) : phi_me;
+            double alpha = fabs(bot_wrap(phi)), omega, vc_t, vc_me, out, in, bf, sc, travel, in1, raw;
+            int los_ok = 1;
+            bot_vec3 cand = b == nb ? hp : polar(tc, c->tyaw + phi, d);
             if (!point_ok(c, cand)) continue;
             omega = c->me->v_max * 0.75 / d;
             vc_t = tv * 0.7;
             vc_me = (alpha > c->tcaps->arm_range) ? c->me->v_max * 0.75 : c->me->v_max * 0.3;
-            out = bot_dmg_rate(c->m, c->me, rs, BOT_WSLOTS, c->tcaps, d, vc_t + 0.3 * vc_me,
-                               p->lead, 1) / bmax(c->t_hp_est, 1.0);
+            out = bot_dmg_rate_u(c->m, c->me, rs, BOT_WSLOTS, c->tcaps, d, vc_t + 0.3 * vc_me,
+                                 p->lead, 1, bot_area_use(p)) / bmax(c->t_hp_est, 1.0);
+            out = bot_range_out(c, rs, d, vc_t + 0.3 * vc_me, out, rw); /* W810: eigene Wirkung mit Lock-Zielfehler und Chaff (Anteil w_range) */
             /* W668: ohne Sichtlinie zum Ziel kein Schuss von dort (Lauf B0M2: haeufigster Haltegrund "sicht", 32343 Ticks) */
             cg = cand;
             if (c->m->valid & BOT_M_HEIGHT) cg.y = bot_ground(c->m, cand.x, cand.z);
             if (p->model >= 1) {
-                if (!bot_los(c->m, cg, c->me->eye_h, tc, c->tcaps->aim_h)) out *= 0.25; /* W719: Augen-/Zielknoten je Typ */
+                if (!bot_los(c->m, cg, c->me->eye_h, tc, c->tcaps->aim_h)) { out *= 0.25; los_ok = 0; } /* W719: Augen-/Zielknoten je Typ */
                 /* W685: Verbuendeter in der Schusslinie von dort (Lauf AV1: Kolonne hinter dem Vordermann, "freund" bis 17 %) */
                 else if (ally_in_line(c, cand, tc)) out *= 0.4;
             }
@@ -421,12 +501,13 @@ static void eval_positions(bot_ctx *c)
             bf = 1.0 - wflank * (1.0 - bf);
             in = enemy_dmg(c, e, d, vc_me) * bf / my_hp;
             in *= bot_team_cross(c, e, cand); /* W691 Kreuzfeuer: aus anderer Richtung als der Verbuendete, den das Ziel bekaempft */
+            in1 = in;
             /* W685 Stufenmerkmal Ass: Lagebild - auch andere bekannte Gegner in Reichweite der Stellung zaehlen (nicht ins
              * Kreuzfeuer fahren, Ueberzahl meiden), 0,6 x. W723: mit Stellungsguete (allein am Ziel) zaehlt, wer die Stellung auch sieht (sein
              * Auge, mein Zielknoten) - ein Gebaeude oder Hang zwischen mir und dem zweiten Gegner nimmt ihn aus dem Austausch (Godlike 0,12 x statt
              * 0,6 x) */
             hid2 = 0;
-            if (ACETAC(p)) {
+            if (ACETAC(p) || los2 > 0.0) {
                 int k;
                 for (k = 0; k < BOT_MAX_VT; k++) {
                     const bot_vt *vk = &c->w->vt[k];
@@ -435,7 +516,8 @@ static void eval_positions(bot_ctx *c)
                     if (k == e || !bot_enemy(c, k) || !(s->known & (1u << k))) continue;
                     dk = dist2d(vk->pos, cand);
                     if (dk >= kc->prior_rmax) continue;
-                    if (wpos > 0.0 && !bot_los(c->m, vk->pos, kc->eye_h, cg, c->me->aim_h)) { fk *= 1.0 - 0.8 * wpos; hid2++; }
+                    if (los2 > 0.0) fk = bot_pos_other(c, k, cg, los2, &hid2); /* W807: Anteil aus dem Bedrohungsbild, Sichtlinie */
+                    else if (wpos > 0.0 && !bot_los(c->m, vk->pos, kc->eye_h, cg, c->me->aim_h)) { fk *= 1.0 - 0.8 * wpos; hid2++; }
                     in += fk * enemy_dmg(c, k, dk, vc_me) / my_hp;
                 }
             }
@@ -455,12 +537,22 @@ static void eval_positions(bot_ctx *c)
                 if (sep < 0.35) sc -= fabs(sc) * 0.15 * c->team.w;
                 else if (sep >= 0.8 && sep <= 2.4) sc += fabs(sc) * 0.2 * c->team.w;
             }
+            raw = sc;
+            if (b == nb) { h_raw = sc; h_bf = bf; h_in = in; h_in2 = in - in1; h_los = los_ok; } /* W809 Messung */
             if (dist2d(cand, s->goal) < 50.0) sc += fabs(sc) * 0.08; /* Hysterese */
+            if (b == nb) { /* W809: bisherige Stellung - Wert fuer die Messung, mit dem Baustein Wechselschwelle */
+                hold_sc = sc;
+                hold_ok = 1;
+                if (!keep) continue;
+            }
+            if (b == nb) sc += bot_pos_keep_bonus(c, sc, best); /* W809: Wechselschwelle */
             if (p->model == 0 || sc > best) {
                 best = sc;
                 bestp = cand;
                 best_alpha = alpha;
                 best_hid2 = hid2;
+                best_cell = b < nb ? b * nang + a : -2;
+                b_raw = raw; b_bf = bf; b_in = in; b_in2 = in - in1; b_los = los_ok; /* W809 Messung (Raster: Wert ohne Abzuege nach der Hysterese genuegt) */
             }
         }
     }
@@ -469,6 +561,49 @@ static void eval_positions(bot_ctx *c)
         best_alpha = fabs(phi_me);
     }
     s->eng_dist = dist2d(bestp, tc);
+    { /* W809 Messung (nur Zaehler/Messzustand): Mechanismus eines Stellungswechsels > 60 m (Index in pq_sc + 1) und Abstand der bisherigen Stellung zum
+       * besten Kandidaten (pq_hm), ausgewertet in bot_pos_count (nur bei gleichem Ziel und gleicher Absicht) */
+        int cause = 0, hm = 4, lat = 0, hd = 5;
+        if (had && dist2d(bestp, s->goal) > 60.0) {
+            lat = fabs(bot_wrap(bearing(tc, bestp) - bearing(tc, s->goal))) > 0.35;
+            if (far != s->ep_far) cause = 3;
+            else if (fabs(bands[0] - s->ep_band0) > 1.0) cause = 4;
+            else if (nb != s->ep_nb) cause = 5;
+            else if (best_cell == s->ep_cell && best_cell >= 0)
+                cause = s->eng_dist * fabs(bot_wrap(gref - s->ep_tyaw)) >= bot_hypot2(tc.x - s->ep_tcx, tc.z - s->ep_tcz) ? 1 : 2;
+            else cause = 6;
+            if (hold_ok) {
+                double mg = (best - hold_sc) / bmax(fabs(best), 1e-12), ref = bmax(fabs(s->ep_raw), 1e-12);
+                hm = mg < 0.05 ? 0 : mg < 0.2 ? 1 : mg < 0.5 ? 2 : 3;
+                /* welcher Term am gehaltenen Punkt kippte gegenueber der Wahl im letzten Takt */
+                if ((s->ep_raw - h_raw) / ref < 0.05) hd = 0;
+                else if (s->ep_los && !h_los) hd = 1;
+                else if (fabs(h_bf - s->ep_bf) > 0.15) hd = 2;
+                else if (fabs(h_in2 - s->ep_in2) > 0.25 * bmax(s->ep_in, 1e-12)) hd = 3;
+                else hd = 4;
+            }
+        }
+        if (!had || dist2d(bestp, s->goal) > BOT_HOLD_R) s->ep_g0 = (int)c->tick; /* W809: neue Stellung - Haltezeit beginnt */
+        s->ep_cause = cause;
+        s->ep_hm = hm;
+        s->ep_lat = lat;
+        s->ep_hd = hd;
+        s->ep_raw = b_raw;
+        s->ep_bf = b_bf;
+        s->ep_in = b_in;
+        s->ep_in2 = b_in2;
+        s->ep_los = b_los;
+        s->ep_t = (int)c->tick;
+        s->ep_tgt = e;
+        s->ep_cell = best_cell;
+        s->ep_far = far;
+        s->ep_icpt = icpt;
+        s->ep_nb = nb;
+        s->ep_band0 = bands[0];
+        s->ep_tyaw = gref;
+        s->ep_tcx = tc.x;
+        s->ep_tcz = tc.z;
+    }
     if (best_hid2) s->ctr.pos_hid++; /* W723: gewaehlte Stellung vor einem weiteren Gegner verdeckt */
     s->ctr.flanks += (s->intent != BOT_INT_FLANK && best_alpha > c->tcaps->arm_range && fabs(phi_me) < c->tcaps->arm_range) ? 1u : 0u;
     if (s->intent != BOT_INT_FLANK && best_alpha > c->tcaps->arm_range && fabs(phi_me) < c->tcaps->arm_range && c->team.valid &&
@@ -503,15 +638,20 @@ static int find_cover(bot_ctx *c, bot_vec3 *out)
 {
     const bot_map *m = c->m;
     double bestd = 1e18, wpos = (c->s->prof.feat & BOT_F_RETREAT) ? c->s->prof.w_pos : 0.0, dme = dist2d(c->own->pos, c->tpos);
+    /* W804: Rueckzug mit Bedrohungsbild - jeder weitere Gegner mit Bedrohung, der den Punkt sieht, kostet wie 150 m Umweg (x w_sit) */
+    double wthr = (c->thr.valid && c->s->intent == BOT_INT_RETREAT) ? c->thr.w : 0.0;
     int r, a, found = 0;
     for (r = (wpos > 0.0 && c->s->intent == BOT_INT_RETREAT) ? 0 : 1; r <= 4; r++) {
+        /* W804: ohne Abzuege (w_pos 0) ist d >= 50 r - ein weiterer Ring kann nicht mehr gewinnen (spart Sichtlinien, gleiches Ergebnis) */
+        if (found && wpos <= 0.0 && 50.0 * r >= bestd) break;
         for (a = 0; a < (r ? 12 : 1); a++) {
             bot_vec3 p = r ? polar(c->own->pos, a * (BOT_PI / 6.0), 50.0 * r) : c->s->goal;
             double d;
             if (!point_ok(c, p)) continue;
+            d = dist2d(c->own->pos, p) + 0.3 * bmax(0.0, 300.0 - dist2d(p, c->tpos));
+            if (wpos <= 0.0 && d >= bestd) continue; /* W804: Zuschlaege sind >= 0 - kann nicht gewinnen, vor der Sichtlinie (gleiches Ergebnis) */
             p.y = bot_ground(m, p.x, p.z);
             if (bot_los(m, c->tpos, c->tcaps->eye_h, p, c->me->aim_h)) continue; /* W719: sieht mich das Ziel (sein Auge, mein Zielknoten)? */
-            d = dist2d(c->own->pos, p) + 0.3 * bmax(0.0, 300.0 - dist2d(p, c->tpos));
             if (wpos > 0.0) {
                 if (!r) d -= 60.0 * wpos;
                 if (d - 40.0 * wpos >= bestd) continue; /* kann nicht mehr gewinnen (spart Sichtlinien) */
@@ -519,9 +659,10 @@ static int find_cover(bot_ctx *c, bot_vec3 *out)
                 if (ally_near(c, p, 150.0)) d -= 40.0 * wpos;
                 if (d < bestd) d += 150.0 * wpos * seen_by(c, p, c->s->target);
             }
+            if (wthr > 0.0 && d < bestd) d += 150.0 * wthr * bot_threat_seen_by(c, p, c->s->target);
             if (d < bestd) { bestd = d; *out = p; found = 1; }
         }
-        if (found && wpos <= 0.0) return 1;
+        if (found && wpos <= 0.0 && wthr <= 0.0) return 1;
     }
     return found;
 }
@@ -538,7 +679,9 @@ static void artillery_spot(bot_ctx *c, double rmin, double rmax)
         if (!point_ok(c, p)) continue;
         p.y = bot_ground(m, p.x, p.z);
         sc = -dist2d(c->own->pos, p) / 400.0;
-        if (!bot_los(m, c->tpos, c->tcaps->eye_h, p, c->me->aim_h)) sc += 1.0; /* verdeckt */
+        /* W730: legt das Spiel das Rohr (vm.aim_rmax), trifft Steilfeuer nur unter Lock - der braucht beim Aufschalten Sicht aufs Ziel */
+        if (m->vm.aim_rmax) { if (!bot_los(m, p, c->me->eye_h, c->tpos, c->tcaps->aim_h)) sc -= 2.0; }
+        else if (!bot_los(m, c->tpos, c->tcaps->eye_h, p, c->me->aim_h)) sc += 1.0; /* verdeckt */
         if (ally_near(c, p, 45.0)) sc -= 0.5;
         if (sc > best) { best = sc; s->goal = p; }
     }
@@ -802,20 +945,42 @@ static int team_fallback(bot_ctx *c, bot_vec3 *out)
     return found;
 }
 
+/* Rueckzug ins Freie: weg vom Ziel; W804 mit Bedrohungsbild weg vom Schwerpunkt der Bedrohung (nach dps gewichtet) */
+static double retreat_yaw(const bot_ctx *c)
+{
+    if (c->thr.valid && (c->thr.ax != 0.0 || c->thr.az != 0.0)) return bot_atan2(c->thr.ax, c->thr.az);
+    return bearing(c->tpos, c->own->pos);
+}
+
+static void tactic_decide(bot_ctx *c);
+
 void bot_tactic_update(bot_ctx *c)
+{
+    bot_state *s = c->s;
+    fill_target(c);
+    /* W731: ein neuer Befehl (bzw. das Ende der Zuordnung) wirkt sofort, nicht erst im naechsten Takt */
+    if (c->tick < s->next_tactic && c->has_target == (s->target >= 0) && s->ord_seen == s->ord_tick) return;
+    s->ord_seen = s->ord_tick;
+    s->next_tactic = (int)c->tick + TACTIC_TICKS;
+    s->leash = 1.0;
+    bot_team_update(c); /* W691 */
+    bot_threat_update(c); /* W804: Bedrohungsbild (nur Wahrgenommenes) */
+    select_target(c);
+    bot_comm_target(c); /* W731: ATTACK - Ziel des Fuehrers */
+    fill_target(c);
+    s->goal_face = 99.0;
+    tactic_decide(c);
+    bot_comm_post(c); /* W731: Befehl legt die Bewegung fest (Formation, Auffaechern, Rueckweg) */
+    bot_sit_count(c); /* W804: Messung (nur Zaehler) */
+    if (s->measure) bot_pos_count(c); /* W807: Messung Stellung (nur Zaehler) - W813: nur im Labor (s->measure), im Spiel ohne Kosten */
+}
+
+static void tactic_decide(bot_ctx *c)
 {
     bot_state *s = c->s;
     const bot_profile *p = &s->prof;
     double rmin = 0.0, rmax = 0.0, reff = 0.0, hpf = hp_frac(c);
-    int direct, arty, snipe, n_seen, under_fire;
-    fill_target(c);
-    if (c->tick < s->next_tactic && c->has_target == (s->target >= 0)) return;
-    s->next_tactic = (int)c->tick + TACTIC_TICKS;
-    s->leash = 1.0;
-    bot_team_update(c); /* W691 */
-    select_target(c);
-    fill_target(c);
-    s->goal_face = 99.0;
+    int direct, arty, snipe, n_seen, under_fire, lp, sr;
     if (!c->has_target) { s->flank_hold = 0; no_target_goal(c); return; }
     direct = has_weapon(c, 0, 0, 0, 0, 0);
     arty = has_weapon(c, 1, 0, &rmin, &rmax, &reff);
@@ -835,7 +1000,7 @@ void bot_tactic_update(bot_ctx *c)
         s->intent = BOT_INT_RETREAT;
         /* W723: hinter die Gruppe bzw. in Deckung statt 500 m geradeaus ins Freie (mit dem Ruecken zum Ziel) */
         if (p->model >= 1 && ((c->team.valid && team_fallback(c, &s->goal)) || find_cover(c, &s->goal))) { s->ctr.ret_cover++; return; }
-        s->goal = polar(c->own->pos, bearing(c->tpos, c->own->pos), 500.0);
+        s->goal = polar(c->own->pos, retreat_yaw(c), 500.0);
         s->ctr.ret_open++;
         return;
     }
@@ -844,10 +1009,15 @@ void bot_tactic_update(bot_ctx *c)
      * Gefecht; die Angst im Gefechtsmodell (1 - LP) haelt sie weiter auf Abstand. */
     under_fire = c->t_firing_at_me || ((c->w->valid & BOT_W_OWN_LOCKED_BY) && c->own->locked_by) ||
                  ((c->w->valid & BOT_W_OWN_HP) && c->own->hp_max > 0.0 && s->hp_hist[3] - s->hp_hist[0] > 0.02 * c->own->hp_max);
-    if (hpf < p->retreat_hp * AT_PRIOR[c->me->archetype].retreat && p->model >= 1 && under_fire)
+    /* W804 Rueckzug nach Lage (Profil w_sit, bot_threat_retreat): Kampfbilanz verloren -> zurueck, auch bei hohen LP; gewonnen -> LP-Rueckzug halten
+     * (laufender Rueckzug endet) */
+    lp = hpf < p->retreat_hp * AT_PRIOR[c->me->archetype].retreat && p->model >= 1 && under_fire;
+    sr = bot_threat_retreat(c, lp, p->model >= 1 && under_fire);
+    if (sr < 0 && c->tick < s->retreat_until) s->retreat_until = (int)c->tick;
+    if ((lp && sr >= 0) || sr > 0)
         s->retreat_until = (int)c->tick + 300;
     /* W723 schlechte Lage ausser LP (mit Stellungsguete): Ueberzahl oder Munition knapp - 15 s zurueck zur Gruppe bzw. in Deckung */
-    else if (p->model >= 1 && p->w_pos > 0.0 && (p->feat & BOT_F_RETREAT) && under_fire && c->tick >= s->retreat_until) {
+    else if (sr == 0 && p->model >= 1 && p->w_pos > 0.0 && (p->feat & BOT_F_RETREAT) && under_fire && c->tick >= s->retreat_until) {
         int why = bad_spot(c, n_seen >= 0 ? n_seen : seen_by(c, c->own->pos, -1));
         if (why) {
             s->retreat_until = (int)c->tick + 300;
@@ -857,8 +1027,12 @@ void bot_tactic_update(bot_ctx *c)
     }
     if (c->tick < s->retreat_until && p->model >= 1) {
         s->intent = BOT_INT_RETREAT;
-        if ((c->team.valid && team_fallback(c, &s->goal)) || find_cover(c, &s->goal)) { s->ctr.ret_cover++; return; } /* W691: hinter die Gruppe */
-        s->goal = polar(c->own->pos, bearing(c->tpos, c->own->pos), 500.0);
+        /* W804: Lage-Rueckzug zuerst in Deckung vor allen Gegnern im Bild (find_cover mit Sicht der Bedrohung), dann hinter die Gruppe - der Punkt hinter
+         * einem Verbuendeten liegt oft im Blick derselben Gegner */
+        if (s->sit_lage && c->thr.valid) {
+            if (find_cover(c, &s->goal) || (c->team.valid && team_fallback(c, &s->goal))) { s->ctr.ret_cover++; return; }
+        } else if ((c->team.valid && team_fallback(c, &s->goal)) || find_cover(c, &s->goal)) { s->ctr.ret_cover++; return; } /* W691: hinter die Gruppe */
+        s->goal = polar(c->own->pos, retreat_yaw(c), 500.0);
         s->ctr.ret_open++;
         return;
     }
@@ -886,7 +1060,7 @@ void bot_tactic_update(bot_ctx *c)
         bot_wslot rs[BOT_WSLOTS];
         double out, in;
         bot_ready_slots(c, rs); /* W717 */
-        out = bot_dmg_rate(c->m, c->me, rs, BOT_WSLOTS, c->tcaps, c->tdist, 5.0, p->lead, c->t_seen);
+        out = bot_dmg_rate_u(c->m, c->me, rs, BOT_WSLOTS, c->tcaps, c->tdist, 5.0, p->lead, c->t_seen, bot_area_use(p));
         in = enemy_dmg(c, s->target, c->tdist, c->speed);
         if (out / bmax(c->t_hp_est, 1.0) < 0.5 * in / bmax(c->me->hp * hpf, 1.0) && find_cover(c, &s->goal)) {
             s->intent = BOT_INT_COVER;
@@ -908,12 +1082,14 @@ static void steer_orbit(bot_ctx *c, double phi, double r)
     if (d > 1.8 * r) {
         bot_vec3 entry = polar(c->tpos, c->tyaw + side * (c->tcaps->arm_range + 0.5), r);
         bot_nav_steer(c, entry, c->me->v_max, 10.0);
+        c->mv_kind = BOT_MV_ORBIT; /* W806 Kennzahl */
         if (!s->unstuck_phase && !c->fine) c->want_speed = c->me->v_max; /* W663: Befreiung/Feinplaner nicht ueberstimmen */
         return;
     }
     corr = bclamp(1.5 * (d - r) / r, -0.8, 0.8);
     h = theta + side * (BOT_PI / 2.0 + corr);
     bot_nav_steer(c, polar(c->own->pos, h, 60.0), c->me->v_max, 5.0);
+    c->mv_kind = BOT_MV_ORBIT; /* W806 Kennzahl */
     /* W663: die Kreisbahn setzte Vollgas auch waehrend der Befreiung (rueckwaerts / langsam aus dem Wasser) - Lauf I10M2:
      * leichter VT 300 s im Fluss im 3. Gang statt im 1. */
     if (!s->unstuck_phase && !c->fine) c->want_speed = c->me->v_max;
@@ -977,6 +1153,7 @@ static int combat_weave(bot_ctx *c)
     c->want_heading = h;
     c->want_speed = s->weave_dir > 0 ? (ACETAC(p) ? 0.55 : 0.45) * c->me->v_max : -0.25 * c->me->v_max;
     c->want_face = 99.0;
+    c->mv_kind = BOT_MV_WEAVE; /* W806 Kennzahl */
     s->ctr.weave++;
     s->ctr.weave_flank += s->weave_flank ? 1u : 0u;
     return 1;
@@ -992,9 +1169,16 @@ static void face_in_contact(bot_ctx *c)
 {
     bot_state *s = c->s;
     double hm = c->want_heading, vr = -c->m->vm.gear_speed[0] * c->me->v_max, rb = fabs(bot_wrap(c->own->hull_yaw - hm - BOT_PI));
+    double vw = c->want_speed;
     int k, in_range = s->intent == BOT_INT_SNIPE;
-    if (!c->has_target || !c->t_seen || s->prof.model < 1 || s->unstuck_phase || c->fine || c->dodge || c->want_speed < 1.0 || vr < 1.0) return;
-    if (s->intent == BOT_INT_RETREAT || dist2d(c->own->pos, s->goal) > 300.0) return;
+    /* W806: verlangt der Kurs eine Wende im Stand (bot_nav.c corner_cap: mehr als 90 Grad -> Fahrwunsch 0, Ausrichten), zaehlt der Fahrwunsch der
+     * Navigation - vorher stieg die Regel hier aus (Fahrwunsch 0), und genau dann waere rueckwaerts schneller (Gefecht Spiel: rueckwaerts 0 % der
+     * Gefechts-Ticks, Navigationsgrund "Kurve" 24-29 % beim Stellungswechsel; eine Wende um 150 Grad dauert bei 0,2 rad/s 13 s) */
+    /* Stufe: Ass/Godlike (Gefechtsmodell 2); der Veteran bleibt wie bisher (Turnier w1 mit Veteran: Ass-Veteran Abschussanteil 58 -> 50 %,
+     * der Veteran fuhr 4 % der Gefechts-Ticks rueckwaerts, Ass/Godlike 1 %) */
+    if ((s->prof.feat & BOT_F_REVSTAND) && s->prof.model >= 2 && vw < 1.0 && c->nav_why == BOT_NW_CORNER && c->want_face < 9.0) vw = c->nav_v;
+    if (!c->has_target || !c->t_seen || s->prof.model < 1 || s->unstuck_phase || c->fine || c->dodge || vw < 1.0 || vr < 1.0) return;
+    if (s->intent == BOT_INT_RETREAT || s->intent == BOT_INT_FOLLOW || dist2d(c->own->pos, s->goal) > 300.0) return; /* W731: Formation haelt Schritt */
     { /* setzt das Ziel nach (Annaeherung > halbe Rueckwaertsfahrt), zaehlt Abstand halten mehr als der Arm (Kiting, S11) */
         double dx = c->own->pos.x - c->tpos.x, dz = c->own->pos.z - c->tpos.z, dd = bmax(bot_hypot2(dx, dz), 1.0);
         if ((c->tvel.x * dx + c->tvel.z * dz) / dd > 0.5 * vr) return;
@@ -1012,7 +1196,9 @@ static void face_in_contact(bot_ctx *c)
     }
     if (!in_range) return;
     c->want_heading = bot_wrap(hm + BOT_PI);
-    c->want_speed = -bmin(c->want_speed, vr);
+    c->want_speed = -bmin(vw, vr);
+    c->want_face = 99.0; /* W806: nicht mehr im Stand ausrichten */
+    c->mv_kind = BOT_MV_REV; /* W806 Kennzahl */
     s->ctr.face_rev++;
 }
 
@@ -1063,6 +1249,9 @@ void bot_tactic_move(bot_ctx *c)
         break;
     case BOT_INT_BASE: /* W663: liegt die Mitte in einem Gebaeude, kuerzt bot_nav_steer die Ankunft (Raster) */
         bot_nav_steer(c, s->goal, speed, 20.0);
+        break;
+    case BOT_INT_FOLLOW: /* W731: Befehl eines Fuehrers */
+        bot_comm_move(c);
         break;
     default:
         /* W691: Vorruecken (Veteran+) mit voller Fahrt - den Kampf suchen; Zusammenhalt nimmt beim Spitzenreiter Tempo heraus */
@@ -1122,6 +1311,7 @@ void bot_respawn_track(bot_ctx *c)
     if (!(w->valid & BOT_W_OWN_POS)) return;
     if (c->tick - s->last_tick > BOT_LIFE_GAP) { /* neues Leben */
         double bd = BOT_RSP_BASE_R;
+        if (s->last_tick > -100000) { s->ctr.mar_dead_sum += (uint32_t)(c->tick - s->last_tick); s->ctr.mar_dead_n++; } /* W732 Kennzahl */
         s->life_t0 = (int)c->tick;
         s->life_pos = c->own->pos;
         s->life_base = -1;
@@ -1148,6 +1338,7 @@ void bot_respawn_track(bot_ctx *c)
     if (!s->life_dead && (w->valid & BOT_W_OWN_WRECK) && w->own.wreck) { /* zerstoert: frueh und nah an der Ausrueck-Basis? */
         bot_vec3 ref = s->life_pos;
         s->life_dead = 1;
+        bot_sit_death(c); /* W804: Messung (nur Zaehler) */
         for (i = 0; s->life_base >= 0 && i < w->n_bases && i < BOT_MAX_BASES; i++)
             if (w->base[i].gi == s->life_base) ref = w->base[i].pos;
         if (c->tick - s->life_t0 <= (int64_t)(BOT_RSP_EARLY_S / BOT_TICK_S) && dist2d(c->own->pos, ref) <= BOT_RSP_EARLY_M) {

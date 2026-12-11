@@ -24,11 +24,11 @@ static void s44_godlike_lobby(void)
     CHECK(strcmp(P(BOT_PROFILE_GODLIKE)->name, "Godlike") == 0 && strcmp(P(BOT_PROFILE_REF)->name, "Reference") == 0 &&
               BOT_PROFILE_LOBBY_N == LBR_SK_N && P(BOT_PROFILE_COUNT) == 0,
           "S44 Profile: 3 = Godlike, 4 = Referenz, Lobby-Stufen = Bot-Liste");
-    /* Godlike: alle Faehigkeiten am Maximum der Stufen */
+    /* Godlike: keine Faehigkeit unter dem Ass (W738: Seitenschritt-Reserve 2,5 m wie das Ass - 1,5 m kostete im Spiel Treffer, LOC_BOT_AI §30) */
     CHECK(P(3)->reaction_s <= P(2)->reaction_s && P(3)->aim_spread <= P(2)->aim_spread && P(3)->evade_reaction_s <= P(2)->evade_reaction_s &&
               P(3)->lead >= P(2)->lead && P(3)->arm_track >= P(2)->arm_track && P(3)->w_team >= P(2)->w_team &&
-              P(3)->dodge_margin < P(2)->dodge_margin && P(3)->jitter == 0.0 && P(3)->model >= 2,
-          "S44 Godlike: Reaktion, Zielen, Vorhalt, Arm, Team, Dodge-Reserve am Maximum");
+              P(3)->dodge_margin <= P(2)->dodge_margin && P(3)->jitter == 0.0 && P(3)->model >= 2,
+          "S44 Godlike: Reaktion, Zielen, Vorhalt, Arm, Team, Dodge-Reserve mindestens wie das Ass");
 }
 
 /* ------------------------------------------------------------------ S45: Liga 1 gegen 1 mit Godlike */
@@ -59,8 +59,10 @@ static void s45_godlike_league(void)
         }
     printf("  S45 Liga Godlike: gegen Ass %d:%d, gegen Veteran %d:%d (12 Gefechte, 3 VT-Typen, Seiten getauscht)\n", wins[0][0], wins[0][1],
            wins[1][0], wins[1][1]);
-    CHECK(wins[0][0] >= wins[0][1] && wins[1][0] > wins[1][1], "S45 Godlike >= Ass (%d:%d) und > Veteran (%d:%d)", wins[0][0], wins[0][1],
-          wins[1][0], wins[1][1]);
+    /* W738: Stufenabstaende misst das Spiel-Turnier (LOC_BOT_AI §30). Die Ersatzwelt belohnte die alten Godlike-Ausweichwerte (hier 9:3 gegen das
+     * Ass), im Spiel verlor dieses Godlike 3:9; im Einzelduell der Ersatzwelt hier nur: nicht klar schwaecher als das Ass, staerker als der Veteran */
+    CHECK(wins[0][0] * 3 >= wins[0][0] + wins[0][1] && wins[1][0] > wins[1][1], "S45 Godlike nicht klar unter Ass (%d:%d) und > Veteran (%d:%d)",
+          wins[0][0], wins[0][1], wins[1][0], wins[1][1]);
     free(m);
 }
 
@@ -114,7 +116,7 @@ static void s46_lean_dodge(void)
 }
 
 /* ------------------------------------------------------------------ S47: Trupp 3 gegen 3, Teamtaktik an/aus */
-static void squad_run(sim_world *w, int team0, int team1, int prof, const int *ty, int maxt)
+static void squad_run(sim_world *w, int team0, int team1, int prof, const int *ty, int maxt, uint32_t clear_feat)
 {
     int i, t;
     for (i = 0; i < 3; i++) {
@@ -124,6 +126,8 @@ static void squad_run(sim_world *w, int team0, int team1, int prof, const int *t
         sim_loadout(w, 5 + i, SW_CANNON, SW_MG, SW_MISSILE, -1);
         if (!team0) w->bot[i].prof.feat &= ~BOT_F_TEAM;
         if (!team1) w->bot[5 + i].prof.feat &= ~BOT_F_TEAM;
+        w->bot[i].prof.feat &= ~clear_feat;
+        w->bot[5 + i].prof.feat &= ~clear_feat;
     }
     for (t = 0; t < maxt; t++) {
         int a0 = 0, a1 = 0;
@@ -146,7 +150,12 @@ static void s47_squad(void)
     for (seed = 0; seed < nseed; seed++) {
         sim_world *w = new_world(m, 4700u + seed, 600.0);
         int on_side = seed & 1, a_on = 0, a_off = 0;
-        squad_run(w, on_side == 0, on_side == 1, BOT_PROFILE_ACE, TY[seed % 3], 20 * 240);
+        /* W732: Wegschneiden (BOT_F_PATHCUT) auf beiden Seiten aus - der Fall misst die Teamtaktik allein. Die gerade Anfahrt verteilt auch ohne
+         * Teamtaktik die Gruppe breiter (gemessen mit Schneiden: 66:42 Siege, Kreuzfeuer 18 % / 16 %; ohne: 74:28, 18 % / 13 %) */
+        /* W804: Lagebewusstsein (BOT_F_SIT) ebenfalls auf beiden Seiten aus - der Lage-Rueckzug des fokussierten Gegners und die Wertwahl der Seite
+         * ohne Teamtaktik vermischen sonst zwei Bausteine (mit beiden Seiten an: 45:66; Teamtaktik mit Lage gegen ohne misst S69) */
+        /* W810: Kampfentfernung (BOT_F_RANGE) ebenso auf beiden Seiten aus - mit ihr 56:44 Siege, Kreuzfeuer 20 % / 16 % (Wirkung S75) */
+        squad_run(w, on_side == 0, on_side == 1, BOT_PROFILE_ACE, TY[seed % 3], 20 * 240, BOT_F_PATHCUT | BOT_F_SIT | BOT_F_RANGE);
         for (i = 0; i < 3; i++) {
             int pon = on_side ? 5 + i : i, poff = on_side ? i : 5 + i;
             a_on += w->vt[pon].alive;
@@ -192,6 +201,7 @@ static void s48_fallback(void)
         for (i = 0; i < 2; i++) {
             sim_loadout(w, i, SW_CANNON, SW_MG, -1, -1);
             if (!run) w->bot[i].prof.feat &= ~BOT_F_TEAM;
+            w->bot[i].prof.feat &= ~BOT_F_RANGE; /* W810: Teamrueckzug allein - mit Kampfentfernung lag das Rueckzugsziel auch ohne Team oft beim Verbuendeten */
         }
         sim_loadout(w, 5, SW_CANNON, -1, -1, -1);
         w->vt[5].slot[0].reserve = 99;

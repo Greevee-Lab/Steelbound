@@ -37,6 +37,18 @@ int loccamp_frame(const uint8_t *b, int n)
     return (int)(4u + len);
 }
 
+int loccamp_user_side(const uint8_t *f, int n)
+{
+    unsigned len, cmd;
+    if (!f || n < 5) return LOCCAMP_SIDE_SKIP;
+    len = (unsigned)f[0] | ((unsigned)f[1] << 8);
+    cmd = (unsigned)f[2] | ((unsigned)f[3] << 8);
+    if (cmd != LOCCAMP_CMD_USERINFO || len < 1u || (unsigned)n < 4u + len) return LOCCAMP_SIDE_SKIP;
+    if (f[4] != 0) return -1;             /* 1 nicht gelistet, 2 gesperrt, ... */
+    if (len < 18u) return LOCCAMP_SIDE_SKIP; /* Status 0 ohne Name + Lager: kaputt */
+    return f[4 + 17] >= 1 && f[4 + 17] <= 3 ? (int)f[4 + 17] : 0;
+}
+
 static int b64v(char c)
 {
     if (c >= 'A' && c <= 'Z') return c - 'A';

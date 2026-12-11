@@ -283,6 +283,7 @@ static uint8_t s_lv_first[14];
 static int s_lv_have, s_lv_r, s_lv_pre, s_lv_blk_v, s_lv_blk_a;
 static int s_ls_same;           /* W613: Ruhepunkt ohne neuen Tick (Stau-Bild) - nichts neu veroeffentlichen */
 static unsigned s_ls_same_n;    /* Stau-Bilder je 10 s */
+static unsigned s_play_n;       /* W761: Ruhepunkte in der Wiedergabe (Spielmodus 2) ohne Vorgriff je 10 s */
 static unsigned s_ls_multi;     /* Ticks mit mehreren neuen Saetzen, geglaettet */
 static u32 s_lv_tick;
 static double s_ls_vsum, s_ls_vmax, s_ls_asum, s_ls_amax, s_ls_cmax, s_ls_emax;
@@ -332,18 +333,19 @@ static void la_ls_stat(void)
     unsigned now = GetTickCount();
     if (!s_ls_t0) s_ls_t0 = now;
     if (now - s_ls_t0 < 10000u) return;
-    if (s_ls_n) {
+    if (s_ls_n || s_play_n) {
         const double dg = 180.0 / LA_PI;
         HLOG_I("LOCLSIL: Ruhepunkte=%u Vorgriff=%u Saetze mittel %.2f max %u | Anzeige-Simulation Sicht mittel %.3f max %.3f Grad, "
                "Arm mittel %.3f max %.3f Grad | Nachfuehren: geprueft=%u Abweichungen=%u (max %.3f Grad), Versatz max %.3f Grad | "
                "aus: Sonderpfad=%u Platz=%u Ring=%u Schritt=%u Rest=%u | Tick-Pruefung=%u Abweichung Sicht/Arm=%u/%u "
-               "eingefroren Sicht/Arm=%u/%u Stau-Bilder=%u Mehrschritt geglaettet=%u",
+               "eingefroren Sicht/Arm=%u/%u Stau-Bilder=%u Mehrschritt geglaettet=%u | Wiedergabe ohne Vorgriff=%u",
                s_ls_n, s_ls_ok, s_ls_ok ? (double)s_ls_nsum / s_ls_ok : 0.0, s_ls_nmax,
                s_ls_ok ? s_ls_vsum / s_ls_ok * dg : 0.0, s_ls_vmax * dg, s_ls_ok ? s_ls_asum / s_ls_ok * dg : 0.0,
                s_ls_amax * dg, s_ls_chk, s_ls_corr, s_ls_cmax * dg, s_ls_emax * dg, s_ls_off[1], s_ls_off[2],
                s_ls_off[4] + s_ls_off[5] + s_ls_off[6], s_ls_off[3], s_ls_off[7], s_ls_val, s_ls_mis_v, s_ls_mis_a,
-               s_ls_frz_v, s_ls_frz_a, s_ls_same_n, s_ls_multi);
+               s_ls_frz_v, s_ls_frz_a, s_ls_same_n, s_ls_multi, s_play_n);
     }
+    s_play_n = 0;
     s_ls_val = s_ls_mis_v = s_ls_mis_a = s_ls_frz_v = s_ls_frz_a = s_ls_same_n = s_ls_multi = 0;
     s_ls_n = s_ls_ok = s_ls_nsum = s_ls_nmax = s_ls_corr = s_ls_chk = 0;
     memset(s_ls_off, 0, sizeof s_ls_off);
@@ -488,11 +490,13 @@ static void la_predict(const void *rbc, int ls)
     loc_aim_pub_t v;
     la_state_t s0, s;
     uint8_t pend[16][RBI_IN];
-    u32 pl = 0;
-    int n = 0, i;
+    u32 pl = 0, mode = 0;
+    int n = 0, i, own;
     memset(&v, 0, sizeof v);
     v.gframe = hooks_frame_count();
-    if (rbc && la_read(&s0, &pl) && la_can(&s0)) {
+    __try { mode = *(volatile const u32 *)(uintptr_t)LA_GAME_MODE; } __except (EXCEPTION_EXECUTE_HANDLER) { mode = 0; }
+    own = la_mode_predicts(mode); /* W761 (#240): Wiedergabe -> kein Vorgriff, leere Veroeffentlichung (v.ok = 0) */
+    if (own && rbc && la_read(&s0, &pl) && la_can(&s0)) {
         n = rbi_own_pending((const rbi_t *)rbc, pend, 16);
         s = s0;
         v.ok = 1;
@@ -518,11 +522,12 @@ static void la_predict(const void *rbc, int ls)
         }
         v.ys = (float)s0.ys; v.ps = (float)s0.ps; v.ax = (float)s0.ax; v.ay = (float)s0.ay;
         v.yt = (float)s0.yt; v.pt = (float)s0.pt;
-    } else if (!rbc && ls && la_ls_on()) { /* W613: Lockstep-Mission - Vorgriff aus dem eigenen Ring */
+    } else if (own && !rbc && ls && la_ls_on()) { /* W613: Lockstep-Mission - Vorgriff aus dem eigenen Ring */
         la_ls_predict(&v);
         if (s_ls_same) return; /* W613: Stau-Bild - alte Veroeffentlichung gilt weiter */
     }
-    if (rbc || !ls) { /* W613: Rollback bzw. Aushandlung - kein Vorgriff aus dem Ring */
+    if (rbc || !ls || !own) { /* W613: Rollback bzw. Aushandlung, W761: Wiedergabe - kein Vorgriff aus dem Ring */
+        if (!own) { s_play_n++; la_ls_stat(); }
         s_ls_same = 0;
         if (s_lsil.have_prev) { lsil_reset(&s_lsil); s_ls_wprev = -1; s_lv_have = 0; }
         InterlockedExchange(&s_ls_hud_on, 0);

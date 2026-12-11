@@ -309,9 +309,59 @@ static void tl_stream_read(loctun *t, tstream *st)
     if (st->used) tl_stream_flush(t, st);
 }
 
+/* W751 PUNCH-DIAG: PING2 an jedes Relay (3 Versuche, 300 ms Abstand), die Antworten nennen unsere Zuordnung je Relay;
+ * nach allen Antworten bzw. 2 s die NAT-Klasse ableiten (loc_natclass.c). Relays ohne PING2 (aeltere Dienste)
+ * antworten nicht - dann weniger Beobachtungen, im Zweifel "unk". Nur die Klasse wird gemeldet/geloggt. */
+static void tl_nat_probe(loctun *t, double now)
+{
+    uint32_t ip[TUN_MAX_RELAYS], rip[TUN_MAX_RELAYS], own = 0;
+    uint16_t port[TUN_MAX_RELAYS];
+    int i, n = 0, wait = 0, cls;
+    struct sockaddr_in me;
+    int l = sizeof me;
+    if (t->nat_done || t->nrelays == 0 || !t->my_cid) return;
+    for (i = 0; i < t->nrelays; i++) {
+        trelay *r = &t->relays[i];
+        if (!r->resolved || r->map_ok) continue;
+        if (r->m2_n < 3 && now - t->relays_start >= r->m2_n * 300.0) {
+            uint8_t p[19];
+            if (r->m2_n == 0) locnet_random(r->nonce2, 8);
+            memcpy(p, "SBN1", 4);
+            p[4] = SN_PING2;
+            memcpy(p + 5, r->nonce2, 8);
+            memset(p + 13, 0, 6);
+            tl_sendto(t, &r->addr, p, sizeof p);
+            r->m2_n++;
+        }
+        wait = 1;
+    }
+    if (wait && now - t->relays_start < 2000.0) return;
+    t->nat_done = 1;
+    for (i = 0; i < t->nrelays && n < TUN_MAX_RELAYS; i++) {
+        const trelay *r = &t->relays[i];
+        if (!r->map_ok) continue;
+        ip[n] = r->map_ip;
+        port[n] = r->map_port;
+        rip[n] = r->addr.sin_addr.s_addr;
+        n++;
+    }
+    if (getsockname(t->us, (struct sockaddr *)&me, &l) == 0) own = me.sin_addr.s_addr;
+    if (own == INADDR_ANY) {
+        struct sockaddr_in la;
+        int ll = sizeof la;
+        if (t->lb_s != INVALID_SOCKET && getsockname(t->lb_s, (struct sockaddr *)&la, &ll) == 0) own = la.sin_addr.s_addr;
+    }
+    cls = loctun_nat_classify(ip, port, rip, n, own, t->uport);
+    InterlockedExchange(&t->nat_class, cls);
+    tl_logf(t, "LOCNAT: NAT-Klasse %s (%d Beobachtungen, %d Relays)", loctun_nat_name(cls), n,
+            t->nrelays); /* W751: nur Klasse und Zahlen, nie Adressen/Ports */
+    if (t->relays_done && t->lb_state != LB_OFF) lb_report(t); /* Pings schon gemeldet: Klasse nachreichen */
+}
+
 static void tl_relay_pings(loctun *t, double now)
 {
     int i, all = 1;
+    tl_nat_probe(t, now); /* W751 */
     if (t->relays_done || t->nrelays == 0 || !t->my_cid) {
         if (t->nrelays == 0 && t->my_cid && !t->relays_done) t->relays_done = 1;
         return;
@@ -381,6 +431,107 @@ static void tl_route_summary(loctun *t, tlink *L, double now, char *b, int cap)
         if (r < 0) break;
         o += r;
     }
+}
+
+/* Ein Datagramm in die Warteschlange der Verbindung L (unter t->cs). 0 = Warteschlange voll (verworfen). */
+static int tl_dq_put(loctun *t, tlink *L, uint16_t src, uint16_t dst, const char *buf, int len)
+{
+    int k, slot = -1;
+    for (k = 0; k < TUN_DQ; k++) {
+        if (!L->dq[k].used) { slot = k; break; }
+    }
+    if (slot < 0) {
+        InterlockedIncrement(&t->st.dg_drop);
+        return 0;
+    }
+    L->dq[slot].used = 1;
+    L->dq[slot].id = L->dg_next++;
+    L->dq[slot].src = src;
+    L->dq[slot].dst = dst;
+    L->dq[slot].len = (uint16_t)len;
+    L->dq[slot].tx = 0;
+    memcpy(L->dq[slot].data, buf, (size_t)len);
+#if LOCTUN_FUZZ
+    if (t->fz_on) tl_fuzz_dgram(t, L->dq[slot].data, len); /* W335 TEST */
+#endif
+    InterlockedIncrement(&L->s_dgtx);
+    InterlockedIncrement(&t->st.dg_tx);
+    return 1;
+}
+
+/* W788 NET-PANEL-PILOTS: Grund des aktiven Wegs (LNP_W_*), nur aus dem eigenen Zustand der Verbindung - dieselben
+ * Merkmale wie "pf" im link_report (W521/W751), dazu "Relay schneller" (Wegwahl W395) und "Versuch laeuft". */
+static int tl_route_why(const loctun *t, const tlink *L)
+{
+    if (!L->up || L->path == 0) return LNP_W_NONE;
+    if (L->path == 1) return t->lan ? LNP_W_LAN : L->late_direct ? LNP_W_DIRECT_LATE : LNP_W_DIRECT;
+    if (L->direct_ok) return LNP_W_RELAY_FASTER;
+    if (t->c.nodirect) return LNP_W_RELAY_OFF;
+    if (L->ncand == 0) return LNP_W_RELAY_NOCAND;
+    if (!L->punch_failed_once) return LNP_W_RELAY_TRYING;
+    return L->seen_any ? LNP_W_RELAY_ONEWAY : LNP_W_RELAY_SILENT;
+}
+
+/* W788: Messwerte der Verbindung L fuer Anzeige und Paar-Info (nur Zahlen und Codes) */
+static void tl_link_info(const loctun *t, const tlink *L, double now, lnp_link *o)
+{
+    int on = L->up && L->srtt > 0.0;
+    o->path = L->up ? L->path : 0;
+    o->why = tl_route_why(t, L);
+    o->rtt = on ? (int)(L->srtt + 0.5) : -1;
+    o->jit = on ? (int)(L->rttvar + 0.5) : -1;
+    o->loss_pm = L->loss_in > L->loss_peer ? L->loss_in : L->loss_peer;
+    o->outs = (int)L->out_n;
+    o->since_out_ms = L->out_last > 0.0 ? (now - L->out_last > 3600000.0 ? 3600000 : (int)(now - L->out_last)) : -1;
+}
+
+/* W788: eigene Verbindungen zu den anderen Mitspielern an L melden (alle TL_PI_MS, nur mit mindestens einer weiteren
+ * Verbindung - zu zweit kennt der Empfaenger die einzige Verbindung selbst). Kennung = vip des anderen Piloten. */
+static void tl_pi_send(loctun *t, tlink *L, double now)
+{
+    lnp_wire_ent e[LNP_MAXQ];
+    uint8_t b[4 + LNP_WIRE_MAX];
+    int i, n = 0, len;
+    L->pi_tx = now;
+    for (i = 0; i < TUN_MAX_LINKS && n < LNP_MAXQ; i++) {
+        const tlink *o = &t->links[i];
+        if (o == L || !o->used || !o->up || !lnp_id_ok(o->vip)) continue;
+        e[n].id = o->vip;
+        tl_link_info(t, o, now, &e[n].l);
+        n++;
+    }
+    if (!n) return;
+    memcpy(b, TL_PI_MAGIC, 4);
+    len = lnp_wire_pack(b + 4, (int)sizeof b - 4, (int)t->nat_class, e, n);
+    if (len > 0) tl_dq_put(t, L, (uint16_t)TL_PI_GP, (uint16_t)TL_PI_GP, (const char *)b, 4 + len);
+}
+
+/* W788: Paar-Info von L annehmen (Transport-Thread, unter t->cs; aus tl_deliver_dg). Bremse, Kennung "SBPI", Format und
+ * Grenzen (lnp_wire_parse); jede Abweichung verwirft die ganze Nachricht (Zaehler bad, eine Logzeile je Verbindung). */
+void tl_pi_rx(loctun *t, tlink *L, const uint8_t *d, int len)
+{
+    lnp_wire_ent e[LNP_MAXQ];
+    int n, nat = 0;
+    if (!t->c.pair_info) return;
+    if (!lguard_bucket_take(&L->b_app4, tl_now(t), 1.0, 4.0)) { /* erwartet 0,5/s */
+        InterlockedIncrement(&t->st.dg_drop);
+        return;
+    }
+    n = (len >= 4 && memcmp(d, TL_PI_MAGIC, 4) == 0) ? lnp_wire_parse(d + 4, len - 4, &nat, e, LNP_MAXQ) : LNP_PARSE_BAD;
+    if (n == LNP_PARSE_NEWER) return; /* spaetere Fassung: still ignorieren */
+    if (n < 0) {
+        InterlockedIncrement(&t->st.bad);
+        if (!(L->bad_logged & 16)) {
+            L->bad_logged |= 16;
+            tl_logf(t, "LOCPAIRS: c%u Paar-Info ungueltig (%d Byte) - verworfen", L->cid, len);
+        }
+        return;
+    }
+    if (L->pi_at <= 0.0) tl_logf(t, "LOCPAIRS: c%u meldet seine Verbindungen (%d, NAT-Klasse %s)", L->cid, n, loctun_nat_name(nat));
+    if (n > 0) memcpy(L->pi, e, sizeof e[0] * (size_t)n);
+    L->pi_n = n;
+    L->pi_nat = nat;
+    L->pi_at = tl_now(t);
 }
 
 /* Durchstich, Pings, HELLO, Relay-Bindung, Wegwahl, Lebenszeichen. */
@@ -540,11 +691,20 @@ static void tl_link_timers(loctun *t, tlink *L, double now)
         char b[192];
         /* W521: Zusatzfelder (aeltere Dienste ignorieren sie) - direkt: Adressfamilie, "late" = erst nach Relay;
          * Relay nach gescheitertem Durchstich: Art (oneway = Proben des Partners kamen an, silent = nichts) */
-        _snprintf_s(b, sizeof b, _TRUNCATE, "{\"t\":\"link_report\",\"peer\":%u,\"kind\":\"%s\",\"rtt_ms\":%.1f%s%s%s}",
-                    L->cid, L->path == 2 ? "relay" : "direct", L->srtt,
+        /* W751 PUNCH-DIAG: eigene NAT-Klasse ("nat"); Relay ohne Durchstich-Versuch: "pf" nocand (keine Adresse des
+         * Partners) bzw. off (eigene Einstellung direkt aus). Nur Klassen/Codes, keine Adressen. */
+        const char *pf = "";
+        if (L->path == 2 && !L->direct_ok) {
+            if (t->c.nodirect) pf = ",\"pf\":\"off\"";
+            else if (L->punch_failed_once && L->ncand == 0) pf = ",\"pf\":\"nocand\"";
+            else if (L->punch_failed_once) pf = L->seen_any ? ",\"pf\":\"oneway\"" : ",\"pf\":\"silent\"";
+        }
+        _snprintf_s(b, sizeof b, _TRUNCATE,
+                    "{\"t\":\"link_report\",\"peer\":%u,\"kind\":\"%s\",\"rtt_ms\":%.1f%s%s%s,\"nat\":\"%s\"}", L->cid,
+                    L->path == 2 ? "relay" : "direct", L->srtt,
                     L->path == 1 ? (tl_is_v6(&L->direct) ? ",\"fam\":\"v6\"" : ",\"fam\":\"v4\"") : "",
-                    L->path == 1 && L->late_direct ? ",\"late\":1" : "",
-                    L->path == 2 && L->punch_failed_once && !L->direct_ok ? (L->seen_any ? ",\"pf\":\"oneway\"" : ",\"pf\":\"silent\"") : "");
+                    L->path == 1 && L->late_direct ? ",\"late\":1" : "", pf,
+                    loctun_nat_name((int)t->nat_class));
         lb_send(t, b);
         L->rep_link = 0;
     }
@@ -553,6 +713,7 @@ static void tl_link_timers(loctun *t, tlink *L, double now)
     if (L->path != 0 && (!L->got_hello || !L->peer_got) && now - L->hello_last >= 200.0) tl_hello(t, L, now);
     /* Lebenszeichen und Stille */
     if (L->up) {
+        if (t->c.pair_info && now - L->pi_tx >= TL_PI_MS) tl_pi_send(t, L, now); /* W788: Paar-Info fuer das F3-Panel */
         if (now - L->last_tx >= 200.0) tl_build_send(t, L, now, 1);
         if (now - L->last_rx >= 15000.0 && !L->down_logged) {
             tl_logf(t, "LOCTUN: c%u seit 15 s still", L->cid);
@@ -765,6 +926,7 @@ void loctun_cfg_default(loctun_cfg *c)
     c->open_hold_ms = 3000; /* W409 */
     c->resume = 1;          /* W500 */
     c->ipv6 = 1;            /* W521 */
+    c->pair_info = 1;       /* W788 */
 }
 
 int loctun_available(void) { return 1; }
@@ -839,6 +1001,7 @@ loctun *loctun_start(const loctun_cfg *c, locnet *n, locnetsim *sim, loctun_log_
     t->rs_old_s = INVALID_SOCKET; /* W500 */
     t->lan_s = INVALID_SOCKET; /* W454 */
     t->us6 = INVALID_SOCKET;   /* W521 */
+    t->cp_side = t->cp_sent = -9; /* W790: noch keine Seite bekannt bzw. gesendet */
     QueryPerformanceFrequency(&f);
     t->qpf_ms = 1000.0 / (double)f.QuadPart;
     t->t0 = 0;
@@ -1133,7 +1296,7 @@ int loctun_dgram(loctun *t, uint32_t dst_vip, uint16_t src_gp, uint16_t dst_gp, 
     }
     for (i = 0; i < TUN_MAX_LINKS; i++) {
         tlink *L = &t->links[i];
-        int k, slot = -1;
+        int k;
         uint16_t dst = dst_gp;
         if (!L->used || !L->up) continue;
         if (dst_vip != INADDR_BROADCAST && L->vip != dst_vip) continue;
@@ -1142,26 +1305,7 @@ int loctun_dgram(loctun *t, uint32_t dst_vip, uint16_t src_gp, uint16_t dst_gp, 
                 if (L->dpx[k].local == dst) dst = L->dpx[k].gp;
             }
         }
-        for (k = 0; k < TUN_DQ; k++) {
-            if (!L->dq[k].used) { slot = k; break; }
-        }
-        if (slot < 0) {
-            InterlockedIncrement(&t->st.dg_drop);
-            continue;
-        }
-        L->dq[slot].used = 1;
-        L->dq[slot].id = L->dg_next++;
-        L->dq[slot].src = src_gp;
-        L->dq[slot].dst = dst;
-        L->dq[slot].len = (uint16_t)len;
-        L->dq[slot].tx = 0;
-        memcpy(L->dq[slot].data, buf, (size_t)len);
-#if LOCTUN_FUZZ
-        if (t->fz_on) tl_fuzz_dgram(t, L->dq[slot].data, len); /* W335 TEST */
-#endif
-        InterlockedIncrement(&L->s_dgtx);
-        InterlockedIncrement(&t->st.dg_tx);
-        sent++;
+        if (tl_dq_put(t, L, src_gp, dst, buf, len)) sent++; /* W788: gemeinsam mit der Paar-Info */
     }
     LeaveCriticalSection(&t->cs);
     if (sent) SetEvent(t->ev_app);
@@ -1389,6 +1533,11 @@ int loctun_link_direct(loctun *t, int idx, int *direct_ok, int *v6, int *late, i
     return r;
 }
 
+int loctun_nat_class(loctun *t) /* W751 */
+{
+    return t ? (int)InterlockedCompareExchange(&t->nat_class, 0, 0) : LOCNAT_UNK;
+}
+
 int loctun_has_v6(loctun *t)
 {
     int r;
@@ -1434,6 +1583,15 @@ int loctun_peer_hud_get(loctun *t, int idx, loctun_peer_hud *o) /* W374 F3-Overl
             double age = tl_now(t) - L->last_rx;
             o->rx_age_ms = age < 0.0 ? 0 : age > 3600000.0 ? 3600000 : (int)age;
         }
+        { /* W788: Grund des Wegs, Aussetzer dieser Verbindung im Match, NAT-Klasse aus seiner Paar-Info */
+            lnp_link li;
+            double now = tl_now(t);
+            tl_link_info(t, L, now, &li);
+            o->why = li.why;
+            o->out_n = L->out_n;
+            o->since_out_ms = li.since_out_ms;
+            o->nat = (L->pi_at > 0.0 && now - L->pi_at <= TL_PI_AGE_MS) ? L->pi_nat : LOCNAT_UNK;
+        }
         if (L->rt_on) {
             double now = tl_now(t);
             int s;
@@ -1453,6 +1611,35 @@ int loctun_peer_hud_get(loctun *t, int idx, loctun_peer_hud *o) /* W374 F3-Overl
     }
     LeaveCriticalSection(&t->cs);
     return r;
+}
+
+int loctun_pairs_get(loctun *t, loctun_pair *o, int cap) /* W788 */
+{
+    int i, k, n = 0;
+    double now;
+    if (!t || !o || cap <= 0) return 0;
+    EnterCriticalSection(&t->cs);
+    now = tl_now(t);
+    for (i = 0; i < TUN_MAX_LINKS && n < cap; i++) {
+        const tlink *L = &t->links[i];
+        if (!L->used || !L->up || L->pi_n <= 0 || L->pi_at <= 0.0 || now - L->pi_at > TL_PI_AGE_MS) continue;
+        for (k = 0; k < L->pi_n && n < cap; k++) {
+            const lnp_wire_ent *e = &L->pi[k];
+            if (e->id == t->n->self_ip || e->id == L->vip) continue; /* die Verbindung zu uns kennen wir selbst */
+            o[n].from = L->vip;
+            o[n].to = e->id;
+            o[n].path = e->l.path;
+            o[n].why = e->l.why;
+            o[n].rtt = e->l.rtt;
+            o[n].jit = e->l.jit;
+            o[n].loss_pm = e->l.loss_pm;
+            o[n].outs = e->l.outs;
+            o[n].since_out_ms = e->l.since_out_ms;
+            n++;
+        }
+    }
+    LeaveCriticalSection(&t->cs);
+    return n;
 }
 
 const loctun_stats *loctun_get_stats(loctun *t) { return &t->st; }

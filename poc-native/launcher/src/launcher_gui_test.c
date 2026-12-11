@@ -3,6 +3,18 @@
  * in launcher_gui_int.h. */
 #include "launcher_gui_int.h"
 #include "sb_screen.h" /* W546 (#138): Selbsttest Bildschirmwahl */
+
+gui_opts_t g_o_sim; /* W745: Umgebung aus der CLI (leer = echte Umgebung) */
+
+void gui_opts_test(gui_opts_t *o)
+{
+    memset(o, 0, sizeof *o);
+    o->force_dpi = g_o_sim.force_dpi;
+    strcpy_s(o->sim_mon, sizeof o->sim_mon, g_o_sim.sim_mon);
+    o->font_classic = g_o_sim.font_classic;
+    o->sim_work_w = g_o_sim.sim_work_w;
+    o->sim_work_h = g_o_sim.sim_work_h;
+}
 void gui_selftest(const char *client_override, int *pass, int *fail)
 {
     char tmp[1024], dir[1100], p[1300], err[1024];
@@ -132,7 +144,7 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
         launcher_settings_t a, b;
         int ok = 0;
         gui_opts_t o;
-        memset(&o, 0, sizeof o);
+        gui_opts_test(&o); /* W745 */
         static lr_env_t fe; /* W171: feste Umgebung (Monitor, Packs, VR ...) */
         o.shot = 5; /* Test: keine Meldungsfenster */
         g_o = o;
@@ -583,7 +595,7 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
         gui_opts_t o;
         int ok43 = 0, ok44 = 0, ok45 = 0, ok44b = 0;
         char why43[200] = "", why44[200] = "", why45[300] = "";
-        memset(&o, 0, sizeof o);
+        gui_opts_test(&o); /* W745 */
         o.shot = 5;
         g_o = o;
         if (gui_init(client_override) && gui_create(1)) {
@@ -835,7 +847,7 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
              why62[300] = "";
         char pkd[1100], pke[1100], q[1300], senv[1100];
         int had_env = u8_GetEnv("SB_PACKS_DIR", senv, sizeof senv) > 0;
-        memset(&o, 0, sizeof o);
+        gui_opts_test(&o); /* W745 */
         o.shot = 5;
         g_o = o;
         _snprintf_s(pkd, sizeof pkd, _TRUNCATE, "%sw172_gui_packs", tmp);
@@ -2181,6 +2193,8 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
             w601_music_gui_selftest(pass, fail); /* W601 BOOMBOX-OWN: Seite Music (Fall 74n) */
             w496_gui_selftest(pass, fail); /* W496 NET-TELEMETRY (Fall 77g) */
             w522_gui_selftest(pass, fail); /* W522 CRASH-TELEMETRY (Fall 77h) */
+            w757_gui_selftest(pass, fail); /* W757 REPORT-FLUSH (Fall 77j) */
+            w768_gui_selftest(pass, fail); /* W768 PERF-REPORT (Fall 77k) */
             acc_gui_selftest(pass, fail); /* W328 STEELNET-ACCOUNT (Fall 75/76) */
             accpage_gui_selftest(pass, fail); /* W399 LAUNCHER-ACCOUNT-PAGE (Fall 75b) */
             accux_gui_selftest(pass, fail);   /* W418 LAUNCHER-ACCOUNT-UX (Fall 75c) */
@@ -2216,6 +2230,11 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
             w676_gui_selftest(pass, fail); /* W676 MONQ-SHARP: Schalter Sharp monitor image (75a) */
             w683_gui_selftest(pass, fail); /* W683 GRAIN-CLOCK: Auswahl Grain timing (75f) */
             w687_gui_selftest(pass, fail); /* W687 NAV-GHOST: Leiste nach Verschieben pixelgleich (75g) */
+            w748_gui_selftest(pass, fail); /* W748 LINUX-SBC: Linux-Hilfe Original-Controller (75h) */
+            w755_gui_selftest(pass, fail); /* W755 LINUX-SETUP: Einrichtungsassistent (75i) */
+            w787_gui_selftest(pass, fail); /* W787 NOTIFY: Auswahl Notifications auf Interface (75j) */
+            w789_gui_selftest(pass, fail); /* W789 CTRL-LIGHT-OVERLAY: Schalter auf Interface (75k) */
+            w792_gui_selftest(pass, fail); /* W792 LAUNCHER-XMAS: Zeitraum, Schalter, Ueberlagerung (75l) */
             /* --- 64 (W259 SETTINGS-RESET): Launcher bleibt offen, im Spiel wird
              * per ESC "Als Standard speichern" gesichert, danach startet derselbe
              * Launcher erneut. Vorher schrieb er seine alten Werte zurueck

@@ -297,6 +297,10 @@ static int cb_pump_down(cconn *c)
                 return -1;
             }
             if (f == 0) break;
+            {   /* W790: eigene Seite aus GetUserInfo (0x2021) an den Transport (camp_presence), Rahmen unveraendert */
+                int sd = loccamp_user_side(c->dn, f);
+                if (sd != LOCCAMP_SIDE_SKIP) loctun_camp_side(B.tun, sd);
+            }
             if (c->outoff > 0 && c->outlen + f > (int)sizeof c->out) {
                 memmove(c->out, c->out + c->outoff, (size_t)(c->outlen - c->outoff));
                 c->outlen -= c->outoff;

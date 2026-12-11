@@ -10,6 +10,7 @@ static void s705_loadout(void)
     char err[160], txt[LBR_TEXT_MAX], lab[128];
     int vt, p, i, n_play = 0, n_pre = 0, gen_n[4] = {0, 0, 0, 0}, ok_slots = 0, bad_slots = 0, cover = 1, det = 1;
     uint16_t out[6];
+    uint8_t out8[6];
     lbr_roster r, r2;
     lbr_bot b;
 
@@ -28,26 +29,43 @@ static void s705_loadout(void)
               lbl_order_vt(0) == 0 && lbl_vt_gen(lbl_order_vt(LBL_NPLAY - 1)) == 3 && lbl_order_index(4) < 0,
           "S705 Namen, Preis, Reihenfolge nach Generation");
 
-    /* 2. Umsetzen in die Waffenplaetze der KI: mit voller Erlaubnis immer, mit fehlender Waffe nie (Rueckfall) */
+    /* 2. Umsetzen in die Waffenplaetze der KI (W803: ueber die Ausruestungsregel; hier eine Regel ohne feste Slots, alles
+     *    waehlbar): Preset unveraendert; fehlt eine Waffe in der Auswahl, verliert das Preset sie (Aufrufer waehlt selbst) */
     for (vt = 0; vt < LBL_NTYPES; vt++)
         for (p = 0; p < lbl_npresets(vt); p++) {
             const lbl_preset *ps = lbl_preset_get(vt, p);
-            uint64_t allow = 0;
-            int s;
-            for (s = 0; s < 3; s++) {
-                if (ps->main[s] != LBL_NONE) allow |= (uint64_t)1 << ps->main[s];
-                if (ps->sub[s] != LBL_NONE) allow |= (uint64_t)1 << (23 + ps->sub[s]);
+            lbl_rule rr;
+            uint8_t w[6];
+            int s, lost, same = 1;
+            memset(&rr, 0, sizeof rr);
+            memset(rr.fixed, LBL_NONE, sizeof rr.fixed);
+            rr.n[0] = LBL_NMAIN;
+            rr.n[1] = LBL_NSUB;
+            rr.cap = lbl_vt_cap(vt);
+            for (s = 0; s < LBL_NSUB; s++) {
+                if (s < LBL_NMAIN) { rr.pick[0][s] = 1; rr.weight[0][s] = (uint8_t)lbl_weapon_weight(0, s); }
+                rr.pick[1][s] = 1;
+                rr.weight[1][s] = (uint8_t)lbl_weapon_weight(1, s);
             }
-            if (lbl_to_slots(vt, p, 23, 33, allow, out, 0xFFFF) && out[0] == ps->main[0] && out[3] == 23 + ps->sub[0])
+            if (ps->sub[0] == LBL_NONE) rr.fixed[3] = 24; /* Preset ohne Nebenwaffe: Nebenslot 1 fest (wie Prominence, Rail-G 0 kg) */
+            same = lbl_preset_apply(vt, p, &rr, w, &lost);
+            for (s = 0; s < 3; s++) same &= ps->main[s] == w[s];
+            for (s = 0; s < 3; s++) same &= (ps->sub[0] == LBL_NONE ? (s ? LBL_NONE : 24) : ps->sub[s]) == w[3 + s];
+            if (same && lost == 0 && lbl_ids_to_slots(w, 23, 33, out, 0xFFFF) && out[0] == ps->main[0] &&
+                out[3] == 23 + (ps->sub[0] == LBL_NONE ? 24 : ps->sub[0]))
                 ok_slots++;
-            allow &= ~((uint64_t)1 << (23 + ps->sub[0]));
-            if (!lbl_to_slots(vt, p, 23, 33, allow, out, 0xFFFF) && out[0] == 0xFFFF && out[3] == 0xFFFF) bad_slots++;
+            if (ps->sub[0] != LBL_NONE) {
+                rr.pick[1][ps->sub[0]] = 0;
+                lbl_preset_apply(vt, p, &rr, w, &lost);
+                if (lost == 1) bad_slots++;
+            } else {
+                bad_slots++;
+            }
         }
-    CHECK(ok_slots == n_pre && bad_slots == n_pre, "S705 Presets -> Waffenplaetze %d/%d, ohne erlaubte Waffe Rueckfall %d/%d",
+    CHECK(ok_slots == n_pre && bad_slots == n_pre, "S705 Presets -> Waffenplaetze %d/%d, ohne waehlbare Waffe Verlust %d/%d",
           ok_slots, n_pre, bad_slots, n_pre);
-    CHECK(!lbl_to_slots(3, 0, 10, 33, ~(uint64_t)0, out, 0xFFFF) && !lbl_to_slots(4, 0, 23, 33, ~(uint64_t)0, out, 0xFFFF) &&
-              !lbl_to_slots(3, 3, 23, 33, ~(uint64_t)0, out, 0xFFFF),
-          "S705 kleinere Spieltabelle / nicht spielbar / Preset ausserhalb -> Rueckfall");
+    CHECK(!lbl_preset_apply(4, 0, NULL, out8, NULL) && !lbl_preset_apply(3, 3, NULL, out8, NULL) && out8[0] == LBL_NONE,
+          "S705 nicht spielbar / Preset ausserhalb -> kein Waffensatz");
 
     /* 3. Zufall/Generation: Preset deterministisch aus Seed, jedes Preset kommt vor */
     for (vt = 0; vt < LBL_NTYPES; vt++) {

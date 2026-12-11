@@ -209,6 +209,13 @@ typedef struct locnet_hold_info {
  * Original-Grenze nach dem Halten. */
 void locnet_hold_config(int start_ms, int cap_ms, int orig_ms);
 int locnet_hold_enabled(void);
+/* W784 LS-HITCH-DESYNC: Obergrenze (ms) fuer locnet_hold_config. Halten gilt fuer jeden Betrieb mit eigenem Transport
+ * (online mit Treffpunkt, LAN-Modus, feste Mitspieler), denn nur der Transport weiss, ob ein Mitspieler gegangen ist
+ * (BYE, Verbindungsende, LAN-Eintrag weg, Treffpunkt-Meldung). Ohne Transport (System Link ueber TCP) bzw.
+ * hold_s <= 0 bleibt das Original (0 = aus). Die Stille-Regel des Spiels entscheidet auf jedem Client lokal nach
+ * Abfragen, nicht im Lockstep: beim Haenger eines Clients bzw. einer Luecke in beiden Richtungen entfernt jeder den
+ * anderen zu eigenen Ticks -> Aktiv-Masken verschieden, Lockstep laeuft auseinander (Befund W784). */
+int locnet_hold_cap_for(int have_transport, int hold_s);
 /* Eine select-Abfrage des Spiels auf genau einen Strom s (vip = Mitspieler, 0 = kein Mitspieler-Strom):
  * real_rd = select meldete lesbar. Rueckgabe 1 = als lesbar melden (Halten), 0 = Ergebnis unveraendert. */
 int locnet_hold_poll(SOCKET s, uint32_t vip, unsigned long long now_ms, int real_rd, locnet_hold_peer_fn fn, void *ctx);

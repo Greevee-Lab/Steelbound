@@ -3,45 +3,142 @@
  * Ausweichen -> Feuer -> Haengenbleiben -> Fahrer (Satz). */
 #include "bot_internal.h"
 
+#include <stddef.h>
+
 /* Schwierigkeit als Daten (Konzept §3.1): Rekrut reagiert spaet, zielt breit, flankiert nie, verschiesst viel;
  * Ass nutzt alles. Feinabstimmung im Labor (bot_selftest Liga) und spaeter im Spiel (W662/BOT-SMART). */
 static const bot_profile PROFILES[BOT_PROFILE_COUNT] = {
-    /* name       react  spread turn  fire  ammo  ev_re ev_p  ev_t  energ retr  flank cover targ  aggr  lead gear model eject feat arm_track w_team dodge_margin jitter w_pos */
+    /* name       react  spread turn  fire  ammo  ev_re ev_p  ev_t  energ retr  flank cover targ  aggr  lead gear model eject feat arm_track w_team dodge_margin jitter w_pos evade_view aware_hits aware_delay_s chaff_react chaff_p w_sit w_hold w_range w_wsel */
     /* W723: w_pos = Stellungsguete (Bausteine Sichtlinien-Stellung, Kreisen, Rueckzug Ueberzahl/Munition, Fokus halten; LOC_BOT_AI §21) - fuer alle
      * Stufen 0: kein belegter Gewinn. Spiel-Turnier Godlike-Ass Mission 2 (6 Laeufe) Basis 4:2, Abschuesse:Tode 27:17 -> mit Godlike 1 / Ass 0,5
      * 2:4, 16:23 -> mit beiden 0,5 2:4, 23:25; Ass-Veteran 8:4 -> 7:5, erhaltene Treffer des Ass +23 %; Ersatzwelt alle Spiegel im Rauschen */
+    /* W809: w_hold = Stellungstreue (BOT_F_POSKEEP Stellung halten, BOT_F_POSHYST Hysterese Anfahrt/Abfangen; LOC_BOT_AI §40) - fuer alle Stufen 0: im
+     * Spiel kein belegter Gewinn. Godlike-A/B im selben Gefecht, 40 Laeufe: 20:20 Siege, Schadensanteil 51,0 % (t 0,5), Abschuesse gleich, obwohl die
+     * Stellungswechsel um 25-30 % sanken. Gemessene Dosierung fuer einen spaeteren Versuch: Godlike 1, Ass 0,85, Veteran grob 0,25 (Ersatzwelt S54 Ass-Veteran
+     * mit 0,5 30:30 auf den 60 Standard-Gefechten, mit 180 110:70, mit 0,25 107:73), Rekrut 0 (Gefechtsmodell 0, eine Stellung). */
     /* W699: arm_track = Stufenmerkmal Armfuehrung (Anteil der Ablage je Tick ueber die Hebel-Vorsteuerung): Ass schnell und ruhig,
      * Veteran halb so schnell, Rekrut stellt den Hebel direkt aufs Soll (der Arm kriecht im Spiel die letzten Hundertstel heran) */
     /* W663: Fertigkeiten aus den Spielmessungen als Stufenmerkmal (im Spiel zielt der Lock fuer alle gleich - K1M2: Rekrut ~ Veteran):
      * Rekrut ohne Arm-Freigabe/Regelkreis; LEADFREE fuer alle aus (L5M2: Ass mit 90 % Vorhalt verzichtete fast immer auf den
      * Lock und traf frei kaum - 29 Schuss, 480 Schaden, 0 Abschuesse) */
+    /* W738 Chaff je Stufe (Nutzer 8.12.: "veteran und godlike sollen schon sehr gut chaffen!", Ass stark dazwischen, Rekrut spaet/unsicher/
+     * verschwendet): chaff_reaction_s / chaff_prob 0,90/0,35 - 0,25/0,95 - 0,20/0,97 - 0,05/1,00 (Referenz 0,35/0,75 wie ihr Ausweichen). Vorher
+     * hing der Wurf am Seitenschritt (Rekrut 0,90/0,30, Veteran 0,45/0,80, Ass/Godlike 0,20/0,95): Spiel, Aufstellung B, getaeuscht Rekrut 30 %,
+     * Veteran 74 %, Ass 92 %, Godlike 87 % der Lenkraketen; nachher 53/82/91/91 % (LOC_BOT_AI §30.8) */
+    /* W810: w_range = Kampfentfernung nach Waffe (bot_range.c, LOC_BOT_AI §41) - fuer alle Stufen 0: kein belegter Gewinn. A/B Godlike im selben Gefecht:
+     * Variante 2 ("nicht naeher als noetig", ~200 m) 2:4, Schadensanteil 42 %; Variante 3 (nur Lenkwaffe gegen gesehenen Chaff, weite gegen kuerzere
+     * Waffe) 20 Laeufe neutral (Treffer/min +19 %, erhaltene -14 %, Schaden/Abschuesse/Siege gleich) */
+    /* W815: w_wsel = Waffenwahl nach gemessener Trefferchance je Entfernung (bot_wsel.c, LOC_BOT_AI §43): Godlike voll, Ass fast voll, Veteran grob (Feuer
+     * halten erst ab 0,25, Schwelle x w_wsel), Rekrut kaum (nur die Wahl, kein Halten); Referenz 0 (Labor). A/B Godlike im selben Gefecht 20 Laeufe: 15:5,
+     * Schadensanteil 56,5 %, Abschuesse 58:38 gegen 42:56; Turnier je Stufenpaar ohne Rueckschritt (Godlike-Ass 2:6 -> 4:4, Ass-Veteran 1:7 -> 4:4) */
     /* W685: max_gear gilt im Gefecht und in Bebauung; auf freier Marschstrecke nutzen Veteran/Ass den 5. Gang (bot_pilot_drive) */
+    /* W814: Zugpruefung BOT_F_GEARPULL ab Veteran (Dosierung ueber das Gefechtsmodell, bot_pull_level: Veteran nur 5. Gang, Ass/Godlike ab dem 3.;
+     * A/B Godlike 40 Laeufe 24:16, Schadensanteil 54,7 %, LOC_BOT_AI §45); Rekrut und Referenz ohne. Bogen BOT_F_MARCHARC: noch in keiner Stufe */
     { "Recruit",  0.90,  0.050, 0.60, 0.08, 0.10, 0.90, 0.30, 0.10, 0.00, 0.10, 0.00, 0.20, 0.40, 1.00, 0.0, 3, 0, 0.00,
-      BOT_F_ALL & ~(BOT_F_AIMGATE | BOT_F_AIMLOOP | BOT_F_LEADFREE | BOT_F_FSS | BOT_F_HUMANDODGE), 0.0, 0.0, 2.5, 1.0, 0.0 }, /* W685: Rekrut ohne FSS (Stufenmerkmal) */
-    { "Veteran",  0.45,  0.022, 0.85, 0.15, 0.55, 0.45, 0.80, 0.60, 0.20, 0.22, 0.70, 0.60, 0.80, 0.95, 0.5, 4, 1, 0.25, BOT_F_ALL & ~(BOT_F_LEADFREE | BOT_F_HUMANDODGE), 0.45, 0.5, 2.5, 1.0, 0.0 },
+      BOT_F_ALL & ~(BOT_F_AIMGATE | BOT_F_AIMLOOP | BOT_F_LEADFREE | BOT_F_FSS | BOT_F_HUMANDODGE | BOT_F_PATHCUT | BOT_F_EVWARN | BOT_F_GEARPULL | BOT_F_MARCHARC), 0.0, 0.0, 2.5, 1.0, 0.0, BOT_VIEW_RECRUIT, 3, 1.5, 0.90, 0.35, 0.0, 0.0, 0.0, 0.1 }, /* W685: Rekrut ohne FSS, W732 ohne Wegschneiden (Stufenmerkmale) */
+    { "Veteran",  0.45,  0.022, 0.85, 0.15, 0.55, 0.45, 0.80, 0.60, 0.20, 0.22, 0.70, 0.60, 0.80, 0.95, 0.5, 4, 1, 0.25, BOT_F_ALL & ~(BOT_F_LEADFREE | BOT_F_HUMANDODGE | BOT_F_MARCHARC), 0.45, 0.5, 2.5, 1.0, 0.0, BOT_VIEW_VETERAN, 1, 0.8, 0.25, 0.95, 0.5, 0.0, 0.0, 0.4 },
     /* W663: Ass = Veteran-Taktik (Rueckzug, Ausstieg, Flanke, Deckung, Munition) mit besseren Fertigkeiten (Reaktion, Streuung,
      * Drehrate, Ausweichen, Vorhalt, Feuerschwelle) - das W661-Laborprofil (Flanke 1, Rueckzug 0,25, Ausstieg 0,20, Munition
      * 0,78) verlor im Spiel gegen Veteranen (L1M2/L2M2: 0-1 Abschuesse / 5-6 Tode gegen 6 / 1-2) */
-    { "Ace",      0.20,  0.008, 1.00, 0.12, 0.55, 0.20, 0.95, 0.73, 0.30, 0.22, 0.70, 0.60, 0.90, 0.95, 0.9, 5, 2, 0.30, BOT_F_ALL & ~(BOT_F_LEADFREE | BOT_F_HUMANDODGE), 0.85, 0.8, 2.5, 1.0, 0.0 },
-    /* W691 Godlike (Nutzer 2.12.: "instant Reaktionen, nur halb dodgen, Taktik besser"): Reaktion und Ausweich-Reaktion 1 Tick ohne Streuung
+    /* W738: Ass unveraendert (staerkste Stufe von main, schlug den Veteran im Spiel 10:2, Abschussanteil 57 %). Gemessen und verworfen: Ass in den
+     * Fertigkeiten in der Mitte zwischen Veteran und Godlike (Reaktion 0,25, Arm 0,65, Ausweichen 0,33/0,88/0,67, Drehrate 0,93, jitter 0,5) - im
+     * Turnier dann 3:7 gegen den Veteran (39:39 Abschuesse), Godlike-Ass nur 52 %. LOC_BOT_AI §30 */
+    { "Ace",      0.20,  0.008, 1.00, 0.12, 0.55, 0.20, 0.95, 0.73, 0.30, 0.22, 0.70, 0.60, 0.90, 0.95, 0.9, 5, 2, 0.30, BOT_F_ALL & ~(BOT_F_LEADFREE | BOT_F_HUMANDODGE | BOT_F_MARCHARC), 0.85, 0.8, 2.5, 1.0, 0.0, BOT_VIEW_ACE, 1, 0.3, 0.20, 0.97, 0.85, 0.0, 0.0, 0.85 },
+    /* W691 Godlike (bis W738, Werte jetzt unten; Nutzer 2.12.: "instant Reaktionen, nur halb dodgen, Taktik besser"): Reaktion und Ausweich-Reaktion 1 Tick ohne Streuung
      * (Spiellimit, framegenau), kleinste Streuung, Armfuehrung voll, Vorhalt voll, Seitenschritt nur gegen echte Treffer und nur so weit,
      * dass das Geschoss knapp vorbeigeht (1,5 m Reserve statt 2,5 m), volle Team- und Ass-Taktik. Fair:
      * dieselbe Wahrnehmung wie alle Stufen (Team-Sicht, beobachtete Waffen, grobe LP). */
     /* Turnier t2 (Spiel): mit Raketen-Timing 1,0 (Schritt erst ~0,45 s vor dem Einschlag) wirkten nur 73 von 91 noetigen Schritten (Ass mit 0,73:
      * 98 von 105) - die Querbewegung kommt zu spaet. 0,9 = Fenster 0,45-0,8 s vor dem Einschlag (Ass 0,45-1,4 s; Ersatzwelt S45 mit 0,75 4:8,
      * mit 0,9 9:3 gegen das Ass), Reserve 1,5 m */
-    { "Godlike",  0.05,  0.004, 1.00, 0.10, 0.45, 0.05, 1.00, 0.90, 0.45, 0.22, 0.85, 0.70, 1.00, 1.00, 1.0, 5, 2, 0.35,
-      BOT_F_ALL & ~(BOT_F_LEADFREE | BOT_F_HUMANDODGE), 1.0, 1.0, 1.5, 0.0, 0.0 },
+    /* W738 Godlike = altes Ass (staerkste gemessene Basis) + die im Spiel belegt positiven Godlike-Bausteine (A/B im selben Gefecht, Ass gegen Ass,
+     * eine Seite mit Godlike-Feldern, je 8 Laeufe gespiegelt, LOC_BOT_AI §30): Reaktion 0,05 s framegenau (jitter 0) 5:3, Abschussanteil 56 %;
+     * Team/Ziel/Aggression/Deckung 1,0/1,0/1,0/0,7 6:2, 56 %. Zurueck auf Ass-Werte, weil im Spiel schaedlich bzw. ohne Gewinn: Feuerschwelle
+     * 0,10/Munition 0,45 und Flanke 0,85 (Gruppe mit Vorhalt/Arm/Streuung 2:6, Schaden/min -21 %; Flanke allein 3:5), Ausweichgruppe mit 1,5 m
+     * Reserve, Timing 0,9, p 1,0, Energie 0,45 (4:4, +32 % erhaltene Treffer). Wahrnehmung W735 (Rundumsicht, Aufmerksamkeit nach 1 Treffer, 0,05 s)
+     * bleibt. Fair wie alle Stufen. */
+    { "Godlike",  0.05,  0.008, 1.00, 0.12, 0.55, 0.20, 0.95, 0.73, 0.30, 0.22, 0.70, 0.70, 1.00, 1.00, 0.9, 5, 2, 0.30,
+      BOT_F_ALL & ~(BOT_F_LEADFREE | BOT_F_HUMANDODGE | BOT_F_MARCHARC), 0.85, 1.0, 2.5, 0.0, 0.0, BOT_PI, 1, 0.05, 0.05, 1.00, 1.0, 0.0, 0.0, 1.0 },
     /* W690 Referenz-Gegner (nur Labor): geuebter Mensch - Reaktion ~0,3 s, Lock+FSS, wenig Munitionsdisziplin, weicht Raketen meist
      * aus (Timing mittel) und tritt nach Treffern zur Seite, kaum Rueckzug, Gang 5, volles Modell ohne Ass-Merkmale */
     { "Reference", 0.30, 0.018, 1.00, 0.06, 0.20, 0.35, 0.75, 0.45, 0.10, 0.12, 0.40, 0.50, 0.80, 1.00, 0.6, 5, 1, 0.20,
-      BOT_F_ALL & ~(BOT_F_LEADFREE | BOT_F_TEAM), 0.6, 0.0, 2.5, 1.0, 0.0 },
+      BOT_F_ALL & ~(BOT_F_LEADFREE | BOT_F_TEAM | BOT_F_GEARPULL | BOT_F_MARCHARC), 0.6, 0.0, 2.5, 1.0, 0.0, BOT_VIEW_ACE, 1, 0.3, 0.35, 0.75, 0.5, 0.0, 0.0, 0.0 },
 };
 
 const bot_profile *bot_profile_builtin(int level)
 {
     if (level < 0 || level >= BOT_PROFILE_COUNT) return 0;
     return &PROFILES[level];
+}
+
+/* W738 Staerkeregler: jedes Profilfeld ausser dem Namen steht hier (Selbsttest S64 prueft die Abdeckung des Blocks - ein neues
+ * Feld ohne Eintrag faellt dort auf). */
+#define PF(k, f) { #f, BOT_PF_##k, (int)offsetof(bot_profile, f) }
+static const bot_profile_field PFIELDS[] = {
+    PF(DOUBLE, reaction_s), PF(DOUBLE, aim_spread), PF(DOUBLE, turn_frac), PF(DOUBLE, fire_threshold), PF(DOUBLE, ammo_discipline),
+    PF(DOUBLE, evade_reaction_s), PF(DOUBLE, evade_prob), PF(DOUBLE, evade_timing), PF(DOUBLE, energy_discipline),
+    PF(DOUBLE, retreat_hp), PF(DOUBLE, w_flank), PF(DOUBLE, w_cover), PF(DOUBLE, w_target), PF(DOUBLE, w_aggression), PF(DOUBLE, lead),
+    PF(INT, max_gear), PF(INT, model), PF(DOUBLE, eject_hp), PF(FEAT, feat), PF(DOUBLE, arm_track), PF(DOUBLE, w_team),
+    PF(DOUBLE, dodge_margin), PF(DOUBLE, jitter), PF(DOUBLE, w_pos),
+    PF(DOUBLE, evade_view), PF(INT, aware_hits), PF(DOUBLE, aware_delay_s), /* W735 */
+    PF(DOUBLE, chaff_reaction_s), PF(DOUBLE, chaff_prob), /* W738 Chaff je Stufe */
+    PF(DOUBLE, w_sit), /* W804 Lagebewusstsein (linear wie die uebrigen Gewichte) */
+    PF(DOUBLE, w_hold), /* W809 Stellungstreue (linear) */
+    PF(DOUBLE, w_range), /* W810 Kampfentfernung nach Waffe (linear) */
+    PF(DOUBLE, w_wsel), /* W815 Waffenwahl nach Messtabelle (linear) */
+};
+#undef PF
+#define N_PFIELDS ((int)(sizeof PFIELDS / sizeof PFIELDS[0]))
+
+int bot_profile_fields(const bot_profile_field **out)
+{
+    if (out) *out = PFIELDS;
+    return N_PFIELDS;
+}
+
+int bot_profile_copy_field(bot_profile *dst, const bot_profile *src, int i)
+{
+    size_t n;
+    if (!dst || !src || i < 0 || i >= N_PFIELDS) return -1;
+    n = PFIELDS[i].kind == BOT_PF_DOUBLE ? sizeof(double) : PFIELDS[i].kind == BOT_PF_INT ? sizeof(int) : sizeof(uint32_t);
+    memcpy((char *)dst + PFIELDS[i].offset, (const char *)src + PFIELDS[i].offset, n);
+    return 0;
+}
+
+int bot_profile_power(int power, bot_profile *out)
+{
+    const bot_profile *a, *b;
+    int lo, f, i;
+    if (!out) return -1;
+    power = power < 0 ? 0 : power > BOT_POWER_MAX ? BOT_POWER_MAX : power;
+    lo = power / BOT_POWER_STEP;
+    f = power - lo * BOT_POWER_STEP;
+    if (!f) { /* Stufenpunkt: genau das eingebaute Profil (auch Fuellbytes - bot_version haengt am Block) */
+        *out = PROFILES[lo];
+        return 0;
+    }
+    a = &PROFILES[lo];
+    b = &PROFILES[lo + 1];
+    *out = *a;
+    for (i = 0; i < N_PFIELDS; i++) {
+        char *d = (char *)out + PFIELDS[i].offset;
+        const char *pa = (const char *)a + PFIELDS[i].offset, *pb = (const char *)b + PFIELDS[i].offset;
+        if (PFIELDS[i].kind == BOT_PF_DOUBLE) {
+            double va, vb, v;
+            memcpy(&va, pa, sizeof va);
+            memcpy(&vb, pb, sizeof vb);
+            v = va + (vb - va) * ((double)f / (double)BOT_POWER_STEP); /* monoton in f; f = 0 ist oben abgefangen */
+            memcpy(d, &v, sizeof v);
+        } else if (2 * f >= BOT_POWER_STEP) { /* Stufenmerkmal ab der Intervallmitte von der oberen Stufe */
+            memcpy(d, pb, PFIELDS[i].kind == BOT_PF_INT ? sizeof(int) : sizeof(uint32_t));
+        }
+    }
+    memset(out->name, 0, sizeof out->name); /* "<untere Stufe>+<f>", z. B. "Veteran+50" (Name hoechstens 9 Zeichen + "+NN") */
+    for (i = 0; a->name[i] && i < (int)sizeof out->name - 4; i++) out->name[i] = a->name[i];
+    out->name[i++] = '+';
+    if (f >= 10) out->name[i++] = (char)('0' + f / 10);
+    out->name[i] = (char)('0' + f % 10);
+    return 0;
 }
 
 /* W690: Querweg-Tabelle fuer einen Seitenschritt mit konstantem Quertempo, der beim Loslassen endet (Ersatzwelt): nach der
@@ -101,6 +198,11 @@ void bot_vehicle_model_defaults(bot_vehicle_model *vm)
     vm->deep_gear_max = 5;
     vm->bal_v0 = vm->bal_v1 = 0.0;       /* W702: Ersatzwelt ohne Kippen (S42 schaltet das Kippmodell und die Regel zu); LoC: 12/20/0,22 */
     vm->bal_lever_hi = 1.0;
+    vm->g5_up = 0.55;                    /* W662-Regel (Ersatzwelt ohne Gangwirkung); LoC: BOT_LOC_G5_UP/DOWN (W732 Gangprobe) */
+    vm->g5_down = 0.45;
+    vm->gear_stage = 0;                  /* W734: Ersatzwelt ohne Gangwirkung (S61 schaltet Gangmodell und Regel zu); LoC: 1 */
+    vm->stage_up = 0.80;
+    vm->stage_down = 0.60;
 }
 
 int bot_mission_init(bot_map *map, uint32_t seed)
@@ -136,6 +238,10 @@ int bot_init(bot_state *s, const bot_map *map, int platz, int side, const bot_pr
     s->turn_since = -1;
     s->park_since = -1;
     s->park_block = -1;
+    s->pk_t0 = s->pk_t1 = -1; /* W734 */
+    s->aw_hp = -1.0; /* W735: LP noch unbekannt */
+    s->sit_int = BOT_INT_IDLE; /* W804 */
+    s->sit_ret_t0 = s->sit_eng2 = -1000000;
     s->side = side;
     s->vt_type = vt_type;
     s->seed = seed;
@@ -146,8 +252,11 @@ int bot_init(bot_state *s, const bot_map *map, int platz, int side, const bot_pr
     s->team_focus = -1; /* W691 */
     s->wsel_tick[0] = s->wsel_tick[1] = -1000;
     s->nolock_since = s->nolock_tgt = -1; /* W717 */
+    s->ws_hold_t0 = s->ws_hold_tgt = -1; /* W815 */
+    s->ws_hold_last = s->ws_rel_t = -1000000;
     s->wreck_since = -1;
     s->life_t0 = s->life_base = s->rsp_sb_t0 = s->rsp_hold_until = -1; /* W727 */
+    s->ord_leader = s->ord_tgt = s->ord_tick = s->ord_seen = s->ord_far_since = -1; /* W731 */
     for (i = 0; i < BOT_MAX_VT; i++) s->dodge_seen[i] = -100000;
     s->leash = 1.0;
     s->intent = BOT_INT_IDLE;
@@ -157,12 +266,110 @@ int bot_init(bot_state *s, const bot_map *map, int platz, int side, const bot_pr
     s->next_sense = platz % 5;
     s->next_tactic = platz % 10;
     s->path_tick = -1000;
+    s->ap_run = -1; /* W814 Kennzahl */
+    s->ap_t1 = -1;
     for (i = 0; i < BOT_MAX_VT; i++) {
         s->last_seen_tick[i] = -1000000;
         s->obs_weapon[i] = BOT_NONE;
     }
     for (i = 0; i < BOT_WSLOTS; i++) s->prev_rounds[i] = 0.0;
     return 0;
+}
+
+/* W732 Kennzahl (nur Zaehler): Marsch = Cockpit laeuft, noch kein Kontakt in diesem Leben. Gang, Grund unter dem 5. Gang, Grund der
+ * Navigation fuer gedrosseltes Tempo, Absicht, Tempo, Fahrweg. Weg/Luftlinie schliesst bot_fire_decide beim ersten Kontakt ab. */
+static void bot_march_count(bot_ctx *c)
+{
+    bot_state *s = c->s;
+    bot_counters *k = &s->ctr;
+    double vmax = c->me->v_max;
+    k->mar_ticks++;
+    k->mar_gear[c->gear_out < 0 ? 0 : c->gear_out == 0 ? 6 : c->gear_out]++;
+    if (c->gear_why >= 0 && c->gear_why < BOT_GW_N) k->mar_gwhy[c->gear_why]++;
+    if (c->want_speed < 0.9 * vmax && c->nav_why >= 0 && c->nav_why < BOT_NW_N) k->mar_nwhy[c->nav_why]++;
+    if (c->speed < 3.0) k->mar_slow++;
+    if (s->unstuck_phase) k->mar_unstuck++;
+    if (s->intent >= 0 && s->intent < BOT_INT_COUNT) k->mar_int[s->intent]++;
+    k->mar_v10 += (uint32_t)(c->speed * 10.0 + 0.5);
+    s->mar_path += c->speed * BOT_TICK_S;
+    if (bot_hypot2(c->own->pos.x - s->run_x, c->own->pos.z - s->run_z) < 200.0) { /* Ausruecken */
+        k->mar_xticks++;
+        if (c->speed < 1.0) k->mar_xstand++;
+        if (c->nav_why >= 0 && c->nav_why < BOT_NW_N) k->mar_xnw[c->want_speed < 0.9 * vmax ? c->nav_why : BOT_NW_FREE]++;
+    }
+    if (c->gear_out == 4 && c->want_speed >= 0.9 * vmax && c->gear_why != BOT_GW_FINE && c->gear_why != BOT_GW_BUILD) k->mar_lowg++;
+    { /* W814 Anfahrt: Phase U (noch kein Ziel) / K (Ziel bekannt) */
+        int g = c->gear_out < 0 ? 0 : c->gear_out == 0 ? 6 : c->gear_out;
+        uint32_t v10 = (uint32_t)(c->speed * 10.0 + 0.5);
+        if (s->ap_run != s->run_since) { s->ap_run = s->run_since; s->ap_t1 = -1; }
+        if (c->has_target && s->ap_t1 < 0) {
+            s->ap_t1 = (int)c->tick;
+            k->ap_k_n++;
+            k->ap_k_dsum += (uint32_t)(c->tdist + 0.5);
+            k->ap_k_tsum += (uint32_t)(c->tick - s->run_since);
+        }
+        if (s->ap_t1 < 0) {
+            k->ap_u_ticks++;
+            k->ap_u_gear[g]++;
+            k->ap_u_v10 += v10;
+            if (c->gear_why >= 0 && c->gear_why < BOT_GW_N) k->ap_u_gw[c->gear_why]++;
+            if (c->want_speed < 0.9 * vmax && c->nav_why >= 0 && c->nav_why < BOT_NW_N) k->ap_u_nw[c->nav_why]++;
+            if (s->intent == BOT_INT_SEARCH && s->leash < 0.999) k->ap_u_leash++;
+            if (s->intent >= 0 && s->intent < BOT_INT_COUNT) k->ap_u_int[s->intent]++;
+        } else {
+            k->ap_k_ticks++;
+            k->ap_k_gear[g]++;
+            k->ap_k_v10 += v10;
+            if (c->gear_why >= 0 && c->gear_why < BOT_GW_N) k->ap_k_gw[c->gear_why]++;
+            if (c->want_speed < 0.9 * vmax && c->nav_why >= 0 && c->nav_why < BOT_NW_N) k->ap_k_nw[c->nav_why]++;
+        }
+    }
+}
+
+/* W806 Kennzahl (nur Zaehler): Tempo und Gang im Gefecht je Bewegungsart; Wende nach dem Loslaufen (erstes Leben / Neustart) */
+static void bot_tempo_count(bot_ctx *c)
+{
+    bot_state *s = c->s;
+    bot_counters *k = &s->ctr;
+    int ph = k->rsp_lives > 1 ? 1 : 0;
+    /* Kursfehler zum Fahrbefehl wie im Fahrer: im Stand mit Ausrichtung (want_face, z. B. Drehen im Stand vor einer Kurve) zu dieser, sonst zum Kurs */
+    double e = fabs(bot_wrap((fabs(c->want_speed) < 0.3 && c->want_face < 9.0 ? c->want_face : c->want_heading) - c->own->hull_yaw));
+    int drive = fabs(c->want_speed) >= 0.3 || c->want_face < 9.0;
+    if (s->rs_run != s->run_since) { s->rs_run = s->run_since; s->rs_st = 0; s->rs_t1 = -1; }
+    if (!(s->rs_st & 1) && drive) { /* erster Fahrbefehl (Fahrt oder Ausrichten) nach dem Loslaufen */
+        s->rs_st |= 1;
+        s->rs_t1 = (int)c->tick;
+        k->rs_n[ph]++;
+        k->rs_e100[ph] += (uint32_t)(e * 100.0 + 0.5);
+    }
+    if ((s->rs_st & 3) == 1 && drive && e < 0.6) { s->rs_st |= 2; k->rs_turn[ph] += (uint32_t)(c->tick - s->rs_t1); }
+    if (!(s->rs_st & 4)) {
+        if (bot_hypot2(c->own->pos.x - s->run_x, c->own->pos.z - s->run_z) >= 200.0) {
+            s->rs_st |= 4;
+            k->rs_x[ph] += (uint32_t)(c->tick - s->run_since);
+            k->rs_xn[ph]++;
+        } else if (drive && c->speed < 1.0 && e > 0.6)
+            k->rs_spin[ph]++;
+    }
+    if (c->has_target && c->t_seen && c->tdist <= bot_direct_rmax(c)) {
+        int g = c->gear_out < 0 ? 0 : c->gear_out == 0 ? 6 : c->gear_out, mv = c->mv_kind;
+        uint32_t v10 = (uint32_t)(c->speed * 10.0 + 0.5);
+        if (c->dodge || s->thr_speed_until > c->tick || s->steer_until > c->tick) mv = BOT_MV_EVADE;
+        else if (fabs(c->want_speed) < 0.3) mv = BOT_MV_HOLD;
+        k->cb_ticks++;
+        k->cb_gear[g]++;
+        k->cb_v10 += v10;
+        if (c->speed < 3.0) k->cb_slow++;
+        k->cb_mv[mv]++;
+        k->cb_mv_v10[mv] += v10;
+        if (g == 6 || g == 1 || g == 2) k->cb_mv_low[mv]++;
+        if (mv == BOT_MV_MOVE || mv == BOT_MV_ORBIT) { /* Ursachen beim Fahren im Gefecht */
+            k->cb_mo++;
+            if (c->want_speed < 0.9 * c->me->v_max && c->nav_why >= 0 && c->nav_why < BOT_NW_N) k->cb_nw[c->nav_why]++;
+            if (c->gear_why >= 0 && c->gear_why < BOT_GW_N) k->cb_gw[c->gear_why]++;
+            if (c->want_speed > 0.3 && fabs(bot_wrap(c->want_heading - c->own->hull_yaw)) > 0.6) k->cb_turn++;
+        }
+    }
 }
 
 int bot_think(bot_state *s, const bot_world *w, const bot_map *map, int64_t tick, bot_cmd *out)
@@ -202,8 +409,11 @@ int bot_think(bot_state *s, const bot_world *w, const bot_map *map, int64_t tick
         bot_tactic_update(&c);
         bot_fire_select(&c);
         bot_tactic_move(&c);
+        bot_melee_update(&c); /* W805: Nahkampf - Anfahrt/Abstand und Waffenwahl nach der Absicht, vor dem Ausweichen */
         bot_evade_update(&c);
         bot_fire_decide(&c);
+        bot_wsel_tick(&c); /* W815: Chaff am Gegner wahrnehmen, Zaehler Waffenwahl */
+        bot_comm_count(&c); /* W731 */
         bot_nav_stuck_check(&c, c.want_speed > 1.0 && !c.dodge);
         /* W696 Kennzahlen (nur Zaehler): Zeit nach dem ersten Kontakt, Drehen auf der Stelle, Pendeln zwischen Bewegungszielen */
         if (s->first_contact >= 0) s->ctr.post_contact++;
@@ -217,6 +427,8 @@ int bot_think(bot_state *s, const bot_world *w, const bot_map *map, int64_t tick
             s->g_jump_tick = (int)tick;
         }
         bot_pilot_drive(&c, out);
+        if (s->first_contact < 0) bot_march_count(&c); /* W732 Kennzahl: Marsch bis zum ersten Kontakt */
+        bot_tempo_count(&c); /* W806 Kennzahl */
         bot_pilot_aim(&c, out);
         bot_pilot_weapons(&c, out);
         bot_ammo_reload(&c, out);
@@ -271,7 +483,7 @@ static double loadout_score(const bot_map *m, int at, int w, int is_sub, double 
 {
     const bot_weapon_caps *wc = &m->wcaps[w];
     double sc, dr;
-    if (!wc->usable || m->weapon[w].is_sub != is_sub) return -1.0;
+    if (!bot_wcaps_firable(wc) || m->weapon[w].is_sub != is_sub) return -1.0; /* W803: nur Waffen, die die KI abfeuern kann */
     if (wc->cls == BOT_WC_MARKER || wc->cls == BOT_WC_CHAFF) return -1.0;
     if (at != BOT_AT_MELEE && (wc->melee || wc->cls == BOT_WC_FLAME || wc->cls == BOT_WC_MINE)) return -1.0;
     if (wc->needs_still && at != BOT_AT_FORTRESS && at != BOT_AT_ASSAULT) return -1.0;
@@ -289,39 +501,51 @@ static double loadout_score(const bot_map *m, int at, int w, int is_sub, double 
     return sc;
 }
 
+int bot_wcaps_firable(const bot_weapon_caps *wc)
+{
+    return wc && wc->usable && wc->ammo_total > 0.0;
+}
+
 int bot_pick_loadout(const bot_map *map, int vt_type, const bot_profile *prof, uint32_t seed, int platz, int n_main,
                      int n_sub, uint16_t out[BOT_WSLOTS])
 {
-    int k, blk, n = 0, at;
+    int k, blk, n = 0, at, fx;
     const bot_vt_data *vd;
     (void)prof;
     for (k = 0; k < BOT_WSLOTS; k++) out[k] = BOT_NONE;
     if (!map || !map->ready || vt_type < 0 || vt_type >= map->n_vts) return 0;
     vd = &map->vt[vt_type];
     at = map->vcaps[vt_type].archetype;
+    fx = (vd->valid & BOT_VD_FIXED) != 0;
     n_main = iclamp(n_main, 1, 3);
     n_sub = iclamp(n_sub, 0, 3);
+    if (fx) /* W803: feste Waffen in ihrem Slot (Spielregel), zaehlen fuer n_main/n_sub mit */
+        for (k = 0; k < BOT_WSLOTS; k++) out[k] = vd->fixed[k];
     for (blk = 0; blk < 2; blk++) {
-        int lim = blk ? n_sub : n_main, used = 0;
+        int lim = blk ? n_sub : n_main, used = 0, s;
         double want = loadout_range(at);
-        for (k = 0; k < lim; k++) {
-            int w, best = -1, prev_cls = used ? map->wcaps[out[blk * 3 + used - 1]].cls : -1;
+        for (s = blk * 3; s < blk * 3 + 3; s++) used += out[s] != BOT_NONE;
+        for (k = blk * 3; k < blk * 3 + 3 && used < lim; k++) {
+            int w, best = -1, prev_cls = -1, j;
             double bs = 0.0;
+            if (out[k] != BOT_NONE) continue; /* fester Slot */
+            for (j = k - 1; j >= blk * 3; j--)
+                if (out[j] != BOT_NONE && !(fx && vd->fixed[j] != BOT_NONE)) { prev_cls = map->wcaps[out[j]].cls; break; }
             for (w = 0; w < map->n_weapons && w < 64; w++) {
                 double sc;
-                int j, dup = 0;
-                if ((vd->valid & BOT_VD_ALLOWED) && !((vd->allowed >> w) & 1u)) continue;
-                for (j = 0; j < used; j++)
-                    if (out[blk * 3 + j] == (uint16_t)w) dup = 1;
+                int dup = 0;
+                if (fx ? !((vd->pick >> w) & 1u) : ((vd->valid & BOT_VD_ALLOWED) && !((vd->allowed >> w) & 1u))) continue;
+                for (j = blk * 3; j < blk * 3 + 3; j++)
+                    if (out[j] == (uint16_t)w) dup = 1;
                 if (dup) continue;
                 sc = loadout_score(map, at, w, blk, want);
                 if (sc <= 0.0) continue;
                 if (map->wcaps[w].cls == prev_cls) sc *= 0.35; /* Zweitwaffe ergaenzt die erste */
-                sc *= 1.0 + 0.10 * bot_rand01(seed, w, platz, BR_LOADOUT + 16u * (uint32_t)(blk * 3 + k)); /* Vielfalt */
+                sc *= 1.0 + 0.10 * bot_rand01(seed, w, platz, BR_LOADOUT + 16u * (uint32_t)(blk * 3 + used)); /* Vielfalt */
                 if (sc > bs) { bs = sc; best = w; }
             }
             if (best < 0) break;
-            out[blk * 3 + used] = (uint16_t)best;
+            out[k] = (uint16_t)best;
             used++;
             n++;
             /* Zweitwaffe fuer eine andere Distanz (Sniper -> Nahbereich, Nahbereich -> etwas weiter) */

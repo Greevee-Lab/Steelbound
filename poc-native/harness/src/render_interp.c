@@ -53,6 +53,11 @@ float (*ip_cpos[IP_LISTS])[4];
  * aus render_im.c (g_ip_tw), dazu NDC x/y des Stroms (Sprung je Vertex, ip_cj). */
 const float *g_ip_tw;
 unsigned g_ip_tw_n, g_ip_tw_prim;
+/* W764 FX-WORLD-INTERP: Projektion des Spiels fuer den naechsten P2-Draw im RT (render_im.c, Zeilenvektoren): Objekt -> Strom
+ * (homogen, vor der Teilung durch w); ip_rec_draw_core macht daraus o->p2m = Objekt -> Clip (mal Bildabbildung). */
+float g_ip_p2m[16];
+int g_ip_p2m_ok;
+int g_ip_p2div; /* W769: Strom des naechsten P2-Draws im RT vorzeitig geteilt (render_im.c) */
 
 /* ---------- Verifikation (interp_verify) ---------- */
 
@@ -347,10 +352,11 @@ int sb_interp_swap(void)
         ISW(4);
         if (g_sba_loc && (g_cfg.loc_hud_diag & 1)) { li_hud_census(L); } /* DIAG(W394) */
         L->hm_ok = 0; L->hm_vt = 0; L->hm_n = 0; L->hm_ncmp = 0; L->hm_nrad = 0; L->hm_gok = 0; L->hm_dyaw = 0.0f; /* W394 */
-        L->hm_nsig = 0; L->hm_nsigp = 0; /* W653, W741 */
+        L->hm_nsig = 0; L->hm_nsigp = 0; L->hm_nsigr = 0; L->hm_nw2d = 0; /* W653, W741, W743 */
         L->vt_ok = 0; /* W709 */
         if (g_sba_loc && (g_cfg.loc_rb_smooth || g_cfg.loc_own_predict || (g_cfg.loc_rb_smooth_diag & 10))) { li_smooth_apply(L); } /* W385 LOC-SMOOTH, W390 */
         if (g_sba_loc && g_cfg.loc_hud_predict && !L->hm_ok) { li_hud_plain(L); } /* W394 LOC-HUD-VIEW */
+        li_proj_attach(L); /* W762 PROJ-INTERP: Geschoss-Draws ueber die Geschossliste des Spiels (nach li_smooth_apply: Weltkamera der Liste) */
         ISW(5);
         A = ip_nhist ? &g_ipl[ip_hist[ip_nhist - 1]] : NULL;
         /* 2. Zuordnung gegen den Vortick. */

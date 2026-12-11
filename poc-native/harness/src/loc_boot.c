@@ -30,7 +30,8 @@
 #include "loc_mem.h"
 #include "sb_mauto.h"
 #include "sb_cchain.h"
-#include "loc_hostmig.h" /* W540 */
+#include "loc_hostmig.h"
+#include "loc_commteam.h" /* W540 */
 #include "loc_net.h"
 #include "loc_pad.h"
 #include "loc_audio.h"
@@ -45,6 +46,7 @@
 #include "loc_camp.h" /* W492 CAMP-E2E: Reinforcements-Schutz */
 #include "loc_ray.h" /* W724 LOC-GUARDPAGE: Kollisionsstrahl */
 #include "loc_vis.h" /* W740 LOC-RASTER-GUARD: Leser der Sichtkarte */
+#include "loc_wsel.h" /* W752 LOC-CRASH-67C55: Waffenwahl der Ausruestung */
 #include "sb_tex.h" /* W297: Texttextur nach Lock neu hochladen */
 #include "loc_render.h" /* W297: Textebene */
 #include "d3d11_render.h" /* W342: sb_render_im_vdata (SetVertexData2s/4s) */
@@ -997,6 +999,17 @@ static void loc_xdk_internals(void)
             loc_patch_checked(LOC_VIS_TICK_SITE, k_tick, 5, (void *)loc_vis_tick_hook, "Sichtkarte DIAG Tick (0x2F210)");
         }
     }
+    { /* W752: Waffenwahl der Ausruestung FUN_00067B70, Suche der Slot-Waffe nur in der 20-Byte-Liste (loc_wsel.c) */
+        static const uint8_t k_wsel[27] = { 0x8A, 0x44, 0x24, 0x12, 0x33, 0xFF, 0x3C, 0xFF, 0x74, 0x39, 0x8A, 0x54, 0x24,
+                                            0x20, 0x3A, 0xD0, 0x74, 0x09, 0x8A, 0x4C, 0x3C, 0x21, 0x47, 0x3A, 0xC8, 0x75,
+                                            0xF7 };
+        static const uint8_t k_winit[5] = { 0xE8, 0xCC, 0xEA, 0xFF, 0xFF }; /* call 0x67860 */
+        loc_wsel_init();
+        if (g_cfg.loc_wsel_guard) /* 0 = Originalcode (nur Labor/Gegenprobe) */
+            loc_patch_checked(LOC_WSEL_SITE, k_wsel, 27, (void *)loc_wsel_guard, "Waffenwahl-Suche (0x67B70)");
+        if (g_cfg.loc_wsel_diag)
+            loc_patch_checked(LOC_WSEL_INIT_SITE, k_winit, 5, (void *)loc_wsel_init_hook, "Ausruestung DIAG (0x68D8F)");
+    }
     { /* W277: D3DSurface_LockRect @0x188750 (Wrapper, ruft Lock2DSurface 0x18B940) */
         static const uint8_t k_slock[8] = { 0x8B, 0x44, 0x24, 0x10, 0x8B, 0x4C, 0x24, 0x0C };
         loc_patch_checked(0x188750u, k_slock, 8, (void *)ls_D3DSurface_LockRect, "D3DSurface_LockRect(diag)");
@@ -1167,6 +1180,7 @@ void loc_boot_install(void)
         loc_pace_install(); /* W320: Missionstakt (loc_pace_diag/loc_fields, Standard aus) */
         loc_rb_install(); /* W325: Rollback-Spike (loc_rb_spike, Standard aus) */
         loc_lsarb_install(); /* LOC-LOCKSTEP-ARBITER: Pufferregler im Lockstep (nach loc_rb_install) */
+        loc_commteam_install(); /* W760 (#239): COMM/Live-Cam nur im eigenen Team */
         loc_hostmig_install(); /* W540 HOSTMIG-MEM: Host-Wechsel im Spielspeicher (nur online, Experimental) */
         loc_solo_install(); /* W555 SOLO-MODE (#144): System Link allein (nur offline, loc_solo_start) */
         loc_bot_install(); /* W662 BOT-SOLO: Bots (loc_bots, Standard aus, Experimental) */

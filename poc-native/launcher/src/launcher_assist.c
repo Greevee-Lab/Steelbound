@@ -1332,24 +1332,6 @@ int assist_cal_result(assist_t *as, int *what_out, sbc_test_res_t *out)
     return v;
 }
 
-/* Nennbereich (Spiel-Einheiten) je SBC_AX_*. */
-static void a_nominal(int ax, int *lo, int *mid, int *hi)
-{
-    if (ax == SBC_AX_ROT || ax == SBC_AX_SIGHT_X || ax == SBC_AX_SIGHT_Y) {
-        *lo = -128;
-        *mid = 0;
-        *hi = 127;
-    } else if (ax >= SBC_AX_PEDAL_L) {
-        *lo = 0;
-        *mid = 0;
-        *hi = 255;
-    } else {
-        *lo = 0;
-        *mid = 0x80;
-        *hi = 255;
-    }
-}
-
 int assist_preview(assist_t *as, int a, int set, int lo, int mid, int hi,
                    int dead, int *raw_out, int *game_out)
 {
@@ -1378,7 +1360,8 @@ int assist_preview(assist_t *as, int a, int set, int lo, int mid, int hi,
         cal.ax[ax].mid = mid;
         cal.ax[ax].hi = hi;
     } else {
-        a_nominal(ax, &cal.ax[ax].lo, &cal.ax[ax].mid, &cal.ax[ax].hi);
+        /* W749: Nennbereich aus dem Kern (Mitte sight_y spielneutral -1) */
+        sbc_usb_axis_nominal(ax, &cal.ax[ax].lo, &cal.ax[ax].mid, &cal.ax[ax].hi);
     }
     cal.ax[ax].dead = dead;
     sbc_usb_cal_apply(&cal, &st);
@@ -1386,7 +1369,8 @@ int assist_preview(assist_t *as, int a, int set, int lo, int mid, int hi,
         *raw_out = sbc_test_raw_axis(raw, a);
     }
     if (game_out) {
-        *game_out = sbc_usb_axis_get(&st, ax);
+        /* W749: so, wie das Spiel den Wert liest (Sicht Y = ~Wert, Ruhe -> 0) */
+        *game_out = sbc_usb_axis_game(ax, sbc_usb_axis_get(&st, ax));
     }
     return 1;
 }

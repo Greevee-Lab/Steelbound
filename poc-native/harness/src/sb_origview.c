@@ -10,6 +10,7 @@
 #include "sb_remaster.h"
 #include "sb_origflag.h"
 #include "sb_origview.h"
+#include "notify.h" /* W787 NOTIFY */
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
@@ -317,36 +318,12 @@ int sb_ov_key(unsigned vk, int repeat)
     return 0;
 }
 
-/* ---- Einblendung (Band oben in der 4:3-Box) ---------------------------- */
-/* W467 OVERLAY-UNIFY: Farben und Deckung aus overlay_style (SB-UI wie ESC-Menue) */
-#define TO_TITLE_R GetRValue(OVS_C_ACCENT)
-#define TO_TITLE_G GetGValue(OVS_C_ACCENT)
-#define TO_TITLE_B GetBValue(OVS_C_ACCENT)
-#define TO_TEXT_R GetRValue(OVS_C_TXT)
-#define TO_TEXT_G GetGValue(OVS_C_TXT)
-#define TO_TEXT_B GetBValue(OVS_C_TXT)
-#define TO_BG_A OVS_ALPHA
-
-static wchar_t g_t1[160], g_t2[200];
-static ULONGLONG g_until;
-static int g_tdirty = 1;
-static ovs_canvas_t to_cv; /* W461: GDI-Flaeche, Schriften und Textur aus overlay_style */
-#define to_dc (to_cv.dc)
-#define to_bits (to_cv.bits)
-static ovs_font_t to_fn[2];
-static unsigned *to_pm;
-static unsigned to_w, to_h;
-static float to_f;
-static int to_dirty_tex = 1;
-static ovs_tex_t to_tx;
-static sb_ovl_save_t to_save;
-
+/* ---- Einblendung -------------------------------------------------------- */
+/* W787 NOTIFY: Hinweise des Original-Vergleichs laufen ueber das gemeinsame Benachrichtigungssystem (notify.h); ein
+ * Schluessel "origview" - ein neuer Hinweis ersetzt den vorigen an Ort und Stelle. */
 static void ov_toast(const wchar_t *t1, const wchar_t *t2, unsigned ms)
 {
-    wcsncpy_s(g_t1, 160, t1 ? t1 : L"", _TRUNCATE);
-    wcsncpy_s(g_t2, 200, t2 ? t2 : L"", _TRUNCATE);
-    g_until = GetTickCount64() + ms;
-    g_tdirty = 1;
+    notify_post(NF_INFO, "origview", t1, t2, ms, 0);
 }
 
 /* Gruppenliste "HD textures, widescreen, lighting" (Reihenfolge kSbOrigGroupOrder). */
@@ -364,10 +341,11 @@ static void ov_group_list(unsigned m, wchar_t *out, int cap)
     }
 }
 
-/* W290 QUICK-SHOT: Einblendung von aussen (Schnell-Screenshot "Screenshot saved"), gleiche Zeichnung. */
+/* W290 QUICK-SHOT: Einblendung von aussen. W787: Weg fuer Stellen ohne eigene Prioritaet/eigenen Schluessel (u. a. Bot- und
+ * Rollback-Code, die W787 nicht anfasst): Info, Schluessel aus dem Text (gleicher Text = gleiche Meldung). */
 void sb_ov_toast_msg(const wchar_t *t1, const wchar_t *t2, unsigned ms)
 {
-    ov_toast(t1, t2, ms);
+    notify_post(NF_INFO, NULL, t1, t2, ms, 0);
 }
 
 static void ov_toast_key(const char *k1, const char *k2, const wchar_t *arg, unsigned ms)
@@ -443,154 +421,4 @@ void sb_ov_tick(unsigned n)
             HLOG_I("ORIGFLAG: Start ohne Hinweis (Maske 0x%X, orig_hint=%d, f=%u)", m, g_cfg.orig_hint, n);
         }
     }
-}
-
-int sb_ov_toast_on(void)
-{
-    return g_until && GetTickCount64() < g_until && !g_cfg.vr_enable && !sb_photo_active() && !sb_ovl_open();
-}
-
-#define S ovs_px
-
-/* Band bei Faktor f, hoechstens maxw breit, in to_pm rendern. 1 = ok. */
-static int to_render(float f, unsigned maxw)
-{
-    HFONT f1, f2, fold;
-    SIZE s1, s2;
-    RECT r;
-    int p1 = S(f, 10.0f), p2 = S(f, 7.5f), pad = S(f, 5.0f), gap = S(f, 2.0f), bd = S(f, 1.0f);
-    unsigned w, h, i, x, y;
-    int n1 = (int)wcslen(g_t1), n2 = (int)wcslen(g_t2);
-    static unsigned ser; /* W564: Skin-Wechsel -> neu */
-    if (to_pm && f == to_f && !g_tdirty && ser == ovs_theme_serial()) { return 1; }
-    ser = ovs_theme_serial();
-    if (!ovs_canvas_dc(&to_cv)) { return 0; }
-    f1 = ovs_font_get(&to_fn[0], OVS_FACE_MENU, FW_BOLD, p1); /* W564: Schrift des Skins (Chromatic Consolas wie bisher) */
-    f2 = ovs_font_get(&to_fn[1], OVS_FACE_MENU, FW_NORMAL, p2);
-    if (!f1 || !f2) { return 0; }
-    fold = (HFONT)SelectObject(to_dc, f1);
-    if (!GetTextExtentPoint32W(to_dc, g_t1, n1, &s1)) { s1.cx = p1 * n1 / 2; s1.cy = p1; }
-    SelectObject(to_dc, f2);
-    if (!n2 || !GetTextExtentPoint32W(to_dc, g_t2, n2, &s2)) { s2.cx = 0; s2.cy = n2 ? p2 : 0; }
-    w = (unsigned)((s1.cx > s2.cx ? s1.cx : s2.cx) + 2 * pad + 2 * bd);
-    if (w > maxw) { w = maxw; }
-    h = (unsigned)(s1.cy + (n2 ? gap + s2.cy : 0) + 2 * pad);
-    if (!ovs_canvas_size(&to_cv, w, h)) {
-        SelectObject(to_dc, fold);
-        return 0;
-    }
-    memset(to_bits, 0, (size_t)w * h * 4u);
-    SetBkMode(to_dc, TRANSPARENT);
-    /* Abdeckung: Titel im Rotkanal, Zeile 2 im Gruenkanal (Graustufen-AA) */
-    SelectObject(to_dc, f1);
-    SetTextColor(to_dc, RGB(255, 0, 0));
-    r.left = pad + bd; r.top = pad; r.right = (LONG)w - pad - bd; r.bottom = pad + s1.cy;
-    DrawTextW(to_dc, g_t1, n1, &r, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-    if (n2) {
-        SelectObject(to_dc, f2);
-        SetTextColor(to_dc, RGB(0, 255, 0));
-        r.top = pad + s1.cy + gap; r.bottom = r.top + s2.cy;
-        DrawTextW(to_dc, g_t2, n2, &r, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-    }
-    GdiFlush();
-    free(to_pm);
-    to_pm = (unsigned *)malloc((size_t)w * h * 4u);
-    if (!to_pm) { SelectObject(to_dc, fold); return 0; }
-    if (OVS_TH->authentic) { /* W612 SKIN-AUTHENTIC: Meldung wie ein Spielmenue-Kasten */
-        const int au = OVS_TH->authentic;
-        const unsigned bar = au == 2 ? (unsigned)(pad + s1.cy + gap / 2) : 0u; /* LoC: Titel im gelben Balken */
-        const COLORREF ct = au == 2 ? OVS_C_HEAD_TXT : OVS_C_TITLE, cx = OVS_C_TXT, ch = OVS_C_HEAD, cl = OVS_C_LINE;
-        const float a0 = OVS_ALPHA, s = f * (540.0f / 480.0f);
-        for (y = 0, i = 0; y < h; y++) {
-            for (x = 0; x < w; x++, i++) {
-                float c1 = (float)((to_bits[i] >> 16) & 255u) / 255.0f, c2 = (float)((to_bits[i] >> 8) & 255u) / 255.0f;
-                unsigned bg = ovs_au_bg_rgb((int)x, (int)y, (int)w, (int)h, s);
-                float rr = (float)((bg >> 16) & 255u), gg = (float)((bg >> 8) & 255u), bb = (float)(bg & 255u), a = a0;
-                int edge = au == 2 ? (x < (unsigned)bd || y < (unsigned)bd || x >= w - (unsigned)bd || y >= h - (unsigned)bd)
-                                   : (x >= w - (unsigned)bd || y >= h - (unsigned)bd);
-                if (y < bar) { rr = GetRValue(ch); gg = GetGValue(ch); bb = GetBValue(ch); }
-                if (edge) {
-                    COLORREF e = au == 2 ? cl : RGB(GetRValue(cl) + 6, GetGValue(cl) + 6, GetBValue(cl) + 6);
-                    rr = GetRValue(e); gg = GetGValue(e); bb = GetBValue(e); a = 1.0f;
-                }
-                rr *= a; gg *= a; bb *= a;
-                rr = GetRValue(ct) * c1 + rr * (1.0f - c1); gg = GetGValue(ct) * c1 + gg * (1.0f - c1);
-                bb = GetBValue(ct) * c1 + bb * (1.0f - c1); a = c1 + a * (1.0f - c1);
-                rr = GetRValue(cx) * c2 + rr * (1.0f - c2); gg = GetGValue(cx) * c2 + gg * (1.0f - c2);
-                bb = GetBValue(cx) * c2 + bb * (1.0f - c2); a = c2 + a * (1.0f - c2);
-                to_pm[i] = ((unsigned)(a * 255.0f + 0.5f) << 24) | ((unsigned)(rr + 0.5f) << 16) |
-                           ((unsigned)(gg + 0.5f) << 8) | (unsigned)(bb + 0.5f);
-            }
-        }
-    }
-    for (y = 0, i = 0; !OVS_TH->authentic && y < h; y++) { /* W612: im Stil "Original game" oben gezeichnet */
-        for (x = 0; x < w; x++, i++) {
-            float c1 = (float)((to_bits[i] >> 16) & 255u) / 255.0f, c2 = (float)((to_bits[i] >> 8) & 255u) / 255.0f;
-            int edge = x < (unsigned)bd || y < (unsigned)bd || x >= w - (unsigned)bd || y >= h - (unsigned)bd;
-            float a = TO_BG_A, rr = GetRValue(OVS_C_BG) * a, gg = GetGValue(OVS_C_BG) * a, bb = GetBValue(OVS_C_BG) * a;
-            if (edge) { rr = TO_TITLE_R * a; gg = TO_TITLE_G * a; bb = TO_TITLE_B * a; }
-            rr = TO_TITLE_R * c1 + rr * (1.0f - c1); gg = TO_TITLE_G * c1 + gg * (1.0f - c1);
-            bb = TO_TITLE_B * c1 + bb * (1.0f - c1); a = c1 + a * (1.0f - c1);
-            rr = TO_TEXT_R * c2 + rr * (1.0f - c2); gg = TO_TEXT_G * c2 + gg * (1.0f - c2);
-            bb = TO_TEXT_B * c2 + bb * (1.0f - c2); a = c2 + a * (1.0f - c2);
-            to_pm[i] = ((unsigned)(a * 255.0f + 0.5f) << 24) | ((unsigned)(rr + 0.5f) << 16) |
-                       ((unsigned)(gg + 0.5f) << 8) | (unsigned)(bb + 0.5f);
-        }
-    }
-    SelectObject(to_dc, fold);
-    to_w = w;
-    to_h = h;
-    to_f = f;
-    g_tdirty = 0;
-    to_dirty_tex = 1;
-    return 1;
-}
-
-static int to_place(unsigned w, unsigned h, unsigned *x0, unsigned *y0)
-{
-    unsigned bx, by, bw, bh, m;
-    float f;
-    if (g_sba_loc) { ovs_loc_box(&bx, &by, &bw, &bh); } /* W467: LoC 16:9 -> Spielbox statt 4:3 */
-    else { ovs_fit_box(640.0f / 480.0f, w, h, &bx, &by, &bw, &bh); }
-    f = ovs_scale_ui(bh);
-    m = (unsigned)S(f, OVS_MARGIN);
-    if (bw <= 4u * m) { return 0; }
-    if (!to_render(f, bw - 2u * m)) { return 0; }
-    if (to_w + 2u * m > bw || to_h + 2u * m > bh) { return 0; }
-    *x0 = bx + (bw - to_w) / 2;
-    *y0 = by + m;
-    return 1;
-}
-
-static int to_upload(void)
-{
-    int r = ovs_tex_ensure(&to_tx, to_w, to_h);
-    if (!r) {
-        HLOG_W("ORIGFLAG: Textur %ux%u gescheitert", to_w, to_h);
-        return 0;
-    }
-    if (r == 2) { to_dirty_tex = 1; }
-    if (!to_dirty_tex) { return 1; }
-    if (!ovs_tex_write(&to_tx, to_pm)) { return 0; }
-    to_dirty_tex = 0;
-    return 1;
-}
-
-void sb_ov_toast_draw(ID3D11RenderTargetView *rtv, int save)
-{
-    unsigned x0, y0;
-    if (!sb_ov_toast_on() || !rtv || !g_ctx || !g_dev) { return; }
-    if (!to_place(g_bb_w, g_bb_h, &x0, &y0)) { return; }
-    if (!to_upload()) { return; }
-    ovs_layout_claim(OVS_SLOT_TOAST, x0, y0, to_w, to_h);
-    if (save) { sb_ovl_save_take(&to_save, rtv, x0, y0, to_w, to_h); }
-    sb_ovl_quad(rtv, to_tx.srv, x0, y0, to_w, to_h);
-}
-
-void sb_ov_toast_restore(void)
-{
-    if (!to_save.saved) { return; }
-    sb_ctx_enter();
-    sb_ovl_save_put(&to_save);
-    sb_ctx_leave();
 }

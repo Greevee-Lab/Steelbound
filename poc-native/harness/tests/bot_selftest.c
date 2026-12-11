@@ -5,6 +5,7 @@
 #include "bot_sim.h"
 #include "loc_botroster.h" /* W668: Lobby-Belegung (S24) */
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -190,6 +191,27 @@ static void s8_math(void)
 #include "bot_scen719.h" /* W719 BOT-ENGAGE */
 #include "bot_scen723.h" /* W723 BOT-TACTICS */
 #include "bot_scen727.h" /* W727 BOT-FIX-0.9 */
+#include "bot_scen731.h" /* W731 BOT-COMMS */
+#include "bot_scen730.h" /* W730 BOT-AIM-GROUND */
+#include "bot_scen733.h" /* W733 BOT-MISSILES */
+#include "bot_scen732.h" /* W732 BOT-DEPLOY */
+#include "bot_scen734.h" /* W734 BOT-STARTUP */
+#include "bot_scen814.h" /* W814 BOT-MARCH (S76, nutzt s60_loc_gears) */
+#include "bot_scen735.h" /* W735 BOT-DODGE-FAIR */
+#include "bot_scen737.h" /* W737 BOT-COMM-ALL (S62 = W735) */
+#include "bot_scen800.h" /* W800 BOT-SPLASH */
+#include "bot_scen738.h" /* W738 BOT-SKILL-LADDER */
+#include "bot_scen806.h" /* W806 BOT-TEMPO (S71) */
+#include "bot_scen810.h" /* W810 BOT-RANGE (S75) */
+#include "bot_scen801.h" /* W801 BOT-SLOPE */
+#include "bot_scen802.h" /* W802 BOT-NOTIFY */
+#include "bot_scen803.h" /* W803 BOT-FIXED-MOUNTS (S68) */
+#include "bot_scen804.h" /* W804 BOT-AWARENESS */
+#include "bot_scen805.h" /* W805 BOT-GAPS (S70) */
+#include "bot_scen807.h" /* W807 BOT-POSITION (S72; S71 = W806) */
+#include "bot_scen808.h" /* W808 BOT-AIM (S73) */
+#include "bot_scen809.h" /* W809 BOT-POSKEEP (S74) */
+#include "bot_scen815.h" /* W815 BOT-WEAPON (S77) */
 #include "bot_lab.h"
 
 /* ------------------------------------------------------------------ main */
@@ -207,7 +229,28 @@ static const scen_t SCEN[] = {
     { "s53", s53_engage }, /* W719 */
     { "s54", s54_tactics }, /* W723 */
     { "s55", s53_chaff_guided_only }, { "s56", s54_respawn_memory }, /* W727 (im Zweig W727 als S53/S54 entstanden) */
-    { "duel", sx_duel }, { "orbit", sx_orbit }, { "lab", sx_lab }, { "pos", sx_pos }, /* W723 Labor */
+    { "s57", s57_comm }, /* W731 */
+    { "s58", s58_aim_ground }, /* W730 (im Zweig W730 als S57 entstanden) */
+    { "s59", s59_missiles }, /* W733 (S58 = W730 nach dem Zusammenfuehren mit W731) */
+    { "s60", s60_deploy }, /* W732 (im Zweig W732 als S57 entstanden) */
+    { "s61", s61_startup }, /* W734 */
+    { "s76", s76_march_pull }, /* W814 Anfahrt (S72-S75 = W807-W810) */
+    { "s62", s62_dodge_fair }, /* W735 */
+    { "s63", s63_comm_all }, /* W737 (S62 = W735) */
+    { "s64", s64_power }, /* W738 */
+    { "s71", s71_revstand }, /* W806 (S69/S70 = W804/W805) */
+    { "s65", s65_splash }, /* W800 (S63 = W737, S64 = W738) */
+    { "s66", s66_slope }, /* W801 */
+    { "s67", s67_notify }, /* W802 (S66 = W801) */
+    { "s68", s68_fixed_mounts }, /* W803 (S66/S67 = W801/W802) */
+    { "s69", s69_aware }, /* W804 (S68 = W803) */
+    { "s70", s70_melee }, /* W805 (S69 = W804) */
+    { "s72", s72_pos }, /* W807 (S71 = W806) */
+    { "s73", s73_aim }, /* W808 */
+    { "s74", s74_poskeep }, /* W809 */
+    { "s75", s75_range }, /* W810 */
+    { "s77", s77_wsel }, /* W815 (S76 = W813) */
+    { "duel", sx_duel }, { "orbit", sx_orbit }, { "lab", sx_lab }, { "pos", sx_pos }, /* W723 Labor */ { "x72", x72_scan }, /* W807 Labor */ { "x74", x74_trace }, /* W809 Labor */ { "x74ab", x74_ab },
 };
 
 int main(int argc, char **argv)

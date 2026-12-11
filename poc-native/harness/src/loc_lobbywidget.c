@@ -14,6 +14,7 @@
 #include "loc_menuinfo.h"   /* W541 MENU-WIDGET */
 #include "loc_menuwidget.h" /* W541 */
 #include "loc_live_hle.h"   /* W557: Xbox-Live-Fluss (Live-Hauptmenue = Szene 5 wie CONNECTION TYPE) */
+#include "notify.h"         /* W790: Aenderung der freien Kampagnenpiloten */
 #include "hlog.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -158,6 +159,68 @@ static int lw_screen(int *scene, int *tid, int *nit, int *mode)
     return lw_menu_screen_from(*scene, *tid, *nit, *mode, live); /* W541/W557: Seite je Modus */
 }
 
+/* ------------------------------------------------------------------ W790 CAMP-AVAILABLE (Spiel-Thread) */
+/* Beim Hosten bzw. Warten in einer Kampagnen-Match-Lobby (Xbox Live, Modus Kampagne, Lobby nicht gestartet) fragt der
+ * Transport alle 15 s die Pilotenzahlen; das Lobby-Infopanel zeigt sie (loc_lobbywidget_avail), eine Aenderung der
+ * freien Piloten kommt als kurze Info-Benachrichtigung (W787, nur Aenderungen, nicht der erste Wert). */
+static SRWLOCK s_av_lock = SRWLOCK_INIT;
+static lmi_info s_av;
+static int s_av_state = -1; /* -1 nicht in einer Kampagnen-Lobby, 0 ohne Zahlen, 1 Zahlen in s_av */
+static int s_av_note = -9;  /* zuletzt gemeldete Zahl freier Piloten (-9 = noch keine) */
+
+static void lw_avail_frame(int mode, unsigned f)
+{
+    static int s_log[3] = { -9, -9, -9 };
+    loctun *t = s_src ? NULL : lw_tun();
+    lmi_info mi;
+    int host, st = -1, fr = LMI_AVS_NONE;
+    memset(&mi, 0, sizeof mi);
+    host = t != NULL && mode == LW_MODE_CAMP && loc_live_active() && loctun_live_wait(t);
+    if (g_cfg.loc_avail_test && t) host = 1; /* TEST: Lage ohne Kampagnen-Lobby (Zahlen echt vom Dienst) */
+    if (t) loctun_avail_watch(t, host);
+    if (host) {
+        unsigned age = 0;
+        st = loctun_menu_get(t, &mi, &age) == LMI_OK && mi.avail_state == 1 ? 1 : 0;
+        fr = st ? lmi_avail_show(&mi) : LMI_AVS_NONE;
+    }
+    AcquireSRWLockExclusive(&s_av_lock);
+    s_av_state = st;
+    if (st > 0) s_av = mi;
+    ReleaseSRWLockExclusive(&s_av_lock);
+    if (!host) s_av_note = -9;
+    else if (fr != LMI_AVS_NONE) {
+        if (s_av_note != -9 && fr != s_av_note) { /* Aenderung (nicht der erste Wert beim Betreten der Lobby) */
+            wchar_t fmt[64], ttl[96];
+            if (fr > 0) {
+                if (sb_lang_w(fr == 1 ? "ovl.av_note1" : "ovl.av_note", fmt, 64) != 0) fmt[0] = 0;
+                _snwprintf_s(ttl, 96, _TRUNCATE, fmt, fr);
+            } else if (sb_lang_w("ovl.av_none", ttl, 96) != 0) {
+                ttl[0] = 0;
+            }
+            if (ttl[0]) notify_post(NF_INFO, "camp.avail", ttl, NULL, 5000, fr > s_av_note ? NF_F_GOOD : 0);
+        }
+        s_av_note = fr;
+    }
+    {
+        int cur[3] = { host, st, fr };
+        if (memcmp(cur, s_log, sizeof cur) != 0) { /* nur Zahlen */
+            memcpy(s_log, cur, sizeof cur);
+            HLOG_I("LOCAVAIL: hosten=%d zahlen=%d frei=%d lobby=%d gefecht=%d f=%u", host, st, fr,
+                   st > 0 ? mi.avail.n[LMI_AV_LOBBY][0] : -1, st > 0 ? mi.avail.n[LMI_AV_BATTLE][0] : -1, f);
+        }
+    }
+}
+
+int loc_lobbywidget_avail(lmi_info *out)
+{
+    int r;
+    AcquireSRWLockShared(&s_av_lock);
+    r = s_av_state;
+    if (r > 0 && out) *out = s_av;
+    ReleaseSRWLockShared(&s_av_lock);
+    return r;
+}
+
 /* ------------------------------------------------------------------ Spiel-Thread */
 void loc_lobbywidget_frame(unsigned f)
 {
@@ -170,6 +233,10 @@ void loc_lobbywidget_frame(unsigned f)
     memset(&n, 0, sizeof n);
     scr = lw_screen(&scene, &tid, &nit, &mode); /* W557: Seite je Modus (System Link, Mission Play, Kampagne) */
     if (g_cfg.loc_lobby_widget_test == 2 || g_cfg.loc_menu_overview_test == 2) scr = 1; /* TEST: Lage ohne Menueerkennung */
+    if (g_cfg.loc_menu_overview_test == 3) { /* W790 TEST: Kampagnenseite ohne Menueerkennung */
+        scr = LW_SCR_CAMP;
+        mode = LW_MODE_CAMP;
+    }
     { /* W541 MENU-WIDGET: Uebersicht (steelnet menu_info); Launcher-Schalter/Taste blenden das ganze Widget aus */
         static int s_mlog[6] = { -9, -9, -9, -9, -9, -9 };
         static lmi_info mi;
@@ -193,6 +260,7 @@ void loc_lobbywidget_frame(unsigned f)
         /* bisherige Lobbyliste (W460): LAN-Quelle oder Dienst ohne menu_info; nur MAIN MENU/MatchMaking */
         on = allowed && (scr == 1 || scr == 2) && (s_src != NULL || ovst == LMI_OLD);
     }
+    lw_avail_frame(mode, f); /* W790 CAMP-AVAILABLE: Kampagnenpiloten beim Hosten/Warten */
     if (on != s_watch) {
         if (src->watch) src->watch(on);
         s_watch = on;

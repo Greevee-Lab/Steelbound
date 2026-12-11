@@ -238,14 +238,19 @@ int lctrl_user_rest_of(const char *profile, char *out, size_t cap)
 
 /* --- SBC-USB-Status ---------------------------------------------------- */
 
-int lctrl_sbc_status(char *out, size_t cap)
+int lctrl_sbc_status_text(int rc, int bridge_mode, int bridge_state, int xpad, char *out, size_t cap)
 {
-    sbc_usb_dev_t *dev = NULL;
-    int rc = sbc_usb_open(&dev);
+    /* W748: Linux/Wine - the controller comes through the SBC bridge, never through Zadig/WinUSB */
+    int bridge = bridge_mode == SBC_BRIDGE_AUTO || bridge_mode == SBC_BRIDGE_FORCED;
     if (rc == SBC_OK) {
-        sbc_usb_close(dev);
-        strncpy_s(out, cap, LT("gui.sbc_ok"), _TRUNCATE);
+        strncpy_s(out, cap, LT(bridge && bridge_state == SBC_BST_CONNECTED ? "gui.sbc_br_ok" : "gui.sbc_ok"),
+                  _TRUNCATE);
         return 0;
+    }
+    if (bridge) {
+        strncpy_s(out, cap, LT(bridge_state == SBC_BST_NO_CTRL ? "gui.sbc_br_noctrl" :
+                               xpad ? "gui.sbc_br_xpad" : "gui.sbc_br_none"), _TRUNCATE);
+        return rc;
     }
     if (rc == SBC_ERR_DRIVER) {
         /* W128: Hinweis auf Zadig + gefuehrte Pruefung sbc_probe --test */
@@ -259,6 +264,109 @@ int lctrl_sbc_status(char *out, size_t cap)
     _snprintf_s(out, cap, _TRUNCATE, LT("gui.sbc_error"),
                 sbc_usb_strerror(rc));
     return rc;
+}
+
+int lctrl_sbc_status2(char *out, size_t cap, int xpad)
+{
+    sbc_usb_dev_t *dev = NULL;
+    int rc = sbc_usb_open(&dev);
+    if (rc == SBC_OK) {
+        sbc_usb_close(dev); /* state stays "connected" for the text below (close sets "closed") */
+        return lctrl_sbc_status_text(rc, sbc_bridge_mode(), SBC_BST_CONNECTED, xpad, out, cap);
+    }
+    return lctrl_sbc_status_text(rc, sbc_bridge_mode(), sbc_bridge_state(), xpad, out, cap);
+}
+
+int lctrl_sbc_status(char *out, size_t cap)
+{
+    return lctrl_sbc_status2(out, cap, 0);
+}
+
+/* --- W748: Linux-Hilfe (Startbefehle fuer die SBC-Bridge) ----------------- */
+
+int lctrl_sh_quote(const char *in, char *out, size_t cap)
+{
+    size_t o = 0;
+    const unsigned char *p = (const unsigned char *)(in ? in : "");
+    if (!out || cap < 3) {
+        return -1;
+    }
+    out[o++] = '\'';
+    for (; *p; p++) {
+        if (*p < 0x20 || *p == 0x7F) {
+            out[0] = '\0';
+            return -1; /* control characters (newline, ...) never go into a command line */
+        }
+        if (*p == '\'') {
+            if (o + 4 >= cap) {
+                out[0] = '\0';
+                return -1;
+            }
+            memcpy(out + o, "'\\''", 4); /* end quote, escaped quote, reopen */
+            o += 4;
+            continue;
+        }
+        if (o + 1 >= cap) {
+            out[0] = '\0';
+            return -1;
+        }
+        out[o++] = (char)*p;
+    }
+    if (o + 2 > cap) {
+        out[0] = '\0';
+        return -1;
+    }
+    out[o++] = '\'';
+    out[o] = '\0';
+    return 0;
+}
+
+int lctrl_linux_cmd(int kind, const char *bridge_unix, char *out, size_t cap)
+{
+    char path[1100], q[2300];
+    const char *b = (bridge_unix && bridge_unix[0] == '/') ? bridge_unix : LCTRL_LX_PLACEHOLDER;
+    int ok = b != LCTRL_LX_PLACEHOLDER;
+    if (!out || cap == 0) {
+        return -1;
+    }
+    out[0] = '\0';
+    if (strlen(b) >= sizeof path) {
+        b = LCTRL_LX_PLACEHOLDER;
+        ok = 0;
+    }
+    strcpy_s(path, sizeof path, b);
+    if (kind == LCTRL_LX_UDEV) { /* udev rule lies next to the bridge */
+        char *s = strrchr(path, '/');
+        size_t keep = s ? (size_t)(s - path) + 1 : 0;
+        if (keep + sizeof "60-steel-battalion-controller.rules" > sizeof path) {
+            return -1;
+        }
+        strcpy_s(path + keep, sizeof path - keep, "60-steel-battalion-controller.rules");
+    }
+    if (lctrl_sh_quote(path, q, sizeof q) != 0) {
+        if (lctrl_sh_quote(LCTRL_LX_PLACEHOLDER, q, sizeof q) != 0) {
+            return -1;
+        }
+        ok = 0;
+    }
+    switch (kind) {
+    case LCTRL_LX_STEAM: /* Steam > Properties > Launch options (host shell, before the runtime container) */
+        _snprintf_s(out, cap, _TRUNCATE, "python3 %s --idle-exit & %%command%%", q);
+        break;
+    case LCTRL_LX_LUTRIS: /* Lutris pre-launch script: first word must be an existing absolute path */
+        _snprintf_s(out, cap, _TRUNCATE, "/usr/bin/python3 %s --idle-exit", q);
+        break;
+    case LCTRL_LX_MONITOR:
+        _snprintf_s(out, cap, _TRUNCATE, "python3 %s --monitor", q);
+        break;
+    case LCTRL_LX_UDEV:
+        _snprintf_s(out, cap, _TRUNCATE, "sudo cp %s /etc/udev/rules.d/\n"
+                    "sudo udevadm control --reload-rules && sudo udevadm trigger", q);
+        break;
+    default:
+        return -1;
+    }
+    return ok;
 }
 
 /* --- Gamepad (XInput, dynamisch) --------------------------------------- */
@@ -1102,6 +1210,8 @@ const lctrl_elem_t kCtrlElems[LCTRL_ELEM_N] = {
     /* W290 QUICK-SHOT: Schnell-Screenshot mit den Foto-Einstellungen (Abschnitt [client], Standard F12;
      * photo seit W290 Standard Shift+F12). */
     { "quick_shot", "-", "bind.quick_shot", LCTRL_ACT },
+    /* W756 GRAIN-GIF (#228): Bild als 1-Sekunden-GIF mit laufendem Monitor-Korn (Abschnitt [client], Standard keine). */
+    { "grain_gif", "-", "bind.grain_gif", LCTRL_ACT },
     /* W271 STICK-RELATIVE: Client-Aktion Waffenarm zur Mitte (Abschnitt [client]). */
     { "aim_center", "-", "bind.aim_center", LCTRL_ACT },
     /* W283 ORIG-KEY-BIND: Vergleichstaste Original <-> eigene Einstellungen

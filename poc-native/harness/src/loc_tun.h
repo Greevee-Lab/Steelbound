@@ -73,6 +73,8 @@ typedef struct loctun_cfg {
     /* W496 NET-TELEMETRY Stufe 2 (loc_tun_netrep.c): Netzbericht an steelnet, nur feste Codes und Zahlen */
     int net_report;       /* 1 = Zustimmung des Spielers (Launcher net_report=1); 0 = nie senden, Warteschlange loeschen */
     char netrep_dir[260]; /* Ordner fuer Warteschlange (net_report_q.txt) und Laufmarke (net_report_run.txt), leer = keine */
+    int perf_report;      /* W768 PERF-REPORT: 1 = Zustimmung - Leistungsberichte des vorigen Laufs (perf_report_q.txt in
+                           * netrep_dir) beim Anmelden senden (nur im Menue, nie in Lobby/Mission); 0 = nie */
     unsigned gpu_vendor;  /* PCI-Hersteller-ID der GPU (nur die ID, 0 = unbekannt) */
     /* W500 LOBBY-RESUME: Abriss der Treffpunkt-Verbindung -> Sitzung fortsetzen statt alle Mitspieler zu trennen */
     int resume;           /* 1 = fortsetzen (Standard), 0 = altes Verhalten (sauberer Neuaufbau; Gegenprobe) */
@@ -88,6 +90,10 @@ typedef struct loctun_cfg {
     int cand_skew;        /* TEST NAT-Nachbildung: Port-Versatz fuer alle IPv4-Kandidaten der Mitspieler (Partner hinter
                            * symmetrischem NAT: die gemeldete Zuordnung stimmt fuer uns nicht), 0 = aus */
     int punch_delay_ms;   /* TEST: Durchstich erst N ms nach dem peer_info beginnen (spaet ankommendes peer_info) */
+    int map_skew;         /* TEST NAT-Nachbildung (W751): wir selbst hinter symmetrischem NAT - die von Relay i gemeldete
+                           * Zuordnung (PONG2) bekommt i * map_skew Port-Versatz, 0 = aus. Nur Selbsttest. */
+    int pair_info;        /* W788 NET-PANEL-PILOTS: 1 = eigene Verbindungen den Mitspielern alle 2 s mitteilen und deren
+                           * Meldungen annehmen (T_LINKS, nur Anzeige im F3-Panel; Standard 1), 0 = aus (Gegenprobe) */
 } loctun_cfg;
 
 typedef struct loctun_stats {
@@ -175,6 +181,16 @@ int loctun_link_info(loctun *t, int i, int *path, double *srtt_ms, int *red, uin
 int loctun_link_direct(loctun *t, int i, int *direct_ok, int *v6, int *late, int *failed, int *seen);
 /* W521: 1 = eigener IPv6-Kandidat gebunden und gemeldet */
 int loctun_has_v6(loctun *t);
+/* W751 PUNCH-DIAG: NAT-Zuordnungsklasse (PING2 an allen Relays, loc_natclass.c). Fuer link_report und die Anzeige
+ * (W753: F3-Panel, Launcher). LOCNAT_UNK solange nicht gemessen bzw. weniger als zwei Relays (verschiedene IP)
+ * geantwortet haben. */
+enum { LOCNAT_UNK = 0, LOCNAT_OPEN = 1, LOCNAT_CONE = 2, LOCNAT_SYM = 3 };
+int loctun_nat_class(loctun *t);
+const char *loctun_nat_name(int cls); /* "open" | "cone" | "sym" | "unk" (= protocol.NAT_CLASSES) */
+/* rein: n Beobachtungen (Zuordnung ip/port je Relay, relay = IP des Relays; Netzbyte-Reihenfolge, Ports Host-
+ * Reihenfolge) und eigene LAN-Adresse/Port -> LOCNAT_* */
+int loctun_nat_classify(const uint32_t *ip, const uint16_t *port, const uint32_t *relay, int n, uint32_t own_ip,
+                        uint16_t own_port);
 /* W494: an das Spiel gemeldete QoS-RTT (ms) aus der gemessenen; online (Treffpunkt) hoechstens 598 ms, weil das
  * Spiel ab RttMed 600 (Ping 300, Klasse 1) den Beitritt abbricht. Ohne Treffpunkt (LAN) unveraendert. */
 int loctun_qos_game(int rtt_ms, int online);
@@ -292,6 +308,17 @@ int loctun_pub_list(loctun *t, loctun_pub_entry *out, int cap, int *total);
 struct lmi_info;
 void loctun_menu_watch(loctun *t, int on);
 int loctun_menu_get(loctun *t, struct lmi_info *out, unsigned *camp_age_ms);
+/* W790 CAMP-AVAILABLE (GitHub #209, net/steelnet/PROTOKOLL.md W790): Kampagnenpiloten frei/Lobby/Gefecht je Seite.
+ * loctun_camp_side (Kampagnen-Bruecke, aus GetUserInfo 0x2021): -1 kein gelisteter Pilot, 0 ohne Seite, 1..3 HSD/PRF/RB;
+ * der Transport meldet die Seite als camp_presence, solange das Spiel im Xbox-Live-Fluss ist und ein Kampagnen-Ticket
+ * hat (alle 120 s wiederholt, beim Verlassen von Xbox Live "verlassen"). loctun_avail_campaign: Kampagne, fuer die
+ * menu_info die Zahlen mitfragt ("" = keine). loctun_avail_watch(t, 1): Hosting-Anzeige sichtbar -> menu_info auch
+ * ohne Widget alle 15 s. Zahlen in lmi_info.avail (loctun_menu_get). */
+void loctun_camp_side(loctun *t, int side);
+void loctun_avail_campaign(loctun *t, const char *campaign);
+void loctun_avail_watch(loctun *t, int on);
+/* W790: 1 = im Xbox-Live-Fluss in einer Match-Lobby, die noch nicht gestartet ist (Hosten/Warten; kein Chatraum). */
+int loctun_live_wait(loctun *t);
 /* W374 LOC-NET-OVERLAY (F3): Werte des i-ten Mitspielers fuer das Netz-Overlay (nur Zahlen und der Pilotname
  * aus dem Treffpunkt, keine Adressen). 0 = kein solcher Eintrag. */
 #define LOCTUN_HUD_ALT 4 /* W395: Wege je Mitspieler im Overlay */
@@ -310,8 +337,20 @@ typedef struct loctun_peer_hud {
     uint32_t vip;                  /* W726 NET-INDICATOR: Kennung (wie im Spiel), 0 = unbekannt */
     int rx_age_ms;                 /* W726: seit dem letzten Paket des Mitspielers (ms), -1 = keine Verbindung */
     unsigned rx_gaps;              /* W726: Empfangsluecken >= 250 ms seit Verbindungsbeginn (monoton) */
+    int why;                       /* W788: Grund des Wegs (LNP_W_* in loc_netpilots.h) */
+    unsigned out_n;                /* W788: Aussetzer >= 1 s dieser Verbindung im laufenden Match (seit Missionsbeginn) */
+    int since_out_ms;              /* W788: seit dem letzten Aussetzer dieser Verbindung (-1 = keiner) */
+    int nat;                       /* W788: NAT-Klasse des Mitspielers aus seiner Paar-Info (LOCNAT_*, unbekannt = 0) */
 } loctun_peer_hud;
 int loctun_peer_hud_get(loctun *t, int i, loctun_peer_hud *o);
+/* W788 NET-PANEL-PILOTS: Verbindungen der Mitspieler untereinander, wie sie sie selbst melden (T_LINKS, hoechstens 6 s
+ * alt). from = Kennung des Melders, to = Kennung des anderen Piloten (beide vip, nur zum Zuordnen, nie angezeigt);
+ * Werte wie loctun_peer_hud (path 0/1/2, Grund LNP_W_*). Rueckgabe Zahl der Eintraege (0 ohne Paar-Info). */
+typedef struct loctun_pair {
+    uint32_t from, to;
+    int path, why, rtt, jit, loss_pm, outs, since_out_ms;
+} loctun_pair;
+int loctun_pairs_get(loctun *t, loctun_pair *o, int cap);
 /* W496 NET-TELEMETRY: Spielzustand fuer den Netzbericht (aus dem Transport-Thread hoechstens 1x/s gelesen, nur Zahlen):
  * Mission laeuft, Rollbacks gesamt, Desync-Enden gesamt, Mitspieler der Mission (-1 = unbekannt). 0 = nicht lieferbar. */
 typedef struct loctun_game_info {
@@ -348,3 +387,5 @@ void loctun_set_game_fn(loctun *t, loctun_game_fn fn);
  * (s = Grund), 5 Lobby (a = beigetreten), 6 Warteschlange (Rueckgabe Zahl, out = erste Zeile), 7 Prozessende.
  * Rueckgabe -1 = Netzbericht aus (keine Zustimmung bzw. kein Treffpunkt). */
 int loctun_netrep_test(loctun *t, int op, int a, int b, int c, const char *s, char *out, int cap);
+/* W768 PERF-REPORT TEST: Leistungsberichte am Treffpunkt (loc_tun_netrep.c, op siehe dort) */
+int loctun_perfq_test(loctun *t, int op, int a, char *out, int cap);

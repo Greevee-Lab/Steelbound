@@ -11,10 +11,10 @@
  *   Oeffnet sich das ESC-Menue im Original-Modus, kommen zuerst die eigenen
  *   Einstellungen zurueck ("Als Standard speichern" speichert nie den
  *   Vergleichszustand). In VR ohne Wirkung (Log).
- * - Einblendung: kleines Band oben in der 4:3-Box (nie in den Balken), nicht
- *   im Fotomodus und nicht in VR; zeichnet nur, solange sie laeuft (sonst
- *   Standardpfad bitgleich). Start-Hinweis nur mit orig_hint=1 (Spieler),
- *   Test-cfg sb_native.cfg hat ihn nie.
+ * - Einblendung: W787 ueber das Benachrichtigungssystem (notify.h, Schluessel
+ *   "origview", Platz/Zeichnung dort; nicht im Fotomodus und nicht in VR,
+ *   sonst Standardpfad bitgleich). Start-Hinweis nur mit orig_hint=1
+ *   (Spieler), Test-cfg sb_native.cfg hat ihn nie.
  * Alles im Render-Thread ausser sb_ov_key (UI-Thread: setzt nur eine Anfrage). */
 #ifdef __cplusplus
 extern "C" {
@@ -49,12 +49,9 @@ void sb_ov_set_keys(const int *vks, const int *mods, int n, int pad);
 /* W283: Umschalten anfordern aus Pad/Controller/Joystick (Hook, Flanke). */
 void sb_ov_request(void);
 
-/* W290: Einblendung mit eigenem Text (Titel, Zeile 2), ms Dauer */
+/* W290: Einblendung mit eigenem Text (Titel, Zeile 2), ms Dauer. W787: Info ueber das Benachrichtigungssystem (notify.h);
+ * neue Stellen nehmen notify_post mit Prioritaet und Schluessel. Gezeichnet wird nur noch dort. */
 void sb_ov_toast_msg(const wchar_t *t1, const wchar_t *t2, unsigned ms);
-/* Einblendung zeichnen (wie sb_wm_*): 1 = gerade sichtbar */
-int sb_ov_toast_on(void);
-void sb_ov_toast_draw(struct ID3D11RenderTargetView *rtv, int save);
-void sb_ov_toast_restore(void);
 
 #ifdef __cplusplus
 }

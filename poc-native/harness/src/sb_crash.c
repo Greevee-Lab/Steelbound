@@ -33,13 +33,19 @@
 #pragma comment(lib, "dbghelp.lib")
 
 extern void wd_sym_init(void); /* emu_main.c (SymInitialize einmal je Prozess) */
+/* W786: DbgHelp-Sperre mit Zeitgrenze und Stack-Kopie (emu_main.c) - der Haenger-Bericht laeuft im Watchdog-Thread */
+extern int wd_dbg_enter(unsigned ms);
+extern void wd_dbg_leave(void);
+extern int wd_stack_capture(void *h, CONTEXT *cx);
+extern BOOL CALLBACK wd_stack_read(HANDLE proc, DWORD64 base, PVOID buf, DWORD size, LPDWORD got);
 
 /* ---- cfg ---- */
 static int g_dump_on = 1, g_hang_on = 1, g_hang_secs = 20, g_crash_test, g_hang_test, g_hang_loc = 1;
 static int g_gpu_lost_test; /* TEST(W516) */
 int __cdecl _purecall(void);  /* vcruntime (TEST W644 crash_test_kind=3) */
 static int g_crash_test_kind; /* TEST(W644): Art des crash_test (0 Zugriffsverletzung, 1 CRT-Parameter, 2 abort, 3 pure call,
-                               * 4 Schutzseiten-Verletzung 0x80000001 aus privatem Code, W724) */
+                               * 4 Schutzseiten-Verletzung 0x80000001 aus privatem Code, W724; 5 W763;
+                               * 6 Adressraum voll reserviert + Zugriffsverletzung, W811) */
 
 int sb_crash_cfg_key(const char *k, const char *v)
 {
@@ -86,6 +92,8 @@ static int g_ct_hthr = -1, g_ct_hn; /* Haenger: oberste Rahmen des ersten Spiel-
 static int g_ct_hm[5];
 static unsigned g_ct_hr[5];
 extern volatile unsigned g_sb_gpu_vendor; /* d3d11_render.c (W496) */
+extern volatile unsigned g_sb_gpu_vram_mb; /* d3d11_render.c (W746) */
+extern char g_sb_gpu_drv[24];              /* d3d11_render.c (W746) */
 
 /* Hilfs-Thread fuer den Minidump */
 static HANDLE g_dreq, g_ddone, g_dthr;
@@ -98,6 +106,9 @@ static struct {
     unsigned kb;
     DWORD err;
 } g_dj;
+#define DUMP_VA_RESERVE (32u << 20) /* W811: Notreserve fuer den Minidump (s. write_dump) */
+static void *g_dump_reserve;
+static char g_va_note[200];         /* W811: Adressraum zum Zeitpunkt des Berichts (vor einer Freigabe der Reserve) */
 
 static void acp_to_u8(const char *a, char *o, size_t cap)
 {
@@ -190,6 +201,11 @@ static void ct_fill(sbct_rec *r, int cls)
     r->mem = sbct_mem_class();
     r->rb = g_ct_rb;
     r->gpu = g_sb_gpu_vendor & 0xFFFFu;
+    /* W746: Adressraum (groesster freier Block), Grafikspeicher-Klasse, Treiberstand, Render-Thread */
+    r->vfb = sbct_vfb_class();
+    r->vram = g_sb_gpu_vendor && g_sb_gpu_vram_mb ? sbct_vram_class(g_sb_gpu_vram_mb) : 0; /* W780: 0 = unbekannt */
+    r->rthr = g_sb_gpu_vendor ? (g_cfg.render_thread > 0 ? 2 : 1) : 0;
+    if (sbct_drv_ok(g_sb_gpu_drv)) { strcpy_s(r->drv, sizeof r->drv, g_sb_gpu_drv); }
     r->ed = SB_EDITION_COMMUNITY ? SBCT_E_COMMUNITY : SBCT_E_PRIVATE;
     strcpy_s(r->ver, sizeof r->ver, g_ct_ver);
     { /* W713 PROTON-DIAG: Laufzeitumgebung + Schritt, an dem der Start stand (menu = vollstaendig) */
@@ -219,6 +235,7 @@ static void ct_exception(EXCEPTION_POINTERS *ep)
         }
         r.mod = sbct_mod_at((uintptr_t)er->ExceptionAddress, &r.rva);
         r.bkt = sbct_bucket(r.mod, r.rva, ep->ContextRecord);
+        r.cxx = sbct_cxx_info(er, &r.thr); /* W746: Werfer-Modul + Art einer C++-Ausnahme (bad_alloc?) */
         if (sbct_write(g_ct_path, &r)) {
             InterlockedExchange(&g_ct_fatal, 1);
             InterlockedExchange(&g_ct_hang, 0);
@@ -326,9 +343,15 @@ static void gpu_desc(char *o, size_t cap)
                             (unsigned)(umd.HighPart & 0xFFFF), (unsigned)(umd.LowPart >> 16),
                             (unsigned)(umd.LowPart & 0xFFFF));
             }
-            /* VRAM nicht: DedicatedVideoMemory ist im 32-Bit-Prozess auf 4 GB gekappt (falsche Zahl) */
-            _snprintf_s(o, cap, _TRUNCATE, "%s (vendor 0x%04X device 0x%04X, driver %s)", nm, d.VendorId, d.DeviceId,
-                        drv);
+            /* W780: Grafikspeicher aus dem Render-Start (sb_gpumem, 64 Bit), nicht DedicatedVideoMemory (32 Bit, ab
+             * 4 GB falsch); hier keine neue Abfrage im Absturz-Handler */
+            if (g_sb_gpu_vram_mb) {
+                _snprintf_s(o, cap, _TRUNCATE, "%s (vendor 0x%04X device 0x%04X, driver %s, memory %u MB)", nm, d.VendorId,
+                            d.DeviceId, drv, g_sb_gpu_vram_mb);
+            } else {
+                _snprintf_s(o, cap, _TRUNCATE, "%s (vendor 0x%04X device 0x%04X, driver %s, memory unknown)", nm,
+                            d.VendorId, d.DeviceId, drv);
+            }
         }
         IDXGIAdapter_Release(ad);
     }
@@ -511,25 +534,56 @@ void sb_crash_start(void)
     g_ddone = CreateEventA(NULL, FALSE, FALSE, NULL);
     if (!g_dreq || !g_ddone) { return; }
     g_dthr = (HANDLE)krnl_CreateThread((void *)dump_thread, NULL, 0, &g_dthr_id);
+    g_dump_reserve = VirtualAlloc(NULL, DUMP_VA_RESERVE, MEM_RESERVE, PAGE_NOACCESS); /* W811: nur Adressraum */
+}
+
+/* FIX(W811 ISSUE-246) Notreserve fuer den Minidump: Ist der Adressraum des 32-Bit-Prozesses erschoepft (AMD-Bericht
+ * 0.9.0: Treiber-Thread liest ueber einen Nullzeiger, Minidump FAILED err=0x80070008 = ERROR_NOT_ENOUGH_MEMORY),
+ * findet dbghelp keinen Speicher mehr und der Bericht kommt ohne Dump. Beim Start wird daher ein Block nur
+ * reserviert (nicht committed, kein RAM); scheitert der Dump, wird er freigegeben und der Dump einmal wiederholt.
+ * Solange der Dump gelingt, bleibt die Reserve stehen (auch fuer einen spaeteren fatalen Absturz). */
+static void va_capture(void)
+{
+    sbct_va_t v;
+    sbct_va_stat(&v);
+    sbct_va_line(&v, g_va_note, sizeof g_va_note);
+}
+
+/* Minidump im Hilfs-Thread (sonst direkt); 0 = Zeitueberschreitung */
+static int dump_run(void)
+{
+    if (g_dthr && GetCurrentThreadId() != g_dthr_id) {
+        ResetEvent(g_ddone);
+        SetEvent(g_dreq);
+        return WaitForSingleObject(g_ddone, 30000) == WAIT_OBJECT_0;
+    }
+    dump_now();
+    return 1;
 }
 
 /* Minidump schreiben (Hilfs-Thread, sonst direkt) und bereinigen. */
 static void write_dump(const char *path, EXCEPTION_POINTERS *ep, char *note, size_t ncap)
 {
     char u8[1100];
-    int scrub;
+    int scrub, retried = 0;
+    DWORD err1 = 0;
     strcpy_s(g_dj.path, sizeof g_dj.path, path);
     g_dj.ep = ep;
     g_dj.tid = GetCurrentThreadId();
-    if (g_dthr && GetCurrentThreadId() != g_dthr_id) {
-        ResetEvent(g_ddone);
-        SetEvent(g_dreq);
-        if (WaitForSingleObject(g_ddone, 30000) != WAIT_OBJECT_0) {
-            _snprintf_s(note, ncap, _TRUNCATE, "minidump: timeout");
+    if (!dump_run()) {
+        _snprintf_s(note, ncap, _TRUNCATE, "minidump: timeout");
+        return;
+    }
+    if (!g_dj.ok && g_dump_reserve) { /* W811: Notreserve freigeben, einmal wiederholen */
+        err1 = g_dj.err;
+        VirtualFree(g_dump_reserve, 0, MEM_RELEASE);
+        g_dump_reserve = NULL;
+        retried = 1;
+        if (!dump_run()) {
+            _snprintf_s(note, ncap, _TRUNCATE, "minidump: timeout (after releasing the %u MB dump reserve, first err=%lu)",
+                        DUMP_VA_RESERVE >> 20, err1);
             return;
         }
-    } else {
-        dump_now();
     }
     acp_to_u8(path, u8, sizeof u8);
     scrub = g_dj.ok ? sb_diag_dump_scrub(u8) : -1;
@@ -537,6 +591,10 @@ static void write_dump(const char *path, EXCEPTION_POINTERS *ep, char *note, siz
                 "minidump: %s, %u KB (MiniDumpWithIndirectlyReferencedMemory|MiniDumpScanMemory, no full memory), "
                 "scrubbed %d (module paths -> file names, user/computer name)",
                 g_dj.ok ? "ok" : "FAILED", g_dj.kb, scrub);
+    if (retried) {
+        _snprintf_s(note + strlen(note), ncap - strlen(note), _TRUNCATE,
+                    "; second attempt after releasing the %u MB dump reserve (first err=%lu)", DUMP_VA_RESERVE >> 20, err1);
+    }
     if (!g_dj.ok) {
         _snprintf_s(note + strlen(note), ncap - strlen(note), _TRUNCATE, " err=%lu", g_dj.err);
         DeleteFileA(path);
@@ -676,6 +734,10 @@ static void write_info(const char *dir, const char *kind, const char *status, co
         __except (EXCEPTION_EXECUTE_HANDLER) { gd[0] = 0; }
         if (gd[0]) _snprintf_s(st + u, sizeof st - u, _TRUNCATE, "\r\ngpu work: %s", gd);
     }
+    if (g_va_note[0]) { /* W811: Adressraum beim Bericht (32 Bit: erschoepft -> Treiber/Minidump scheitern) */
+        size_t u = strlen(st);
+        _snprintf_s(st + u, sizeof st - u, _TRUNCATE, "\r\n%s", g_va_note);
+    }
     __try { sb_th_format(th, sizeof th, 0); } __except (EXCEPTION_EXECUTE_HANDLER) { strcpy_s(th, sizeof th, "[texture health] (unavailable)\r\n"); }
     _snprintf_s(g_buf, sizeof g_buf, _TRUNCATE,
                 "Steelbound %s report (W279)\r\n"
@@ -729,6 +791,7 @@ int sb_crash_report(EXCEPTION_POINTERS *ep, const char *why, const char *text, i
     _snprintf_s(nm, sizeof nm, _TRUNCATE, "crash_%d.txt", k);
     wfile(g_crash_dir_cur, nm, g_buf);
     if (out_path && cap) { _snprintf_s(out_path, cap, _TRUNCATE, "%s\\%s", g_crash_dir_cur, nm); }
+    va_capture(); /* W811: vor dem Minidump (und vor einer Freigabe der Notreserve) */
     if (g_dump_on && k <= 2) {
         char dp[800];
         _snprintf_s(dp, sizeof dp, _TRUNCATE, "%s\\crash_%d.dmp", g_crash_dir_cur, k);
@@ -808,6 +871,10 @@ static void hang_stacks(char *o, size_t cap)
     extern int krnl_xb_thread_count(void);
     int i, n = krnl_xb_thread_count();
     size_t used = strlen(o);
+    if (!wd_dbg_enter(2000u)) { /* W786: Symbolaufloesung belegt (Diagnose-Thread haengt) - Bericht ohne Stacks */
+        _snprintf_s(o + used, cap - used, _TRUNCATE, "stacks skipped: diagnostics thread busy\r\n");
+        return;
+    }
     wd_sym_init();
     for (i = 0; i < n && used + 256 < cap; i++) {
         void *h = NULL;
@@ -816,10 +883,10 @@ static void hang_stacks(char *o, size_t cap)
         STACKFRAME64 sf;
         int di;
         if (!krnl_xb_thread_get(i, &h, &rt) || !h) { continue; }
-        if (SuspendThread((HANDLE)h) == (DWORD)-1) { continue; }
-        memset(&cx, 0, sizeof cx);
-        cx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
-        if (GetThreadContext((HANDLE)h, &cx)) {
+        /* W786: angehalten nur Kontext + Stack-Kopie, Walk/Symbole nach dem Fortsetzen (vorher bei angehaltenem Thread:
+         * Heap-/Ladesperre des Ziels konnte Watchdog und Spiel dauerhaft blockieren) */
+        if (!wd_stack_capture(h, &cx)) { continue; }
+        {
             int ct_this = g_ct_hthr < 0; /* W522: Rahmen des ersten Spiel-Threads fuer den Datensatz */
             if (ct_this) {
                 g_ct_hthr = i;
@@ -842,7 +909,7 @@ static void hang_stacks(char *o, size_t cap)
                 MEMORY_BASIC_INFORMATION mbi;
                 char fm[MAX_PATH] = "";
                 const char *bn = "?";
-                if (!StackWalk64(IMAGE_FILE_MACHINE_I386, GetCurrentProcess(), (HANDLE)h, &sf, &cx, NULL,
+                if (!StackWalk64(IMAGE_FILE_MACHINE_I386, GetCurrentProcess(), (HANDLE)h, &sf, &cx, wd_stack_read,
                                  SymFunctionTableAccess64, SymGetModuleBase64, NULL) ||
                     !sf.AddrPC.Offset) {
                     break;
@@ -870,8 +937,8 @@ static void hang_stacks(char *o, size_t cap)
                 used = strlen(o);
             }
         }
-        ResumeThread((HANDLE)h);
     }
+    wd_dbg_leave();
 }
 
 static void hang_report(int still_s)
@@ -918,6 +985,7 @@ static void hang_report(int still_s)
     }
     san(g_buf, sizeof g_buf);
     wfile(g_hang_dir, "hang.txt", g_buf);
+    va_capture(); /* W811 */
     if (g_dump_on) {
         _snprintf_s(dp, sizeof dp, _TRUNCATE, "%s\\hang.dmp", g_hang_dir);
         write_dump(dp, NULL, dumpnote, sizeof dumpnote);
@@ -936,11 +1004,102 @@ static void mark_recovered(const char *dir, const char *txt)
     }
 }
 
+/* TEST(W763, GitHub #186): Die Zellenkarten-Abfrage FUN_00021EB0 (Spielcode) mit einer NaN-Partikelposition aufrufen, wie
+ * im Absturzbericht (Argumente 0x7FC00000, 0x7FC00000, 0). Mit NaN bestehen alle Bereichspruefungen (fcomp ungeordnet,
+ * ftol -> 0) und 0x22064 liest die Zelle (64-cx, 64-cy), bei cy > 64 vor der Karte [0x35149C]. Liegt das Ziel frei, wird
+ * davor (ab Granule-Anfang bis zur Zielseite) reserviert, sodass das Ziel im unbelegbaren Rest einer 64-KB-Granule liegt -
+ * die Speicherlage des Melders. Erwartet: "VEH commit fehlgeschlagen ... -> mov mit 0", Ergebnis 0, Spiel laeuft weiter
+ * (vorher: "-> unbehandelt", Absturz an 0x22064). 1 = erledigt, 0 = noch nicht anwendbar (ausserhalb Mission/Ziel in der Karte). */
+static int crash_test_w763(void)
+{
+    static int said;
+    unsigned grid, t, page, gran;
+    int cx, cy, r, prep = 0;
+    MEMORY_BASIC_INFORMATION mi;
+    union { unsigned u; float f; } nan;
+    if (g_sba_loc || !sb_in_mission()) { return 0; }
+    grid = rd32(SBA(0x35149Cu));
+    cx = (int)rd32(SBA(0x35206Cu));
+    cy = (int)rd32(SBA(0x356D50u));
+    t = grid + 4u * (unsigned)(0x2040 - cy * 128 - cx);
+    if (!grid || (t >= grid && t < grid + 0x10000u)) {
+        if (!said) { said = 1; HLOG_I("CRASH-TEST W763: warte (Karte 0x%08X cx=%d cy=%d, Ziel in der Karte)", grid, cx, cy); }
+        return 0;
+    }
+    page = t & ~0xFFFu;
+    gran = t & ~0xFFFFu;
+    if (VirtualQuery((void *)(uintptr_t)t, &mi, sizeof mi) && mi.State == MEM_FREE) {
+        void *p = VirtualAlloc((void *)(uintptr_t)page, 4096, MEM_RESERVE, PAGE_NOACCESS);
+        if (!p) {
+            prep = 1; /* schon unbelegbarer Granule-Rest */
+        } else {
+            VirtualFree(p, 0, MEM_RELEASE);
+            if (page > gran && VirtualAlloc((void *)(uintptr_t)gran, page - gran, MEM_RESERVE, PAGE_NOACCESS)) { prep = 2; }
+        }
+    }
+    HLOG_W("CRASH-TEST W763: FUN_00021EB0(NaN,NaN,0) Karte=0x%08X cx=%d cy=%d Ziel=0x%08X Lage=%s", grid, cx, cy, t,
+           prep == 2 ? "Granule-Rest gebaut" : prep == 1 ? "schon Granule-Rest" : "belegt/nicht nachstellbar");
+    hlog_flush();
+    nan.u = 0x7FC00000u;
+    r = ((int(__cdecl *)(float, float, int))(uintptr_t)SBA(0x21EB0u))(nan.f, nan.f, 0);
+    HLOG_W("CRASH-TEST W763: Ergebnis %d, kein Absturz", r);
+    /* Teil 2: genau der Zustand des Melders an 0x22064 (EAX=0xFFFFD7FB, Karte direkt hinter einem unbelegbaren
+     * Granule-Rest, Fault = Karte - 0x1F14). Die eigene Speicherlage laesst sich nicht erzwingen (Teil 1 trifft meist
+     * belegten Speicher); deshalb springt ein Thunk mit diesen Registern auf den Spielbefehl 0x22064, der Rest der
+     * Spielfunktion (pop ebx/edi/esi/ebp, pop ecx, ret) kehrt in den Thunk zurueck. Nur EU-Profil: 0x22064 hat keinen
+     * US-Eintrag (Laborpfad, region_guard_allow.txt). */
+    if (g_sba_map) {
+        HLOG_W("CRASH-TEST W763: Teil 2 nur im EU-Profil");
+    } else {
+        unsigned char *base = NULL, *code;
+        int k;
+        for (k = 0; k < 16 && !base; k++) {
+            unsigned char *p = (unsigned char *)VirtualAlloc(NULL, 0x30000, MEM_RESERVE, PAGE_NOACCESS);
+            if (!p) { break; }
+            VirtualFree(p, 0, MEM_RELEASE);
+            if (VirtualAlloc(p, 0xE000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) == p) { base = p; }
+        }
+        code = (unsigned char *)VirtualAlloc(NULL, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (base && code) {
+            unsigned char s[64];
+            unsigned n = 0, kgrid = (unsigned)(uintptr_t)(base + 0x10000u), ret_at, jmp = 0x22064u, v;
+            DWORD old;
+            s[n++] = 0x53; s[n++] = 0x56; s[n++] = 0x57; s[n++] = 0x55;   /* push ebx, esi, edi, ebp */
+            s[n++] = 0x68; ret_at = n; n += 4;                            /* push ret_label */
+            for (v = 0; v < 4; v++) { s[n++] = 0x6A; s[n++] = 0x00; }    /* ecx, ebp, esi, edi fuer die Spiel-pops */
+            s[n++] = 0x68; memcpy(s + n, "\x78\x56\x34\x12", 4); n += 4;   /* ebx */
+            s[n++] = 0xBA; memcpy(s + n, &kgrid, 4); n += 4;               /* mov edx, Karte */
+            s[n++] = 0xB8; memcpy(s + n, "\xFB\xD7\xFF\xFF", 4); n += 4;   /* mov eax, 0xFFFFD7FB */
+            s[n++] = 0xB9; memcpy(s + n, &jmp, 4); n += 4;                 /* mov ecx, 0x22064 */
+            s[n++] = 0xFF; s[n++] = 0xE1;                                  /* jmp ecx */
+            v = (unsigned)(uintptr_t)(code + n); memcpy(s + ret_at, &v, 4);
+            s[n++] = 0x5D; s[n++] = 0x5F; s[n++] = 0x5E; s[n++] = 0x5B;   /* pop ebp, edi, esi, ebx */
+            s[n++] = 0xC3;
+            memcpy(code, s, n);
+            VirtualProtect(code, 4096, PAGE_EXECUTE_READ, &old);
+            FlushInstructionCache(GetCurrentProcess(), code, n);
+            HLOG_W("CRASH-TEST W763: Teil 2 Zustand des Melders an 0x22064: Karte=0x%08X Fault=0x%08X (Granule-Rest)",
+                   kgrid, kgrid - 0x1F14u);
+            hlog_flush();
+            r = ((int(__cdecl *)(void))(uintptr_t)code)();
+            HLOG_W("CRASH-TEST W763: Teil 2 Ergebnis %d, kein Absturz", r);
+        } else {
+            HLOG_W("CRASH-TEST W763: Teil 2 nicht aufgebaut (base=%p code=%p)", (void *)base, (void *)code);
+        }
+        if (code) { VirtualFree(code, 0, MEM_RELEASE); }
+        if (base) { VirtualFree(base, 0, MEM_RELEASE); }
+    }
+    return 1;
+}
+
 void sb_crash_tick(int waited)
 {
     static unsigned last_f;
     static int still_s, crash_done, hang_done;
     unsigned f = hooks_frame_count();
+    if (g_crash_test > 0 && g_crash_test_kind == 5 && waited >= g_crash_test && !crash_done) {
+        crash_done = crash_test_w763(); /* TEST(W763): kein absichtlicher Absturz danach */
+    }
     /* TEST(W279): Zugriffsverletzung im Watchdog-Thread -> last_chance */
     if (g_crash_test > 0 && waited >= g_crash_test && !crash_done) {
         crash_done = 1;
@@ -975,6 +1134,19 @@ void sb_crash_tick(int waited)
                 hlog_flush();
                 ((void(__cdecl *)(void))(uintptr_t)pg)();
             }
+        } else if (g_crash_test_kind == 6) {
+            /* TEST(W811 ISSUE-246): Adressraum vollstaendig reservieren (nur MEM_RESERVE, kein RAM) wie ein Treiber, der
+             * keinen Block mehr findet, dann Zugriffsverletzung -> Bericht muss Adressraum zeigen und den Minidump
+             * trotzdem schreiben (Notreserve). Vorher: minidump FAILED err=0x80070008. */
+            size_t sz = (size_t)1u << 30;
+            unsigned nblk = 0, mb = 0;
+            HLOG_W("CRASH-TEST: crash_test=%d -> Adressraum voll reservieren, dann Zugriffsverletzung", g_crash_test);
+            hlog_flush();
+            while (sz >= 0x10000u) {
+                if (VirtualAlloc(NULL, sz, MEM_RESERVE, PAGE_NOACCESS)) { nblk++; mb += (unsigned)(sz >> 20); }
+                else { sz >>= 1; }
+            }
+            HLOG_W("CRASH-TEST: %u Bloecke (%u MB) reserviert", nblk, mb);
         }
         HLOG_W("CRASH-TEST: crash_test=%d -> Zugriffsverletzung (Schreiben an 0x8)", g_crash_test);
         hlog_flush();

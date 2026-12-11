@@ -142,6 +142,12 @@ struct ID3D11Resource *sb_photo_pause_image(struct ID3D11Resource *still, int *r
 int sb_photo_dir(char *out, size_t cap);
 /* Kurzname fuer die Anzeige (letzte 2 Pfadteile). */
 void sb_photo_dir_show(char *out, size_t cap);
+/* W756 GRAIN-GIF: neue Datei im Fotoordner (Name wie Fotos, Endung ext, Ordner angelegt): name = Dateiname (UTF-8, ohne
+ * Ordner - fuer Log und Anzeige), wpath = voller Pfad. 1 = ok. Spiel-Thread. */
+int sb_photo_new_file(const char *ext, char *name, size_t ncap, wchar_t *wpath, int wcap);
+/* W756: Ausschnitt des Spielbilds w x h wie beim Schnell-Screenshot (4:3-Rahmen bei Vollbild-Ansicht bzw. edge_mode=1,
+ * sonst ganz; nie gestreckt). */
+void sb_photo_frame_box(unsigned w, unsigned h, unsigned *bx, unsigned *by, unsigned *bw, unsigned *bh);
 
 #ifdef __cplusplus
 }

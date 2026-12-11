@@ -19,6 +19,39 @@ static void fail(char *err, size_t ecap, const char *code)
     strcpy_s(err, ecap, code);
 }
 
+/* W757 REPORT-FLUSH: eine Zeile der Warteschlange an den Konto-Dienst (POST /v1/net_report, Rumpf = die Zeile selbst;
+ * TLS + SPKI-Pin wie alle Konto-Aufrufe). 0 angenommen, 1 vom Dienst abgelehnt (verwerfen), -1 jetzt nicht (behalten):
+ * kein Netz, Pin, Dienst ohne die Aktion bzw. ohne Netzprotokoll (404), zu viele (429), 5xx. */
+static int job_netrep_send(void *ctx, const char *line, char *err, size_t ecap)
+{
+    lacc_resp_t *r = (lacc_resp_t *)calloc(1, sizeof *r);
+    int rc;
+    if (!r) return -1;
+    if (lacc_http((const lacc_srv_t *)ctx, "POST", "/v1/net_report", line, r) == 0 && r->ok) rc = 0;
+    else if (r->http == 400 || r->http == 413) rc = 1;
+    else rc = -1;
+    if (rc != 0 && err && ecap) strcpy_s(err, ecap, r->error[0] ? r->error : "net");
+    SecureZeroMemory(r, sizeof *r);
+    free(r);
+    return rc;
+}
+
+/* W768 PERF-REPORT: eine Zeile der Leistungsberichte an den Konto-Dienst (POST /v1/perf_report, Rumpf = die Zeile; Rueckgabe
+ * wie job_netrep_send) */
+static int job_perfrep_send(void *ctx, const char *line, char *err, size_t ecap)
+{
+    lacc_resp_t *r = (lacc_resp_t *)calloc(1, sizeof *r);
+    int rc;
+    if (!r) return -1;
+    if (lacc_http((const lacc_srv_t *)ctx, "POST", "/v1/perf_report", line, r) == 0 && r->ok) rc = 0;
+    else if (r->http == 400 || r->http == 413) rc = 1;
+    else rc = -1;
+    if (rc != 0 && err && ecap) strcpy_s(err, ecap, r->error[0] ? r->error : "net");
+    SecureZeroMemory(r, sizeof *r);
+    free(r);
+    return rc;
+}
+
 /* Auftrag ausfuehren. Rueckgabe rc (0 ok), err gesetzt bei Fehler. */
 static int job_run(const lach_shm_t *q, lach_res_t *res, char *err, size_t ecap, volatile long *cancel,
                    lacc_url_fn open_url)
@@ -52,6 +85,20 @@ static int job_run(const lach_shm_t *q, lach_res_t *res, char *err, size_t ecap,
     if (!dir[0]) {
         fail(err, ecap, "bad");
         return 1;
+    }
+    if (strcmp(q->op, "netrep") == 0) { /* W757 REPORT-FLUSH: dir = Ausgabeordner des Clients, a = eigene Version, k = Fassung */
+        int ok = lacc_server(&srv);
+        lnrq_flush(dir, q->a, q->k ? 1 : 0, ok ? job_netrep_send : NULL, &srv, &res->nrq);
+        if (!ok) fail(err, ecap, "off");
+        else if (res->nrq.error[0]) fail(err, ecap, res->nrq.error);
+        return res->nrq.left > 0 || res->nrq.busy;
+    }
+    if (strcmp(q->op, "perfrep") == 0) { /* W768 PERF-REPORT: dir = Ausgabeordner des Clients; Ergebnis in res->nrq */
+        int ok = lacc_server(&srv);
+        lprq_flush(dir, ok ? job_perfrep_send : NULL, &srv, &res->nrq);
+        if (!ok) fail(err, ecap, "off");
+        else if (res->nrq.error[0]) fail(err, ecap, res->nrq.error);
+        return res->nrq.left > 0 || res->nrq.busy;
     }
     if (lacc_store_load(dir, &st) != 1) memset(&st, 0, sizeof st);
     if (strcmp(q->op, "load") == 0) { /* oeffentliche Felder (Ergebnis st, s. lach_job) */
@@ -108,7 +155,7 @@ int lach_job(const lach_shm_t *q, lach_res_t *res, char *err, size_t ecap, volat
     int rc;
     memset(res, 0, sizeof *res);
     rc = job_run(q, res, err, ecap, cancel ? cancel : &never, open_url);
-    if (q->dir[0]) { /* Schluesseldatei nach dem Auftrag: nur oeffentliche Felder an die Oberflaeche */
+    if (q->dir[0] && strcmp(q->op, "netrep") != 0 && strcmp(q->op, "perfrep") != 0) { /* Schluesseldatei nach dem Auftrag: nur oeffentliche Felder (W757: netrep hat den Ausgabeordner) */
         res->st_load = lacc_store_load(q->dir, &res->st);
         SecureZeroMemory(res->st.key, sizeof res->st.key);
     }

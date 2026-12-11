@@ -27,4 +27,18 @@ static __inline int sb_visqz_behind_far(const float *z, unsigned stride, unsigne
     return 1;
 }
 
+/* FIX(LOC-SUN-OCCLUSION,W758, GitHub #232): Tiefentest im Sichtbarkeitstest gilt fuer JEDE Primitive.
+ * Die NV2A zaehlt zwischen Begin- und EndVisibilityTest die Pixel, die den Tiefentest des Spiels
+ * bestehen - egal ob Punkt, Dreieck oder Faecher. W304 gab vortransformierten Test-Draws (P2 ins
+ * Spiel-RT, rhw) den Tiefenzustand des Spiels nur fuer Punkte (SB: Sonne/Flares = ein Punkt). LoC
+ * misst die Sonne mit einem Faecher (FUN_00036AB0/00036D10: Scheibe aus 10 Vertices, Index
+ * 0x3FFE/0x3FFF) -> ohne Tiefentest zaehlte die Scheibe auch hinter Gebaeuden, das Spiel hielt die
+ * Sonne fuer sichtbar und zeichnete ihren Hof (FUN_00036F70, ZEnable 0) und die Blendung ueber alles.
+ * rhw: vortransformierter Draw; p2_rt: P2-Programm ins Spiel-RT (vsh_em 2, RT aktiv); ztest:
+ * Test offen + vis_ztest + ZEnable des Spiels (sb_visq_ztest). 1 = Tiefenzustand des Spiels. */
+static __inline int sb_visqz_game_depth(int rhw, int p2_rt, int ztest)
+{
+    return rhw && p2_rt && ztest;
+}
+
 #endif

@@ -282,6 +282,7 @@ static ID3D11ShaderResourceView *bbc_copy(void)
     }
     ID3D11Texture2D_Release(bb);
     sb_ctx_leave();
+    shfx_bl_cam_copy(g_rtv); /* W783: Kopie des Backbuffers (Weltziel-Regel la_world_rtv, Kamera fuer den Bloom) */
     s_bbc_frame = g_present_no; s_bbc_draw = g_loc_draws;
     g_loc_bbtex_draws++;
     if (g_cfg.loc_psdump && g_loc_bbtex_draws <= 400u && (g_loc_bbtex_draws % 50u) <= 2u) { /* DIAG */

@@ -158,6 +158,9 @@ int ijoy_match_list(const ijoy_info_t *list, int n, const char *spec,
 int ijoy_init(void);       /* dinput8 laden; 0 = ok, -1 = nicht verfuegbar */
 int ijoy_scan(void);       /* (neu) aufzaehlen + oeffnen; Anzahl */
 int ijoy_count(void);
+/* W748: 1 = die letzte ijoy_scan-Aufzaehlung sah einen Joystick mit VID/PID des Original-Controllers (0A7B:D000;
+ * unter Wine = Linux-Treiber xpad, SBC-Bridge laeuft nicht). Er wird nie als Joystick erfasst. */
+int ijoy_sbc_seen(void);
 const ijoy_info_t *ijoy_info(int i);
 int ijoy_read(int i, imap_joy_state_t *st); /* 1 = ok, 0 = verloren */
 /* W312: wie ijoy_read, zusaetzlich (raw != NULL) der Stand OHNE

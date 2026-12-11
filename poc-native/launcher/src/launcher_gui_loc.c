@@ -186,12 +186,8 @@ void pergame_load(int game, launcher_settings_t *s)
     game_cfg_path(LGAME_LOC, p, sizeof p);
     s->game_tick = 30; /* nach dem Laden erneut: PAL gibt es in LoC nicht */
     if (lcfg_load_file(p, s) != 0) { /* noch keine LoC-Datei: Fenster wie beim Erststart pruefen */
-        RECT wa;
-        int ww = 0, wh = 0, dpi = g_dpi >= 96 ? g_dpi : 96;
-        if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0)) {
-            ww = (wa.right - wa.left) * 96 / dpi;
-            wh = (wa.bottom - wa.top) * 96 / dpi;
-        }
+        int ww, wh;
+        firstrun_work_area(&ww, &wh);
         (void)app_firstrun_defaults(s, 0, ww, wh);
         /* W465 LOC-ENHANCED: neue LoC-Einstellungen - Grafik-Preset Enhanced (alle Preset-Werte aus der Tabelle) */
         lcfg_gfx_apply(s, LGP_ENHANCED);
@@ -3297,7 +3293,8 @@ int loctab_visible(const uictl_t *u, int page)
     if (u->id == ID_XEXP_DISP && pergame_box_169() && !lgame_wide_experimental(loctab_wide_val())) {
         return 0; /* W414: LoC 16:9 - Karte Breitbild ohne experimentelle Option (Raender folgen der 16:9-Box) */
     }
-    if (u->id == ID_OVLSKIN || u->id == ID_OVLSCHEME || u->id == ID_IF_SNDSTART || u->id == ID_IF_ANIM) { /* W564/W564b; W573: Seite Interface, beide Spiele; W648: Startsound */
+    if (u->id == ID_OVLSKIN || u->id == ID_OVLSCHEME || u->id == ID_IF_SNDSTART || u->id == ID_IF_ANIM || u->id == ID_NOTIFY ||
+        u->id == ID_CTRLLIGHT) { /* W564/W564b; W573: Seite Interface, beide Spiele; W648: Startsound; W787; W789 */
         return page == P_IFACE;
     }
     if (u->id == ID_PAL50 && !PAL50_UI) { /* W629: Schalter 50-Hz-Tempo ausgeblendet (Karte Extras entfaellt) */
@@ -3680,7 +3677,8 @@ void loctab_start(void)
             k = strlen(set);
             _snprintf_s(set + k, sizeof set - k, _TRUNCATE, ";loc_solo_start=1");
         }
-        nrq_set_append(set, sizeof set, onl); /* W496: Netzbericht nur online und mit Zustimmung, sonst ausdruecklich 0 */
+        nrq_set_append(set, sizeof set); /* W496/W757: net_report genau mit Zustimmung (auch LAN: Client reiht nur ein) */
+        prq_set_append(set, sizeof set); /* W768: Leistungsbericht genau mit eigener Zustimmung (0 = nichts messen) */
         if (live_set_append(set, sizeof set, onl)) { /* W487/W485/W501: genau einmal, Online + Konto mit Gamertag, nie LAN */
             camp_set_append(set, sizeof set); /* W491: Kampagne an (auch wenn laut Launcher nicht verfuegbar: Spiel zeigt sie grau) */
         }

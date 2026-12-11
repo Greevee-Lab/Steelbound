@@ -1016,6 +1016,10 @@ void tl_deliver_dg(loctun *t, tlink *L, uint16_t src, uint16_t dst, const uint8_
         if (fn) fn(L->vip, L->pilot, d, len);
         return;
     }
+    if (dst == TL_PI_GP && src == TL_PI_GP) { /* W788: Paar-Info fuer das F3-Panel, nie an das Spiel bzw. den Gast */
+        tl_pi_rx(t, L, d, len);
+        return;
+    }
     /* W329: Zielport bestimmt der Mitspieler. Nur Ports, die das eigene Spiel gebunden hat - sonst koennte er
      * beliebige lokale UDP-Dienste (alles auf 0.0.0.0 ist auch ueber die 127.x-Adresse erreichbar) ansprechen. */
     if (hp == 0 || !locnet_udp_bound(t->n, hp)) {

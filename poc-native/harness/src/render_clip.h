@@ -2,6 +2,7 @@
 /* W210: on-demand client-only clip. All calls except active/seconds under ctx_lock. */
 struct ID3D11RenderTargetView;
 int sb_clip_start(const char *dir);
+int sb_clip_lowmem(void); /* W817: 1 = letzter sb_clip_start scheiterte an zu wenig freiem Adressraum */
 int sb_clip_active(void);
 int sb_clip_seconds(void);
 void sb_clip_frame(struct ID3D11RenderTargetView *rtv);

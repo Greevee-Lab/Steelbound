@@ -338,6 +338,7 @@ void bot_sense_update(bot_ctx *c)
         /* W691: Seitenschritt gesehen (Querfahrt > 9 m/s zum Rumpf - ein Seitenschritt schiebt den VT mit bis zu ~50 m/s quer, Fahren
          * und Drehen kaum) - dieser Gegner weicht schweren Granaten aus (Waffenwahl) */
         if (((s->seen >> i) & 1) && fabs(e->vel.x * bot_cos(e->hull_yaw) - e->vel.z * bot_sin(e->hull_yaw)) > 9.0) s->dodge_seen[i] = (int)c->tick;
+        if (((s->seen >> i) & 1) && e->chaff > 0) s->chaff_seen |= (uint16_t)(1u << i); /* W810: Chaff gesehen (Lenkwaffe gegen ihn, bot_range.c) */
         if ((w->valid & BOT_W_VT_FIRING) && e->firing && e->fired_weapon != BOT_NONE && e->fired_weapon < m->n_weapons) {
             s->obs_weapon[i] = e->fired_weapon;
             if (dist2d(c->own->pos, e->pos) > s->obs_range[i]) s->obs_range[i] = dist2d(c->own->pos, e->pos);

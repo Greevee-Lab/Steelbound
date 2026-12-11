@@ -208,7 +208,7 @@ void loc_rpc_frame(unsigned f)
     int view, help;
     u32 cur[6];
     if (!g_sba_loc) return;
-    if (g_cfg.loc_replay_ctrl_test == 1 && !s_test_demo_done && rp_rd(LRP_MODE) == 2u && rp_rd(LRP_DEMO) != 0u) {
+    if (g_cfg.loc_replay_ctrl_test >= 1 && !s_test_demo_done && rp_rd(LRP_MODE) == 2u && rp_rd(LRP_DEMO) != 0u) {
         /* TEST: Titel-Demo (eingebautes Replay) als bedienbarer Viewer - ohne Spielstand mit gespeichertem Replay */
         __try {
             *(volatile u32 *)(uintptr_t)LRP_DEMO = 0;
@@ -231,6 +231,39 @@ void loc_rpc_frame(unsigned f)
         }
         if (t0 && (f == t0 + 240u || f == t0 + 1700u)) InterlockedExchange(&s_shot_req, 1); /* Hilfe an / aus */
     }
+    if (g_cfg.loc_replay_ctrl_test >= 2 && g_cfg.input_test_hook) {
+        /* W761 TEST (#240): freie Kamera (Punkt 2 = 16, Kamera 0x10/0x11) wie beim Melder: 2 = Gang 1 + Slide Step
+         * gehalten, 3 = nur Gang 1, 4 = alles in Ruhe; 5/6 = wie 2/3, vorher Blick nach unten (Pfeil runter = Zielhebel,
+         * 40 Bilder), damit die Kamera ins Gelaende fliegt. Tasten ueber die Test-Slots (default_full: E = Gang hoch,
+         * LCTRL = linkes Pedal), Sticks danach in Ruhe. Zeitbezug: erstes Bild mit laufender Freikamera (0x11). */
+        static unsigned t0, tf;
+        static int step;
+        int pat = g_cfg.loc_replay_ctrl_test >= 5 ? g_cfg.loc_replay_ctrl_test - 3 : g_cfg.loc_replay_ctrl_test;
+        if (view && !t0) t0 = f;
+        if (t0 && step == 0 && f >= t0 + 30u) {
+            __try {
+                *(volatile u32 *)(uintptr_t)LRP_CAM = 0x10u;
+                *(volatile u32 *)(uintptr_t)0x306A78u = 0x10u; /* gemerkter Abstand (Menuepunkt 2 schreibt beide) */
+            } __except (EXCEPTION_EXECUTE_HANDLER) {}
+            HLOG_I("LOCREPLAY: TEST W761 freie Kamera (Punkt 2 = 16, f=%u)", f);
+            step = 1;
+        }
+        if (step == 1 && rp_rd(0x306EC8u) == 0x11u) {
+            tf = f;
+            if (g_cfg.loc_replay_ctrl_test >= 5) replay_inject(VK_DOWN, 40);
+            HLOG_I("LOCREPLAY: TEST W761 Freikamera laeuft (f=%u)", f);
+            step = 2;
+        }
+        if (step == 2 && f >= tf + 60u) {
+            if (pat <= 3) replay_inject('E', 6);
+            step = 3;
+        }
+        if (step == 3 && f >= tf + 90u) {
+            if (pat == 2) replay_inject(VK_LCONTROL, 100000);
+            HLOG_I("LOCREPLAY: TEST W761 Muster %d ab f=%u", g_cfg.loc_replay_ctrl_test, f);
+            step = 4;
+        }
+    }
     if (view != s_view_prev) {
         s_view_prev = view;
         HLOG_I("LOCREPLAY: Viewer %s (modus=%u demo=%u pausenmenue=%u f=%u)", view ? "an" : "aus", rp_rd(LRP_MODE),
@@ -249,6 +282,31 @@ void loc_rpc_frame(unsigned f)
                    cur[2], cur[3], cur[4], cur[5], f);
             if (g_cfg.loc_replay_ctrl_test && s_st[0] != 0xFFFFFFFFu) InterlockedExchange(&s_shot_req, 1);
             memcpy(s_st, cur, sizeof cur);
+        }
+    }
+    if (view && g_cfg.input_diag && ((f % 30u) == 0u || g_cfg.input_diag >= 2)) { /* input_diag=2: jedes Bild */
+        /* W749 DIAG: Viewer-Kamera Gier [0x306994] / Nick [0x3068F0] (FUN_0002CFB0: += Sicht-Bank * k je Bild) und
+         * die Sicht-Bytes der Live-SBC-Bank (0x2C9656 = Sicht X, 0x2C9657 = ~Sicht Y). Keine Eingaben, nur Spielzustand. */
+        u32 yw = rp_rd(0x306994u), pt = rp_rd(0x3068F0u), sb = rp_rd(0x2C9656u);
+        float fy, fp;
+        memcpy(&fy, &yw, 4);
+        memcpy(&fp, &pt, 4);
+        HLOG_I("LOCREPLAY-VIEW: f=%u gier=%.5f nick=%.5f bank_sicht=%d,%d", f, fy, fp, (int)(int8_t)(sb & 0xFFu),
+               (int)(int8_t)((sb >> 8) & 0xFFu));
+        if (g_cfg.input_diag >= 2) {
+            /* W761 DIAG (#240): Freikamera-Zustand je Bild (Kamera 0x11, FUN_00021xxx/FUN_0002CFB0): Kamera [0x306EC8],
+             * gezeigte Gier/Nick [0x2D7DB8]/[0x2D7DB4], Bildwinkel [0x30690C] (20 = Kollisions-Ausweichen), Tempo
+             * [0x2D7DA8], seitlich [0x2D7DA0], Ort [0x2D7DBC..C4], Pad-Vorrang [0x307038]. Nur Spielzustand. */
+            static const u32 ad[9] = {0x2D7DB8u, 0x2D7DB4u, 0x30690Cu, 0x2D7DA8u, 0x2D7DA0u,
+                                      0x2D7DBCu, 0x2D7DC0u, 0x2D7DC4u, 0x2D7DC8u};
+            float v[9];
+            int k;
+            for (k = 0; k < 9; k++) {
+                u32 w = rp_rd(ad[k]);
+                memcpy(&v[k], &w, 4);
+            }
+            HLOG_I("LOCREPLAY-CAM: f=%u kam=%u zg=%.5f zn=%.5f fov=%.2f tempo=%.3f seit=%.3f ort=%.1f,%.1f,%.1f pv=%u",
+                   f, rp_rd(0x306EC8u), v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], rp_rd(0x307038u));
         }
     }
     if ((f % 15u) != 0u) return; /* Zeilen 4x/s */

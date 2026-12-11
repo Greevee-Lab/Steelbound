@@ -22,7 +22,8 @@
 #define LBR_MAX 9            /* hoechstens 9 Bots (10 Plaetze, mindestens ein Mensch) */
 #define LBR_PKT_LEN 28       /* SBBT v1 (ohne Einzel-VT) */
 #define LBR_PKT_LEN2 37      /* W705: SBBT v2 = v1 + je Bot ein Byte VT-Typ/Preset (nur wenn ein Eintrag einen Einzel-VT hat) */
-#define LBR_PKT_MAXLEN 37
+#define LBR_PKT_LEN3 46      /* W738: SBBT v3 = v2 + je Bot ein Byte Feinstaerke (nur wenn ein Eintrag eine Feinstaerke != 0 hat) */
+#define LBR_PKT_MAXLEN 46
 #define LBR_MAXPEER 12
 #define LBR_FRESH_MS 3000u   /* SBBT gilt so lange als aktuell */
 #define LBR_ADMIT_MS 4000u   /* Frist fuer das erste SBBT eines verbundenen Mitspielers (Host mit Bots) */
@@ -31,7 +32,8 @@
  * an, System Link) - ohne ihn kann ein Client keine Bots rechnen (z. B. Netzmodus Lockstep = loc_rb_input 0). */
 #define LBR_FL_MISSION 1u
 #define LBR_FL_READY 2u
-#define LBR_TEXT_MAX 64      /* Textform "e1r,a23,e2v152,..." (9 x hoechstens 6 Zeichen + Kommas + NUL) */
+#define LBR_TEXT_MAX 96      /* Textform "e1r,a23,e2v152,e1r+50,..." (9 x hoechstens 9 Zeichen + Kommas + NUL; W738 "+NN" Feinstaerke) */
+#define LBR_FINE_MAX 99      /* W738: Feinstaerke 0..99 ueber der Stufe (Staerkeregler bot_profile_power: Stufe x 100 + fein; Godlike nur 0) */
 
 /* Seite relativ zum Host (Conquest/CTC); Battle Royal: alle Bots sind Gegner */
 enum { LBR_SIDE_ENEMY = 0, LBR_SIDE_ALLY = 1 };
@@ -48,6 +50,7 @@ enum { LBR_ROLE_OFFLINE = 0, LBR_ROLE_HOST = 1, LBR_ROLE_JOIN = 2 }; /* gleich L
 typedef struct {
     uint8_t side, vt, skill;
     uint8_t vtype, preset;   /* W705: nur bei vt == LBR_VT_SINGLE, sonst 0 */
+    uint8_t fine;            /* W738: Feinstaerke 0..LBR_FINE_MAX ueber skill (Staerke = skill x 100 + fine), Godlike 0; Menue setzt 0 */
 } lbr_bot;
 
 typedef struct {
@@ -152,6 +155,9 @@ int lbr_fill(lbr_roster *r, int hum_ally, int hum_enemy, int br, int skill);
 const char *lbr_side_key(int side);
 const char *lbr_vt_key(int vt);
 const char *lbr_skill_key(int skill);
+/* W738 Staerkeregler: Staerke eines Eintrags (skill x 100 + fine, 0..300) bzw. setzen (Stufe = power / 100, Rest = fine; 1 = ok) */
+int lbr_power(const lbr_bot *b);
+int lbr_set_power(lbr_bot *b, int power);
 /* W705: Anzeige der VT-Wahl bzw. Bewaffnung eines Eintrags; lt = Uebersetzer (Sprachschluessel -> Text).
  * VT: "Zufaelliger VT" / "Gen 2" / "Quasar (Gen 3)"; Bewaffnung: "Automatisch" bzw. "<Art>: 430-sb, As-mis / 80-CG". */
 void lbr_vt_label(const lbr_bot *b, const char *(*lt)(const char *), char *out, int cap);

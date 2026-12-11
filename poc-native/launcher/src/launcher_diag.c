@@ -20,6 +20,7 @@
 #include "sb_feedback.h" /* SB_FEEDBACK_REPO_DEFAULT */
 #include "sb_compat.h" /* W713 PROTON-DIAG: compat.txt im Diagnosepaket */
 #include "sb_mstone.h" /* W713: letzte Start-Meilensteine */
+#include "sb_gpumem.h" /* W780 GPU-VRAM-32BIT: Grafikspeicher als 64-Bit-Wert */
 
 #ifndef SB_EDITION_COMMUNITY
 #define SB_EDITION_COMMUNITY 0
@@ -455,9 +456,16 @@ void ld_sysinfo(char *out, size_t cap)
                                     (unsigned)(umd.HighPart & 0xFFFF), (unsigned)(umd.LowPart >> 16),
                                     (unsigned)(umd.LowPart & 0xFFFF));
                     }
-                    /* VRAM nicht: DedicatedVideoMemory ist im 32-Bit-Prozess auf 4 GB gekappt */
-                    ADD("gpu%u: %s (vendor 0x%04X device 0x%04X, driver %s%s)\r\n", i, nm, d.VendorId, d.DeviceId, drv,
-                        (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) ? ", software" : "");
+                    {   /* W780: Grafikspeicher ueber sb_gpumem (64 Bit); DedicatedVideoMemory ist im 32-Bit-Prozess
+                         * ab 4 GB falsch und wird nie gezeigt */
+                        sb_gpumem_t gm;
+                        char mem[32] = "memory unknown";
+                        if (sb_gpumem_query(&d.AdapterLuid, d.DedicatedVideoMemory, &gm)) {
+                            _snprintf_s(mem, sizeof mem, _TRUNCATE, "memory %u MB", sb_gpumem_mb(gm.ded));
+                        }
+                        ADD("gpu%u: %s (vendor 0x%04X device 0x%04X, driver %s, %s%s)\r\n", i, nm, d.VendorId, d.DeviceId,
+                            drv, mem, (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) ? ", software" : "");
+                    }
                 }
                 if (ad) { IDXGIAdapter1_Release(ad); }
                 ad = NULL;
@@ -1678,6 +1686,11 @@ void ld_selftest(int *pass, int *fail)
                 if (ok && !mem_has(all, alen, "cpu: ")) {
                     ok = 0;
                     strcpy_s(why, sizeof why, "system.txt ohne CPU");
+                }
+                /* W780: Grafikspeicher je GPU nur aus dem 64-Bit-Weg ("memory N MB") oder "memory unknown" */
+                if (ok && mem_has(all, alen, "gpu0: ") && !mem_has(all, alen, ", memory ")) {
+                    ok = 0;
+                    strcpy_s(why, sizeof why, "system.txt: GPU ohne Grafikspeicher-Angabe (W780)");
                 }
                 printf("     (W279 d: Paket %d Dateien, %llu Bytes, %d Ersetzungen, %d Eingabe-Zeilen entfernt)\n",
                        r.files, r.bytes, r.repl, r.dropped);

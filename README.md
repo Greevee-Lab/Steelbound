@@ -261,6 +261,10 @@ cmake -S poc-native/launcher -B poc-native/launcher/build-community -G "Visual S
 cmake --build poc-native/launcher/build-community --config Release
 ```
 
+Visual Studio 2026 works as well: use the generator `-G "Visual Studio 18 2026"`
+(needs CMake 4.2 or later) instead of `"Visual Studio 17 2022"`, everything else
+stays the same.
+
 ## Self-tests
 
 - `Steelbound.exe --selftest` (for the validation tests, point the test at

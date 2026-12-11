@@ -648,6 +648,8 @@ static const char ks_fixture_text[] =
     "tuner.up = KEY:T, PAD:DU\n"
     "tuner.down = KEY:G, PAD:DD\n";
 #define ZADIG_URL "https://zadig.akeo.ie/"
+/* W748: Linux-Anleitung der SBC-Bridge im oeffentlichen Repo (liegt auch im Paket unter linux/README.md) */
+#define LX_README_URL "https://github.com/Greevee-Lab/Steelbound/blob/main/poc-native/tools/linux/README.md"
 #define KRC_MAX 13
 static const struct {
     int rule;
@@ -753,7 +755,7 @@ static const char kCxFixture[] =
 extern int g_nrq_cfg, g_nrq_dismiss, g_nrq_open, g_nrq_asked_now;
 int nrq_should_ask(int cfg, int dismiss, int steel, int upd_ask);
 int nrq_consent(void);
-void nrq_set_append(char *set, size_t cap, int onl);
+void nrq_set_append(char *set, size_t cap); /* W757: net_report genau mit Zustimmung (auch LAN) */
 __declspec(noinline) void w496_gui_selftest(int *pass, int *fail);
 void nrq_load(void);
 void nrq_eval(void);
@@ -778,6 +780,44 @@ void nrq_ct_watch(void *proc);
 void nrq_ct_tick(void);
 int nrq_sb_set_append(char *set, size_t cap);
 extern ULONGLONG g_client_t0;
+/* W757 REPORT-FLUSH (launcher_gui_netrep.c, Logik launcher_netrep_q.c): vorgemerkte Berichte ueber den Konto-Dienst
+ * senden - beim Launcher-Start und nach jedem Spielende, nur mit Zustimmung und Stufe steelnet (auch nach LAN-Spielen) */
+#define WM_APP_NRQ (WM_APP + 53) /* Ergebnis des Versands (l = Auftrag) */
+/* W768 PERF-REPORT: Frage "anonyme Leistungsberichte" (eigene Zustimmung), Schalter + Vorschau (launcher_gui_perfrep.c) */
+#define WM_APP_PRQ (WM_APP + 54) /* Start: Vorschau vor dem ersten Senden zeigen */
+#define ID_PRQ_YES 3790     /* W768: Frage Leistungsberichte - Ja (Standard-Knopf) */
+#define ID_PRQ_NO 3791      /* W768: ... Nein danke */
+#define ID_LSET_PERF 3792   /* W768: Optionen > Datenordner: Schalter "Anonymous performance reports" */
+#define ID_LSET_PERFPV 3793 /* W768: ... Knopf "Preview" (zeigt genau, was gesendet wuerde) */
+extern int g_prq_cfg, g_prq_dismiss, g_prq_seen, g_prq_open, g_prq_asked_now, g_prq_test, g_prq_test_dir;
+extern unsigned g_prq_boot_ms;
+extern char g_prq_test_logs[1200];
+int prq_should_ask(int cfg, int dismiss, int steel, int upd_ask, int nrq_open);
+int prq_consent(void);
+int prq_level(void);                  /* 0 aus, 1 sammeln (Vorschau fehlt), 2 sammeln und senden */
+int prq_logs(char *logs, size_t cap);
+void prq_set_append(char *set, size_t cap); /* ";perf_report=N[;perf_lboot=ms]" (SB und LoC) */
+void prq_note_boot(void);
+void prq_load(void);
+void prq_set(int yes);
+void prq_eval(void);
+void prq_dismiss(void);
+void prq_build(HWND w);
+void prq_build_lset(HWND w, int x, int y, int cw);
+void prq_relabel(void);
+int prq_visible(int id);
+void prq_paint(void);
+int prq_command(int id);
+int prq_preview_text(char *out, size_t cap, int *n_out);
+int prq_preview_modal(int mode, int gate);
+void prq_preview_run(int gate);
+void prq_gate_eval(void);
+void prq_gate_msg(void);
+void prq_after_exit(void);
+int nrq_flush_kick(void);       /* 1 = gestartet (Selbsttest g_nrq_fl_dry: nur gezaehlt) */
+void nrq_flush_msg(LPARAM lp);  /* WM_APP_NRQ */
+int nrq_flush_sent(void);       /* 1 = letzter Versand hat alles abgegeben (Karte: "Report sent") */
+extern int g_nrq_fl_dry, g_nrq_fl_dry_n;
 /* W644 EXIT-WATCH (launcher_gui_netrep.c, Logik launcher_diag.c): gestartetes Spiel beobachten (game 0 = SB,
  * 1 = LoC); ungeordnetes Ende ohne Client-Bericht -> Launcher-Bericht im Absturz-Ordner, Karte sofort. */
 void xw_begin(int game, void *proc);
@@ -794,6 +834,8 @@ int xw_ct_pending(void);
 void nrq_ask_now(void);
 void dg_after_exit(void); /* launcher_diag.inc: Absturz-Karte neu pruefen */
 __declspec(noinline) void w522_gui_selftest(int *pass, int *fail);
+__declspec(noinline) void w757_gui_selftest(int *pass, int *fail); /* W757 REPORT-FLUSH (Fall 77j) */
+__declspec(noinline) void w768_gui_selftest(int *pass, int *fail); /* W768 PERF-REPORT (Fall 77k) */
 #define LOC_SUM_Y (CY0 + 216) /* Karte "Ready to play" (wie SB) */
 #define LOC_SUM_H 220         /* 8 px Luft bis zum Band (OB_Y_LOC) */
 #define LOC_DISC_Y CY0        /* Erweitert: Disc-Karte */
@@ -1268,8 +1310,82 @@ void keyshtml_build(const char *memo, const char *profile,
                            const char *sbc_txt, char *out, size_t cap);
 void keyshtml_open(void);
 void zadig_build(char *out, size_t cap);
-void zadig_open(void);
+void zadig_open(void); /* W748: unter Wine -> linux_setup_open */
 void update_sbc_status(void);
+/* W748 LINUX-SBC: Original-Controller unter Wine/Proton ueber die SBC-Bridge (tools/linux, im Paket linux/) */
+extern int g_lx_sim_wine;            /* Selbsttest: Wine vortaeuschen (nie in echten Laeufen gesetzt) */
+extern const char *g_lx_test_unix;   /* Selbsttest: Unix-Pfad statt wine_get_unix_file_name (NULL = echt) */
+extern char g_lx_clip[1200];         /* Selbsttest/Shot: Text, der in die Zwischenablage gegangen waere */
+int lx_under_wine(void);             /* Launcher laeuft unter Wine/Proton (wine_get_version) */
+const char *sbc_guide_btn_label(void); /* Knopf in der Geraete-Karte: "Setup guide" bzw. unter Wine "Linux setup" */
+int lx_bridge_unix_path(char *out, size_t cap); /* 1 = linux/sbc-bridge.py neben dem Launcher, Unix-Pfad in out */
+void linux_setup_build(char *out, size_t cap, const char *bridge_unix);
+void linux_setup_open(void);
+int lx_clip_put(const char *u8);     /* W755: Text in die Zwischenablage (Test/Shot: nur g_lx_clip). 1 = ok */
+/* W755 LINUX-SETUP: Einrichtungsassistent (launcher_gui_lxsetup.c) */
+enum { LXS_RUNTIME = 0, LXS_FILE, LXS_PYTHON, LXS_LIBUSB, LXS_ACCESS, LXS_DEVICE, LXS_BRIDGE, LXS_N };
+enum { LXS_GREY = 0, LXS_OK, LXS_WARN, LXS_BAD }; /* Ampel: nicht pruefbar / gruen / gelb / rot */
+typedef struct {
+    int st[LXS_N];           /* LXS_GREY.. */
+    const char *key[LXS_N];  /* Sprachschluessel des Detailtexts */
+    int proton, container;   /* Proton (Steam/umu) / im Steam-Laufzeit-Container (Host unter /run/host) */
+    int file;                /* mitgelieferte Bridge: 0 fehlt, 1 geprueft, 2 veraendert */
+    wchar_t bridge_win[MAX_PATH + 32];
+    char bridge_unix[1100];
+    char python[48];         /* Host-Pfad von python3 ("" = keiner) */
+    int libusb, rule, pkexec, sysfs;
+    int dev_found, dev_access, xpad; /* Controller am USB, Knoten ohne root offen (1/0/-1), an xpad gebunden */
+    int br_rc, br_state, running;    /* Bridge-Antwort (SBC_*, SBC_BST_*), laeuft */
+    int can_start;           /* reines Wine, Datei geprueft, Python da, keine Bridge */
+} lxs_t;
+enum { LXW_K_NONE = 0, LXW_K_BTN, LXW_K_ACCENT, LXW_K_HELP, LXW_K_CHECK };
+enum { LXW_ACT0 = 100, LXW_HELP0 = 200, LXW_CHECK = 300, LXW_RECHECK, LXW_GUIDE, LXW_CLOSE };
+#define LXW_MAXI 24
+typedef struct {
+    int id, kind, x, y, w, h;
+    const char *label;
+} lxw_item_t;
+typedef struct {
+    lxs_t s;
+    int w, h, intro_h, clipped, fits;
+    int row_y[LXS_N], row_h[LXS_N], det_w[LXS_N];
+    const char *lbl[LXS_N];
+    int opt_y, opt_on;
+    const char *opt_lbl;
+    int msg_y, msg_h, msg_kind, foot_y;
+    char msg[400];
+    lxw_item_t it[LXW_MAXI];
+    int n, focus, hot, down, refresh;
+} lxw_t;
+extern const wchar_t *g_lxs_sim_root;
+extern int g_lxs_sim_proton;
+extern const wchar_t *g_lxs_sim_bridge;
+extern const char *g_lxs_sim_bridge_unix;
+extern const char *g_lxs_expect_sha;
+extern long g_lxs_expect_size;
+extern int g_lxs_sim_br_rc, g_lxs_sim_br_state;
+extern char g_lxs_last_exec[2400];
+extern int g_lxs_exec_count;
+extern char g_lxs_last_url[300];
+extern int g_lx_autostart;          /* launcher_ui.cfg lx_bridge_start (Standard 0) */
+extern char g_lxs_dlg_text[1600];
+int lxs_map(const char *unix_path, wchar_t *out, size_t cap);
+int lxs_file_check(const wchar_t *path, const char *want_hex, long want_size);
+void lxs_probe(lxs_t *r);
+void lxs_summary(const lxs_t *r, char *out, size_t cap);
+const char *lxs_help_anchor(int row);
+int lxs_win_quote(const char *in, char *out, size_t cap);
+int lxs_build_cmd(const char *prog, const char *const *argv, int argc, char *win, size_t wcap, char *sh, size_t scap);
+int lxs_start_bridge(void);
+void lxs_autostart(void);
+int lxw_layout(lxw_t *d, int max_h);
+int lxw_find(const lxw_t *d, int id);
+int lxw_hit(const lxw_t *d, int x, int y);
+int lxw_key(lxw_t *d, int vk, int shift);
+void lxw_detail(const lxs_t *r, int row, char *out, size_t cap);
+void lxw_paint(canvas_t *c, const lxw_t *d, int ox, int oy);
+int lxw_activate(lxw_t *d, HWND owner, int id);
+void lxw_open(void);
 void update_vr_button(void);
 void joy_card_scan(void);
 int update_pad_status(void);
@@ -1310,6 +1426,7 @@ void combo_sel(HWND c, int i); /* W641: CB_SETCURSEL nur bei Aenderung */
 void ui_batch_begin(void); /* W641: Neuzeichnen sammeln (verschachtelbar) */
 void ui_batch_end(void);   /* W641: am Ende einmal zusammensetzen/zeichnen */
 void ui_batch_paint(void); /* W641: vor jedem Zeichnen waehrend des Sammelns */
+int ui_batch_busy(void);   /* W792: Sammeln laeuft (Seitenbild evtl. veraltet) */
 const char *loc_lock_key(int id) /* NULL = nicht gesperrt */;
 void tip_text(int id, char *out, size_t cap);
 void tips_place(void);
@@ -1365,6 +1482,7 @@ void bind_cap_pad_state(HWND hd, const lctrl_pad_t *curp);
 void bind_cap_joy(HWND hd);
 int bind_save(HWND hd);
 void offscreen_pos(int *x, int *y);
+void firstrun_work_area(int *ww, int *wh); /* W217/W745: Arbeitsflaeche (96 dpi) fuer den Erststart, --sim-work */
 int is_offscreen(HWND h);
 void bind_dialog_modal(const char *base_name, const char *base_path);
 /* W546 (#124) GEAR-ZONES: Ganghebel aus Achsen-Zonen (launcher_gui_gearz.c); 0 = abgebrochen, 1 = uebernommen,
@@ -1451,11 +1569,13 @@ void packs_layout(void);        /* Lage der Packs-Elemente zum Band (in show_pag
 /* W573: Seiten Interface (Vorschau) und Tools (Werkzeug-Karten), launcher_gui_iface.c */
 void paint_iface(void);
 void paint_tools(void);
-#define IF_CARD_H 156 /* Karte "Overlays" (oben, volle Breite) */
+#define IF_CARD_H 226 /* Karte "Overlays" (oben, volle Breite); W787: + Zeile "Notifications" (vorher 156); W789: + Zeile "Controller light overlay" (vorher 192) */
+#define IF_NOTIFY_Y (CY0 + 150) /* W787: Zeile Benachrichtigungen (Auswahl links bei CX0 + 140, Hinweis rechts) */
+#define IF_CTRLLIGHT_Y (CY0 + 188) /* W789: Zeile Controller-Lampen-Anzeige (Schalter links ab CX0 + 18, Hinweis rechts) */
 /* W648: Karte "Launcher" (unten, volle Breite, Schalter "Start sound" in der Kopfzeile); die Vorschau-Karte endet davor */
 #define IF_LCARD_H 56
 #define IF_LCARD_Y (CY0 + 496 - IF_LCARD_H)
-#define IF_PV_H 176 /* Vorschaubild (vorher 244; Hinweiszeile darunter mit 14 px Rand wie bisher) */
+#define IF_PV_H 124 /* Vorschaubild (vorher 244, W787: 176 -> 140 fuer die Zeile Benachrichtigungen, W789: 140 -> 124 fuer die Zeile Controller-Lampen; Hinweiszeile darunter wie bisher) */
 #define TL_CARD_H 112 /* Hoehe einer Werkzeug-Karte */
 /* W666 SB-EXTRAS: Seite "Extras" (nur SB, launcher_gui_iface.c). W681 EXTRAS-PAGE: eine Karte "Look (Experimental)" -
  * vier Bildkacheln (eigene Testszene, keine Spielbilder) mit Optionsfeld darunter wie die Grafik-Presets (Kachel oder
@@ -1670,7 +1790,38 @@ extern double g_motion_clock;        /* Bildfolge/Selbsttest: feste Uhr (> 0) */
  * (Seite Interface, launcher_ui.cfg start_sound, Standard an). */
 #define ID_IF_SNDSTART 3648 /* W648: Interface > Karte Launcher, Schalter "Start sound" */
 #define ID_IF_ANIM 3649     /* W665: Interface > Karte Launcher, Schalter "Animations" (Start + Menues) */
+#define ID_NOTIFY 3787      /* W787 NOTIFY: Interface > Karte Overlays, Auswahl "Notifications" Aus/Nur Warnungen/Alle (je Spiel, [overlay] notify_level) */
+#define ID_CTRLLIGHT 3789   /* W789 CTRL-LIGHT-OVERLAY: Interface > Karte Overlays, Schalter "Controller light overlay" (je Spiel, [overlay] ctrl_light_overlay) */
 extern int g_start_sound;      /* 1 = Startsound (launcher_ui.cfg start_sound, Standard 1) */
+/* W792 LAUNCHER-XMAS (launcher_xmas.c): dezenter Weihnachts-Skin 10.-24.12. (lokales Datum, beim Start bestimmt) -
+ * Lichterkette an der Kopfkante, leiser Schnee auf freiem Hintergrund, Gruss in der Projektzeile. Reine Ueberlagerung
+ * beim Ausgeben von g_bb (xmas_blit), g_bb bleibt unveraendert. Schalter Optionen > Launcher "Seasonal theme"
+ * (launcher_ui.cfg seasonal, Standard an = Zeile fehlt). */
+#define ID_XMAS 3794 /* W792 (3792 = ID_LSET_PERF): Optionen > Karte Launcher, Schalter "Seasonal theme" (unter Background image) */
+extern int g_xmas_on;   /* Schalter (Standard 1) */
+extern int g_xmas_sim;  /* --sim-date JJJJMMTT (nur Test-Launcher), 0 = echtes Datum */
+extern int g_xmas_test; /* Selbsttest: Zeitraum erzwingen 1/0, -1 = wie bestimmt */
+int xmas_in_season(int month, int day); /* 10.-24.12. */
+int xmas_parse_date(const char *s);     /* "JJJJ-MM-TT" -> JJJJMMTT, 0 = ungueltig */
+int xmas_season_for(int ymd);
+void xmas_init(void);                   /* einmal beim Start (Shots/Selbsttest nur mit --sim-date) */
+int xmas_season(void);
+int xmas_active(void);                  /* Zeitraum und Schalter an */
+void xmas_blit(HDC dc, int x, int y, int w, int h); /* WM_PAINT/WM_PRINTCLIENT: Seitenbild (+ Skin) ausgeben */
+int xmas_render_full(uint32_t *out);    /* Selbsttest: ganzes Bild mit Skin, 1 = Skin gezeichnet */
+int xmas_greet_rect(RECT *r);           /* logisches Rechteck des Grusses, 0 = passt nicht */
+int xmas_anim_ok(void);
+void xmas_step(double dt);
+void xmas_sync_timer(void);
+int xmas_timer(WPARAM id);              /* WM_TIMER, 1 = eigener Takt */
+void xmas_set(int on);                  /* Schalter, sofort wirksam */
+void xmas_free(void);
+int xmas_test_flakes(void);
+void xmas_test_flake(int i, float *x, float *y);
+void xmas_test_area(RECT *r);
+void xmas_cards_reset(void);            /* compose_body: Kartenliste leeren */
+void xmas_card_note(const RECT *px);    /* card(): Karte (Pixel) fuer die Schneekante */
+double xmas_test_ticks(int n);          /* Selbsttest: n Takt-Bilder, mittlere Zeit je Bild (us) */
 extern int g_intro_snd_test;   /* Selbsttest: -1 = normal, 0/1 = gewuenscht erzwingen, Wiedergabe nur simuliert */
 #define INTRO_SND_RATE 22050
 #define INTRO_SND_MS 1450      /* Laenge des Tons (endet vor dem Ende der Hauptanimation) */
@@ -1921,6 +2072,11 @@ void lnet_rule_rect(int k, RECT *rc);   /* W658: Lage des Regelfelds k (logisch)
 void lnet_net_card(int k, RECT *rc);    /* W658: Karte k der Unterseite Network (0 Modus, 1 LS, 2 RB, 3 Online) */
 __declspec(noinline) void w658_gui_selftest(int *pass, int *fail); /* W658 LNET-LAYOUT (Fall 74y) */
 __declspec(noinline) void w729_gui_selftest(int *pass, int *fail); /* W729 RB-OFF (Fall 77i) */
+__declspec(noinline) void w748_gui_selftest(int *pass, int *fail); /* W748 LINUX-SBC (Fall 75h) */
+__declspec(noinline) void w755_gui_selftest(int *pass, int *fail); /* W755 LINUX-SETUP (Fall 75i) */
+__declspec(noinline) void w787_gui_selftest(int *pass, int *fail); /* W787 NOTIFY (Fall 75j) */
+__declspec(noinline) void w789_gui_selftest(int *pass, int *fail); /* W789 CTRL-LIGHT-OVERLAY (Fall 75k) */
+__declspec(noinline) void w792_gui_selftest(int *pass, int *fail); /* W792 LAUNCHER-XMAS (Fall 75l) */
 __declspec(noinline) void w676_gui_selftest(int *pass, int *fail); /* W676 MONQ-SHARP (Fall 75a) */
 __declspec(noinline) void w683_gui_selftest(int *pass, int *fail); /* W683 GRAIN-CLOCK (Fall 75f) */
 __declspec(noinline) void w687_gui_selftest(int *pass, int *fail); /* W687 NAV-GHOST (Fall 75g) */

@@ -115,6 +115,40 @@ static int icm_cam_rel(const float mvp[16], const double VP[16], const double VP
     if (fabs(c3[0]) + fabs(c3[1]) + fabs(c3[2]) + fabs(c3[3] - 1.0) < ICM_AFFINE_TOL) { return 1; }
     return icm_same_view(mvp, VP) ? 2 : 0;
 }
+/* W764 FX-WORLD-INTERP: Weltlage eines vorab transformierten Draws (P2 im RT: Muendungsfeuer, Funken, Rauch, Einschlaege). Sein
+ * Strom steht schon im Bild (Clip / w), die Zeichenmatrix ist die Bildabbildung (W759) - aber die Projektion des Spiels fuer
+ * diesen Draw (p2m: Objekt -> Clip, aufgezeichnet) ist bekannt. Passt sie zur Weltkamera VP wie ein Welt-Draw (icm_cam_rel = 1:
+ * p2m * VP^-1 affin), liegt jeder Vertex an einem Weltpunkt, und Strom * mvp ist dessen Clip-Lage bis auf den Faktor 1/w (ein
+ * homogener Punkt): R1/R2 bilden ihn mit der Kamera-Abbildung des Zwischenbilds ab wie jeden Welt-Draw. Himmel (2) nicht: R3
+ * (icm_sky_mat) rechnet mit der Zeichenmatrix selbst. Bis auf einen gemeinsamen Faktor s > 0 (Spalte w von p2m * VP^-1 =
+ * (0, 0, 0, s); gemessen s = 1,02 bei LoC-Effekten mit 6 Vertices, BERICHT_M2 "W764"): der Strom ist schon durch w geteilt, ein
+ * Faktor der ganzen Projektion aendert keinen Bildpunkt. 1 = Welt-Draw. */
+static int icm_p2_rel(const float p2m[16], const double VP[16], const double VPi[16])
+{
+    float q[16];
+    double s = 0.0;
+    int k;
+    for (k = 0; k < 4; k++) { s += (double)p2m[12 + k] * VPi[k * 4 + 3]; } /* = Eintrag w der Spalte w von p2m * VP^-1 */
+    if (!(s > 1e-6)) { return 0; }
+    for (k = 0; k < 16; k++) { q[k] = (float)((double)p2m[k] / s); }
+    return icm_cam_rel(q, VP, VPi) == 1;
+}
+/* W769 SB-FX-WORLD: Lage eines gelerpten Vertex im Zwischenbild-VS mit homogenem Lerp (SB, interp_p2hom/W429; C-Spiegel von kIP_VS
+ * und der Lerp-Variante aus render_vshgen.c, IP_HW). c0/c1 = Strom * Zeichenmatrix (N-1 / N, mit Kamera-Abbildung des
+ * Zwischenbilds, falls der Draw einen Weltbezug hat), hw0/hw1 = echte Clip-w aus dem Nebenpuffer (Strom 3/4; 1 fuer Draws, die w im
+ * Strom tragen). sdiv = Merkmal "Strom geteilt" des Draws (P2 im RT vorzeitig durch w geteilt, ip_op_t.sdiv): dann homogen lerpen
+ * und wieder durch w teilen (w = 1, affine Attribute wie im Tick-Bild). Bis W769 erkannte der VS den geteilten Strom an
+ * c0.w == c1.w == 1 - das stimmt nur fuer die unveraenderte Bildabbildung; mit einer Kamera-Abbildung (W764-Regel) ist c.w != 1,
+ * und der Vertex blieb ungeteilt (perspektivische statt affiner Rasterung, andere Attribute als im Tick-Bild). eyefix = W224. */
+static void icm_ip_hlerp(const float c0[4], const float c1[4], float hw0, float hw1, float t, int sdiv, int eyefix, float out[4])
+{
+    float a[4], b[4];
+    const float ew0 = c0[3] * hw0, ew1 = c1[3] * hw1;
+    int k;
+    for (k = 0; k < 4; k++) { a[k] = c0[k] * hw0; b[k] = c1[k] * hw1; out[k] = a[k] + t * (b[k] - a[k]); }
+    if (eyefix && ew0 * ew1 <= 0.0f) { for (k = 0; k < 4; k++) { out[k] = b[k]; } }
+    if (sdiv) { out[0] /= out[3]; out[1] /= out[3]; out[2] /= out[3]; out[3] = 1.0f; }
+}
 /* W693 (#202): Kamera eines Ziels aus seinen 3D-Draws, genau und ohne Tabellengrenze. Eingang v[0..n) = Matrix und
  * Vertexzahl je Draw in Zeichenreihenfolge (aufsteigende Adressen, wie die Ops einer Liste); v wird sortiert, runs (Platz
  * fuer n) nimmt die verschiedenen Matrizen auf. Gleichheit = bitgleich (memcmp).
@@ -173,6 +207,23 @@ static void icm_cam_pick(icm_mv_t *v, unsigned n, icm_run_t *runs, icm_pick_t *r
     if (bd->cnt >= ICM_CAM_DRAWS && (!bv || bv == bd)) { r->cam = bd->m; r->how = 1; } /* Regel 1 (der Himmel stimmt zu) */
     else if (bv) { r->cam = bv->m; r->how = 2; r->dif = bd->cnt >= ICM_CAM_DRAWS; } /* Regel 2; dif: Regel 1 haette anders gewaehlt */
     if (r->cam) { for (k = 0; k < nr; k++) { if (runs[k].m < r->cam) { r->rank++; } } }
+}
+/* W759 (#234): Kamera eines Ziels mit Vorrang der Draws mit Weltlage. v[0..n) = alle 3D-Draws des Ziels in Zeichenreihenfolge,
+ * pre[k] = 1 fuer vorab transformierte (P2 im RT: Vertices schon im Bild, Matrix = Bildabbildung des Ziels, fuer alle bitgleich).
+ * Zuerst waehlt icm_cam_pick nur unter den Draws mit Weltlage; ergeben sie keine Kamera (kein Paar Regel 1/2), unter allen wie
+ * bisher. Ohne P2 im Ziel gleich icm_cam_pick. Befund: In SB-Listen mit viel Gelaende als P2 schlug die Bildabbildung die
+ * Gelaende-Kamera (40 gegen 25 Draws) - kein 3D-Draw hatte Weltbezug, W623/W744 prueften nicht. Ein Ziel nur aus P2-Draws (LoC-
+ * Schattenpass) behaelt die Bildabbildung als Kamera (Lichtkamera R5 im Bildraum, W654). tmp/runs: Platz fuer n. */
+static void icm_cam_pick_pre(const icm_mv_t *v, const unsigned char *pre, unsigned n, icm_mv_t *tmp, icm_run_t *runs, icm_pick_t *r)
+{
+    unsigned k, m = 0;
+    for (k = 0; k < n; k++) { if (!pre[k]) { tmp[m++] = v[k]; } }
+    if (m < n) {
+        icm_cam_pick(tmp, m, runs, r);
+        if (r->cam) { return; }
+    }
+    for (k = 0; k < n; k++) { tmp[k] = v[k]; }
+    icm_cam_pick(tmp, n, runs, r);
 }
 /* Gemeinsame Probe zweier Clip-Abbildungen (W674, frueher doppelt: Plausibilitaet der Listenkamera und Kamera-Stillstand der
  * Baum-Zaehler): 3 x 3 Punkte im Bild (NDC +-0,6) in der Tiefe z, abgebildet mit X und Y (NULL = Einheit). Rueckgabe groesste
@@ -292,6 +343,48 @@ static double icm_rest_pair(const icm_rest_t *r, int *frame)
 static int icm_rest_same_points(const icm_rest_t *r)
 {
     return r->w_ok && r->ndc_w <= ICM_RAW_NDC;
+}
+/* W744 (#219): dieselbe Regel fuer JEDEN Vertex, nicht nur fuer die 4 Bezuege. Der Vertex-Lerp neuer Eingangsdaten zieht Vertex k
+ * des Vorticks zu Vertex k des Ticks; liegt auch nur einer davon an einem anderen Weltpunkt, wandert er im Zwischenbild quer durch
+ * das Bild (Splitter). Das grosse Gelaende-Netz (Testpartner-Mission 02 an der Bruecke: ~46 000 Vertices) baut das Spiel je Tick neu
+ * (Detailstufen); die Vertexzahl bleibt oft gleich, die 4 Bezuege (erster, 1/3, 2/3, letzter) bleiben dieselben Punkte, tausende
+ * andere nicht (Messung BERICHT_M2 "W744": bis 7 386 von 40 863 Vertices, bis 973 px). Ein Vertex: c0 * D (Vortick-Lage mit dem
+ * Kamera-Schritt N-1 -> N) gegen c1 wie icm_rest: beide vor dem Auge -> Restweg in NDC hoechstens ICM_RAW_NDC; beide dahinter ->
+ * gleichwertig; Vorzeichenwechsel von w -> nicht derselbe Punkt. P = m0 * D je Draw einmal (double). P0/P1 = Objekt-Lagen der n
+ * Vertices (Index wie im Tick-VB), m0/m1 die Matrizen wie gezeichnet. 1 = alle Vertices sind dieselben Weltpunkte.
+ * Ohne Division (|x0/w0 - x1/w1| <= g  <=>  |x0 w1 - x1 w0| <= g w0 w1 fuer w0, w1 > 0): die Pruefung laeuft im Swap-Pfad ueber
+ * jeden Vertex des Gelaende-Netzes (Kosten: Zeile INTERP cam8). */
+static int icm_raw_point_same(const double c[4], const double c1[4])
+{
+    if (c[3] > 1e-6 && c1[3] > 1e-6) {
+        const double g = ICM_RAW_NDC * c[3] * c1[3];
+        return fabs(c[0] * c1[3] - c1[0] * c[3]) <= g && fabs(c[1] * c1[3] - c1[1] * c[3]) <= g;
+    }
+    return c[3] < -1e-6 && c1[3] < -1e-6;
+}
+static int icm_raw_all_same(const float (*P0)[4], const float m0[16], const float (*P1)[4], const float m1[16], unsigned n,
+                            const double D[16])
+{
+    double P[16], M1[16];
+    unsigned k;
+    int i, j;
+    for (i = 0; i < 4; i++) {
+        for (j = 0; j < 4; j++) {
+            P[i * 4 + j] = m0[i * 4] * D[j] + m0[i * 4 + 1] * D[4 + j] + m0[i * 4 + 2] * D[8 + j] + m0[i * 4 + 3] * D[12 + j];
+            M1[i * 4 + j] = m1[i * 4 + j];
+        }
+    }
+    for (k = 0; k < n; k++) {
+        const float *p0 = P0[k], *p1 = P1[k];
+        const double x0 = p0[0], y0 = p0[1], z0 = p0[2], w0 = p0[3], x1 = p1[0], y1 = p1[1], z1 = p1[2], w1 = p1[3];
+        double c[4], c1[4];
+        for (j = 0; j < 4; j++) {
+            c[j] = x0 * P[j] + y0 * P[4 + j] + z0 * P[8 + j] + w0 * P[12 + j];
+            c1[j] = x1 * M1[j] + y1 * M1[4 + j] + z1 * M1[8 + j] + w1 * M1[12 + j];
+        }
+        if (!icm_raw_point_same(c, c1)) { return 0; }
+    }
+    return 1;
 }
 /* Kurzformen (Selbsttests KFIX, PAIRREST): Messung + Regel. */
 static int icm_cam_rest(const float c0[4][4], const float c1[4][4], const double D[16])

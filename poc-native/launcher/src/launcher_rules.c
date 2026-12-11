@@ -279,7 +279,8 @@ void lrules_eval(const lr_env_t *e, lr_res_t out[LR_N])
     /* R25: Controller gewaehlt, Geraet nicht gefunden */
     if (s->sbc_usb && e->sbc_found == 0) {
         hit(&out[25], 25, LR_LVL_WARN);
-        strncpy_s(out[25].text, sizeof out[25].text, LT("gui.rule_r25"), _TRUNCATE);
+        strncpy_s(out[25].text, sizeof out[25].text, LT(e->sbc_linux ? "gui.rule_r25_linux" : "gui.rule_r25"),
+                  _TRUNCATE); /* W748: unter Wine Bridge statt Zadig */
     }
     /* R26: Tastatur-Starthilfe nur mit mitgelieferter Belegung ohne Controller (W636: es gibt nur noch Profile -
      * Hinweis bei eigener Belegung) */

@@ -202,4 +202,22 @@ void diag_input_tick(unsigned frame)
                    gate, dsp, ckp, lck); }
         }
     }
+    /* W749: Sicht/Replay-Kamera alle 30 Frames (Gier/Nick-Soll [0x35212C]/[0x355F04], gezeigt
+     * [0x351690]/[0x352124], Sicht-Out-Bytes Out+0x15E/0x15F, Replay-Kamera [0x3B8CF4], Zoom [0x354F80]). */
+    if ((frame % 30u) == 0u) {
+        u32 r[6];
+        uint8_t so[2];
+        float f[5];
+        r[0] = in_read_u32(SBA(0x35212Cu));
+        r[1] = in_read_u32(SBA(0x355F04u));
+        r[2] = in_read_u32(SBA(0x351690u));
+        r[3] = in_read_u32(SBA(0x352124u));
+        r[4] = in_read_u32(SBA(0x354F80u));
+        r[5] = in_read_u32(SBA(0x3B8CF4u));
+        in_read_blob(so, IN_OUT_BASE + 0x15Eu, 2);
+        memcpy(f, r, sizeof f);
+        HLOG_I("INDIAG-VIEW: f=%u cc0=%u cam=%u sight_out=%d,%d vyaw=%.5f vpit=%.5f shown=%.5f/%.5f zoom=%.3f",
+               frame, cur[4] | (cur[5] << 8), r[5], (int)(int8_t)so[0], (int)(int8_t)so[1],
+               f[0], f[1], f[2], f[3], f[4]);
+    }
 }

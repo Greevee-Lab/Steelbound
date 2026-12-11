@@ -92,6 +92,7 @@ static void rp_outmap(rps_t *s, unsigned map, const char *v)
  * du/dv-Verschiebung). Nur im LoC-Profil gesetzt (loc_render.c, loc_bumpenv). */
 int g_rqp_bump_as_2d;
 int g_rqp_shadow_hq; /* W589 SB-FX2: 1 = PCSS-Zweig in rq_shadow erzeugen (render_shade.c setzt ihn je Erzeugung) */
+int g_rqp_centroid = 1; /* FIX(W779) aa_centroid, s. render_psgen.h (render_shade.c setzt ihn je Erzeugung) */
 
 /* W589 SB-FX2 shadow_hq (sfx3.z = 2): weiche Schatten mit Kontakthaertung (PCSS-artig, eigene Umsetzung):
  * Blockersuche 16 Abgriffe (Vogel-Scheibe, Radius 3,5 Texel), mittlerer Abstand Empfaenger - Blocker in
@@ -140,9 +141,12 @@ int rqp_hlsl(const unsigned *d, unsigned stage_tex, char *buf, size_t bufn, rqp_
             "Texture2D tx2 : register(t2); Texture2D tx3 : register(t3);\n"
             "SamplerState sm0 : register(s0); SamplerState sm1 : register(s1);\n"
             "SamplerState sm2 : register(s2); SamplerState sm3 : register(s3);\n"
-            "struct PSIN { float4 pos : SV_Position; float4 col : COLOR0; float2 uv : TEXCOORD0;\n"
-            "  float4 spec : COLOR1; float4 t0 : TEXCOORD1; float4 t1 : TEXCOORD2;\n"
-            "  float4 t2 : TEXCOORD3; float4 t3 : TEXCOORD4; float fog : TEXCOORD5; };\n"
+            /* W779: %s = centroid an allen interpolierten Eingaengen. Nicht nur an den Textur-Koordinaten: fxc packt
+             * Eingaenge mit verschiedener Interpolation nie in dasselbe Register, der VS packt fog zu uv -> sonst
+             * passt die PS-Signatur nicht mehr zur VS-Ausgabe (render_selftest PS Nebel/Cockpit). */
+            "struct PSIN { float4 pos : SV_Position; %sfloat4 col : COLOR0; %sfloat2 uv : TEXCOORD0;\n"
+            "  %sfloat4 spec : COLOR1; %sfloat4 t0 : TEXCOORD1; %sfloat4 t1 : TEXCOORD2;\n"
+            "  %sfloat4 t2 : TEXCOORD3; %sfloat4 t3 : TEXCOORD4; %sfloat fog : TEXCOORD5; };\n"
             /* RENDER-QA3 (W100): Schattenpuffer-Vergleich (NV2A-Tiefentextur):
              * r FUNC Tiefe (D3D-Reihenfolge, Funktion pflags.z Bits 8-10 wie
              * D3D11_COMPARISON - 1), 2x2-PCF wie der lineare Filter. */
@@ -275,7 +279,10 @@ int rqp_hlsl(const unsigned *d, unsigned stage_tex, char *buf, size_t bufn, rqp_
             "  if ((asuint(sfx0.x) & 0xA00u) != 0u) { V0.rgb = saturate(i.col.rgb * sfx2.z); V1.rgb = saturate(i.spec.rgb * sfx2.z); }\n"
             "  float4 T0 = 0, T1 = 0, T2 = 0, T3 = 0;\n"
             "  float SHV = 1.0, SHN = 0.0, AKC = 1.0;\n", /* W466: Schattenwert (1 = Sonne) fuer shadow_sun */
-            g_rqp_bump_as_2d == 2 ? " float4 bm[4];" : "", g_rqp_shadow_hq ? kRQ_PCSS : "");
+            g_rqp_bump_as_2d == 2 ? " float4 bm[4];" : "", RQP_TEX_INTERP(g_rqp_centroid), RQP_TEX_INTERP(g_rqp_centroid),
+            RQP_TEX_INTERP(g_rqp_centroid), RQP_TEX_INTERP(g_rqp_centroid), RQP_TEX_INTERP(g_rqp_centroid),
+            RQP_TEX_INTERP(g_rqp_centroid), RQP_TEX_INTERP(g_rqp_centroid), RQP_TEX_INTERP(g_rqp_centroid),
+            g_rqp_shadow_hq ? kRQ_PCSS : "");
     for (i = 0; i < 4u; i++) {
         static const char *tn[4] = { "tx0", "tx1", "tx2", "tx3" };
         static const char *sn[4] = { "sm0", "sm1", "sm2", "sm3" };

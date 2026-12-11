@@ -18,6 +18,8 @@
 #include "vr.h" /* W134 VR-PROTO */
 #include "sb_state.h" /* W232: sb_in_mission (zentrale Missionserkennung) */
 #include "loc_pad.h" /* W341: loc_mouse_mission (LoC-Missionserkennung) */
+#include "ctrl_light.h" /* W789: Geraeteklasse der zuletzt benutzten Eingabe */
+#include "ctrl_light_core.h"
 
 #define IMOUSE_MSG_INIT (WM_APP + 0x79)
 #define IMOUSE_MSG_SYNC (WM_APP + 0x7D) /* W225: Spiel-Thread -> UI-Abgleich */
@@ -573,6 +575,7 @@ static LRESULT CALLBACK imouse_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             imsg_set(imouse_btn_vk(msg), 1);
             if (g_captured && imouse_is_fg(w)) SetCapture(w); /* Loslassen ausserhalb */
         }
+        ctl_note_dev(CL_DEV_KBM); /* W789: nur die Geraeteklasse */
         break;
     case WM_LBUTTONUP: case WM_RBUTTONUP: case WM_MBUTTONUP:
         if (g_cfg.input_source == 1) {
@@ -641,6 +644,7 @@ static LRESULT CALLBACK imouse_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             break;
         if (g_cfg.input_source == 1 && !(lp & 0x40000000))
             imsg_key_msg(wp, lp, 1);
+        if (!(lp & 0x40000000)) ctl_note_dev(CL_DEV_KBM); /* W789: nur die Geraeteklasse, keine Taste */
         break;
     case WM_KEYUP:
     case WM_SYSKEYUP:

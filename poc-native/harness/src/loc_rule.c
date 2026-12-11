@@ -167,18 +167,68 @@ const char *lru_src_name(int src)
     return (src >= 0 && src < LRU_SRC_N) ? k[src] : "?";
 }
 
-int lru_phase_lobby(lru_phase *p, uint32_t host_mark, uint32_t join_mark)
+int lru_phase_lobby(lru_phase *p, uint32_t host_mark, uint32_t join_mark, uint32_t left_mark)
 {
-    if (!p->frozen || (host_mark == p->host_mark && join_mark == p->join_mark)) return 0;
+    if (!p->frozen || (host_mark == p->host_mark && join_mark == p->join_mark && left_mark == p->left_mark)) return 0;
     p->frozen = 0;
     return 1;
 }
 
-int lru_phase_mission(lru_phase *p, int mission_ev, uint32_t host_mark, uint32_t join_mark)
+int lru_phase_mission(lru_phase *p, int mission_ev, uint32_t host_mark, uint32_t join_mark, uint32_t left_mark)
 {
     if (p->frozen || !mission_ev) return 0;
     p->frozen = 1;
     p->host_mark = host_mark;
     p->join_mark = join_mark;
+    p->left_mark = left_mark;
     return 1;
+}
+
+int lru_ls_in_match(int ls)
+{
+    return ls >= LRU_LS_MATCH_FIRST && ls <= LRU_LS_MATCH_LAST;
+}
+
+uint32_t lru_leave_step(lru_leave *t, int ls)
+{
+    int im;
+    if (ls < 0) return t->n; /* nicht lesbar: Stand halten */
+    im = lru_ls_in_match(ls);
+    if (t->in_match && !im) t->n++;
+    t->in_match = im;
+    return t->n;
+}
+
+int lru_mission_hint(uint32_t ts, uint32_t now, uint32_t since)
+{
+    if (!ts || (uint32_t)(now - ts) >= 3000u) return 0;
+    return !since || (int32_t)(ts - since) > 0;
+}
+
+int lru_clamp_lobby(lru_clamp *c, int ls, uint32_t now, uint32_t host_mark, uint32_t join_mark)
+{
+    uint32_t left0 = c->lv.n, lm = lru_leave_step(&c->lv, ls);
+    int why;
+    if (lm != left0) c->left_at = now | 1u;
+    why = !c->ph.frozen ? 0 : lm != c->ph.left_mark ? LRU_FREE_LEFT : host_mark != c->ph.host_mark ? LRU_FREE_OFFER
+                                                                                                     : LRU_FREE_JOIN;
+    return lru_phase_lobby(&c->ph, host_mark, join_mark, lm) ? why : 0;
+}
+
+int lru_clamp_mission(lru_clamp *c, const uint32_t *hint, int nh, uint32_t now, int offer, uint32_t host_mark,
+                      uint32_t join_mark)
+{
+    int i, ev = 0;
+    for (i = 0; i < nh && !ev && !offer; i++) ev = lru_mission_hint(hint[i], now, c->left_at);
+    return lru_phase_mission(&c->ph, ev, host_mark, join_mark, c->lv.n);
+}
+
+const char *lru_free_name(int why)
+{
+    switch (why) {
+    case LRU_FREE_OFFER: return "Host bietet ein Match an";
+    case LRU_FREE_JOIN: return "neue Beitrittsanfrage";
+    case LRU_FREE_LEFT: return "Spiel hat das Match verlassen";
+    default: return "?";
+    }
 }

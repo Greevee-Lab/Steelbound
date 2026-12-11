@@ -159,24 +159,30 @@ static void if_toast(const ovs_theme_t *th, float f, int cx, int y0, int maxw)
     HFONT f1 = if_font(th, OVS_FACE_MENU, FW_BOLD, p1), f2 = if_font(th, OVS_FACE_MENU, FW_NORMAL, p2);
     wchar_t t1[96], t2[96];
     SIZE s1 = { 0, 0 }, s2 = { 0, 0 };
-    int w, h, x0, al = (int)(th->alpha * 255.0f);
+    int w, h, x0, al = (int)(th->alpha * 255.0f), st = if_px(f, 3.0f);
     u8_to_w(LT("ovl.qs_saved"), t1, 96);
     u8_to_w(LT("gui.if_toast_l"), t2, 96);
     SelectObject(g_bb.dc, f1);
     GetTextExtentPoint32W(g_bb.dc, t1, (int)wcslen(t1), &s1);
     SelectObject(g_bb.dc, f2);
     GetTextExtentPoint32W(g_bb.dc, t2, (int)wcslen(t2), &s2);
-    w = (s1.cx > s2.cx ? s1.cx : s2.cx) + 2 * pad + 2 * bd + SX(6); /* etwas Luft: DrawText mit Auslassung misst knapper */
+    /* W787 NOTIFY: wie das Banner im Spiel (notify.c) - Streifen links in der Farbe der Meldung, Text linksbuendig,
+     * Rahmen in der Linienfarbe des Stils */
+    w = (s1.cx > s2.cx ? s1.cx : s2.cx) + st + 2 * pad + bd + SX(6); /* etwas Luft: DrawText mit Auslassung misst knapper */
     if (w > maxw) {
         w = maxw;
     }
     h = s1.cy + gap + s2.cy + 2 * pad;
     x0 = cx - w / 2;
     cv_fill(&g_bb, x0, y0, w, h, th->c_bg, al, 0);
-    cv_ring(&g_bb, x0, y0, w, h, th->c_accent, al, 0, bd);
-    if_textw(f1, t1, x0 + pad + bd, y0 + pad, w - 2 * (pad + bd), s1.cy, th->c_accent, DT_CENTER | DT_END_ELLIPSIS);
-    if_textw(f2, t2, x0 + pad + bd, y0 + pad + s1.cy + gap, w - 2 * (pad + bd), s2.cy, th->c_txt,
-             DT_CENTER | DT_END_ELLIPSIS);
+    cv_ring(&g_bb, x0, y0, w, h, th->c_line, al, 0, bd);
+    { /* "Screenshot saved" ist im Spiel eine gute Nachricht (gruen, notify.c nf_tone) */
+        COLORREF ok = RGB((th->rgb_ok >> 16) & 255u, (th->rgb_ok >> 8) & 255u, th->rgb_ok & 255u);
+        cv_fill(&g_bb, x0, y0, st, h, ok, 255, 0);
+        if_textw(f1, t1, x0 + st + pad, y0 + pad, w - st - 2 * pad - bd, s1.cy, ok, DT_LEFT | DT_END_ELLIPSIS);
+    }
+    if_textw(f2, t2, x0 + st + pad, y0 + pad + s1.cy + gap, w - st - 2 * pad - bd, s2.cy, th->c_txt,
+             DT_LEFT | DT_END_ELLIPSIS);
     DeleteObject(f1);
     DeleteObject(f2);
 }
@@ -336,6 +342,11 @@ void paint_iface(void)
         label1(F_TINY, LT("gui.if_d_auto"), CX0 + 18, CY0 + 103, CW - 36, 18, C_DIM);
     }
     label1(F_TINY, LT("gui.if_ingame"), CX0 + 18, CY0 + 126, CW - 36, 18, C_FAINT);
+    /* W787 NOTIFY: Zeile Benachrichtigungen (Auswahl ID_NOTIFY bei CX0 + 140), Hinweis rechts daneben */
+    label1(F_SMALL, LT("gui.notify"), CX0 + 18, IF_NOTIFY_Y, 118, 30, C_DIM);
+    label1(F_TINY, LT("gui.notify_hint"), COL2 + 18, IF_NOTIFY_Y + 6, COLW - 36, 18, C_TEXT);
+    /* W789 CTRL-LIGHT-OVERLAY: Schalter ID_CTRLLIGHT links (mit Beschriftung), Hinweis rechts daneben */
+    label1(F_TINY, LT("gui.ctrllight_hint"), COL2 + 18, IF_CTRLLIGHT_Y + 1, COLW - 36, 30, C_TEXT);
     /* Karte Vorschau: Spielszene angedeutet, darauf Mini-ESC-Menue und Toast im gewaehlten Stil */
     card(CX0, py, CW, IF_LCARD_Y - 12 - py, LT("gui.if_preview")); /* W648: endet vor der Karte Launcher */
     if (lay_b()) {

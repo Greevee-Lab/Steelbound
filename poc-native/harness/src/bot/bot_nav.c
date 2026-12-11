@@ -461,6 +461,43 @@ static bot_vec3 path_pt(const bot_ctx *c, int k)
     return p;
 }
 
+/* W732 Route direkter (Grobraster, ohne Ebenen): der Grobweg verbindet Feldmitten (50-62 m) mit 45-Grad-Stufen; jeder Knick bremste ueber
+ * corner_cap und der Bot fuhr Zickzack. Wie ein Fahrer: den entferntesten der naechsten Wegpunkte (bis 400 m) direkt ansteuern, wenn die
+ * gerade Linie frei und nicht teurer ist (line_cheap). Alle 10 Ticks je Bot gestaffelt. Gilt fuer Grobfeld- und Bereichs-Wegpunkte (path_rg;
+ * line_clear prueft dort das Feinraster). Ebenenkarten (Tunnel) nicht - dort kennen nur die Bereichs-Wegpunkte Tueren und Absaetze. */
+static int line_cheap(const bot_ctx *c, bot_vec3 a, bot_vec3 b, int cmax);
+static void path_cut(bot_ctx *c)
+{
+    bot_state *s = c->s;
+    const bot_map *m = c->m;
+    int k, best = -1, cmax = 1, ci, cj;
+    /* Verhaltensbit BOT_F_PATHCUT (Rekrut nicht). Gleich nach einer Neuplanung (path_i wieder 0) sofort, sonst alle 10 Ticks */
+    if (!(s->prof.feat & BOT_F_PATHCUT) || (m->valid & BOT_M_LAYERS) || s->path_i >= s->path_n || (((c->tick + s->platz) % 10) != 0 && s->path_tick != (int)c->tick)) return;
+    /* nur auf der Anfahrt (kein Ziel oder weiter als 1,3 x Reichweite, wie der 5. Gang): Stellungs- und Gefechtsbewegung folgen dem Weg wie
+     * bisher (W719/W723 darauf abgestimmt; Ersatzwelt S45/S47 kippten, als auch im Gefecht geschnitten wurde) */
+    if (c->has_target && c->tdist <= 1.3 * bot_direct_rmax(c)) return;
+    /* erst nach dem Ausruecken (200 m vom Startpunkt) und ohne Verbuendeten in 30 m: am Startplatz verkeilten sich Nachbarn, die beide zum selben
+     * fernen Wegpunkt schnitten (Mission 0 Seite 0: B6/B7 56 s fest, w732e) - Ausparken und Feinplaner sind auf die Wegfolge abgestimmt */
+    if (bot_hypot2(c->own->pos.x - s->run_x, c->own->pos.z - s->run_z) < 200.0) return;
+    if (!(m->valid & (BOT_M_OCC | BOT_M_BUILDINGS))) return; /* "frei" nur mit bekanntem Hindernisbild (LoC: Raster immer; Ersatzwelt S2 blind) */
+    {
+        int j;
+        for (j = 0; j < BOT_MAX_VT; j++)
+            if (j != s->platz && bot_ally(c, j) && dist2d(c->own->pos, c->w->vt[j].pos) < 30.0) return;
+    }
+    /* Kandidaten: die naechsten Wegpunkte und zuletzt das Ziel selbst (k = path_n; nicht bei Teilweg zu einem unerreichbaren Ziel), bis 1000 m -
+     * der Bereichsgraph fasst gerade Stuecke zusammen, seine Wegpunkte liegen oft 300-500 m auseinander */
+    for (k = s->path_i; k <= s->path_n && k <= s->path_i + 8; k++) {
+        bot_vec3 p = k < s->path_n ? path_pt(c, k) : s->path_goal;
+        if (k == s->path_n && s->path_part) break;
+        if (dist2d(c->own->pos, p) > 1000.0) break;
+        if (bot_nav_cell(m, p.x, p.z, &ci, &cj) && m->gpass[c->me->mclass][cj * m->nw + ci] != 255)
+            cmax = cmax > m->gpass[c->me->mclass][cj * m->nw + ci] ? cmax : m->gpass[c->me->mclass][cj * m->nw + ci];
+        if (k > s->path_i && line_cheap(c, c->own->pos, p, cmax)) best = k;
+    }
+    if (best > s->path_i) { s->ctr.path_cut += (uint32_t)(best - s->path_i); s->path_i = best; }
+}
+
 /* ------------------------------------------------------------------ Laufzeit */
 /* gelernter Hindernispunkt naeher als r am Punkt (x, z)? */
 static int learned_near(const bot_state *s, double x, double z, double r)
@@ -540,6 +577,32 @@ static int line_clear(const bot_ctx *c, bot_vec3 a, bot_vec3 b)
         z = a.z + (b.z - a.z) * t;
         if (!bot_nav_cell(c->m, x, z, &ci, &cj) || c->m->pass[c->me->mclass][cj * c->m->nw + ci] == 255) return 0;
         if (obstacle(c, x, z, c->me->radius + 2.0)) return 0;
+    }
+    return 1;
+}
+
+/* W732 Grobweg schneiden: gerade Linie a -> b frei (line_clear) und nirgends teurer als das, was A* fuer die geschnittenen Felder in Kauf
+ * nahm (Wegkosten ohne Bebauungszuschlag gpass: Hang, Wasser) - sonst fuehrte die Abkuerzung durch Wasser oder steiles Gelaende, das der
+ * Grobweg gerade mied (Wasser nur im 1.-3. Gang, LOC_BOT_AI §11.3) */
+static int line_cheap(const bot_ctx *c, bot_vec3 a, bot_vec3 b, int cmax)
+{
+    const bot_map *m = c->m;
+    double d = dist2d(a, b), step = m->n_cell * 0.4;
+    int n = (int)(d / step) + 1, k, ci, cj;
+    if (!line_clear(c, a, b)) return 0;
+    for (k = 1; k <= n; k++) {
+        double t = (double)k / (double)n;
+        if (!bot_nav_cell(m, a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t, &ci, &cj)) return 0;
+        if (m->gpass[c->me->mclass][cj * m->nw + ci] > cmax) return 0;
+    }
+    if ((m->valid & BOT_M_OCC) && m->o_cell > 0.0) { /* freier Korridor im Hindernisraster (halbe Breite + 6 m): in Basen, Gassen und an
+                                                    * Felsen fuehrt weiter der Feinplaner - geschnitten nahe der Bebauung rueckte der Bot in
+                                                    * Mission 0 langsamer aus (35 -> 46 s bis 200 m, fest 9 -> 11 s/Bot, w732d) */
+        int no = (int)(d / m->o_cell) + 1;
+        for (k = 0; k <= no; k++) {
+            double t = (double)k / (double)no;
+            if (bot_occ_max(m, a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t, c->me->half_w + 6.0) > 0) return 0;
+        }
     }
     return 1;
 }
@@ -740,6 +803,42 @@ static double avoid(bot_ctx *c, double heading)
     return best_h;
 }
 
+/* W734: Tempo der Nachbarn aus ihrer Ortsaenderung ueber 0,5-1 s (Schnappschuss aller VTs alle 10 Ticks) statt aus vel je Tick. Die
+ * ineinander geschobenen Nachbarn am Startplatz zittern (W732 26.2: vel springt je Tick); die Regeln "Vordermann faehrt heraus: folgen"
+ * und "kleinerer Platz faehrt: warten" werteten das als Bewegung bzw. kippten je Tick zwischen frei und versperrt (Spur TA2: der Wartezaehler
+ * "vorn und hinten versperrt" begann bei jedem kurzen Freiwerden neu, Kolonne Mission 2 bis 33 s Stand je VT). */
+static void park_snap(bot_ctx *c)
+{
+    bot_state *s = c->s;
+    int i;
+    if (s->pk_t1 >= 0 && c->tick >= s->pk_t1 && c->tick - s->pk_t1 < 10) return;
+    for (i = 0; i < BOT_MAX_VT; i++) {
+        s->pk_p0[i][0] = s->pk_p1[i][0];
+        s->pk_p0[i][1] = s->pk_p1[i][1];
+        s->pk_p1[i][0] = c->w->vt[i].pos.x;
+        s->pk_p1[i][1] = c->w->vt[i].pos.z;
+    }
+    s->pk_t0 = c->tick >= s->pk_t1 ? s->pk_t1 : -1;
+    s->pk_t1 = (int)c->tick;
+}
+
+/* Tempo des VT i laengs (hx, hz) bzw. Betrag (hx = hz = 0); ohne frischen Schnappschuss (< 10 oder > 40 Ticks alt) wie bisher aus vel */
+static double ally_v(const bot_ctx *c, int i, double hx, double hz)
+{
+    const bot_state *s = c->s;
+    const bot_vt *v = &c->w->vt[i];
+    double dt, dx, dz;
+    if (s->pk_t0 < 0 || c->tick - s->pk_t0 < 10 || c->tick - s->pk_t0 > 40) {
+        dx = v->vel.x;
+        dz = v->vel.z;
+    } else {
+        dt = (double)(c->tick - s->pk_t0) * BOT_TICK_S;
+        dx = (v->pos.x - s->pk_p0[i][0]) / dt;
+        dz = (v->pos.z - s->pk_p0[i][1]) / dt;
+    }
+    return (hx == 0.0 && hz == 0.0) ? bot_hypot2(dx, dz) : dx * hx + dz * hz;
+}
+
 /* W663 Kolonne: Verbuendeter vor mir in meiner Fahrspur (< 40 m voraus, quer < Spurbreite) - beim Ausruecken (60 s) und
  * im Feinplaner (Gassen). Am engen Startplatz (Karte 2: Kolonne in einer Gasse, Reihe vor einer Halle) blockierten sich
  * die VTs beim gleichzeitigen Wenden und seitlichen Vorbeidruecken. Faehrt er in meiner Richtung weg: folgen mit ~18 m
@@ -798,11 +897,12 @@ static int convoy(bot_ctx *c, double h, double *cap, double *near_d)
  * (Startrichtung zeigt aus der Basis), bis ~2 x Radius + 16 m vom Startpunkt; wer mit einem kleineren Platz ineinander steht,
  * wartet auf ihn (hoechstens 15 s); einem fahrenden Vordermann folgt man in der Spur. Vorwaerts versperrt (Gebaeude, stehender
  * Verbuendeter): zurueck; beides versperrt: normal fahren. 1 = Fahrbefehl gesetzt. */
-static int park_lane(bot_ctx *c, int dir, double *cap)
+static int park_lane(bot_ctx *c, int dir, double *cap, int *col)
 {
     double r = c->me->radius, hx = bot_sin(c->own->hull_yaw) * dir, hz = bot_cos(c->own->hull_yaw) * dir;
     int i;
     *cap = 1e9;
+    *col = 0;
     if (bot_building_hit(c->m, c->own->pos.x + hx * (2.0 * r + 8.0), c->own->pos.z + hz * (2.0 * r + 8.0), r)) return 0;
     if (!bot_nav_passable(c->m, c->me->mclass, c->own->pos.x + hx * (2.0 * r + 8.0), c->own->pos.z + hz * (2.0 * r + 8.0))) return 0;
     for (i = 0; i < BOT_MAX_VT; i++) {
@@ -816,8 +916,14 @@ static int park_lane(bot_ctx *c, int dir, double *cap)
         if (dx * dx + dz * dz < 0.81 * (r + ro) * (r + ro)) continue; /* ineinander: nicht zu umfahren, Reihenfolge per Warten */
         along = dx * hx + dz * hz;
         if (along <= 0.0 || along > 2.0 * r + 12.0 || fabs(dx * hz - dz * hx) > r + ro + 1.0) continue;
-        va = v->vel.x * hx + v->vel.z * hz;
-        if (va < 1.5) return 0;                 /* steht in meiner Spur */
+        va = ally_v(c, i, hx, hz); /* W734: Ortsaenderung statt vel je Tick */
+        if (va < 1.5) { /* steht in meiner Spur. W734: Vordermann einer Kolonne (fast in einer Linie: quer < halbe Summe der Radien, gleiche
+                         * Blickrichtung +-60 Grad, ich will vorwaerts) - er faehrt zuerst heraus; nicht rueckwaerts in die Kolonne ausweichen (Spur
+                         * TA2: die hinteren VTs setzten zurueck, standen dann vorn und hinten versperrt, Kolonne Mission 2 bis 74 s bis 200 m). Ein
+                         * schraeg versetzter Nachbar (Reihe, Hof S32: 15 m quer) ist keine Kolonne - dort ist Zuruecksetzen richtig */
+            *col = dir > 0 && fabs(dx * hz - dz * hx) < 0.5 * (r + ro) && fabs(bot_wrap(v->hull_yaw - c->own->hull_yaw)) < 1.05;
+            return 0;
+        }
         *cap = bmin(*cap, bmax(0.0, va + 0.25 * (along - (r + ro + 6.0)))); /* faehrt vor mir heraus: folgen */
     }
     return 1;
@@ -827,14 +933,17 @@ static int park_out(bot_ctx *c, double h_goal)
 {
     bot_state *s = c->s;
     double r = c->me->radius, rel, cap;
-    int i, lower = 0, lower_mv = 0, k, side_touch = 0, crowd = 0;
+    int i, lower = 0, lower_mv = 0, k, side_touch = 0, crowd = 0, col = 0, cl;
+    s->dbg_park = 0; /* W734 DIAG */
     /* W696: Gedraenge = Verbuendeter naeher als r + ro + 8 m (die Rumpfboxen sind laenger als der Bot-Radius - Strahl-DIAG T2b: 1-3 m
      * Luecke bei 16 m Mittenabstand); gilt in den ersten 40 s und bis 60 m vom Startpunkt */
     if (c->tick - s->run_since > 800 || bot_hypot2(c->own->pos.x - s->run_x, c->own->pos.z - s->run_z) > 60.0) {
         s->park_since = -1;
         s->park_dir = 0;
+        s->park_wsum = 0;
         return 0;
     }
+    park_snap(c); /* W734 */
     for (i = 0; i < BOT_MAX_VT; i++) {
         double d, ro;
         if (!bot_ally(c, i)) continue;
@@ -842,13 +951,16 @@ static int park_out(bot_ctx *c, double h_goal)
         ro = c->m->vcaps[c->w->vt[i].type].radius;
         if (d < 0.9 * (r + ro) && i < s->platz) {
             lower = 1;
-            if (bot_hypot2(c->w->vt[i].vel.x, c->w->vt[i].vel.z) > 1.0) lower_mv = 1;
+            if (ally_v(c, i, 0.0, 0.0) > 1.0) lower_mv = 1; /* W734: Ortsaenderung statt vel je Tick */
         }
         if (d >= 0.9 * (r + ro) && d < r + ro + 5.0) side_touch = 1; /* W696: Nachbar neben dem Rumpf (Reihe 15 m: 2-4 m Luecke) */
         if (d < r + ro + (s->park_since >= 0 ? 12.0 : 8.0)) crowd = 1; /* Hysterese: einmal im Gedraenge, erst bei +12 m frei */
     }
-    if (!crowd) { s->park_since = -1; s->park_block = -1; s->park_dir = 0; return 0; } /* frei: normal fahren */
+    if (!crowd) { s->park_since = -1; s->park_block = -1; s->park_dir = 0; s->park_wsum = 0; return 0; } /* frei: normal fahren */
     if (s->park_since < 0) { s->park_since = (int)c->tick; s->park_block = -1; }
+    /* W734: Wartebudget je Gedraenge (Summe aller Warte-Ticks, 10 s) - danach normal fahren (Ausweichen um den Stehenden). Vorher begann der
+     * 10-s-Zaehler "vorn und hinten versperrt" bei jedem Tick mit freier Spur neu */
+    if (s->park_wsum >= BOT_PARK_WAIT_MAX) { s->dbg_park = 5; return 0; }
     /* warten, bis der kleinere Platz heraus ist - W696: nur solange er faehrt (hoechstens 15 s), sonst nur 3 s. Die VTs starten gestaffelt
      * (Spur TA: Seite 1 bei Tick 700/760/820); Platz 1 wartete 15 s regungslos auf einen noch stehenden Nachbarn */
     if (lower && c->tick - s->park_since < (lower_mv ? 300 : 60)) {
@@ -857,6 +969,8 @@ static int park_out(bot_ctx *c, double h_goal)
         c->want_face = 99.0;
         c->nav_active = 0;
         s->ctr.park_wait++;
+        if (!lower_mv) s->park_wsum++; /* W734: Warten auf einen fahrenden kleineren Platz zaehlt nicht ins Budget (er macht Platz) */
+        s->dbg_park = 1;
         return 1;
     }
     rel = bot_wrap(h_goal - c->own->hull_yaw);
@@ -864,7 +978,10 @@ static int park_out(bot_ctx *c, double h_goal)
         /* W698: gewaehlte Richtung behalten, solange sie frei ist - sonst pendelte der VT vor einer Wand (Tuer zu, S37): vorn 17 m
          * versperrt -> zurueck, ein paar Meter weiter vorn frei -> vor, ... (28 s) */
         int dir = (s->park_dir < 0) != (k == 1) ? -1 : 1;
-        if (!park_lane(c, dir, &cap)) continue;
+        if (!park_lane(c, dir, &cap, &cl)) {
+            if (cl) { col = 1; break; } /* W734: Vordermann der Kolonne steht - warten (Budget), nicht zurueck */
+            continue;
+        }
         s->park_dir = dir;
         /* W696: neben einem Nachbarn ohne Lenken - schon 0,15 rad ergaben bei der kleinen Drehrate Vollausschlag, der Rumpf schrammte am
          * Nachbarn (Spur T7b: Seite 0 in der Reihe 8 s mit 0,3-1,5 m/s) */
@@ -873,20 +990,20 @@ static int park_out(bot_ctx *c, double h_goal)
         c->want_face = 99.0;
         s->ctr.park_out++;
         s->park_block = -1;
+        s->dbg_park = dir > 0 ? 2 : 3;
         return 1;
     }
-    /* W696: vorn und hinten versperrt - stehen, nicht drehen (der drehende Rumpf stoesst im Gedraenge an, Spur T2b: Platz 1 eingekeilt
-     * zwischen VTs und Hauswand, drehte im Feinplaner hin und her); wer frei ist, faehrt zuerst. Hoechstens 10 s am Stueck, dann normal. */
+    /* W696: vorn und hinten versperrt (bzw. W734: Vordermann der Kolonne steht) - stehen, nicht drehen (der drehende Rumpf stoesst im Gedraenge
+     * an, Spur T2b: Platz 1 eingekeilt zwischen VTs und Hauswand, drehte im Feinplaner hin und her); wer frei ist, faehrt zuerst. Grenze: Budget. */
     if (s->park_block < 0) s->park_block = (int)c->tick;
-    if (c->tick - s->park_block < 200) {
-        c->want_speed = 0.0;
-        c->want_heading = c->own->hull_yaw;
-        c->want_face = 99.0;
-        c->nav_active = 0; /* Warten ist begrenzt (10 s) - nicht als Festfahren werten */
-        s->ctr.park_wait++;
-        return 1;
-    }
-    return 0;
+    c->want_speed = 0.0;
+    c->want_heading = c->own->hull_yaw;
+    c->want_face = 99.0;
+    c->nav_active = 0; /* Warten ist begrenzt (Budget) - nicht als Festfahren werten */
+    s->ctr.park_wait++;
+    s->park_wsum++;
+    s->dbg_park = col ? 6 : 4;
+    return 1;
 }
 
 /* W698: Wegfolge ab der eigenen Lage (hoechstens nmax Punkte, je mindestens 5 m Abstand): Feinwegpunkte, Feinziel, danach der Grobweg
@@ -936,8 +1053,22 @@ static double knick_v(const bot_ctx *c, const bot_vec3 *pt, int n, int k, int *k
     *th_out = th = fabs(th);
     ch = bot_cos(bmin(th, 3.0) * 0.5);
     w2 = bmax(bot_fine_room(c->m, c->s->lay, pt[k0].x, pt[k0].z, 10.0) - 2.5, hw + 1.0); /* Zellmitte -> Hinderniszelle ~ halbe Gangbreite + 2,5 m */
-    r = bclamp((w2 - hw * ch) / bmax(1.0 - ch, 0.02), 3.0, 400.0);
+    /* W732: Radius bis 2000 m (vorher 400): auf offener Strecke (Freiraum bis 250 m) begrenzte die 400-m-Kappe jeden Knick ab 0,2 rad ueber das
+     * Gleichgewicht (Hebel 0,22 ab 20 m/s) auf ~20 m/s - auch Grobweg-Stufen, die ein Fahrer im weiten Bogen nimmt. Gaenge/Tunnel: R aus der Breite */
+    r = bclamp((w2 - hw * ch) / bmax(1.0 - ch, 0.02), 3.0, 2000.0);
     return bmax(bot_bal_speed(&c->m->vm, turn_om(c) * r * 0.8), 1.5); /* W702: bei Fahrt nur L(v) des Hebels (Gleichgewicht) */
+}
+
+/* W814 Bogen auf der Anfahrt (Merkmal BOT_F_MARCHARC, LOC_BOT_AI §45): Blickweite nach freiem Raum fuer den Bogen in corner_cap und im Fahrer. Bisher
+ * fest 150 m - auf offener Strecke ist das selbst die Kappe (Spur W814, Godlike, Anfahrt mit Ziel > 500 m: 276 von 391 Kurven-Ticks lagen genau auf
+ * dem Kurventempo mit f = 150 m). Nur auf der Anfahrt (kein Ziel bzw. weiter als 1,3 x Reichweite der Direktwaffen, wie 5. Gang und Wegschneiden),
+ * nicht im Feinplaner (Bebauung), nicht auf Ebenenkarten. Stufe: Ass/Godlike 400 m, Veteran 250 m, Rekrut 150 m (wie bisher). */
+double bot_arc_look(const bot_ctx *c)
+{
+    const bot_profile *p = &c->s->prof;
+    if (!(p->feat & BOT_F_MARCHARC) || p->model < 1 || c->fine || (c->m->valid & BOT_M_LAYERS) || !(c->m->valid & BOT_M_OCC)) return 150.0;
+    if (c->has_target && c->tdist <= 1.3 * bot_direct_rmax(c)) return 150.0;
+    return p->model >= 2 ? 400.0 : 250.0;
 }
 
 static double corner_cap(const bot_ctx *c, double h, const bot_vec3 *pt, int n)
@@ -948,7 +1079,7 @@ static double corner_cap(const bot_ctx *c, double h, const bot_vec3 *pt, int n)
     int k;
     if (e > 1.5708) return 0.0; /* mehr als 90 Grad: im Stand drehen (ein Wendebogen passt in Gaenge/Hoefe kaum, S32) */
     if (e > 0.1) { /* Bogen um e: vorwaerts R sin(e) muss vor die naechste Wand passen */
-        double f = bot_fine_free(m, c->s->lay, c->own->pos.x, c->own->pos.z, c->own->hull_yaw, 150.0, hw + 1.0); /* 1 m Abstand wie bot_fine_clear */
+        double f = bot_fine_free(m, c->s->lay, c->own->pos.x, c->own->pos.z, c->own->hull_yaw, bot_arc_look(c), hw + 1.0); /* 1 m Abstand wie bot_fine_clear; W814 Blick */
         cap = bot_bal_speed(&m->vm, om * bmax(f - 4.0, 0.0) / bot_sin(e)) + 0.5;
     }
     for (k = 1; k + 1 < n && sacc < 300.0; k++) {
@@ -1031,10 +1162,13 @@ void bot_nav_steer(bot_ctx *c, bot_vec3 goal, double speed, double arrive_r)
     int npt = 0;
     if (s->avoid_until < c->tick) s->avoid_side = 0;
     c->nav_active = 1;
+    c->nav_v = speed; /* W806: Fahrwunsch vor Kurven-/Ankunftsgrenzen (rueckwaerts zur Stellung, face_in_contact) */
+    c->nav_why = speed < 0.9 * c->me->v_max ? BOT_NW_TACTIC : BOT_NW_FREE; /* W732 Kennzahl */
     s->lay = bot_fine_lay(m, c->own->pos.x, c->own->pos.z, c->own->pos.y); /* W698: eigene Ebene aus der Hoehe */
     /* W663: Ziel in einem Hindernis (Raster) - nicht endlos am Rand kreisen: Ankunft schon am Hindernisrand */
     if ((m->valid & BOT_M_OCC) && bot_occ_max(m, goal.x, goal.z, 8.0) > 0) arrive_r = bmax(arrive_r, 45.0);
     if (s->unstuck_phase) { /* Rueckfahrt, dann seitlich weg vom Hindernis */
+        c->nav_why = BOT_NW_UNSTUCK;
         if (c->tick >= s->unstuck_until) {
             if (s->unstuck_phase == 1) { s->unstuck_phase = 2; s->unstuck_until = (int)c->tick + 50; s->unstuck_yaw = bot_wrap(c->own->hull_yaw + 1.3 * s->unstuck_dir); }
             else { s->unstuck_phase = 0; s->ctr.unstuck++; }
@@ -1055,14 +1189,18 @@ void bot_nav_steer(bot_ctx *c, bot_vec3 goal, double speed, double arrive_r)
             return;
         }
     }
+    if (s->unstuck_phase == 0) c->nav_why = c->nav_why == BOT_NW_UNSTUCK ? BOT_NW_FREE : c->nav_why;
     if (d <= arrive_r) {
+        c->nav_why = BOT_NW_ARRIVED;
         c->nav_active = 0;
         c->want_speed = 0.0;
         c->want_heading = c->own->hull_yaw;
         return;
     }
-    if (park_out(c, bearing(c->own->pos, s->path_n > s->path_i ? path_pt(c, s->path_i) : goal)))
+    if (park_out(c, bearing(c->own->pos, s->path_n > s->path_i ? path_pt(c, s->path_i) : goal))) {
+        c->nav_why = BOT_NW_PARK;
         return; /* W690 */
+    }
     if (!(s->prof.feat & BOT_F_CONVOY)) { /* W663: gestaffelt ausruecken (ohne Kolonne, Stand vor der Kolonne) - am Start-/Ausrueckplatz stehen VTs ~15 m nebeneinander und blockierten sich beim
        * gleichzeitigen Wenden (Lauf I5M4: Drehen mit vollem Hebel, Ausweichseite wechselte). Bots mit hoeherem Platz warten
        * je 25 Ticks je naeherem Verbuendeten mit kleinerem Platz (< 35 m) und richten sich im Stand schon aus. */
@@ -1070,6 +1208,7 @@ void bot_nav_steer(bot_ctx *c, bot_vec3 goal, double speed, double arrive_r)
         for (i = 0; i < s->platz && i < BOT_MAX_VT; i++)
             if (bot_ally(c, i) && dist2d(c->own->pos, c->w->vt[i].pos) < 35.0) rank++;
         if (rank > 0 && c->tick - s->run_since < 25 * rank) {
+            c->nav_why = BOT_NW_STAGGER;
             c->want_speed = 0.0;
             c->want_face = bearing(c->own->pos, s->path_n > s->path_i ? path_pt(c, s->path_i) : goal);
             c->want_heading = c->want_face;
@@ -1100,6 +1239,7 @@ void bot_nav_steer(bot_ctx *c, bot_vec3 goal, double speed, double arrive_r)
             plan(c, goal);
         }
     }
+    path_cut(c); /* W732 */
     while (s->path_i < s->path_n) {
         bot_vec3 p = path_pt(c, s->path_i);
         if (dist2d(c->own->pos, p) < bmax(m->n_cell * 0.6, 25.0) && s->path_i < s->path_n &&
@@ -1108,6 +1248,7 @@ void bot_nav_steer(bot_ctx *c, bot_vec3 goal, double speed, double arrive_r)
         break;
     }
     if (s->path_rg && s->path_part && s->path_n > 0 && s->path_i >= s->path_n) { /* W698: Ziel unerreichbar, am zielnaechsten Punkt angekommen - warten */
+        c->nav_why = BOT_NW_PART;
         c->nav_active = 0;
         c->want_speed = 0.0;
         c->want_heading = c->own->hull_yaw;
@@ -1138,6 +1279,7 @@ void bot_nav_steer(bot_ctx *c, bot_vec3 goal, double speed, double arrive_r)
         c->fine = bot_fine_steer(c, ft, tl, &h); /* W663: bebautes Gebiet -> Feinplaner auf dem 10-m-Raster */
     }
     if (!c->fine) h = bearing(c->own->pos, wp);
+    c->nav_d = c->fine ? 0.0 : dist2d(c->own->pos, wp); /* W814: Abstand zum Lenkpunkt (Bogen auf der Anfahrt) */
     if (m->valid & BOT_M_OCC) npt = path_pts(c, pt, 7);
     if (c->fine && npt > 1) { /* W698: Innenkurve - Lenkziel frei sichtbar voraus, so weit wie der Wenderadius beim jetzigen Tempo (v / Drehrate,
                                * 15-80 m): die Kurve beginnt dort, wo ein Bogen sie noch schafft */
@@ -1150,26 +1292,30 @@ void bot_nav_steer(bot_ctx *c, bot_vec3 goal, double speed, double arrive_r)
         int cv = convoy(c, h, &cap, &nd);
         if (cv == 2) { /* warten; im Stand nur drehen, wenn kein Verbuendeter den Rumpf streift */
             c->nav_active = 2; /* W685: Warten zaehlt fuer den Fortschrittswaechter (gegenseitige Sperre am Startplatz) */
+            c->nav_why = BOT_NW_CONVOY;
             c->want_speed = 0.0;
             c->want_heading = h;
             c->want_face = nd > 2.0 * c->me->radius + 4.0 ? h : 99.0;
             return;
         }
-        if (cv == 1 && cap < speed) speed = cap;
+        if (cv == 1 && cap < speed) { speed = cap; if (cap < 0.9 * c->me->v_max) c->nav_why = BOT_NW_CONVOY; }
     }
     c->avoid_hold = 0;
     c->want_heading = avoid(c, h);
     c->want_speed = c->avoid_hold ? 0.0 : speed; /* W696: kurz warten, Rumpf nicht drehen */
-    if (c->avoid_hold) { c->want_face = 99.0; c->nav_active = 2; return; }
-    if (c->fine) c->want_speed = bmin(speed, bmax(8.0, c->me->v_max * 0.6)); /* W663: Gassen gedrosselt */
+    if (c->avoid_hold) { c->want_face = 99.0; c->nav_active = 2; c->nav_why = BOT_NW_AVOID; return; }
+    if (c->fine) {
+        c->want_speed = bmin(speed, bmax(8.0, c->me->v_max * 0.6)); /* W663: Gassen gedrosselt */
+        if (c->want_speed < speed - 1e-6) c->nav_why = BOT_NW_FINE;
+    }
     if (m->valid & BOT_M_OCC) { /* W698: Kurvenfahrt nach Drehrate und Platz (ersetzt "ab 0,6 rad Fehler im Stand ausrichten") */
         double cap = corner_cap(c, c->want_heading, pt, npt);
         /* kein Platz fuer einen Bogen: im Stand drehen - die Drehung dauert e / Drehrate so oder so, ein ganz langsamer Bogen bringt kaum
          * Weg, streift aber Ecken und Nachbarn (S32: drei VTs im Hof, Ziel hinter ihnen) */
-        if (cap < 1.5) c->want_speed = 0.0, c->want_face = c->want_heading;
-        else if (c->want_speed > cap) c->want_speed = cap;
+        if (cap < 1.5) c->want_speed = 0.0, c->want_face = c->want_heading, c->nav_why = BOT_NW_CORNER;
+        else if (c->want_speed > cap) c->want_speed = cap, c->nav_why = BOT_NW_CORNER;
     }
-    if (d < arrive_r * 3.0) c->want_speed = speed * bclamp(d / (arrive_r * 3.0), 0.3, 1.0);
+    if (d < arrive_r * 3.0) c->want_speed = speed * bclamp(d / (arrive_r * 3.0), 0.3, 1.0), c->nav_why = BOT_NW_ARRIVE;
 }
 
 /* Haengenbleiben: < 2 m in 5 s trotz Fahrbefehl -> Ruecksetzen, Feld lernen, neu planen */

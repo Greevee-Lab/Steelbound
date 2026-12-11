@@ -33,6 +33,10 @@
 #define BOT_NAV_CLASSES 4           /* Mobilitaetsklassen (Steigung/Watttiefe) */
 #define BOT_NONE 0xFFFFu
 #define BOT_TICK_S 0.05
+#define BOT_DECOY_R 500.0           /* W733: Lenkrakete naeher als dieser Abstand zum Ziel bei aktiver Chaff-Wolke = getaeuscht (Geschoss+0x58 = 50000 cm,
+                                     * FUN_000CADE0/FUN_000CBAA0) */
+#define BOT_GUIDE_FREE 11           /* W733: Ticks ohne Lenkung nach dem Abschuss (FUN_000CBAA0: Alter < 11) */
+#define BOT_GUIDE_RAMP 20           /* W733: Ticks Anlauf der Wenderate danach (x n/20) */
 #define BOT_DODGE_HMAX 24          /* W690: laengste Pedal-Haltedauer eines Seitenschritts (Ticks) */
 
 /* ------------------------------------------------------------------ Eingabesatz (14 Byte, KENTEUSH29 §2) */
@@ -40,7 +44,7 @@ typedef struct bot_cmd { uint8_t b[14]; } bot_cmd;
 
 enum { /* Knopf-Bits (Byte 0..4) */
     BOT_BTN_MAGAZINE = 0, BOT_BTN_LOCK = 1, BOT_BTN_ZOOM_IN = 3, BOT_BTN_EJECT = 4 /* W662: Index 7, B FUN_000B0940 */, BOT_BTN_FIRE_SUB = 5, BOT_BTN_FIRE_MAIN = 6,
-    BOT_BTN_SEL_SUB = 7, BOT_BTN_SEL_MAIN = 8, BOT_BTN_CHAFF = 9, BOT_BTN_COMM1 = 10, BOT_BTN_FSS = 14,
+    BOT_BTN_SEL_SUB = 7, BOT_BTN_SEL_MAIN = 8, BOT_BTN_CHAFF = 9, BOT_BTN_COMM1 = 10 /* W731: COMM1..4 = Bits 10..13 */, BOT_BTN_FSS = 14,
     BOT_BTN_OVERRIDE = 15, BOT_BTN_EXTINGUISH = 22, BOT_BTN_MANIP = 23, BOT_BTN_FILTER = 26, BOT_BTN_OXYGEN = 27,
     BOT_BTN_FUEL = 28, BOT_BTN_BUFFER = 29, BOT_BTN_START = 32, BOT_BTN_IGNITION = 33, BOT_BTN_HATCH = 35,
     BOT_BTN_F1 = 37, BOT_BTN_VTLOC = 38, BOT_BTN_TANK = 39
@@ -124,6 +128,10 @@ typedef struct bot_own {        /* eigener VT (nur der aufrufende Bot) */
     int wreck;                   /* W691: VT zerstoert (VT+0x94 Bit 13), noch nicht ausgestiegen (Bit 14) und Ausstieg nicht gesperrt (VT+0x98 Bit 25,
                                   * ~100 Ticks nach der Zerstoerung = KIA) - Fenster fuer den kostenlosen Ausstieg */
     double price;                /* W691: Preis des eigenen VT (VT+0x97C, Conquest-Abzug bei Verlust) */
+    double vavg; int vavg_ok;    /* W732: Bodentempo ueber 0,2 s (m/s) fuer den Fahrer - vel je Tick ist verrauscht; 0 = nicht geliefert (Ersatzwelt) */
+    double shot_pitch[2];        /* W801: Nick (oben positiv), mit dem die Haupt- [0] / Nebenwaffe [1] jetzt abfeuern wuerde - das Spiel legt das Rohr
+                                  * selbst und fuehrt es mit begrenzter Rate nach (nach dem Waffenwechsel aus der Wechselstellung) */
+    int shot_pitch_ok;           /* W801: shot_pitch geliefert (0 = Ersatzwelt ohne Rohrmodell) */
 } bot_own;
 
 typedef struct bot_vt {         /* alle VTs (auch der eigene) */
@@ -134,6 +142,8 @@ typedef struct bot_vt {         /* alle VTs (auch der eigene) */
     int firing;                  /* feuert gerade (Muendungsfeuer sichtbar) */
     uint16_t fired_weapon;       /* beobachtete Waffe beim Feuern, BOT_NONE = unbekannt */
     int carrying;                /* traegt Container */
+    int chaff;                   /* W733: sichtbarer Chaff-Schutz, verbleibende Ticks: nach dem Wurf 10 Ticks Flug, dann Wolke 40 Ticks (VT+0x2FC,
+                                  * FUN_000D3130) - bis Wurf + 50 bzw. Ende der Wolke; 0 = keiner */
 } bot_vt;
 
 typedef struct bot_base {
@@ -178,12 +188,15 @@ enum { /* bot_map.valid */
 enum { /* bot_weapon_data.valid (Zusatzfelder) */
     BOT_WD_PROJ = 1u << 0, BOT_WD_BURST = 1u << 1, BOT_WD_SPREAD = 1u << 2, BOT_WD_INDIRECT = 1u << 3,
     BOT_WD_GUIDED = 1u << 4, BOT_WD_SCOPE = 1u << 5, BOT_WD_STILL = 1u << 6, BOT_WD_MELEE = 1u << 7,
-    BOT_WD_AREA = 1u << 8, BOT_WD_GRAVITY = 1u << 9, BOT_WD_ENERGY = 1u << 10, BOT_WD_TRAJ = 1u << 11
+    BOT_WD_AREA = 1u << 8, BOT_WD_GRAVITY = 1u << 9, BOT_WD_ENERGY = 1u << 10, BOT_WD_TRAJ = 1u << 11,
+    BOT_WD_AIMMIN = 1u << 12, BOT_WD_VAIM = 1u << 13 /* W730 */, BOT_WD_GUIDE = 1u << 14 /* W733 */,
+    BOT_WD_MELEE_LEN = 1u << 15 /* W805 */
 };
 enum { /* bot_vt_data.valid (Zusatzfelder) */
     BOT_VD_ACCEL = 1u << 0, BOT_VD_ARM = 1u << 1, BOT_VD_CLIMB = 1u << 2, BOT_VD_FORD = 1u << 3,
     BOT_VD_DODGE = 1u << 4, BOT_VD_GEN = 1u << 5, BOT_VD_ALLOWED = 1u << 6, BOT_VD_ROLE = 1u << 7,
-    BOT_VD_RADIUS = 1u << 8, BOT_VD_HALFW = 1u << 9 /* W698 */, BOT_VD_LOCKR = 1u << 10 /* W717 */, BOT_VD_GEO = 1u << 11 /* W719 */
+    BOT_VD_RADIUS = 1u << 8, BOT_VD_HALFW = 1u << 9 /* W698 */, BOT_VD_LOCKR = 1u << 10 /* W717 */, BOT_VD_GEO = 1u << 11 /* W719 */,
+    BOT_VD_FIXED = 1u << 12 /* W803 */
 };
 
 typedef struct bot_weapon_data {
@@ -201,6 +214,21 @@ typedef struct bot_weapon_data {
     int indirect, guided, needs_scope, needs_still, melee, area;
     double area_radius;
     double energy_req;           /* noetige Energiereserve (Anteil 0..1) */
+    double aim_min;              /* W730: Steilfeuer - kleinste Entfernung der Auto-Elevation des Spiels (Waffe+0x20, FUN_000CCB30: naeher zielt das
+                                  * Spiel auf diese Entfernung), mit BOT_WD_AIMMIN */
+    double v_aim;                /* W730: Geschwindigkeit, mit der das Spiel die Elevation loest (FUN_000CF220: Raketen Waffe+0x08 x 0,8 x v), mit BOT_WD_VAIM */
+    /* W733 (mit BOT_WD_GUIDE): Lenkung und Zuender aus dem Waffensatz */
+    int guide;                   /* Lenkklasse Waffe+0x3D (FUN_000CBAA0: 1/2/3/5 Wenderate und Suchkegel, 0 = keine Lenkung) */
+    int fuse;                    /* Zuender Waffe+0x4C (FUN_000D3C50, Tabelle 0x277FAC: 4 Aufschlag mit Flaeche, 7 Luftzerleger) */
+    double burst_r;              /* Waffe+0x18: bei Zuender 4/7 Wirkradius waagrecht um den Sprengpunkt (FUN_000CF8F0, VT darunter) */
+    double v_max_f, accel_f;     /* Raketen: Hoechstfaktor der Geschwindigkeit (Waffe+0x08) und Faktor je Tick bis dahin (Waffe+0x0C) */
+    /* W800 (mit BOT_WD_GUIDE): Flaechenwirkung */
+    int dmg_min;                 /* Waffe+0x36: Schaden fuer jeden VT im Wirkradius ausser dem direkt getroffenen (FUN_000D52A0; 0 = voller Schaden) */
+    double fan_deg;              /* Waffe+0x3E: Faecher je Projektil (Grad, (i - (n-1)/2) x fan_deg, FUN_000CCFB0), Mehrfachraketen 2 */
+    /* W805 (mit BOT_WD_MELEE_LEN): Nahkampf-Trefferpruefung des Spiels (Zuender 5, FUN_000D61F0) - 3 x 3 Strahlen vom Waffen- bzw. Rumpfknoten nach vorn,
+     * Laenge melee_len (Waffe+0x18, bei den Rumpf-Nahkampfwaffen doppelt), seitlich 0 / +-3 m */
+    double melee_len;            /* Strahllaenge (m) */
+    int melee_body;              /* 1 = Strahlen vom Rumpfknoten (Rumpf muss zum Ziel zeigen), 0 = vom Waffenknoten (Arm) */
 } bot_weapon_data;
 
 typedef struct bot_vt_data {
@@ -223,6 +251,10 @@ typedef struct bot_vt_data {
     /* W719 Zielgeometrie (m ueber dem Objektursprung = Boden), mit BOT_VD_GEO: Augenknoten (Ursprung des Fadenkreuz-Strahls, Lock-Kandidat
      * und Sichtlinie des Spiels), Zielknoten (Mitte der Lock-Kugel als Ziel; Haltepunkt), Abschusspunkt Haupt-/Nebenwaffe (freies Feuer) */
     double eye_h, aim_h, muzzle_h[2];
+    /* W803 Ausruestungsregel des Spiels, mit BOT_VD_FIXED: feste Waffe je Slot (Index in bot_map.weapon, BOT_NONE = frei; Slot-Sperre +
+     * Werks-Ausruestung) und in freien Slots waehlbare Waffen (Auswahlliste ohne Filter des Spiels; Bit i = bot_map.weapon[i]) */
+    uint16_t fixed[BOT_WSLOTS];
+    uint64_t pick;
 } bot_vt_data;
 
 typedef struct bot_vehicle_model { /* Eingabe -> Bewegung (Platzhalter; W660 misst, W662 traegt ein) */
@@ -260,6 +292,25 @@ typedef struct bot_vehicle_model { /* Eingabe -> Bewegung (Platzhalter; W660 mis
     /* W702 Gleichgewicht: voller Drehhebel bei hohem Tempo laesst den VT kippen (Lampe BLNC, dann Sturz, 15-18 s bewegungsunfaehig).
      * Erlaubter Hebelanteil L(v) = 1 bis bal_v0, linear auf bal_lever_hi bei bal_v1, darueber bal_lever_hi; bal_v1 <= bal_v0 = aus */
     double bal_v0, bal_v1, bal_lever_hi;
+    /* W730: 1 = das Spiel richtet das Rohr selbst aus (LoC FUN_000B8B00/FUN_0008E2B0/FUN_000CCB30): Zielpunkt mit Lock = Zielknoten, ohne Lock
+     * Augenknoten + Fadenkreuz-Strahl x Reichweite der Waffe; die Elevation loest das Spiel ballistisch auf diesen Punkt (Flugbahntyp 0/4 hoher
+     * Ast, nur zwischen aim_min und r_max, sonst feste Entfernung). Steilfeuer trifft damit nur unter Lock, freies Direktfeuer stellt den
+     * Strahl so, dass die Bahn zum Zielpunkt durch das Ziel geht (bot_aim_ray_pitch). 0 = Rohr folgt dem Arm (Ersatzwelt ohne Spielmodell). */
+    int aim_rmax;
+    /* W732 Hochschalten in den 5. Gang ab g5_up x v_max (Anteil), zurueck in den 4. unter g5_down x v_max. Gangprobe W732 (LoC, Tempo ueber
+     * 4 Ticks): der 5. Gang zog ab 0,45 x v_max in jedem Fall (z. B. VT 18 19,8 -> 53,6 m/s in 6 s), bei <= 0,32 kroch oder verzoegerte er
+     * (VT 23, VT 5); aus dem Stand kriecht er (W662 S22: ~9 m/s) */
+    double g5_up, g5_down;
+    /* W734 Schaltfolge nach Tempo: aus niedrigem Tempo zieht ein hoher Gang kaum (Anfahrprobe W734, LoC: 5. Gang aus dem Stand 0 m in 20 s,
+     * 4. Gang VT 5 6-11 m/s ueber 20 s, 2. Gang 12-13 m/s nach 6 s; Fahrspur TA2: 4. Gang Vollgas 30 s bei ~11 m/s). 1 = hoch in Gang g+1 ab
+     * stage_up x Spitze(g) (Spitze = gear_speed x v_max; in den 5. ab g5_up x v_max) bzw. wenn Gang g ausgefahren ist (Tempo steigt in 1,5 s
+     * nicht mehr), zurueck unter stage_down x Spitze(g-1); ein Hochschalten, nach dem das Tempo faellt, wird zurueckgenommen und in diesem Leben
+     * erst 2 m/s schneller wiederholt. 0 = Gang nach Fahrwunsch (W662/W732, Ersatzwelt ohne Gangwirkung). */
+    int gear_stage;
+    double stage_up, stage_down;
+#define BOT_PARK_WAIT_MAX 200 /* W734: Ausparken - Wartebudget je Gedraenge (Ticks) */
+#define BOT_LOC_G5_UP 0.48   /* W732: LoC-Werte (loc_bot.c, Selbsttest S57) */
+#define BOT_LOC_G5_DOWN 0.40
 } bot_vehicle_model;
 
 typedef struct bot_building { double cx, cz, hx, hz, yaw, height; } bot_building; /* Quader: Mitte, Halbmasse */
@@ -280,6 +331,23 @@ typedef struct bot_weapon_caps {
     int guided, indirect, needs_scope, needs_still, melee, area, usable;
     double energy_req, gravity, area_radius;
     double max_pitch;            /* hoechste Elevation ueber den Zielhebel (Steilfeuer darueber nur mit Lock) */
+    int aim_flat;                /* W730: das Spiel loest die Elevation flach-ballistisch auf seinen Zielpunkt (Flugbahntyp 1/2/3/9/13, FUN_000CCB30) */
+    double v_aim;                /* W730: Geschwindigkeit dieser Loesung (Raketen hoeher als v_proj), sonst v_proj */
+    /* W733: Lenkmodell des Spiels (FUN_000CBAA0), nur mit BOT_WD_GUIDE - sonst 0 (alte Regeln) */
+    double turn_yaw, turn_pitch; /* Wenderate je Tick (rad), voll nach dem Anlauf */
+    double seeker_cone;          /* Suchkegel (Gier, rad): liegt das Ziel ausserhalb, verliert die Rakete es */
+    double v_max_f, accel_f;     /* Geschwindigkeit je Tick = v_proj x BOT_TICK_S x min(v_max_f, accel_f^n) */
+    int airburst;                /* Luftzerleger (Zuender 7): zerlegt sich unter Lock <= burst_r/2 waagrecht vom Ziel, erst nach aim_min Flugweg */
+    /* W800: Flaechenwirkung des Spiels (FUN_000CF8F0/FUN_000D52A0), nur mit Spielmodell und Zuender 4/7 - sonst 0 (alte Annahme area_radius) */
+    double burst_r;              /* Wirkradius waagrecht um den Sprengpunkt (Waffe+0x18): jeder Gegner-VT darunter nimmt area_share x Schaden */
+    double area_reach;           /* waagrechte Ablage Ziel - Bahn, bis zu der das Ziel in der Flaeche liegt: Zuender 4 burst_r (Sprengung ueber dem
+                                  * Zielpunkt), Zuender 7 burst_r / 2 (Zerlegung unter Lock erst so nah am Ziel) */
+    double area_share;           /* Schaden in der Flaeche / voller Schaden (Waffe+0x36 / +0x24; 1 wenn +0x36 = 0) */
+    double fan;                  /* Faecher je Projektil (rad, Waffe+0x3E), 0 = keiner */
+    int n_proj;                  /* Projektile je Schuss (Faecher) */
+    /* W805 Nahkampf (nur melee): Strahllaenge der Trefferpruefung (m) und Bezug (1 Rumpf, 0 Arm), LOC_BOT_AI §36 */
+    double melee_len;
+    int melee_body;
 } bot_weapon_caps;
 
 typedef struct bot_vt_caps {
@@ -388,6 +456,24 @@ typedef struct bot_profile {
     double jitter;               /* W691: menschliche Streuung von Reaktion und Pedal-Haltedauer (0 = framegenau, 1 = wie bisher) */
     double w_pos;                /* W723: Stellungsguete 0..1 - Sichtlinien der weiteren Gegner zur Stellung (allein am Ziel), Kreisen zur Flanke,
                                   * Rueckzug in Deckung vor allen (Ueberzahl, Munition), Fokusziel staerker halten */
+    double evade_view;           /* W735: Wahrnehmungskegel beim Ausweichen (Halbwinkel rad um die Arm-Gier): ein Geschoss loest Ausweichen nur aus, wenn
+                                  * es oder sein Schuetze darin liegt, das Spiel warnt (BOT_F_EVWARN) oder Treffer den Bot aufmerksam gemacht haben
+                                  * (aware_*); >= BOT_PI = rundum. Nutzer 8.12.: Godlike rundum, Ass ~200 Grad, Veteran 180 Grad, Rekrut 90 Grad (ganzer Winkel) */
+    int aware_hits;              /* W735: so viele Treffer (LP-Verlust) in Folge (Abstand <= BOT_AWARE_TICKS) machen aufmerksam: danach gilt die Wahrnehmung
+                                  * BOT_AWARE_TICKS lang rundum (Beschuss von hinten ohne Warnung) */
+    double aware_delay_s;        /* W735: Verzoegerung vom ausloesenden Treffer bis zur Aufmerksamkeit (s) */
+    double chaff_reaction_s;     /* W738: Chaff - Reaktion ab der Wahrnehmung einer Lenkwaffe auf mich (s, gestreut wie die Reaktion); Fenster ueber evade_timing */
+    double chaff_prob;           /* W738: Chaff - Wahrscheinlichkeit des Wurfs je wahrgenommener Lenkwaffe auf mich (unabhaengig vom Seitenschritt) */
+    double w_sit;                /* W804: Lagebewusstsein 0..1 (bot_threat.c, LOC_BOT_AI §35): Bedrohungsbild nur aus Wahrgenommenem, Zielwahl nach Wert
+                                  * (Exponent auf den Wert-Faktor), Rueckzug nach Kampfbilanz statt fester LP-Schwelle, Rueckzugsweg aus der Sicht der
+                                  * Gegner; 0 = alte Zielwahl/Rueckzug (Rekrut: naechstes Ziel, Rueckzug nie) */
+    double w_hold;               /* W809: Stellungstreue 0..1 (BOT_F_POSKEEP, LOC_BOT_AI §40): das bisherige Stellungsziel bleibt Kandidat, ein anderer
+                                  * gewinnt erst mit BOT_HOLD_MARGIN x w_hold Vorsprung (Wechselschwelle); 0 = Wahl je Takt wie bisher */
+    double w_range;              /* W810: Kampfentfernung nach Waffe 0..1 (bot_range.c, LOC_BOT_AI §41): Wunschentfernung aus dem Austausch eigene gegen
+                                  * wahrgenommene Gegnerwaffe als Band der Stellungswahl, Lenkwaffen gegen einen Gegner mit beobachtetem Chaff realistisch
+                                  * (Anteil w_range); 0 = wie vorher */
+    double w_wsel;               /* W815: Waffenwahl nach gemessener Trefferchance je Entfernung 0..1 (bot_wsel.c, LOC_BOT_AI §43): Anteil der Messtabelle an
+                                  * der Trefferchance der Waffenwahl, Lenkwaffen gegen wahrgenommenen Chaff, Feuer ohne Chance halten; 0 = wie vorher */
 } bot_profile;
 #define BOT_F_ALL 0xFFFFFFFFu
 #define BOT_F_LOCKFIRE (1u << 0) /* W663: Lock-Kandidat nutzen, Direktfeuer nur mit Lock (wenn vm.lock_fire) */
@@ -404,6 +490,33 @@ typedef struct bot_profile {
 #define BOT_F_FLANKWV (1u << 10) /* W723: Gefechtsbewegung flacher zum Ziel und zur Flanke (Kreisen) */
 #define BOT_F_FOCUS (1u << 11)   /* W723: Fokusziel des Teams staerker halten (x w_pos; Zielwahl nach Gefahr/Schwaeche: W685/W690/W691) */
 #define BOT_F_RETREAT (1u << 12) /* W723: Rueckzug bei Ueberzahl/Munition, Deckung auch vor den uebrigen Gegnern */
+#define BOT_F_PATHCUT (1u << 13) /* W732: Grobweg auf der Anfahrt schneiden (gerade Linie frei und nicht teurer) - Rekrut nicht (Stufenmerkmal) */
+#define BOT_F_MARCHARC (1u << 28) /* W814: Bogen auf der Anfahrt - auf freier Strecke mit Tempo um die Kurve statt fuer den vollen Hebel zu bremsen (bot_arc_look, LOC_BOT_AI §45) */
+#define BOT_F_GEARPULL (1u << 27) /* W814: Zugpruefung auf der Anfahrt - ein hochgeschalteter Gang, der nicht zieht, wird zurueckgenommen (bot_pilot.c, LOC_BOT_AI §45) */
+#define BOT_F_REVSTAND (1u << 19) /* W806: rueckwaerts zum nahen Stellungsziel (W719) auch, wenn der Kurs eine Wende im Stand verlangt - dort griff W719 nie */
+#define BOT_F_SLOPE (1u << 16)   /* W801 (#237): Direktfeuer erst, wenn das Rohr des Spiels auf dem Ziel-Nick steht und die Muendung das Ziel sieht (Rekrut
+                                  * doppelte Toleranz, Muendung gelegentlich ungeprueft) */
+#define BOT_F_AREA (1u << 15)    /* W800: Flaechenwirkung (Wirkradius aus dem Waffensatz) in Trefferchance, Waffen- und Zielwahl - dosiert nach Stufe (bot_area_use) */
+#define BOT_F_RANGE (1u << 26)  /* W810: Kampfentfernung nach Waffe (Profil w_range, bot_range.c) - Labor-A/B schaltet sie fuer eine Seite ab */
+#define BOT_F_SIT (1u << 17)     /* W804: Lagebewusstsein (Profil w_sit: Bedrohungsbild, Zielwahl nach Wert, Rueckzug nach Lage) - Labor-A/B schaltet es fuer eine Seite ab */
+#define BOT_F_WSEL (1u << 29)   /* W815: Waffenwahl nach gemessener Trefferchance (Profil w_wsel, bot_wsel.c) - Labor-A/B schaltet sie fuer eine Seite ab */
+#define BOT_F_MELEE (1u << 18)   /* W805: Nahkampfmodell (bot_melee.c, LOC_BOT_AI §36) - Anfahrt, Schlag, Abbruch, Abstand zu Nahkaempfern; je Stufe dosiert
+                                  * (bot_melee_use); Labor-A/B schaltet es fuer eine Seite ab */
+#define BOT_F_FLANKBIND (1u << 21) /* W807: Flanke nur gegen ein gebundenes Ziel - ohne Partner am Ziel (Team-Lagebild) zaehlt der Totwinkel weniger, gegen
+                                  * ein Ziel, das auf mich zielt, kaum (x w_pos; LOC_BOT_AI §38) */
+#define BOT_F_LOS2 (1u << 22)   /* W807: Stellung bricht die Sichtlinie zu weiteren Bedrohern - Anteil ihres Feuers auf mir aus dem Bedrohungsbild (W804), verdeckt
+                                  * x (1 - 0,9 w_pos); allein am Ziel, Veteran grob (x w_pos), Ass/Godlike mit Lagebild */
+#define BOT_F_POSKEEP (1u << 23) /* W809 (vorher W807 B3): Stellung halten - die bisherige Stellung (relativ zum Ziel) bleibt Kandidat, auf dem Weg dorthin
+                                  * gewinnt ein anderer erst mit Vorsprung BOT_HOLD_MARGIN x w_hold (Profil w_hold, bot_position.c bot_pos_keep_*) */
+#define BOT_F_POSHYST (1u << 25) /* W809: Hysterese der Umschalter Anfahrt/Abfangen in der Stellungswahl (BOT_HOLD_HYST x w_hold, bot_pos_hyst) */
+#define BOT_HOLD_MARGIN 0.15    /* W809: Wechselschwelle bei w_hold 1 - Anteil am groesseren Betrag (bisherige Stellung / bester Rasterpunkt) */
+#define BOT_HOLD_R 60.0         /* W809: angekommen (Gefechtsbewegung um das Stellungsziel) bzw. Wechsel > so viel m */
+#define BOT_HOLD_T 300          /* W809: hoechstens so viele Ticks (10 s) gilt die Wechselschwelle auf dem Weg zu einer Stellung */
+#define BOT_HOLD_HYST 0.12      /* W809: Hysterese der Umschalter Abfangen/Anfahrt bei w_hold 1 - Austritt bei (1 - 0,12) x Eintrittsschwelle */
+#define BOT_F_POSGRID (1u << 24) /* W807: Stellungsraster an meiner Peilung vom Ziel statt an seiner Rumpfgier - dreht das Ziel, bleiben die Kandidaten stehen (x w_pos: an/aus) */
+#define BOT_F_EVWARN (1u << 14)  /* W735: Warnton des Spiels (Geschoss unter Lock auf mich, Lenkrakete <= 1000 m) gilt beim Ausweichen als Wahrnehmung - Rekrut nicht (reagiert nicht auf den Ton) */
+#define BOT_AWARE_TICKS 200        /* W735: Treffer-Aufmerksamkeit haelt 10 s (rundum); Treffer mit hoechstens diesem Abstand zaehlen in Folge */
+#define BOT_AWARE_MIN_HP 1.0       /* W735: LP-Verlust je Tick ab dem ein Treffer zaehlt */
 
 /* W690: BOT_PROFILE_REF = menschenaehnlicher Referenz-Gegner (nur Labor/DIAG, nicht in der Lobby): faehrt wie ein geuebter Spieler -
  * immer Lock und FSS, schiesst grosszuegig, weicht Raketen mit menschlicher Reaktion aus und tritt nach Treffern zur Seite, Gang 5,
@@ -415,9 +528,40 @@ enum { BOT_PROFILE_RECRUIT = 0, BOT_PROFILE_VETERAN = 1, BOT_PROFILE_ACE = 2, BO
        BOT_PROFILE_LOBBY_N = 4, BOT_PROFILE_COUNT = 5 };
 const bot_profile *bot_profile_builtin(int level);
 
+/* W738 Staerkeregler (Kampagne: Staerke je Gefecht fuer ~50 % Siegchance, KONZEPT_KAMPAGNE §2.1; LOC_BOT_AI §30): eine Ganzzahl
+ * 0..BOT_POWER_MAX, die Stufen liegen genau auf den Vielfachen von BOT_POWER_STEP (Rekrut 0, Veteran 100, Ass 200, Godlike 300).
+ * Dort gibt bot_profile_power byte-gleich das eingebaute Profil; dazwischen je Zahlenfeld linear zwischen den beiden Nachbarstufen
+ * (monoton je Intervall), Stufenmerkmale (hoechster Gang, Gefechtsmodell, Verhaltensbits) wechseln fest ab der Intervallmitte
+ * (BOT_POWER_STEP / 2). Reine Ganzzahl-Eingabe und feste Rechenregel: gleich auf allen Clients; uebertragen wird die Zahl ueber die
+ * Bot-Liste des Hosts (SBBT v3, loc_botroster.h). Die Referenz (Profil 4, nur Labor) liegt nicht auf der Skala. */
+#define BOT_POWER_STEP 100
+#define BOT_POWER_MAX (BOT_POWER_STEP * BOT_PROFILE_GODLIKE)
+/* Profil fuer Staerke power (ausserhalb 0..BOT_POWER_MAX: geklemmt). Rueckgabe 0 = ok, -1 = out fehlt. */
+int bot_profile_power(int power, bot_profile *out);
+static inline int bot_power_of_level(int level) { return level * BOT_POWER_STEP; }
+/* W738 Feldtabelle des Reglers (auch Labor-A/B "Feld aus einer anderen Stufe", Selbsttest S64): Name, Art, Lage im Profil */
+enum { BOT_PF_DOUBLE = 0, BOT_PF_INT = 1, BOT_PF_FEAT = 2 };
+typedef struct bot_profile_field {
+    const char *name;
+    int kind;     /* BOT_PF_*: DOUBLE linear, INT/FEAT Stufenmerkmal (Schwelle) */
+    int offset;   /* offsetof(bot_profile, ...) */
+} bot_profile_field;
+int bot_profile_fields(const bot_profile_field **out); /* Anzahl der Felder */
+/* Feld i (Tabelle) von src nach dst kopieren (Labor-A/B); 0 = ok */
+int bot_profile_copy_field(bot_profile *dst, const bot_profile *src, int i);
+
 /* ------------------------------------------------------------------ Zustand je Bot (Block ohne Zeiger) */
+/* W732 Marsch-Kennzahl: Grund fuer einen Gang unter dem 5. (vorwaerts) bzw. fuer gedrosseltes Tempo aus der Navigation */
+enum { BOT_GW_PROFILE, BOT_GW_FINE, BOT_GW_BUILD, BOT_GW_WANT, BOT_GW_TARGET, BOT_GW_ALLY, BOT_GW_TURN, BOT_GW_ACCEL, BOT_GW_TERRAIN,
+       BOT_GW_BAL, BOT_GW_OTHER, BOT_GW_N };
+enum { BOT_NW_FREE, BOT_NW_UNSTUCK, BOT_NW_ARRIVED, BOT_NW_PARK, BOT_NW_STAGGER, BOT_NW_PART, BOT_NW_CONVOY, BOT_NW_AVOID,
+       BOT_NW_FINE, BOT_NW_CORNER, BOT_NW_ARRIVE, BOT_NW_TACTIC, BOT_NW_N };
+/* W806 Kennzahl: Bewegungsart im Gefecht (Fahrer-Ergebnis je Tick; Ausweichen/Halten aus dem Fahrbefehl, der Rest aus der Taktik) */
+enum { BOT_MV_MOVE, BOT_MV_HOLD, BOT_MV_WEAVE, BOT_MV_ORBIT, BOT_MV_EVADE, BOT_MV_REV, BOT_MV_N };
 enum { BOT_INT_IDLE, BOT_INT_ATTACK, BOT_INT_FLANK, BOT_INT_COVER, BOT_INT_RETREAT, BOT_INT_ESCORT, BOT_INT_BASE,
-       BOT_INT_CONTAINER, BOT_INT_ARTY, BOT_INT_SNIPE, BOT_INT_SEARCH, BOT_INT_COUNT };
+       BOT_INT_CONTAINER, BOT_INT_ARTY, BOT_INT_SNIPE, BOT_INT_SEARCH,
+       BOT_INT_FOLLOW, /* W731: Befehl eines Fuehrers (COMM) - Formation, Auffaechern, Rueckweg zur Basis (bot_comm.c) */
+       BOT_INT_COUNT };
 
 #define BOT_PATH_MAX 16
 #define BOT_LEARN_MAX 64
@@ -438,6 +582,10 @@ typedef struct bot_counters {    /* nur Zaehler (keine Saetze) */
     uint32_t range_band[4];      /* W685: Ticks "reichweite" nach Distanz/r_max: < 1,5 / < 3 / >= 3 / unter r_min */
     uint32_t dodges_blind;       /* W690: Seitenschritte ohne erkannte Bedrohung (LP-Verlust, nur ohne Geschossliste) - Ziel ~0 */
     uint32_t dodge_swap, dodge_blocked; /* W690: Seite gewechselt (Wand/Wasser auf der Wunschseite) / Schritt unterlassen (kein Platz) */
+    /* W805 Nahkampf (bot_melee.c, LOC_BOT_AI §36): Anfahrten (Beginn) / Schlaege (Abzug) / davon aus der Anfahrt / Abbrueche je Grund (BOT_MEL_AB_*: gedreht, Sicht, Zielwechsel, Zeit, Absicht, Abstand, ungedeckt) /
+     * Ticks in der Anfahrt / Ticks Abstand halten vor einem Nahkaempfer / Ticks Nahkampfwaffe gewaehlt */
+    uint32_t mel_go, mel_strike, mel_strike_go, mel_abort[7], mel_ticks, mel_away, mel_sel;
+    uint32_t mel_win[3];         /* W805: Ticks ohne Anfahrt mit Ziel sichtbar in Anfahrtsweite / davon Ziel zu mir gedreht / davon weiterer Gegner zielt auf mich */
     uint32_t contact;            /* W690: Lebens-Ticks mit sichtbarem Ziel in Reichweite einer Waffe (Kontakt-Zeit) */
     uint32_t stuck_ticks;        /* W690: Ticks in einer Befreiungsphase (rueckwaerts/seitlich/aus dem Wasser) */
     uint32_t weak_pick;          /* W690: Zielwahl durch eine Schwaeche entschieden (beschaedigt, Ruecken, Wasser, abgelenkt) */
@@ -471,12 +619,122 @@ typedef struct bot_counters {    /* nur Zaehler (keine Saetze) */
     uint32_t weave_flank;        /* W723: Ticks Gefechtsbewegung zur Flanke des Ziels (Kreisen) */
     uint32_t chaff_proj, chaff_alarm, chaff_unguided; /* W727 (#224): Chaff gegen eine Lenkwaffe auf mich (Geschossliste) / ueber die Raketenwarnung
                                   * (nur ohne Liste) / unterlassen: ungelenktes Geschoss unter Lock auf mich (so oft warf die alte Regel) */
+    uint32_t gm_chaff, gm_track, gm_los; /* W733: Ticks Lenkwaffe zurueckgehalten: Chaff-Wolke des Ziels / Lenkung haelt das Ziel nicht / Kuppe vor der Muendung */
+    uint32_t ar_pick;            /* W800: Zielwechsel, die der Flaechenbonus entschied (weitere wahrgenommene Gegner in der Flaeche um das Ziel) */
+    uint32_t sl_brl, sl_los, sl_rk; /* W801 (#237): Ticks Direktfeuer zurueckgehalten: Rohr noch nicht auf dem Ziel-Nick / Gelaende vor der Muendung;
+                                  * Ticks, in denen der Rekrut trotz Gelaende vor der Muendung schoss (Stufenmerkmal) */
     uint32_t rsp_lives, rsp_early, rsp_avoid, rsp_team, rsp_hold, rsp_hold_ticks; /* W727 (#223): Leben / frueher Tod an der Ausrueck-Basis
                                   * (<= BOT_RSP_EARLY_S, <= BOT_RSP_EARLY_M) / Wahl wich einer gemiedenen Basis aus / Wahl wich wegen Team-Sicht aus /
                                   * STANDBY-Phasen mit Warten (keine Alternative) / Ticks gewartet */
     uint32_t rsp_start_sum, rsp_start_n, rsp_d40_sum, rsp_d40_n; /* W727: Ticks Ausruecken -> Cockpit laeuft (Startsequenz, stehend) / Leben;
                                   * Abstand (m) zum Ausrueckpunkt BOT_RSP_EARLY_S nach dem Ausruecken / Leben, die so lange dauerten */
+    uint32_t ord_n[5];           /* W731: angenommene Befehle je BOT_ORD_* (Index 0 = Zuordnungen beendet) */
+    uint32_t ord_ticks[5];       /* W731: Lebens-Ticks je BOT_ORD_* (Index 0 = ohne Fuehrer) */
+    uint32_t ord_fol_n, ord_fol_sum; /* W731: Ticks BACKUP nach dem Aufschliessen (Wirkung erreicht) / Summe Abstand zum Sollpunkt (m) */
+    uint32_t ord_lead_n, ord_lead_sum; /* W731: Ticks unter Befehl / Summe Abstand zum Fuehrer (m) */
+    uint32_t ord_eff_n[5], ord_eff_sum[5]; /* W731: je BOT_ORD_* Befehle mit Wirkung / Summe Ticks Befehl -> Wirkung (BACKUP: <= 40 m am
+                                  * Sollpunkt, ATTACK: erster Abzug auf das Befehlsziel, DISPERSE: 100..300 m vom Fuehrer, DISENGAGE: an der Basis) */
+    uint32_t ord_tgt_fire;       /* W731: Abzug-Ticks auf das ATTACK-Ziel */
+    uint32_t ord_jam;            /* W737: Ticks BOT_INT_FOLLOW weit vom Sollpunkt (> Ankunft + 13 m) mit < 1,5 m/s (Stau/Feststecken) */
+    uint32_t ord_close;          /* W737: Ticks unter Befehl mit einem verbuendeten VT naeher als 2 Rumpfradien + 6 m (Gedraenge) */
+    uint32_t ord_pt_n[4];        /* W737: Ticks BOT_INT_FOLLOW je Sollpunkt-Kandidat (0 Formation, 1/2 naeher, 3 Abstand halten) */
+    /* W732 Ausruecken/Marsch (nur Zaehler): Marsch = Cockpit laeuft, noch kein Kontakt in diesem Leben */
+    uint32_t mar_dead_sum, mar_dead_n; /* Ticks ohne KI zwischen zwei Leben (Wrack, STANDBY, Basiswahl) / Luecken */
+    uint32_t mar_ticks;          /* Marsch-Ticks (alle Leben) */
+    uint32_t mar_gear[7];        /* Marsch-Ticks je gesetztem Gang (0 = R, 1..5; 6 = Stand/kein Gas) */
+    uint32_t mar_gwhy[BOT_GW_N]; /* Marsch-Ticks vorwaerts unter dem 5. Gang je Grund (BOT_GW_*) */
+    uint32_t mar_nwhy[BOT_NW_N]; /* Marsch-Ticks mit Fahrwunsch unter 0,9 x Hoechsttempo je Grund der Navigation (BOT_NW_*) */
+    uint32_t mar_slow;           /* Marsch-Ticks mit weniger als 3 m/s */
+    uint32_t mar_unstuck;        /* Marsch-Ticks in einer Befreiungsphase */
+    uint32_t mar_int[BOT_INT_COUNT]; /* Marsch-Ticks je Absicht */
+    uint32_t mar_v10;            /* Summe Tempo x 10 (m/s) ueber die Marsch-Ticks */
+    uint32_t mar_cpath, mar_cline, mar_cn; /* Leben mit Kontakt: Fahrweg (m) / Luftlinie Loslaufen -> Kontaktpunkt (m) / Anzahl */
+    uint32_t mar_lowg;           /* Marsch-Ticks mit Gang 4 bei mindestens 0,9 x Hoechsttempo gewuenscht und offener Strecke (Kandidat 5. Gang) */
+    uint32_t path_cut;           /* W732: Grob-Wegpunkte uebersprungen (gerade Linie frei und nicht teurer) */
+    uint32_t mar_xticks, mar_xstand, mar_xnw[BOT_NW_N]; /* W732: Ausruecken (Marsch bis 200 m vom Startpunkt): Ticks / unter 1 m/s / je Navigationsgrund */
+    /* W814 Anfahrt (nur Zaehler, LOC_BOT_AI §45): Marsch bis zum ersten Kontakt geteilt in Phase U (noch kein Ziel) und K (Ziel bekannt, noch kein
+     * Kontakt) - je Phase Ticks / Gang (0 = R, 1..5, 6 = Stand) / Tempo-Summe x 10 / Grund unter dem 5. Gang (BOT_GW_*) / Fahrwunsch < 0,9 v_max je
+     * Grund der Navigation (BOT_NW_*); Phase U: Ticks mit Zusammenhalt (leash < 1), Ticks je Absicht; Phase K: Leben / Summe Zielabstand beim ersten
+     * Ziel (m) / Summe Ticks Loslaufen -> erstes Ziel; beim ersten Kontakt: Verbuendete in 400 m (Summe) / Kontakte ohne Verbuendeten in 400 m */
+    uint32_t ap_u_ticks, ap_u_gear[7], ap_u_v10, ap_u_gw[BOT_GW_N], ap_u_nw[BOT_NW_N], ap_u_leash, ap_u_int[BOT_INT_COUNT];
+    uint32_t ap_k_ticks, ap_k_gear[7], ap_k_v10, ap_k_gw[BOT_GW_N], ap_k_nw[BOT_NW_N];
+    uint32_t ap_k_n, ap_k_dsum, ap_k_tsum;
+    uint32_t ap_c_ally, ap_c_alone;
+    uint32_t ap_c0_sum, ap_c0_n; /* W814: erstes Leben (Missionsstart): Summe Ticks Loslaufen -> Erstkontakt / Anzahl (Neustarts beginnen an vorderen Basen) */
+    uint32_t ap_pull_n, ap_pull_back; /* W814 Zugpruefung (BOT_F_GEARPULL): gepruefte Hochschaltungen / davon zurueckgenommen (Gang zog nicht) */
+    uint32_t ap_arc_n, ap_arc_keep; /* W814 Bogen auf der Anfahrt (BOT_F_MARCHARC): Ticks mit Kursfehler 0,3-0,6 rad, in denen der Fahrer sonst fuer den vollen
+                                  * Hebel bremst / davon Bogen mit Tempo (passt vor die naechste Wand und erreicht den Lenkpunkt) */
+    /* W806 Tempo im Gefecht (Ziel sichtbar in Reichweite einer Direktwaffe): Ticks / je gesetztem Gang (0 = R, 1..5, 6 = Stand) / Summe Tempo x 10 /
+     * unter 3 m/s; je Bewegungsart BOT_MV_*: Ticks / Summe Tempo x 10 / Stand oder 1.-2. Gang */
+    uint32_t cb_ticks, cb_gear[7], cb_v10, cb_slow;
+    uint32_t cb_mv[BOT_MV_N], cb_mv_v10[BOT_MV_N], cb_mv_low[BOT_MV_N];
+    uint32_t cb_mo, cb_nw[BOT_NW_N], cb_gw[BOT_GW_N], cb_turn; /* W806: davon Stellungswechsel/Kreisen: Ticks / Fahrwunsch < 0,9 v_max je Grund der Navigation /
+                                  * Gang unter dem 5. je Grund (BOT_GW_*) / Kursfehler > 0,6 rad (Fahrer nimmt Tempo zurueck) */
+    /* W806 Wende nach dem Loslaufen (Index 0 = erstes Leben/Missionsstart, 1 = Neustart): Leben / Summe Kursfehler beim ersten Fahrbefehl (Fahrt oder Ausrichten, rad x 100) /
+     * Summe Ticks erster Fahrbefehl -> Kursfehler erstmals unter 0,6 rad / Ticks Drehen im Stand (< 1 m/s, Kursfehler > 0,6 rad) vor 200 m /
+     * Summe Ticks Loslaufen -> 200 m / Leben mit 200 m */
+    uint32_t rs_n[2], rs_e100[2], rs_turn[2], rs_spin[2], rs_x[2], rs_xn[2];
+    /* W735 Wahrnehmung beim Ausweichen, je anfliegendem Geschoss (Bahn bis 4 s, Kandidat von proj_threat) einmal nach dem Vorbeiflug gezaehlt, je
+     * Klasse BOT_PV_SEEN (Geschoss oder Schuetze im Hauptmonitor), BOT_PV_WARN (nur Warnung des Spiels: Geschoss unter Lock auf mich bzw. Lenkrakete
+     * <= 1000 m), BOT_PV_BLIND (nichts davon - ein Mensch sieht es nicht kommen): Geschosse / davon ausgewichen (Schritt, Lenken, Tempo) / davon
+     * getroffen (LP-Verlust >= halber Geschoss-Schaden) / getroffen trotz Ausweichen */
+    uint32_t pv_thr[3], pv_dodge[3], pv_hit[3], pv_hitd[3];
+    uint32_t pv_skip, pv_skiphit; /* W735: ohne Ausweichen als "geht vorbei" eingestuft (dodge_margin) / davon doch getroffen */
+    uint32_t aw_on, aw_ticks;    /* W735: Treffer-Aufmerksamkeit ausgeloest / Ticks mit Aufmerksamkeit (rundum) */
+    uint32_t pv_back[3];         /* W735: davon von hinten (Geschoss und Schuetze nie in der vorderen Haelfte, ohne Warnung): Geschosse / ausgewichen / getroffen */
+    /* W804 Lage (LOC_BOT_AI §35), Messung gegen die Wahrheit des Weltbilds (nur Zaehler, keine Entscheidung), je Taktik-Takt im Gefecht (Ziel in eigener
+     * Sicht, mindestens ein Gegner in Sicht und Reichweite einer feuerbereiten Waffe): Takte / ein Gegner in Reichweite lockt mich: Takte, davon Ziel = ein
+     * Locker / >= 2 Gegner in Reichweite: Takte, davon Ziel = wenigste LP (exakt) / ... davon Ziel = groesste Bedrohung (Schaden je s auf mich, zielt) */
+    uint32_t tw_n, tw_lock[2], tw_low[2], tw_thr[2];
+    uint32_t cf_ticks;           /* W804: davon im Kreuzfeuer (>= 2 Gegner in ihrer Reichweite zielen auf mich bzw. locken mich, >= 60 Grad auseinander) */
+    uint32_t ret_n, ret_die, ret_unn; /* W804: Rueckzuege (Beginn) / davon tot binnen BOT_SIT_RET_TICKS / unnoetig (Ziel unter halbem eigenem LP-Anteil, hoechstens
+                                  * ein Gegner auf mir) */
+    uint32_t die_n, die_late;    /* W804: Tode / davon ohne Rueckzug in den letzten BOT_SIT_RET_TICKS, aber >= 2 Gegner auf mir in den letzten 5 s */
+    uint32_t sit_lost, sit_hold, sit_pick, sit_n; /* W804 Verhalten: Rueckzug aus der Lage (Kampf verloren) / LP-Rueckzug gehalten (Kampf gewonnen) / Zielwahl
+                                  * nach Wert anders als ohne / Taktik-Takte mit Bedrohungsbild */
+    /* W807 Stellung im Gefecht (bot_position.c bot_pos_count, je Taktik-Takt mit Ziel sichtbar und Gegner in Reichweite; Wahrheit des Weltbilds, nur Zaehler):
+     * Takte / Summe Gegner, die mich in ihrer Reichweite sehen / Takte offen vor >= 2 / Takte mit >= 2 Gegnern in Reichweite / davon Ziel sieht mich, ein
+     * weiterer nicht (Deckung gegen den zweiten) / Summe Hoehe ueber dem Ziel (m, mit Vorzeichen) / Takte >= 5 m ueber dem Ziel / Weg im Gefecht (m) /
+     * Stellungswechsel (Stellungsziel springt > 60 m) / Summe Abstand zum Ziel (m) / Flanken-Takte / davon Ziel gebunden (zielt auf einen Verbuendeten) */
+    uint32_t pq_n, pq_seen, pq_open2, pq_two, pq_cov2;
+    int32_t pq_dh;
+    uint32_t pq_hi, pq_mv, pq_shift, pq_dist, pq_flank, pq_flankb;
+    uint32_t pq_sh_tgt, pq_sh_int; /* W807: davon Stellungswechsel mit neuem Ziel / mit neuer Absicht (gleiches Ziel) - der Rest kommt aus der Stellungswahl selbst */
+    /* W809: Stellungswechsel aus der Stellungswahl selbst (gleiches Ziel, gleiche Absicht; eval_positions ordnet ein). Mechanismus pq_sc: gleiche Rasterzelle,
+     * das Raster drehte mit (0) / der Mittelpunkt tc wanderte (1) / Anfahrt an-aus (2) / Baender anders, weil die Wirkreichweite der feuerbereiten Waffen
+     * wechselte (3) / nur die Zahl der Baender (Kiting-Band) (4) / andere Rasterzelle bei gleichen Baendern (5). Abstand pq_hm: das bisherige Stellungsziel,
+     * wie jeder Kandidat bewertet (ohne Haltevorteil), lag < 5 % (0) / < 20 % (1) / < 50 % (2) / >= 50 % (3) unter dem besten / war ungueltig (4) */
+    uint32_t pq_sc[6], pq_hm[5];
+    uint32_t pq_hd[6];           /* W809: Wechsel aus der Wahl nach dem Term, der am gehaltenen Punkt kippte: keiner (ein anderer wurde besser) (0) / Sicht zum Ziel
+                                  * verloren (1) / Totwinkel-Faktor (bot_blind_factor) um > 0,15 (2) / weitere Gegner (3) / sonst - Wirkung, Weg, LP (4) / ungueltig (5) */
+    uint32_t pq_lat;             /* W809: davon seitlich - Peilung vom Ziel zum neuen Stellungsziel > 20 Grad anders als zum bisherigen (sonst auf derselben Linie naeher/weiter) */
+    uint32_t pq_at;              /* W809: Gefechts-Takte am Stellungsziel (<= 60 m, Absicht Angriff/Flanke) - Anteil Zeit in Stellung */
+    uint32_t pq_rng[3];          /* W807: Takte, in denen die eigene Wirkung je LP-Anteil auf dem Abstand besser ist als heran (0) / weg (1) / sonst (2) - Kennzahl Entfernungswahl */
+    uint32_t rg_n, rg_sum, rg_in, rg_out, rg_gm; /* W810: Stellungswahl mit Wunschentfernung: Takte / Summe Wunschentfernung (m) / davon >= 100 m naeher als jetzt /
+                                  * >= 100 m weiter / Ziel mit beobachtetem Chaff und eigene Lenkwaffe bereit */
+    /* W815 Waffenwahl (bot_wsel.c, LOC_BOT_AI §43; Messung nach der Tabelle, unabhaengig von w_wsel - nur Zaehler): Ticks im Kontakt (Ziel in Sicht, eine
+     * Waffe mit Munition in Reichweite) / davon je Gruppe Haupt [0] / Neben [1]: eine andere Waffe der Gruppe (Munition, Reichweite) hat nach der Tabelle >= 1,5-fachen
+     * Schaden je s (wirksamere Waffe zurueckgehalten) / aktive Waffe ausserhalb ihres wirksamen Bands (Tabelle < BOT_WS_LOW); je 10 Ticks gezaehlt */
+    uint32_t ws_n, ws_better[2], ws_out[2];
+    /* W815: Schuesse (Abgang im Bestand) mit Tabellenwert / davon ohne Chance (< BOT_WS_LOW) / davon frei (ohne Lock) / Patronen und Zyklus-Ticks dieser
+     * Schuesse; Schuesse je Band (Bandgrenzen BOT_WS_BANDS) */
+    uint32_t ws_shots, ws_low, ws_low_free, ws_low_rounds, ws_low_ticks, ws_band[8];
+    uint32_t ws_hold, ws_hold_free, ws_hold_rel; /* W815 Verhalten: Ticks Feuer gehalten (keine Chance, bessere absehbar) / davon ohne Lock / Freigaben nach
+                                  * BOT_WS_HOLD_MAX (kein Dauer-Halten) */
+    uint32_t ws_chaff, ws_gm_low; /* W815: Zaehltakte (je 10 Ticks) mit wahrgenommenem Chaff am Ziel (chaff_seen) / Bewertungen einer Lenkwaffe mit Chaff-Abschlag (Waffenwahl) */
 } bot_counters;
+/* W735: Gedaechtnis je anfliegendem Geschoss (Kandidat von proj_threat): wann der Bot es wahrgenommen hat (Reaktion ab da), was ein Mensch davon
+ * gesehen haette (Klasse fuer die Messung), ob ausgewichen wurde; nach dem Vorbeiflug Treffer pruefen und zaehlen (bot_counters.pv_*) */
+enum { BOT_PV_SEEN = 0, BOT_PV_WARN = 1, BOT_PV_BLIND = 2 };
+#define BOT_PV_N 16
+typedef struct bot_pv {
+    uint32_t id;                 /* Geschoss-Kennung (bot_proj.id), gueltig nur mit used */
+    uint8_t used, cls, dodged, skipped; /* cls: beste Klasse bisher (BOT_PV_*), dodged: Ausweichen begonnen, skipped: "geht vorbei" (kein Schritt) */
+    uint8_t back;                /* bisher nie in der vorderen Haelfte (Kennzahl "von hinten") */
+    int last;                    /* letzter Tick als Kandidat (Vorbeiflug: 4 Ticks danach Treffer pruefen) */
+    double perc_age;             /* Flugzeit, ab der der Bot es wahrnimmt (Reaktion ab da; 0 = ab dem Abschuss), < 0 = noch nicht wahrgenommen */
+    double hp, dmg;              /* eigene LP im letzten Kandidaten-Tick, Schaden eines Treffers */
+} bot_pv;
 enum { BOT_HOLD_UNSEEN, BOT_HOLD_FRIEND, BOT_HOLD_SCOPE, BOT_HOLD_MOVING, BOT_HOLD_ENERGY, BOT_HOLD_NOLOCK, BOT_HOLD_WORTH,
        BOT_HOLD_RANGE, BOT_HOLD_PHIT, BOT_HOLD_FLANK, BOT_HOLD_AIM /* W685: Arm noch nicht auf dem Haltepunkt */, BOT_HOLD_N };
 
@@ -499,6 +757,11 @@ typedef struct bot_state {
     int flank_prog_tick;         /* W685: letzter Tick, an dem der Winkel zur Nase des Ziels um >= 0,03 rad wuchs */
     double flank_best_phi;       /* W685: groesster Winkel zur Nase des Ziels in diesem Halten (rad) */
     int last_gear;               /* W662: zuletzt gewaehlter Gang (Hysterese 5. Gang) */
+    double gs_ema, gs_ring[4];   /* W734 Schaltfolge: Tempo des Fahrers geglaettet (~1 s), Ring alle 10 Ticks (ausgefahren = steigt nicht mehr) */
+    int gs_tick, gs_ri, gs_since, gs_life; /* W734: letzter Tick, Ringindex, Tick des letzten Gangwechsels, Leben (life_t0) */
+    double gs_up_v, gs_fail[6];  /* W734: Tempo beim letzten Hochschalten; Tempo eines zurueckgenommenen Hochschaltens in Gang g (je Leben) */
+    double gs_in[6];             /* W734: Tempo beim letzten Hochschalten in Gang g (Rueckschaltschwelle hoechstens stage_down x gs_in / stage_up) */
+    int gs_up_g, gs_up_tick;     /* W734: Zielgang und Tick des letzten Hochschaltens (Pruefung 3 s) */
     int orbit_side;              /* Kreisbahn: +1/-1, 0 = keine */
     uint16_t known;              /* Gegner bekannt (Team-Weltbild) */
     uint16_t seen;               /* Gegner in eigener Sicht */
@@ -506,6 +769,7 @@ typedef struct bot_state {
     bot_vec3 last_seen[BOT_MAX_VT];
     int last_seen_tick[BOT_MAX_VT];
     uint16_t obs_weapon[BOT_MAX_VT];
+    uint16_t chaff_seen;         /* W810: Gegner, die ich (eigene Sicht) schon Chaff werfen sah - Lenkwaffe gegen sie (bot_range.c) */
     double obs_range[BOT_MAX_VT];
     double hp_hist[4]; int hp_hist_tick;
     int react_until;             /* Reaktionsverzug fuer neues Ziel */
@@ -528,13 +792,22 @@ typedef struct bot_state {
     double turn_yaw0;            /* W668: Rumpfgier zu Beginn des Drehens im Stand */
     int park_since;              /* W690: Ausparken - Tick, seit dem ein Verbuendeter zu nah steht, -1 = frei */
     int park_block;              /* W696: Ausparken - Tick, seit dem vorn und hinten versperrt ist (Warten), -1 = nicht */
+    int park_wsum;               /* W734: Ausparken - Warte-Ticks in diesem Gedraenge (Summe, wird nicht durch kurzes Freiwerden zurueckgesetzt) */
+    double pk_p0[BOT_MAX_VT][2], pk_p1[BOT_MAX_VT][2]; /* W734: Lage aller VTs (x, z) zu den letzten zwei Schnappschuessen (alle 10 Ticks) */
+    int pk_t0, pk_t1;            /* W734: Tick der Schnappschuesse, -1 = keiner - Tempo der Nachbarn aus der Ortsaenderung statt vel je Tick */
     double dbg_face, dbg_head, dbg_speed; /* W696 DIAG: Soll-Ausrichtung/-Kurs/-Tempo des letzten Fahrbefehls (nur Spur, ohne Wirkung) */
+    int dbg_nw, dbg_park;        /* W734 DIAG: Grund der Navigation (BOT_NW_*) und Ausparkzustand des letzten Fahrbefehls (nur Spur, ohne Wirkung) */
     int steer_until, steer_dir;  /* W690: Ausweichen durch Lenken bis Tick, Richtung (+1 rechts) */
     int dchk_until;              /* W690: Treffer-Pruefung nach einem Seitenschritt bis Tick (0 = keine) */
     double dchk_hp, dchk_dmg;    /* W690: LP beim Schritt, Schaden des Geschosses */
     int run_since;               /* W663: Tick, seit dem der VT laeuft (gestaffeltes Ausruecken) */
     double run_x, run_z;         /* W690: Lage beim Loslaufen (Startplatz, Ausparken) */
     int first_contact;           /* W696: Tick des ersten Kontakts in diesem Leben, -1 = noch keiner */
+    double mar_path;             /* W732 Kennzahl: Fahrweg (m) dieses Lebens bis zum ersten Kontakt */
+    int ap_run, ap_t1;           /* W814 Kennzahl Anfahrt: Loslaufen (run_since), dem die Zaehlung gilt / Tick des ersten Ziels in diesem Leben (-1 = keins) */
+    int gs_up_pull;              /* W814: das letzte Hochschalten wird auf Zug geprueft (BOT_F_GEARPULL, bot_pilot.c stage_gear) */
+    int rs_run, rs_st, rs_t1;    /* W806 Kennzahl: Loslaufen (run_since), dem die Wende-Zaehlung gilt / Bits 1 erster Fahrwunsch, 2 Kurs erreicht, 4 200 m /
+                                  * Tick des ersten Fahrwunschs */
     bot_vec3 g_prev, g_prev2;    /* W696: die zwei letzten verschiedenen Bewegungsziele (Pendel-Erkennung) */
     int g_jump_tick;             /* W696: Tick des letzten Zielsprungs */
     int weave_until, weave_dir, weave_side, weave_side_until; /* W696 Gefechtsbewegung: Phase bis Tick, +1 vor / -1 zurueck, Winkelseite, Seitenwechsel */
@@ -614,7 +887,97 @@ typedef struct bot_state {
     int rsp_released;            /* STANDBY: Warten in dieser Phase beendet (kein Hin und Her) */
     int rsp_flags;               /* STANDBY: in dieser Phase schon gezaehlt (Bit 0 gemieden, Bit 1 Team-Sicht, Bit 2 Warten) */
     int rsp_phase;               /* Zahl der STANDBY-Phasen mit Plan (Zufall je Phase) */
+    /* W731 Befehle (COMM, bot_comm.c, LOC_BOT_AI §23) - Fuehrer/Folger-Geruest: der Fuehrer ist ein Platz (Mensch ueber COMM; ein spaeterer
+     * Laborversuch kann einen Bot als Fuehrer setzen, bot_order_set). Teil des Blocks (Rollback-Schnappschuss). */
+    int ord_leader;              /* Fuehrer (Platz) oder -1 = keiner (Missionsziele wie ohne Befehl) */
+    int ord;                     /* BOT_ORD_* */
+    int ord_wing;                /* Platz in der Formation des Fuehrers: Seite 0 links, 1 rechts ... */
+    int ord_row;                 /* ... und Reihe auf dieser Seite (0 = vorn); W737: je Tick verdichtet, Seiten ausgeglichen (bot_squad_tick) */
+    int ord_pt;                  /* W737: gewaehlter Sollpunkt-Kandidat (0 Formation, 1/2 naeher, BOT_ORD_PT_HOLD Abstand halten), -1 = neu
+                                  * waehlen; gewaehlt alle BOT_ORD_PT_TICKS (bot_comm.c lead_point) */
+    int ord_tgt;                 /* ATTACK: Ziel (Platz) oder -1 = keines (Kampf in Fuehrernaehe) */
+    int ord_tick;                /* Tick des letzten Befehls, -1 = keiner */
+    int ord_since;               /* Tick der Zuordnung zum Fuehrer */
+    int ord_far_since;           /* Tick, seit dem der Fuehrer > BOT_ORD_FAR_M entfernt ist, -1 = nah */
+    int ord_phase;               /* DISENGAGE: 0 = zur Basis, 1 = angekommen (weiter als BACKUP) */
+    int ord_flags;               /* Bit 0 Hilferuf gemeldet (< 50 % LP), Bit 1 Wirkung des Befehls gezaehlt, Bit 2 Rueckweg-Ziel gesetzt,
+                                  * Bit 3 Ankunft an der Basis gemeldet, Bit 4 seit dem Befehl einmal <= BOT_ORD_FAR_M am Fuehrer (aufgeschlossen) */
+    int ord_seen;                /* ord_tick, den die Taktik zuletzt uebernommen hat (neuer Befehl -> Taktik sofort) */
+    bot_vec3 ord_goal;           /* DISENGAGE: Ziel (naechste eigene Basis bzw. eigener Startpunkt) */
+    /* W805 Nahkampf (bot_melee.c, LOC_BOT_AI §36): Phase (BOT_MEL_*), Ziel (Platz), Beginn der Phase, Sperre bis (Tick), Slot der Nahkampfwaffe,
+     * Tick, seit dem das Ziel zu mir gedreht ist (-1 = nicht), Seite der Anfahrt um das Ziel (+1/-1) */
+    int mel_phase, mel_tgt, mel_t0, mel_cool, mel_slot, mel_turn, mel_side;
+    /* W735 Wahrnehmung anfliegender Geschosse (bot_evade.c, LOC_BOT_AI §28) - Teil des Blocks (Rollback-Schnappschuss) */
+    bot_pv pv[BOT_PV_N];
+    /* W735 Treffer-Aufmerksamkeit (Profil aware_*): eigene LP des letzten Ticks, Treffer in Folge, letzter Treffer, Fenster [aw_from, aw_until) rundum */
+    double aw_hp;                /* < 0 = noch unbekannt */
+    int aw_hits, aw_last, aw_from, aw_until;
+    /* W804 Lage (bot_threat.c, LOC_BOT_AI §35): Absicht des letzten Taktik-Takts (Rueckzug-Beginn), Tick des letzten Rueckzug-Beginns, letzter Tick mit
+     * >= 2 Gegnern auf mir (Messung); Kampfbilanz des letzten Takts (Hysterese des Lage-Rueckzugs) */
+    int sit_int, sit_ret_t0, sit_eng2;
+    int sit_lage;                /* W804: der laufende Rueckzug kommt aus der Lage (endet frueh, wenn die Kampfbilanz wieder offen ist) */
+    double sit_m;
+    int measure;                 /* W813: Labor-Messung Stellung an (Host: loc_bots_diag; Ersatzwelt S72/S74) - bot_pos_count (W807) und der bisherige
+                                  * Stellungspunkt als Messkandidat (W809, pq_hm/pq_hd). 0 (bot_init) = aus: die Messung kostete im Spiel KI-Zeit
+                                  * (bot_selftest S10 p95 bester Wert ~+10 %) und wirkt auf keine Entscheidung */
+    /* W807 Messung Stellung (bot_pos_count): Lage beim letzten Gefechts-Takt (Weg), letztes Stellungsziel (Wechsel), Tick dieses Takts (0 = keiner) */
+    double pq_x, pq_z, pq_gx, pq_gz;
+    int pq_t, pq_tgt, pq_int; /* + Ziel und Absicht dieses Takts (Ursache eines Wechsels) */
+    /* W809 letzte Stellungswahl (eval_positions): Tick, Ziel, Rasterzelle (Band x Winkel, -2 = bisherige Stellung), Anfahrt, Zahl der Baender, Rumpfgier und
+     * Mittelpunkt; Ursache des letzten Wechsels (Index in pq_sc + 1, 0 = kein Wechsel) */
+    int ep_t, ep_tgt, ep_cell, ep_far, ep_nb, ep_cause, ep_hm, ep_lat, ep_icpt;
+    int ep_g0, ep_hd, ep_los;    /* W809: ep_g0 = Tick, seit dem das Stellungsziel steht (letzter Wechsel > BOT_HOLD_R bzw. neues Ziel) - Haltezeit auf dem Weg */
+    double ep_raw, ep_bf, ep_in, ep_in2; /* W809 Messung: Terme der Wahl im letzten Takt */
+    double ep_tyaw, ep_tcx, ep_tcz, ep_band0;
+    /* W815 Waffenwahl (bot_wsel.c): Feuer halten seit (Tick, -1 = nicht) auf welches Ziel, zuletzt gehalten (Tick); letzte Freigabe nach BOT_WS_HOLD_MAX
+     * (Tick). Chaff am Gegner nimmt chaff_seen wahr (W810, bot_sense.c, eigene Sicht) */
+    int ws_hold_t0, ws_hold_tgt, ws_hold_last, ws_rel_t;
 } bot_state;
+
+/* ------------------------------------------------------------------ W731 Befehle an verbuendete Bots (COMM1-4, bot_comm.c) */
+enum { BOT_ORD_NONE = 0, BOT_ORD_BACKUP = 1, BOT_ORD_ATTACK = 2, BOT_ORD_DISPERSE = 3, BOT_ORD_DISENGAGE = 4 };
+#define BOT_ORD_FAR_M 800.0         /* Zuordnung endet, wenn der Fuehrer laenger als BOT_ORD_FAR_TICKS weiter weg ist */
+#define BOT_ORD_FAR_TICKS 600       /* 30 s - zaehlt erst, wenn der Bot seit dem Befehl einmal aufgeschlossen hat (<= BOT_ORD_FAR_M) */
+#define BOT_ORD_ROUTE_TICKS 1800    /* Anfahrt: schliesst ein Bot binnen 90 s nach dem Befehl nicht auf, endet die Zuordnung */
+#define BOT_ORD_BEHIND_M 60.0       /* BACKUP: Formation 60 m hinter ... */
+#define BOT_ORD_SIDE_M 70.0         /* ... und 70 m seitlich vom Fuehrer */
+#define BOT_ORD_SPREAD_M 160.0      /* DISPERSE: Abstand zum Fuehrer (links/rechts) */
+#define BOT_ORD_ROW_GAP_M 8.0       /* W737: Reihenabstand je Seite = 6 Rumpfradien (drei VT-Breiten) + 8 m, r = 7 m -> 50 m ... */
+#define BOT_ORD_ROW_LAT 0.5         /* ... BACKUP: jede Reihe so weit nach hinten und halb so weit nach aussen (Keil) */
+#define BOT_ORD_PT_WALL_M 2.0       /* W737: Sollpunkt und Linie Fuehrer -> Sollpunkt: kein Gebaeude naeher als 2 m */
+#define BOT_ORD_PT_HOLD 3           /* W737: ord_pt - kein Formationspunkt gueltig, Abstand zum Fuehrer halten */
+#define BOT_ORD_PT_TICKS 10         /* W737: Sollpunkt-Kandidat alle 0,5 s neu waehlen (je Bot versetzt) */
+#define BOT_ORD_ARC_RAD 0.45        /* W737: DISPERSE: jede Reihe 0,45 rad (26 Grad) weiter nach hinten auf dem Faecher, Radius + Reihenabstand */
+#define BOT_ORD_LEASH_M 450.0       /* ATTACK ohne Ziel/DISPERSE: eigenstaendig kaempfen, aber hoechstens so weit vom Fuehrer */
+#define BOT_ORD_HELP_HP 0.5         /* Hilferuf ("requesting disengage") unter diesem LP-Anteil */
+/* Ereignisse eines Befehls-Ticks (Rueckmeldung beim befehlenden Spieler; spaeter F2: Ereignis -> Funkspruch) */
+enum { BOT_EV_COPY = 1,             /* Bot bestaetigt den Befehl (ord) */
+       BOT_EV_ALL_ASSIGNED,         /* kein freier Bot: alle verbuendeten Bots gehoeren anderen Fuehrern */
+       BOT_EV_NO_UNITS,             /* kein verbuendeter Bot im Spiel */
+       BOT_EV_HELP,                 /* Bot unter Fuehrung < 50 % LP: "requesting disengage" (einmal je Zuordnung) */
+       BOT_EV_LOST,                 /* Zuordnung endet: Fuehrer zu lange zu weit weg */
+       BOT_EV_RELEASED,             /* Zuordnung endet: Fuehrer zerstoert/ausgestiegen bzw. Bot zerstoert */
+       BOT_EV_ARRIVED,              /* DISENGAGE: Basis erreicht, Bot kehrt zum Fuehrer zurueck */
+       BOT_EV_COUNT };
+typedef struct bot_comm_ev { int kind, leader, bot, ord, n; } bot_comm_ev; /* n: BOT_EV_COPY - Zahl der Bots dieses Befehls (W737) */
+#define BOT_COMM_EV_MAX 24
+/* Gemeinsamer Befehlszustand aller Bots eines Rechners (Block ohne Zeiger, Teil des Rollback-Schnappschusses zusammen mit den bot_state):
+ * Flankenerkennung der COMM-Knoepfe je Platz und die Ereignisse des zuletzt verarbeiteten Ticks. */
+typedef struct bot_squad {
+    uint32_t magic, version;
+    int64_t tick;                /* zuletzt verarbeiteter Tick, < 0 = keiner */
+    uint8_t prev[BOT_MAX_VT];    /* COMM-Bits (Bit 0..3 = COMM1..4) je Platz im zuletzt verarbeiteten Tick */
+    int n_ev;
+    bot_comm_ev ev[BOT_COMM_EV_MAX];
+    uint32_t n_cmd, n_ev_kind[BOT_EV_COUNT]; /* Zaehler (nur Zahlen): Befehle mit Bot-Kanal, Ereignisse je Art */
+} bot_squad;
+/* Eingang je Befehls-Tick: Saetze aller Plaetze aus dem letzten verrechneten Spieltick (im Spiel: Puffer des Ticks, auf allen Rechnern gleich) */
+typedef struct bot_squad_in {
+    uint16_t humans;             /* Plaetze, die befehlen duerfen (Menschen) */
+    bot_cmd cmd[BOT_MAX_VT];     /* Satz je Platz (Knopf-Bits 10..13 COMM1..4, Byte 8 Bits 4..7 Tuner-Raste) */
+    int lock[BOT_MAX_VT];        /* Lock-Ziel je Platz (Spielzustand), -1 = keines */
+} bot_squad_in;
+
 
 /* ------------------------------------------------------------------ Funktionen */
 /* Rechnet Faehigkeitswerte, Passierbarkeit und Distanzfelder (synchron beim Missionsstart). 0 = OK. */
@@ -632,6 +995,20 @@ int bot_pick_vt(int archetype, const bot_map *map, const bot_profile *prof, uint
 /* W702: Neustart-Basis (STANDBY): Index in w->base der gewuenschten eigenen Basis, -1 = egal (Zeiger des Spiels nehmen) */
 int bot_respawn_base(const bot_state *s, const bot_world *w, const bot_map *map);
 /* W727 (#223) Neustart: frueher Tod an der Ausrueck-Basis -> Basis meiden; Team-Sicht; Warten ohne Alternative (LOC_BOT_AI §20) */
+/* W804 Lage (bot_threat.c, LOC_BOT_AI §35) */
+#define BOT_SIT_RET_TICKS 400      /* Messung: Tod so kurz nach einem Rueckzug-Beginn = Rueckzug zu spaet/erfolglos; Tod ohne Rueckzug so lange davor */
+#define BOT_SIT_ENG_TICKS 100      /* Messung: ">= 2 Gegner auf mir" so kurz vor dem Tod */
+#define BOT_SIT_CROSS 1.0472       /* Kreuzfeuer: zwei Gegner auf mir mindestens 60 Grad auseinander (von mir aus) */
+#define BOT_SIT_LOST 1.5           /* Lage-Rueckzug ab Kampfbilanz 1,5 (w_sit 1) ... */
+#define BOT_SIT_LOST_W 2.0         /* ... + 2,0 x (1 - w_sit): Ass 1,8, Veteran 2,5 */
+#define BOT_SIT_END 0.6            /* Lage-Rueckzug endet unter 0,6 x Verloren-Schwelle (Hysterese) */
+#define BOT_SIT_W_LOCK 1.2         /* Bedrohungsbild: Anteil seines Feuers auf mir - lockt mich (im Blick) 1,2, zielt auf mich 1 ... */
+#define BOT_SIT_W_REACH 0.3        /* ... im Blick, Arm woanders, erreicht mich mit dem Arm 0,3 (kein Verbuendeter im Visier), abgewandt 0,15, auf einen
+                                    * Verbuendeten 0,1; nur Position (Radar) 0,5 bzw. mit Warnton 0,7, geteilt durch naehere Verbuendete */
+#define BOT_SIT_W_BASE 0.15        /* Grundwert eines Ziels (x Vorannahme seines Schadens): er wird jemanden bekaempfen */
+#define BOT_SIT_PICK_MAX 4.0       /* Wertabstand der Zielwahl hoechstens 4 (Ziel mit einem Viertel des besten Werts) ... */
+#define BOT_SIT_PICK_DEAD 1.2      /* ... und erst ueber 1,2 wirksam (kleine Unterschiede entscheiden Abstand, Lock-Kandidat, Fokus, Flaeche) */
+#define BOT_SIT_HOLD 0.7           /* LP-Rueckzug halten unter Kampfbilanz 0,7 x w_sit (Gegner schwaecher) */
 #define BOT_LIFE_GAP 40            /* Ticks ohne KI-Aufruf = STANDBY dazwischen (Spiel: fruehestes Ausruecken 200 Ticks nach dem Tod) */
 #define BOT_RSP_BASE_R 120.0       /* Ausrueck-Basis = naechste Basis in diesem Abstand beim ersten Tick (Spawnkreis 35 m, Modell 0x3BA 52,5 m) */
 #define BOT_RSP_EARLY_S 40.0       /* frueher Tod: hoechstens so lange nach dem Ausruecken (s) ... */
@@ -649,9 +1026,14 @@ int bot_respawn_plan(bot_state *s, const bot_world *w, const bot_map *map, int64
 /* W662: wie bot_pick_vt, nur VT-Typen mit Bit in allow (Bit i = bot_map.vt[i]; z. B. Preisgrenze im Conquest). */
 int bot_pick_vt_mask(int archetype, const bot_map *map, const bot_profile *prof, uint32_t seed, int platz,
                      uint64_t allow);
+/* W803: 1 = die KI kann diese Waffe abfeuern (nutzbar und mit Magazin). Waffen ohne Magazin (wepdat Magazin 0: Energie-/Nahkampfwaffen
+ * Cut-B, Bang-N, Shld-B, 205-PT, 22b-PT, Stun-R) feuert want_fire nie (sl->mag <= 0) - die Waffenwahl schaltet sie nicht aktiv (sonst lag
+ * die Nebenwaffe still, Labor W803: bis 850 s je Mission) und die eigene Wahl nimmt sie nicht. Ein Nahkampfmodell fehlt (LOC_BOT_AI §34). */
+int bot_wcaps_firable(const bot_weapon_caps *wc);
 /* W662: Waffensatz passend zum Archetyp des VT aus seinen erlaubten Waffen (LOC_BOTS_VERHALTEN §2/§3): out[0..2]
  * Hauptwaffen, out[3..5] Nebenwaffen (Index in bot_map.weapon, BOT_NONE = leer); n_main/n_sub = hoechstens belegte
- * Slots je Block. Rueckgabe: Zahl der belegten Slots. Nur Klassen/Faehigkeitswerte, keine Waffen-IDs. */
+ * Slots je Block. Rueckgabe: Zahl der gewaehlten Slots. Nur Klassen/Faehigkeitswerte, keine Waffen-IDs. W803: mit BOT_VD_FIXED
+ * stehen die festen Waffen in ihrem Slot (zaehlen fuer n_main/n_sub mit), freie Slots nur aus vt.pick; Gewicht prueft der Aufrufer. */
 int bot_pick_loadout(const bot_map *map, int vt_type, const bot_profile *prof, uint32_t seed, int platz, int n_main,
                      int n_sub, uint16_t out[BOT_WSLOTS]);
 /* Sichtlinie ueber Hoehenraster und Gebaeude (a/b am Boden, ha/hb Hoehe darueber). 1 = frei. */
@@ -662,6 +1044,21 @@ int bot_occ_max(const bot_map *map, double x, double z, double r);
 int bot_occ_deck(const bot_map *map, double x, double z, double r);
 /* Kennung aus Code-Stand und Profil (fuer das Hallo-Paket). */
 uint32_t bot_version(const bot_profile *prof);
+
+/* W731 Befehle (bot_comm.c, LOC_BOT_AI §23) */
+void bot_squad_init(bot_squad *q);
+/* Tuner-Raste (0..15, Satz-Byte 8 Bits 4..7) -> Kanal 1..5 wie die LoC-Tabelle FUN_00070840 (0,1,2,3,4,3,2,1,0,1,2,3,4,3,2,1, plus 1). */
+int bot_comm_channel(int raste);
+/* Ein Befehls-Tick (genau einmal je tick; wiederholter tick tut nichts): Zuordnungen beenden (Fuehrer tot/weg/zu weit, Bot tot), dann
+ * COMM-Flanken der Menschen nach Platznummer: Kanal 4 = der naechste, Kanal 5 = alle verfuegbaren verbuendeten Bots (frei oder schon
+ * diesem Menschen folgend; W737). Wer zuerst befiehlt, fuehrt; ein von einem anderen Menschen gefuehrter Bot bleibt bei ihm. Danach
+ * Formationsplaetze je Fuehrer verdichten. w = Weltbild (vt[] aller Plaetze, Basen), bots[] = alle Bots dieses Rechners. Ereignisse in
+ * q->ev. Rueckgabe: Zahl der Ereignisse. */
+int bot_squad_tick(bot_squad *q, bot_state *const *bots, int n_bots, const bot_world *w, const bot_map *map,
+                   const bot_squad_in *in, int64_t tick);
+/* Befehl direkt setzen (Fuehrer/Folger-Geruest; Laborversuch "feste Zweiergruppe" - im Spiel nicht eingeschaltet). leader < 0 beendet.
+ * wing/row: Formationsplatz (Seite 0/1, Reihe), gilt nur beim Wechsel des Fuehrers. */
+void bot_order_set(bot_state *s, int leader, int ord, int wing, int row, int tgt, int64_t tick);
 
 /* Zufall (Hash) und Mathematik (deterministisch, ohne CRT-Transzendenten) */
 uint32_t bot_rand(uint32_t seed, int64_t tick, int platz, uint32_t zweck);

@@ -28,6 +28,7 @@
 #include "overlay_style.h" /* W461 OVERLAY-CORE */
 #include "sb_perfhud.h"
 #include "sb_nethud.h" /* W374: F3-Netz-Overlay (gleiche Zeichenstellen) */
+#include "sb_perfrep.h" /* W768 PERF-REPORT: Leistungsbericht liest die Messpunkte mit (nur mit Zustimmung) */
 #include "sb_pause.h"
 #include "sb_lang.h"    /* W190: Hinweis Spielstaende geschuetzt */
 #include "kernel_hle.h" /* W190: krnl_savelock_active */
@@ -312,6 +313,9 @@ static void ph_gq_poll(void)
             r->ms = (float)((double)(t1 - t0) * 1000.0 / (double)dj.Frequency);
             r->tick = g->tick;
             ph_gn++;
+            /* W768: GPU-Zeit fuer den Leistungsbericht - mit Zwischenbildern nur deren (am Stueck uebergeben, genau),
+             * ohne alle Bilder (Tick-Bilder enthalten Wartezeit auf die CPU: Obergrenze) */
+            if (g_sbpr_on && (!r->tick || g_cfg.interp_fps == 0)) { sb_perfrep_gpu((double)r->ms); }
             pt_add(r->q, "G,%.4f,%.3f,%u\n", pt_sec(r->q), (double)r->ms, (unsigned)r->tick); /* DIAG(PERF-BENCH,W137) */
         }
     }
@@ -693,7 +697,7 @@ static long long ph_swap_q0;
 
 void sb_phud_tick_begin(unsigned draws)
 {
-    if (!ph_init) { ph_init_once(); ph_set_meas(ph_vis || g_cfg.perf_log > 0 || g_cfg.perf_trace); }
+    if (!ph_init) { ph_init_once(); ph_set_meas(ph_vis || g_cfg.perf_log > 0 || g_cfg.perf_trace || sb_perfrep_wanted()); }
     sb_nhud_tick(); /* W374: F3 an/aus, Ecke */
     if (ph_req_toggle) {
         InterlockedExchange(&ph_req_toggle, 0);
@@ -710,7 +714,7 @@ void sb_phud_tick_begin(unsigned draws)
                g_present_no);
         ph_save_cfg();
     }
-    ph_set_meas(ph_vis || g_cfg.perf_log > 0 || g_cfg.perf_trace);
+    ph_set_meas(ph_vis || g_cfg.perf_log > 0 || g_cfg.perf_trace || sb_perfrep_wanted());
     g_tb_on = (g_phud_meas && g_cfg.perf_blk && g_cfg.perf_log > 0) ? 1 : 0; /* DIAG(TICK-PERF,W125) */
     if (!g_phud_meas) { return; }
     ph_swap_q0 = TB_BEGIN(); /* DIAG(TICK-PERF,W125): Swap = sb_render_present */
@@ -865,6 +869,10 @@ void sb_phud_tick_end(void)
     t->pres = (float)ph_ms(ph_pres_direct);
     t->game = t->busy - t->render - t->interp - t->pres;
     if (t->game < 0.0f) { t->game = 0.0f; }
+    if (g_sbpr_on) { /* W768: Tick-Anteile fuer den Leistungsbericht */
+        sb_perfrep_tick((double)t->period, (double)t->busy, (double)t->game, (double)t->render, (double)t->interp,
+                        (double)t->pres);
+    }
     ph_wait_acc = 0;
     ph_interp_other = 0;
     ph_interp_inwait = 0;
@@ -985,6 +993,7 @@ void sb_phud_present_post(long long q_before, int direct)
         f->tick = (unsigned char)(ph_tick_since_pres ? 1 : 0);
         f->skip = g_ip_skip_tot;
         ph_fn++;
+        if (g_sbpr_on) { sb_perfrep_frame((double)f->ft, (double)f->pres, g_ip_skip_tot, ph_target_ms()); } /* W768 */
         if (g_cfg.perf_trace) { /* DIAG(PERF-BENCH,W137): Szene = u32 [0x6B96DC] (0x2C Mission, SPIELZUSTAENDE.md) */
             pt_add(now, "P,%.4f,%.3f,%.3f,%u,%d,%u,%u,%d\n", pt_sec(now), (double)f->ft, (double)f->pres, (unsigned)f->tick,
                    rq_in_mission(), *(volatile unsigned *)(uintptr_t)SBA(0x6B96DCu), g_ip_skip_tot, g_phud_src); /* W138: + Quelle src (0 Spiel-Thread, 1 Takt-Thread, 2 Wiederholung) */
@@ -1009,7 +1018,7 @@ void sb_phud_present_post(long long q_before, int direct)
     ph_last_pres = now;
     ph_tick_since_pres = 0;
     ph_gq_poll();
-    if (ph_vis || g_cfg.perf_log > 0 || g_cfg.perf_trace) { ph_gq_begin(); }
+    if (ph_vis || g_cfg.perf_log > 0 || g_cfg.perf_trace || g_sbpr_on) { ph_gq_begin(); } /* W768: + Leistungsbericht */
 }
 
 /* DIAG(PERF-HUD,W122): CPU-Zeit je Thread des Prozesses im Log-Fenster

@@ -6,7 +6,10 @@
  *   25..27 0
  * W705 v2 (Laenge exakt 37, nur wenn ein Eintrag einen Einzel-VT hat; sonst weiter v1 - aeltere Clients verstehen
  * Listen ohne Einzel-VT unveraendert): ver = 2, Eintrag b5 = Einzel-VT (dann VT-Wahl-Bits 0), b6-7 0;
- *   28..36 je Bot ein Byte: Einzel-VT b0-4 Typ (spielbar), b5-6 Preset (< Presets des Typs), b7 0; sonst und ungenutzt 0. */
+ *   28..36 je Bot ein Byte: Einzel-VT b0-4 Typ (spielbar), b5-6 Preset (< Presets des Typs), b7 0; sonst und ungenutzt 0.
+ * W738 v3 (Laenge exakt 46, nur wenn ein Eintrag eine Feinstaerke != 0 hat; sonst v1/v2 wie bisher - aeltere Clients verwerfen v3,
+ * haben dann keine Liste des Hosts und werden ueber die Gegenprobe in der Mission getrennt): ver = 3, Bytes 0..36 wie v2,
+ *   37..45 je Bot ein Byte Feinstaerke 0..99 (Staerke = Stufe x 100 + fein, Godlike nur 0); ungenutzt 0. */
 #include "loc_botroster.h"
 #include "loc_botload.h"
 
@@ -27,6 +30,7 @@ static u32 rd32(const uint8_t *p) { return (u32)p[0] | ((u32)p[1] << 8) | ((u32)
 static int bot_ok(const lbr_bot *b)
 {
     if (b->side > 1 || b->vt >= LBR_VT_N || b->skill >= LBR_SK_N) return 0;
+    if (b->fine > LBR_FINE_MAX || (b->fine && b->skill == LBR_SK_N - 1)) return 0; /* W738: ueber Godlike gibt es nichts */
     if (b->vt == LBR_VT_SINGLE) return lbl_playable(b->vtype) && b->preset < lbl_npresets(b->vtype);
     return b->vtype == 0 && b->preset == 0;
 }
@@ -47,6 +51,23 @@ static int has_single(const lbr_roster *r)
         if (r->b[i].vt == LBR_VT_SINGLE) return 1;
     return 0;
 }
+static int has_fine(const lbr_roster *r)
+{
+    int i;
+    for (i = 0; i < r->n; i++)
+        if (r->b[i].fine) return 1;
+    return 0;
+}
+
+int lbr_power(const lbr_bot *b) { return b ? b->skill * 100 + b->fine : 0; }
+
+int lbr_set_power(lbr_bot *b, int power)
+{
+    if (!b || power < 0 || power > (LBR_SK_N - 1) * 100) return 0;
+    b->skill = (uint8_t)(power / 100);
+    b->fine = (uint8_t)(power % 100);
+    return 1;
+}
 
 void lbr_clear(lbr_roster *r, uint32_t seed)
 {
@@ -61,7 +82,7 @@ int lbr_add(lbr_roster *r, int side, int vt, int skill)
     b.side = (uint8_t)side;
     b.vt = (uint8_t)vt;
     b.skill = (uint8_t)skill;
-    b.vtype = b.preset = 0;
+    b.vtype = b.preset = b.fine = 0;
     if (side < 0 || vt < 0 || skill < 0 || vt == LBR_VT_SINGLE || !bot_ok(&b)) return 0;
     r->b[r->n++] = b;
     return 1;
@@ -78,6 +99,7 @@ int lbr_add_single(lbr_roster *r, int side, int vtype, int preset, int skill)
     b.skill = (uint8_t)skill;
     b.vtype = (uint8_t)vtype;
     b.preset = (uint8_t)preset;
+    b.fine = 0;
     if (!bot_ok(&b)) return 0;
     r->b[r->n++] = b;
     return 1;
@@ -113,6 +135,7 @@ uint32_t lbr_hash(const lbr_roster *r)
     for (i = 0; i < r->n && i < LBR_MAX; i++) {
         h = (h ^ bot_byte(&r->b[i])) * 16777619u;
         if (r->b[i].vt == LBR_VT_SINGLE) h = (h ^ bot_ext(&r->b[i])) * 16777619u; /* W705 */
+        if (r->b[i].fine) h = (h ^ (0x80u | r->b[i].fine)) * 16777619u;           /* W738: ohne Feinstaerke wie vorher */
     }
     return h ? h : 1u;
 }
@@ -124,7 +147,8 @@ int lbr_equal(const lbr_roster *a, const lbr_roster *b)
     if (a->n == 0) return 1; /* ohne Bots spielt der Seed keine Rolle */
     if (a->seed != b->seed) return 0;
     for (i = 0; i < a->n; i++)
-        if (bot_byte(&a->b[i]) != bot_byte(&b->b[i]) || bot_ext(&a->b[i]) != bot_ext(&b->b[i])) return 0;
+        if (bot_byte(&a->b[i]) != bot_byte(&b->b[i]) || bot_ext(&a->b[i]) != bot_ext(&b->b[i]) || a->b[i].fine != b->b[i].fine)
+            return 0;
     return 1;
 }
 
@@ -195,6 +219,12 @@ int lbr_parse_text(const char *s, lbr_roster *r, uint32_t seed)
             if (!lbr_add(&t, side, vt, sk)) return 0;
             s += 3;
         }
+        if (*s == '+') { /* W738: Feinstaerke "+N" bzw. "+NN" (1..99, ueber Godlike nicht) */
+            int fn = 0, nd = 0;
+            for (s++; nd < 2 && *s >= '0' && *s <= '9'; s++, nd++) fn = fn * 10 + (*s - '0');
+            if (!nd || (*s >= '0' && *s <= '9') || !fn || !lbr_set_power(&t.b[t.n - 1], sk * 100 + fn))
+                return 0;
+        }
         while (*s == ' ') s++;
         if (*s == ',') {
             s++;
@@ -210,8 +240,10 @@ int lbr_parse_text(const char *s, lbr_roster *r, uint32_t seed)
 
 int lbr_build_text(const lbr_roster *r, char *out, int cap)
 {
-    int i, k = 0;
-    if (!out || cap < 1 || !lbr_valid(r) || cap < r->n * 7 + 1) {
+    int i, k = 0, need = 1;
+    for (i = 0; r && i < r->n && i < LBR_MAX; i++) /* W738: Laenge vorab (Eintrag 3 bzw. 6 Zeichen, "+NN", Komma) */
+        need += (i ? 1 : 0) + (r->b[i].vt == LBR_VT_SINGLE ? 6 : 3) + (r->b[i].fine ? (r->b[i].fine >= 10 ? 3 : 2) : 0);
+    if (!out || cap < 1 || !lbr_valid(r) || cap < need) {
         if (out && cap > 0) out[0] = 0;
         return 0;
     }
@@ -224,9 +256,14 @@ int lbr_build_text(const lbr_roster *r, char *out, int cap)
             out[k++] = (char)('0' + r->b[i].vtype / 10);
             out[k++] = (char)('0' + r->b[i].vtype % 10);
             out[k++] = (char)('0' + r->b[i].preset);
-            continue;
+        } else {
+            out[k++] = r->b[i].vt == LBR_VT_RANDOM ? 'r' : (char)('0' + r->b[i].vt);
         }
-        out[k++] = r->b[i].vt == LBR_VT_RANDOM ? 'r' : (char)('0' + r->b[i].vt);
+        if (r->b[i].fine) { /* W738 */
+            out[k++] = '+';
+            if (r->b[i].fine >= 10) out[k++] = (char)('0' + r->b[i].fine / 10);
+            out[k++] = (char)('0' + r->b[i].fine % 10);
+        }
     }
     out[k] = 0;
     return 1;
@@ -240,13 +277,15 @@ void lbr_init(lbr_t *t, uint32_t nonce)
 
 int lbr_build(uint8_t *b, int cap, uint32_t nonce, unsigned flags, const lbr_roster *r)
 {
-    int i, v2;
+    int i, v2, v3, len;
     if (!b || !nonce || !lbr_valid(r)) return 0;
-    v2 = has_single(r); /* W705: v2 nur mit Einzel-VT */
-    if (cap < (v2 ? LBR_PKT_LEN2 : LBR_PKT_LEN)) return 0;
-    memset(b, 0, v2 ? LBR_PKT_LEN2 : LBR_PKT_LEN);
+    v3 = has_fine(r);             /* W738: v3 nur mit Feinstaerke */
+    v2 = v3 || has_single(r);     /* W705: v2 nur mit Einzel-VT */
+    len = v3 ? LBR_PKT_LEN3 : v2 ? LBR_PKT_LEN2 : LBR_PKT_LEN;
+    if (cap < len) return 0;
+    memset(b, 0, len);
     memcpy(b, "SBBT", 4);
-    b[4] = (uint8_t)(v2 ? 2 : 1);
+    b[4] = (uint8_t)(v3 ? 3 : v2 ? 2 : 1);
     b[5] = (uint8_t)r->n;
     b[6] = (uint8_t)(flags & (LBR_FL_MISSION | LBR_FL_READY));
     wr32(b + 8, nonce);
@@ -254,28 +293,31 @@ int lbr_build(uint8_t *b, int cap, uint32_t nonce, unsigned flags, const lbr_ros
     for (i = 0; i < r->n; i++) {
         b[16 + i] = bot_byte(&r->b[i]);
         if (v2) b[LBR_PKT_LEN + i] = bot_ext(&r->b[i]);
+        if (v3) b[LBR_PKT_LEN2 + i] = r->b[i].fine;
     }
-    return v2 ? LBR_PKT_LEN2 : LBR_PKT_LEN;
+    return len;
 }
 
 int lbr_parse(const uint8_t *b, int len, lbr_pkt *o)
 {
-    int i, n, v2;
+    int i, n, v2, v3 = 0;
     lbr_pkt k;
     if (!b || memcmp(b, "SBBT", 4) != 0) return 0;
     if (len == LBR_PKT_LEN && b[4] == 1) v2 = 0;
     else if (len == LBR_PKT_LEN2 && b[4] == 2) v2 = 1; /* W705 */
+    else if (len == LBR_PKT_LEN3 && b[4] == 3) v2 = v3 = 1; /* W738 */
     else return 0;
     n = b[5];
     if (n > LBR_MAX || (b[6] & ~(LBR_FL_MISSION | LBR_FL_READY)) || b[7] || !rd32(b + 8) || b[25] || b[26] || b[27]) return 0;
     if (!n && rd32(b + 12)) return 0; /* ohne Bots kein Seed */
     memset(&k, 0, sizeof k);
     for (i = 0; i < LBR_MAX; i++) {
-        uint8_t v = b[16 + i], e = v2 ? b[LBR_PKT_LEN + i] : 0u;
+        uint8_t v = b[16 + i], e = v2 ? b[LBR_PKT_LEN + i] : 0u, fn = v3 ? b[LBR_PKT_LEN2 + i] : 0u;
         if (i >= n) {
-            if (v || e) return 0; /* ungenutzte Eintraege 0 */
+            if (v || e || fn) return 0; /* ungenutzte Eintraege 0 */
             continue;
         }
+        k.r.b[i].fine = fn; /* W738: geprueft in bot_ok (<= 99, Godlike 0) */
         if (v & (v2 ? 0xC0u : 0xE0u)) return 0;
         k.r.b[i].side = (uint8_t)(v & 1u);
         k.r.b[i].vt = (uint8_t)((v >> 1) & 3u);
@@ -291,6 +333,7 @@ int lbr_parse(const uint8_t *b, int len, lbr_pkt *o)
         if (!bot_ok(&k.r.b[i])) return 0; /* Staerke 3, Typ nicht spielbar, Preset ausserhalb ungueltig */
     }
     k.r.n = n;
+    if (v3 && !has_fine(&k.r)) return 0; /* W738: v3 nur mit Feinstaerke (kanonische Form, wie lbr_build) */
     k.r.seed = rd32(b + 12);
     k.in_mission = (b[6] & LBR_FL_MISSION) ? 1 : 0;
     k.ready = (b[6] & LBR_FL_READY) ? 1 : 0;
@@ -432,7 +475,10 @@ void lbr_cycle(lbr_bot *b, int f, int dir)
         b->vt = (uint8_t)(b->vt == LBR_VT_SINGLE ? (d > 0 ? LBR_VT_RANDOM : LBR_VT_GEN3) : (b->vt + 4 + d) % 4);
         b->vtype = b->preset = 0;
         break;
-    case LBR_F_SKILL: b->skill = (uint8_t)((b->skill + LBR_SK_N + d) % LBR_SK_N); break; /* Rekrut, Veteran, Ass, Godlike (W691) */
+    case LBR_F_SKILL: /* Rekrut, Veteran, Ass, Godlike (W691); W738: Menue waehlt genau die Stufe */
+        b->skill = (uint8_t)((b->skill + LBR_SK_N + d) % LBR_SK_N);
+        b->fine = 0;
+        break;
     case LBR_F_ONE: { /* W705: aus, VT 1..31 (Reihenfolge lbl_order_vt), umlaufend */
         int i = b->vt == LBR_VT_SINGLE ? lbl_order_index(b->vtype) : -1, j;
         if (i < 0 && b->vt >= LBR_VT_GEN1 && b->vt <= LBR_VT_GEN3) { /* Einstieg bei der gewaehlten Generation */

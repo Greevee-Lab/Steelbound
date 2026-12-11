@@ -97,6 +97,7 @@ void bot_ammo_reload(bot_ctx *c, bot_cmd *out)
         if (r < s->prev_rounds[k]) {
             const bot_weapon_caps *wc = &c->m->wcaps[own->slot[k].weapon];
             if (k < 3) s->ctr.shots_main++; else s->ctr.shots_sub++;
+            bot_wsel_shot(c, k); /* W815 Zaehler: Schuss nach Messtabelle (ohne Chance, Band) */
             if (wc->needs_scope || wc->indirect) s->snipe_shots++;
             if (wc->guided) { s->ctr.missiles_spent++; s->expensive_ticks = (int)c->tick + (int)(20.0 * bot_t_flight(wc, c->tdist)); }
         }

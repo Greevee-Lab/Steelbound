@@ -914,6 +914,8 @@ int loc_live_install(loctun *tun)
         }
     }
     s_tun = tun;
+    if (tun && g_cfg.loc_camp) /* W790 CAMP-AVAILABLE: Pilotenzahlen dieser Kampagne im Widget/beim Hosten */
+        loctun_avail_campaign(tun, loccamp_campaign_id(g_cfg.loc_camp_id, NULL));
     for (i = 0; i < n; i++) {
         uint8_t *p = (uint8_t *)(uintptr_t)k_live[i].va;
         intptr_t rel = (uint8_t *)k_live[i].handler - (p + 5);

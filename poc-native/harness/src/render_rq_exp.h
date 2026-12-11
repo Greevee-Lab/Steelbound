@@ -36,6 +36,12 @@ static __inline unsigned rq_exp_fill(unsigned char *X, const unsigned char *P, u
             else { RQ_EXP_CP(0); RQ_EXP_CP(i - 1); RQ_EXP_CP(i); }
         }
         break;
+    case 16: /* W747: TRISTRIP mit Umlaufrichtung (ungerade Dreiecke 1-0-2 wie die Hardware) -> Liste */
+        for (i = 2; i < n && e + 3u <= cap; i++) {
+            if ((i - 2u) & 1u) { RQ_EXP_CP(i - 1); RQ_EXP_CP(i - 2); RQ_EXP_CP(i); }
+            else { RQ_EXP_CP(i - 2); RQ_EXP_CP(i - 1); RQ_EXP_CP(i); }
+        }
+        break;
     case 8: /* QUADLIST -> Liste */
         for (i = 0; i + 3 < n && e + 6u <= cap; i += 4) {
             RQ_EXP_CP(i); RQ_EXP_CP(i + 1); RQ_EXP_CP(i + 2); RQ_EXP_CP(i); RQ_EXP_CP(i + 2); RQ_EXP_CP(i + 3);

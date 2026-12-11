@@ -259,7 +259,7 @@ void dg_relabel(void)
     ui_settext(ctl(ID_DG_PKG), LT("gui.dg_pkg"));
     ui_settext(ctl(ID_DG_REPORTS), LT("gui.dg_reports"));
     if (ctl(ID_DG_SEND)) { /* W713: mit Zustimmung ist der Bericht schon vorgemerkt */
-        ui_settext(ctl(ID_DG_SEND), LT(nrq_consent() ? "gui.dg_send_queued" : "gui.dg_send"));
+        ui_settext(ctl(ID_DG_SEND), LT(!nrq_consent() ? "gui.dg_send" : nrq_flush_sent() ? "gui.dg_send_sent" : "gui.dg_send_queued"));
     }
     if (ctl(ID_DG_PKG2)) { ui_settext(ctl(ID_DG_PKG2), LT("gui.dg_pkg_short")); }
 }
@@ -373,8 +373,8 @@ static int dg_on_command(int id)
         dg_package(1);
         return 1;
     case ID_DG_SEND: /* W713: mit Zustimmung schon vorgemerkt; sonst dieselbe Frage wie beim Erststart (ein Klick) */
-        if (nrq_consent()) {
-            set_status_k(LT("gui.dg_send_done"), 1);
+        if (nrq_consent()) { /* W757: schon gesendet (Konto-Dienst) bzw. vorgemerkt bis steelnet erreichbar */
+            set_status_k(LT(nrq_flush_sent() ? "gui.dg_send_sent_done" : "gui.dg_send_done"), 1);
         } else {
             set_status_k(LT("gui.dg_send_ask"), 1);
             nrq_ask_now();

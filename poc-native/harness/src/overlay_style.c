@@ -91,6 +91,15 @@ int ovs_layout_get(ovs_slot id, unsigned r[4])
     return 1;
 }
 
+int ovs_layout_list(ovs_slot self, unsigned (*r)[4], int max)
+{
+    int i, n = 0;
+    lay_sync();
+    for (i = 0; i < OVS_SLOT_N && n < max; i++)
+        if (i != (int)self && s_lay_on[i]) memcpy(r[n++], s_lay_r[i], sizeof s_lay_r[i]);
+    return n;
+}
+
 int ovs_layout_hits(ovs_slot self, unsigned x, unsigned y, unsigned w, unsigned h)
 {
     int i;

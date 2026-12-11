@@ -648,6 +648,60 @@ static int ip_rest(const ip_list_t *A, const ip_list_t *B, const ip_op_t *a, con
     icm_rest((const float (*)[4])c0, (const float (*)[4])c1, D, r);
     return 1;
 }
+/* W744 (#219): Vertex-Lerp neuer Eingangsdaten (a -> o, Vertex k <-> k) nur, wenn JEDER Vertex in beiden Ticks derselbe Weltpunkt
+ * ist (icm_raw_all_same, Regel W623 fuer alle Vertices statt der 4 Bezuege). Ohne Kamera-Schritt prueft W623 nicht (Ergebnis 1,
+ * wie bisher); fehlen die Objekt-Lagen eines der beiden Draws (ip_vpos nicht gewachsen) oder passt die Vertexzahl nicht, ist die
+ * Zuordnung nicht belegt (0 = halten). Zaehler und Kosten: Zeile INTERP cam8. */
+volatile LONG ic_st_rawfull[3]; /* geprueft, gehalten, Vertices */
+volatile LONG ic_st_p2rest[4]; /* W764 (Zeile INTERP p2welt764) */
+volatile LONG64 ic_st_rawfull_q;
+static int ip_raw_same(const ip_list_t *A, const ip_list_t *B, const ip_op_t *a, const ip_op_t *o)
+{
+    const int ai = (int)(A - g_ipl), bi = (int)(B - g_ipl);
+    double D[16];
+    LONGLONG q0;
+    int ok;
+    if (!ic_op_step(A, B, o, D)) { return 1; }
+    InterlockedIncrement(&ic_st_rawfull[0]);
+    if (a->nsv != o->nsv || !ip_vpos[ai] || !ip_vpos[bi] || a->vstart + a->nsv > ip_vposcap[ai] ||
+        o->vstart + o->nsv > ip_vposcap[bi]) {
+        InterlockedIncrement(&ic_st_rawfull[1]);
+        return 0;
+    }
+    q0 = ip_now();
+    ok = icm_raw_all_same((const float (*)[4])ip_vpos[ai] + a->vstart, a->mvp, (const float (*)[4])ip_vpos[bi] + o->vstart, o->mvp,
+                          o->nsv, D);
+    InterlockedExchangeAdd64(&ic_st_rawfull_q, ip_now() - q0);
+    InterlockedExchangeAdd(&ic_st_rawfull[2], (LONG)o->nsv);
+    if (!ok) {
+        static LONG nlog, nblk;
+        InterlockedIncrement(&ic_st_rawfull[1]);
+        if (B->serial / 600u != (unsigned)nblk) { nblk = (LONG)(B->serial / 600u); nlog = 0; }
+        if (InterlockedIncrement(&nlog) <= (g_cfg.interp_diag >= 1 ? 2000 : 6)) { /* wie INTERP auge: Draw im F11-Log benennen */
+            const float (*P0)[4] = (const float (*)[4])ip_vpos[ai] + a->vstart, (*P1)[4] = (const float (*)[4])ip_vpos[bi] + o->vstart;
+            unsigned k, nd = 0, nw = 0, kw = 0;
+            double ew = -1.0, xw = 0.0, yw = 0.0;
+            for (k = 0; k < o->nsv; k++) { /* nur fuer die Zeile: Vertices an anderem Weltpunkt (davon w-Wechsel), groesster Restweg */
+                double c[4], c1[4], d[4], e;
+                int j;
+                for (j = 0; j < 4; j++) {
+                    c[j] = P0[k][0] * a->mvp[j] + P0[k][1] * a->mvp[4 + j] + P0[k][2] * a->mvp[8 + j] + P0[k][3] * a->mvp[12 + j];
+                    c1[j] = P1[k][0] * o->mvp[j] + P1[k][1] * o->mvp[4 + j] + P1[k][2] * o->mvp[8 + j] + P1[k][3] * o->mvp[12 + j];
+                }
+                for (j = 0; j < 4; j++) { d[j] = c[0] * D[j] + c[1] * D[4 + j] + c[2] * D[8 + j] + c[3] * D[12 + j]; }
+                if (icm_raw_point_same(d, c1)) { continue; }
+                nd++;
+                if (!(d[3] > 1e-6 && c1[3] > 1e-6)) { nw++; continue; }
+                e = fabs(d[0] / d[3] - c1[0] / c1[3]) + fabs(d[1] / d[3] - c1[1] / c1[3]);
+                if (e > ew) { ew = e; kw = k; xw = c1[0] / c1[3]; yw = c1[1] / c1[3]; }
+            }
+            HLOG_I("INTERP raw744: f=%u i=%u n=%u/%u law=%u tex=%X anders=%u (w-Wechsel %u) Vertex %u Restweg %.3g NDC bei ndc_tick=%.2f,%.2f "
+                   "(Vertex-Lerp neuer Eingangsdaten -> gehalten)", B->frame, (unsigned)(o - B->ops), o->nv, o->nsv, o->law, o->has_tex,
+                   nd, nw, kw, ew, xw, yw);
+        }
+    }
+    return ok;
+}
 /* W675 (#180): gehaltener Draw o (mit oder ohne Partner), dessen Weltlage mit der Kamera des Vorticks Bezugs-Vertices vor das
  * Auge ruecken wuerde, die Tick-Bild und Partner hinter dem Auge zeigen (Regel icm_hold_reveals). 1 = im Kameraraum halten. */
 static int ip_eye_hold(const ip_list_t *A, const ip_list_t *B, const ip_op_t *o)
@@ -779,6 +833,7 @@ int ip_match(ip_list_t *A, ip_list_t *B, int log)
         for (i = 0; i < B->nops; i++) { B->ops[i].match = -1; B->ops[i].why = IP_W_NONE; }
         if (!ip_bhash_build(B)) { return 0; }
     }
+    ip_proj_reserve(A, B); /* W762 (#241): Geschoss-Draws ueber die Geschossliste des Spiels, vor der Bild-Zuordnung */
     for (i = 0; i < B->nops; i++) {
         ip_op_t *o = &B->ops[i];
         int found = -1, sigonly = -1, iwbest = -1;
@@ -816,6 +871,17 @@ int ip_match(ip_list_t *A, ip_list_t *B, int log)
             continue;
         }
         nworld++;
+        if (o->pjm >= 0) { /* W762 (#241): Partner ueber das Geschoss des Spiels (ip_proj_reserve) - der Weg ist die Bewegung des Geschosses */
+            const ip_op_t *a = &A->ops[o->pjm];
+            o->match = o->pjm;
+            jp = (unsigned)o->pjm + 1u;
+            o->flag = 1;
+            nmatch++;
+            nlerp++;
+            if (a->rawhash == o->rawhash) { o->why = IP_W_LERP; }
+            else { o->why = IP_W_RAWLERP; nrawlerp++; }
+            continue;
+        }
         if (g_cfg.interp_inst) {
             int amb = 0;
             found = ip_pick_inst(A, B, i, &amb);
@@ -846,6 +912,7 @@ int ip_match(ip_list_t *A, ip_list_t *B, int log)
             int pl = ip_plausible(a, o, g_cfg.interp_maxjump * (fx ? 1.0f : 0.3f));
             icm_rest_t rs; /* W623/W628: Weltpunkt-Pruefung mit der Kamera dieses Draws (Welt oder Ziel, ic_op_step) */
             if (pl && !fx && ip_rest(A, B, a, o, &rs) && !icm_rest_same_points(&rs)) { pl = 0; InterlockedIncrement(&ic_st_rawhold); }
+            else if (pl && !fx && o->nsv > 4u && !ip_raw_same(A, B, a, o)) { pl = 0; } /* W744: dieselbe Regel fuer alle Vertices */
             if (pl && w448_eye_blind(a, o)) { pl = 0; st_w448_eye++; } /* W722: Stichprobe hinter dem Auge in beiden Ticks -> exakt (render_interp_eye.h) */
             if (pl) {
                 a->taken = 1;
@@ -985,8 +1052,12 @@ int ip_match(ip_list_t *A, ip_list_t *B, int log)
         }
         if (o->match >= 0 && (unsigned)o->match < A->nops && ip_rest(A, B, &A->ops[o->match], o, &rs)) {
             o->kfix = (unsigned char)icm_rest_kfix(&rs);
+            if (o->p2mv == 2u && (rs.ec >= 4.0 * rs.ew || rs.ew >= 4.0 * rs.ec) && rs.ec + rs.ew > 0.0) { /* W764: deutlich ruhiger */
+                InterlockedIncrement(&ic_st_p2rest[rs.ec < rs.ew ? 1 : 0]);
+            }
         }
         if (!o->kfix && ip_eye_hold(A, B, o)) { o->kfix = 2; }
+        if (o->p2mv == 2u && o->kfix) { InterlockedIncrement(&ic_st_p2rest[o->kfix == 1u ? 2 : 3]); } /* W764 */
     }
     for (i = 0; i < B->nops; i++) { /* W674 Glitch-Radar: gehaltener Draw mit Partner, der sich in der Welt bewegt -> Sprung am Tickwechsel */
         ip_op_t *o = &B->ops[i];
@@ -997,6 +1068,7 @@ int ip_match(ip_list_t *A, ip_list_t *B, int log)
             o->jmp = (unsigned char)(rs.w_ok && rs.ndc_wv > ICM_JUMP_NDC); /* nur im Bild sichtbare Bezugspunkte */
         }
     }
+    ip_proj_note(A, B); /* DIAG(W762) loc_proj_diag */
     if (g_cfg.interp_eyediag > 0) { /* DIAG(W237): Zuordnungs-Ergebnis der Welt-Draws (cls=1) */
         for (i = 0; i < B->nops; i++) {
             const ip_op_t *o = &B->ops[i];

@@ -45,6 +45,17 @@ int loc_net_hud_read(loc_net_hud *o);
  * o->p[i] (UTF-8, leer ohne Treffpunkt). 0 = kein eigener Transport (keine Zuordnung moeglich). */
 struct lnw_in;
 int loc_net_warn_sample(struct lnw_in *o, char names[][24], int cap);
+/* W788 NET-PANEL-PILOTS: Eingabe der Netz-Uebersicht je Pilot (loc_netpilots.h): eigene Verbindungen (Weg, Grund, Werte,
+ * Aussetzer im Match, NAT-Klasse aus seiner Paar-Info), Wartezeit auf ihn im Fenster (aus loc_net_warn_sample), Match ja/nein
+ * und die gemeldeten Verbindungen der anderen untereinander. names[i]/relays[i] = Pilotname (UTF-8, leer ohne Treffpunkt)
+ * bzw. Relayname des aktiven Wegs ("" direkt) zu in->p[i]. Beliebiger Thread (Transport-Sperre, eigene Sperre), nur
+ * lesend. 0 = kein eigener Transport. */
+struct lnp_in;
+int loc_net_pilots_read(struct lnp_in *in, char names[][24], char relays[][24], int cap);
+/* W788: wen die W726-Regel gerade als "bremst das Match" meldet (loc_netwarn.c nach lnw_step, Spiel-Thread): Kennungen
+ * der Mitspieler, self = die eigene Verbindung. Dieselbe Zuordnung wie das Banner - das Panel rechnet sie nicht nach. */
+#include <stdint.h>
+void loc_net_pilots_slow(const uint32_t *ids, int n, int self);
 /* W440 LOC-LOBBY-MODES (loc_assist.h): wirksamer Spielmodus des laufenden Spiels (LAS_FREE in SB bzw. LoC ohne Netz,
  * LAS_SIM, LAS_ARCADE), src = Quelle (LAS_SRC_*). Logzeile LOCMODE bei jedem Wechsel. */
 int loc_net_assist_mode(int *src);

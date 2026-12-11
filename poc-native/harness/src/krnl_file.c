@@ -10,7 +10,7 @@
 #include "sb_rauto.h"     /* W254 REPLAY-LAUNCHER */
 #include "sb_diagcore.h"  /* W434: Ordner mit Platzhaltern */
 #include "sb_lang.h"      /* W434: Meldung (de/en) */
-#include "sb_origview.h"  /* W434: Einblendung */
+#include "notify.h"  /* W434: Einblendung; W787 NOTIFY */
 #include "music_box.h"    /* W601 BOOMBOX-OWN */
 #include "sb_stage.h"     /* W579 SB-ATMOS: stage_dir */
 #include "sb_discwait.h"  /* W714 DISC-WAIT */
@@ -658,7 +658,7 @@ static void ls_toast(int fail, const char *why)
     }
     if (wcsstr(fmt, L"%s")) _snwprintf_s(t2, 600, _TRUNCATE, fmt, pw, ww);
     else wcsncpy_s(t2, 600, fmt, _TRUNCATE);
-    sb_ov_toast_msg(t1, t2, fail ? 15000u : 12000u);
+    notify_post(fail ? NF_PROBLEM : NF_WARN, "save", t1, t2, fail ? 15000u : 12000u, 0); /* W787 */
 }
 
 /* Aufruf aus dem Kernel-Start (nach dem Anlegen von TDATA/UDATA, vor Z:), nur LoC-Profil.

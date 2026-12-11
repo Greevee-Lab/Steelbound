@@ -219,7 +219,13 @@ static void cli_usage(void)
            "  --dpi N                 mit --ui-shot/--bind-shot: DPI erzwingen\n"
            "  --sim-monitors LISTE    W309: simulierte Monitore fuer --ui-shot/Tests,\n"
            "                          z. B. 165 oder 60/144,165 (erster = Startmonitor,\n"
-           "                          /N = Hoechstrate)\n"
+           "                          /N = Hoechstrate; W745: 60@1024x768 = mit Aufloesung)\n"
+           "  --ui-font classic       W745: Schrift ohne Segoe UI Variable (wie Windows 10/\n"
+           "                          Server, z. B. CI-Runner) fuer --ui-shot/Tests\n"
+           "  --sim-work WxH          W745: Arbeitsflaeche fuer den Erststart (Fenster/randlos)\n"
+           "                          nachstellen, z. B. 1024x728 (CI-Runner)\n"
+           "  --sim-date JJJJ-MM-TT   W792: Datum fuer den Weihnachts-Skin (10.-24.12.) nachstellen\n"
+           "                          (Fenster, --ui-shot; sonst nutzen Shots nie das echte Datum)\n"
            "  --layout 0|a|b          W281 Entwurf: Layout (0 = heute, a = groesser,\n"
            "                          b = mehr Platz); sonst launcher_ui.cfg launcher_layout,\n"
            "                          Standard a/normal\n"
@@ -5321,6 +5327,43 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR cmd, int show)
         const char *sm = cli_value(argc, argv, "--sim-monitors");
         if (sm) { strncpy_s(o.sim_mon, sizeof o.sim_mon, sm, _TRUNCATE); }
     }
+    { /* W745: Schrift wie Windows 10/Server (ohne Segoe UI Variable) fuer Shots/Selbsttest nachstellen */
+        const char *uf = cli_value(argc, argv, "--ui-font");
+        if (uf) {
+            if (strcmp(uf, "classic") != 0) {
+                cli_console();
+                printf("FEHLER: --ui-font braucht classic.\n");
+                return 1;
+            }
+            o.font_classic = 1;
+        }
+    }
+    { /* W745: Arbeitsflaeche fuer den Erststart nachstellen (Fenster nur, wenn es passt; CI-Runner 1024x728) */
+        const char *sw = cli_value(argc, argv, "--sim-work");
+        if (sw) {
+            if (sscanf_s(sw, "%dx%d", &o.sim_work_w, &o.sim_work_h) != 2 || o.sim_work_w < 320 ||
+                o.sim_work_h < 200) {
+                cli_console();
+                printf("FEHLER: --sim-work braucht WxH (z. B. 1024x728).\n");
+                return 1;
+            }
+        }
+    }
+#if LCLI_DEV_TOOLS
+    { /* W792 LAUNCHER-XMAS: Datum des Weihnachts-Skins nachstellen (nur Test-Launcher, Belegbilder/Selbsttest) */
+        extern int g_xmas_sim;
+        const char *sd = cli_value(argc, argv, "--sim-date");
+        if (sd) {
+            int ymd = xmas_parse_date(sd);
+            if (!ymd) {
+                cli_console();
+                printf("FEHLER: --sim-date braucht JJJJ-MM-TT (z. B. 2026-12-15).\n");
+                return 1;
+            }
+            g_xmas_sim = ymd;
+        }
+    }
+#endif
     { /* W281 LAUNCHER-SIZE: Layout-Vorschau (Entwurf) - GUI und Shots */
         const char *lv = cli_value(argc, argv, "--layout");
         const char *sz = cli_value(argc, argv, "--ui-size");
@@ -5410,6 +5453,11 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR cmd, int show)
     } else if (cli_flag(argc, argv, "--selftest")) {
         cli_console();
 #if SB_LAUNCHER_SELFTEST
+        g_o_sim = o; /* W745: --dpi/--sim-monitors/--ui-font stellen eine andere Umgebung nach (z. B. CI-Runner) */
+        if (o.force_dpi || o.sim_mon[0] || o.font_classic || o.sim_work_w) {
+            printf("selftest: Umgebung nachgestellt: dpi %d, monitors '%s', work %dx%d, font %s\n", o.force_dpi,
+                   o.sim_mon, o.sim_work_w, o.sim_work_h, o.font_classic ? "classic" : "system");
+        }
         rc = cli_selftest(client_override);
 #else
         /* W532 AVFP: Der ausgelieferte Release-Launcher enthaelt den Selbsttest nicht (Testvektoren wie
@@ -5468,6 +5516,9 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR cmd, int show)
         rc = gui_intro_wav(cli_value(argc, argv, "--intro-wav"));
         printf("intro-wav: %s -> %s\n", rc ? "FEHLER" : "ok", cli_value(argc, argv, "--intro-wav"));
 #endif
+    } else if (cli_flag(argc, argv, "--lx-probe")) { /* W755 LINUX-SETUP: Assistent-Pruefung ohne Fenster (Linux-Bank) */
+        cli_console();
+        rc = gui_lx_probe_cli(cli_flag(argc, argv, "--lx-start"));
     } else if (cli_flag(argc, argv, "--diag-package")) { /* W279 DIAG-CRASH: Diagnosepaket ohne Fenster */
         cli_console();
         rc = gui_diag_package_cli(client_override);

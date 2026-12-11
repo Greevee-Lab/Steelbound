@@ -1,6 +1,7 @@
 /* W210: offscreen synthetic capture test, no game, window or desktop capture. */
 #include "render_int.h"
 #include "render_clip.h"
+#include "render_vabudget.h"
 #include <stdarg.h>
 #include <stdlib.h>
 #include <math.h>
@@ -12,9 +13,11 @@ volatile LONG g_sb_paused;
 int sb_ovl_open(void) { return 0; }
 long sb_render_device_reason(void) { return g_dev ? (long)ID3D11Device_GetDeviceRemovedReason(g_dev) : -1; } /* W516 */
 static unsigned t_new, t_rep, t_dup, t_back; static int t_seen; /* W551: Zeile "CLIP: Takt" */
+static unsigned t_thr; static long t_thr_hr = -1; /* W817: Zeile "CLIP: Kodierer-Threads" */
 void hlog_msg(int level, const char *fmt, ...) {
     char b[512]; va_list ap; (void)level; va_start(ap,fmt); vsnprintf(b,sizeof b,fmt,ap); va_end(ap); puts(b);
     if (sscanf_s(b,"CLIP: Takt neu=%u wiederholt=%u doppelt=%u rueck=%u",&t_new,&t_rep,&t_dup,&t_back)==4) t_seen=1;
+    if (sscanf_s(b,"CLIP: Kodierer-Threads %u (Parameter gesetzt, hr=0x%lX",&t_thr,(unsigned long *)&t_thr_hr)==2) {}
 }
 int main(int argc, char **argv)
 {
@@ -36,7 +39,19 @@ int main(int argc, char **argv)
     td.BindFlags=D3D11_BIND_RENDER_TARGET;
     if(FAILED(ID3D11Device_CreateTexture2D(g_dev,&td,NULL,&tex)) ||
        FAILED(ID3D11Device_CreateRenderTargetView(g_dev,(ID3D11Resource *)tex,NULL,&rtv))) return 2;
+    { /* W817 ISSUE-248: Clip nur mit Adressraum fuer Bedarf + Untergrenze (Regel an der Grenze, dann im Ablauf) */
+        const unsigned long long MB = 1024ull * 1024ull;
+        if (!sb_vab_clip_ok((SB_VAB_CLIP_MB + 768ull) * MB, 768u) || sb_vab_clip_ok((SB_VAB_CLIP_MB + 768ull) * MB - 1u, 768u) ||
+            !sb_vab_clip_ok(0, 0)) { puts("SELFTEST W817 FAIL Regel"); return 10; }
+#if defined(_M_IX86)
+        g_cfg.ip_va_floor_mb = 4095; /* 32-Bit: nie genug frei -> kein Clip, Grund lowmem, nichts aktiv */
+        if (sb_clip_start(dir) || !sb_clip_lowmem() || sb_clip_active()) { puts("SELFTEST W817 FAIL Sperre"); return 11; }
+#endif
+        g_cfg.ip_va_floor_mb = 768; /* Standard: Testprozess hat genug frei */
+        puts("SELFTEST W817 Adressraum-Regel Clip OK");
+    }
     if(!sb_clip_start(dir)) return 3;
+    if(sb_clip_lowmem()) return 12;
     if(sb_clip_start(dir)) return 5; /* no concurrent recording */
     start=GetTickCount64();
     QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&q0);
@@ -75,8 +90,10 @@ int main(int argc, char **argv)
     ID3D11RenderTargetView_Release(rtv); ID3D11Texture2D_Release(tex);
     ID3D11DeviceContext_Release(g_ctx); ID3D11Device_Release(g_dev);
     printf("SELFTEST takt seen=%d neu=%u wiederholt=%u doppelt=%u rueck=%u\n",t_seen,t_new,t_rep,t_dup,t_back);
+    printf("SELFTEST W817 Kodierer-Threads %u hr=0x%08lX\n",t_thr,(unsigned long)t_thr_hr);
     if (resize_test) return result==-1 && bytes==0 && !sb_clip_active() ? 0 : 7;
     if (!t_seen || t_dup || t_back) return 8; /* W551: je Fach hoechstens eine Aufnahme, nie ein Fach zurueck */
     if (cadence_test && t_new < 140) return 9; /* ~64-120 Bilder/s Quelle -> (fast) jedes der 150 Faecher frisch */
+    if (result == 1 && (t_thr != 2u || t_thr_hr != 0)) return 13; /* W817: MP4 nur mit gesetztem Thread-Parameter */
     return result>0 && bytes>0 && bytes<9500000 && w<=1280 && h<=720 && !sb_clip_active() ? 0 : 4;
 }

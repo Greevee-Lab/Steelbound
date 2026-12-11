@@ -164,8 +164,15 @@ static void run_w680_menu_cases(void)
         sn.pad.ry = (int16_t)(dir < 0 ? 32767 : -32768);
         imap_profile_apply(&b, &st, &pad, &sn);
         sv_pad = b.sight_y;
-        CHECK(sv_kb == sv_sbc, "W680 %s: Tastatur sight_y=%d == Original-Controller %d", dir < 0 ? "hoch" : "runter",
-              sv_kb, sv_sbc);
+        /* W754: Tastatur-Vollausschlag liest das Spiel symmetrisch als +-127 (Block o - 1); der Report hier (0x81/0x7F)
+         * liest sich als 126/-128 - gleiche Richtung, hoechstens 1 Stufe Abstand, beide weit ueber der Schwelle */
+        CHECK(abs(sbc_usb_axis_game(SBC_AX_SIGHT_Y, sv_kb) - sbc_usb_axis_game(SBC_AX_SIGHT_Y, sv_sbc)) <= 1 &&
+                  (sbc_usb_axis_game(SBC_AX_SIGHT_Y, sv_kb) > 0) == (sbc_usb_axis_game(SBC_AX_SIGHT_Y, sv_sbc) > 0),
+              "W680 %s: Tastatur sight_y=%d ~ Original-Controller %d (Spiel liest %d/%d)", dir < 0 ? "hoch" : "runter",
+              sv_kb, sv_sbc, sbc_usb_axis_game(SBC_AX_SIGHT_Y, sv_kb), sbc_usb_axis_game(SBC_AX_SIGHT_Y, sv_sbc));
+        CHECK(sbc_usb_axis_game(SBC_AX_SIGHT_Y, sv_kb) == (dir < 0 ? 127 : -127),
+              "W754 %s: Tastatur-Vollausschlag Sicht Y symmetrisch (Spiel liest %d)", dir < 0 ? "hoch" : "runter",
+              sbc_usb_axis_game(SBC_AX_SIGHT_Y, sv_kb));
         CHECK(dir < 0 ? sv_kb < -0x40 : sv_kb > 0x40, "W680 %s: ueber der Menue-Schwelle 0x40 (%d)",
               dir < 0 ? "hoch" : "runter", sv_kb);
         CHECK(dir < 0 ? sv_pad < -0x40 : sv_pad > 0x40, "W680 %s: Pad sight_y=%d gleiche Richtung ueber der Schwelle",
@@ -1454,7 +1461,7 @@ static void run_sbccal_cases(void)
           eff.ax[SBC_AX_SIGHT_Y].mid == 9, "sbccal: Mitte = Ruhe");
     r = st;
     sbc_usb_cal_apply(&eff, &r);
-    CHECK(r.rot_lever == 0 && r.sight_x == 0 && r.sight_y == 0 &&
+    CHECK(r.rot_lever == 0 && r.sight_x == 0 && r.sight_y == SBC_SIGHT_Y_REST &&
           r.pedal_m == 0, "sbccal: Ruhe -> neutral");
     r = st; r.rot_lever = 127; r.pedal_m = 255;
     sbc_usb_cal_apply(&eff, &r);
@@ -2326,6 +2333,7 @@ static void blk_neutral(imap_block_t *b)
     memset(b, 0, sizeof *b);
     b->aiming_x = 0x7F;
     b->aiming_y = 0x7F;
+    b->sight_y = (int8_t)IMAP_SIGHT_Y_REST; /* W754: Ruhe der Profil-Abbildung */
     b->gear = 8;
 }
 
@@ -2426,7 +2434,7 @@ static void run_simple_cases(const imap_profile_t *kb)
         /* Stufe 1, innerhalb des Rands: nichts */
         vy = vp = as = ap = 0.0f;
         AA_STEP(1, 0x80 + 19, 0x7F); /* Arm -0,285 rad < Rand 0,30 */
-        CHECK(r == 0 && b.sight_x == 0 && b.sight_y == 0, "assist1: innerhalb des Rands -> Sicht unberuehrt (r=%d sx=%d sy=%d)",
+        CHECK(r == 0 && b.sight_x == 0 && b.sight_y == IMAP_SIGHT_Y_REST, "assist1: innerhalb des Rands -> Sicht unberuehrt (r=%d sx=%d sy=%d)",
               r, (int)b.sight_x, (int)b.sight_y);
         /* Stufe 1, geglaetteter Arm (relative Maus, k 0,0625): Rand -> Sicht folgt */
         in.arm_kx = in.arm_ky = 0.0625f;
@@ -2496,7 +2504,7 @@ static void run_simple_cases(const imap_profile_t *kb)
         vy = vp = as = ap = 0.0f;
         for (n = 0; n < 40; n++) AA_STEP(2, 0x7F, 0x7F - 40);
         rel = ap + vp;
-        CHECK(fabsf(rel) <= tol && vp < -0.2f && b.sight_y == 0,
+        CHECK(fabsf(rel) <= tol && vp < -0.2f && b.sight_y == IMAP_SIGHT_Y_REST,
               "assist2: Nick folgt dem Arm (Arm %.3f Sicht %.3f, Ruhe sy=%d)", ap, vp, (int)b.sight_y);
         for (n = 0; n < 80; n++) AA_STEP(2, 0x7F, 0x00); /* 127 Stufen = 0,78 rad > 0,611 */
         CHECK(fabsf(vp + in.pit_max) < 1e-4f && ap + vp > 0.1f,
@@ -2506,7 +2514,7 @@ static void run_simple_cases(const imap_profile_t *kb)
         /* Nick, Stufe 1 innerhalb des Rands: sight_y unberuehrt */
         vp = ap = 0.0f;
         AA_STEP(1, 0x7F, 0x7F - 20);
-        CHECK(b.sight_y == 0 && !(r & 2), "assist1: Nick innerhalb Rand unberuehrt (sy=%d)", (int)b.sight_y);
+        CHECK(b.sight_y == IMAP_SIGHT_Y_REST && !(r & 2), "assist1: Nick innerhalb Rand unberuehrt (sy=%d)", (int)b.sight_y);
         /* eigene Sicht-Eingabe (Pfeile/Stick) gewinnt je Achse */
         blk_neutral(&b);
         b.aiming_x = 0xFF;
@@ -3833,6 +3841,70 @@ static void run_botmenu_cases(const imap_profile_t *kb, const imap_profile_t *xb
     }
 }
 
+/* ---- Teil 26c: W756 GRAIN-GIF (#228) - Aktion grain_gif (Korn-GIF, Standard ohne Belegung, Tasten + Pad-Kante) ---- */
+static void run_graingif_cases(const imap_profile_t *kb, const imap_profile_t *xbox)
+{
+    imap_profile_t p, q;
+    imap_state_t st;
+    int vks[4], mods[4], n;
+    printf("Teil 26c: W756 Aktion grain_gif\n");
+    CHECK(kb->grain_gif.n == 0 && xbox->grain_gif.n == 0, "grain_gif: Standard-Profile ohne Belegung");
+    CHECK(imap_profile_parse("pause = KEY:PAUSE\n", "alt", &p) == 0 && p.grain_gif.n == 0 &&
+          imap_bind_key_combos(&p.grain_gif, vks, mods, 4) == 0, "grain_gif: Profil ohne Zeile -> aus (keine Fenster-Taste)");
+    CHECK(imap_profile_parse("grain_gif =\n", "t", &p) == 0 && p.grain_gif.n == 0, "grain_gif: leere Zeile = aus");
+    CHECK(imap_profile_parse("grain_gif = KEY:F9\n", "t", &p) == 0 && (n = imap_bind_key_combos(&p.grain_gif, vks, mods, 4)) == 1 &&
+          vks[0] == VK_F9 && mods[0] == 0, "grain_gif: F9 -> Fenster-Taste ohne Zusatz");
+    CHECK(imap_profile_parse("grain_gif = KEY:CTRL+KEY:G\n", "t", &p) == 0 &&
+          (n = imap_bind_key_combos(&p.grain_gif, vks, mods, 4)) == 1 && vks[0] == 'G' && mods[0] == 2,
+          "grain_gif: Strg+G -> Fenster-Taste mit Zusatz");
+    CHECK(imap_profile_parse("grain_gif = KEY:F9\ngrain_gif = KEY:G\n", "t", &p) == 0 && p.grain_gif.n == 1 &&
+          p.grain_gif.alt[0].a.code == 'G', "grain_gif: letzte Zeile gewinnt");
+    CHECK(imap_profile_parse("grain_gif = KEY:F9\ngrain_gif =\n", "t", &p) == 0 && p.grain_gif.n == 0,
+          "grain_gif: spaetere leere Zeile schaltet aus");
+    CHECK(imap_profile_parse("grain_gif = KEY:F9, KEY:G\n", "t", &p) == 0 && p.grain_gif.n == 2 && p.pause.n == 0 &&
+          p.quick_shot.n == 1 && p.quick_shot.alt[0].a.code == VK_F12, "grain_gif: zwei Tasten, andere Aktionen unberuehrt");
+    CHECK(imap_profile_parse("grain_gif = KEY:F9\n", "t", &p) == 0 && imap_profile_parse("grain_gif = KEY:F8\n", "t", &q) == 0 &&
+          imap_profile_equal(&p, &q) != 0, "grain_gif: Belegung geht in den Profilvergleich ein");
+    CHECK(imap_profile_parse("grain_gif = KEY:F9\n", "t", &p) == 0 && imap_profile_parse("pause = KEY:PAUSE\n", "t", &q) == 0 &&
+          imap_profile_equal(&p, &q) != 0, "grain_gif: belegt vs. aus unterscheidbar");
+    { /* Pad-Belegung: Flanke, Halten still; unbelegt -> nie (Tasten wertet das Fenster aus, sb_overlay.c) */
+        cfgvar_t c = { 1, 0, 0, 0, 4, 0, 0 };
+        imap_snap_t s;
+        imap_state_init(&st);
+        set_keys(NULL, 0);
+        make_snap(&s, 1, &c);
+        s.pad.buttons = IMAP_PAD_Y | IMAP_PAD_BACK;
+        s.pad_present = 1;
+        CHECK(imap_action_grain_gif(kb, &st, &s) == 0, "grain_gif: unbelegt -> 0");
+        CHECK(imap_profile_parse("grain_gif = PAD:BACK+PAD:X\n", "t", &p) == 0, "grain_gif: Pad-Akkord parsen");
+        imap_state_init(&st);
+        make_snap(&s, 2, &c);
+        s.pad.buttons = 0;
+        s.pad_present = 1;
+        CHECK(imap_action_grain_gif(&p, &st, &s) == 0, "grain_gif: Ruhe -> 0 (Start-Sperre W423 geloest)");
+        make_snap(&s, 3, &c);
+        s.pad.buttons = IMAP_PAD_X;
+        s.pad_present = 1;
+        CHECK(imap_action_grain_gif(&p, &st, &s) == 0, "grain_gif: X allein -> 0");
+        make_snap(&s, 4, &c);
+        s.pad.buttons = IMAP_PAD_X | IMAP_PAD_BACK;
+        s.pad_present = 1;
+        CHECK(imap_action_grain_gif(&p, &st, &s) == 1, "grain_gif: BACK+X -> Flanke");
+        make_snap(&s, 5, &c);
+        s.pad.buttons = IMAP_PAD_X | IMAP_PAD_BACK;
+        s.pad_present = 1;
+        CHECK(imap_action_grain_gif(&p, &st, &s) == 0, "grain_gif: halten -> 0");
+        make_snap(&s, 6, &c);
+        s.pad.buttons = 0;
+        s.pad_present = 1;
+        (void)imap_action_grain_gif(&p, &st, &s);
+        make_snap(&s, 7, &c);
+        s.pad.buttons = IMAP_PAD_X | IMAP_PAD_BACK;
+        s.pad_present = 1;
+        CHECK(imap_action_grain_gif(&p, &st, &s) == 1, "grain_gif: erneut druecken -> Flanke");
+    }
+}
+
 /* ---- Teil 24: W312 JOY-CALIB - simulierte DirectInput-Objektlisten ----
  * Wingman Force 3D (Tester: Schub geht, Stick X/Y nicht), Hori PS4-Modus,
  * Standard-HOTAS. Format-Entscheidung (Standard vs. eigenes Format je
@@ -4398,6 +4470,296 @@ static void run_w634_profile_preview_cases(const imap_profile_t *kb, const imap_
     printf("Teil 38: %d Profil-Vorschauen, %d Abweichungen, %d Polls mit Aenderung\n", nprev, nbad, nchg);
 }
 
+/* Teil 39 (W749 SBC-DEADZONE, #235): Totzone der federnden SBC-Achsen und spielneutrale Mitte von Sicht Y.
+ * Spiel-Lesart (SB-Mapper 0x4A141, LoC FUN_0001AC70): Sicht X = High-Byte, Sicht Y = (0xFFFF - Wort) >> 8 = ~High-Byte.
+ * Missions-Totzone (SB 0x4A3E8, LoC FUN_0001B0A0): |Out| < 25,6 -> 0. Der LoC-Replay-Viewer (FUN_0002CFB0) addiert die
+ * Live-Bank je Bild OHNE diese Totzone: Gier += Out_x * k, Nick += Out_y * k. */
+static int w749_out_x(int8_t sx) { return sx; }
+static int w749_out_y(int8_t sy)
+{
+    unsigned w = ((unsigned)(uint8_t)sy) << 8; /* Block: Low-Byte 0, High-Byte = sight_y */
+    return (int)(int8_t)(uint8_t)((0xFFFFu - w) >> 8);
+}
+/* Alte Abbildung (W128, Mitte 0, Totzone 6, Raender nominal) als Referenz. */
+static int w749_lerp(int v, int fl, int fh, int tl, int th)
+{
+    if (v <= fl) return tl;
+    if (v >= fh) return th;
+    return tl + ((v - fl) * (th - tl) + (fh - fl) / 2) / (fh - fl);
+}
+static int w749_old_map(int v)
+{
+    if (v >= -6 && v <= 6) return 0;
+    return v > 0 ? w749_lerp(v, 6, 127, 0, 127) : w749_lerp(v, -128, -6, -128, 0);
+}
+static int w749_mission(int out) { return (out < 0 ? -out : out) < 26 ? 0 : out; } /* |Out| <= 25,6 -> 0 */
+
+/* Viewer-Integration ueber n Bilder mit Ruhe r (x/y) und Zittern +-jit (deterministisch): Summe der Out-Werte. */
+static void w749_viewer(const sbc_cal_t *cal, int rx, int ry, int jit, int n, long *sx, long *sy)
+{
+    int i;
+    *sx = 0;
+    *sy = 0;
+    for (i = 0; i < n; i++) {
+        sbc_state_t st;
+        int d = jit ? ((i * 7) % (2 * jit + 1)) - jit : 0;
+        memset(&st, 0, sizeof st);
+        st.aiming_x = 0x80; st.aiming_y = 0x80; st.gear = 8;
+        st.sight_x = (int8_t)(rx + d);
+        st.sight_y = (int8_t)(ry - d);
+        sbc_usb_cal_apply(cal, &st);
+        *sx += w749_out_x(st.sight_x);
+        *sy += w749_out_y(st.sight_y);
+    }
+}
+
+static void run_w749_sbc_deadzone_cases(void)
+{
+    sbc_autocal_t ac;
+    sbc_cal_t cfg, eff;
+    sbc_state_t st;
+    long sx, sy;
+    int k, fin, v, maxd = 0, flips = 0, mn, md, mx;
+    printf("Teil 39: W749 SBC-Totzone / Sicht-Y-Mitte ...\n");
+    /* Spiel-Lesart: Mitte 0 ergibt Out -1, erst -1 ergibt 0. */
+    CHECK(w749_out_y(0) == -1 && w749_out_y(-1) == 0 && w749_out_y(127) == -128 && w749_out_y(-128) == 127,
+          "w749: Spiel liest Sicht Y als ~High-Byte (0 -> -1, -1 -> 0)");
+    for (v = -128, k = 0; v <= 127; v++) {
+        k += sbc_usb_axis_game(SBC_AX_SIGHT_Y, v) != w749_out_y((int8_t)v) || sbc_usb_axis_game(SBC_AX_SIGHT_X, v) != v;
+    }
+    CHECK(k == 0, "w749: sbc_usb_axis_game = Spiel-Lesart (%d Abweichungen)", k);
+    sbc_usb_axis_nominal(SBC_AX_SIGHT_Y, &mn, &md, &mx);
+    CHECK(mn == -128 && md == SBC_SIGHT_Y_REST && md == -1 && mx == 127, "w749: Nennmitte Sicht Y = -1 (spielneutral)");
+    sbc_usb_axis_nominal(SBC_AX_SIGHT_X, &mn, &md, &mx);
+    CHECK(md == 0, "w749: Nennmitte Sicht X = 0");
+    /* Auto-Kalibrierung mit Ruheversatz (Sicht +2/+3, Drehhebel -2): Ruhe -> spielneutral. */
+    memset(&ac, 0, sizeof ac);
+    memset(&cfg, 0, sizeof cfg);
+    memset(&st, 0, sizeof st);
+    st.aiming_x = 0x80; st.aiming_y = 0x80; st.gear = 8;
+    st.rot_lever = -2; st.sight_x = 2; st.sight_y = 3;
+    fin = 0;
+    for (k = 0; k < SBC_AC_WIN + 5 && !fin; k++) fin = sbc_usb_autocal_feed(&ac, &st);
+    CHECK(fin && ac.stable, "w749: Ruhefenster erfasst");
+    sbc_usb_autocal_build(&ac, &cfg, 6, 16, &eff);
+    w749_viewer(&eff, 2, 3, 3, 3600, &sx, &sy);
+    CHECK(sx == 0 && sy == 0, "w749: Replay-Viewer, Ruhe +2/+3 +-3 Zittern, 3600 Bilder: Gier/Nick-Summe %ld/%ld (soll 0)",
+          sx, sy);
+    /* Vorher (W128, Mitte 0): derselbe ruhende Stick lieferte 0 = Out -1 je Bild (Nick wandert, 1. Pruefung). */
+    /* Keine Ruhe erfasst (Hebel beim Start bewegt): Nennmitte + Totzone wirken trotzdem (Blech-Ruhe 0,0; +-5). */
+    memset(&ac, 0, sizeof ac);
+    ac.done = 1; ac.stable = 0;
+    sbc_usb_autocal_build(&ac, &cfg, 6, 16, &eff);
+    CHECK(eff.ax[SBC_AX_SIGHT_X].set && eff.ax[SBC_AX_SIGHT_Y].set && eff.ax[SBC_AX_ROT].set &&
+          eff.ax[SBC_AX_SIGHT_Y].mid == -1 && eff.ax[SBC_AX_SIGHT_Y].dead == 6 && !eff.ax[SBC_AX_PEDAL_M].set &&
+          !eff.ax[SBC_AX_AIM_X].set, "w749: ohne Ruhe: federnde Achsen Nennmitte + Totzone, Pedale/Zielhebel roh");
+    w749_viewer(&eff, 0, 0, 2, 3600, &sx, &sy);
+    CHECK(sx == 0 && sy == 0, "w749: ohne Ruhe, Blech-Ruhe 0,0 +-2: Summe %ld/%ld (soll 0)", sx, sy);
+    sbc_usb_autocal_build(NULL, &cfg, 6, 16, &eff);
+    w749_viewer(&eff, 3, -4, 1, 600, &sx, &sy);
+    CHECK(sx == 0 && sy == 0, "w749: vor dem Ruhefenster (NULL), Versatz +3/-4 +-1: Summe %ld/%ld (soll 0)", sx, sy);
+    /* Totzone 0 = aus (roh wie bisher). */
+    sbc_usb_autocal_build(NULL, &cfg, 0, 16, &eff);
+    CHECK(!eff.ax[SBC_AX_SIGHT_Y].set && !eff.ax[SBC_AX_ROT].set, "w749: sbc_axis_dead=0 -> keine Totzone");
+    /* Eigene Totzone je Achse (sbc_dead_sight_y) gewinnt ueber den Standard und gilt um die Ruhe. */
+    memset(&cfg, 0, sizeof cfg);
+    CHECK(sbc_usb_cal_set(&cfg, "sbc_dead_sight_y", "12") == 1, "w749: sbc_dead_sight_y=12 gelesen");
+    CHECK(cfg.ax[SBC_AX_SIGHT_Y].mid == -1, "w749: sbc_dead_ allein -> Mitte spielneutral");
+    memset(&ac, 0, sizeof ac);
+    memset(&st, 0, sizeof st);
+    st.aiming_x = 0x80; st.aiming_y = 0x80; st.gear = 8; st.sight_y = 9;
+    fin = 0;
+    for (k = 0; k < SBC_AC_WIN + 5 && !fin; k++) fin = sbc_usb_autocal_feed(&ac, &st);
+    sbc_usb_autocal_build(&ac, &cfg, 6, 16, &eff);
+    CHECK(eff.ax[SBC_AX_SIGHT_Y].mid == 9 && eff.ax[SBC_AX_SIGHT_Y].dead == 12 && eff.ax[SBC_AX_SIGHT_X].dead == 6,
+          "w749: eigene Totzone 12 um Ruhe 9, Sicht X Standard 6");
+    st.sight_y = 9 + 11;
+    sbc_usb_cal_apply(&eff, &st);
+    CHECK(st.sight_y == -1, "w749: Auslenkung innerhalb der eigenen Totzone -> neutral");
+    /* Mission unveraendert: gegen die alte Abbildung (W128, Mitte 0) hoechstens 1 Stufe Unterschied und dieselbe
+     * Entscheidung der Spiel-Totzone (0 oder nicht) bis auf die Grenzstufe. Ruhe 0, Totzone 6, Raender nominal. */
+    memset(&eff, 0, sizeof eff);
+    eff.ax[SBC_AX_SIGHT_Y].set = 1; eff.ax[SBC_AX_SIGHT_Y].lo = -128; eff.ax[SBC_AX_SIGHT_Y].mid = 0;
+    eff.ax[SBC_AX_SIGHT_Y].hi = 127; eff.ax[SBC_AX_SIGHT_Y].dead = 6;
+    for (v = -128; v <= 127; v++) {
+        sbc_state_t a;
+        int on, oo;
+        memset(&a, 0, sizeof a);
+        a.sight_y = (int8_t)v;
+        sbc_usb_cal_apply(&eff, &a); /* neu: Ziel-Mitte -1 */
+        on = w749_mission(w749_out_y(a.sight_y));
+        oo = w749_mission(w749_out_y((int8_t)w749_old_map(v)));
+        if ((on == 0) != (oo == 0)) flips++; /* Grenzstufe der Spiel-Totzone (0 gegen +-26) */
+        else if (abs(on - oo) > maxd) maxd = abs(on - oo);
+    }
+    CHECK(maxd <= 1 && flips <= 2, "w749: Mission gegen alt: max. %d Stufe(n), %d Grenzstufen (soll <= 1 / <= 2)", maxd,
+          flips);
+    /* Getrennt (W305): neutraler Stand liest das Spiel als 0. */
+    sbc_usb_neutral_hold(NULL, 0, &st);
+    CHECK(w749_out_x(st.sight_x) == 0 && w749_out_y(st.sight_y) == 0, "w749: Neutralstand -> Spiel liest Sicht 0/0");
+    printf("Teil 39: Mission gegen alt: max. %d Stufe, %d Grenzstufen; Viewer-Summen 0 (Ruhe, ohne Ruhe, vor Ruhe)\n",
+           maxd, flips);
+}
+
+/* Teil 40 (W754 VIEWY-CENTER, #235): Sicht-Y-Ruhe der Profil-Abbildung fuer ALLE Eingabearten spielneutral. Die
+ * Profil-Abbildung gibt den Offset o als o + IMAP_SIGHT_Y_REST aus, das Spiel liest ~Wert = -o. Ruhe von Tastatur,
+ * Maus (Sichtmodus), Gamepad und HOTAS (simulierter Joystick, Zittern innerhalb der Totzone) ergibt im LoC-Replay-
+ * Viewer (FUN_0002CFB0, Summe der Live-Werte ohne Totzone) Gier/Nick-Summe 0; vorher (Block o) sank der Nick je Bild
+ * um eine Stufe. Einsatz: Spiel-Totzone 25,6 wie bisher, hoechstens 1 Stufe / 2 Grenzstufen Abstand, symmetrisch. */
+static unsigned w754_rng(unsigned *s)
+{
+    *s = *s * 1103515245u + 12345u;
+    return (*s >> 16) & 0x7FFFu;
+}
+static int w754_jit(unsigned *s, int amp) /* -amp..amp, deterministisch */
+{
+    return (int)(w754_rng(s) % (unsigned)(2 * amp + 1)) - amp;
+}
+static void run_w754_sight_rest_cases(void)
+{
+    static const char kHotas[] = "[joystick]\n"
+                                 "joy0 = Fake HOTAS\n"
+                                 "sight_x = JOY0:RX:dz=0.08\n"
+                                 "sight_y = JOY0:RY:dz=0.08\n";
+    static const char *kind_name[4] = { "Tastatur", "Maus (Sicht)", "Gamepad", "HOTAS" };
+    imap_profile_t full, kbd, pad, hot;
+    imap_block_t b;
+    imap_state_t st;
+    imap_snap_t sn;
+    int kind, o, maxd = 0, flips = 0, asym = 0, prev_bad = 0, k;
+    unsigned seed = 754u, fr = 754000u;
+    printf("Teil 40: W754 Sicht-Y-Ruhe aller Eingabearten (LoC-Replay-Viewer) ...\n");
+    CHECK(IMAP_SIGHT_Y_REST == SBC_SIGHT_Y_REST && sbc_usb_axis_game(SBC_AX_SIGHT_Y, IMAP_SIGHT_Y_REST) == 0,
+          "w754: Block-Ruhe Sicht Y = Original-Controller-Mitte, Spiel liest 0");
+    CHECK(imap_profile_load("default_full", &full) == 0 && imap_profile_load("keyboard_default", &kbd) == 0 &&
+              imap_profile_load("xbox_pad_default", &pad) == 0 && imap_profile_parse(kHotas, "w754hotas", &hot) == 0,
+          "w754: Profile geladen (default_full, keyboard_default, xbox_pad_default, HOTAS-Test)");
+    CHECK(hot.axis[IMAP_AX_SIGHT_Y].pad[0].src == IMAP_SRC_JOY + 4 && hot.axis[IMAP_AX_SIGHT_X].pad[0].src == IMAP_SRC_JOY + 3,
+          "w754: HOTAS-Profil Sicht X/Y = JOY0:RX/RY");
+    set_keys(NULL, 0);
+    for (kind = 0; kind < 4; kind++) {
+        const imap_profile_t *p = kind == 0 ? &full : kind == 1 ? &kbd : kind == 2 ? &pad : &hot;
+        cfgvar_t c = { 1, kind == 1, kind == 1, 0, 4, 0, 0 };
+        long sx = 0, sy = 0, sy_old = 0;
+        int n;
+        imap_state_init(&st);
+        for (n = 0; n < 3600; n++) {
+            int pv[4];
+            make_snap(&sn, fr++, &c);
+            if (kind == 1) { /* Raw-Pfad ohne Bewegung (wie Teil 29), nie die echte Maus */
+                sn.mouse_live = 1;
+                sn.mouse_raw = 1;
+                sn.real_vk = w394_realvk;
+                sn.raw_dx = sn.raw_dy = 0;
+            }
+            if (kind == 2) {
+                sn.pad_present = 1;
+                sn.pad.lx = (int16_t)w754_jit(&seed, 2500); /* Totzone 0,12 = 3932 */
+                sn.pad.ly = (int16_t)w754_jit(&seed, 2500);
+                sn.pad.rx = (int16_t)w754_jit(&seed, 2500);
+                sn.pad.ry = (int16_t)w754_jit(&seed, 2500);
+            }
+            if (kind == 3) {
+                for (k = 0; k < IMAP_JOY_MAX; k++) {
+                    int i;
+                    for (i = 0; i < IJOY_POVS; i++) sn.joy[k].pov[i] = -1;
+                }
+                sn.joy_mask = 1u;
+                sn.joy[0].axis[3] = (int16_t)w754_jit(&seed, 2000); /* Totzone 0,08 = 2621 */
+                sn.joy[0].axis[4] = (int16_t)w754_jit(&seed, 2000);
+            }
+            imap_profile_axes_preview(p, &st, &sn, pv);
+            imap_profile_apply(&b, &st, p, &sn);
+            if (pv[2] != b.sight_x || pv[3] != b.sight_y) prev_bad++;
+            sx += w749_out_x(b.sight_x);
+            sy += w749_out_y(b.sight_y);
+            sy_old += w749_out_y((int8_t)(b.sight_y - IMAP_SIGHT_Y_REST)); /* bis W754: Block = o */
+        }
+        CHECK(sx == 0 && sy == 0, "w754: %s in Ruhe, 3600 Bilder: Viewer Gier/Nick-Summe %ld/%ld (soll 0, vorher Nick %ld)",
+              kind_name[kind], sx, sy, sy_old);
+        CHECK(sy_old == -3600, "w754: %s vorher (Block o): Nick-Summe %ld = eine Stufe je Bild nach unten", kind_name[kind],
+              sy_old);
+        printf("Teil 40: %-12s Ruhe: Viewer-Summe Gier/Nick %ld/%ld (vorher Nick %ld)\n", kind_name[kind], sx, sy, sy_old);
+    }
+    CHECK(prev_bad == 0, "w754: Vorschau (W634) = Poll fuer Sicht X/Y (%d Abweichungen)", prev_bad);
+    /* Vollausschlag je Eingabeart: Spiel liest +-127 symmetrisch */
+    {
+        int kv = VK_UP, g_up, g_dn, p_up, p_dn, h_up, h_dn;
+        cfgvar_t c = { 1, 0, 0, 0, 4, 0, 0 };
+        imap_state_init(&st);
+        make_snap(&sn, fr++, &c);
+        set_keys(&kv, 1);
+        imap_profile_apply(&b, &st, &full, &sn);
+        g_up = sbc_usb_axis_game(SBC_AX_SIGHT_Y, b.sight_y);
+        kv = VK_DOWN;
+        set_keys(&kv, 1);
+        make_snap(&sn, fr++, &c);
+        imap_profile_apply(&b, &st, &full, &sn);
+        g_dn = sbc_usb_axis_game(SBC_AX_SIGHT_Y, b.sight_y);
+        set_keys(NULL, 0);
+        imap_state_init(&st);
+        make_snap(&sn, fr++, &c);
+        sn.pad_present = 1;
+        sn.pad.ry = 32767; /* Profil inv=1: Stick hoch = Sicht hoch */
+        imap_profile_apply(&b, &st, &pad, &sn);
+        p_up = sbc_usb_axis_game(SBC_AX_SIGHT_Y, b.sight_y);
+        sn.pad.ry = -32768;
+        sn.frame = fr++;
+        imap_profile_apply(&b, &st, &pad, &sn);
+        p_dn = sbc_usb_axis_game(SBC_AX_SIGHT_Y, b.sight_y);
+        imap_state_init(&st);
+        joy_snap(&sn, fr++);
+        sn.joy_mask = 1u;
+        sn.joy[0].axis[4] = -32768;
+        imap_profile_apply(&b, &st, &hot, &sn);
+        h_up = sbc_usb_axis_game(SBC_AX_SIGHT_Y, b.sight_y);
+        sn.joy[0].axis[4] = 32767;
+        sn.frame = fr++;
+        imap_profile_apply(&b, &st, &hot, &sn);
+        h_dn = sbc_usb_axis_game(SBC_AX_SIGHT_Y, b.sight_y);
+        CHECK(g_up == 127 && g_dn == -127 && p_up == 127 && p_dn == -127 && h_up == 127 && h_dn == -127,
+              "w754: Vollausschlag symmetrisch (Spiel liest Tastatur %d/%d, Pad %d/%d, HOTAS %d/%d; soll +-127)", g_up,
+              g_dn, p_up, p_dn, h_up, h_dn);
+    }
+    /* Einsatz: Spiel-Totzone 25,6 ueber den ganzen Offsetbereich gegen bis W754 (Block o) */
+    for (o = -127; o <= 127; o++) {
+        int on = w749_mission(w749_out_y((int8_t)(o + IMAP_SIGHT_Y_REST)));
+        int oo = w749_mission(w749_out_y((int8_t)o));
+        int om = w749_mission(w749_out_y((int8_t)(-o + IMAP_SIGHT_Y_REST)));
+        if ((on == 0) != (oo == 0)) flips++;
+        else if (abs(on - oo) > maxd) maxd = abs(on - oo);
+        if (on != -om) asym++;
+    }
+    CHECK(maxd <= 1 && flips <= 2 && asym == 0,
+          "w754: Einsatz gegen alt: max. %d Stufe(n), %d Grenzstufen, %d unsymmetrisch (soll <= 1 / <= 2 / 0)", maxd, flips,
+          asym);
+    /* SBC-Arbitrierung (hooks_input sbc_merge, W128): Ruhe beider Seiten bleibt Ruhe, Hebel bzw. Tastatur gewinnt */
+    {
+        imap_arb_t a;
+        imap_arb_in_t in;
+        int out[IMAP_ARB_N];
+        memset(&a, 0, sizeof a);
+        memset(&in, 0, sizeof in);
+        in.idle[0] = in.idle[1] = 0x7F; in.idle[3] = IMAP_SIGHT_Y_REST;
+        in.cur[0] = in.cur[1] = 0x7F; in.cur[3] = IMAP_SIGHT_Y_REST;
+        in.sbc[0] = in.sbc[1] = 0x80; in.sbc[3] = SBC_SIGHT_Y_REST;
+        in.sbc_center[0] = in.sbc_center[1] = 0x80; in.sbc_center[3] = SBC_SIGHT_Y_REST;
+        in.dead = 6;
+        in.wake = 8.0f;
+        imap_arb_axes(&a, &in, out);
+        k = sbc_usb_axis_game(SBC_AX_SIGHT_Y, out[3]) == 0;
+        in.sbc[3] = 60;
+        imap_arb_axes(&a, &in, out);
+        k &= out[3] == 60;
+        in.sbc[3] = SBC_SIGHT_Y_REST;
+        in.cur[3] = -128;
+        imap_arb_axes(&a, &in, out);
+        k &= out[3] == -128;
+        CHECK(k, "w754: SBC-Arbitrierung: Ruhe+Ruhe -> Spiel 0, Hebel bzw. Tastatur gewinnt");
+    }
+    printf("Teil 40: Einsatz gegen alt max. %d Stufe, %d Grenzstufen, symmetrisch; Viewer-Summen 0\n", maxd, flips);
+}
+
 /* Teil 30 (W403 LAUNCHER-R1-POLISH): Eject (bi3) hat in beiden Standardprofilen Umschalt+Entf (Akkord gegen
  * Versehen; Strg waere das Pedal). Nur der Akkord loest Eject aus, Entf bzw. Umschalt allein nichts, das Pedal
  * schweigt; Gamepad BACK+Y bleibt. */
@@ -4583,7 +4945,7 @@ static void run_w396_center_cases(void)
           "W396: Mitte: s %d,%d a %d,%d", st.m_sx, st.m_sy, st.m_ax, st.m_ay);
     sn.raw_dx = sn.raw_dy = 0;
     kb_apply(&b, &st, &sn);
-    CHECK(b.sight_x == 0 && b.sight_y == 0, "W396: Sicht nach dem Zentrieren in Ruhe: %d,%d", b.sight_x, b.sight_y);
+    CHECK(b.sight_x == 0 && b.sight_y == IMAP_SIGHT_Y_REST, "W396: Sicht nach dem Zentrieren in Ruhe: %d,%d", b.sight_x, b.sight_y);
 }
 
 /* Teil 31: W431 DEFAULT-BINDINGS - default_full: jede Aktion hat eine Taste, keine Doppel-/Client-Tasten. */
@@ -5323,6 +5685,7 @@ int main(int argc, char **argv)
     run_w365_combo_cases(); /* Teil 25: W365 */
     run_nethud_cases(rc_kb == 0 ? &kb_file : &kb_in, rc_xbox == 0 ? &xbox_file : &xbox_in); /* Teil 26: W374 */
     run_botmenu_cases(rc_kb == 0 ? &kb_file : &kb_in, rc_xbox == 0 ? &xbox_file : &xbox_in); /* Teil 26b: W668 */
+    run_graingif_cases(rc_kb == 0 ? &kb_file : &kb_in, rc_xbox == 0 ? &xbox_file : &xbox_in); /* Teil 26c: W756 */
     run_slide_assist_cases(rc_kb == 0 ? &kb_file : &kb_in); /* Teil 27: W380 */
     run_w394_preview_cases(); /* Teil 28: W394 */
     run_w396_center_cases(); /* Teil 29: W396 */
@@ -5336,6 +5699,8 @@ int main(int argc, char **argv)
     run_w441_loc_autogear_cases(); /* Teil 36: W441 */
     run_w457_replay_cases(rc_kb == 0 ? &kb_file : &kb_in, rc_xbox == 0 ? &xbox_file : &xbox_in); /* Teil 37: W457 */
     run_w634_profile_preview_cases(rc_kb == 0 ? &kb_file : &kb_in, rc_xbox == 0 ? &xbox_file : &xbox_in); /* Teil 38: W634 */
+    run_w749_sbc_deadzone_cases(); /* Teil 39: W749 */
+    run_w754_sight_rest_cases(); /* Teil 40: W754 */
 
     printf("selftest: %d checks, %d failed\n", n_checks, n_fail);
     return n_fail ? 1 : 0;

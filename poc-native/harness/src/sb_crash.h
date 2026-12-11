@@ -22,7 +22,9 @@
  * Zugriffsverletzung im Watchdog-Thread), hang_test=N (TEST: nach N s alle
  * Spiel-Threads anhalten -> echter Haenger), crash_test_kind=K (TEST W644: Art des
  * crash_test: 0 Zugriffsverletzung, 1 CRT ungueltiger Parameter, 2 abort(), 3 pure call;
- * 1-3 laufen ueber die CRT-Behandler in emu_main.c: Bericht + Exitcode 3 statt __fastfail). */
+ * 1-3 laufen ueber die CRT-Behandler in emu_main.c: Bericht + Exitcode 3 statt __fastfail;
+ * 4 Schutzseite (W724); 5 W763: Zellenkarten-Abfrage 0x21EB0 mit NaN-Position im unbelegbaren
+ * Granule-Rest vor der Karte, ab N s in der Mission, ohne absichtlichen Absturz). */
 #include <windows.h>
 #include "sb_gamever.h"
 

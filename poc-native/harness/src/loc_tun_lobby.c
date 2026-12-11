@@ -703,6 +703,8 @@ void lb_relay_set(loctun *t, const char *name, const char *host, uint16_t port)
     r->pings = 0;
     r->nrtt = 0;
     r->ms = -1;
+    r->m2_n = 0; /* W751 */
+    r->map_ok = 0;
     if (!r->resolved) tl_logf(t, "LOCLOBBY: Relay %s nicht erreichbar/aufloesbar", r->name);
 }
 
@@ -732,7 +734,10 @@ void lb_report(loctun *t)
         first = 0;
         L->reported = 1;
     }
-    if (o > 0) _snprintf_s(b + o, sizeof b - o, _TRUNCATE, "]}");
+    /* W751 PUNCH-DIAG: eigene NAT-Klasse, sobald gemessen (der Dienst kennt sie dann schon vor dem ersten link_report
+     * des Partners; aeltere Dienste ignorieren das Feld) */
+    if (o > 0) _snprintf_s(b + o, sizeof b - o, _TRUNCATE, t->nat_done ? "],\"nat\":\"%s\"}" : "]}",
+                           loctun_nat_name((int)t->nat_class));
     lb_send(t, b);
 }
 
@@ -1010,6 +1015,13 @@ static void hm_on_state(loctun *t, const char *lb, const char *lbe)
         char st[12] = "";
         v = js_get(lb, lbe, "state", &ve);
         t->hm_started = v && js_str(v, ve, st, sizeof st) && strcmp(st, "started") == 0;
+    }
+    { /* W790: Xbox-Live-Chatraum (Treffpunkt der Kampagne) statt Match-Lobby - "live":{"kind":"chat"} */
+        const char *lv, *lve;
+        char kd[8] = "";
+        lv = js_get(lb, lbe, "live", &lve);
+        v = lv && *lv == '{' ? js_get(lv, lve, "kind", &ve) : NULL;
+        t->hm_chat = v && js_str(v, ve, kd, sizeof kd) && strcmp(kd, "chat") == 0;
     }
     { /* W540 HOSTMIG-MEM: Regeln des Hosts (rules aus lobby_create/lobby_update; nur der Host setzt sie). Gilt nur, wenn
        * alle Spielfelder da und im Wertebereich des Originals sind; Spielzeit optional. */
@@ -1493,6 +1505,7 @@ static void lb_on_line_x(loctun *t, const char *m, const char *e, double now)
         }
         t->relays_start = now;
         t->relays_done = 0;
+        t->nat_done = 0; /* W751: NAT-Klasse je Relay-Runde neu messen (bisherige Klasse bleibt bis dahin) */
         /* W446: Dienst bietet den steelnet-Chat an (Feld fehlt = aelterer Dienst) */
         v = js_get(m, e, "chat", &ve);
         InterlockedExchange(&t->sn_state, (v && ve - v == 4 && memcmp(v, "true", 4) == 0) ? 1 : 0);
@@ -1541,6 +1554,7 @@ static void lb_on_line_x(loctun *t, const char *m, const char *e, double now)
             }
         }
         nr_on_welcome(t, m, e, now); /* W496: Dienst nimmt Netzberichte ("netlog") */
+        pq_on_welcome(t, m, e); /* W768: Dienst nimmt Leistungsberichte ("perflog") */
         if (t->c.join_delay_ms <= 0) lb_enter(t); /* W446 TEST: sonst spaeter aus lb_poll */
         t->lb_list_last = now;
     } else if (strcmp(typ, "pong") == 0) { /* W500: Bestaetigung der eigenen Zeilen -> Nachsende-Schlange kuerzen */
@@ -1551,6 +1565,7 @@ static void lb_on_line_x(loctun *t, const char *m, const char *e, double now)
         lb_on_snchat(t, typ, m, e); /* W446 */
     } else if (strcmp(typ, "menu_info") == 0) { /* W541 MENU-WIDGET */
         mi_on_line(t, m, e, now);
+    } else if (strcmp(typ, "camp_presence") == 0) { /* W790: Bestaetigung der eigenen Anwesenheit, nichts zu tun */
     } else if (strcmp(typ, "lobby_list") == 0 && t->pub) { /* W373 */
         pub_on_list(t, m, e, now);
     } else if (strcmp(typ, "lobby_list") == 0 && !t->lb_joined) {
@@ -1903,6 +1918,18 @@ void lb_rx_sbn(loctun *t, const uint8_t *p, int len, const struct sockaddr_in *f
                     if (r->nrtt < 5) r->rtt[r->nrtt++] = now - r->ping_at[k];
                     r->ping_at[k] = 0;
                 }
+            }
+        }
+        break;
+    case SN_PONG2: /* W751 PUNCH-DIAG: Zuordnung je Relay (nur zur Antwort auf unser PING2 mit passender Nonce) */
+        if (len == 19) {
+            for (i = 0; i < t->nrelays; i++) {
+                trelay *r = &t->relays[i];
+                if (r->map_ok || r->m2_n == 0 || !sa_eq(from, &r->addr) || memcmp(r->nonce2, p + 5, 8) != 0) continue;
+                memcpy(&r->map_ip, p + 13, 4);
+                r->map_port = (uint16_t)((p[17] << 8) | p[18]);
+                if (t->c.map_skew) r->map_port = (uint16_t)(r->map_port + i * t->c.map_skew); /* TEST W751 */
+                r->map_ok = 1;
             }
         }
         break;

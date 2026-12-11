@@ -505,16 +505,26 @@ static int ia_cms_has(unsigned cms, unsigned r)
 
 /* Fenster in den Plan (oder vorhandenes gleiches Paar); Rueckgabe Index oder 0xFFFFFFFF (nichts zu interpolieren).
  * cms: Slots von c98..c101, die R4 ersetzt (bleiben Tick N im Fenster, damit der Shader R_N wiedererkennt). */
+volatile LONG ia_st_whold; /* W772 */
 static unsigned ia_plan_win(ia_cl_t *C, const ip_list_t *A, const ip_list_t *B, unsigned af, unsigned bf, unsigned n, int skip,
                             unsigned cms, unsigned ov0, unsigned nov)
 {
     unsigned r, k, r0 = C->nreg;
+    int hold;
     const float *a = A->rqcm + (size_t)af * 4u, *b = B->rqcm + (size_t)bf * 4u;
     for (k = C->nwin; !nov && k > 0u && k + 8u > C->nwin; k--) { /* Nachbarn teilen oft dasselbe Fenster (nicht mit W623-Startwerten) */
         const ia_win_t *w = &C->win[k - 1u];
         if (w->af == af && w->bf == bf && w->n == n && w->cms == cms && !w->nov) { return k - 1u; }
     }
-    for (r = 0; r < n; r++) {
+    {   /* FIX(W772): Belegung gleich? Springt ein Register (ausser R4-Kamera und W623-Startwerten), kommt das Fenster aus Tick N */
+        unsigned long long ex[4] = { 0, 0, 0, 0 };
+        unsigned c, q;
+        for (c = 0; cms != IA_NONE && c < 4u; c++) { if (IA_CMS(cms, c) < 256u) { ex[IA_CMS(cms, c) >> 6] |= 1ull << (IA_CMS(cms, c) & 63u); } }
+        for (q = 0; q < nov; q++) { if (C->ov[ov0 + q].slot < 256u) { ex[C->ov[ov0 + q].slot >> 6] |= 1ull << (C->ov[ov0 + q].slot & 63u); } }
+        hold = ia_win_jumps(a, b, n, skip, ex);
+        if (hold) { InterlockedIncrement(&ia_st_whold); }
+    }
+    for (r = 0; r < n && !hold; r++) {
         unsigned q;
         if ((int)r == skip || ia_cms_has(cms, r) || (ia_reg_kind(a + r * 4u, b + r * 4u) != IA_R_LERP)) { continue; }
         for (q = 0; q < nov && C->ov[ov0 + q].slot != r; q++) {}
@@ -770,4 +780,36 @@ static void ia_cm_log(unsigned ticks)
     HLOG_I("CAMMODEL: %u Ticks | Kamera-Register: Draws=%ld abweichend=%ld Bloecke=%lld kb_je_tick=%.1f ohne=%ld | "
            "Konstanten-Fenster (Phase t) kb_je_tick=%.1f", ticks, dr, ab, (long long)(by / 256), (double)by / 1024.0 / tk, oh,
            (double)wb / 1024.0 / tk);
+}
+
+/* DIAG(W772 SB-SLIVER-FLASH) interp_ddreg=N: Konstanten-Fenster (VS b3 / PS b4) des Draws N im gewaehlten Tick (interp_ddfile) gegen
+ * seinen Konstanten-Partner im Vortick - je abweichendem Register Art (L = gelerpt, J = Sprung/gehalten, I = Ganzzahl) und Werte
+ * A -> B. Einmal je Tick (aus ip_id_dump). */
+void ia_dd_regs(const ip_list_t *B, const ip_list_t *A, unsigned i)
+{
+    static const char kK[4] = { '=', 'L', 'I', 'J' };
+    const ip_op_t *o, *a;
+    int ci, s;
+    static unsigned s_ser;
+    if (!A || !B || i >= B->nops || !B->rqcm_ok || !A->rqcm_ok || s_ser == B->serial) { return; }
+    s_ser = B->serial;
+    o = &B->ops[i];
+    ci = o->rq ? ia_kpart(A, B, i, NULL) : -1;
+    HLOG_I("INTERP ddreg f=%u op=%u rq=%d flag=%d why=%u match=%d kpart=%d vnum=%u pnum=%u", B->frame, i, o->rq, o->flag, o->why,
+           o->match, ci, o->rq ? o->rqr.vnum : 0u, o->rq ? o->rqr.pnum : 0u);
+    if (ci < 0) { return; }
+    a = &A->ops[ci];
+    for (s = 0; s < 2; s++) {
+        const unsigned n = s ? o->rqr.pnum : o->rqr.vnum;
+        const float *fa = A->rqcm + (size_t)(s ? a->rqr.pfirst : a->rqr.vfirst) * 4u;
+        const float *fb = B->rqcm + (size_t)(s ? o->rqr.pfirst : o->rqr.vfirst) * 4u;
+        unsigned r;
+        for (r = 0; r < n; r++) {
+            const int k = ia_reg_kind(fa + r * 4u, fb + r * 4u);
+            if (k == IA_R_SAME) { continue; }
+            HLOG_I("INTERP ddreg %s c%u %c A=(%.5g %.5g %.5g %.5g) B=(%.5g %.5g %.5g %.5g)", s ? "ps" : "vs", r, kK[k & 3],
+                   (double)fa[r * 4u], (double)fa[r * 4u + 1u], (double)fa[r * 4u + 2u], (double)fa[r * 4u + 3u],
+                   (double)fb[r * 4u], (double)fb[r * 4u + 1u], (double)fb[r * 4u + 2u], (double)fb[r * 4u + 3u]);
+        }
+    }
 }

@@ -1985,8 +1985,9 @@ static void acc_paint_gt(const acc_geo_t *g)
               acc_gt_locked() ? C_WARN : C_DIM, ACC_TR);
     }
     m = field ? acc_gtmsg_for(ID_ACC_V_GT, &c) : NULL; /* Pruef-/Fehlermeldung unter dem Feld (statt des Satzes) */
-    if (field && !gt) { /* Regel neben dem Knopf (beim Aendern ist dort Abbrechen) */
-        acc_t(F_TINY, LT("gui.acc_gt_rules"), x0 + 420, y - 2, xr - x0 - 420, 32, C_FAINT, ACC_T2);
+    if (field && !gt) { /* Regel neben dem Knopf (beim Aendern ist dort Abbrechen). W745: ohne "Gamertag:" (Kartentitel),
+                         * passt so auch mit Segoe UI (Windows 10, ohne Segoe UI Variable) in zwei Zeilen */
+        acc_t(F_TINY, LT("gui.acc_gt_rules_card"), x0 + 420, y - 2, xr - x0 - 420, 32, C_FAINT, ACC_T2);
     } else if (gt && !field) {
         acc_t(F_CARD, g_acc_st.gamertag, x0, y, xr - x0 - 170, 28, C_TEXT, ACC_T1);
     } else if (!field) {

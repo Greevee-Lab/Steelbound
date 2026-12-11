@@ -284,6 +284,7 @@ void sim_init(sim_world *w, bot_map *m, uint32_t seed, double time_left)
     w->time_left = time_left;
     w->mode = BOT_MODE_TEAM;
     w->shot_watch = -1;
+    bot_squad_init(&w->squad); /* W731 */
     {
         const char *e = getenv("BOT_TRACE");
         w->trace = e ? atoi(e) : 0;
@@ -355,6 +356,7 @@ int sim_add(sim_world *w, int p, int side, int type, int ctl, const bot_profile 
     sim_loadout(w, p, SW_CANNON, -1, -1, -1);
     if (ctl == SIM_CTL_BOT) {
         if (bot_init(&w->bot[p], w->map, p, side, prof, type, w->seed * 2654435761u + (uint32_t)p) != 0) return -1;
+        w->bot[p].measure = w->measure; /* W813 */
         w->n_bots++;
     }
     return 0;
@@ -374,11 +376,20 @@ void sim_fill_world(const sim_world *w, int p, bot_world *bw)
     bw->n_bases = w->n_bases;
     for (i = 0; i < w->n_bases; i++) { bw->base[i] = w->base[i]; bw->base[i].gi = i; } /* W727: Spiel-Basisindex wie lb_world */
     bw->own.pos = vpos(w, p);
-    bw->own.vel.x = bot_sin(v->yaw) * v->speed + bot_cos(v->yaw) * v->lat_v;
-    bw->own.vel.z = bot_cos(v->yaw) * v->speed - bot_sin(v->yaw) * v->lat_v;
+    {
+        /* W734 Gang-Rhythmus (Anfahrprobe: Tempo ueber 0,2 s im 1. Gang 3-21 m/s bei Mittel 11, im 2. Gang +-10-50 %, darueber ruhiger) */
+        static const double amp[6] = { 0.0, 0.8, 0.5, 0.2, 0.1, 0.1 };
+        int gg = bot_cmd_gear(&v->cmd);
+        double gs = w->gait ? 1.0 + amp[gg >= 1 && gg <= 5 ? gg : 0] * sin(6.283185307 * (double)(w->tick % 30) / 30.0) : 1.0;
+        bw->own.vel.x = bot_sin(v->yaw) * v->speed * gs + bot_cos(v->yaw) * v->lat_v;
+        bw->own.vel.z = bot_cos(v->yaw) * v->speed * gs - bot_sin(v->yaw) * v->lat_v;
+    }
     bw->own.hull_yaw = bot_wrap(v->yaw);
     bw->own.aim_yaw = bot_wrap(v->yaw + v->arm_rel);
     bw->own.aim_pitch = v->arm_pitch;
+    bw->own.shot_pitch[0] = v->brl[0]; /* W801 */
+    bw->own.shot_pitch[1] = v->brl[1];
+    bw->own.shot_pitch_ok = w->barrel_rate > 0.0 && w->map->vm.aim_rmax;
     bw->own.hp = v->hp;
     bw->own.hp_max = v->hp_max;
     bw->own.energy = v->energy;
@@ -454,6 +465,7 @@ void sim_fill_world(const sim_world *w, int p, bot_world *bw)
         b->hp_max = o->hp_max;
         b->firing = o->firing;
         b->fired_weapon = o->firing ? o->fired_weapon : BOT_NONE;
+        b->chaff = o->chaff_t > 0 ? o->chaff_t : (o->chaff_fly > 0 ? o->chaff_fly + 40 : 0); /* W733: Chaff-Schutz (Spielmodell) */
     }
 }
 
@@ -561,12 +573,51 @@ static void cockpit_step(sim_world *w, int p)
     if (ck->stage_req == 3 && v->ck_timer == 0) { ck->running = 1; ck->start_state = 6; }
 }
 
+int bot_ballistic_pitch(double v, double g, double d, double h, int high, double *pitch); /* bot_caps.c */
+
+/* W730: Rohr wie das Spiel, wenn vm.aim_rmax (FUN_000B8B00/FUN_0008E2B0/FUN_000CCB30): Zielpunkt = Zielknoten des Lock-Ziels, ohne Lock
+ * Augenknoten + Arm-Strahl x r_max; Elevation ballistisch auf diesen Punkt - Steilfeuer (indirect) hoher Ast nur zwischen aim_min und r_max,
+ * sonst fest auf diese Entfernung in der Ebene; sonst flacher Ast. Die 100 m Zielpunkt-Anhebung des Spiels bei Steilfeuer nur mit Zuender 4 (W800). */
+static double game_pitch(const sim_world *w, int p, const bot_weapon_data *wd, int slot)
+{
+    const sim_vt *v = &w->vt[p];
+    const bot_vt_caps *vc = &w->map->vcaps[v->type];
+    double g0 = sim_ground(w, v->x, v->z), my = g0 + vc->muzzle_h[slot >= 3 ? 1 : 0], ax, ay, az, X, Y, ph;
+    if (v->lock >= 0 && v->lock < BOT_MAX_VT && w->vt[v->lock].alive) {
+        const sim_vt *o = &w->vt[v->lock];
+        ax = o->x;
+        az = o->z;
+        ay = sim_ground(w, o->x, o->z) + w->map->vcaps[o->type].aim_h;
+    } else {
+        double yaw = v->yaw + v->arm_rel, L = wd->r_max;
+        ax = v->x + bot_cos(v->arm_pitch) * bot_sin(yaw) * L;
+        az = v->z + bot_cos(v->arm_pitch) * bot_cos(yaw) * L;
+        ay = g0 + vc->eye_h + bot_sin(v->arm_pitch) * L;
+    }
+    X = sqrt((ax - v->x) * (ax - v->x) + (az - v->z) * (az - v->z));
+    Y = ay - my;
+    if (wd->indirect) {
+        double D, amin = (wd->valid & BOT_WD_AIMMIN) ? wd->aim_min : 0.0;
+        if ((wd->valid & BOT_WD_GUIDE) && wd->fuse == 4 && wd->burst_r > 1.0) Y += 100.0; /* W800: Fall 0/4 hoher Ast auf Zielpunkt + 100 m */
+        D = sqrt(X * X + Y * Y);
+        if (D >= wd->r_max || D < amin) { X = D >= wd->r_max ? wd->r_max : amin; Y = 0.0; }
+        if (!bot_ballistic_pitch(wd->v_proj, wd->gravity, X, Y, 1, &ph)) ph = BOT_PI / 4.0;
+    } else {
+        if (wd->traj == 10) Y += 100.0; /* W733: Flugbahntyp 10 flach auf Zielpunkt + 100 m (FUN_000CCB30) */
+        if (!bot_ballistic_pitch(wd->v_proj, wd->gravity, X, Y, 0, &ph)) ph = v->arm_pitch;
+    }
+    return ph;
+}
+
 static void spawn(sim_world *w, int p, int slot)
 {
     sim_vt *v = &w->vt[p];
     const bot_weapon_data *wd = &w->map->weapon[v->slot[slot].weapon];
-    double ay = v->yaw + v->arm_rel;
+    double ay = v->yaw + v->arm_rel, bp = w->map->vm.aim_rmax ? game_pitch(w, p, wd, slot) : v->arm_pitch; /* W730 */
+    if (w->map->vm.aim_rmax && w->barrel_rate > 0.0) bp = v->brl[slot >= 3 ? 1 : 0]; /* W801: Geschoss fliegt mit dem Rohr */
     int n, k;
+    if (w->map->vm.aim_rmax && v->lock >= 0 && v->lock < BOT_MAX_VT && w->vt[v->lock].alive) /* W730: unter Lock Gier aufs Ziel (FUN_000CCFB0) */
+        ay = bot_atan2(w->vt[v->lock].x - v->x, w->vt[v->lock].z - v->z);
     for (n = 0; n < (wd->proj_per_shot > 0 ? wd->proj_per_shot : 1); n++) {
         sim_proj *pr = 0;
         double sy, sp, yaw, pitch, sprd = wd->spread_deg * (BOT_PI / 180.0);
@@ -575,7 +626,10 @@ static void spawn(sim_world *w, int p, int slot)
         sy = (bot_rand01(w->seed, w->tick, p * 16 + n, SR_SPREAD_Y) * 2.0 - 1.0) * sprd;
         sp = (bot_rand01(w->seed, w->tick, p * 16 + n, SR_SPREAD_P) * 2.0 - 1.0) * sprd * 0.5;
         yaw = ay + sy;
-        pitch = v->arm_pitch + sp;
+        pitch = bp + sp;
+        /* W800: Faecher je Projektil (i - (n-1)/2) x Waffe+0x3E Grad (FUN_000CCFB0), nur im Spielmodell */
+        if (w->map->vm.aim_rmax && (wd->valid & BOT_WD_GUIDE) && wd->fan_deg > 0.0 && wd->proj_per_shot > 1)
+            yaw += ((double)n - 0.5 * (double)(wd->proj_per_shot - 1)) * wd->fan_deg * (BOT_PI / 180.0);
         memset(pr, 0, sizeof(*pr));
         pr->alive = 1;
         pr->owner = p;
@@ -592,6 +646,18 @@ static void spawn(sim_world *w, int p, int slot)
         pr->vz = bot_cos(pitch) * bot_cos(yaw) * wd->v_proj;
         pr->vy = bot_sin(pitch) * wd->v_proj;
         pr->rmax = wd->r_max * 1.1 + 50.0;
+        /* W733 Spielmodell: Lenkrakete (FUN_000CBAA0) bzw. Luftzerleger (FUN_000D6940) - Ziel = Lock-Ziel, Geschwindigkeit mit Anlauf */
+        if (w->map->vm.aim_rmax && (wd->valid & BOT_WD_GUIDE) &&
+            (wd->guided || w->map->wcaps[pr->weapon].airburst || (wd->indirect && wd->fuse == 4 && wd->burst_r > 1.0))) { /* W800: Zuender 4 */
+            pr->game = 1;
+            pr->f = 1.0;
+            pr->yaw = yaw;
+            pr->pitch = pitch;
+            pr->ox = pr->x;
+            pr->oz = pr->z;
+            pr->target = v->lock;
+            pr->speed = wd->v_proj;
+        }
         if (pr->guided && pr->target >= 0) w->vt[pr->target].missiles_in++;
     }
 }
@@ -611,6 +677,135 @@ static void damage(sim_world *w, int victim, int att, double dmg)
     }
 }
 
+/* W733/W800 Spielmodell Flaechenwirkung (FUN_000CF8F0/FUN_000D52A0): das direkt getroffene Objekt (direct, Zuender 4) nimmt den vollen Schaden,
+ * jeder andere Gegner-VT unter dem Sprengpunkt bis burst_r waagrecht den Mindestschaden Waffe+0x36 (0 = voller Schaden) */
+static void game_burst(sim_world *w, sim_proj *pr, const bot_weapon_data *wd, int direct)
+{
+    int i;
+    if (direct >= 0 && direct < BOT_MAX_VT && w->vt[direct].alive) {
+        damage(w, direct, pr->owner, wd->damage);
+        w->vt[pr->owner].hits++;
+        if (pr->weapon >= 0 && pr->weapon < SW_COUNT) w->vt[pr->owner].hits_w[pr->weapon]++;
+    }
+    for (i = 0; i < BOT_MAX_VT; i++) {
+        sim_vt *v = &w->vt[i];
+        double d = sqrt((v->x - pr->x) * (v->x - pr->x) + (v->z - pr->z) * (v->z - pr->z));
+        if (i == direct || !v->present || !v->alive || i == pr->owner || v->side == w->vt[pr->owner].side || d >= wd->burst_r ||
+            sim_ground(w, v->x, v->z) >= pr->y)
+            continue;
+        damage(w, i, pr->owner, wd->dmg_min > 0 ? (double)wd->dmg_min : wd->damage);
+        w->vt[pr->owner].hits++;
+        w->area_hits++;
+        if (pr->weapon >= 0 && pr->weapon < SW_COUNT) w->vt[pr->owner].hits_w[pr->weapon]++;
+    }
+    pr->alive = 0;
+}
+
+/* W733 Spielmodell Lenkrakete (FUN_000CBAA0) und Luftzerleger: BOT_GUIDE_FREE Ticks geradeaus, dann Verfolgung des Zielknotens mit der
+ * Wenderate der Lenkklasse (Anlauf BOT_GUIDE_RAMP Ticks), Ziel ausserhalb des Suchkegels -> verloren (geradeaus weiter); Chaff-Wolke des Ziels
+ * und naeher als BOT_DECOY_R -> getaeuscht (Zielpunkt 50 m daneben und darunter, Wenderate 0,2 Grad). Weg je Tick v x f, f x accel_f bis
+ * v_max_f. Luftzerleger: ballistisch, scharf nach aim_min Weg, Zerlegung unter Lock <= burst_r/2 waagrecht vom Ziel, ohne Lock ueber
+ * einem Gegner <= burst_r, nach r_max Flugweg sofort. */
+static void game_step(sim_world *w, sim_proj *pr, const bot_weapon_data *wd)
+{
+    const bot_weapon_caps *wc = &w->map->wcaps[pr->weapon];
+    double ox = pr->x, oy = pr->y, oz = pr->z, sp;
+    int i;
+    pr->age++;
+    if (pr->target >= 0 && (pr->target >= BOT_MAX_VT || !w->vt[pr->target].alive)) pr->target = -1;
+    if (pr->guided) {
+        if (pr->age > BOT_GUIDE_FREE && pr->target >= 0) {
+            const sim_vt *t = &w->vt[pr->target];
+            double tx = t->x, ty = sim_ground(w, t->x, t->z) + w->map->vcaps[t->type].aim_h, tz = t->z, ry, rp, by, bp;
+            double ramp = fmin(1.0, (double)(pr->age - BOT_GUIDE_FREE) / (double)BOT_GUIDE_RAMP);
+            double d3 = sqrt((tx - pr->x) * (tx - pr->x) + (ty - pr->y) * (ty - pr->y) + (tz - pr->z) * (tz - pr->z));
+            if (!pr->decoy && t->chaff_t > 0 && d3 < BOT_DECOY_R) {
+                pr->decoy = 1;
+                pr->ddx = bot_rand01(w->seed, w->tick, pr->owner, SR_CHAFF) < 0.5 ? 50.0 : -50.0;
+                pr->ddz = bot_rand01(w->seed, w->tick + 1, pr->owner, SR_CHAFF) < 0.5 ? 50.0 : -50.0;
+            }
+            if (pr->decoy) { tx += pr->ddx; ty -= 50.0; tz += pr->ddz; ry = rp = 0.0034907 * ramp; }
+            else { ry = wc->turn_yaw * ramp; rp = wc->turn_pitch * ramp; }
+            by = bot_atan2(tx - pr->x, tz - pr->z);
+            bp = bot_atan2(ty - pr->y, fmax(sqrt((tx - pr->x) * (tx - pr->x) + (tz - pr->z) * (tz - pr->z)), 1.0));
+            pr->yaw = bot_wrap(pr->yaw + cl(bot_wrap(by - pr->yaw), -ry, ry));
+            pr->pitch += cl(bp - pr->pitch, -rp, rp);
+            if (!pr->decoy && fabs(bot_wrap(by - pr->yaw)) >= wc->seeker_cone) pr->target = -1;
+        }
+        if (pr->t3 > wd->r_max) { pr->target = -1; pr->pitch -= 0.01; } /* Flugweg > Waffe+0x1C: Rakete faellt (FUN_000D2C50 Zustand 2) */
+        sp = wd->v_proj * pr->f;
+        pr->vx = bot_cos(pr->pitch) * bot_sin(pr->yaw) * sp;
+        pr->vz = bot_cos(pr->pitch) * bot_cos(pr->yaw) * sp;
+        pr->vy = bot_sin(pr->pitch) * sp;
+        pr->f = fmin(pr->f * wc->accel_f, wc->v_max_f);
+    } else {
+        pr->vy -= wd->gravity * DT;
+    }
+    pr->x += pr->vx * DT;
+    pr->y += pr->vy * DT;
+    pr->z += pr->vz * DT;
+    pr->t3 += sqrt((pr->x - ox) * (pr->x - ox) + (pr->y - oy) * (pr->y - oy) + (pr->z - oz) * (pr->z - oz));
+    pr->travelled += sqrt((pr->x - ox) * (pr->x - ox) + (pr->z - oz) * (pr->z - oz));
+    if (!pr->guided && wd->fuse == 4) { /* W800 Zuender 4 (Haubitzen): scharf nach aim_min Flugweg, dann je Tick Strahl 100 m senkrecht nach unten
+                                          * (FUN_000D5F.., Konstante 0x1ECC4C) - trifft er einen Gegner-VT (Dach ~22 m) oder den Boden, Sprengung */
+        if (pr->t3 > wd->aim_min) {
+            int direct = -1, burst = pr->y - sim_ground(w, pr->x, pr->z) <= 100.0;
+            for (i = 0; i < BOT_MAX_VT; i++) {
+                const sim_vt *v = &w->vt[i];
+                double r = w->map->vt[v->type].radius;
+                if (!v->present || !v->alive || i == pr->owner || v->side == w->vt[pr->owner].side) continue;
+                if ((v->x - pr->x) * (v->x - pr->x) + (v->z - pr->z) * (v->z - pr->z) < r * r && pr->y - (sim_ground(w, v->x, v->z) + 22.0) <= 100.0) {
+                    direct = i;
+                    burst = 1;
+                    break;
+                }
+            }
+            if (burst) { game_burst(w, pr, wd, direct); return; }
+        }
+        if (pr->y < sim_ground(w, pr->x, pr->z) - 5.0 || pr->travelled > 6000.0) pr->alive = 0;
+        return;
+    }
+    if (!pr->guided) { /* Luftzerleger */
+        double hl = sqrt((pr->x - pr->ox) * (pr->x - pr->ox) + (pr->z - pr->oz) * (pr->z - pr->oz));
+        int burst = pr->t3 > wd->r_max;
+        if (!burst && hl > wd->aim_min && pr->t3 > wd->aim_min) {
+            if (pr->target >= 0) {
+                const sim_vt *t = &w->vt[pr->target];
+                burst = sqrt((t->x - pr->x) * (t->x - pr->x) + (t->z - pr->z) * (t->z - pr->z)) < 0.5 * wd->burst_r;
+            } else {
+                for (i = 0; i < BOT_MAX_VT && !burst; i++) {
+                    const sim_vt *v = &w->vt[i];
+                    burst = v->present && v->alive && i != pr->owner && v->side != w->vt[pr->owner].side &&
+                            sqrt((v->x - pr->x) * (v->x - pr->x) + (v->z - pr->z) * (v->z - pr->z)) < wd->burst_r &&
+                            sim_ground(w, v->x, v->z) < pr->y;
+                }
+            }
+        }
+        if (burst) { game_burst(w, pr, wd, -1); return; }
+    }
+    for (i = 0; i < BOT_MAX_VT && pr->alive; i++) { /* Aufschlag auf einen VT (Strecke - VT-Achse) */
+        sim_vt *v = &w->vt[i];
+        double sx = pr->x - ox, sz = pr->z - oz, l2 = sx * sx + sz * sz, t, cx, cz, gy, r = w->map->vt[v->type].radius;
+        if (!v->present || !v->alive || i == pr->owner) continue;
+        t = l2 > 0 ? cl(((v->x - ox) * sx + (v->z - oz) * sz) / l2, 0.0, 1.0) : 0.0;
+        cx = ox + sx * t - v->x;
+        cz = oz + sz * t - v->z;
+        gy = sim_ground(w, v->x, v->z);
+        if (cx * cx + cz * cz < r * r && oy + (pr->y - oy) * t > gy - 2.0 && oy + (pr->y - oy) * t < gy + 22.0) {
+            damage(w, i, pr->owner, wd->damage);
+            w->vt[pr->owner].hits++;
+            if (pr->weapon >= 0 && pr->weapon < SW_COUNT) w->vt[pr->owner].hits_w[pr->weapon]++;
+            if (pr->guided && pr->target == i) v->missiles_hit++;
+            pr->alive = 0;
+        }
+    }
+    if (pr->alive && (pr->y < sim_ground(w, pr->x, pr->z) || in_building(w->map, pr->x, pr->z, 0.0, pr->y - sim_ground(w, pr->x, pr->z)))) {
+        w->ground_hits++;
+        pr->alive = 0;
+    }
+    if (pr->alive && (pr->age > 1200 || pr->travelled > 6000.0)) pr->alive = 0;
+}
+
 static void proj_step(sim_world *w)
 {
     int k, i;
@@ -620,6 +815,7 @@ static void proj_step(sim_world *w)
         double ox, oy, oz, g;
         if (!pr->alive) continue;
         wd = &w->map->weapon[pr->weapon];
+        if (pr->game) { game_step(w, pr, wd); continue; } /* W733 */
         ox = pr->x; oy = pr->y; oz = pr->z;
         if (pr->guided) {
             double yaw = bot_atan2(pr->vx, pr->vz);
@@ -734,6 +930,7 @@ static void vt_step(sim_world *w, int p)
         }
         if (*pre != *act && w->tick - *last >= vm->weapon_switch_ticks) {
             *act = *pre;
+            v->brl[k] = 0.0; /* W801: Waffenwechsel faehrt das Rohr in die Wechselstellung (FUN_00090E90) */
             v->switch_until = (int)w->tick + 20;
             v->cooldown[*act] = 20;
         }
@@ -770,24 +967,35 @@ static void vt_step(sim_world *w, int p)
         else if (!sim_los(w, p, v->lock)) { if (++v->lock_lost > 20) v->lock = -1; }
         else v->lock_lost = 0;
     }
+    /* W733 Spielmodell: Chaff fliegt 10 Ticks, dann Wolke 40 Ticks (FUN_000D3130 setzt VT+0x2FC = 40); getaeuscht wird in game_step */
+    if (v->chaff_t > 0) v->chaff_t--;
+    if (v->chaff_fly > 0 && --v->chaff_fly == 0) v->chaff_t = 40;
     if (rising(v, BOT_BTN_CHAFF) && v->chaff > 0) {
         v->chaff--;
+        if (w->map->vm.aim_rmax && v->chaff_fly == 0) v->chaff_fly = 10;
         for (k = 0; k < SIM_PROJ; k++) {
             sim_proj *pr = &w->proj[k];
-            if (pr->alive && pr->guided && pr->target == p &&
+            if (pr->alive && pr->guided && !pr->game && pr->target == p &&
                 sqrt((pr->x - v->x) * (pr->x - v->x) + (pr->z - v->z) * (pr->z - v->z)) < 1000.0 &&
                 bot_rand01(w->seed, w->tick, k, SR_CHAFF) < 0.5)
                 pr->target = -1;
         }
     }
     /* Fahrt */
-    tgt = vm->gear_speed[gear + 1] * d->v_max * (thr > vm->pedal_dead ? thr / (double)vm->pedal_max : 0.0);
+    tgt = vm->gear_speed[gear + 1] * d->v_max * (w->vtop_scale > 0.0 ? w->vtop_scale : 1.0) * (thr > vm->pedal_dead ? thr / (double)vm->pedal_max : 0.0);
     if (w->water_gears) { /* W663: Wasser wie im Spiel gemessen - im Wasser kein Vortrieb im 4./5. Gang, ab 6 m Tiefe auch
                            * nicht im 3. Gang/rueckwaerts (leichte VTs, Lauf I8M2) */
         double dep = m->water_level - sim_ground(w, v->x, v->z);
         if (dep > 0.5 && gear >= 4) tgt = 0.0;
         if (dep >= 6.0 && (gear >= 3 || gear < 0)) tgt = 0.0;
     }
+    if (w->gear_lug && gear == 5 && v->speed < 0.3 * d->v_max && tgt > 0.25 * d->v_max) tgt = 0.25 * d->v_max; /* W732 */
+    if (w->gear_lug >= 2 && (gear == 3 || gear == 4)) { /* W734: Kriechen unter der halben Spitze des kleineren Gangs */
+        double lug = 0.5 * vm->gear_speed[gear] * d->v_max * (w->vtop_scale > 0.0 ? w->vtop_scale : 1.0);
+        if (w->gear_lug >= 3 && gear == 4) lug *= 2.0; /* W814: 4. Gang erst ab der Spitze des 3. */
+        if (v->speed < lug && tgt > 0.9 * lug) tgt = w->gear_lug >= 3 ? (tgt < v->speed ? tgt : v->speed) : 0.9 * lug; /* W814: kriecht auf seinem Tempo */
+    }
+    if (w->gear_lug >= 3 && gear == 5 && v->speed < 0.3 * d->v_max && tgt > v->speed) tgt = v->speed; /* W814: 5. Gang kriecht auf seinem Tempo */
     fx = bot_sin(v->yaw);
     fz = bot_cos(v->yaw);
     {
@@ -795,6 +1003,7 @@ static void vt_step(sim_world *w, int p)
         double dh = (sim_ground(w, v->x + fx * 6.0 * sg, v->z + fz * 6.0 * sg) - sim_ground(w, v->x, v->z)) / 6.0;
         if (dh > 0.0) tgt *= cl(1.0 - 0.5 * dh / d->climb, 0.2, 1.0);
     }
+    if (w->gait && gear > 0 && bot_cmd_gear(&v->prev) > 0 && gear != bot_cmd_gear(&v->prev)) v->speed *= 0.8; /* W734: Gangwechsel kostet Tempo */
     if (brk > vm->pedal_dead) v->speed = toward(v->speed, 0.0, 2.0 * d->accel * DT * brk / 255.0);
     else v->speed = toward(v->speed, tgt, d->accel * DT);
     if (lever > -vm->lever_dead && lever < vm->lever_dead) lever = 0;
@@ -863,6 +1072,41 @@ static void vt_step(sim_world *w, int p)
             v->arm_pitch = toward(v->arm_pitch, pt, vm->arm_pitch_rate);
         }
     }
+    /* W805 (Labor): mit einer Arm-Nahkampfwaffe aktiv (Cut-B) folgt der Arm fest dem Rumpf */
+    if (v->active_sub >= 3 && v->slot[v->active_sub].weapon != BOT_NONE && m->wcaps[v->slot[v->active_sub].weapon].melee &&
+        !m->wcaps[v->slot[v->active_sub].weapon].melee_body)
+        v->arm_rel = 0.0;
+    if (w->map->vm.aim_rmax && w->barrel_rate > 0.0) { /* W801: Rohr je Tick auf die Loesung (Anteil 0,5, hoechstens barrel_rate) */
+        for (k = 0; k < 2; k++) {
+            int slot = k == 0 ? v->active_main : v->active_sub;
+            if (slot >= 0 && v->slot[slot].weapon != BOT_NONE) {
+                double tp = game_pitch(w, p, &m->weapon[v->slot[slot].weapon], slot);
+                v->brl[k] = toward(v->brl[k], v->brl[k] + 0.5 * (tp - v->brl[k]), w->barrel_rate);
+            }
+        }
+    }
+    /* W805 Nahkampf-Schlag (FUN_000D61F0): je Tick Strahlen der Laenge melee_len vom Arm (Rumpfwaffen: Rumpf) nach vorn, seitlich +-3 m; der erste
+     * Gegner im Strahl (Mittelpunkt bis Laenge + Radius voraus, seitlich bis 3 m + Radius) nimmt den Schaden der Waffe. Energie 1/20 je Tick. */
+    if (v->mel_left > 0 && v->active_sub >= 3 && v->slot[v->active_sub].weapon != BOT_NONE) {
+        const bot_weapon_data *wd = &m->weapon[v->slot[v->active_sub].weapon];
+        const bot_weapon_caps *wc = &m->wcaps[v->slot[v->active_sub].weapon];
+        double ay = v->yaw, L = wc->melee_len > 1.0 ? wc->melee_len : 20.0; /* Rumpfrichtung (Rumpfwaffen; Cut-B: Arm = Rumpf) */
+        int j, hit = -1;
+        double best = 1e9;
+        v->mel_left--;
+        v->energy = v->energy - v->energy_max / 20.0 < 0.0 ? 0.0 : v->energy - v->energy_max / 20.0;
+        for (j = 0; j < BOT_MAX_VT; j++) {
+            const sim_vt *o = &w->vt[j];
+            double dx, dz, al, cr, r;
+            if (j == p || !o->present || !o->alive || o->side == v->side) continue;
+            r = m->vcaps[o->type].radius > 0.5 ? m->vcaps[o->type].radius : 7.0;
+            dx = o->x - v->x; dz = o->z - v->z;
+            al = dx * bot_sin(ay) + dz * bot_cos(ay);
+            cr = fabs(dx * bot_cos(ay) - dz * bot_sin(ay));
+            if (al > -r && al <= L + r && cr <= 3.0 + r && al < best) { best = al; hit = j; }
+        }
+        if (hit >= 0) { damage(w, hit, p, wd->damage); v->mel_hits++; }
+    }
     /* Feuer */
     for (k = 0; k < BOT_WSLOTS; k++) if (v->cooldown[k] > 0) v->cooldown[k]--;
     for (k = 0; k < 2; k++) {
@@ -872,6 +1116,18 @@ static void vt_step(sim_world *w, int p)
         if (slot < 0 || s->weapon == BOT_NONE) continue;
         wd = &m->weapon[s->weapon];
         if (!bot_cmd_button(c, bit)) { v->burst_left[slot] = 0; continue; }
+        /* W805 Nahkampf (FUN_000B4410): Abzug nur mit voller Energie, startet den Schlag (Trefferpruefung je Tick unten, Energie 1/20 je Tick) */
+        if (k == 1 && wd->melee) {
+            if (w->tick >= v->switch_until && v->mel_left == 0 && v->energy >= v->energy_max - 1e-9) {
+                v->mel_left = 20;
+                v->mel_swings++;
+                v->shots++;
+                if (s->weapon < SW_COUNT) v->shots_w[s->weapon]++;
+                v->firing = 1;
+                v->fired_weapon = s->weapon;
+            }
+            continue;
+        }
         if (w->tick < v->switch_until || v->cooldown[slot] > 0 || s->mag <= 0) continue;
         if (wd->needs_scope && !v->scope) continue;
         if (wd->needs_still && fabs(v->speed) > 1.0) continue;
@@ -902,10 +1158,32 @@ static void vt_step(sim_world *w, int p)
     }
 }
 
+/* W731: Befehls-Tick (vor den Bots) aus den Saetzen des letzten Ticks */
+static void squad_step(sim_world *w)
+{
+    bot_squad_in in;
+    bot_state *bp[BOT_MAX_VT];
+    bot_world bw;
+    int i, nb = 0, first = -1;
+    memset(&in, 0, sizeof(in));
+    in.humans = w->humans;
+    for (i = 0; i < BOT_MAX_VT; i++) {
+        in.cmd[i] = w->vt[i].cmd;
+        in.lock[i] = w->vt[i].present ? w->vt[i].lock : -1;
+        if (w->vt[i].present && w->vt[i].ctl == SIM_CTL_BOT) {
+            bp[nb++] = &w->bot[i];
+            if (first < 0) first = i;
+        }
+    }
+    sim_fill_world(w, first >= 0 ? first : 0, &bw);
+    bot_squad_tick(&w->squad, bp, nb, &bw, w->map, &in, w->tick);
+}
+
 void sim_step(sim_world *w)
 {
     int i, k;
     bot_world bw;
+    if (w->squad_on) squad_step(w);
     for (i = 0; i < BOT_MAX_VT; i++) {
         sim_vt *v = &w->vt[i];
         if (!v->present) continue;
@@ -926,6 +1204,10 @@ void sim_step(sim_world *w)
             w->hash = bot_cmd_hash(w->hash, &v->cmd);
         } else if (v->alive) {
             script_cmd(w, i);
+        }
+        if (w->squad_on && !(v->ctl == SIM_CTL_BOT)) { /* W731 Testeingabe (Mensch): Tuner-Raste und COMM-Knoepfe */
+            bot_cmd_set_tuner(&v->cmd, w->comm_raste[i]);
+            for (k = 0; k < 4; k++) if ((w->comm_hold[i] >> k) & 1) bot_cmd_set_button(&v->cmd, BOT_BTN_COMM1 + k, 1);
         }
     }
     for (i = 0; i < BOT_MAX_VT; i++) if (w->vt[i].present && w->vt[i].alive) vt_step(w, i);

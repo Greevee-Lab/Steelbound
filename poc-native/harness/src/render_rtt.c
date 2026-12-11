@@ -2156,6 +2156,7 @@ static void rtt_selfcopy_part(int i)
         else { sb_interp_rec_copy_at(e->rtv, e->csrv[e->cring], &b0, b0.left, b0.top); }
     }
     sb_ctx_leave();
+    if (b0.back) { shfx_bl_cam_copy(e->rtv); } /* W783: Kopie eines Ziels (Weltziel-Regel la_world_rtv, Kamera fuer den Bloom) */
     g_rtt_scopy_n++;
     g_rtt_spart_n++;
     if (g_rtt_spart_n <= 4u || (g_rtt_spart_n % 50000u) == 0u || (g_cfg.loc_raindiag && g_rtt_spart_n <= 400u)) {
@@ -2206,6 +2207,7 @@ static ID3D11ShaderResourceView *rtt_selfcopy_srv(int i)
      * Kanten beim Drehen (Steelbound#45). */
     if (g_ip_recording && e->rtv) { sb_interp_rec_copy(e->rtv, e->csrv[k], NULL); }
     sb_ctx_leave();
+    shfx_bl_cam_copy(e->rtv); /* W783: Kopie eines Ziels (Weltziel-Regel la_world_rtv, Kamera fuer den Bloom) */
     e->cring = k;
     scopy_did_copy(e->wgen, &e->cgen, &e->dbox); /* W642: frische Kopie enthaelt alle bisherigen Schreibzugriffe */
     g_rtt_scopy_n++;
@@ -2351,7 +2353,7 @@ filter_fallback:
     if (g_rtt_bound == i) { rtt_bind_bb(); }
     /* DIAG(LOC-BLOOM-LAG,W507) loc_bloom_diag=1: LoC-Bloom-Ziele (14^2 Hauptbild, 9^2 Kamera) beim Lesen
      * zuruecklesen -> Zeile LOCBLOOM rt (Mittel/Max je Kanal, Anteil gesaettigter Kanaele). Blockiert. */
-    if (g_cfg.loc_bloom_diag && g_sba_loc && g_rtt[i].pw && g_rtt[i].pw <= 32u && g_rtt[i].ph <= 32u &&
+    if ((g_cfg.loc_bloom_diag & 1) && g_sba_loc && g_rtt[i].pw && g_rtt[i].pw <= 32u && g_rtt[i].ph <= 32u &&
         (g_rtt[i].draws || g_rtt[i].clears)) {
         static unsigned lb_last[64];
         ID3D11Resource *res = NULL;

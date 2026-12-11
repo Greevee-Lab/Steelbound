@@ -32,7 +32,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LNW_MAXP 8   /* Mitspieler je Abtastung */
+#define LNW_MAXP 11  /* Mitspieler je Abtastung (W788: TUN_MAX_LINKS - 1; vorher 8 - in einer 10er-Lobby fehlte der 9. Mitspieler) */
 #define LNW_LINES 3  /* hoechstens so viele Zeilen gleichzeitig */
 #define LNW_TRACK 12 /* angezeigte bzw. auslaufende Meldungen */
 

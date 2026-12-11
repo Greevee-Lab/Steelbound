@@ -73,6 +73,9 @@ void sb_ovl_request_photo(const char *why);
 /* W668 BOT-NEXT: Tasten der Aktion "bot_menu" (n = 0: aus) / Bot-Overlay anfordern (Pad-Flanke; nur LoC-System-Link-Lobby,
  * sonst 0 = ohne Wirkung) */
 void sb_ovl_set_bots_binding(const int *vks, const int *mods, int n);
+/* W756 GRAIN-GIF: Tasten der Aktion "grain_gif" (n = 0: aus, Standard) / Korn-GIF anfordern (Pad-Flanke, Taste, Test) */
+void sb_ovl_set_ggif_binding(const int *vks, const int *mods, int n);
+void sb_ovl_request_ggif(const char *why);
 int sb_ovl_request_bots(const char *why);
 /* W710 BOT-LOBBYLIST: Bot-Overlay direkt auf Eintrag idx (A auf einer Bot-Zeile der Lobby); 1 = angefordert */
 int sb_ovl_request_bot_edit(int idx, const char *why);

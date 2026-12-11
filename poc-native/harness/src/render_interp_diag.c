@@ -522,7 +522,7 @@ void ip_seam_diag(ip_list_t *A, int ai, ip_list_t *B, int bi)
                 ew0 = c0[3] * hw0; ew1 = c1[3] * hw1;
                 sew0 = ew0; sew1 = ew1;
                 memcpy(h0, c0, sizeof h0); memcpy(h1, c1, sizeof h1);
-                if (hl && c0[3] == 1.0f && c1[3] == 1.0f) {
+                if (hl && o->sdiv) { /* W769: Merkmal Strom geteilt wie im VS (statt c.w = 1) */
                     pre = 1;
                     for (q = 0; q < 4; q++) { h0[q] *= hw0; h1[q] *= hw1; }
                 }
@@ -858,40 +858,129 @@ static void ip_tex_ppm(const char *name, ID3D11Texture2D *tex) /* DIAG(W251): Sc
     ID3D11Texture2D_Release(stg);
 }
 
+static int ip_sh_of_srv(ID3D11ShaderResourceView *v) /* DIAG(W772) */
+{
+    int e;
+    if (!v) { return -1; }
+    for (e = 0; e < IP_SH_MAX; e++) {
+        if (g_ish[e].srv == v) { return e; }
+    }
+    return -1;
+}
+
+/* DIAG(W772) interp_ddtgt: Ziele des Tick-Bildes einmal je Tick benennen - Op-Bereiche je Ziel (Draws/Clears/Kopien)
+ * und die texturierten BB-Draws mit ihrer Quelle (Vollbild-Einblendung: welches Ziel zeigt sie?). Rueckgabe: Quelle des
+ * letzten texturierten BB-Draws (-1 = keine). */
+static int ip_dd_map(const ip_list_t *B)
+{
+    static unsigned s_ser;
+    unsigned i, lo = 0, n = 0, nbb = 0;
+    int cur = -2, e, src = -1, bbe = B->bbref;
+    unsigned long long rd = 0; /* Bitmaske gelesener Ziele je Bereich */
+    char ln[1400];
+    size_t p = 0;
+    for (i = 0; i < B->nops; i++) {
+        const ip_op_t *o = &B->ops[i];
+        if (o->kind == IP_DRAW && bbe >= 0 && o->sh_rtv == g_ish[bbe].rtv && o->has_tex && o->sh_srv) {
+            src = ip_sh_of_srv(o->sh_srv);
+        }
+    }
+    if (s_ser == B->serial) { return src; }
+    s_ser = B->serial;
+    ln[0] = 0;
+    for (i = 0; i <= B->nops; i++) { /* Op-Bereiche je Ziel (Clears zaehlen zum Ziel, Kopien als k) */
+        const ip_op_t *o = i < B->nops ? &B->ops[i] : NULL;
+        e = !o ? -3 : (o->kind == IP_COPY ? -4 : (o->sh_rtv ? ip_sh_of_rtv(o->sh_rtv) : -5));
+        if (e != cur) {
+            if (cur != -2 && p + 60 < sizeof ln) {
+                int j, nr = 0;
+                p += (size_t)_snprintf_s(ln + p, sizeof ln - p, _TRUNCATE, " %s%d:%u-%u(%u)", cur == -4 ? "k" : (cur == -5 ? "z" : "e"),
+                                         (cur == -4 || cur == -5) ? 0 : cur, lo, i - 1u, n);
+                for (j = 0; j < IP_SH_MAX && p + 8 < sizeof ln; j++) { /* liest Ziele (Textur = Schatten-Eintrag) */
+                    if (rd & (1ull << j)) { p += (size_t)_snprintf_s(ln + p, sizeof ln - p, _TRUNCATE, "%se%d", nr++ ? "," : "<", j); }
+                }
+                if (nr && p + 2 < sizeof ln) { ln[p++] = '>'; ln[p] = 0; }
+            }
+            cur = e; lo = i; n = 0; rd = 0;
+        }
+        if (o && o->kind == IP_DRAW && o->has_tex && (e = ip_sh_of_srv(o->sh_srv)) >= 0) { rd |= 1ull << e; }
+        n++;
+    }
+    HLOG_I("INTERP ddmap f=%u nops=%u bb=e%d src=e%d ziele:%s", B->frame, B->nops, bbe, src, ln);
+    p = 0; ln[0] = 0;
+    for (i = 0; i < B->nops; i++) { /* texturierte BB-Draws und ihre Quelle */
+        const ip_op_t *o = &B->ops[i];
+        if (o->kind != IP_DRAW || bbe < 0 || o->sh_rtv != g_ish[bbe].rtv || !o->has_tex) { continue; }
+        nbb++;
+        if (p + 40 < sizeof ln) {
+            p += (size_t)_snprintf_s(ln + p, sizeof ln - p, _TRUNCATE, " %u:e%d/n%u/%s", i, ip_sh_of_srv(o->sh_srv), o->nv,
+                                     o->why < IP_W_N ? kIP_WHY[o->why] : "?");
+        }
+    }
+    HLOG_I("INTERP ddmap f=%u bbtex=%u (op:quelle/vertices/zuordnung)%s", B->frame, nbb, ln);
+    return src;
+}
+
+/* Ein Draw-ID- und Farbbild bei t (interp_ddop: Zwischenstand nach Op N). */
+static void ip_id_dump_one(ip_list_t *A, int ai, ip_list_t *B, int bi, float t, const int top[2], const unsigned *cnt, int bbshot)
+{
+    int jpg = g_cfg.screenshot_jpg, k;
+    unsigned tm = (unsigned)(t * 1000.0f + 0.5f);
+    char nm[64];
+    ip_dd_stop = g_cfg.interp_ddop > 0 ? (unsigned)g_cfg.interp_ddop + 1u : 0u;
+    ip_replay_ex(B, bi, A, ai, t, 2, ip_cx_imm());
+    g_cfg.screenshot_jpg = 0;
+    for (k = 0; k < 2; k++) {
+        if (top[k] < 0 || !g_ish[top[k]].sh) { continue; }
+        _snprintf_s(nm, sizeof nm, _TRUNCATE, "ipid_%06u_%03u_e%d", B->frame, tm, top[k]);
+        ip_tex_ppm(nm, g_ish[top[k]].sh);
+    }
+    if (bbshot) {
+        _snprintf_s(nm, sizeof nm, _TRUNCATE, "ipid_%06u_%03u_bb", B->frame, tm);
+        sb_render_shot_name(nm, (ID3D11Resource *)g_ish[B->bbref].sh);
+    }
+    g_cfg.screenshot_jpg = jpg;
+    HLOG_I("INTERP ddid f=%u t=%.3f e=%d(%u) e2=%d(%u) bb=%d op<=%d", B->frame, (double)t, top[0], top[0] >= 0 ? cnt[top[0]] : 0u,
+           top[1], top[1] >= 0 ? cnt[top[1]] : 0u, B->bbref, g_cfg.interp_ddop > 0 ? g_cfg.interp_ddop : (int)B->nops - 1);
+    ip_replay(B, bi, A, ai, (t < 1.0f && A) ? t : 1.0f); /* Farbbild desselben Standes */
+    ip_dd_stop = 0;
+    for (k = 0; k < 2; k++) {
+        if (top[k] < 0 || !g_ish[top[k]].sh) { continue; }
+        _snprintf_s(nm, sizeof nm, _TRUNCATE, "iprt_%06u_%03u_e%d", B->frame, tm, top[k]);
+        ip_tex_ppm(nm, g_ish[top[k]].sh);
+    }
+}
+
 void ip_id_dump(ip_list_t *A, int ai, ip_list_t *B, int bi, float t)
 {
+    static unsigned s_step_ser;
     unsigned cnt[IP_SH_MAX], i;
-    int e, top[2] = { -1, -1 }, jpg = g_cfg.screenshot_jpg, k;
-    char nm[64];
+    int e, top[2] = { -1, -1 }, src, k, steps = g_cfg.interp_ddsteps;
     memset(cnt, 0, sizeof cnt);
     for (i = 0; i < B->nops; i++) {
         const ip_op_t *o = &B->ops[i];
         if (o->kind == IP_DRAW && o->rtv != g_rtv && (e = ip_sh_of_rtv(o->sh_rtv)) >= 0) { cnt[e]++; }
     }
-    for (e = 0; e < IP_SH_MAX; e++) {
-        if (!cnt[e]) { continue; }
-        if (top[0] < 0 || cnt[e] > cnt[top[0]]) { top[1] = top[0]; top[0] = e; }
-        else if (top[1] < 0 || cnt[e] > cnt[top[1]]) { top[1] = e; }
+    src = ip_dd_map(B); /* DIAG(W772) */
+    if (g_cfg.interp_ddreg >= 0) { ia_dd_regs(B, A, (unsigned)g_cfg.interp_ddreg); }
+    if (g_cfg.interp_ddtgt != -1) { top[0] = g_cfg.interp_ddtgt >= 0 ? g_cfg.interp_ddtgt : src; } /* W772: ein gewaehltes Ziel */
+    if (top[0] < 0) { /* alt (-1) bzw. -2 ohne texturierten BB-Draw: die zwei Ziele mit den meisten RT-Draws */
+        for (e = 0; e < IP_SH_MAX; e++) {
+            if (!cnt[e]) { continue; }
+            if (top[0] < 0 || cnt[e] > cnt[top[0]]) { top[1] = top[0]; top[0] = e; }
+            else if (top[1] < 0 || cnt[e] > cnt[top[1]]) { top[1] = e; }
+        }
     }
-    ip_replay_ex(B, bi, A, ai, t, 2, ip_cx_imm());
-    g_cfg.screenshot_jpg = 0;
-    for (k = 0; k < 2; k++) {
-        if (top[k] < 0 || !g_ish[top[k]].sh) { continue; }
-        _snprintf_s(nm, sizeof nm, _TRUNCATE, "ipid_%06u_%03u_e%d", B->frame, (unsigned)(t * 1000.0f + 0.5f), top[k]);
-        ip_tex_ppm(nm, g_ish[top[k]].sh);
+    if (steps > 0) { /* W772: einmal je Tick N Bilder bei t = k/N, unabhaengig vom Bildtakt */
+        if (s_step_ser == B->serial) { return; }
+        s_step_ser = B->serial;
+        for (k = 1; k <= steps; k++) {
+            ip_id_dump_one(A, ai, B, bi, (float)k / (float)steps, top, cnt, g_cfg.interp_ddtgt == -1);
+        }
+    } else {
+        ip_id_dump_one(A, ai, B, bi, t, top, cnt, g_cfg.interp_ddtgt == -1);
     }
-    _snprintf_s(nm, sizeof nm, _TRUNCATE, "ipid_%06u_%03u_bb", B->frame, (unsigned)(t * 1000.0f + 0.5f));
-    sb_render_shot_name(nm, (ID3D11Resource *)g_ish[B->bbref].sh);
-    g_cfg.screenshot_jpg = jpg;
-    HLOG_I("INTERP ddid f=%u t=%.3f e=%d(%u) e2=%d(%u) bb=%d", B->frame, (double)t, top[0], top[0] >= 0 ? cnt[top[0]] : 0u,
-           top[1], top[1] >= 0 ? cnt[top[1]] : 0u, B->bbref);
-    if (t < 1.0f && A) { ip_replay(B, bi, A, ai, t); } /* gezeigtes Bild wiederherstellen */
-    else { ip_replay(B, bi, A, ai, 1.0f); }            /* Tick-Bild (nur Schatten, gezeigt wird bak) */
-    for (k = 0; k < 2; k++) {
-        if (top[k] < 0 || !g_ish[top[k]].sh) { continue; }
-        _snprintf_s(nm, sizeof nm, _TRUNCATE, "iprt_%06u_%03u_e%d", B->frame, (unsigned)(t * 1000.0f + 0.5f), top[k]);
-        ip_tex_ppm(nm, g_ish[top[k]].sh);
-    }
+    ip_replay(B, bi, A, ai, (t < 1.0f && A) ? t : 1.0f); /* gezeigtes Bild wiederherstellen (t >= 1: Tick-Bild, nur Schatten) */
 }
 
 /* Bild zwischen A und B zeigen: t >= 1 (oder ohne A) -> gesichertes Spiel-Bild

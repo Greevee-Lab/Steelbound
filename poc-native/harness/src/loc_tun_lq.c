@@ -39,6 +39,7 @@ void tl_lq_tick(loctun *t, double now)
     if (t->game_fn && t->game_fn(&gi)) mis = gi.in_mission ? 1 : 0;
     if (mis && !t->lq_mis) { /* Missionsbeginn: Mission-Werte neu */
         t->lq_out_n = t->lq_out_max = t->lq_poor = t->lq_unst = t->lq_mis_s = 0;
+        for (i = 0; i < TUN_MAX_LINKS; i++) t->links[i].out_n = 0; /* W788: Aussetzer je Verbindung im Match */
     }
     t->lq_mis = mis;
     since = t->lq_last_out > 0.0 ? (now - t->lq_last_out > 3600000.0 ? 3600000 : (int)(now - t->lq_last_out)) : -1;

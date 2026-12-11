@@ -7,6 +7,7 @@
 #include "render_vsh.h" /* W518 ISSUE111: rqv_ui2d */
 #include "render_vsh_zadd.h" /* W563 LOC-LIGHTS: z-Versatz cK.xxxx */
 #include "render_interp_grain.h" /* W678 MONFX-GRAIN: b0-Korn-Felder */
+#include "render_psgen.h" /* W779: RQP_TEX_INTERP */
 #include "sb_gpudiag.h" /* W707 */
 #include "sb_mstone.h" /* W713: Meilenstein shader */
 #include "sb_compat.h" /* W713: Ergebnis der Compiler-Probe */
@@ -33,8 +34,8 @@ static void sb_im_ps_source(void)
         "cbuffer CB : register(b0) { row_major float4x4 mvp; uint has_tex; };\n"
         "Texture2D tex : register(t0);\n"
         "SamplerState samp : register(s0);\n"
-        "struct PSIN { float4 pos : SV_Position; float4 col : COLOR0;\n"
-        "              float2 uv : TEXCOORD0; };\n"
+        "struct PSIN { float4 pos : SV_Position; %sfloat4 col : COLOR0;\n"
+        "              %sfloat2 uv : TEXCOORD0; };\n" /* FIX(W779) aa_centroid (render_psgen.h) */
         "float4 main(PSIN i) : SV_Target {\n"
         "  float4 c = i.col;\n"
         "  if ((has_tex & 1u) != 0) { float4 t = tex.Sample(samp, i.uv); c *= t;\n"
@@ -50,7 +51,7 @@ static void sb_im_ps_source(void)
         "    if (!ok) { discard; } }\n"
         "%s" /* W302 AMD-ARTIFACTS: shader_nan_mark / post_sanitize */
         "  return c;\n"
-        "}\n", sb_nan_hlsl_c());
+        "}\n", RQP_TEX_INTERP(g_cfg.aa_centroid), RQP_TEX_INTERP(g_cfg.aa_centroid), sb_nan_hlsl_c());
 }
 
 ID3D11VertexShader *g_im_vs;

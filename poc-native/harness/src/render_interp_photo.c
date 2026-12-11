@@ -242,6 +242,23 @@ ID3D11Resource *sb_interp_pause_render(sb_pl_info_t *inf)
     return ip_pl_render(inf, NULL);
 }
 
+/* W756 GRAIN-GIF: Draws des juengsten Ticks mit Korn-Stufen (grs != 0) bzw. Monitor-Wash/Stoerzeilen (nolerp) - Beleg im
+ * Log, wenn ein Korn-GIF kein Korn findet. Spiel-Thread. */
+void sb_interp_grain_census(unsigned *ngrs, unsigned *nmfx)
+{
+    unsigned i;
+    *ngrs = *nmfx = 0;
+    if (!ip_init_done || ip_init_fail || ip_nhist < 1) { return; }
+    {
+        const ip_list_t *B = &g_ipl[ip_hist[ip_nhist - 1]];
+        for (i = 0; i < B->nops; i++) {
+            if (B->ops[i].kind != IP_DRAW) { continue; }
+            if (B->ops[i].grs) { (*ngrs)++; }
+            if (B->ops[i].nolerp) { (*nmfx)++; }
+        }
+    }
+}
+
 /* W195 PHOTO-MODE: wie sb_interp_pause_render, zusaetzlich mit den Foto-Abweichungen ph (Umlenkung in eine
  * Kachel, freie Kamera). Rueckgabe Schatten-BB (Cockpit-Bild) bzw. NULL. */
 ID3D11Resource *sb_interp_photo_render(const sb_ph_rep_t *ph, sb_pl_info_t *inf, unsigned *ncam, unsigned *nred)

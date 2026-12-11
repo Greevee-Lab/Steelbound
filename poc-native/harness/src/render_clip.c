@@ -9,6 +9,7 @@
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
+#include "render_vabudget.h"
 #include <stdlib.h>
 #include <process.h>
 #pragma comment(lib, "mfuuid.lib")
@@ -142,6 +143,21 @@ static unsigned clip_jpg(IWICImagingFactory *fac, const BYTE *rgb, unsigned fram
     if (!size) DeleteFileW(path);
     return size;
 }
+/* FIX(W817 ISSUE-248): Der H.264-Kodierer startet sonst einen Arbeits-Thread je Prozessorkern, jeder mit eigenen
+ * Puffern (gemessen 16 Kerne: +24 Threads, +340 MB Adressraum fuer 5 s, ~140 MB bleiben reserviert). Ein 5-s-Clip in
+ * 1280x720 braucht das nicht; 2 Threads halten die Last klein (32-Bit-Prozess, Adressraum teilt sich mit dem Treiber).
+ * Die Einstellung geht als Kodierer-Parameter in SetInputMediaType (wirkt beim Anlegen des Kodierers; ein spaeteres
+ * ICodecAPI::SetValue nimmt der Kodierer an, aendert aber die Threads nicht mehr - gemessen). */
+#define CLIP_ENC_THREADS 2u
+static const GUID kClipEncThreads = { 0xb0c8bf60, 0x16f7, 0x4951, { 0xa3, 0x0b, 0x1d, 0xb1, 0x60, 0x92, 0x93, 0xd6 } }; /* CODECAPI_AVEncNumWorkerThreads */
+static HRESULT (WINAPI *mf_attr)(IMFAttributes **, UINT32);
+static IMFAttributes *clip_enc_params(void)
+{
+    IMFAttributes *a = NULL;
+    if (!mf_attr || FAILED(mf_attr(&a, 1))) return NULL;
+    if (FAILED(IMFAttributes_SetUINT32(a, &kClipEncThreads, CLIP_ENC_THREADS))) { IMFAttributes_Release(a); return NULL; }
+    return a;
+}
 static unsigned __stdcall clip_worker(void *unused)
 {
     HMODULE plat = NULL, rw = NULL;
@@ -159,6 +175,7 @@ static unsigned __stdcall clip_worker(void *unused)
 #define FN(dst,mod,name) dst = (void *)GetProcAddress(mod,name)
         FN(mf_start,plat,"MFStartup"); FN(mf_stop,plat,"MFShutdown"); FN(mf_type,plat,"MFCreateMediaType");
         FN(mf_sample,plat,"MFCreateSample"); FN(mf_buffer,plat,"MFCreateMemoryBuffer"); FN(mf_writer,rw,"MFCreateSinkWriterFromURL");
+        FN(mf_attr,plat,"MFCreateAttributes"); /* W817: optional (Kodierer-Parameter) */
 #undef FN
         if (mf_start && mf_stop && mf_type && mf_sample && mf_buffer && mf_writer) {
             hr = mf_start(MF_VERSION, MFSTARTUP_FULL); started = SUCCEEDED(hr);
@@ -166,7 +183,12 @@ static unsigned __stdcall clip_worker(void *unused)
             if (SUCCEEDED(hr)) hr = clip_type(&out, 1);
             if (SUCCEEDED(hr)) hr = IMFSinkWriter_AddStream(wr, out, &stream);
             if (SUCCEEDED(hr)) hr = clip_type(&in, 0);
-            if (SUCCEEDED(hr)) hr = IMFSinkWriter_SetInputMediaType(wr, stream, in, NULL);
+            if (SUCCEEDED(hr)) {
+                IMFAttributes *enc = clip_enc_params();
+                hr = IMFSinkWriter_SetInputMediaType(wr, stream, in, enc);
+                HLOG_I("CLIP: Kodierer-Threads %u (Parameter %s, hr=0x%08lX, W817)", CLIP_ENC_THREADS, enc ? "gesetzt" : "fehlt", (unsigned long)hr);
+                if (enc) IMFAttributes_Release(enc);
+            }
             if (SUCCEEDED(hr)) hr = IMFSinkWriter_BeginWriting(wr);
         }
     }
@@ -279,10 +301,32 @@ int sb_clip_seconds(void)
     ULONGLONG elapsed = clip_ms(clip_qpc());
     return elapsed >= 5000 ? 0 : 5-(int)(elapsed/1000);
 }
+/* FIX(W817 ISSUE-248): Clip nur mit genug freiem Adressraum. #248 (0.9.0, AMD, Replay): F9 startete den Clip bei
+ * fast vollem 32-Bit-Adressraum, 4 s spaeter las der Treiber-Thread einen Nullzeiger (Minidump: kein Speicher).
+ * Gleiche Regel wie die Tick-Puffer (W746): nach dem Bedarf des Clips muessen ip_va_floor_mb frei bleiben; sonst
+ * kein Clip (Hinweis ovl.clip_lowmem, Screenshot/Text gehen weiter). */
+static int s_clip_lowmem;
+int sb_clip_lowmem(void) { return s_clip_lowmem; }
+static int clip_va_ok(void)
+{
+#if defined(_M_IX86)
+    MEMORYSTATUSEX ms;
+    ms.dwLength = sizeof ms;
+    if (g_cfg.ip_va_floor_mb <= 0 || !GlobalMemoryStatusEx(&ms)) return 1;
+    if (sb_vab_clip_ok(ms.ullAvailVirtual, (unsigned)g_cfg.ip_va_floor_mb)) return 1;
+    HLOG_W("CLIP: Adressraum knapp (frei %u MB, Clip ~%u MB, Untergrenze %d MB) - kein Clip (W817)",
+           (unsigned)(ms.ullAvailVirtual >> 20), SB_VAB_CLIP_MB, g_cfg.ip_va_floor_mb);
+    return 0;
+#else
+    return 1;
+#endif
+}
 int sb_clip_start(const char *dir)
 {
     unsigned i; double scale;
+    s_clip_lowmem = 0;
     if (c.active || c.thread || g_bb_w < 2 || g_bb_h < 2) return 0;
+    if (!clip_va_ok()) { s_clip_lowmem = 1; return 0; }
     memset(&c,0,sizeof c); strcpy_s(c.dir,sizeof c.dir,dir);
     scale = 1280.0/g_bb_w; if (720.0/g_bb_h < scale) scale = 720.0/g_bb_h; if (scale>1) scale=1;
     c.w = ((unsigned)(g_bb_w*scale)) & ~1u; c.h = ((unsigned)(g_bb_h*scale)) & ~1u;

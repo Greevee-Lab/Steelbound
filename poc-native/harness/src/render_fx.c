@@ -377,7 +377,10 @@ int p2z_scene_mission(void) { return fx_in_mission(); } /* DIAG(W313): shot_miss
 int p2z_ztest(void)
 {
     extern int sb_visq_in_test(void);
-    return m3d_zenable && g_rtt_zsurf && !g_rtt_dummy && !sb_visq_in_test() && !g_sba_loc; /* LoC: nicht geprueft */
+    /* W758 LOC-SUN-OCCLUSION (#232): gilt auch fuer LoC (bis W758 ausgenommen, "nicht geprueft"). Die sichtbare
+     * Sonnenscheibe (FUN_00036AB0, zweiter Faecher nach EndVisibilityTest, ZEnable des Spiels an) lief als P2 ohne
+     * Tiefentest und lag ueber Gebaeuden; Feuer/Rauch-Sprites ebenso. Gleiche NV2A-Regel wie SB. */
+    return m3d_zenable && g_rtt_zsurf && !g_rtt_dummy && !sb_visq_in_test();
 }
 
 /* DIAG(P2-ZTEST,W313, p2z_diag=1): Zensus aller Draws in Spiel-RTs der

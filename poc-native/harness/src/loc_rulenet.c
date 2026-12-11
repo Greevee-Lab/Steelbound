@@ -30,7 +30,7 @@
 #include "hcfg.h"
 #include "hlog.h"
 #include "sb_lang.h"
-#include "sb_origview.h"
+#include "notify.h" /* W787 NOTIFY: Regel-/Versionshinweise */
 
 typedef uint32_t u32;
 
@@ -159,7 +159,7 @@ static int lrn_kill_ip(locnet *n, u32 ip)
 }
 /* Hinweis im Spiel (Schluessel als Literal an sb_lang_w, damit lang_check sie sieht) */
 static wchar_t s_t1[200], s_t2[320];
-static void lrn_toast(void) { sb_ov_toast_msg(s_t1, s_t2, 10000u); }
+static void lrn_toast(void) { notify_post(NF_WARN, "net.rules", s_t1, s_t2, 10000u, 0); } /* W787: eine Zeile je Regelhinweis */
 
 /* ------------------------------------------------------------------ Kanal */
 static void lrn_rx(u32 ip, const uint8_t *d, int len)
@@ -287,16 +287,17 @@ static DWORD WINAPI lrn_thread(LPVOID unused)
     u32 bot_need_hint = 0, bot_absent_done[LBR_MAXPEER] = {0};
     int bot_view_last = -2;
     LONG bot_apply_seen = 0;
-    lru_phase ph = {0, 0, 0};
+    lru_clamp cl; /* W736: Missionsklammer (Beginn, Ende, Match verlassen) */
     int last_eff = -1, last_src = -1;
     int last_vs = 0;
     (void)unused;
+    memset(&cl, 0, sizeof cl);
     for (;; loop++) {
         u32 now;
         locnet *n;
         unsigned local = g_cfg.loc_rule_clipdump_block ? LRU_BIT_CLIPDUMP : 0u;
-        int inm = 0, ev = 0, ls, k;
-        u32 jmark = 0;
+        int inm = 0, ls, k, why;
+        u32 jmark = 0, hint[3] = {0, 0, 0};
         if (s_wake) WaitForSingleObject(s_wake, 200); /* W668: Bot-Liste geaendert -> sofort senden */
         else Sleep(200);
         now = GetTickCount();
@@ -316,8 +317,9 @@ static DWORD WINAPI lrn_thread(LPVOID unused)
                 last_tick = tk;
                 if (tk) tick_at = now | 1u;
             }
-            ev = (t34 && (u32)(now - (u32)t34) < 3000u) || (tow && (u32)(now - (u32)tow) < 3000u) ||
-                 (tick_at && (u32)(now - tick_at) < 3000u);
+            hint[0] = (u32)t34; /* W736: Frische und "nach dem Verlassen des Matches" prueft lru_clamp_mission */
+            hint[1] = (u32)tow;
+            hint[2] = tick_at;
             jmark = (u32)n->join_ms;
             if (n->tun && !s_tun_set) {
                 loctun_set_app2(n->tun, (uint16_t)LRU_PORT_GP, lrn_tun_rx);
@@ -329,11 +331,11 @@ static DWORD WINAPI lrn_thread(LPVOID unused)
             if (!n->tun) lrn_poll_raw(n);
         }
         if (ls == 0x22 || ls == 0x23) s_t_host = now | 1u; /* eigenes Spiel bietet ein Match an = Host */
-        if (ls == 0x22 || ls == 0x23) ev = 0; /* Host in der Lobby: nie Mission (Spieltick dort ohne Bedeutung) */
-        if (lru_phase_lobby(&ph, s_t_host, jmark)) /* neue Runde: Host bietet an bzw. neue Beitrittsanfrage */
-            HLOG_I("LOCRULE: Lobby nach Mission %d erkannt (%s) - Regel wird neu bestimmt", s_mission_n,
-                   s_t_host != ph.host_mark ? "Host bietet ein Match an" : "neue Beitrittsanfrage");
-        inm = ph.frozen;
+        /* neue Runde: Host bietet an, neue Beitrittsanfrage oder (W736) das Spiel hat das Match verlassen */
+        if ((why = lru_clamp_lobby(&cl, ls, now, s_t_host, jmark)) != 0)
+            HLOG_I("LOCRULE: Lobby nach Mission %d erkannt (%s, Lobby-Zustand 0x%02X) - Regel wird neu bestimmt", s_mission_n,
+                   lru_free_name(why), ls & 0xFF);
+        inm = cl.ph.frozen;
         if (!inm) { /* Rolle und Regel nur ausserhalb der Mission; in der Mission bleibt beides fest */
             u32 jt = n ? (u32)n->join_ms : 0u;
             int role = LRU_ROLE_OFFLINE, src = LRU_SRC_LOCAL;
@@ -420,7 +422,8 @@ static DWORD WINAPI lrn_thread(LPVOID unused)
                 }
             }
         }
-        if (lru_phase_mission(&ph, ev, s_t_host, jmark)) inm = 1;
+        /* Host in der Lobby (Angebot): nie Mission (Spieltick dort ohne Bedeutung) */
+        if (lru_clamp_mission(&cl, hint, 3, now, ls == 0x22 || ls == 0x23, s_t_host, jmark)) inm = 1;
         if (inm && !s_mission) {
             InterlockedExchange(&s_mission, 1);
             s_mission_n++;
@@ -432,6 +435,8 @@ static DWORD WINAPI lrn_thread(LPVOID unused)
             InterlockedExchange(&s_bot_have_applied, 0); /* W668: naechste Mission meldet ihre Liste neu */
             HLOG_I("LOCRULE: Mission %d zu Ende, Regel frei (Magazinwechsel: Pause behalten %ld, Original %ld)", s_mission_n,
                    s_kept, s_passed);
+            HLOG_I("LOCBOTS: Match %d zu Ende - Bot-Liste wieder frei (Rolle %s, %s)", s_mission_n,
+                   lrn_role_name((int)s_bot_role), s_bot_role == LBR_ROLE_JOIN ? "nur der Host aendert sie" : "aenderbar");
         }
         if (!n) {
             if (g_cfg.loc_clip_diag && loop % 5u == 0u) lrn_diag(now);
@@ -600,7 +605,7 @@ static DWORD WINAPI lrn_thread(LPVOID unused)
                 if (vs == 1) sb_lang_w("loc.ver_d_srv", t2, 300);
                 else if (vs == 3) sb_lang_w("loc.ver_d_lan", t2, 300); /* W454: LAN-Mitspieler */
                 else sb_lang_w("loc.ver_d_peer", t2, 300);
-                sb_ov_toast_msg(t1, t2, 15000u);
+                notify_post(NF_PROBLEM, "net.version", t1, t2, 15000u, 0); /* W787 */
                 HLOG_W("LOCVER: %s - %s braucht dieselbe Version (%s), Hinweis im Spiel",
                        vs == 1 ? "Treffpunkt lehnt ab" : "Mitspieler mit anderer Version abgelehnt", vs == 3 ? "LAN" : "steelnet",
                        need[0] ? need : "?");
@@ -648,7 +653,7 @@ static void lrn_bots_init(void)
     if (g_cfg.loc_bots) {
         if (g_cfg.loc_bots_roster[0]) {
             if (!lbr_parse_text(g_cfg.loc_bots_roster, &r, seed)) {
-                HLOG_W("LOCBOTS: loc_bots_roster ungueltig - keine Bots (Form \"e1r,a23,e2v151\": Seite e/a, Staerke 0-2, VT r/1/2/3 oder v + Typ 2-stellig + Preset)");
+                HLOG_W("LOCBOTS: loc_bots_roster ungueltig - keine Bots (Form \"e1r,a23,e2v151,e1r+50\": Seite e/a, Staerke 0-3, VT r/1/2/3 oder v + Typ 2-stellig + Preset, optional +1..99 Feinstaerke)");
                 lbr_clear(&r, seed);
             }
         } else {

@@ -170,7 +170,7 @@ int loc_aimassist_preview(const la_state_t *pst, const uint8_t last_in[14], uint
     if (!on) return 0;
     /* Achsen, die der letzte Poll gesetzt hat und die seither unveraendert sind: der naechste Poll rechnet sie neu */
     if ((mask & 1) && F[12] == last_in[12]) F[12] = 0;
-    if ((mask & 2) && F[13] == last_in[13]) F[13] = 0xFF;
+    if ((mask & 2) && F[13] == last_in[13]) F[13] = (uint8_t)(int8_t)~IMAP_SIGHT_Y_REST; /* W754: Satz der Block-Ruhe (0) */
     r = laa_apply(pst, &c, F);
     InterlockedIncrement(&s_prev_n);
     if (r) InterlockedIncrement(&s_prev_set);

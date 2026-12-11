@@ -75,6 +75,7 @@ add_library(sb_emu SHARED
   src/sb_lang.c
   src/xbe_loader.c
   src/guest_wx.c
+  src/veh_oob.c
   src/kernel_hle.c
   src/krnl_sync.c
   src/krnl_file.c
@@ -118,6 +119,7 @@ add_library(sb_emu SHARED
   src/render_visq.c
   src/render_interp.c
   src/render_interp_rec.c
+  src/render_vabudget.c # W746 INTEL-VA
   src/render_interp_match.c
   src/render_interp_shadow.c
   src/render_interp_replay.c
@@ -125,6 +127,7 @@ add_library(sb_emu SHARED
   src/render_interp_diag.c
   src/render_interp_photo.c
   src/render_interp_loc.c
+  src/render_interp_proj.c # W762 PROJ-INTERP: Geschoss-Draws ueber die Geschossliste des Spiels
   src/render_interp_audit.c
   src/render_interp_cam.c
   src/render_warm.c
@@ -153,6 +156,7 @@ add_library(sb_emu SHARED
   src/loc_boot.c
   src/loc_ray.c # W724 LOC-GUARDPAGE: Kollisionsstrahl 0x94B90 (Ignorier-Index ausserhalb der Objekttabelle)
   src/loc_vis.c # W740 LOC-RASTER-GUARD: Leser der Sichtkarte (Zelle ausserhalb der 256x256-Tabelle)
+  src/loc_wsel.c # W752 LOC-CRASH-67C55: Waffenwahl der Ausruestung (Suche ohne Grenze ueber den Stapel)
   src/loc_mem.c
   src/loc_render.c
   src/loc_pad.c
@@ -163,6 +167,7 @@ add_library(sb_emu SHARED
   src/loc_toggle.c
   src/loc_aimassist.c
   src/loc_smooth.c
+  src/loc_proj.c # W762 PROJ-INTERP: Geschossliste je Tick fuer die Darstellung
   src/loc_audio.c
   src/loc_audio_scope.c
   src/loc_wma.c
@@ -194,6 +199,7 @@ add_library(sb_emu SHARED
   src/loc_chatnet.c
   src/loc_lobbylist.c
   src/loc_hostmig.c
+  src/loc_commteam.c # W760 (#239): COMM/Live-Cam nur im eigenen Team
   src/loc_solo.c # W555 SOLO-MODE (#144)
   src/loc_bot.c # W662 BOT-SOLO: Bots in LoC (loc_bots), KI aus src/bot
   src/loc_botlobby.c # W710 BOT-LOBBYLIST: Bots in der Lobby-Spielerliste
@@ -204,14 +210,25 @@ add_library(sb_emu SHARED
   src/bot/bot_fine.c
   src/bot/bot_tactic.c
   src/bot/bot_team.c
+  src/bot/bot_threat.c
   src/bot/bot_fire.c
   src/bot/bot_ammo.c
   src/bot/bot_evade.c
+  src/bot/bot_melee.c # W805 BOT-GAPS: Nahkampfmodell
+  src/bot/bot_position.c # W807 BOT-POSITION: Stellung im Gefecht
+  src/bot/bot_range.c # W810 BOT-RANGE: Kampfentfernung nach Waffe
   src/bot/bot_pilot.c
   src/bot/bot_core.c
+  src/bot/bot_comm.c # W731 BOT-COMMS
+  src/bot/bot_wsel.c # W815 BOT-WEAPON: Waffenwahl nach gemessener Trefferchance
   src/loc_netpanel.c
   src/loc_netwarn.c # W726 NET-INDICATOR
   src/loc_netwarn_rule.c
+  src/notify.c # W787 NOTIFY (#226): Benachrichtigungen beider Spiele (Anbindung, Zeichnung)
+  src/notify_core.c # W787: reiner Kern (Warteschlange, Platzwahl)
+  src/ctrl_light.c # W789 CTRL-LIGHT-OVERLAY (#244): Controller-Lampe + belegte Taste (Anbindung, Zeichnung)
+  src/ctrl_light_core.c # W789: reiner Kern (Lampentabelle, Filter, Vorrang, Entprellen, Tastentext, Platz)
+  src/loc_natclass.c # W751 PUNCH-DIAG: NAT-Klasse (rein, auch fuer die Anzeige W753)
   src/loc_replayctl.c
   src/loc_lobbywidget.c
   src/loc_menuinfo.c # W541 MENU-WIDGET: Kampagnenkarte (Feldbesitz, Frontlinie)
@@ -230,6 +247,8 @@ add_library(sb_emu SHARED
   src/overlay_authentic.c # W612: Stil "Original game" (Zeichenweg, Bausteine, Menuetoene)
   src/sb_pause.c
   src/render_photo.c
+  src/sb_grain_gif.c # W756 GRAIN-GIF: Korn-GIF (Aufnahme)
+  src/sb_gif.c # W756: GIF-Encoder (rein)
   src/render_clip.c
   src/render_vexp.c
   src/vexp_enc.c
@@ -237,6 +256,9 @@ add_library(sb_emu SHARED
   src/sb_diagcore.c
   src/sb_crash.c
   src/sb_crashtel.c # W522 CRASH-TELEMETRY: Absturzklasse fuer den Netzbericht
+  src/sb_perfrep_core.c # W768 PERF-REPORT: Kern des Leistungsberichts (Statistik, Zeile, Warteschlange)
+  src/sb_perfrep.c # W768 PERF-REPORT: Sammler im Spiel (nur mit Zustimmung)
+  src/sb_gpumem.c # W780 GPU-VRAM-32BIT: Grafikspeicher als 64-Bit-Wert (D3DKMT, auch im 32-Bit-Prozess)
   src/sb_compat.c # W713 PROTON-DIAG: Laufzeitumgebung (Windows/Wine/Proton, DXVK, Grafiktreiber-Familie)
   src/sb_mstone.c # W713 PROTON-DIAG: Start-Meilensteine (start_game.txt)
   src/sb_perfhud.c
@@ -276,7 +298,7 @@ target_link_libraries(sb_emu PRIVATE d3d11 dxgi dxguid dbghelp windowscodecs ole
 # alle Schnittstellen, kein DNS, nur mit loc_boot=1) in beiden Fassungen (Nutzer 15.11.: "keine Geheimnisse").
 # Community: clean_check-Freigaben in editions/clean_allow.tsv (Kategorie netz); der LoC-Start im Launcher
 # bleibt dort gesperrt (lgame_loc_client_ready).
-target_sources(sb_emu PRIVATE src/loc_net.c src/loc_net_core.c src/loc_netsim.c src/loc_route.c src/loc_live.c src/loc_live_hle.c src/loc_camp.c src/loc_camp_bridge.c) # W395: loc_route (Wegwahl); W479: loc_live (Xbox-Live-Modus)
+target_sources(sb_emu PRIVATE src/loc_net.c src/loc_net_core.c src/loc_netsim.c src/loc_route.c src/loc_live.c src/loc_live_hle.c src/loc_camp.c src/loc_camp_bridge.c src/loc_netpilots.c) # W395: loc_route (Wegwahl); W479: loc_live (Xbox-Live-Modus); W788: loc_netpilots (rein, Netz-Uebersicht je Pilot)
 # W324 LOC-NETPLAY: eigener UDP-Transport mit Internet-Treffpunkt (DNS, Relays). W389: seit 0.3.0 auch im
 # Community-Export; nur mit -DSB_LOC_PLAY=OFF bekommt Community den Platzhalter (Original-Transport).
 # W464 NET-CORE: Transport in Module aufgeteilt (gemeinsamer Zustand loc_tun_int.h, Modulkarte BERICHT_M2 W464).
@@ -399,8 +421,29 @@ add_executable(sbc_bridge_selftest
   src/input_sbc_usb.c
 )
 target_include_directories(sbc_bridge_selftest PRIVATE src)
-target_link_libraries(sbc_bridge_selftest PRIVATE setupapi winusb)
+target_link_libraries(sbc_bridge_selftest PRIVATE setupapi winusb ws2_32) # W748: ws2_32 nur fuer den Fake-Helfer im Test
 target_compile_options(sbc_bridge_selftest PRIVATE /W3) # /W4 sauber bis auf alten C4132 in input_sbc_usb.c
+
+# ---- veh_oob_selftest: Lesebefehl mit Speicherwert 0 im unbelegbaren Granule-Rest (W763 OOB-READ, GitHub #186) ----
+add_executable(veh_oob_selftest
+  tests/veh_oob_selftest.c
+  src/veh_oob.c
+)
+target_include_directories(veh_oob_selftest PRIVATE src)
+target_compile_options(veh_oob_selftest PRIVATE /W4 /WX)
+
+# ---- loc_mw_selftest: W776 Kopfzeile Saison/Runde im Kampagnenfeld des LoC-Menue-Widgets (Schriftmasse, EN/DE, alle Stile) ----
+add_executable(loc_mw_selftest
+  tests/loc_mw_selftest.c
+  src/overlay_style.c
+  src/overlay_authentic.c
+  src/overlay_theme.c
+  src/ovs_gameart.c
+  src/loc_menuinfo.c
+)
+target_include_directories(loc_mw_selftest PRIVATE src)
+target_link_libraries(loc_mw_selftest PRIVATE gdi32 d3d11)
+target_compile_options(loc_mw_selftest PRIVATE /W3)
 
 # ---- hlock_selftest: Suspend-Fenster der Host-Sperren (W119 LOADLOCK) ----
 add_executable(hlock_selftest
@@ -469,8 +512,11 @@ add_executable(loc_net_selftest
   src/sb_sha256.c
   src/sb_crashtel.c # W522
   src/sb_mstone.c # W713 (Meilenstein-Namen im Absturz-Datensatz)
+  src/sb_perfrep_core.c # W768: Warteschlange der Leistungsberichte (Versand am Treffpunkt)
   src/loc_menuinfo.c # W541
   src/loc_netwarn_rule.c # W726 NET-INDICATOR
+  src/loc_natclass.c # W751
+  src/loc_netpilots.c # W788 NET-PANEL-PILOTS
 )
 target_include_directories(loc_net_selftest PRIVATE src)
 target_link_libraries(loc_net_selftest PRIVATE sb_bearssl ws2_32 winmm bcrypt secur32 crypt32)
@@ -580,13 +626,20 @@ add_executable(bot_selftest
   src/bot/bot_fine.c
   src/bot/bot_tactic.c
   src/bot/bot_team.c
+  src/bot/bot_threat.c
   src/bot/bot_fire.c
   src/bot/bot_ammo.c
   src/bot/bot_evade.c
+  src/bot/bot_melee.c # W805 BOT-GAPS: Nahkampfmodell
+  src/bot/bot_position.c # W807 BOT-POSITION: Stellung im Gefecht
+  src/bot/bot_range.c # W810 BOT-RANGE: Kampfentfernung nach Waffe
   src/bot/bot_pilot.c
   src/bot/bot_core.c
+  src/bot/bot_comm.c # W731 BOT-COMMS
+  src/bot/bot_wsel.c # W815 BOT-WEAPON: Waffenwahl nach gemessener Trefferchance
   src/loc_botroster.c
   src/loc_botload.c # W705
+  src/notify_core.c # W802 BOT-NOTIFY: Anzeige-Kern fuer S67 (Ersetzen, Stufen)
 )
 target_include_directories(bot_selftest PRIVATE src tests)
 target_compile_options(bot_selftest PRIVATE /W3)
@@ -602,9 +655,11 @@ add_executable(render_selftest
   src/render_vshgen.c
   src/render_psgen.c
   src/sb_gpudiag.c # W707
+  src/render_vabudget.c # W746
+  src/sb_gif.c # W756 GRAIN-GIF: Encoder (Fall GGIF756)
 )
 target_include_directories(render_selftest PRIVATE src)
-target_link_libraries(render_selftest PRIVATE d3d11 gdi32)
+target_link_libraries(render_selftest PRIVATE d3d11 gdi32 ole32 windowscodecs) # W756: WIC-Gegenpruefung GGIF756
 target_compile_options(render_selftest PRIVATE /W3)
 
 # W219 WATERMARK: Release-Version fuer das Alpha-Wasserzeichen (make_alpha.py
@@ -696,7 +751,7 @@ add_custom_target(lang_check ALL
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
 
 # W210: synthetic offscreen capture, MF encoder and fallback (no game).
-add_executable(clip_selftest tests/clip_selftest.c src/render_clip.c src/render_dsc.c)
+add_executable(clip_selftest tests/clip_selftest.c src/render_clip.c src/render_dsc.c src/render_vabudget.c) # W817: Adressraum-Regel
 target_include_directories(clip_selftest PRIVATE src)
 target_compile_options(clip_selftest PRIVATE /W3)
 
@@ -717,6 +772,23 @@ endif()
 add_executable(compat_selftest tests/compat_selftest.c src/sb_compat.c src/sb_mstone.c src/sb_crashtel.c)
 target_include_directories(compat_selftest PRIVATE src)
 target_compile_options(compat_selftest PRIVATE /W3)
+
+# W768 PERF-REPORT: reiner Kern des Leistungsberichts (Statistik, Engpass, Problemfenster, Zeile/Vorschau, Warteschlange).
+add_executable(perfrep_selftest tests/perfrep_selftest.c src/sb_perfrep_core.c src/sb_crashtel.c src/sb_mstone.c
+  src/sb_gpumem.c) # W780: Auswahlregel/Klassen des Grafikspeichers
+target_include_directories(perfrep_selftest PRIVATE src)
+target_compile_options(perfrep_selftest PRIVATE /W3)
+
+# W787 NOTIFY (#226): reiner Kern des Benachrichtigungssystems (Warteschlange, Entprellen, Stufen, Platzwahl).
+add_executable(notify_selftest tests/notify_selftest.c src/notify_core.c)
+target_include_directories(notify_selftest PRIVATE src)
+target_compile_options(notify_selftest PRIVATE /W3)
+
+# W789 CTRL-LIGHT-OVERLAY (#244): reiner Kern der Controller-Lampen-Anzeige (Lampentabelle, Filter, Vorrang,
+# Entprellen, Tastentext je Geraet, Platz unten mittig).
+add_executable(ctrl_light_selftest tests/ctrl_light_selftest.c src/ctrl_light_core.c)
+target_include_directories(ctrl_light_selftest PRIVATE src)
+target_compile_options(ctrl_light_selftest PRIVATE /W3)
 
 # W255: Video-Export - Zeitachse, Farbwandlung, synthetische MP4 (kein Spiel, kein Fenster).
 add_executable(vexp_selftest tests/vexp_selftest.c src/vexp_enc.c)

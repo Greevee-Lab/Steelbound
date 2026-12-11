@@ -944,10 +944,12 @@ ID3D11Resource *ip_bl_game_res(ID3D11Resource *sh)
 static int ip_bl_bind(const ip_cx_t *x, const ip_list_t *B, unsigned i, float t)
 {
     unsigned j;
+    double V[16];
     for (j = 0; j < B->nbl && B->bl[j].op != i; j++) {}
     if (j == B->nbl || !x->cbl || !ip_bl_pure(B, &B->ops[i])) { return 0; }
+    ic_frame_view(x->deferred, B, V); /* W781: Weltkamera dieses Bilds (K(t) mal Sicht-Korrektur C) fuer die Umprojektion */
     return shfx_bh_pre(x->c, x->c1, x->cbl, B->ops[i].sh_rtv, B->bl[j].cls, B->bl[j].a, B->bl[j].k, B->bl[j].pc, i,
-                       B->serial, t);
+                       B->serial, t, V);
 }
 /* Rueckgabe Bitmaske: 1 = Kamera-Korrektur M[0] (o->law 1), 2 = Fadenkreuz-Verschiebung M[1] (o->law 2),
  * 4 << j = Marken des VT j (W394). vr = Tick-Bild ohne Verschiebung je Bild (VR-Tickweg, W674 Pruef-Wiedergabe). */
@@ -999,42 +1001,30 @@ static int ip_la_prep(int ctx, const ip_list_t *B, const ip_list_t *A, int lerp_
             m[0] = (float)cs; m[1] = (float)sn; m[4] = (float)-sn; m[5] = (float)cs; m[10] = m[15] = 1.0f;
             on |= 1 << (LA_LAW_RAD - 1);
         }
-        if (B->hm_nsig && B->la_ok) { /* W653: Sicht-Leiste - Inhalt Tick N, Lage aus der gezeigten Sicht-Gier dieses Bilds */
-            double vy = B->la_s[0], dx;
-            if (rr.stage == 2) { vy = rr.vy; } /* gezeigte Sicht (Bildzeit, W613-Vorgriff), wie Welt und Fadenkreuz */
-            else if (lerp_ok && A && A->la_ok) { vy = la_wrap(A->la_s[0] + la_wrap((double)B->la_s[0] - A->la_s[0]) * (double)t); }
-            dx = li_sig_k * la_wrap(vy - B->la_s[0]);
-            if (fabs(dx) > 1e-6) {
-                float *m = M[LA_LAW_SIG - 1];
-                memset(m, 0, 64);
-                m[0] = m[5] = m[10] = m[15] = 1.0f;
-                m[12] = (float)la_clamp(dx, -2.0, 2.0);
-                on |= 1 << (LA_LAW_SIG - 1);
-                InterlockedIncrement(&li_sig_rep);
+        if ((B->hm_nsig || B->hm_nsigp || B->hm_nsigr) && B->la_ok) {
+            /* W653/W741/W743 R7 Sicht-Elemente: Inhalt Tick N, Lage aus der gezeigten Sicht dieses Bilds (Bildzeit, W613-Vorgriff),
+             * wie Welt und Fadenkreuz. Die Matrix bildet ic_view_mat je Draw (eigener Faktor, Drehpunkt); hier nur die Abweichung
+             * gezeigt - simuliert von Tick N und die Bits. */
+            double vy = B->la_s[0], vp = B->la_s[1], dyw, dpt;
+            if (rr.stage == 2) { vy = rr.vy; vp = rr.vp; }
+            else if (lerp_ok && A && A->la_ok) {
+                vy = la_wrap(A->la_s[0] + la_wrap((double)B->la_s[0] - A->la_s[0]) * (double)t);
+                vp = la_wrap(A->la_s[1] + la_wrap((double)B->la_s[1] - A->la_s[1]) * (double)t);
             }
+            dyw = la_wrap(vy - B->la_s[0]); dpt = la_wrap(vp - B->la_s[1]);
+            ic_set_view(ctx, dyw, dpt);
+            if (fabs(dyw) > 1e-7 && B->hm_nsig) { on |= 1 << (LA_LAW_SIG - 1); InterlockedIncrement(&li_sig_rep); }
+            if (fabs(dpt) > 1e-7 && B->hm_nsigp) { on |= 1 << (LA_LAW_SIG - 1); InterlockedIncrement(&li_sigp_rep); }
+            if (fabs(dyw) > 1e-7 && B->hm_nsigr) { on |= 1 << (LA_LAW_SIGR - 1); InterlockedIncrement(&li_sigr_rep); }
         }
-        if (B->hm_nsigp && B->la_ok) { /* W741: Leiste des Sicht-Nickens - dieselbe Regel senkrecht (gezeigtes Nicken dieses Bilds) */
-            double vp = B->la_s[1], dy;
-            if (rr.stage == 2) { vp = rr.vp; }
-            else if (lerp_ok && A && A->la_ok) { vp = la_wrap(A->la_s[1] + la_wrap((double)B->la_s[1] - A->la_s[1]) * (double)t); }
-            dy = li_sigp_k * la_wrap(vp - B->la_s[1]);
-            if (fabs(dy) > 1e-6) {
-                float *m = M[LA_LAW_SIGP - 1];
-                memset(m, 0, 64);
-                m[0] = m[5] = m[10] = m[15] = 1.0f;
-                m[13] = (float)la_clamp(dy, -2.0, 2.0);
-                on |= 1 << (LA_LAW_SIGP - 1);
-                InterlockedIncrement(&li_sigp_rep);
-            }
-        }
+        if (B->hm_nw2d) { on |= 1 << (LA_LAW_W2D - 1); InterlockedIncrement(&li_w2d_rep); } /* W743: weltfest wie die Welt (D, C; ic_view_mat) */
     }
     return on;
 }
 static int ip_la_prep0(const ip_list_t *B, const ip_list_t *A, int lerp_ok, float t, int dbg, int vr, float M[LA_NM][16],
                        li_ret_t *rr, const double Kf[16], double Cd[16])
 {
-    static const double up[3] = {0.0, 1.0, 0.0};
-    double dy, dp, rx, ry;
+    double up[3] = {0.0, 1.0, 0.0}, dy, dp, rx, ry;
     int i, apply, on = 0;
     if (!g_sba_loc || dbg || vr || ip_ph.on || ip_pl_on || !B->la_ok) {
         if (g_sba_loc && !dbg && !vr && !ip_ph.on && !ip_pl_on && g_cfg.loc_local_aim) { rr->stage = 1; }
@@ -1094,9 +1084,15 @@ static int ip_la_prep0(const ip_list_t *B, const ip_list_t *A, int lerp_ok, floa
     if (g_cfg.loc_aim_diag & 32) { li_la_note(B, t, dy, dp, apply, rx, ry); }
     if (!apply) { return 0; }
     InterlockedIncrement(&li_la_rep);
-    if (fabs(dy) + fabs(dp) >= 1e-6 && la_cam_corr(Cd, Kf, up, dy, dp)) {
-        for (i = 0; i < 16; i++) { M[0][i] = (float)Cd[i]; }
-        on |= 1;
+    /* W782 (#243): Gier um die Hochachse des VT-Rumpfs wie das Spiel (Kamera und Sicht-Nick der Liste B), nicht um die
+     * Welt-Hochachse - auf der Schraege lag das Bild sonst um bis zu Vorgriff * Neigung schief und pendelte beim Drehen.
+     * Ohne Achsen in VP_B (nicht invertierbar) bleibt up die Welt-Hochachse. */
+    if (fabs(dy) + fabs(dp) >= 1e-6) {
+        la_cam_body_up(B->la_vp, (double)B->la_s[1], up);
+        if (la_cam_corr(Cd, Kf, up, dy, dp)) {
+            for (i = 0; i < 16; i++) { M[0][i] = (float)Cd[i]; }
+            on |= 1;
+        }
     }
     if (B->la_ret) { /* Fadenkreuz: Clip-Verschiebung x += dx * w, y += dy * w (Zeilenvektor: Zeile 3) */
         if (fabs(rx) + fabs(ry) >= 1e-5) {
@@ -1266,7 +1262,7 @@ static void li_parts_note(int ctx, const ip_list_t *B, const ip_list_t *A, int l
         p[np].why = o->why; p[np].flag = o->flag; p[np].kfix = o->kfix; p[np].law = o->law; p[np].cls = o->cls;
         p[np].tex = (unsigned char)(o->has_tex != 0); p[np].match = o->match; p[np].sig = o->sig;
         memcpy(p[np].vpg, o->vpg, sizeof p[np].vpg);
-        p[np].od = own ? ip_ph_org_dist(o) : 0.0f;
+        p[np].od = own ? ip_ph_org_dist(o) : (LA_IS_VIEW(o->law) ? o->hk : 0.0f); /* W743: 2D-Sicht-Element: Faktor waagerecht bzw. Drehung */
         lp = lerp_ok && o->flag && o->match >= 0 && A && (unsigned)o->match < A->nops;
         if (own) {
             float m1[16];
@@ -1283,10 +1279,13 @@ static void li_parts_note(int ctx, const ip_list_t *B, const ip_list_t *A, int l
         } else {
             const ip_op_t *a = lp ? &A->ops[o->match] : NULL;
             p[np].rule = (unsigned char)(lp ? 11 : 0);
+            double Y[16];
+            const int vw = LA_ON(la_on, o->law) && LA_IS_VIEW(o->law) && ic_view_mat(ctx, o, Y); /* W743: je Draw */
             for (k = 0; k < 4; k++) {
                 float x = o->rn[k][0], y = o->rn[k][1];
                 if (a) { x = a->rn[k][0] + (x - a->rn[k][0]) * t; y = a->rn[k][1] + (y - a->rn[k][1]) * t; }
-                if (LA_ON(la_on, o->law)) { x += la_M[o->law - 1][12]; y += la_M[o->law - 1][13]; }
+                if (vw) { const float x0 = x; x = (float)(x0 * Y[0] + y * Y[4] + Y[12]); y = (float)(x0 * Y[1] + y * Y[5] + Y[13]); }
+                else if (LA_ON(la_on, o->law) && !LA_IS_VIEW(o->law)) { x += la_M[o->law - 1][12]; y += la_M[o->law - 1][13]; }
                 p[np].x[k] = x; p[np].y[k] = y; p[np].w[k] = 1.0f;
             }
         }
@@ -1439,6 +1438,7 @@ static void ip_replay_body(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, 
         ip_op_t *o = &B->ops[i];
         int lerp;
         int phred = 0; /* W195: Viewport/Scissor dieser Op schon umgelenkt gesetzt */
+        if (ip_dd_stop && i >= ip_dd_stop) { break; } /* DIAG(W772) interp_ddop: Zwischenstand eines Ziels */
         if (ip_pl_on && o->nolerp && (ip_pl_mfx & (o->nolerp == MFX_WASH ? 1u : 2u))) { ip_pl_nmfx++; continue; } /* W193: monitor_fx aus */
         if (ip_ph.on && ip_ph.hud_off && ip_ph_is_hud(o)) { ip_ph_nhud++; continue; } /* W290: HUD aus (nur Foto) */
         if (ip_ph.on && ip_ph.cine && o->kind == IP_DRAW) { /* W428 PHOTO-CINEMATIC (nur Foto-Wiedergabe) */
@@ -1765,7 +1765,7 @@ static void ip_replay_body(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, 
                 ID3D11Buffer *cbs2[2];
                 UINT o1 = a->vstart * stride;
                 if (ring) { ip_ring_bind(x, rofs[2u * i + 1u], 1, rcur, &rc); }
-                else { ip_cb_write(x, x->cb1, mt1, 0, t, 1); rc.nmap++; }
+                else { ip_cb_write_a(x, x->cb1, mt1, t, 0.0f, o->sdiv); rc.nmap++; } /* W769: ip_sdiv (Farbe/UV aus Tick N wie bisher) */
                 ID3D11DeviceContext_IASetInputLayout(x->c, r->layl);
                 ID3D11DeviceContext_VSSetShader(x->c, r->vsl, NULL, 0);
                 cbs2[0] = x->cb0; cbs2[1] = x->cb1;
@@ -1830,7 +1830,7 @@ static void ip_replay_body(ip_list_t *B, int bi, ip_list_t *A, int ai, float t, 
             ID3D11Buffer *vbs[2];
             UINT strides[2], offs[2];
             if (ring) { ip_ring_bind(x, rofs[2u * i + 1u], 1, rcur, &rc); } /* PERF(PERF-M2,W174) */
-            else { ip_cb_write_a(x, x->cb1, mt1, t, (dbg || vrbb) ? 0.0f : ia_alerp_a(B, o, a)); rc.nmap++; } /* W594 Farbe/UV */
+            else { ip_cb_write_a(x, x->cb1, mt1, t, (dbg || vrbb) ? 0.0f : ia_alerp_a(B, o, a), o->sdiv); rc.nmap++; } /* W594 Farbe/UV, W769 ip_sdiv */
             if (mode != 1) {
                 ID3D11Buffer *cbs2[2];
                 ID3D11DeviceContext_IASetInputLayout(x->c, ip_lay2);

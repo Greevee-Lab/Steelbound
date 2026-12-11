@@ -16,6 +16,8 @@
  *   Je Entnahme (rbi_e920, nur Lockstep): bot_world aus dem Spielstand am Tickanfang (Konvention KONZEPT §3.1, Spiel-
  *     Gier ist schon die des Weltbilds, cm -> m), dann bot_think genau einmal je (Platz, Entnahme-Index); Stau ->
  *     gespeicherter Satz. STANDBY (Basiswahl, Ausruecken) bedient loc_bot.c selbst (Spielablauf, keine KI).
+ *   W731 BOT-COMMS: vor dem ersten bot_think eines Spielticks einmal bot_squad_tick (COMM-Befehle der Menschen an verbuendete Bots) aus
+ *     dem Satzpuffer des zuletzt verrechneten Ticks (alle Rechner gleich); Rueckmeldung als Einblendung nur beim befehlenden Spieler.
  * Jede Spielstelle per Bytevergleich; Abweichung -> LOCBYTES LOCBOT ... Bots aus, Original laeuft weiter.
  * Logs nur Zahlen (LOCBOT), keine Saetze/Eingaben. Bot-Zustaende: Bloecke ohne Zeiger (Rollback-Vorbereitung). */
 #include <windows.h>
@@ -33,6 +35,10 @@
 #include "bot/bot_api.h"
 #include "hcfg.h"
 #include "hlog.h"
+#include "sb_lang.h"      /* W731: Rueckmeldetexte */
+#include "notify.h"       /* W802 BOT-NOTIFY (#238): Rueckmeldungen und Team-Info als Benachrichtigung (W787) */
+#include "loc_botnotify_rule.h" /* W802: wer sieht welche Meldung (reine Regel, Selbsttest S67) */
+#include "loc_chat.h"     /* W802: lch_name_clean (Pilotname fuer die Anzeige) */
 
 typedef uint32_t u32;
 
@@ -63,6 +69,12 @@ int loc_rb_input_hooked(void); /* loc_rb_input.c: Entnahme-Hook @0x4E920 install
 #define LB_ENG 0x5BE440u       /* eng_data je VT-Typ 0xC0 B */
 #define LB_WTAB 0x6D8170u      /* Zeiger Waffentabellen Haupt/Neben/Chaff, 0x54 je Waffe */
 #define LB_WCNT 0x6D8180u      /* Anzahl Haupt/Neben/Chaff */
+#define LB_FIXED 0x281140u     /* W803: je VT-Typ Zeiger auf 6 Slot-Sperren (1 = fest, FUN_00065060) */
+#define LB_FACTORY 0x2810B0u   /* W803: je VT-Typ Zeiger auf die Werks-Ausruestung (3 Haupt, 3 Neben; FUN_00127050) */
+#define LB_WDEF_MAIN 0x2777C0u /* W803: Filter der Ausruestung (FUN_000CFC10): Haupt [0x277960][[0x2777C0+4w]+4]+0xB Bit 0x10 */
+#define LB_WDEF_MAIN2 0x277960u
+#define LB_WDEF_SUB 0x277AD0u  /*        Neben [0x277CD8][[0x277AD0+4w]+4]+0xB Bit 0x10 */
+#define LB_WDEF_SUB2 0x277CD8u
 #define LB_VT0 0x5C50D0u       /* VT je Platz, 0xAE8 B */
 #define LB_VTS 0xAE8u
 #define LB_CP0 0x390CA0u       /* Cockpit-Automat je Platz, 0x374 B */
@@ -86,6 +98,11 @@ int loc_rb_input_hooked(void); /* loc_rb_input.c: Entnahme-Hook @0x4E920 install
 /* W668 Geschossliste (LoC 1.0, Aktualisierung FUN_000CDD90): Kopf; je Eintrag +4 Flags (Bit 0 aktiv), +0x5C Abschusspunkt, +0x28 Ziel-Platz (u16,
  * 0xFFFF keiner), +0x80 Lage im vorigen Spieltick / +0xB0 jetzt (f32 cm), +0x154 Schuetze (VT, +0x92 Platz), +0x16C Flugstrecke
  * (cm), +0x1B4 naechster Eintrag. Ein Spieltick = ein Bot-Tick (50 ms; Lauf P3M2: +0x16C waechst je Tick um |+0xB0 - +0x80|). */
+/* W731: Satzpuffer des Spiels (FUN_0001D4C0): je (Puffer, Platz) 14 B ab LB_CMDBUF + (Puffer * 10 + Platz) * 14 (@0x1D527 schreibt in
+ * Puffer cur ^ 1); sind alle Plaetze entnommen, wird cur = [LB_CMDCUR] ^= 1 (@0x1D764) und verrechnet. Waehrend der Entnahme des naechsten
+ * Ticks haelt Puffer cur also die Saetze des zuletzt verrechneten Ticks - auf allen Rechnern gleich, unabhaengig von der Entnahme-Reihenfolge. */
+#define LB_CMDBUF 0x2C9A00u
+#define LB_CMDCUR 0x3067D0u
 #define LB_PROJ_HEAD 0x6D0CD8u
 #define LB_PROJ_MAX 96
 
@@ -95,6 +112,11 @@ int loc_rb_input_hooked(void); /* loc_rb_input.c: Entnahme-Hook @0x4E920 install
 #define LB_MAXB 9
 #define LB_CACHE 64
 #define LB_COST 1024
+#define LB_VJUMP 80.0 /* W732: hoechstes plausibles Bodentempo (m/s) der Spur; darueber = Sprung (Neustart), Tempo bleibt */
+#define LB_VWIN 4     /* W732: Eigentempo des Fahrers aus der Ortsaenderung ueber 4 Ticks (0,2 s) - die Lage springt je Tick (Spur TR1: 11-68 % der
+                       * Werte > 30 % neben dem 0,25-s-Mittel, Ausreisser bis 60 m/s); verrauschtes Eigentempo loeste Bremsen und Zurueckschalten aus.
+                       * Das Weltbild (vel) bleibt je Tick: geglaettet stand die Ausparklogik am Stapelstart (Mission 0 Seite 1: 34 -> 62 s bis 200 m) */
+#define LB_VH 8
 
 typedef struct {
     u32 idx;        /* Entnahme-Index + 1, 0 = leer */
@@ -120,6 +142,12 @@ typedef struct {
 #define LB_SX_ATT (LB_SX_BLNC + 2)
 #define LB_SX_N (LB_SX_ATT + 2)
 #define LB_SX_DIMS 10
+
+#define LB_WD_N 8 /* W810: Entfernungsbaender Waffe x Entfernung (<150/<300/<450/<600/<800/<1000/<1300/sonst m) */
+static int lb_wd_band(double d)
+{
+    return d < 150.0 ? 0 : d < 300.0 ? 1 : d < 450.0 ? 2 : d < 600.0 ? 3 : d < 800.0 ? 4 : d < 1000.0 ? 5 : d < 1300.0 ? 6 : 7;
+}
 
 #define LB_BAL_N 24 /* W702: Klassen Tempo (<5/<10/<15/<20/<25/sonst m/s) x Drehhebel-Betrag (<32/<64/<96/sonst) */
 
@@ -152,11 +180,20 @@ typedef struct {
     u32 ld_n, ld_cand, ld_none, ld_in, ld_front; double ld_h, ld_v, ld_x, ld_ang, ld_d;
     /* W717 Kennzahl (nur Zaehler): Lock auf das Ziel -> erster Abzug (Ticks), Locks ohne Schuss, Kontakt-Ticks mit Lock ohne Abzug */
     int lf_on, lf_shot; u32 lf_t0, lf_locks, lf_n, lf_sum, lf_lost, lf_nofire;
-    int lc_on, lc_shot; u32 lc_t0, lc_n, lc_sum, lc_lost; /* dasselbe ab Lock im Kontakt (Ziel sichtbar in Waffenreichweite) */ /* W702: Ticks, BLNC-/Bit-6-Flanken je Klasse Tempo x Drehhebel (LB_BAL_N) */
+    int lc_on, lc_shot; u32 lc_t0, lc_n, lc_sum, lc_lost; /* dasselbe ab Lock im Kontakt (Ziel sichtbar in Waffenreichweite) */
+    /* W810: Waffe x Entfernung (Band lb_wd_band) - Ticks mit Ziel in Sicht je mitgefuehrter Klasse mit Munition (Abstand zum Ziel), Schuesse
+     * (Abstand beim Abzug), Treffer und Schaden (Abstand beim Treffer; Folgeschaden derselben Salve beim Band des Treffers) */
+    u32 wd_t[BOT_WC_COUNT][LB_WD_N], wd_s[BOT_WC_COUNT][LB_WD_N], wd_h[BOT_WC_COUNT][LB_WD_N], wd_d[BOT_WC_COUNT][LB_WD_N]; int wd_lb;
+    /* W810: Annaeherung (Absicht Angriff/Flanke, Ziel sichtbar, gewaehlte Gefechtsdistanz >= 100 m naeher als jetzt) je Band: Ticks, Summe eigenes Tempo
+     * zum Ziel hin x 10, Summe Tempo des Ziels von mir weg x 10 (beide aus der Spur), Ticks mit eigenem Tempo zum Ziel < 3 m/s */
+    u32 wa_n[LB_WD_N], wa_slow[LB_WD_N]; double wa_v[LB_WD_N], wa_tv[LB_WD_N];
+    u32 wg_t[LB_WD_N][LB_WD_N]; /* W810: Ticks Absicht Angriff/Flanke mit Ziel in Sicht je Abstand zum Ziel (Zeile) x gewaehlter Gefechtsdistanz eng_dist (Spalte) */
+    u32 ord_hits;         /* W731: Treffer auf das ATTACK-Ziel des Fuehrers */ /* W702: Ticks, BLNC-/Bit-6-Flanken je Klasse Tempo x Drehhebel (LB_BAL_N) */
 } lb_kpi_t;
 
 typedef struct {
     int slot, side, vt, prof, arche, inited;
+    int power;            /* W738: Staerkeregler 0..BOT_POWER_MAX (Liste: Stufe x 100 + fein), -1 = Profil prof ausserhalb der Skala (Referenz) */
     int vtsel;            /* W668: VT-Wahl der Liste (LBR_VT_*: zufaellig, Generation 1..3, W705 Einzel-VT) */
     int vtype, preset;    /* W705: Einzel-VT der Liste (vtsel == LBR_VT_SINGLE); preset = angewandtes Preset (-1 = eigene Wahl) */
     u32 seed;
@@ -175,8 +212,12 @@ typedef struct {
     int last_shot_lock;   /* W663: letzter Schuss mit Lock auf das Ziel (KPI) */
     int last_shot_fss;    /* W685: letzter Schuss mit FSS an (KPI) */
     int gp_gear; u32 gp_since; double gp_v[5][11]; u32 gp_n[5][11]; /* DIAG Gangprobe: Tempo je Gang und Gelaendeklasse */
+    int sp_from, sp_to; u32 sp_k0, sp_logn; double sp_v[5]; /* DIAG W732 Gangprobe: Tempo beim Gangwechsel und 1/3/6/10 s danach */
     double dp_x, dp_z, dp_yaw, dp_e0, dp_emin; u32 dp_move; /* DIAG W690 Dodgeprobe: Lage/Energie zu Versuchsbeginn */
+    double ap_x, ap_z, ap_y, ap_v[40]; int ap_ok, ap_on, ap_g; u32 ap_k0, ap_logn; /* DIAG W734 Anfahrprobe: Lage zu Versuchsbeginn, Tempo alle 0,5 s */
     u32 human_ticks;      /* DIAG W717: Testfolge Mensch - Ticks im Stand vor dem Gegner */
+    u32 ml_k0; int ml_tgt, ml_hp0, ml_hit0, ml_fs; /* DIAG W805 Nahkampf: Abzug-Tick, Ziel, Ziel-LP und Nahkampftreffer (VT+0x910) beim Abzug, Nebenabzug
+                                                    * im vorigen Tick */
     bot_state st;
     lb_fr_t cache[LB_CACHE];
 } lb_bot_t;
@@ -189,6 +230,9 @@ typedef struct {
     int mag[6];
     int fired; uint16_t fired_w;
     u32 drop_tick; int drop_att; /* letzter LP-Verlust (Tick, Angreifer): zusammenhaengende Verluste = ein Treffer */
+    int chaff_n; u32 chaff_throw; /* W733: Chaff-Vorrat VT+0x2F8 (nur fuer den Wurf: sinkt = Leuchtkoerper sichtbar) und Tick des letzten Wurfs */
+    u32 hk[LB_VH]; double hx[LB_VH], hz[LB_VH]; int hn, hi; /* W732: letzte Lagen (Tick, x, z) fuer das Tempo ueber LB_VWIN Ticks */
+    double va;    /* W732: Bodentempo (m/s) ueber LB_VWIN Ticks */
 } lb_trk_t;
 
 typedef struct { /* W668: Geschoss im Flug (einmal je Spieltick aus der Liste) */
@@ -209,7 +253,12 @@ static struct {
     lb_pj_t pj[LB_PROJ_MAX]; int npj; /* W668 */
     u32 player_hits, player_deaths, player_dmg;
     u32 n_main, n_sub, n_chaff;
+    bot_squad squad;      /* W731: Befehlszustand (Flanken, Ereignisse) - Block ohne Zeiger wie bot_state */
+    int64_t comm_shown;   /* W731: Ereignisse bis zu diesem Tick angezeigt (keine doppelte Anzeige bei Wiederholung) */
+    unsigned nf_n[4], nf_enemy, nf_replay; /* W802: gezeigte Meldungen je Art (LBN_*), nicht gezeigt Gegner/Wiedergabe (nur Anzeige, kein Bot-Zustand) */
+    int comm_raste;       /* W731 TEST: Tuner-Raste der Testfolge Mensch */
 } s_lb;
+static loc_bot_radio_fn s_radio; /* W731: Funk-Schnittstelle (F2) */
 
 static int s_inst, s_prep;
 static bot_map s_map;
@@ -325,7 +374,7 @@ static void lb_vmodel(bot_vehicle_model *vm)
     vm->dodge_reserve_min = 0.40;
     vm->weapon_switch_ticks = 30;
     vm->reload_ticks = 60;
-    vm->lock_range = 1500.0;
+    vm->lock_range = 2500.0; /* W730: Kandidat wie FUN_000B4C90 bis 250000 cm (vorher Schaetzung 1500 m; Steilfeuer reicht bis 2000 m) */
     vm->lock_cone = 0.35;
     vm->lock_lead = 0.0;
     vm->weapon_height = 14.0;
@@ -335,9 +384,16 @@ static void lb_vmodel(bot_vehicle_model *vm)
     vm->water_gear_max = 3; /* W663 Gangprobe G2: im Wasser 4./5. Gang 0 m/s */
     vm->steep_slope = 0.35;
     vm->steep_gear_max = 2;
+    vm->g5_up = BOT_LOC_G5_UP;     /* W732 Gangprobe (Mission 0, 9 VTs, 4 Typen, Tempo ueber 4 Ticks): der 5. Gang zieht ab 0,45 x v_max; die alte Schwelle 0,55 */
+    vm->gear_stage = 1;            /* W734: Schaltfolge nach Tempo (Anfahrprobe, bot_api.h) */
+    vm->g5_down = BOT_LOC_G5_DOWN; /* 0,55/0,45 war richtig gedacht, lag aber fuer schnelle VTs ueber der 30-m/s-Kappe der Spur (s. LB_VJUMP) bzw. knapp unter der Spitze des 4. Gangs (0,60) und wurde im Gelaende kaum erreicht (Marsch 61-64 % im 4. Gang, W732) */
     vm->deep_depth = 6.0;   /* W663 Lauf I8M2: leichte VTs (Typ 5/14) standen in ~9 m Wasser im 3. Gang */
     vm->deep_gear_max = 2;
     vm->lock_fire = 1; /* W663 Lauf I7M2: ohne Lock 1/186 Treffer, mit Lock 47/143 */
+    /* W730: das Spiel legt das Rohr selbst (Zielpunkt VT+0x300/+0x30C: Lock -> Zielknoten, sonst Auge + Strahl x Reichweite; Elevation
+     * FUN_000CCB30). Steilfeuer ohne Lock flog fest auf r_max (Lauf S21: 72/72 Granaten ohne Lock, Abschuss-Nick 0,76-0,82 rad bei
+     * Arm 0,20-0,61, Granate endet 1,79-1,93 km vom Schuetzen bei Zielen auf 0,84-1,97 km) */
+    vm->aim_rmax = 1;
     /* W702 Gleichgewicht (Lauf R4, Mission 0, 10 VTs, Volllauf): BLNC-Flanken je 1000 Ticks - unter 15 m/s ~0 (auch voller Hebel),
      * 15-20 m/s Hebel >= 96: 3,4, ab 20 m/s jeder Hebel >= 32: 4-9, Hebel < 32: ~0 -> voller Hebel bis 12 m/s, bei 20 m/s 0,22 (28/127) */
     vm->bal_v0 = 12.0;
@@ -388,6 +444,50 @@ static const lb_geo_row k_geo[] = {
 };
 
 /* Waffen (Haupt, Neben, Chaff in einer Liste) und VT-Typen; 1 = gelesen */
+/* W803 BOT-FIXED-MOUNTS (#245): Ausruestungsregel des Spiels fuer VT-Typ vt (0..31) aus seinen Tabellen - dieselben, die die
+ * Ausruestung eines Menschen benutzt (FUN_00067B70): Slot-Sperre 0x281140[vt] + Werks-Ausruestung 0x2810B0[vt] = feste Waffe,
+ * Auswahlliste 0x285C20/24[vt*6] ohne den Filter FUN_000CFC10 (Waffe +0xB Bit 0x10) = waehlbar, Gewicht Waffe +0x38, STD eng +0xB4.
+ * Nur lesen (statische Tabellen + geladene Waffentabellen), auch fuer die Anzeige im Overlay. 1 = Regel gefuellt. */
+static int lb_wfilter(int blk, unsigned id) /* wie FUN_000CFC10, mit Zeigerpruefung: 1 = nicht waehlbar */
+{
+    u32 a = rd32((blk ? LB_WDEF_SUB : LB_WDEF_MAIN) + 4u * id), q;
+    if (!a) return 0;
+    q = rd32((blk ? LB_WDEF_SUB2 : LB_WDEF_MAIN2) + 4u * rd32(a + 4u));
+    return q && (rd8(q + 0xBu) & 0x10u) != 0;
+}
+
+static int lb_rule(int vt, lbl_rule *r)
+{
+    u32 rec, pf, pw, tab[2];
+    int blk, k, s;
+    memset(r, 0, sizeof *r);
+    memset(r->fixed, LBL_NONE, sizeof r->fixed);
+    if (vt < 0 || vt >= LBL_NTYPES) return 0;
+    rec = LB_ROLES + (u32)vt * 0x18u;
+    for (blk = 0; blk < 2; blk++) {
+        u32 cnt = rd32(LB_WCNT + 4u * (u32)blk), lst = rd32(rec + 4u * (u32)blk);
+        tab[blk] = rd32(LB_WTAB + 4u * (u32)blk);
+        if (!tab[blk] || cnt == 0 || cnt > 64u || !lst) return 0;
+        r->n[blk] = (int)cnt;
+        for (k = 0; k < (int)cnt; k++) r->weight[blk][k] = (uint8_t)rd8(tab[blk] + (u32)k * 0x54u + 0x38u);
+        for (k = 0; k < 64; k++) { /* Liste bis 0xFE; 0xFF = "leer" (kein Filter) */
+            unsigned id = rd8(lst + (u32)k);
+            if (id == 0xFEu) break;
+            if (id < cnt && !lb_wfilter(blk, id)) r->pick[blk][id] = 1;
+        }
+    }
+    pf = rd32(LB_FIXED + 4u * (u32)vt);
+    pw = rd32(LB_FACTORY + 4u * (u32)vt);
+    for (s = 0; pf && s < 6; s++)
+        if (rd8(pf + (u32)s)) {
+            unsigned id = pw ? rd8(pw + (u32)s) : 0xFFu;
+            if (id >= (unsigned)r->n[s / 3]) return 0; /* gesperrt ohne Werkswaffe: Tabellen nicht wie erwartet */
+            r->fixed[s] = (uint8_t)id;
+        }
+    r->cap = (int)rd32(LB_ENG + (u32)vt * 0xC0u + 0xB4u);
+    return r->cap > 0;
+}
+
 static int lb_fill_tables(bot_map *m)
 {
     u32 tab[3], cnt[3];
@@ -439,8 +539,32 @@ static int lb_fill_tables(bot_map *m)
             wd->melee = blk == 1 && traj == 5u;
             wd->area = traj == 10u || wd->indirect;
             wd->energy_req = (wd->melee || wd->needs_still) ? 1.0 : (blk == 1 && traj == 2u && wd->v_proj >= 1000.0) ? 0.9 : 0.0;
+            wd->aim_min = rdf(w + 0x20u) * sc; /* W730: FUN_000CCB30 Fall 0/4 - Auto-Elevation erst ab dieser Entfernung */
+            { /* W730: FUN_000CF220 - Flugbahntyp 0/4/10 mit v, sonst mit Waffe+0x08 x 0,8 x v (Raketen; 0 = v), ohne den Eigenfahrt-Anteil */
+                double f8 = rdf(w + 0x08u);
+                wd->v_aim = (traj == 0u || traj == 4u || traj == 10u || f8 == 0.0) ? wd->v_proj : f8 * 0.8 * wd->v_proj;
+            }
+            /* W733: Lenkklasse (Waffe+0x3D, FUN_000CBAA0), Zuender (Waffe+0x4C, FUN_000D3C50), Wirkradius (Waffe+0x18, FUN_000CF8F0),
+             * Beschleunigung der Raketen (Waffe+0x08 Hoechstfaktor, Waffe+0x0C je Tick; FUN_000CB360/FUN_000CBAA0) */
+            wd->guide = (int)rd8(w + 0x3Du);
+            wd->fuse = (int)(int16_t)rd16(w + 0x4Cu);
+            wd->burst_r = rdf(w + 0x18u) * sc;
+            wd->v_max_f = rdf(w + 0x08u);
+            wd->accel_f = rdf(w + 0x0Cu);
+            /* W800: Flaechenwirkung (FUN_000D52A0): Mindestschaden Waffe+0x36 fuer jeden VT im Wirkradius ausser dem direkt getroffenen
+             * (0 = voller Schaden auch in der Flaeche); Faecher der Mehrfachraketen je Rakete Waffe+0x3E Grad (FUN_000CCFB0) */
+            wd->dmg_min = (int)(int16_t)rd16(w + 0x36u);
+            wd->fan_deg = (double)rd8(w + 0x3Eu);
             wd->valid = BOT_WD_PROJ | BOT_WD_BURST | BOT_WD_SPREAD | BOT_WD_INDIRECT | BOT_WD_GUIDED | BOT_WD_SCOPE |
-                        BOT_WD_STILL | BOT_WD_MELEE | BOT_WD_AREA | BOT_WD_GRAVITY | BOT_WD_ENERGY | BOT_WD_TRAJ;
+                        BOT_WD_STILL | BOT_WD_MELEE | BOT_WD_AREA | BOT_WD_GRAVITY | BOT_WD_ENERGY | BOT_WD_TRAJ | BOT_WD_AIMMIN | BOT_WD_VAIM |
+                        BOT_WD_GUIDE;
+            /* W805: Nahkampf-Trefferpruefung (Zuender 5, FUN_000D61F0): Nebenwaffen 0x0C-0x0F (205-PT, 22b-PT, Stun-R, Cut-B) schlagen vom Waffenknoten
+             * in Waffenrichtung mit Strahllaenge Waffe+0x18, 0x10/0x1E/0x20 (Bang-N, Shld-B) vom Rumpfknoten mit doppelter Laenge */
+            if (wd->melee) {
+                wd->melee_body = i == 0x10 || i == 0x1E || i == 0x20;
+                wd->melee_len = wd->burst_r * (wd->melee_body ? 2.0 : 1.0);
+                wd->valid |= BOT_WD_MELEE_LEN;
+            }
         }
     }
     m->n_weapons = n;
@@ -492,6 +616,19 @@ static int lb_fill_tables(bot_map *m)
             if (lm || ls) {
                 vd->role = (int)rd8(rec + 0x13u);
                 vd->valid |= BOT_VD_ROLE;
+            }
+            if (vd->allowed) { /* W803: feste Waffen und waehlbare Waffen nach der Ausruestungsregel */
+                lbl_rule r;
+                int s2, w2;
+                if (lb_rule(t, &r)) {
+                    for (s2 = 0; s2 < BOT_WSLOTS; s2++)
+                        vd->fixed[s2] = r.fixed[s2] == LBL_NONE ? BOT_NONE : (uint16_t)(s2 < 3 ? r.fixed[s2] : s_lb.n_main + r.fixed[s2]);
+                    for (w2 = 0; w2 < r.n[0]; w2++)
+                        if (r.pick[0][w2]) vd->pick |= (uint64_t)1 << w2;
+                    for (w2 = 0; w2 < r.n[1] && (int)s_lb.n_main + w2 < 64; w2++)
+                        if (r.pick[1][w2]) vd->pick |= (uint64_t)1 << (s_lb.n_main + (u32)w2);
+                    vd->valid |= BOT_VD_FIXED;
+                }
             }
         }
         if (!vd->allowed) vd->hp = 0.0; /* nicht spielbar (Dammy, 32-34) */
@@ -588,17 +725,43 @@ static void lb_diag_pilot(const uint8_t *pd)
     }
 }
 
+/* W738 DIAG (nur Labor): Staerkeregler je Spielseite statt der Stufe der Liste */
+static void lb_power_diag(lb_bot_t *b)
+{
+    int pw = b->side == 0 ? g_cfg.loc_bots_power_side0 : b->side == 1 ? g_cfg.loc_bots_power_side1 : -1;
+    if (pw < 0) return;
+    b->power = pw > BOT_POWER_MAX ? BOT_POWER_MAX : pw;
+    b->prof = b->power / BOT_POWER_STEP;
+}
+
+/* W738: wirksames Profil eines Bots (Staerkeregler bzw. eingebautes Profil ausserhalb der Skala); DIAG-A/B je Feld (nur Labor) */
+static void lb_profile(const lb_bot_t *b, bot_profile *out)
+{
+    if (b->power >= 0) bot_profile_power(b->power, out);
+    else *out = *bot_profile_builtin(b->prof);
+    if (g_cfg.loc_bots_ab_fields && g_cfg.loc_bots_ab_prof >= 0 && g_cfg.loc_bots_ab_prof < BOT_PROFILE_COUNT &&
+        b->side == g_cfg.loc_bots_ab_side) {
+        int i, n = bot_profile_fields(NULL);
+        for (i = 0; i < n && i < 32; i++)
+            if (g_cfg.loc_bots_ab_fields & (1u << i)) bot_profile_copy_field(out, bot_profile_builtin(g_cfg.loc_bots_ab_prof), i);
+    }
+    if (g_cfg.loc_bots_ab_wpos >= 0 && b->side == g_cfg.loc_bots_ab_side) /* W807 DIAG: Stellungsguete fuer die A/B-Seite */
+        out->w_pos = (g_cfg.loc_bots_ab_wpos > 100 ? 100 : g_cfg.loc_bots_ab_wpos) / 100.0;
+}
+
 /* Ausruestung waehlen (deterministisch: Seed, Platz, Spieltabellen) */
 static void lb_choose(lb_bot_t *b, int idx, int conquest, int player_vt)
 {
     static const int k_rot[] = {BOT_AT_LIGHT, BOT_AT_MEDIUM, BOT_AT_SNIPER, BOT_AT_BASIC, BOT_AT_SUPPORT, BOT_AT_ASSAULT,
                                 BOT_AT_SCOUT, BOT_AT_MEDIUM, BOT_AT_LIGHT};
-    const bot_profile *pr = bot_profile_builtin(b->prof);
+    bot_profile prv;
+    const bot_profile *pr = &prv;
     uint64_t allow = 0;
     int t, vt = -1;
     const char *list = g_cfg.loc_bots_vt;
     int gensel = b->vtsel >= LBR_VT_GEN1 && b->vtsel <= LBR_VT_GEN3, preset;
     (void)player_vt;
+    lb_profile(b, &prv); /* W738 */
     for (t = 0; t < s_map.n_vts && t < 35; t++) {
         u32 price = rd32(LB_ENG + (u32)t * 0xC0u + 0xA0u);
         if (s_map.vt[t].hp <= 0.0) continue;
@@ -642,41 +805,102 @@ static void lb_choose(lb_bot_t *b, int idx, int conquest, int player_vt)
     if (vt < 0) vt = 5;
     b->vt = vt;
     b->arche = s_map.vcaps[vt].archetype;
-    /* W705: Waffen aus der Preset-Tabelle - Einzel-VT mit dem gewaehlten Preset, sonst ein passendes nach Seed; nur wenn
-     * jede Waffe in den echten Spieltabellen erlaubt ist, sonst wie bisher eigene Wahl */
-    preset = (b->vtsel == LBR_VT_SINGLE && vt == b->vtype) ? b->preset : lbl_pick_auto(vt, b->seed);
+    /* W705/W803: Waffen nach der Ausruestungsregel des Spiels (lb_rule: feste Waffen in ihrem Slot, freie nur waehlbare, Summe <= STD) -
+     * Einzel-VT mit dem gewaehlten Preset, sonst ein passendes nach Seed; passt das Preset nicht ohne Verlust, eigene Wahl
+     * (bot_pick_loadout, ebenfalls nach der Regel), zuletzt die leichteste waehlbare Haupt-/Nebenwaffe (nie ohne Waffe) */
+    /* W738 DIAG loc_bots_mirror (nur Labor): Preset je VT-Typ statt je Platz - gleiche VTs tragen auf beiden Seiten dieselben Waffen (sonst
+     * zog jeder Platz sein Preset aus dem eigenen Seed: Turnier W738 M0, VT 18 Seite 0 Preset 1 mit 7551 Schaden, Seite 1 Preset 0 ohne) */
+    preset = (b->vtsel == LBR_VT_SINGLE && vt == b->vtype) ? b->preset
+             : lbl_pick_auto(vt, g_cfg.loc_bots_mirror ? lb_mix(s_lb.seed, 0x3110u + (u32)vt) : b->seed);
     b->preset = -1;
-    if (lbl_to_slots(vt, preset, (int)s_lb.n_main, (int)s_lb.n_sub,
-                     (s_map.vt[vt].valid & BOT_VD_ALLOWED) ? s_map.vt[vt].allowed : ~(uint64_t)0, b->wpn, BOT_NONE))
-        b->preset = preset;
-    else
-        bot_pick_loadout(&s_map, vt, pr, b->seed, b->slot, 2, 2, b->wpn);
-    if (b->wpn[0] == BOT_NONE) { /* Rueckfall: erste Haupt-/Nebenwaffe aus der Liste des Typs (nie ohne Waffe) */
-        u32 rec = LB_ROLES + (u32)vt * 0x18u, lm = rd32(rec), ls = rd32(rec + 4u);
-        unsigned id0 = lm ? rd8(lm) : 0xFFu, id1 = ls ? rd8(ls) : 0xFFu;
-        if (id0 < s_lb.n_main) b->wpn[0] = (uint16_t)id0;
-        if (id1 < s_lb.n_sub && b->wpn[3] == BOT_NONE) b->wpn[3] = (uint16_t)(s_lb.n_main + id1);
-    }
-    if (b->wpn[3] == BOT_NONE) { /* das Spiel braucht eine Nebenwaffe (Lauf S1/S2: Absturz @0xBCF83 im VT-Init ohne) */
-        u32 ls = rd32(LB_ROLES + (u32)vt * 0x18u + 4u);
-        unsigned id1 = ls ? rd8(ls) : 0xFFu;
-        if (id1 < s_lb.n_sub) b->wpn[3] = (uint16_t)(s_lb.n_main + id1);
-    }
-    { /* Zuladung: Summe Gewicht (+0x38) <= STD (eng+0xB4), sonst letzte Nebenwaffe, dann zweite Hauptwaffe weg */
-        u32 std = rd32(LB_ENG + (u32)vt * 0xC0u + 0xB4u);
-        int s, guard;
-        for (guard = 0; guard < 3; guard++) {
-            u32 sum = 0;
-            for (s = 0; s < 6; s++) {
-                uint16_t gid = lb_game_wid(s < 3 ? 0 : 1, b->wpn[s]);
-                if (gid != 0xFFFFu) sum += rd8(rd32(LB_WTAB + (s < 3 ? 0u : 4u)) + (u32)gid * 0x54u + 0x38u);
-            }
-            if (std == 0 || sum <= std) break;
-            if (b->wpn[4] != BOT_NONE) b->wpn[4] = BOT_NONE;
-            else if (b->wpn[1] != BOT_NONE) b->wpn[1] = BOT_NONE;
-            else break;
+    {
+        lbl_rule r;
+        uint8_t w[6], want[6];
+        int s, lost = 0, how = 0;
+        if (!lb_rule(vt, &r)) {
+            HLOG_W("LOCBOT: VT %d ohne Ausruestungsregel - eigene Wahl ohne Regel", vt);
+            bot_pick_loadout(&s_map, vt, pr, b->seed, b->slot, 2, 2, b->wpn);
+            return;
         }
+        if (lbl_preset_apply(vt, preset, &r, w, &lost) && lost == 0) {
+            b->preset = preset;
+        } else {
+            uint16_t pick[6];
+            bot_pick_loadout(&s_map, vt, pr, b->seed, b->slot, 2, 2, pick);
+            for (s = 0; s < 6; s++) want[s] = (uint8_t)(lb_game_wid(s < 3 ? 0 : 1, pick[s]) & 0xFFu);
+            how = 1;
+            if (!lbl_rule_apply(&r, want, want + 3, w, NULL)) {
+                how = 2;
+                if (!lbl_rule_basic(&r, w)) how = 3;
+            }
+        }
+        if (how) HLOG_I("LOCBOT: Platz %d VT %d Preset %d %s - %s", b->slot, vt, preset, lost ? "verliert Waffen" : "passt nicht",
+                        how == 1 ? "eigene Wahl" : how == 2 ? "leichteste Waffen" : "keine gueltige Ausruestung");
+        lbl_ids_to_slots(w, (int)s_lb.n_main, (int)s_lb.n_sub, b->wpn, BOT_NONE);
     }
+}
+
+/* DIAG W803 (loc_bots_diag, S68 im Spiel): fuer jeden VT-Typ der Spieldaten die Ausruestungsregel, jedes Preset und die eigene
+ * Wahl fuer 64 Seeds x 10 Plaetze (wie lb_choose) - feste Waffen im Originalslot, alles gueltig (lbl_rule_check); Log je VT mit
+ * festen Slots und eine Summe. Nur lesen, aendert keinen Zustand (bot_pick_loadout ist rein). */
+static void lb_rule_selftest(void)
+{
+    int vt, p, nvt = 0, nfix = 0, pre_ok = 0, pre_n = 0, pre_lost = 0, own_ok = 0, own_n = 0, fix_ok = 0, fix_n = 0, det = 1;
+    for (vt = 0; vt < LBL_NTYPES; vt++) {
+        lbl_rule r;
+        uint8_t w[6], w2[6];
+        char why[96], fx[96];
+        int s, o = 0, lost;
+        uint32_t sd;
+        if (s_map.vt[vt].hp <= 0.0) continue;
+        if (!lb_rule(vt, &r)) {
+            HLOG_E("LOCBOT-S68: VT %d ohne Regel", vt);
+            continue;
+        }
+        nvt++;
+        fx[0] = 0;
+        for (s = 0; s < 6; s++)
+            if (r.fixed[s] != LBL_NONE) {
+                nfix++;
+                o += _snprintf_s(fx + o, sizeof fx - (size_t)o, _TRUNCATE, " %s%d=%s(%u)", s < 3 ? "H" : "N", s % 3 + 1,
+                                 lbl_weapon_name(s / 3, r.fixed[s]), r.fixed[s]);
+                if (o < 0) o = (int)strlen(fx);
+            }
+        if (fx[0]) HLOG_I("LOCBOT-S68: VT %d %s fest:%s STD %d", vt, lbl_vt_name(vt), fx, r.cap);
+        for (p = 0; p < lbl_npresets(vt); p++) {
+            int ok = lbl_preset_apply(vt, p, &r, w, &lost);
+            pre_n++;
+            pre_ok += ok;
+            pre_lost += lost > 0;
+            if (!ok || lost) {
+                lbl_rule_check(&r, w, why, (int)sizeof why);
+                HLOG_E("LOCBOT-S68: VT %d Preset %d %s (verliert %d)", vt, p, ok ? "gueltig" : why, lost);
+            }
+            for (s = 0; s < 6; s++)
+                if (r.fixed[s] != LBL_NONE) { fix_n++; fix_ok += w[s] == r.fixed[s]; }
+        }
+        for (sd = 1; sd <= 64; sd++)
+            for (p = 0; p < 10; p++) {
+                uint16_t pk[6], pk2[6];
+                uint8_t want[6];
+                int ok;
+                bot_pick_loadout(&s_map, vt, bot_profile_builtin(0), sd * 2654435761u, p, 2, 2, pk);
+                bot_pick_loadout(&s_map, vt, bot_profile_builtin(0), sd * 2654435761u, p, 2, 2, pk2);
+                if (memcmp(pk, pk2, sizeof pk)) det = 0;
+                for (s = 0; s < 6; s++) want[s] = (uint8_t)(lb_game_wid(s < 3 ? 0 : 1, pk[s]) & 0xFFu);
+                ok = lbl_rule_apply(&r, want, want + 3, w, NULL);
+                lbl_rule_apply(&r, want, want + 3, w2, NULL);
+                if (memcmp(w, w2, sizeof w)) det = 0;
+                if (!ok) ok = lbl_rule_basic(&r, w);
+                own_n++;
+                own_ok += ok;
+                for (s = 0; s < 6; s++)
+                    if (r.fixed[s] != LBL_NONE) { fix_n++; fix_ok += w[s] == r.fixed[s]; }
+            }
+    }
+    HLOG_I("LOCBOT-S68: %d VTs, %d feste Slots; Presets %d/%d gueltig, %d mit Verlust; eigene Wahl %d/%d gueltig; feste Waffe im Slot "
+           "%d/%d; deterministisch %d - %s", nvt, nfix, pre_ok, pre_n, pre_lost, own_ok, own_n, fix_ok, fix_n, det,
+           (pre_ok == pre_n && !pre_lost && own_ok == own_n && fix_ok == fix_n && det && nvt == LBL_NPLAY) ? "ok" : "FEHLER");
 }
 
 /* 1 = Bots vorbereitet. Baut Pilot und VT-Block je Bot-Platz aus dem Eintrag des Hosts (Platz 0). */
@@ -710,6 +934,7 @@ static int lb_prepare(void)
         HLOG_W("LOCBOT: aus (Waffen-/VT-Tabellen nicht lesbar) - Original laeuft weiter");
         return 0;
     }
+    if (g_cfg.loc_bots_diag) lb_rule_selftest();
     s_lb.mode = mode;
     s_lb.me = me;
     conquest = mode == 0;
@@ -730,12 +955,16 @@ static int lb_prepare(void)
         b->slot = aslot[e];
         b->seed = lb_mix(s_lb.seed, (u32)b->slot);
         b->prof = rb->skill;
+        b->power = lbr_power(rb); /* W738 */
         b->vtsel = rb->vt;
         b->vtype = rb->vt == LBR_VT_SINGLE ? rb->vtype : -1; /* W705 */
         b->preset = rb->vt == LBR_VT_SINGLE ? rb->preset : 0;
         b->side = aside[e];
-        if (g_cfg.loc_bots_skill_side1 >= 0 && b->side == 1) /* DIAG W663 (Labor): andere Stufe fuer Seite 1 */
+        if (g_cfg.loc_bots_skill_side1 >= 0 && b->side == 1) { /* DIAG W663 (Labor): andere Stufe fuer Seite 1 */
             b->prof = g_cfg.loc_bots_skill_side1 > BOT_PROFILE_REF ? BOT_PROFILE_REF : g_cfg.loc_bots_skill_side1; /* W691: 3 = Godlike, 4 = Referenz */
+            b->power = b->prof <= BOT_PROFILE_GODLIKE ? bot_power_of_level(b->prof) : -1;
+        }
+        lb_power_diag(b);
         _snprintf_s(b->name, sizeof b->name, _TRUNCATE, "%s%s", g_cfg.loc_bots_tag ? "BOT-" : "[BOT] ",
                     k_callsigns[(lb_mix(s_lb.seed, 77u) + (u32)n) % (sizeof k_callsigns / sizeof k_callsigns[0])]);
         lb_choose(b, n, conquest, hvt);
@@ -781,6 +1010,8 @@ static int lb_prepare(void)
             b->arche = s_map.vcaps[b->vt].archetype;
             b->prof = g_cfg.loc_bots_player == 7 ? BOT_PROFILE_REF : /* W717: Testfolge Mensch auf der Referenz */
                       g_cfg.loc_bots_player >= 2 ? (g_cfg.loc_bots_player - 2 > BOT_PROFILE_REF ? BOT_PROFILE_ACE : g_cfg.loc_bots_player - 2) : 0; /* W691: Profil + 2 (5 = Godlike, 6 = Referenz) */
+            b->power = b->prof <= BOT_PROFILE_GODLIKE ? bot_power_of_level(b->prof) : -1; /* W738 */
+            if (g_cfg.loc_bots_player != 7) lb_power_diag(b);
             b->seed = lb_mix(s_lb.seed, 0xA11CEu);
             b->last_fired_slot = -1;
             s_lb.pl_on = 1;
@@ -822,8 +1053,8 @@ static void __cdecl lb_mask_call(void)
            s_lb.n, s_lb.mode, s_lb.seed, g_cfg.loc_bots_skill, rd32(LB_MASK), rd32(LB_NPL), rd32(LB_ME), s_lb.player_side);
     for (k = 0; k < s_lb.n; k++) {
         lb_bot_t *b = &s_lb.b[k];
-        HLOG_I("LOCBOT: Bot %d Platz %d Seite %d VT %d (Wahl %d) Preset %d Archetyp %d Profil %d Waffen %d/%d/%d %d/%d/%d", k,
-               b->slot, b->side, b->vt, b->vtsel, b->preset, b->arche, b->prof, (int)(int16_t)lb_game_wid(0, b->wpn[0]), (int)(int16_t)lb_game_wid(0, b->wpn[1]),
+        HLOG_I("LOCBOT: Bot %d Platz %d Seite %d VT %d (Wahl %d) Preset %d Archetyp %d Profil %d (Staerke %d) Waffen %d/%d/%d %d/%d/%d", k,
+               b->slot, b->side, b->vt, b->vtsel, b->preset, b->arche, b->prof, b->power, (int)(int16_t)lb_game_wid(0, b->wpn[0]), (int)(int16_t)lb_game_wid(0, b->wpn[1]),
                (int)(int16_t)lb_game_wid(0, b->wpn[2]), (int)(int16_t)lb_game_wid(1, b->wpn[3]),
                (int)(int16_t)lb_game_wid(1, b->wpn[4]), (int)(int16_t)lb_game_wid(1, b->wpn[5]));
     }
@@ -1491,6 +1722,12 @@ static void lb_probe(u32 k)
 }
 
 /* ================= Karte (einmal je Mission, bei der ersten Bot-Entnahme) ================= */
+/* TEST W735 (nur Labor): Seite ohne Lock (loc_bots_nolock Bit je Seite) */
+static int lb_nolock(const lb_bot_t *b)
+{
+    return g_cfg.loc_bots_nolock && b->side >= 0 && b->side < 2 && ((g_cfg.loc_bots_nolock >> b->side) & 1);
+}
+
 static void lb_map_init(void)
 {
     u32 hg = rd32(LB_HGT), gw = rd32(LB_GW), gh = rd32(LB_GH);
@@ -1605,16 +1842,28 @@ static void lb_map_init(void)
     }
     for (i = 0; i < s_lb.n && s_lb.map_ok; i++) {
         lb_bot_t *b = &s_lb.b[i];
-        b->inited = bot_init(&b->st, &s_map, b->slot, s_lb.mode == 1 ? -1 : b->side, bot_profile_builtin(b->prof), b->vt,
-                             b->seed) == 0;
+        bot_profile pr; /* W738: Staerkeregler */
+        lb_profile(b, &pr);
+        b->inited = bot_init(&b->st, &s_map, b->slot, s_lb.mode == 1 ? -1 : b->side, &pr, b->vt, b->seed) == 0;
+        b->st.measure = g_cfg.loc_bots_diag != 0; /* W813: Labor-Messung Stellung (W807/W809) nur mit Diagnose */
         if (g_cfg.loc_bots_ab_off && b->side == g_cfg.loc_bots_ab_side) b->st.prof.feat &= ~g_cfg.loc_bots_ab_off; /* DIAG W663: A/B im Labor */
         if (g_cfg.loc_bots_ab_on && b->side == g_cfg.loc_bots_ab_side) b->st.prof.feat |= g_cfg.loc_bots_ab_on; /* DIAG W699 */
+        if (lb_nolock(b)) b->st.prof.feat &= ~(BOT_F_LOCKFIRE | BOT_F_FSS); /* TEST W735 */
     }
+    bot_squad_init(&s_lb.squad); /* W731 */
+    s_lb.comm_shown = -1;
+    memset(s_lb.nf_n, 0, sizeof s_lb.nf_n); /* W802 */
+    s_lb.nf_enemy = s_lb.nf_replay = 0;
     if (s_lb.pl_on && s_lb.map_ok) {
-        s_lb.pb.inited = bot_init(&s_lb.pb.st, &s_map, s_lb.pb.slot, s_lb.mode == 1 ? -1 : s_lb.pb.side,
-                                  bot_profile_builtin(s_lb.pb.prof), s_lb.pb.vt, s_lb.pb.seed) == 0;
+        bot_profile pr; /* W738 */
+        lb_profile(&s_lb.pb, &pr);
+        s_lb.pb.inited = bot_init(&s_lb.pb.st, &s_map, s_lb.pb.slot, s_lb.mode == 1 ? -1 : s_lb.pb.side, &pr, s_lb.pb.vt, s_lb.pb.seed) == 0;
+        s_lb.pb.st.measure = g_cfg.loc_bots_diag != 0; /* W813 */
         if (g_cfg.loc_bots_ab_off && s_lb.pb.side == g_cfg.loc_bots_ab_side) s_lb.pb.st.prof.feat &= ~g_cfg.loc_bots_ab_off;
         if (g_cfg.loc_bots_ab_on && s_lb.pb.side == g_cfg.loc_bots_ab_side) s_lb.pb.st.prof.feat |= g_cfg.loc_bots_ab_on;
+        /* TEST W735 (nur loc_bots_player=7): Testfolge Mensch ohne Lock - wie mit dem Fernrohr (sperrt den Lock): kein Lock-Knopf, freies Feuer mit
+         * eigenem Zielen statt Lockfeuer/FSS; das Ziel bekommt keine Warnung (LOC_BOT_AI §28) */
+        if ((g_cfg.loc_bots_player == 7 && !g_cfg.loc_bots_human_lock) || lb_nolock(&s_lb.pb)) s_lb.pb.st.prof.feat &= ~(BOT_F_LOCKFIRE | BOT_F_FSS);
     }
     {
         u32 vt = lb_vt(s_lb.me), o = rd32(vt + 0xCu);
@@ -1625,6 +1874,15 @@ static void lb_map_init(void)
                "Raster %.1f m; Waffen %d, VT-Typen %d",
                gw, gh, step, (s_map.valid & BOT_M_WATER) ? "an" : "aus", s_map.water_level, s_map.zone_x0, s_map.zone_x1,
                s_map.n_goals, rc, px, py, pz, hc, s_map.n_weapons, s_map.n_vts);
+    }
+    if (g_cfg.loc_bots_diag) { /* W810: Waffenwerte der KI (nur Zahlen aus dem Waffensatz) fuer die Auswertung Waffe x Entfernung */
+        int wi;
+        for (wi = 0; wi < s_map.n_weapons && wi < BOT_MAX_WEAPONS; wi++) {
+            const bot_weapon_caps *wc = &s_map.wcaps[wi];
+            if (wc->usable)
+                HLOG_I("LOCBOT: Waffe %d c%d r=%.0f/%.0f/%.0f v=%.0f streu=%.4f dps=%.1f schuss=%.0f", wi, wc->cls, wc->r_min, wc->r_eff, wc->r_max,
+                       wc->v_proj, wc->spread, wc->dps, wc->dmg_per_round);
+        }
     }
 }
 
@@ -1745,6 +2003,248 @@ static void lb_proj_read(void)
     s_lb.npj = n;
 }
 
+/* DIAG W730 (loc_bots_projdiag=2, nur Labor, nur Zahlen): je Geschoss eines VT eine Zeile beim Flugende - Bahn gegen das Ziel des
+ * Schuetzen (Bot-Ziel beim Abschuss). Abschusspunkt +0x5C, Abschuss-Nick aus den ersten zwei Lagen, Arm VT+0x278 (unten positiv),
+ * Rohr des Spiels VT+0x28C (Haupt) / VT+0x290 (Neben, beide unten positiv; FUN_0008E2B0/FUN_000CCB30 auf den Zielpunkt) und der
+ * Zielpunkt des Spiels VT+0x300 / VT+0x30C (FUN_000B8B00: mit Lock der Zielknoten, ohne Lock Augenknoten + Strahl * Reichweite der
+ * Waffe). Am Ende: Einschlag (letzte Lage) laengs/quer zur Linie Abschuss -> Ziel, Hoehe ueber dem Boden, kleinster Abstand zum
+ * Zielknoten im Flug. Auswertung docs/belege/W730/w730_shots.py. Kennung = Eintrag (nur lokal, keine Wirkung auf die KI). */
+/* W733: Lenkung und Ende je Geschoss (FUN_000CBAA0/FUN_000CB360/FUN_000CDD90): Flags im Flug (ODER, Ende), erster Tick mit 0x10000000
+ * (Taeuschung: Chaff des Lock-Ziels VT+0x2FC > 0, Geschoss naeher als +0x58 = 500 m), 0x100000 (Sucher verloren: Ziel ausserhalb des
+ * Kegels, Typ 3 60 Grad Gier), 0x400000 (Flugweg > Waffe+0x1C, danach faellt die Rakete), Abstand zum Ziel dabei (+0x50), Chaff-Zeit des
+ * Ziels beim Abschuss und bei der Taeuschung; kleinste Hoehe ueber dem Boden im Flug; Gelaende ueber der Linie Abschusspunkt -> Zielknoten
+ * und Augenknoten -> Zielknoten beim Abschuss (Hoehenraster, m, > 0 = verdeckt); Ende gegen den Spiel-Zielpunkt VT+0x300/+0x30C. */
+typedef struct lb_shot_t {
+    u32 p, t0, n, fl, flor, flend, t_dec, t_lost, t_rng;
+    int owner, art, wid, traj, lock, tgt, tvt, chaff0, chaff_dec, fss; /* W800: fss = FSS des Schuetzen beim Abschuss (VT+0x94 Bit 16) */
+    double mx, my, mz, x0, y0, z0, x, y, z, lp, arm, brl, ax, ay, az, tx, ty, tz, aim_h, dmin, bot_lk, d_dec, d_lost, hmin, los_mz, los_eye;
+    double tv, tvq; /* W800: Zieltempo beim Abschuss (m/s) und quer zur Schusslinie */
+    double hull_p, spd; /* W801: Rumpf-Nick VT+0x5B8 (roh) und Tacho VT+0x4DC (m/s) beim Abschuss */
+    int ta0, thp0; /* W808: Ziel lebt / LP beim Abschuss (Spur) */
+    double ly, ayaw, ovx, ovz, tvx, tvz, v1, dy_min, dh_min; /* W808: Abschuss-Gier (erste Lage -> zweite), Arm-Gier, Tempo Schuetze/Ziel (Spur), Geschosstempo erste Lage (m/s) */
+} lb_shot_t;
+static lb_shot_t s_shot[96];
+static int s_nshot;
+static u32 s_shot_log;
+int bot_ballistic_pitch(double v, double g, double d, double h, int high, double *pitch); /* bot_caps.c */
+static double lb_maxd(double a, double b) { return a > b ? a : b; }
+
+static void lb_shot_end(const lb_shot_t *q, u32 tick)
+{
+    double ex = q->tx, ey = q->ty, ez = q->tz, dtx, dtz, dt, ux, uz, ix, iz, along, lat, gi;
+    uint16_t wi = lb_map_wid(q->art ? 3 : 0, (unsigned)q->wid);
+    const bot_weapon_caps *wc = wi < s_map.n_weapons ? &s_map.wcaps[wi] : NULL;
+    if (q->tgt >= 0 && q->tgt < 10 && s_lb.trk[q->tgt].have) { ex = s_lb.trk[q->tgt].x; ey = s_lb.trk[q->tgt].y; ez = s_lb.trk[q->tgt].z; }
+    dtx = ex - q->mx;
+    dtz = ez - q->mz;
+    dt = sqrt(dtx * dtx + dtz * dtz);
+    ux = dt > 1.0 ? dtx / dt : 0.0;
+    uz = dt > 1.0 ? dtz / dt : 1.0;
+    ix = q->x - q->mx;
+    iz = q->z - q->mz;
+    along = ix * ux + iz * uz - dt; /* < 0: vor dem Ziel */
+    lat = -ix * uz + iz * ux;
+    gi = lb_ground(q->x, q->z);
+    {
+        double need_d = atan2(q->ty + q->aim_h - q->my, lb_maxd(sqrt((q->tx - q->mx) * (q->tx - q->mx) + (q->tz - q->mz) * (q->tz - q->mz)), 1.0));
+        double need_b = need_d, apd = sqrt((q->ax - q->mx) * (q->ax - q->mx) + (q->az - q->mz) * (q->az - q->mz));
+        double model = -9.0; /* Rohrmodell des Spiels (FUN_000CCB30): ballistisch Muendung -> Zielpunkt VT+0x300/+0x30C, Steilfeuer hoher Ast */
+        if (wc && wc->gravity > 0.05 && wc->v_proj > 1.0)
+            bot_ballistic_pitch(wc->v_proj, wc->gravity, sqrt((q->tx - q->mx) * (q->tx - q->mx) + (q->tz - q->mz) * (q->tz - q->mz)),
+                                q->ty + q->aim_h - q->my, wc->indirect, &need_b);
+        if (wc && wc->v_aim > 1.0 && (wc->aim_flat || wc->indirect)) {
+            double X = apd, Y = q->ay - q->my, D = sqrt(X * X + Y * Y);
+            if (wc->indirect) {
+                uint16_t wj = lb_map_wid(q->art ? 3 : 0, (unsigned)q->wid);
+                double amin = wj < s_map.n_weapons ? s_map.weapon[wj].aim_min : 0.0;
+                Y += 100.0; /* Fall 0/4: Zielpunkt + 10000 cm */
+                D = sqrt(X * X + Y * Y);
+                if (D >= wc->r_max || D < amin) { X = D >= wc->r_max ? wc->r_max : amin; Y = 0.0; }
+            }
+            if (!bot_ballistic_pitch(wc->v_aim, wc->gravity, X, Y, wc->indirect, &model)) model = -9.0;
+            (void)D;
+        }
+        HLOG_I("LOCBOT-SHOT B%d art=%d fl=%08X w=%d traj=%d cls=%d steil=%d flaeche=%d lock=%d botlock=%d tgt=%d t=%u flug=%u d_ziel=%.0f laengs=%+.0f quer=%+.0f "
+               "h_boden=%+.1f h_ziel=%+.1f dmin=%.1f nick_ab=%+.3f arm=%+.3f rohr=%+.3f soll_gerade=%+.3f soll_ball=%+.3f zp_d=%.0f zp_h=%+.0f muz_h=%.1f nick_modell=%+.3f "
+               "los_mz=%+.1f los_eye=%+.1f rumpf=%+.3f v=%.1f",
+               q->owner, q->art, q->fl, q->wid, q->traj, wc ? wc->cls : -1, wc ? wc->indirect : -1, wc ? wc->area : -1, q->lock, (int)q->bot_lk, q->tgt,
+               q->t0, tick - q->t0, dt, along, lat, q->y - gi, q->y - ey, q->dmin, q->lp, q->arm, q->brl, need_d, need_b, apd,
+               q->ay - (q->ty + q->aim_h), q->my - q->ty, model, q->los_mz, q->los_eye, q->hull_p, q->spd); /* W801: Gelaende ueber Muendung->Zielknoten / Auge->Zielknoten */
+        if (q->n >= 2) { /* DIAG W808: Gier des Schusses gegen Ziel beim Abschuss / Ziel beim Einschlag (perfekter Vorhalt) / Arm; Tempo quer zur Linie */
+            double b0 = atan2(q->tx - q->mx, q->tz - q->mz), b1 = atan2(ex - q->mx, ez - q->mz), lx0 = q->tx - q->mx, lz0 = q->tz - q->mz;
+            double l0 = sqrt(lx0 * lx0 + lz0 * lz0), oq = l0 > 1.0 ? (q->ovx * lz0 - q->ovz * lx0) / l0 : 0.0, tq = l0 > 1.0 ? (q->tvx * lz0 - q->tvz * lx0) / l0 : 0.0;
+            double ol = l0 > 1.0 ? (q->ovx * lx0 + q->ovz * lz0) / l0 : 0.0, tl = l0 > 1.0 ? (q->tvx * lx0 + q->tvz * lz0) / l0 : 0.0;
+            HLOG_I("LOCBOT-AIM B%d t=%u w=%d art=%d lock=%d tgt=%d d0=%.0f flug=%u g_feuer=%+.4f g_einschlag=%+.4f g_arm=%+.4f v_quer=%+.1f v_laengs=%+.1f "
+                   "t_quer=%+.1f t_laengs=%+.1f v1=%.0f fss=%d dy_min=%+.1f dh_min=%.1f ta0=%d ta1=%d thp0=%d thp1=%d",
+                   q->owner, q->t0, q->wid, q->art, q->lock, q->tgt, l0, tick - q->t0, lb_wrap(q->ly - b0), lb_wrap(q->ly - b1), lb_wrap(q->ly - q->ayaw),
+                   oq, ol, tq, tl, q->v1, q->fss, q->dy_min, q->dh_min, q->ta0, q->tgt >= 0 && q->tgt < 10 ? s_lb.trk[q->tgt].alive : -1, q->thp0,
+                   q->tgt >= 0 && q->tgt < 10 ? s_lb.trk[q->tgt].hp : -1);
+        }
+        if (q->traj == 3 || q->traj == 8 || q->traj == 10) /* DIAG W733: Lenkung und Ende (Lenkraketen, Mehrfachraketen) */
+            HLOG_I("LOCBOT-GM B%d w=%d art=%d traj=%d t=%u flug=%u flor=%08X flend=%08X dec=%d d_dec=%.0f chaff0=%d chaff_dec=%d lost=%d "
+                   "d_lost=%.0f rng=%d hmin=%+.1f los_mz=%+.1f los_eye=%+.1f d_zp=%.0f h_zp=%+.1f laengs=%+.0f h_boden=%+.1f dmin=%.1f d_ziel=%.0f",
+                   q->owner, q->wid, q->art, q->traj, q->t0, tick - q->t0, q->flor, q->flend, q->t_dec ? (int)(q->t_dec - q->t0) : -1, q->d_dec,
+                   q->chaff0, q->chaff_dec, q->t_lost ? (int)(q->t_lost - q->t0) : -1, q->d_lost, q->t_rng ? (int)(q->t_rng - q->t0) : -1,
+                   q->hmin, q->los_mz, q->los_eye, sqrt((q->x - q->ax) * (q->x - q->ax) + (q->y - q->ay) * (q->y - q->ay) + (q->z - q->az) * (q->z - q->az)),
+                   q->y - q->ay, along, q->y - gi, q->dmin, dt);
+        /* DIAG W800: Flaechenwaffe (Zuender 4/7) - Sprengpunkt (letzte Lage) gegen jeden Gegner-VT nach der Spielregel FUN_000CF8F0 (waagrecht
+         * < Waffe+0x18 und VT-Ursprung unter dem Sprengpunkt); im=Bitmaske der VTs in der Flaeche, ziel_dw/ziel_dh Abstand/Hoehe des Ziels,
+         * alt=im Radius der alten KI-Annahme (Splitter 15 m x 0,7 + Trefferradius). Abgleich mit LOCBOT-HIT/-HITF: docs/belege/W800/w800_spl.py */
+        if (wi < s_map.n_weapons && (s_map.weapon[wi].fuse == 4 || s_map.weapon[wi].fuse == 7) && s_map.weapon[wi].burst_r > 1.0 &&
+            q->owner >= 0 && q->owner < BOT_MAX_VT) {
+            const bot_weapon_data *wd = &s_map.weapon[wi];
+            int j, n_in = 0, n_near = 0, side = s_world.vt[q->owner].side;
+            unsigned im = 0;
+            double zdw = -1.0, zdh = 0.0;
+            for (j = 0; j < 10 && j < BOT_MAX_VT; j++) {
+                double dw, dh;
+                if (!s_world.vt[j].present || !s_world.vt[j].alive || s_world.vt[j].side == side || !s_lb.trk[j].have) continue;
+                dw = sqrt((s_lb.trk[j].x - q->x) * (s_lb.trk[j].x - q->x) + (s_lb.trk[j].z - q->z) * (s_lb.trk[j].z - q->z));
+                dh = s_lb.trk[j].y - q->y;
+                if (dw < wd->burst_r && dh < 0.0) { im |= 1u << j; n_in++; }
+                if (dw < wd->burst_r) n_near++;
+                if (j == q->tgt) { zdw = dw; zdh = dh; }
+            }
+            HLOG_I("LOCBOT-SPL B%d w=%d art=%d fuse=%d R=%.0f dmin=%d dmg=%d lock=%d tgt=%d t=%u flug=%u h_boden=%+.1f ziel_dw=%.0f ziel_dh=%+.1f "
+                   "im=%03X n_im=%d n_nah=%d alt=%d fss=%d tv=%.1f tvq=%.1f d_ziel=%.0f laengs=%+.0f quer=%+.0f",
+                   q->owner, q->wid, q->art, wd->fuse, wd->burst_r, wd->dmg_min, (int)wd->damage, q->lock, q->tgt, q->t0, tick - q->t0, q->y - gi, zdw, zdh,
+                   im, n_in, n_near, zdw >= 0.0 && zdw < 0.7 * 15.0 + 9.0, q->fss, q->tv, q->tvq, dt, along, lat);
+        }
+    }
+}
+
+/* DIAG W733: Gelaende ueber der Linie a -> b (Hoehenraster, Schritt 10 m), groesster Ueberstand in m (> 0 = verdeckt) */
+static double lb_los_over(double ax, double ay, double az, double bx, double by, double bz)
+{
+    double dx = bx - ax, dz = bz - az, len = sqrt(dx * dx + dz * dz), best = -1e9;
+    int n = (int)(len / 10.0), k;
+    for (k = 1; k < n; k++) {
+        double t = (double)k / (double)n, o = lb_ground(ax + dx * t, az + dz * t) - (ay + (by - ay) * t);
+        if (o > best) best = o;
+    }
+    return n > 1 ? best : -1e9;
+}
+
+static void lb_shotdiag(u32 tick)
+{
+    u32 p = rd32(LB_PROJ_HEAD), cur[96];
+    int ncur = 0, guard = 0, i, k;
+    static int s_wdump;
+    if (!s_wdump && rd32(LB_WTAB) && rd32(LB_WTAB + 4u)) { /* DIAG W733: Waffensaetze roh (0x54 B, nur Zahlen der Spieltabellen) */
+        int blk;
+        s_wdump = 1;
+        for (blk = 0; blk < 2; blk++) {
+            u32 tb = rd32(LB_WTAB + 4u * (u32)blk), cn = rd32(LB_WCNT + 4u * (u32)blk), w;
+            for (w = 0; w < cn && w < 40u; w++) {
+                char hx[0x54 * 2 + 4];
+                int o = 0;
+                for (k = 0; k < 0x54; k++) o += _snprintf_s(hx + o, sizeof hx - (size_t)o, _TRUNCATE, "%02X", rd8(tb + w * 0x54u + (u32)k));
+                HLOG_I("LOCBOT-WRAW blk=%d id=%u %s", blk, w, hx);
+            }
+        }
+    }
+    while (p >= 0x10000u && ncur < 96 && guard++ < 512) {
+        u32 art = rd32(p + 8u), ow = rd32(p + 0x154u);
+        unsigned os = ow >= 0x10000u ? rd16(ow + 0x92u) : 0xFFFFu;
+        if ((rd32(p + 4u) & 1u) && art <= 3u && os < 10u) { /* auch Folge-Eintraege (Flag 0x2000, Art 2/3) - was nach dem Flugende kommt */
+            lb_shot_t *q = NULL;
+            double x = rdf(p + 0xB0u) / 100.0, y = rdf(p + 0xB4u) / 100.0, z = rdf(p + 0xB8u) / 100.0;
+            cur[ncur++] = p;
+            for (i = 0; i < s_nshot && !q; i++)
+                if (s_shot[i].p == p) q = &s_shot[i];
+            if (!q && s_nshot < 96) {
+                u32 vt = lb_vt((int)os);
+                lb_bot_t *b = lb_find((int)os);
+                q = &s_shot[s_nshot++];
+                memset(q, 0, sizeof *q);
+                q->p = p;
+                q->t0 = tick;
+                q->owner = (int)os;
+                q->art = (int)art;
+                q->fl = rd32(p + 4u);
+                q->wid = (int)rd16(p + 0xEu);
+                q->traj = (int)rd16(p + 0x10u);
+                q->lock = (int)(rd32(p + 0x28u) & 0xFFFFu);
+                if (q->lock == 0xFFFF) q->lock = -1;
+                q->mx = rdf(p + 0x5Cu) / 100.0;
+                q->my = rdf(p + 0x60u) / 100.0;
+                q->mz = rdf(p + 0x64u) / 100.0;
+                q->x0 = x; q->y0 = y; q->z0 = z;
+                q->arm = -rdf(vt + 0x278u); /* oben positiv */
+                q->brl = -rdf(vt + (art ? 0x290u : 0x28Cu));
+                q->ax = rdf(vt + (art ? 0x30Cu : 0x300u)) / 100.0;
+                q->ay = rdf(vt + (art ? 0x310u : 0x304u)) / 100.0;
+                q->az = rdf(vt + (art ? 0x314u : 0x308u)) / 100.0;
+                q->tgt = b ? b->st.target : -1;
+                q->bot_lk = (q->tgt >= 0 && q->lock == q->tgt) ? 1.0 : 0.0;
+                q->tvt = (q->tgt >= 0 && q->tgt < BOT_MAX_VT) ? s_world.vt[q->tgt].type : -1;
+                q->aim_h = (q->tvt >= 0 && q->tvt < s_map.n_vts) ? s_map.vcaps[q->tvt].aim_h : 0.0;
+                if (q->tgt >= 0 && q->tgt < 10 && s_lb.trk[q->tgt].have) { q->tx = s_lb.trk[q->tgt].x; q->ty = s_lb.trk[q->tgt].y; q->tz = s_lb.trk[q->tgt].z; }
+                else { q->tx = q->mx; q->ty = q->my; q->tz = q->mz; }
+                q->fss = (int)((rd32(vt + 0x94u) >> 16) & 1u);
+                q->hull_p = rdf(vt + 0x5B8u);
+                q->spd = rdf(vt + 0x4DCu) / 3.6;
+                q->ayaw = s_world.vt[os].aim_yaw; /* DIAG W808 */
+                q->ta0 = q->tgt >= 0 && q->tgt < 10 ? s_lb.trk[q->tgt].alive : -1;
+                q->thp0 = q->tgt >= 0 && q->tgt < 10 ? s_lb.trk[q->tgt].hp : -1;
+                if (s_lb.trk[os].have) { q->ovx = s_lb.trk[os].vx; q->ovz = s_lb.trk[os].vz; }
+                if (q->tgt >= 0 && q->tgt < 10 && s_lb.trk[q->tgt].have) { q->tvx = s_lb.trk[q->tgt].vx; q->tvz = s_lb.trk[q->tgt].vz; }
+                if (q->tgt >= 0 && q->tgt < 10 && s_lb.trk[q->tgt].have) {
+                    double lx = q->tx - q->mx, lz = q->tz - q->mz, ll = sqrt(lx * lx + lz * lz), vx = s_lb.trk[q->tgt].vx, vz = s_lb.trk[q->tgt].vz;
+                    q->tv = sqrt(vx * vx + vz * vz);
+                    q->tvq = ll > 1.0 ? fabs(vx * lz - vz * lx) / ll : 0.0;
+                }
+                q->dmin = 1e9;
+                q->hmin = 1e9;
+                q->chaff0 = q->lock >= 0 && q->lock < 10 ? (int)(int16_t)rd16(lb_vt(q->lock) + 0x2FCu) : -1;
+                q->los_mz = lb_los_over(q->mx, q->my, q->mz, q->tx, q->ty + q->aim_h, q->tz);
+                {
+                    int st = s_world.vt[os].type;
+                    double eh = st >= 0 && st < s_map.n_vts ? s_map.vcaps[st].eye_h : 0.0;
+                    q->los_eye = s_lb.trk[os].have ? lb_los_over(s_lb.trk[os].x, s_lb.trk[os].y + eh, s_lb.trk[os].z, q->tx, q->ty + q->aim_h, q->tz) : -1e9;
+                }
+            }
+            if (q) { /* W733: Flags im Flug */
+                u32 f = rd32(p + 4u);
+                double g = y - lb_ground(x, z);
+                q->flor |= f;
+                q->flend = f;
+                if (g < q->hmin) q->hmin = g;
+                if ((f & 0x10000000u) && !q->t_dec) {
+                    q->t_dec = tick;
+                    q->d_dec = rdf(p + 0x50u) / 100.0;
+                    q->chaff_dec = q->lock >= 0 && q->lock < 10 ? (int)(int16_t)rd16(lb_vt(q->lock) + 0x2FCu) : -1;
+                }
+                if ((f & 0x100000u) && !q->t_lost) { q->t_lost = tick; q->d_lost = rdf(p + 0x50u) / 100.0; }
+                if ((f & 0x400000u) && !q->t_rng) q->t_rng = tick;
+            }
+            if (q) {
+                if (q->n == 1) {
+                    double h = sqrt((x - q->x0) * (x - q->x0) + (z - q->z0) * (z - q->z0));
+                    q->lp = atan2(y - q->y0, lb_maxd(h, 1e-3));
+                    q->ly = atan2(x - q->x0, z - q->z0); /* DIAG W808 */
+                    q->v1 = sqrt(h * h + (y - q->y0) * (y - q->y0)) / BOT_TICK_S;
+                }
+                q->n++;
+                q->x = x; q->y = y; q->z = z;
+                if (q->tgt >= 0 && q->tgt < 10 && s_lb.trk[q->tgt].have) {
+                    const lb_trk_t *t = &s_lb.trk[q->tgt];
+                    double dx = x - t->x, dy = y - (t->y + q->aim_h), dz = z - t->z, d = sqrt(dx * dx + dy * dy + dz * dz);
+                    if (d < q->dmin) { q->dmin = d; q->dy_min = dy; q->dh_min = sqrt(dx * dx + dz * dz); } /* W808: Hoehe/waagrecht am naechsten Punkt */
+                }
+            }
+        }
+        p = rd32(p + 0x1B4u);
+    }
+    for (i = 0; i < s_nshot;) {
+        int alive = 0;
+        for (k = 0; k < ncur && !alive; k++) alive = cur[k] == s_shot[i].p;
+        if (alive) { i++; continue; }
+        if (s_shot_log++ < 40000u && s_shot[i].n >= 1) lb_shot_end(&s_shot[i], tick);
+        s_shot[i] = s_shot[--s_nshot];
+    }
+}
+
 /* DIAG W719: Zielgeometrie je VT-Typ aus dem Spielstand (nur Labor, nur Zahlen) - Hoehen ueber dem Objektursprung (= Boden, pos.y):
  * Augenknoten VT+0x39C (Strahlursprung des Lock-Kandidaten, FUN_000B8B00), Zielknoten (FUN_000B0C00: Knoten Modell-Byte +1, Lage je
  * Sicht +0x130 + Sicht * 0x40 - der Lock-Kandidat FUN_000B4C90 prueft die Kugel um diesen Punkt), Abschusspunkt der Geschosse (+0x5C,
@@ -1845,7 +2345,28 @@ static void lb_track(u32 tick)
         t->fired_w = BOT_NONE;
         if (t->have && s_lb.trk_have && tick > t->tick && tick - t->tick < 40u) {
             double dt = (double)(tick - t->tick) * BOT_TICK_S, dx = x - t->x, dz = z - t->z;
-            if (dx * dx + dz * dz < 900.0 * dt * dt) { t->vx = dx / dt; t->vz = dz / dt; }
+            /* W732: Sprungschutz (Neustart/Teleport) erst ab 80 m/s - die alte Grenze 30 m/s verwarf jede schnellere Fahrt (5. Gang 46,8 m/s,
+             * LOC_BOT §5.2; Gangprobe W732: alle schnellen VTs "standen" bei 29,7-30,0 m/s), die KI sah ihr Tempo nie darueber */
+            if (dx * dx + dz * dz >= LB_VJUMP * LB_VJUMP * dt * dt) t->hn = 0; /* Sprung: Fenster neu, Tempo bleibt */
+            else {
+                int q, e, best = -1, ba = 0;
+                t->vx = dx / dt; /* Tempo je Tick, falls kein Fenster vorhanden */
+                t->vz = dz / dt;
+                for (q = 0; q < t->hn; q++) { /* aelteste Lage bis LB_VWIN Ticks zurueck, sonst die juengste */
+                    int a;
+                    e = (t->hi - q + LB_VH) % LB_VH;
+                    a = (int)(tick - t->hk[e]);
+                    if (a < 1 || a > LB_VWIN + 2) continue;
+                    if (best < 0 || (a <= LB_VWIN && (ba > LB_VWIN || a > ba)) || (ba > LB_VWIN && a < ba)) { best = e; ba = a; }
+                }
+                if (best >= 0) { dt = ba * BOT_TICK_S; dx = x - t->hx[best]; dz = z - t->hz[best]; }
+                t->va = sqrt(dx * dx + dz * dz) / dt; /* gemitteltes Eigentempo fuer den Fahrer (bot_own.vavg) */
+                /* W734: Weltbild-Tempo aller VTs ueber dasselbe Fenster (0,2 s) statt je Tick - die Lage springt je Tick (W732 26.2). W732 liess vel
+                 * je Tick, weil das Ausparken das Zittern ineinander geschobener Nachbarn als Bewegung wertete; das Ausparken nimmt jetzt die
+                 * Ortsaenderung ueber 0,5-1 s (bot_nav.c ally_v). Zwischenstand W732 w732d mit geglaettetem Weltbild: Treffer/min 1,77/1,75 statt
+                 * 1,50/1,56 (Vorhalt auf ruhigeres Gegnertempo) */
+                if (best >= 0) { t->vx = dx / dt; t->vz = dz / dt; }
+            }
             if (t->alive && alive && hp < t->hp) { /* Treffer: Angreifer = naechster feuernder Gegner (Spur) */
                 int att = (int)(rd16(vt + 0x18Cu) & 0xFFFFu), d = t->hp - hp;
                 lb_bot_t *ab = (att >= 0 && att < 10 && att != j) ? lb_find(att) : NULL;
@@ -1857,18 +2378,33 @@ static void lb_track(u32 tick)
                 t->drop_tick = tick;
                 if (ab && !fresh) {
                     ab->kpi.dmg += (u32)d;
+                    if (ab->last_fired_slot >= 0) ab->kpi.wd_d[lb_wslot_class(ab, ab->last_fired_slot)][ab->kpi.wd_lb] += (u32)d; /* W810 */
                     if (j == s_lb.me) s_lb.player_dmg += (u32)d;
                     if (vb) vb->kpi.dmg_taken += (u32)d;
+                    if (g_cfg.loc_bots_projdiag == 2 && s_shot_log++ < 40000u) /* DIAG W733: weitere Verluste im selben Treffer (Salven, Zerleger) */
+                        HLOG_I("LOCBOT-HITF B%d opfer=%d ziel=%d klasse=%d schaden=%d t=%u", att, j, ab->st.target,
+                               ab->last_fired_slot >= 0 ? lb_wslot_class(ab, ab->last_fired_slot) : -1, d, tick);
                 } else if (ab) {
                     double tx = x - s_lb.trk[att].x, tz = z - s_lb.trk[att].z, nose = rdf(o + 0x1Cu);
                     double ang = fabs(lb_wrap(bot_atan2(-tx, -tz) - nose)); /* Peilung Ziel->Schuetze gegen Nase */
                     ab->kpi.hits++;
+                    if (ab->st.ord == BOT_ORD_ATTACK && ab->st.ord_leader >= 0 && ab->st.ord_tgt == j) ab->kpi.ord_hits++; /* W731 */
                     ab->kpi.hits_lk[ab->last_shot_lock & 1]++;
                     ab->kpi.hits_fss[ab->last_shot_fss & 1]++;
                     ab->kpi.dmg += (u32)d;
                     { double dd = sqrt(tx * tx + tz * tz); ab->kpi.band_hits[dd < 200.0 ? 0 : dd < 400.0 ? 1 : dd < 700.0 ? 2 : 3]++; }
                     if (ang > 2.0) ab->kpi.hits_rear++;
                     if (ab->last_fired_slot >= 0) ab->kpi.cls_hits[lb_wslot_class(ab, ab->last_fired_slot)]++;
+                    if (ab->last_fired_slot >= 0) { /* W810: Waffe x Entfernung beim Treffer */
+                        int wc = lb_wslot_class(ab, ab->last_fired_slot);
+                        ab->kpi.wd_lb = lb_wd_band(sqrt(tx * tx + tz * tz));
+                        ab->kpi.wd_h[wc][ab->kpi.wd_lb]++;
+                        ab->kpi.wd_d[wc][ab->kpi.wd_lb] += (u32)d;
+                    }
+                    if (g_cfg.loc_bots_projdiag == 2 && s_shot_log++ < 40000u) /* DIAG W730: Treffer (Opfer, Ziel des Schuetzen, Klasse) */
+                        HLOG_I("LOCBOT-HIT B%d opfer=%d ziel=%d klasse=%d lock=%d d=%.0f schaden=%d t=%u", att, j, ab->st.target,
+                               ab->last_fired_slot >= 0 ? lb_wslot_class(ab, ab->last_fired_slot) : -1, ab->last_shot_lock & 1,
+                               sqrt(tx * tx + tz * tz), d, tick);
                     if (j == s_lb.me) { s_lb.player_hits++; s_lb.player_dmg += (u32)d; }
                 }
                 if (vb && (fresh || !ab)) { vb->kpi.hits_taken += fresh ? 1u : 0u; vb->kpi.dmg_taken += (u32)d; }
@@ -1894,12 +2430,22 @@ static void lb_track(u32 tick)
             }
         }
         for (s = 0; s < 6; s++) t->mag[s] = (int)rd16(vt + 0x2CCu + 2u * (u32)s);
+        { /* W733: Chaff-Wurf (sichtbar: Leuchtkoerper fliegen 10 Ticks, dann Wolke) - der Vorrat VT+0x2F8 sinkt beim Wurf */
+            int cn = (int)(int16_t)rd16(vt + 0x2F8u);
+            if (t->have && cn < t->chaff_n) t->chaff_throw = tick;
+            t->chaff_n = cn;
+        }
+        if (!t->have || tick <= t->tick || tick - t->tick >= 40u) t->hn = 0; /* W732: Luecke - Tempofenster neu */
+        t->hi = (t->hi + 1) % LB_VH;
+        t->hk[t->hi] = tick; t->hx[t->hi] = x; t->hz[t->hi] = z;
+        if (t->hn < LB_VH) t->hn++;
         t->x = x; t->y = y; t->z = z; t->hp = hp; t->alive = alive; t->tick = tick; t->have = 1;
     }
     s_lb.trk_tick = tick;
     s_lb.trk_have = 1;
     lb_proj_read();
-    if (g_cfg.loc_bots_projdiag) lb_projdiag(tick);
+    if (g_cfg.loc_bots_projdiag == 1) lb_projdiag(tick);
+    else if (g_cfg.loc_bots_projdiag == 2) lb_shotdiag(tick); /* DIAG W730 */
     if (g_cfg.loc_bots_diag) lb_geodiag();
 }
 
@@ -1954,13 +2500,27 @@ static void lb_world(const lb_bot_t *b, bot_world *w)
         v->firing = t->fired;
         v->fired_weapon = t->fired_w;
         v->carrying = 0;
+        { /* W733: Chaff (sichtbar) - Wurf: Leuchtkoerper 10 Ticks im Flug, dann Wolke; VT+0x2FC zaehlt ab dem Aufplatzen 40 Ticks herunter
+             * (FUN_000D3130, FUN_000CA680). Schutz bis Wurf + 50 Ticks bzw. Ende der Wolke */
+            int ch = (int)(int16_t)rd16(vj + 0x2FCu), fl = t->chaff_throw ? 50 - (int)(s_lb.trk_tick - t->chaff_throw) : 0;
+            ch = ch > 0 && ch <= 40 ? ch : 0;
+            v->chaff = fl > ch && fl <= 50 ? fl : ch;
+        }
     }
     if (o) {
         own->pos = w->vt[b->slot].pos;
         own->vel = w->vt[b->slot].vel;
+        own->vavg = s_lb.trk[b->slot].va; /* W732 */
+        own->vavg_ok = 1;
         own->hull_yaw = w->vt[b->slot].hull_yaw;
         own->aim_yaw = w->vt[b->slot].aim_yaw;
         own->aim_pitch = loc_arm_elev(rdf(vt + 0x278u)); /* W717: Hoehenwinkel des Arms (VT+0x278 positiv = nach unten) */
+        /* W801 (#237): Abschuss-Nick des Spiels je Haupt-/Nebenwaffe = Rohr VT+0x28C/+0x290 (unten positiv) + VT+0x5B8 - FUN_0008E2B0 fuehrt das
+         * Rohr je Tick hoechstens um Waffe+0x14 auf die Loesung nach, der Waffenwechsel (FUN_00090E90) faehrt es in die Wechselstellung (~0);
+         * im Labor gleich dem Nick der ersten zwei Geschosslagen (LOCBOT-SHOT nick_ab = rohr + rumpf, K_m12) */
+        own->shot_pitch[0] = loc_arm_elev(rdf(vt + 0x28Cu)) + rdf(vt + 0x5B8u);
+        own->shot_pitch[1] = loc_arm_elev(rdf(vt + 0x290u)) + rdf(vt + 0x5B8u);
+        own->shot_pitch_ok = 1;
         own->hp = (double)(int)(int16_t)rd16(o);
         own->hp_max = (double)rd16(vt + 0x8Au);
         own->energy = rdf(vt + 0x528u);
@@ -2303,6 +2863,27 @@ static void lb_kpi(lb_bot_t *b, const bot_world *w, const uint8_t in[14], u32 k)
         x[6] = LB_SX_NEAR + (nn > 3 ? 3 : nn);
         x[7] = LB_SX_CONT + ct;
         q->ct_now = ct;
+        if (b->st.target >= 0 && b->st.target < 10 && s_lb.trk[b->st.target].have && (b->st.seen & (1u << b->st.target))) {
+            /* W810: Ticks mit Ziel in Sicht je mitgefuehrter Waffenklasse mit Munition und Abstand */
+            double ddx = s_lb.trk[b->st.target].x - t->x, ddz = s_lb.trk[b->st.target].z - t->z;
+            int wb = lb_wd_band(sqrt(ddx * ddx + ddz * ddz)), ws;
+            u32 done_m = 0;
+            for (ws = 0; ws < 6; ws++) {
+                int wc = lb_wslot_class(b, ws);
+                if (wc == BOT_WC_NONE || (w->own.slot[ws].mag <= 0 && w->own.slot[ws].reserve <= 0) || (done_m & (1u << wc))) continue;
+                done_m |= 1u << wc;
+                q->wd_t[wc][wb]++;
+            }
+            if (b->st.intent == BOT_INT_ATTACK || b->st.intent == BOT_INT_FLANK) q->wg_t[wb][lb_wd_band(b->st.eng_dist)]++;
+            if ((b->st.intent == BOT_INT_ATTACK || b->st.intent == BOT_INT_FLANK) && b->st.eng_dist < sqrt(ddx * ddx + ddz * ddz) - 100.0) {
+                double dd = fmax(sqrt(ddx * ddx + ddz * ddz), 1.0), vo = (t->vx * ddx + t->vz * ddz) / dd; /* Spur-Tempo in m/s */
+                double vt = (s_lb.trk[b->st.target].vx * ddx + s_lb.trk[b->st.target].vz * ddz) / dd;
+                q->wa_n[wb]++;
+                q->wa_v[wb] += vo;
+                q->wa_tv[wb] += vt;
+                q->wa_slow[wb] += vo < 3.0;
+            }
+        }
         { /* W717: Lock -> erster Abzug */
             int lk = w->own.lock_target >= 0 && w->own.lock_target == b->st.target;
             if (lk && !q->lf_on) { q->lf_on = 1; q->lf_t0 = k; q->lf_shot = 0; q->lf_locks++; }
@@ -2389,7 +2970,8 @@ static void lb_kpi(lb_bot_t *b, const bot_world *w, const uint8_t in[14], u32 k)
             double dx = s_lb.trk[b->st.target].x - t->x, dz = s_lb.trk[b->st.target].z - t->z;
             q->eng_sum += sqrt(dx * dx + dz * dz);
             q->eng_n++;
-            { double dd = sqrt(dx * dx + dz * dz); q->band_shots[dd < 200.0 ? 0 : dd < 400.0 ? 1 : dd < 700.0 ? 2 : 3]++; }
+            { double dd = sqrt(dx * dx + dz * dz); q->band_shots[dd < 200.0 ? 0 : dd < 400.0 ? 1 : dd < 700.0 ? 2 : 3]++;
+              if (ls >= 0) q->wd_s[lb_wslot_class(b, ls)][lb_wd_band(dd)]++; } /* W810 */
             { /* W663: Zielfehler beim Schuss = Arm-Gier gegen Peilung zum Ziel (rad), getrennt mit/ohne Lock auf dieses Ziel */
                 double e = fabs(lb_wrap(w->own.aim_yaw - bot_atan2(dx, dz)));
                 int lk = w->own.lock_target == b->st.target;
@@ -2454,7 +3036,24 @@ static void lb_kpi(lb_bot_t *b, const bot_world *w, const uint8_t in[14], u32 k)
         if (g_cfg.loc_bots_gearprobe) { /* DIAG: Tempo je Gang (nach 5 s im Gang), Vollgas, kaum Drehen, kein Seitenschritt */
             int cl;
             double dep = (s_map.valid & BOT_M_WATER) ? s_map.water_level - t->y : 0.0;
-            if (gi != b->gp_gear) { b->gp_gear = gi; b->gp_since = k; }
+            if (gi != b->gp_gear) { /* DIAG W732: Beschleunigung nach dem Gangwechsel (alter Wechsel: Zeile, wenn 10 s erreicht) */
+                if (b->sp_to >= 1 && k - b->sp_k0 >= 200u && b->sp_logn++ < 60u)
+                    HLOG_I("LOCBOT-DIAG: Schalt B%d vt=%d vmax=%.1f %d->%d v0=%.1f v1=%.1f v3=%.1f v6=%.1f v10=%.1f", b->slot, b->vt,
+                           s_map.vt[b->vt].v_max, b->sp_from, b->sp_to, b->sp_v[0], b->sp_v[1], b->sp_v[2], b->sp_v[3], b->sp_v[4]);
+                b->sp_from = b->gp_gear;
+                b->sp_to = gi;
+                b->sp_k0 = k;
+                b->sp_v[0] = v;
+                b->sp_v[1] = b->sp_v[2] = b->sp_v[3] = b->sp_v[4] = -1.0;
+                b->gp_gear = gi;
+                b->gp_since = k;
+            } else if (b->sp_to >= 1) {
+                u32 dk = k - b->sp_k0;
+                static const u32 at[5] = { 0u, 20u, 60u, 120u, 200u };
+                int z;
+                for (z = 1; z < 5; z++)
+                    if (dk >= at[z] && b->sp_v[z] < 0.0) b->sp_v[z] = v;
+            }
             /* Klassen: flach, auf .08/.2/.35/.5/.7, ab, Wasser < 3 / 3-6 / 6-10 / >= 10 m (Tiefe = Spiegel - VT-Hoehe) */
             cl = dep >= 0.5 ? (dep >= 10.0 ? 10 : dep >= 6.0 ? 9 : dep >= 3.0 ? 8 : 7)
                  : sl >= 0.7 ? 5 : sl >= 0.5 ? 4 : sl >= 0.35 ? 3 : sl >= 0.2 ? 2 : sl >= 0.08 ? 1 : sl <= -0.15 ? 6 : 0;
@@ -2568,12 +3167,32 @@ static void lb_log(int final)
         if (q->stuck_cur >= 400u) stuck++;
         HLOG_I("LOCBOT: %s B%d pl=%d s=%d vt=%d at=%d p=%d take=%u gen=%u rep=%u stall=%u run@%u alive=%u shots=%u/%u hits=%u dmg=%u "
                "kills=%u deaths=%u taken=%u rear=%u engd=%.0f lockfar=%u holdfire=%u evade=%u threat=%u dodgep=%u chaff=%u locks=%u flanks=%u "
-               "reloc=%u sw=%u stuck=%u unstuck=%u stuckmax=%.1f stuckev=%u dist=%.0f ammo0=%.0f ammohalf=%.0f ammo=%.0f eject=%u used=%.0f",
+               "reloc=%u sw=%u stuck=%u unstuck=%u stuckmax=%.1f stuckev=%u dist=%.0f ammo0=%.0f ammohalf=%.0f ammo=%.0f eject=%u used=%.0f pw=%d lp=%d",
                final ? "Ende" : "Stand", b->slot, k >= s_lb.n, b->side, b->vt, b->arche, b->prof, b->n_take, b->n_gen, b->n_rep,
                b->n_stall, b->t_run, q->alive_ticks, c->shots_main, c->shots_sub, q->hits, q->dmg, q->kills, q->deaths,
                q->hits_taken, q->hits_rear, q->eng_n ? q->eng_sum / q->eng_n : 0.0, q->lockfar, c->holds_fire, c->evades, c->threats, c->dodges_proj,
                c->chaff, c->locks, c->flanks, c->relocations, c->switches, c->stuck, c->unstuck, q->stuck_max * BOT_TICK_S,
-               q->stuck_ev, q->dist, q->ammo0, q->half_set ? q->ammo_half : -1.0, q->ammo_now, c->ejects, q->ammo_used);
+               q->stuck_ev, q->dist, q->ammo0, q->half_set ? q->ammo_half : -1.0, q->ammo_now, c->ejects, q->ammo_used, b->power,
+               /* W738: Rest-LP in % am Ende (0 = zerstoert bzw. nicht im Spiel) */
+               s_lb.trk[b->slot].alive && b->vt >= 0 && b->vt < s_map.n_vts && s_map.vt[b->vt].hp > 0.0
+                   ? (int)(100.0 * (s_lb.trk[b->slot].hp <= 0 ? 0.0 : s_lb.trk[b->slot].hp >= s_map.vt[b->vt].hp ? 1.0
+                                    : s_lb.trk[b->slot].hp / s_map.vt[b->vt].hp) + 0.5) : 0);
+        if (g_cfg.loc_bots_diag && (c->mel_go | c->mel_strike | c->mel_away | c->mel_sel | c->mel_win[0])) /* DIAG W805 (nur Labor): Nahkampf je Bot */
+            HLOG_I("LOCBOT-MLC: %s B%d anfahrt=%u schlag=%u aus_anfahrt=%u abbruch=%u/%u/%u/%u/%u/%u/%u anfahrt_s=%.1f abstand_s=%.1f gewaehlt_s=%.1f fenster_s=%.1f gedreht_s=%.1f gezielt_s=%.1f",
+                   final ? "Ende" : "Stand", b->slot, c->mel_go, c->mel_strike, c->mel_strike_go, c->mel_abort[0], c->mel_abort[1], c->mel_abort[2],
+                   c->mel_abort[3], c->mel_abort[4], c->mel_abort[5], c->mel_abort[6], c->mel_ticks * BOT_TICK_S, c->mel_away * BOT_TICK_S, c->mel_sel * BOT_TICK_S,
+                   c->mel_win[0] * BOT_TICK_S, c->mel_win[1] * BOT_TICK_S, c->mel_win[2] * BOT_TICK_S);
+        if (g_cfg.loc_bots_diag && (c->ord_n[1] | c->ord_n[2] | c->ord_n[3] | c->ord_n[4])) /* DIAG W731 (nur Labor): Befehle, Formation, Wirkung */
+            HLOG_I("LOCBOT-COMM: %s B%d Befehle B/A/D/DIS %u/%u/%u/%u beendet %u; Ticks ohne/B/A/D/DIS %u/%u/%u/%u/%u; Formationsabstand %.0f m (n=%u); "
+                   "Fuehrerabstand %.0f m; Stau %.1f s, Gedraenge %.1f s; Punkt %u/%u/%u/%u; Wirkung B %u x %.1f s, A %u x %.1f s, D %u x %.1f s, DIS %u x %.1f s; Abzug auf Befehlsziel %u Ticks, Treffer %u",
+                   final ? "Ende" : "Stand", b->slot, c->ord_n[1], c->ord_n[2], c->ord_n[3], c->ord_n[4], c->ord_n[0], c->ord_ticks[0], c->ord_ticks[1],
+                   c->ord_ticks[2], c->ord_ticks[3], c->ord_ticks[4], c->ord_fol_n ? (double)c->ord_fol_sum / c->ord_fol_n : -1.0, c->ord_fol_n,
+                   c->ord_lead_n ? (double)c->ord_lead_sum / c->ord_lead_n : -1.0, c->ord_jam * BOT_TICK_S, c->ord_close * BOT_TICK_S,
+                   c->ord_pt_n[0], c->ord_pt_n[1], c->ord_pt_n[2], c->ord_pt_n[3],
+                   c->ord_eff_n[1], c->ord_eff_n[1] ? c->ord_eff_sum[1] * BOT_TICK_S / c->ord_eff_n[1] : -1.0,
+                   c->ord_eff_n[2], c->ord_eff_n[2] ? c->ord_eff_sum[2] * BOT_TICK_S / c->ord_eff_n[2] : -1.0,
+                   c->ord_eff_n[3], c->ord_eff_n[3] ? c->ord_eff_sum[3] * BOT_TICK_S / c->ord_eff_n[3] : -1.0,
+                   c->ord_eff_n[4], c->ord_eff_n[4] ? c->ord_eff_sum[4] * BOT_TICK_S / c->ord_eff_n[4] : -1.0, c->ord_tgt_fire, q->ord_hits);
         {
             char cl[160];
             int o = 0, z;
@@ -2581,6 +3200,33 @@ static void lb_log(int final)
                 if (q->cls_shots[z] || q->cls_hits[z]) o += _snprintf_s(cl + o, sizeof cl - (size_t)o, _TRUNCATE, " c%d=%u/%u", z, q->cls_shots[z], q->cls_hits[z]);
             cl[o > 0 ? o : 0] = 0;
             if (o > 0) HLOG_I("LOCBOT: Klassen B%d%s", b->slot, cl);
+        }
+        { /* W810: Waffe x Entfernung - je Klasse und Band Ticks mit Ziel in Sicht/Schuesse/Treffer/Schaden (Baender lb_wd_band) */
+            int z, g;
+            for (z = 1; z < BOT_WC_COUNT; z++) {
+                char ln[400];
+                int o = 0;
+                u32 any = 0;
+                for (g = 0; g < LB_WD_N; g++) any |= q->wd_t[z][g] | q->wd_s[z][g] | q->wd_h[z][g];
+                if (!any) continue;
+                for (g = 0; g < LB_WD_N && o < 380; g++)
+                    o += _snprintf_s(ln + o, sizeof ln - (size_t)o, _TRUNCATE, " %u/%u/%u/%u", q->wd_t[z][g], q->wd_s[z][g], q->wd_h[z][g], q->wd_d[z][g]);
+                HLOG_I("LOCBOT: Waffendistanz B%d c%d (<150/<300/<450/<600/<800/<1000/<1300/sonst: Ticks Ziel sichtbar/Schuss/Treffer/Schaden)%s", b->slot, z, ln);
+            }
+            {
+                char ln[600];
+                int o = 0;
+                for (z = 0; z < LB_WD_N && o < 560; z++) {
+                    o += _snprintf_s(ln + o, sizeof ln - (size_t)o, _TRUNCATE, " |");
+                    for (g = 0; g < LB_WD_N && o < 580; g++) o += _snprintf_s(ln + o, sizeof ln - (size_t)o, _TRUNCATE, " %u", q->wg_t[z][g]);
+                }
+                HLOG_I("LOCBOT: Wunschdistanz B%d (Angriff/Flanke, Ziel sichtbar: je Abstand Zeile x gewaehlte Gefechtsdistanz Spalte, Baender wie Waffendistanz)%s", b->slot, ln);
+                o = 0;
+                for (z = 0; z < LB_WD_N && o < 560; z++)
+                    o += _snprintf_s(ln + o, sizeof ln - (size_t)o, _TRUNCATE, " %u/%.1f/%.1f/%u", q->wa_n[z], q->wa_n[z] ? q->wa_v[z] / q->wa_n[z] : 0.0,
+                                     q->wa_n[z] ? q->wa_tv[z] / q->wa_n[z] : 0.0, q->wa_slow[z]);
+                HLOG_I("LOCBOT: Annaeherung B%d (Gefechtsdistanz >= 100 m naeher, je Band: Ticks/mein Tempo zum Ziel/sein Tempo von mir weg m/s/langsam < 3 m/s)%s", b->slot, ln);
+            }
         }
         if (g_cfg.loc_bots_gearprobe) {
             int g;
@@ -2613,10 +3259,22 @@ static void lb_log(int final)
                c->range_band[0], c->range_band[1], c->range_band[2], c->range_band[3]);
         HLOG_I("LOCBOT: FSS B%d an=%u Druecke=%u Schuss/Treffer ohne %u/%u mit %u/%u", b->slot, c->fss_ticks, c->fss_press,
                q->shots_fss[0], q->hits_fss[0], q->shots_fss[1], q->hits_fss[1]);
+        /* W815: Waffenwahl nach Messtabelle (bot_wsel.c, LOC_BOT_AI §43) - Kontakt-Takte, wirksamere Waffe zurueckgehalten / aktive ausserhalb des Bands je
+         * Haupt/Neben, Schuesse mit Tabellenwert / ohne Chance / davon frei / Patronen / Zyklus-Ticks, Schuesse je Band, Feuer gehalten / frei / Freigaben,
+         * Chaff wahrgenommen, Lenkwaffe abgewertet */
+        HLOG_I("LOCBOT: Waffenwahl B%d takte=%u besser=%u/%u ausser=%u/%u schuss=%u ohne=%u frei=%u patronen=%u zyklus=%u band=%u/%u/%u/%u/%u/%u/%u/%u "
+               "halten=%u/%u/%u chaff=%u gm=%u u=%.2f", b->slot, c->ws_n, c->ws_better[0], c->ws_better[1], c->ws_out[0], c->ws_out[1], c->ws_shots,
+               c->ws_low, c->ws_low_free, c->ws_low_rounds, c->ws_low_ticks, c->ws_band[0], c->ws_band[1], c->ws_band[2], c->ws_band[3], c->ws_band[4],
+               c->ws_band[5], c->ws_band[6], c->ws_band[7], c->ws_hold, c->ws_hold_free, c->ws_hold_rel, c->ws_chaff, c->ws_gm_low,
+               (b->st.prof.feat & BOT_F_WSEL) ? b->st.prof.w_wsel : 0.0);
         /* W690: Ausweichen mit/ohne Bedrohung, Seitenwahl, Kontakt-Zeit, Befreiung, Schwaechen-Zielwahl */
         HLOG_I("LOCBOT: Ass B%d dodge=%u bedroht=%u blind=%u seite=%u blockiert=%u kontakt=%u befreien=%u schwaeche=%u parkwarte=%u parkraus=%u lenk=%u tempo=%u dodgeok=%u gespart=%u bedr_en=%u/%u halten=%u", b->slot,
                c->evades, c->dodges_proj, c->dodges_blind, c->dodge_swap, c->dodge_blocked, c->contact, c->stuck_ticks, c->weak_pick,
                c->park_wait, c->park_out, c->dodge_steer, c->dodge_speed, c->dodge_ok, c->dodge_saved, c->thr_en, c->thr_n, c->dodge_hold);
+        /* W735: anfliegende Geschosse je Klasse (im Hauptmonitor / nur Warnung / unbemerkt): Geschosse/ausgewichen/getroffen/getroffen trotz Ausweichen */
+        HLOG_I("LOCBOT: Wahrnehmung B%d sicht=%u/%u/%u/%u warnung=%u/%u/%u/%u blind=%u/%u/%u/%u vorbei=%u/%u hinten=%u/%u/%u aufm=%u/%u", b->slot, c->pv_thr[0], c->pv_dodge[0],
+               c->pv_hit[0], c->pv_hitd[0], c->pv_thr[1], c->pv_dodge[1], c->pv_hit[1], c->pv_hitd[1], c->pv_thr[2], c->pv_dodge[2], c->pv_hit[2],
+               c->pv_hitd[2], c->pv_skip, c->pv_skiphit, c->pv_back[0], c->pv_back[1], c->pv_back[2], c->aw_on, c->aw_ticks);
         /* W696: Kampf-Grundgeruest - Erstkontakt (Summe Ticks ab Loslaufen / Leben mit Kontakt), Lebens-Ticks danach, Drehen im Stand, Pendeln */
         HLOG_I("LOCBOT: Kern B%d erst=%u/%u nachk=%u kontakt=%u dreh=%u pendel=%u weave=%u arm=%u/%u front=%u armwhy=%u/%u/%u/%u rueckw=%u", b->slot,
                c->first_sum, c->first_n, c->post_contact, c->contact, c->spin, c->goal_osc, c->weave, c->arm_on, c->arm_n, c->front_ticks,
@@ -2625,6 +3283,22 @@ static void lb_log(int final)
          * Rueckzug-Takte in Deckung / ins Freie, Ausloeser Ueberzahl / Munition, Kreisen zur Flanke */
         HLOG_I("LOCBOT: Stellung B%d takte=%u sichtbar=%u verdeckt=%u rueckzug=%u/%u ueberzahl=%u muni=%u flanke=%u",
                b->slot, c->pos_n, c->pos_seen, c->pos_hid, c->ret_cover, c->ret_open, c->ret_outnum, c->ret_ammo, c->weave_flank);
+        /* W807 Stellung im Gefecht (LOC_BOT_AI §38, Wahrheit, je Taktik-Takt): Takte / Summe Gegner mit Sicht auf mich in Reichweite / offen vor >= 2 /
+         * >= 2 in Reichweite / davon Deckung gegen den zweiten / Hoehe ueber dem Ziel (Summe m, Takte >= 5 m) / Weg m / Stellungswechsel (gesamt/neues Ziel/neue Absicht) / Summe Abstand m /
+         * Flanke Takte/gebunden / Entfernung besser naeher/weiter/hier */
+        if (b->st.measure) /* W813: nur mit Labor-Messung */
+            HLOG_I("LOCBOT: Position B%d takte=%u sicht=%u offen2=%u zwei=%u deck2=%u hoehe=%d/%u weg=%u wechsel=%u/%u/%u abst=%u flanke=%u/%u entf=%u/%u/%u ursache=%u/%u/%u/%u/%u/%u halt=%u/%u/%u/%u/%u seitl=%u kipp=%u/%u/%u/%u/%u/%u an=%u",
+               b->slot, c->pq_n, c->pq_seen, c->pq_open2, c->pq_two, c->pq_cov2, (int)c->pq_dh, c->pq_hi, c->pq_mv, c->pq_shift, c->pq_sh_tgt, c->pq_sh_int, c->pq_dist,
+               c->pq_flank, c->pq_flankb, c->pq_rng[0], c->pq_rng[1], c->pq_rng[2], c->pq_sc[0], c->pq_sc[1], c->pq_sc[2], c->pq_sc[3],
+               c->pq_sc[4], c->pq_sc[5], c->pq_hm[0], c->pq_hm[1], c->pq_hm[2], c->pq_hm[3], c->pq_hm[4], c->pq_lat, c->pq_hd[0], c->pq_hd[1], c->pq_hd[2], c->pq_hd[3], c->pq_hd[4],
+               c->pq_hd[5], c->pq_at); /* W809: Wechsel aus der Stellungswahl
+               * (Mechanismus / Abstand der bisherigen Stellung, bot_api.h pq_sc/pq_hm), Takte am Stellungsziel */
+        /* W804 Lage (LOC_BOT_AI §35): Zielwahl gegen die Wahrheit - Gefechts-Takte, Lock auf mich (Takte/Ziel = Locker), >= 2 in Reichweite
+         * (Takte/Ziel = wenigste LP, Takte/Ziel = groesste Bedrohung), Kreuzfeuer-Takte; Rueckzuege/tot binnen 20 s/unnoetig; Tode/ohne Rueckzug bei
+         * >= 2 Gegnern auf mir; Verhalten: Lage-Rueckzug, LP-Rueckzug gehalten, Wertwahl, Takte mit Bedrohungsbild */
+        HLOG_I("LOCBOT: Lagebild B%d takte=%u lock=%u/%u wenig=%u/%u bedr=%u/%u kreuz=%u rueckzug=%u/%u/%u tode=%u/%u lage=%u halten=%u wert=%u bild=%u lp=%.0f",
+               b->slot, c->tw_n, c->tw_lock[0], c->tw_lock[1], c->tw_low[0], c->tw_low[1], c->tw_thr[0], c->tw_thr[1], c->cf_ticks, c->ret_n,
+               c->ret_die, c->ret_unn, c->die_n, c->die_late, c->sit_lost, c->sit_hold, c->sit_pick, c->sit_n, b->st.aw_hp); /* lp = eigene LP im letzten KI-Tick */
         /* W691: Teamtaktik - Abzug-Ticks auf ein Ziel / davon Fokusziel / davon Kreuzfeuer, Zusammenhalt, Zielwahl Fokus/Schutz, Flanke mit Partner,
          * Geschosse ohne Schritt vorbei (Dodge-Oekonomie), Rolle */
         HLOG_I("LOCBOT: Team B%d feuer=%u fokus=%u kreuz=%u zus=%u fwahl=%u schutz=%u flankep=%u vorbei=%u rolle=%d ausstieg=%u/%u/%u/%u",
@@ -2657,8 +3331,65 @@ static void lb_log(int final)
             HLOG_I("LOCBOT: Neustartwahl B%d leben=%u frueh=%u gemieden=%u team=%u warten=%u wartezeit=%u start=%u/%u weg40=%u/%u", b->slot,
                    c->rsp_lives, c->rsp_early, c->rsp_avoid, c->rsp_team, c->rsp_hold, c->rsp_hold_ticks, c->rsp_start_sum, c->rsp_start_n,
                    c->rsp_d40_sum, c->rsp_d40_n);
+            /* W732: Ausruecken/Marsch bis zum ersten Kontakt je Leben (Zaehler aus dem Bot-Zustand): Luecken zwischen Leben (Wrack/STANDBY),
+             * Marsch-Ticks, Ticks je Gang R/1-5/Stand, Grund unter dem 5. Gang (BOT_GW_*), Grund fuer gedrosseltes Tempo (BOT_NW_*), langsam
+             * (< 3 m/s), Befreiung, Tempo-Summe x 10, Weg/Luftlinie bis Kontakt, Gang 4 trotz Vollgas-Wunsch auf offener Strecke, Absicht */
+            HLOG_I("LOCBOT: Marsch B%d tot=%u/%u ticks=%u gang=%u/%u/%u/%u/%u/%u/%u gw=%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u "
+                   "nw=%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u langsam=%u befrei=%u v10=%u weg=%u/%u/%u g4voll=%u schnitt=%u abs=%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u "
+                   "aus=%u/%u ausnw=%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u",
+                   b->slot, c->mar_dead_sum, c->mar_dead_n, c->mar_ticks, c->mar_gear[0], c->mar_gear[1], c->mar_gear[2], c->mar_gear[3],
+                   c->mar_gear[4], c->mar_gear[5], c->mar_gear[6], c->mar_gwhy[0], c->mar_gwhy[1], c->mar_gwhy[2], c->mar_gwhy[3],
+                   c->mar_gwhy[4], c->mar_gwhy[5], c->mar_gwhy[6], c->mar_gwhy[7], c->mar_gwhy[8], c->mar_gwhy[9], c->mar_gwhy[10],
+                   c->mar_nwhy[0], c->mar_nwhy[1], c->mar_nwhy[2], c->mar_nwhy[3], c->mar_nwhy[4], c->mar_nwhy[5], c->mar_nwhy[6],
+                   c->mar_nwhy[7], c->mar_nwhy[8], c->mar_nwhy[9], c->mar_nwhy[10], c->mar_nwhy[11], c->mar_slow, c->mar_unstuck,
+                   c->mar_v10, c->mar_cpath, c->mar_cline, c->mar_cn, c->mar_lowg, c->path_cut, c->mar_int[0], c->mar_int[1], c->mar_int[2],
+                   c->mar_int[3], c->mar_int[4], c->mar_int[5], c->mar_int[6], c->mar_int[7], c->mar_int[8], c->mar_int[9], c->mar_int[10],
+                   c->mar_xticks, c->mar_xstand, c->mar_xnw[0], c->mar_xnw[1], c->mar_xnw[2], c->mar_xnw[3], c->mar_xnw[4], c->mar_xnw[5],
+                   c->mar_xnw[6], c->mar_xnw[7], c->mar_xnw[8], c->mar_xnw[9], c->mar_xnw[10], c->mar_xnw[11]);
+            /* W806: Tempo im Gefecht (Ticks, Gang R/1-5/Stand, Tempo-Summe x 10, unter 3 m/s; je Bewegungsart BOT_MV_* Ticks/Tempo-Summe/Stand+1.-2. Gang)
+             * und Wende nach dem Loslaufen je Phase (0 erstes Leben, 1 Neustart: Leben/Kursfehler x 100/Ticks bis Kurs/Drehen im Stand/Ticks bis 200 m/Anzahl) */
+            HLOG_I("LOCBOT: Tempo B%d kampf=%u gang=%u/%u/%u/%u/%u/%u/%u v10=%u langsam=%u mvt=%u/%u/%u/%u/%u/%u mvv=%u/%u/%u/%u/%u/%u "
+                   "mvl=%u/%u/%u/%u/%u/%u rs0=%u/%u/%u/%u/%u/%u rs1=%u/%u/%u/%u/%u/%u mo=%u mnw=%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u "
+                   "mgw=%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u mdreh=%u",
+                   b->slot, c->cb_ticks, c->cb_gear[0], c->cb_gear[1], c->cb_gear[2], c->cb_gear[3], c->cb_gear[4], c->cb_gear[5], c->cb_gear[6],
+                   c->cb_v10, c->cb_slow, c->cb_mv[0], c->cb_mv[1], c->cb_mv[2], c->cb_mv[3], c->cb_mv[4], c->cb_mv[5], c->cb_mv_v10[0],
+                   c->cb_mv_v10[1], c->cb_mv_v10[2], c->cb_mv_v10[3], c->cb_mv_v10[4], c->cb_mv_v10[5], c->cb_mv_low[0], c->cb_mv_low[1],
+                   c->cb_mv_low[2], c->cb_mv_low[3], c->cb_mv_low[4], c->cb_mv_low[5], c->rs_n[0], c->rs_e100[0], c->rs_turn[0], c->rs_spin[0],
+                   c->rs_x[0], c->rs_xn[0], c->rs_n[1], c->rs_e100[1], c->rs_turn[1], c->rs_spin[1], c->rs_x[1], c->rs_xn[1], c->cb_mo, c->cb_nw[0], c->cb_nw[1], c->cb_nw[2], c->cb_nw[3], c->cb_nw[4], c->cb_nw[5], c->cb_nw[6],
+                   c->cb_nw[7], c->cb_nw[8], c->cb_nw[9], c->cb_nw[10], c->cb_nw[11], c->cb_gw[0], c->cb_gw[1], c->cb_gw[2], c->cb_gw[3], c->cb_gw[4],
+                   c->cb_gw[5], c->cb_gw[6], c->cb_gw[7], c->cb_gw[8], c->cb_gw[9], c->cb_gw[10], c->cb_turn);
+            { /* W814: Anfahrt je Phase U (noch kein Ziel) / K (Ziel bekannt, noch kein Kontakt): Ticks, Gang R/1-5/Stand, Tempo x 10, Grund unter dem
+               * 5. Gang (BOT_GW_*), gedrosselt je Navigationsgrund (BOT_NW_*); U: Zusammenhalt, Absicht; K: Leben/Zielabstand/Ticks bis zum Ziel;
+               * Verbuendete in 400 m beim ersten Kontakt (Summe/allein) */
+                char au[400], ak[400];
+                int ou = 0, ok = 0, z;
+                for (z = 0; z < 7; z++) {
+                    ou += _snprintf_s(au + ou, sizeof au - (size_t)ou, _TRUNCATE, "%s%u", z ? "/" : " ug=", c->ap_u_gear[z]);
+                    ok += _snprintf_s(ak + ok, sizeof ak - (size_t)ok, _TRUNCATE, "%s%u", z ? "/" : " kg=", c->ap_k_gear[z]);
+                }
+                for (z = 0; z < BOT_GW_N; z++) {
+                    ou += _snprintf_s(au + ou, sizeof au - (size_t)ou, _TRUNCATE, "%s%u", z ? "/" : " ugw=", c->ap_u_gw[z]);
+                    ok += _snprintf_s(ak + ok, sizeof ak - (size_t)ok, _TRUNCATE, "%s%u", z ? "/" : " kgw=", c->ap_k_gw[z]);
+                }
+                for (z = 0; z < BOT_NW_N; z++) {
+                    ou += _snprintf_s(au + ou, sizeof au - (size_t)ou, _TRUNCATE, "%s%u", z ? "/" : " unw=", c->ap_u_nw[z]);
+                    ok += _snprintf_s(ak + ok, sizeof ak - (size_t)ok, _TRUNCATE, "%s%u", z ? "/" : " knw=", c->ap_k_nw[z]);
+                }
+                for (z = 0; z < BOT_INT_COUNT; z++)
+                    ou += _snprintf_s(au + ou, sizeof au - (size_t)ou, _TRUNCATE, "%s%u", z ? "/" : " uabs=", c->ap_u_int[z]);
+                HLOG_I("LOCBOT: Anfahrt B%d u=%u uv10=%u uleash=%u%s k=%u kv10=%u kn=%u kd=%u kt=%u%s kontakt_vb=%u/%u erst0=%u/%u zug=%u/%u bogen=%u/%u", b->slot, c->ap_u_ticks,
+                       c->ap_u_v10, c->ap_u_leash, au, c->ap_k_ticks, c->ap_k_v10, c->ap_k_n, c->ap_k_dsum, c->ap_k_tsum, ak, c->ap_c_ally, c->ap_c_alone,
+                       c->ap_c0_sum, c->ap_c0_n, c->ap_pull_n, c->ap_pull_back, c->ap_arc_n, c->ap_arc_keep); /* W814 zug = Zugpruefungen/zurueckgenommen, bogen = Bremsfaelle 0,3-0,6 rad/
+                                                                                     * davon Bogen mit Tempo */
+            }
             HLOG_I("LOCBOT: Chaff B%d gedrueckt=%u lenkwaffe=%u alarm=%u ungelenkt_unterlassen=%u", b->slot, c->chaff, c->chaff_proj,
                    c->chaff_alarm, c->chaff_unguided);
+            HLOG_I("LOCBOT: Lenkwaffe B%d gehalten_chaff=%u gehalten_lenkung=%u gehalten_kuppe=%u", b->slot, c->gm_chaff, c->gm_track,
+                   c->gm_los); /* W733 (Ticks) */
+            HLOG_I("LOCBOT: Kampfentfernung B%d takte=%u wunsch=%.0f naeher=%u weiter=%u lenk_chaff=%u", b->slot, c->rg_n, c->rg_n ? (double)c->rg_sum / c->rg_n : 0.0,
+                   c->rg_in, c->rg_out, c->rg_gm); /* W810: Stellungswahl mit Wunschentfernung (Takte, Mittel m, >= 100 m naeher/weiter als jetzt), Lenkwaffe gegen Chaff */
+            HLOG_I("LOCBOT: Flaeche B%d ziel_flaeche=%u", b->slot, c->ar_pick); /* W800: Zielwechsel durch weitere Gegner in der Flaeche */
+            HLOG_I("LOCBOT: Hang B%d gehalten_rohr=%u gehalten_muendung=%u rekrut_kante=%u", b->slot, c->sl_brl, c->sl_los, c->sl_rk); /* W801 (Ticks) */
             HLOG_I("LOCBOT: Kontakt B%d ticks=%u abzug=%u lock=%u fss=%u band=%u/%u/%u/%u%s", b->slot, q->ct_ticks, q->ct_fire, q->ct_lock,
                    q->ct_fss, q->ct_band[0], q->ct_band[1], q->ct_band[2], q->ct_band[3], ln);
             HLOG_I("LOCBOT: Lockfeuer B%d locks=%u erster_schuss=%u x %.2f s ohne_schuss=%u kontakt_lock_ohne_abzug=%u kontakt_erster_schuss=%u x %.2f s kontakt_ohne_schuss=%u",
@@ -2709,8 +3440,157 @@ static void lb_log(int final)
     }
     HLOG_I("LOCBOT: Spieler treffer=%u schaden=%u abschuesse=%u; Kosten p95 %.1f us max %.1f us (n=%u)", s_lb.player_hits,
            s_lb.player_dmg, s_lb.player_deaths, p95 / 1000.0, mx / 1000.0, n);
+    if (g_cfg.loc_bots_diag && s_lb.squad.n_cmd) /* DIAG W731 (nur Labor) */
+        HLOG_I("LOCBOT-COMM: %s Befehle %u, Ereignisse copy %u full %u none %u help %u lost %u rel %u arr %u", final ? "Ende" : "Stand",
+               s_lb.squad.n_cmd, s_lb.squad.n_ev_kind[BOT_EV_COPY], s_lb.squad.n_ev_kind[BOT_EV_ALL_ASSIGNED], s_lb.squad.n_ev_kind[BOT_EV_NO_UNITS],
+               s_lb.squad.n_ev_kind[BOT_EV_HELP], s_lb.squad.n_ev_kind[BOT_EV_LOST], s_lb.squad.n_ev_kind[BOT_EV_RELEASED],
+               s_lb.squad.n_ev_kind[BOT_EV_ARRIVED]);
+    if (s_lb.nf_n[LBN_REPLY] | s_lb.nf_n[LBN_CALL] | s_lb.nf_n[LBN_TEAM] | s_lb.nf_enemy | s_lb.nf_replay) /* W802 */
+        HLOG_I("LOCBOT-NOTIFY: %s eigen=%u ruf=%u team=%u gegner_ausgeblendet=%u wiedergabe_ausgeblendet=%u", final ? "Ende" : "Stand",
+               s_lb.nf_n[LBN_REPLY], s_lb.nf_n[LBN_CALL], s_lb.nf_n[LBN_TEAM], s_lb.nf_enemy, s_lb.nf_replay);
     InterlockedExchange(&s_hud_p95, (LONG)p95);
     InterlockedExchange(&s_hud_stuck, stuck);
+}
+
+/* ================= W731 BOT-COMMS: Befehle an verbuendete Bots ================= */
+void loc_bot_set_radio(loc_bot_radio_fn fn) { s_radio = fn; }
+
+/* Rufname ohne "[BOT] "/"BOT-" */
+static void lb_callsign(int slot, wchar_t *out, int cap)
+{
+    const lb_bot_t *b = lb_find(slot);
+    const char *n = b ? b->name : "";
+    if (strncmp(n, "[BOT] ", 6) == 0) n += 6;
+    else if (strncmp(n, "BOT-", 4) == 0) n += 4;
+    if (!n[0] || MultiByteToWideChar(CP_UTF8, 0, n, -1, out, cap) <= 0) _snwprintf_s(out, (size_t)cap, _TRUNCATE, L"B%d", slot + 1);
+}
+
+/* W802: Platzhalter eines Textes aus der lang-Datei genau wie erwartet ("s", "d", "ss"; "%%" zaehlt nicht) - sonst ohne Platzhalter zeigen */
+static int lb_fmt_ok(const wchar_t *f, const char *want)
+{
+    for (; *f; f++) {
+        if (*f != L'%') continue;
+        if (f[1] == L'%') { f++; continue; }
+        if (!*want || (wchar_t)*want != f[1]) return 0;
+        want++;
+        f++;
+    }
+    return *want == 0;
+}
+
+/* W802: Pilotname eines Platzes aus der Spielerliste des Spiels (was das Spiel ohnehin zeigt; nur druckbares ASCII, sonst "P<n>") */
+static void lb_pilot_name(int slot, wchar_t *out, int cap)
+{
+    char raw[LB_PILOT_NAME_LEN + 1], nm[LCH_NAME_MAX + 1];
+    u32 P = rd32(LB_PEERS);
+    raw[0] = 0;
+    __try {
+        if (P && slot >= 0 && slot < 10) memcpy(raw, (const void *)(uintptr_t)(P + 0x4Cu + (u32)slot * 0x300u + LB_PILOT_NAME), LB_PILOT_NAME_LEN);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        raw[0] = 0;
+    }
+    raw[LB_PILOT_NAME_LEN] = 0;
+    lch_name_clean(raw, nm, (int)sizeof nm);
+    if (!raw[0] || strcmp(nm, "?") == 0 || MultiByteToWideChar(CP_UTF8, 0, nm, -1, out, cap) <= 0)
+        _snwprintf_s(out, (size_t)cap, _TRUNCATE, L"P%d", slot + 1);
+}
+
+/* W802: Text einer Meldung (lbn_plan) aus der lang-Datei. Rueckmeldungen der Bots EN wie W731 (Funk), Team-Info je Sprache. 0 = nichts */
+static int lb_notify_text(const lbn_msg *m, wchar_t *out, int cap)
+{
+    wchar_t fmt[96], nm[24], un[32], uf[32];
+    if (!m->lang) return 0;
+    sb_lang_w(m->lang, fmt, 96);
+    if (m->arg == LBN_ARG_BOT && lb_fmt_ok(fmt, "s")) {
+        lb_callsign(m->bot, nm, 24);
+        _snwprintf_s(out, (size_t)cap, _TRUNCATE, fmt, nm);
+    } else if (m->arg == LBN_ARG_N && lb_fmt_ok(fmt, "d")) {
+        _snwprintf_s(out, (size_t)cap, _TRUNCATE, fmt, m->n);
+    } else if (m->arg == LBN_ARG_PILOT && lb_fmt_ok(fmt, "ss")) {
+        lb_pilot_name(m->leader, nm, 24);
+        sb_lang_w(m->n == 1 ? "loc.botcomm.unit1" : "loc.botcomm.units", uf, 32);
+        if (lb_fmt_ok(uf, "d")) _snwprintf_s(un, 32, _TRUNCATE, uf, m->n);
+        else wcsncpy_s(un, 32, uf, _TRUNCATE);
+        _snwprintf_s(out, (size_t)cap, _TRUNCATE, fmt, nm, un);
+    } else if (!wcschr(fmt, L'%')) wcsncpy_s(out, (size_t)cap, fmt, _TRUNCATE);
+    else return 0;
+    return out[0] != 0;
+}
+
+/* W802: Wiedergabe (Replay-Viewer bzw. Titel-Demo, Spielmodus [0x306B30] == 2, loc_replayctl.h) - dort nie Bot-Meldungen */
+#define LB_RPMODE 0x306B30u
+
+/* Ereignisse eines Befehls-Ticks: Funk-Schnittstelle (F2) und Benachrichtigungen (W802, nur lokal, je Tick einmal). Jeder Client
+ * entscheidet aus dem deterministischen Ereignis und seinem eigenen Platz/Team (lbn_plan); nichts geht zurueck in die Simulation. */
+static void lb_comm_say(u32 k)
+{
+    int me = (int)rd32(LB_ME), e, i, nm;
+    lbn_in in;
+    lbn_msg m[LBN_MAX];
+    lbn_stat st = { 0, 0 };
+    if ((int64_t)k <= s_lb.comm_shown) return; /* Wiederholung desselben Ticks: nicht doppelt */
+    s_lb.comm_shown = (int64_t)k;
+    for (e = 0; e < s_lb.squad.n_ev; e++) {
+        const bot_comm_ev *ev = &s_lb.squad.ev[e];
+        if (g_cfg.loc_bots_diag) /* DIAG (nur Labor): Ereignis als Zahlen */
+            HLOG_I("LOCBOT-COMM k=%u ev=%d fuehrer=%d bot=%d befehl=%d ziel=%d n=%d", k, ev->kind, ev->leader, ev->bot, ev->ord,
+                   ev->bot >= 0 && lb_find(ev->bot) ? lb_find(ev->bot)->st.ord_tgt : -1, ev->n);
+        if (s_radio) s_radio(ev->kind, ev->leader, ev->bot, ev->ord, ev->leader == me); /* F2 (SB-Funkstimmen): Anschluss hier */
+    }
+    memset(&in, 0, sizeof in);
+    in.ev = s_lb.squad.ev;
+    in.n_ev = s_lb.squad.n_ev;
+    in.me = me;
+    in.replay = rd32(LB_RPMODE) == 2u;
+    for (i = 0; i < BOT_MAX_VT; i++) {
+        const lb_bot_t *b = lb_find(i);
+        /* VT-Team wie lb_world/loc_commteam (VT+0x8C), nur Plaetze im Match; Battle Royal: keine Seite */
+        in.side[i] = s_lb.mode == 1 || !(rd32(LB_MASK) >> i & 1u) ? -1 : (int)(rd16(lb_vt(i) + 0x8Cu) & 1u);
+        in.no_tgt[i] = (unsigned char)(b && b->st.ord_tgt < 0);
+    }
+    nm = lbn_plan(&in, m, LBN_MAX, &st);
+    s_lb.nf_enemy += st.enemy;
+    s_lb.nf_replay += st.replay;
+    for (i = 0; i < nm; i++) {
+        wchar_t t[128];
+        if (!lb_notify_text(&m[i], t, 128)) continue;
+        notify_post(NF_INFO, m[i].key, t, NULL, LBN_TTL_MS, 0);
+        s_lb.nf_n[m[i].kind & 3]++;
+        /* Beleg ohne Texte/Namen: Art, Schluessel (Plaetze), Befehl, Zahl */
+        HLOG_I("LOCBOT-NOTIFY k=%u %s key=%s befehl=%d n=%d", k, lbn_kind_name(m[i].kind), m[i].key, m[i].ord, m[i].n);
+    }
+}
+
+/* Befehls-Tick: Eingang = Saetze des zuletzt verrechneten Ticks (Satzpuffer), Lock je Platz, Weltbild; Menschen = Maske ohne Bot-Plaetze.
+ * Genau einmal je Entnahme-Index (bot_squad_tick prueft den Tick); vor dem ersten bot_think des Ticks. */
+static void lb_comm_tick(u32 k)
+{
+    bot_squad_in in;
+    bot_state *bp[LB_MAXB];
+    u32 mask, cur, j;
+    int n = 0, i, first = -1;
+    uint16_t bots = 0;
+    if ((int64_t)k <= s_lb.squad.tick) return;
+    for (i = 0; i < s_lb.n; i++) {
+        lb_bot_t *b = &s_lb.b[i];
+        bots |= (uint16_t)(1u << b->slot);
+        if (!b->inited) continue;
+        bp[n++] = &b->st;
+        if (first < 0) first = i;
+    }
+    if (first < 0) return;
+    memset(&in, 0, sizeof in);
+    mask = rd32(LB_MASK) & 0x3FFu;
+    cur = rd32(LB_CMDCUR) & 1u;
+    for (j = 0; j < 10u; j++) {
+        unsigned lt = rd16(lb_vt((int)j) + 0x37Au);
+        memcpy(in.cmd[j].b, (const void *)(uintptr_t)(LB_CMDBUF + (cur * 10u + j) * 14u), 14);
+        in.lock[j] = (mask >> j & 1u) && lt < 10u ? (int)lt : -1;
+    }
+    in.humans = (uint16_t)(mask & ~(u32)bots);
+    lb_world(&s_lb.b[first], &s_world); /* vt[] und Basen (gleich fuer alle Bots) */
+    bot_squad_tick(&s_lb.squad, bp, n, &s_world, &s_map, &in, (int64_t)k);
+    if (s_lb.squad.n_ev) lb_comm_say(k);
 }
 
 uint32_t __cdecl loc_bot_take(uint32_t i, uint32_t pout)
@@ -2730,6 +3610,7 @@ uint32_t __cdecl loc_bot_take(uint32_t i, uint32_t pout)
         }
         if (!s_lb.map_ok && !s_lb.trk_have) lb_map_init();
         lb_track(tick);
+        if (s_lb.map_ok) lb_comm_tick(k); /* W731: Befehle der Menschen (einmal je Tick, vor dem ersten bot_think) */
         fl = rd32(LB_MASK) & 0x3FFu;
         if (rd32(lb_vt(b->slot) + 0x98u) & LB_OUT) fl &= ~(1u << b->slot); /* wie FUN_0001D010 */
         f->hdr[0] = 1;
@@ -2744,7 +3625,71 @@ uint32_t __cdecl loc_bot_take(uint32_t i, uint32_t pout)
                 lb_world(b, &s_world);
                 bot_think(&b->st, &s_world, &s_map, (int64_t)k, &cmd);
                 QueryPerformanceCounter(&t1);
+                if (lb_nolock(b)) bot_cmd_set_button(&cmd, BOT_BTN_LOCK, 0); /* TEST W735: Seite ohne Lock */
                 memcpy(f->in, cmd.b, 14);
+                if (g_cfg.loc_bots_projdiag == 2) { /* DIAG W803: aktive Nebenwaffe ist eine Nahkampfwaffe (alle 20 Ticks und bei jedem Abzug) */
+                    const bot_own *ow = &s_world.own;
+                    int a = ow->active_sub, w = a >= 3 && a < BOT_WSLOTS ? (int)ow->slot[a].weapon : -1, fs = bot_cmd_button(&cmd, BOT_BTN_FIRE_SUB);
+                    if (w >= 0 && w < s_map.n_weapons && s_map.wcaps[w].melee && (fs || (k % 20u) == 0u) && s_shot_log++ < 40000u)
+                        HLOG_I("LOCBOT-MELEE B%d k=%u t=%u act_sub=%d w=%d abzug=%d mag=%d want_sub=%d tgt=%d d=%.0f en=%.2f", b->slot, k, tick, a, w, fs,
+                               ow->slot[a].mag, b->st.want_sub, b->st.target,
+                               b->st.target >= 0 && b->st.target < BOT_MAX_VT ? sqrt((s_world.vt[b->st.target].pos.x - ow->pos.x) * (s_world.vt[b->st.target].pos.x - ow->pos.x) +
+                                                                           (s_world.vt[b->st.target].pos.z - ow->pos.z) * (s_world.vt[b->st.target].pos.z - ow->pos.z)) : -1.0,
+                               ow->energy_max > 0.0 ? ow->energy / ow->energy_max : -1.0);
+                }
+                if (g_cfg.loc_bots_projdiag == 2) { /* DIAG W805: Nahkampf-Schlag - Lage beim Abzug (Flanke, Arm/Rumpf zum Ziel, Zustand des VT) und
+                                                     * Wirkung 30 Ticks spaeter (Nahkampftreffer VT+0x910 des Schlaegers, LP des Ziels; FUN_000D61F0) */
+                    const bot_own *ow = &s_world.own;
+                    int a = ow->active_sub, w = a >= 3 && a < BOT_WSLOTS ? (int)ow->slot[a].weapon : -1, tg = b->st.target;
+                    u32 vme = lb_vt(b->slot);
+                    int fs = bot_cmd_button(&cmd, BOT_BTN_FIRE_SUB), fs0 = b->ml_fs;
+                    b->ml_fs = fs;
+                    if (b->st.mel_phase == 1 /* BOT_MEL_GO */ && tg >= 0 && tg < BOT_MAX_VT && (k % 5u) == 0u && s_shot_log < 40000u) {
+                        const bot_vt *tv = &s_world.vt[tg];
+                        double dx = tv->pos.x - ow->pos.x, dz = tv->pos.z - ow->pos.z, dd = sqrt(dx * dx + dz * dz), br = atan2(dx, dz);
+                        if (dd < 120.0) {
+                            s_shot_log++;
+                            HLOG_I("LOCBOT-MLG B%d k=%u tgt=%d d=%.1f en=%.2f arm=%.3f rumpf=%.3f flanke=%.2f tarm=%.2f sub=%d w=%d wechsel=%d v=%.1f int=%d seite=%d",
+                                   b->slot, k, tg, dd, ow->energy_max > 0.0 ? ow->energy / ow->energy_max : -1.0, bot_wrap(ow->aim_yaw - br),
+                                   bot_wrap(ow->hull_yaw - br), bot_wrap(atan2(-dx, -dz) - tv->hull_yaw), bot_wrap(tv->aim_yaw - atan2(-dx, -dz)), a, w,
+                                   ow->switching, sqrt(ow->vel.x * ow->vel.x + ow->vel.z * ow->vel.z), b->st.intent, b->st.mel_side);
+                        }
+                    }
+                    if (w >= 0 && w < s_map.n_weapons && s_map.wcaps[w].melee && fs && !fs0 && tg >= 0 && tg < BOT_MAX_VT && b->ml_k0 == 0u) {
+                        const bot_vt *tv = &s_world.vt[tg];
+                        u32 to = rd32(lb_vt(tg) + 0xCu);
+                        double dx = tv->pos.x - ow->pos.x, dz = tv->pos.z - ow->pos.z, br = atan2(dx, dz);
+                        b->ml_k0 = k;
+                        b->ml_tgt = tg;
+                        b->ml_hp0 = to ? (int)(int16_t)rd16(to) : -1;
+                        b->ml_hit0 = (int)rd32(vme + 0x910u);
+                        if (s_shot_log++ < 40000u)
+                            HLOG_I("LOCBOT-MLS B%d k=%u t=%u w=%d tgt=%d d=%.1f arm=%.3f rumpf=%.3f flanke=%.2f tarm=%.2f en=%.2f/%.2f v=%.1f tv=%.1f st=%02X/%02X 94=%08X 9C=%08X",
+                                   b->slot, k, tick, w, tg, sqrt(dx * dx + dz * dz), bot_wrap(ow->aim_yaw - br), bot_wrap(ow->hull_yaw - br),
+                                   bot_wrap(atan2(-dx, -dz) - tv->hull_yaw), bot_wrap(tv->aim_yaw - atan2(-dx, -dz)), ow->energy, ow->energy_max,
+                                   sqrt(ow->vel.x * ow->vel.x + ow->vel.z * ow->vel.z), sqrt(tv->vel.x * tv->vel.x + tv->vel.z * tv->vel.z),
+                                   rd8(vme + 4u), rd8(vme + 5u), rd32(vme + 0x94u), rd32(vme + 0x9Cu));
+                    }
+                    if (b->ml_k0 && k >= b->ml_k0 + 30u) {
+                        u32 to = rd32(lb_vt(b->ml_tgt) + 0xCu);
+                        if (s_shot_log++ < 40000u)
+                            HLOG_I("LOCBOT-MLW B%d k=%u tgt=%d treffer=%d lp=%d->%d en=%.2f", b->slot, b->ml_k0, b->ml_tgt, (int)rd32(vme + 0x910u) - b->ml_hit0,
+                                   b->ml_hp0, to ? (int)(int16_t)rd16(to) : -1, ow->energy);
+                        b->ml_k0 = 0u;
+                    }
+                }
+                if (g_cfg.loc_bots_projdiag == 2 && bot_cmd_button(&cmd, BOT_BTN_FIRE_SUB)) { /* DIAG W733: Nebenabzug, wenn ein Luftzerleger im Satz ist */
+                    const bot_own *ow = &s_world.own;
+                    int a = ow->active_sub, w = a >= 3 && a < BOT_WSLOTS ? (int)ow->slot[a].weapon : -1, z, air = 0;
+                    for (z = 3; z < BOT_WSLOTS; z++)
+                        if (ow->slot[z].weapon < s_map.n_weapons && s_map.wcaps[ow->slot[z].weapon].airburst) air = 1;
+                    if (air && s_shot_log++ < 40000u)
+                        HLOG_I("LOCBOT-FS B%d k=%u t=%u act_sub=%d w=%d luft=%d tgt=%d d=%.0f wechsel=%d want_sub=%d sel_cool=%d", b->slot, k, tick, a, w,
+                               w >= 0 && w < s_map.n_weapons ? s_map.wcaps[w].airburst : -1, b->st.target,
+                               b->st.target >= 0 && b->st.target < BOT_MAX_VT ? sqrt((s_world.vt[b->st.target].pos.x - ow->pos.x) * (s_world.vt[b->st.target].pos.x - ow->pos.x) +
+                                                                           (s_world.vt[b->st.target].pos.z - ow->pos.z) * (s_world.vt[b->st.target].pos.z - ow->pos.z)) : -1.0,
+                               ow->switching, b->st.want_sub, b->st.sel_cool);
+                }
                 if (g_cfg.loc_bots_diag >= 2 && ((k % 20u) == 0u || g_cfg.loc_bots_diag >= 3)) /* DIAG W668: Pruefsummen je Weltteil (Zwei-Client-Vergleich; 3 = jeden Tick) */
                     HLOG_I("LOCBOT-WH k=%u t=%u B%d vt=%08X own=%08X proj=%08X/%d base=%08X st=%08X in=%08X", k, tick, b->slot,
                            lb_fnv(s_world.vt, sizeof s_world.vt), lb_fnv(&s_world.own, sizeof s_world.own),
@@ -2796,7 +3741,54 @@ uint32_t __cdecl loc_bot_take(uint32_t i, uint32_t pout)
                         }
                     }
                 }
-                if (g_cfg.loc_bots_gearprobe && (f->in[8] & 0x0Fu) >= 2u) { /* DIAG nur Solo-Labor: Gang erzwingen, Vollgas */
+                if (g_cfg.loc_bots_gearprobe == 2 && b->t_run) { /* DIAG W734 nur Solo-Labor: Anfahrprobe. Ab 300 m vom Lebensbeginn (freies
+                    * Gelaende) je Versuch 6 s Stand (Leerlauf, Bremse), 20 s Vollgas geradeaus (Hebel 0) aus dem Stand, dann 10 s der Bot selbst (richtet
+                    * sich neu aus). Variante reihum je Versuch und Platz: fester Gang 1-5 bzw. 6 = stufig nach Tempo (Gangspitzen gear_speed x v_max,
+                    * hoch ab 0,85 x Spitze, zurueck unter 0,6 x Spitze des kleineren Gangs, 5. ab g5_up). Tempo alle 0,5 s (4-Tick-Mittel). */
+                    const bot_own *ow = &s_world.own;
+                    double v = ow->vavg_ok ? ow->vavg : sqrt(ow->vel.x * ow->vel.x + ow->vel.z * ow->vel.z), vm = s_map.vt[b->vt].v_max;
+                    double dl = sqrt((ow->pos.x - b->st.life_pos.x) * (ow->pos.x - b->st.life_pos.x) + (ow->pos.z - b->st.life_pos.z) * (ow->pos.z - b->st.life_pos.z));
+                    if (!ow->cockpit.running) b->ap_on = 0;
+                    else if (!b->ap_on && dl >= 300.0) { b->ap_on = 1; b->ap_k0 = k; }
+                    if (b->ap_on) {
+                        u32 ph = (k - b->ap_k0) % 720u, trial = (k - b->ap_k0) / 720u;
+                        int var = (int)((trial + (u32)b->slot) % 6u) + 1, g, z;
+                        if (ph < 520u) { f->in[5] = 0; f->in[9] = 0; }
+                        if (ph < 120u) {
+                            f->in[8] = (uint8_t)((f->in[8] & 0xF0u) | 1u); /* N */
+                            f->in[6] = 255;
+                            f->in[7] = 0;
+                            b->ap_g = 1;
+                        } else if (ph < 520u) {
+                            if (ph == 120u) {
+                                b->ap_x = ow->pos.x; b->ap_z = ow->pos.z; b->ap_y = ow->pos.y; b->ap_ok = v < 1.0;
+                                for (z = 0; z < 40; z++) b->ap_v[z] = -1.0;
+                            }
+                            if (var <= 5) g = var;
+                            else {
+                                g = b->ap_g < 1 ? 1 : b->ap_g;
+                                if (g < 4 && v >= 0.85 * s_map.vm.gear_speed[g + 1] * vm) g++;
+                                else if (g == 4 && v >= s_map.vm.g5_up * vm) g = 5;
+                                else if (g > 1 && g <= 4 && v < 0.6 * s_map.vm.gear_speed[g] * vm) g--;
+                                else if (g == 5 && v < s_map.vm.g5_down * vm) g = 4;
+                            }
+                            b->ap_g = g;
+                            f->in[8] = (uint8_t)((f->in[8] & 0xF0u) | (uint8_t)(g + 1));
+                            f->in[6] = 0;
+                            f->in[7] = 255;
+                            if ((ph - 120u) % 10u == 9u) b->ap_v[(ph - 120u) / 10u] = v;
+                            if (ph == 519u && b->ap_ok && b->ap_logn++ < 400u) {
+                                double dx = ow->pos.x - b->ap_x, dz = ow->pos.z - b->ap_z;
+                                char ln[400];
+                                int o = 0;
+                                for (z = 0; z < 40; z++) o += _snprintf_s(ln + o, sizeof ln - (size_t)o, _TRUNCATE, " %.1f", b->ap_v[z]);
+                                HLOG_I("LOCBOT-DIAG: Anfahr B%d vt=%d vmax=%.1f var=%d weg=%.0f dy=%.1f v=%s", b->slot, b->vt, vm, var, sqrt(dx * dx + dz * dz),
+                                       ow->pos.y - b->ap_y, ln);
+                            }
+                        }
+                    }
+                }
+                if (g_cfg.loc_bots_gearprobe == 1 && (f->in[8] & 0x0Fu) >= 2u) { /* DIAG nur Solo-Labor: Gang erzwingen, Vollgas */
                     int g = (int)((k / 400u + (u32)b->slot) % 5u);
                     f->in[8] = (uint8_t)((f->in[8] & 0xF0u) | (uint8_t)(g + 2));
                     f->in[6] = 0;
@@ -2811,13 +3803,25 @@ uint32_t __cdecl loc_bot_take(uint32_t i, uint32_t pout)
                     if (st->path_n > st->path_i && st->path_rg) { wp.x = st->path[st->path_i][0]; wp.z = st->path[st->path_i][1]; } /* W698: Bereichspunkt (m) */
                     else if (st->path_n > st->path_i) { wp.x = s_map.n_x0 + (st->path[st->path_i][0] + 0.5) * s_map.n_cell; wp.z = s_map.n_z0 + (st->path[st->path_i][1] + 0.5) * s_map.n_cell; }
                     HLOG_I("LOCBOT-TRACE B%d k=%u pos=(%.1f,%.1f) gier=%.2f v=(%.1f,%.1f) gang=%d gas=%d bremse=%d dreh=%d int=%d fest=%d "
-                           "weg=%d/%d wp=(%.0f,%.0f) fein=%d/%d fwp=(%d,%d) ausw=%d/%d park=%d vorf=%d lenk=%d dodge=%d ziel=(%.0f,%.0f) wf=%.2f wh=%.2f wv=%.1f y=%.1f",
+                           "weg=%d/%d wp=(%.0f,%.0f) fein=%d/%d fwp=(%d,%d) ausw=%d/%d park=%d vorf=%d lenk=%d dodge=%d ziel=(%.0f,%.0f) wf=%.2f wh=%.2f wv=%.1f y=%.1f nw=%d pk=%d pb=%d",
                            b->slot, k, s_world.own.pos.x, s_world.own.pos.z, s_world.own.hull_yaw, s_world.own.vel.x, s_world.own.vel.z,
                            (int)(f->in[8] & 0x0F) - 1, f->in[7], f->in[6], (int)(int8_t)f->in[9], st->intent, st->unstuck_phase,
                            st->path_i, st->path_n, wp.x, wp.z, st->fine_i, st->fine_n,
                            st->fine_n > st->fine_i ? st->fine_wp[st->fine_i][0] : 0, st->fine_n > st->fine_i ? st->fine_wp[st->fine_i][1] : 0,
                            st->avoid_side, st->avoid_until > (int)k ? st->avoid_until - (int)k : 0, st->park_since, st->yield_since,
-                           st->steer_until > (int)k, st->evade_until > (int)k, st->goal.x, st->goal.z, st->dbg_face, st->dbg_head, st->dbg_speed, s_world.own.pos.y);
+                           st->steer_until > (int)k, st->evade_until > (int)k, st->goal.x, st->goal.z, st->dbg_face, st->dbg_head, st->dbg_speed, s_world.own.pos.y,
+                           st->dbg_nw, st->dbg_park, st->park_block >= 0 ? (int)k - st->park_block : -1);
+                }
+                if (g_cfg.loc_bots_projdiag == 2 && b->t_run && (k % 10u) == 0u && b->st.target >= 0 && b->st.target < BOT_MAX_VT &&
+                    s_world.vt[b->st.target].present) { /* DIAG W808 nur Labor: Lock-Lage je 0,5 s (Ziel, Lock, Kandidat, Arm gegen Peilung/Hoehe, Knopf) */
+                    const bot_state *st = &b->st;
+                    const bot_vt *tv = &s_world.vt[st->target];
+                    double dx = tv->pos.x - s_world.own.pos.x, dz = tv->pos.z - s_world.own.pos.z, dd = sqrt(dx * dx + dz * dz);
+                    HLOG_I("LOCBOT-LK B%d k=%u tgt=%d seen=%d d=%.0f lock=%d cand=%d e_gier=%+.3f arm_rel=%+.3f nolock=%d cool=%d knopf=%d fss=%d am=%d as=%d",
+                           b->slot, k, st->target, (int)((st->seen >> st->target) & 1u), dd, s_world.own.lock_target, s_world.own.lock_cand,
+                           lb_wrap(s_world.own.aim_yaw - atan2(dx, dz)), lb_wrap(s_world.own.aim_yaw - s_world.own.hull_yaw),
+                           st->nolock_since >= 0 ? (int)k - st->nolock_since : -1, st->lock_cool, bot_cmd_button(&st->last_cmd, BOT_BTN_LOCK),
+                           s_world.own.fss, s_world.own.active_main, s_world.own.active_sub);
                 }
                 lb_kpi(b, &s_world, f->in, k);
                 if (b == &s_lb.b[0] && (k % 200u) == 0u) lb_probe(k); /* W698 DIAG */
@@ -2864,11 +3868,56 @@ static void lb_human_test(lb_bot_t *b, bot_cmd *cmd, u32 k)
         d = sqrt(dx * dx + dz * dz);
         if (d < bd) { bd = d; best = i; }
     }
+    if (g_cfg.loc_bots_human_m < 0) bd = (double)-g_cfg.loc_bots_human_m; /* DIAG W808: Querfahrt-Variante (unten) */
+    for (i = 0; i < BOT_MAX_VT && g_cfg.loc_bots_human_m < 0; i++) {
+        double dx, dz, d;
+        if (!((s->seen >> i) & 1u)) continue;
+        dx = s_world.vt[i].pos.x - s_world.own.pos.x;
+        dz = s_world.vt[i].pos.z - s_world.own.pos.z;
+        d = sqrt(dx * dx + dz * dz);
+        if (d < bd) { bd = d; best = i; }
+    }
     if (best < 0) return;
+    if (g_cfg.loc_bots_human_m < 0) {
+        /* DIAG W808 (loc_bots_human_m < 0): quer fahrendes Ziel - ab |Wert| m vor einem sichtbaren Gegner Rumpf quer zur Peilung (naehere Seite),
+         * 2. Gang, Vollgas, Abzug gehalten */
+        double br = atan2(s_world.vt[best].pos.x - s_world.own.pos.x, s_world.vt[best].pos.z - s_world.own.pos.z);
+        double e1 = lb_wrap(br + 1.5707963 - s_world.own.hull_yaw), e2 = lb_wrap(br - 1.5707963 - s_world.own.hull_yaw);
+        double e = fabs(e1) < fabs(e2) ? e1 : e2;
+        int tv = (int)(-e * 250.0); /* LoC: Drehhebel > 0 dreht zu -Gier (vm.turn_sign) */
+        bot_cmd_set_pedals(cmd, 0, 0, 255);
+        bot_cmd_set_gear(cmd, 2);
+        bot_cmd_set_turn(cmd, tv > 127 ? 127 : tv < -127 ? -127 : tv);
+        bot_cmd_set_button(cmd, BOT_BTN_FIRE_MAIN, 1);
+        b->human_ticks++;
+        return;
+    }
     bot_cmd_set_pedals(cmd, 0, 255, 0);
     bot_cmd_set_turn(cmd, ((k / 60u) & 1u) ? 30 : -30);
     bot_cmd_set_button(cmd, BOT_BTN_FIRE_MAIN, 1);
     b->human_ticks++;
+}
+
+/* TEST W731 (nur mit loc_bots_player=7): COMM-Befehle der Testfolge Mensch nach loc_bots_comm_test ("sek:taste:kanal,...", sek ab Hochfahren).
+ * Kanal 4 -> Raste 3, Kanal 5 -> Raste 4 (LoC-Tabelle); die Raste bleibt danach stehen, die Taste wird 2 Ticks gehalten. Der Satz geht wie
+ * eine echte Eingabe in den Satzpuffer (Befehls-Tick der Bots im naechsten Tick). Keine echten Eingaben, nichts aufgezeichnet. */
+static void lb_comm_test(lb_bot_t *b, bot_cmd *cmd, u32 k)
+{
+    const char *p = g_cfg.loc_bots_comm_test;
+    if (!p[0] || !b->t_run) return;
+    while (*p) {
+        int sec = 0, key = 0, ch = 0;
+        u32 t0;
+        if (sscanf_s(p, "%d:%d:%d", &sec, &key, &ch) == 3 && key >= 1 && key <= 4 && (ch == 4 || ch == 5)) {
+            t0 = b->t_run + (u32)(sec > 0 ? sec : 0) * 20u;
+            if (k >= t0) s_lb.comm_raste = ch == 5 ? 4 : 3;
+            if (k >= t0 && k < t0 + 2u) bot_cmd_set_button(cmd, BOT_BTN_COMM1 + key - 1, 1);
+        }
+        p = strpbrk(p, ",;");
+        if (!p) break;
+        p++;
+    }
+    bot_cmd_set_tuner(cmd, s_lb.comm_raste);
 }
 
 uint32_t loc_bot_player_take(uint32_t i, uint32_t in)
@@ -2885,6 +3934,8 @@ uint32_t loc_bot_player_take(uint32_t i, uint32_t in)
                 lb_world(b, &s_world);
                 bot_think(&b->st, &s_world, &s_map, (int64_t)k, &cmd);
                 if (g_cfg.loc_bots_player == 7 && s_world.own.cockpit.running) lb_human_test(b, &cmd, k);
+                if ((g_cfg.loc_bots_player == 7 && !g_cfg.loc_bots_human_lock) || lb_nolock(b)) bot_cmd_set_button(&cmd, BOT_BTN_LOCK, 0); /* TEST W735: ohne Lock */
+                if (g_cfg.loc_bots_player == 7) lb_comm_test(b, &cmd, k); /* TEST W731 */
                 memcpy(f->in, cmd.b, 14);
                 if (g_cfg.loc_bots_player == 1 && s_world.own.cockpit.running) { /* nur stehen: Schalter bleiben, sonst nichts */
                     uint8_t b3 = f->in[3], b4 = f->in[4];
@@ -3036,6 +4087,7 @@ void loc_bot_install(void)
     lb_put(LB_VA_OCC1, k_occ1, (void *)lb_occ_call);
     lb_put(LB_VA_OCC2, k_occ2, (void *)lb_occ_call);
     s_inst = 1;
+    lbl_set_rule_source(lb_rule); /* W803: Anzeige der Presets mit den festen Waffen (Overlay) */
     HLOG_I("LOCBOT: Bots bereit (KI %08X, Missionsstart @0x%X/@0x%X, Conquest @0x%X/@0x%X) - Gegner %d, Verbuendete %d, "
            "Profil %d, Seed %08X; nur System Link im Lockstep",
            bot_version(bot_profile_builtin(g_cfg.loc_bots_skill < 0 ? 0 : g_cfg.loc_bots_skill > BOT_PROFILE_GODLIKE ? BOT_PROFILE_GODLIKE : g_cfg.loc_bots_skill)),

@@ -24,6 +24,7 @@ extern "C" {
 #include <stddef.h>
 #include <stdint.h>
 #include "launcher_account.h"
+#include "launcher_netrep_q.h" /* W757 */
 
 #define LACH_EXE "sb_account.exe"
 #define LACH_MAGIC "SBACC2"
@@ -36,6 +37,7 @@ typedef struct {
     lacc_gtcheck_t gtc;   /* gtcheck */
     lacc_lobbies_t lob;   /* lobbies */
     lacc_probe_t probe;   /* info */
+    lnrq_res_t nrq;       /* W757: netrep (Versand der Berichts-Warteschlange) */
     /* Schluesseldatei nach dem Auftrag (alle Auftraege mit dir): nur oeffentliche Felder, key immer 0 */
     int filled;           /* 1 = vom Hilfsprogramm geschrieben (0 = kein Ergebnis, z. B. Hilfsprogramm fehlt) */
     int st_load;          /* wie lacc_store_load: 1 Konto, 0 keins, -1 unlesbar (Auftraege ohne dir: 0) */

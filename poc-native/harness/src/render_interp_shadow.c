@@ -430,18 +430,37 @@ void ip_cb_write_g(const ip_cx_t *x, ID3D11Buffer *cb, const float m[16], unsign
     ID3D11DeviceContext_Unmap(x->c, (ID3D11Resource *)cb, 0);
 }
 /* W678: Korn-Felder @68..@79 eines b0-Satzes (0 = kein Korn); eine Stelle fuer Ring- und Einzelpfad. */
+/* W756 GRAIN-GIF: Bild k des Korn-GIFs (0 = aus); gilt nur fuer die Pausen-/Foto-Wiedergabe (ip_pl_on), gesetzt und
+ * gelesen auf dem Spiel-Thread unter ctx_lock (sb_grain_gif.c). ip_gg_hits zaehlt Korn-Draws mit Versatz. */
+static unsigned ip_gg_k, ip_gg_hits;
+void sb_interp_grain_gif(unsigned k)
+{
+    ip_gg_k = k;
+    ip_gg_hits = 0;
+}
+unsigned sb_interp_grain_gif_hits(void)
+{
+    return ip_gg_hits;
+}
 void ip_grain_b0(unsigned char *p, const ip_list_t *B, unsigned i, float t)
 {
+    if (ip_gg_k && ip_pl_on) { /* W756 */
+        if (B->ops[i].grs) { ip_gg_hits++; }
+        ip_grain_fields_gif(p, B->ops[i].grs, B->serial, ip_gg_k, i);
+        return;
+    }
     ip_grain_fields(p, B->ops[i].grs, B->serial, t, i, g_cfg.monitor_grain_clock); /* W683: Korn-Takt live je Draw */
 }
 /* W594 INTERP-ALL: cb1 eines gelerpten IM-Draws mit Schalter Farbe/UV zur Phase t (+68, sonst Padding = 0) */
-void ip_cb_write_a(const ip_cx_t *x, ID3D11Buffer *cb, const float m[16], float t, float ia)
+void ip_cb_write_a(const ip_cx_t *x, ID3D11Buffer *cb, const float m[16], float t, float ia, int sdiv)
 {
     D3D11_MAPPED_SUBRESOURCE map;
     if (FAILED(ID3D11DeviceContext_Map(x->c, (ID3D11Resource *)cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) { return; }
     memcpy(map.pData, m, 64);
     ((float *)map.pData)[16] = t;
     ((float *)map.pData)[17] = ia;
+    ((float *)map.pData)[18] = sdiv ? 1.0f : 0.0f; /* W769: ip_sdiv - Merkmal Strom geteilt (Zwischenbild-VS mit IP_HW) */
+    ((float *)map.pData)[19] = 0.0f;
     ID3D11DeviceContext_Unmap(x->c, (ID3D11Resource *)cb, 0);
 }
 ip_ring_t ip_ring[2]; /* 0 = Immediate, 1 = Deferred (Render-Thread) */
@@ -509,6 +528,7 @@ int ip_ring_fill(const ip_cx_t *x, const ip_list_t *B, const ip_list_t *A, int l
             memcpy(r, m1, 64);
             memcpy(r + 64, &t, 4);
             memset(r + 72, 0, 8); /* W678: Korn-Felder des b0-Satzes gelten nicht fuer b1 */
+            if (o->sdiv) { const float sd = 1.0f; memcpy(r + 72, &sd, 4); } /* W769: ip_sdiv - Merkmal Strom geteilt */
             { float ia = o->rq ? 0.0f : ia_alerp_a(B, o, &A->ops[o->match]); memcpy(r + 68, &ia, 4); } /* W594 Farbe/UV zur Phase t */
             if (last1 == 0xFFFFFFFFu || memcmp(r, p1, 80) != 0) {
                 memcpy(d + (size_t)n * IP_RING_SLOT, r, 80);

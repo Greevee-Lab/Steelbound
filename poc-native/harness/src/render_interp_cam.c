@@ -66,6 +66,12 @@ static volatile LONG ic_eye_ln; /* W675: Detailzeilen INTERP auge im laufenden B
 static const char *const ic_kind_name[IK_N] = { "welt", "vt", "eigen", "himmel", "effekt", "schatten", "neben", "ohne_regel",
                                                 "cockpit", "hud2d", "monfx", "bloom", "sonst" };
 static volatile LONG ic_rd[IK_N][IO_N], ic_rd_frames, ic_rd_nopair; /* Summen je Block (InterlockedExchangeAdd) */
+/* W764 (nur Zaehler): P2-Draws mit Bezug ueber p2m in Zwischenbildern nach Abstand zum Auge (Klasse 0..3: < 3 m, < 10 m, < 30 m,
+ * sonst; 4 = Nebenziel), je Klasse Anzahl, Summe des Wegs gegen das Tick-Bild (0,01 px, je Draw hoechstens 1000 px) und Draws mit
+ * einem Bezug hinter dem Auge der Zwischenbild-Kamera - nur Draws mit einem im Tick-Bild sichtbaren Bezug (Weg nur ueber diese) */
+#define IC_P2B 5
+static volatile LONG ic_p2r_n[IC_P2B], ic_p2r_eye[IC_P2B];
+static volatile LONG64 ic_p2r_sum[IC_P2B];
 
 /* ---------- je Wiedergabe: Zustand und Zaehler ---------- */
 typedef struct {
@@ -77,8 +83,11 @@ typedef struct {
     double K[16];                /* W645: angezeigte Weltkamera K = lerp(VP_N-1, VP_N, t) */
     double D[16], E[16];         /* Weltkamera (law 1); W656: double, gerundet wird erst die Zeichenmatrix (icm_draw_mat) */
     double C[16];                /* W656: Sicht-Korrektur C (W376/W613, ip_la_prep) in double, gueltig mit con */
+    double vd[2];                /* W743: gezeigte - simulierte Sicht (Gier, Nicken; rad) dieser Wiedergabe fuer die Sicht-Elemente */
     int xon[IC_NX], xfb[IC_NX];  /* W621 R5/R8 Nebenkamera k: Modell an / Rueckfall (Schnitt) */
     double xD[IC_NX][16], xE[IC_NX][16];
+    unsigned p2n[IC_P2B], p2eye[IC_P2B]; /* W764: P2-Draws mit Bezug ueber p2m dieser Wiedergabe (Klassen wie ic_p2r_n) */
+    double p2sum[IC_P2B];
 } ic_rep_t;
 static ic_rep_t ic_rep[2]; /* 0 = Spiel-Thread, 1 = Render-Thread (Deferred) */
 volatile LONG ic_st_rep, ic_st_fb; /* Wiedergaben, davon Rueckfall */
@@ -108,6 +117,13 @@ static void ic_radar_flush(ic_rep_t *R)
     if (R->rd_r1) { InterlockedExchangeAdd(&ic_st_r1, (LONG)R->rd_r1); }
     if (R->rd_r2) { InterlockedExchangeAdd(&ic_st_r2, (LONG)R->rd_r2); }
     R->rd_kf = R->rd_eye = R->rd_xr2 = R->rd_r1 = R->rd_r2 = 0;
+    for (k = 0; k < IC_P2B; k++) { /* W764 */
+        if (!R->p2n[k]) { continue; }
+        InterlockedExchangeAdd(&ic_p2r_n[k], (LONG)R->p2n[k]);
+        InterlockedExchangeAdd(&ic_p2r_eye[k], (LONG)R->p2eye[k]);
+        InterlockedExchangeAdd64(&ic_p2r_sum[k], (LONG64)(R->p2sum[k] * 100.0));
+        R->p2n[k] = R->p2eye[k] = 0; R->p2sum[k] = 0.0;
+    }
 }
 
 /* Zeile INTERP cam je 600 Listen (nur Zaehler): Listen mit Weltkamera, Welt-Draws und Himmel je Liste, Wiedergaben mit
@@ -116,6 +132,39 @@ static void ic_radar_log(void);
 /* W693: Rang der Weltkamera je Liste (verschiedene Objekt-Matrizen vor dem ersten Kamera-Draw; Zeile INTERP cam5). Bis W693
  * zaehlte nur eine Tabelle der ersten 64 - ab Rang 64 fehlte die Kamera (gemessen bis 55). Nur Zaehler, Spiel-Thread am Swap. */
 static unsigned ic_rank_max, ic_rank_n64, ic_cam_sky, ic_cam_dif; /* W693: dazu Listen mit Kamera nach der Himmel-Regel, davon mit anderer Wahl als Regel 1 */
+/* W764: P2-Draws im Weltziel (Spiel-Thread am Swap): gesamt, mit Projektion, davon Welt-Draws (icm_p2_rel), dazu die ersten
+ * abgelehnten mit ihrer Spalte w von p2m * VP^-1 (Zeile INTERP p2welt764 je 600 Listen, Detailzeilen hoechstens 8 je Lauf). */
+static unsigned ic_p2_n, ic_p2_m, ic_p2_w, ic_p2_ln;
+/* W769 SB-FX-WORLD: Bezug ueber p2m gilt auch mit W429 (SB interp_p2hom). Bis W769 war er dort aus, weil der Zwischenbild-VS den
+ * geteilten Strom an c.w = 1 erkannte und eine Kamera-Abbildung in der Zeichenmatrix dazu nicht passte; jetzt traegt jeder Draw das
+ * Merkmal "Strom geteilt" selbst (ip_op_t.sdiv, b1 ip_sdiv), der homogene Lerp mit echter w bleibt (icm_ip_hlerp). */
+static void ic_p2_note(const ip_op_t *o, const double VPi[16], int welt)
+{
+    ic_p2_n++;
+    if (!o->p2mv) { return; }
+    ic_p2_m++;
+    if (welt) {
+        static unsigned s_wl;
+        ic_p2_w++;
+        if (g_cfg.interp_diag >= 1 && s_wl < 60u && o->nv <= 24u && sb_pf_active()) { /* DIAG(W764) interp_diag: Bezuege in Bildfolgen */
+            s_wl++;
+            HLOG_I("INTERP p2welt764 welt: n=%u fxk=%u pref0=%.1f,%.1f,%.4f,%.4f ndc=%.2f,%.2f|%.2f,%.2f|%.2f,%.2f|%.2f,%.2f w=%.3f,%.3f,%.3f,%.3f",
+                   o->nv, o->fxk, o->pref[0][0], o->pref[0][1], o->pref[0][2], o->pref[0][3], o->rn[0][0], o->rn[0][1], o->rn[1][0],
+                   o->rn[1][1], o->rn[2][0], o->rn[2][1], o->rn[3][0], o->rn[3][1], o->rn[0][2], o->rn[1][2], o->rn[2][2], o->rn[3][2]);
+        }
+        return;
+    }
+    if (ic_p2_ln < 8u) {
+        double c3[4];
+        int k, j;
+        for (k = 0; k < 4; k++) {
+            c3[k] = 0.0;
+            for (j = 0; j < 4; j++) { c3[k] += (double)o->p2m[k * 4 + j] * VPi[j * 4 + 3]; }
+        }
+        ic_p2_ln++;
+        HLOG_I("INTERP p2welt764 abgelehnt: n=%u tex=%u spalte_w=%.4g,%.4g,%.4g,%.4g", o->nv, o->has_tex, c3[0], c3[1], c3[2], c3[3]);
+    }
+}
 static void ic_cam_log(const ip_list_t *L)
 {
     static unsigned n, nok, nw, nsk, nx, nsh, nwt;
@@ -140,6 +189,8 @@ static void ic_cam_log(const ip_list_t *L)
         HLOG_I("INTERP cam2: nebenkameras/liste=%.2f schattenziele/liste=%.2f wiedergaben=%ld gehalten/bild=%.1f schatten-empfaenger=%ld "
                "bewegt=%ld (W621 R5/R8, W623 Lichtkamera L_N) werfer_tick_n=%ld empfaenger_t_n=%ld (W654)", n ? (double)nx / n : 0.0,
                n ? (double)nsh / n : 0.0, (long)xw, xw ? (double)xr2 / xw : 0.0, (long)tgr, (long)tgm, (long)shh, (long)tgh);
+        HLOG_I("INTERP clerp: fenster_tick_n=%ld (W772: Register sprang, Belegung nicht gleich -> ganzes Konstanten-Fenster aus Tick N)",
+               (long)InterlockedExchange(&ia_st_whold, 0));
         { /* W653: Partner-Paare, die der Bildweg (NDC) verwarf, nach dem Weg im ruhenden Bezugsraum (eigene Zeile) */
             LONG pw = InterlockedExchange(&ic_st_prest[0], 0), pk = InterlockedExchange(&ic_st_prest[1], 0);
             LONG pj = InterlockedExchange(&ic_st_prej, 0), h[6];
@@ -163,9 +214,28 @@ static void ic_cam_log(const ip_list_t *L)
         HLOG_I("INTERP cam5: kamera_rang max=%u listen_rang>=64=%u kamera_gelaende_himmel=%u (anders_als_regel1=%u) "
                "weltziel_ohne_kamera=%u", ic_rank_max, ic_rank_n64, ic_cam_sky, ic_cam_dif, nwt - nok);
         ic_rank_max = ic_rank_n64 = ic_cam_sky = ic_cam_dif = 0;
+        if (ic_p2_n) { /* W764: P2 im Weltziel mit belegter Weltlage (eigene Zeile, nur wenn es welche gibt) */
+            LONG pr[4];
+            int b;
+            for (b = 0; b < 4; b++) { pr[b] = InterlockedExchange(&ic_st_p2rest[b], 0); }
+            HLOG_I("INTERP p2welt764: p2_im_weltziel=%u mit_projektion=%u welt=%u regel=%s (je %u Listen) | gehalten_mit_partner "
+                   "deutlich_ruhig_welt=%ld deutlich_ruhig_kamera=%ld kameraraum_w628=%ld kameraraum_w675=%ld", ic_p2_n, ic_p2_m, ic_p2_w,
+                   sb_ip_hlerp() ? "w764_sb" : "w764", n, (long)pr[0], (long)pr[1], (long)pr[2], (long)pr[3]);
+            ic_p2_n = ic_p2_m = ic_p2_w = 0;
+        }
         { /* W721: R1-Bahn kreuzte die Augenebene (icm_lerp_reveals) -> im Kameraraum gelerpt, Draws je 600 Listen (eigene Zeile) */
             LONG el = InterlockedExchange(&ic_st_eyel, 0);
             if (el) { HLOG_I("INTERP cam7: r1_augenebene_kameraraum=%ld (W721, Draws je %u Listen)", (long)el, n); }
+        }
+        { /* W744: Vertex-Lerp neuer Eingangsdaten - alle Vertices auf denselben Weltpunkt geprueft (eigene Zeile) */
+            LONG rc = InterlockedExchange(&ic_st_rawfull[0], 0), rg = InterlockedExchange(&ic_st_rawfull[1], 0);
+            LONG rv = InterlockedExchange(&ic_st_rawfull[2], 0);
+            LONG64 rq = InterlockedExchange64(&ic_st_rawfull_q, 0);
+            if (rc) {
+                HLOG_I("INTERP cam8: neue_vertices_alle_geprueft=%ld gehalten=%ld vertices=%ld zeit=%.3f ms (je Liste %.4f ms, W744, je %u Listen)",
+                       (long)rc, (long)rg, (long)rv, (double)rq * 1000.0 / (double)ip_qpf.QuadPart,
+                       (double)rq * 1000.0 / (double)ip_qpf.QuadPart / n, n);
+            }
         }
         ic_radar_log(); /* W674 Glitch-Radar */
     }
@@ -176,27 +246,34 @@ static void ic_cam_log(const ip_list_t *L)
 static const void *ic_tk(const ip_op_t *o) { return o->rtv ? (const void *)o->rtv : (const void *)o->dsv; }
 /* Kamera der 3D-Draws (mind. 3 Vertices) mit Ziel key unter den Ops [0, end) - eine Auswertung fuer Kamera-Modell, LoC-
  * Sichtkorrektur (la_cam_of) und Audit (W693, icm_cam_pick: ohne Tabellengrenze, Gelaende als ein Netz). Zeiger in *r zeigen
- * auf Matrizen der Ops von L. 1 = mindestens ein Draw. */
+ * auf Matrizen der Ops von L. 1 = mindestens ein Draw.
+ * W759 (#234): Vorrang der Draws mit Weltlage vor den vorab transformierten (P2 im RT, o->pre), icm_cam_pick_pre. Deren Matrix
+ * ist die Bildabbildung des Ziels und gewann in SB-Listen mit viel Gelaende als P2 (Replay, jede Ansicht, am sichtbarsten in der
+ * Himmelskamera) die Mehrheit: Weltkamera = Bildabbildung, alle echten 3D-Draws ohne Weltbezug (law 0), W623/W744 ohne Kamera-
+ * Schritt wirkungslos -> Gelaendestreifen mit dem Partner der Nachbarzeile gelerpt, Spalt mit Himmel dahinter. */
 static int ic_cam_of(const ip_list_t *L, const void *key, unsigned end, icm_pick_t *r)
 {
     enum { NSTK = 512 };
-    icm_mv_t vstk[NSTK], *v = vstk;
+    icm_mv_t vstk[NSTK], tstk[NSTK], *v = vstk, *tmp = tstk;
     icm_run_t rstk[NSTK], *runs = rstk;
+    unsigned char pstk[NSTK], *pre = pstk;
     unsigned i, n = 0;
     memset(r, 0, sizeof *r);
     if (end > L->nops) { end = L->nops; }
     if (end > NSTK) { /* volle Listen: Platz fuer alle Draws (Spiel-Thread am Swap, je Liste) */
         v = (icm_mv_t *)malloc(end * sizeof *v);
+        tmp = (icm_mv_t *)malloc(end * sizeof *tmp);
         runs = (icm_run_t *)malloc(end * sizeof *runs);
-        if (!v || !runs) { free(v); free(runs); return 0; }
+        pre = (unsigned char *)malloc(end);
+        if (!v || !tmp || !runs || !pre) { free(v); free(tmp); free(runs); free(pre); return 0; }
     }
     for (i = 0; i < end; i++) {
         const ip_op_t *o = &L->ops[i];
         if (o->kind != IP_DRAW || !o->cls || o->nv < 3u || ic_tk(o) != key) { continue; }
-        v[n].m = o->mvp; v[n].nv = o->nv; n++;
+        v[n].m = o->mvp; v[n].nv = o->nv; pre[n] = o->pre; n++;
     }
-    icm_cam_pick(v, n, runs, r);
-    if (v != vstk) { free(v); free(runs); }
+    icm_cam_pick_pre(v, pre, n, tmp, runs, r);
+    if (v != vstk) { free(v); free(tmp); free(runs); free(pre); }
     return n > 0u;
 }
 /* Haeufigste mvp eines Ziels und ihre Draws (auch unter ICM_CAM_DRAWS): LoC-Sichtkorrektur la_cam_of (Aufrufer pruefen >= 8)
@@ -230,7 +307,10 @@ static void ic_cam_attach0(ip_list_t *L)
     unsigned i, k, sp = L->nops, nw = 0, rank = 0, how = 0, dif = 0;
     ID3D11RenderTargetView *wt;
     double VPi[16];
-    for (i = 0; i < L->nops; i++) { L->ops[i].law = 0; L->ops[i].lsk = 0; L->ops[i].xc = 0; }
+    for (i = 0; i < L->nops; i++) {
+        L->ops[i].law = 0; L->ops[i].lsk = 0; L->ops[i].xc = 0;
+        if (L->ops[i].p2mv) { L->ops[i].p2mv = 1; } /* W764: Bezug ueber p2m wird neu bestimmt */
+    }
     L->cam_ok = 0; L->cam_nw = 0; L->la_nsk = 0;
     wt = ic_world_rtv(L, &sp);
     L->cam_wt = wt;
@@ -246,6 +326,12 @@ static void ic_cam_attach0(ip_list_t *L)
         int r;
         if (o->kind != IP_DRAW || o->rtv != wt || !o->cls) { continue; }
         r = icm_cam_rel(o->mvp, L->cam_vp, VPi);
+        if (o->pre) { /* W764: P2 im RT ohne Bezug ueber die Bildabbildung (Kamera aus Draws mit Weltlage, W759) - Weltlage ueber die
+                       * Projektion des Spiels (icm_p2_rel). Ist die Kamera selbst die Bildabbildung (Ziel nur aus P2), bleibt r. */
+            const int p2 = r == 0 && o->p2mv && icm_p2_rel(o->p2m, L->cam_vp, VPi);
+            ic_p2_note(o, VPi, p2);
+            if (p2) { o->law = 1; o->p2mv = 2; continue; } /* Welt-Draw (2 = Bezug ueber p2m); cam_nw wie bisher */
+        }
         if (r == 1) { o->law = 1; nw++; }
         else if (r == 2) { o->lsk = 1; o->law = 1; L->la_nsk++; nw++; } /* R3 Himmel */
     }
@@ -380,6 +466,9 @@ static void ic_cam_attach_x(ip_list_t *L)
             ip_op_t *o = &L->ops[i];
             if (o->kind != IP_DRAW || !o->cls || ic_tk(o) != tg[x]) { continue; }
             if (icm_cam_rel(o->mvp, L->cam_xvp[L->cam_nx], inv)) { o->xc = (unsigned char)(1u + L->cam_nx); nk++; } /* wie Welt (W628) */
+            else if (o->pre && o->p2mv && icm_p2_rel(o->p2m, L->cam_xvp[L->cam_nx], inv)) { /* W764: P2 ueber p2m */
+                o->xc = (unsigned char)(1u + L->cam_nx); o->p2mv = 2; nk++;
+            }
         }
         if (nk) { L->cam_xtk[L->cam_nx++] = tg[x]; }
     }
@@ -513,6 +602,49 @@ void ic_set_corr(int ctx, const double C[16])
     if (C) { memcpy(R->C, C, sizeof R->C); }
 }
 
+/* W743: Sicht-Abweichung dieser Wiedergabe (ip_la_prep): gezeigte - simulierte Sicht von Tick N (Gier, Nicken; rad). */
+void ic_set_view(int ctx, double dyaw, double dpitch)
+{
+    ic_rep_t *R = &ic_rep[ctx ? 1 : 0];
+    R->vd[0] = dyaw; R->vd[1] = dpitch;
+}
+
+/* W743 R7 Sicht-Elemente (KONZEPT_KAMERA_MODELL Abschnitt 33): Inhalt Tick N, Lage aus der gezeigten Sicht - dieselbe starre
+ * Bewegung, mit der das Element von Tick zu Tick der Sicht folgt (li_view_class), fuer die Abweichung gezeigt - simuliert dieser
+ * Wiedergabe: Verschiebung waagerecht hk * dGier und senkrecht hky * dNick (Gier-Leiste, Nick-Leiter, Querbalken), Dreh-Element um hk * dGier um seinen
+ * Drehpunkt hp (gedreht im Bild: Teilfenster-Seitenverhaeltnis, wie gemessen). Zeilenvektor, Clip-Koordinaten (x' = x Y0 +
+ * y Y4 + w Y12). Rueckgabe 0 = kein Sicht-Element bzw. keine Abweichung. */
+int ic_view_mat(int ctx, const ip_op_t *o, double Y[16])
+{
+    const ic_rep_t *R = &ic_rep[ctx ? 1 : 0];
+    memset(Y, 0, 16 * sizeof Y[0]);
+    Y[0] = Y[5] = Y[10] = Y[15] = 1.0;
+    if (o->law == LA_LAW_SIG) {
+        Y[12] = la_clamp((double)o->hk * R->vd[0], -2.0, 2.0);
+        Y[13] = la_clamp((double)o->hky * R->vd[1], -2.0, 2.0);
+        return Y[12] != 0.0 || Y[13] != 0.0;
+    }
+    if (o->law == LA_LAW_W2D && ((R->on && !R->fb) || R->con)) {
+        /* weltfest: wie ein im Weltraum gehaltener ferner Punkt (R2: Kamera N -> K(t), Abbildung D) samt Sicht-Korrektur C der Welt,
+         * an der Mitte der Bezuege (Homographie, Tiefe egal); Inhalt Tick N */
+        double cx = 0.25 * ((double)o->rn[0][0] + o->rn[1][0] + o->rn[2][0] + o->rn[3][0]);
+        double cy = 0.25 * ((double)o->rn[0][1] + o->rn[1][1] + o->rn[2][1] + o->rn[3][1]), p[2], M[16];
+        int k;
+        if (R->on && !R->fb && R->con) { icm_mul(M, R->D, R->C); }
+        else if (R->on && !R->fb) { for (k = 0; k < 16; k++) { M[k] = R->D[k]; } }
+        else { for (k = 0; k < 16; k++) { M[k] = R->C[k]; } }
+        if (!lh_clip_map(M, cx, cy, 0.999, p)) { return 0; }
+        Y[12] = la_clamp(p[0] - cx, -0.5, 0.5); Y[13] = la_clamp(p[1] - cy, -0.5, 0.5);
+        return Y[12] != 0.0 || Y[13] != 0.0;
+    }
+    if (o->law == LA_LAW_SIGR && o->vp.Width > 0.0f && o->vp.Height > 0.0f) {
+        const double th = la_clamp((double)o->hk * R->vd[0], -1.5, 1.5);
+        lh_rot_mat(th, (double)o->vp.Height / (double)o->vp.Width, o->hp[0], o->hp[1], Y);
+        return th != 0.0;
+    }
+    return 0;
+}
+
 /* Lerp-Entscheid je Draw: Paarung, ausser Rueckfall fuer Welt-Draws (dann wie im Tick-Bild). */
 int ic_lerp(int ctx, const ip_list_t *B, const ip_list_t *A, unsigned i, int lerp_ok)
 {
@@ -568,6 +700,7 @@ int ic_mats(int ctx, const ip_list_t *B, const ip_list_t *A, unsigned i, int ler
     int k = ic_mats0(ctx, B, i, lerp, &X0, &X1), j;
     if (LA_ON(la_on, o->law)) {
         if (o->law == 1u && R->con) { Y = R->C; }
+        else if (LA_IS_VIEW(o->law)) { if (ic_view_mat(ctx, o, Yl)) { Y = Yl; } } /* W743: je Draw (Faktor, Drehpunkt) */
         else { for (j = 0; j < 16; j++) { Yl[j] = (double)la_M[o->law - 1][j]; } Y = Yl; }
     }
     if (o->lsk && (k == 1 || k == 2) && icm_sky_mat(m0, o->mvp, B->cam_vp, R->K, Y)) { /* W659 R3: Himmel mit K, eigene Tiefe */
@@ -697,6 +830,47 @@ void ic_radar_note(int ctx, const ip_list_t *B, const ip_list_t *A, unsigned i, 
     else if (o->kfix || (o->law == 1u && o->eye)) { res = IO_HALT_K; if (o->kfix == 1u && R->on) { R->rd_kf++; } }
     else { res = IO_TICK; }
     R->rd[kind][res]++;
+    if (o->p2mv == 2u && o->vp.Width > 0.0f && (res == IO_LERP || res == IO_HALT_W)) {
+        /* W764 (nur Zaehler): Weg eines P2-Welt-Draws im Zwischenbild gegen seine Lage im Tick-Bild (groesster der 4 Bezuege, px
+         * des Ziels) = so weit lag er bis W764 neben seinem Weltpunkt (dort wie im Tick-Bild gezeichnet) */
+        const ip_op_t *a = (A && o->match >= 0 && (unsigned)o->match < A->nops) ? &A->ops[o->match] : NULL;
+        const double *X0, *X1;
+        double mx = 0.0, wmin = 1e30, Vi[16];
+        int q, j, behind = 0, cls = 4, vis = 0;
+        const int vok = o->law == 1u && icm_inv(Vi, B->cam_vp); /* Abstand nur im Weltziel (Kamera der Liste) */
+        (void)ic_mats0(ctx, B, i, lerp, &X0, &X1);
+        for (q = 0; q < 4; q++) {
+            float cn[4], ct[4], c1[4];
+            ip_clip(o->pref[q], o->mvp, cn);
+            ic_clip_x(o->pref[q], o->mvp, X0, ct);
+            if (lerp && a) { ic_clip_x(a->pref[q], a->mvp, X1, c1); for (j = 0; j < 4; j++) { ct[j] = c1[j] + t * (ct[j] - c1[j]); } }
+            if (vok) { /* echte Clip-w (Abstand zum Auge) = w / (w von (Strom * mvp) * VP^-1): Strom geteilt (w = 1) oder homogen */
+                double hw = 0.0;
+                for (j = 0; j < 4; j++) { hw += (double)cn[j] * Vi[j * 4 + 3]; }
+                if (fabs(hw) > 1e-12 && fabs((double)cn[3] / hw) < wmin) { wmin = fabs((double)cn[3] / hw); }
+            }
+            if (ct[3] <= 0.0f) { behind = 1; }
+            if (cn[3] > 1e-6f && ct[3] > 1e-6f && fabsf(cn[0]) <= cn[3] && fabsf(cn[1]) <= cn[3]) { /* nur im Tick-Bild sichtbare Bezuege */
+                const double dx = ((double)ct[0] / ct[3] - (double)cn[0] / cn[3]) * 0.5 * o->vp.Width;
+                const double dy = ((double)ct[1] / ct[3] - (double)cn[1] / cn[3]) * 0.5 * o->vp.Height;
+                const double d = sqrt(dx * dx + dy * dy);
+                vis = 1;
+                if (d > mx) { mx = d; }
+            }
+        }
+        if (vok && wmin < 1e29) { cls = wmin < 300.0 ? 0 : wmin < 1000.0 ? 1 : wmin < 3000.0 ? 2 : 3; } /* LoC: Einheit cm */
+        if (vis) { R->p2n[cls]++; R->p2sum[cls] += mx < 1000.0 ? mx : 1000.0; R->p2eye[cls] += (unsigned)behind; } /* nur sichtbare */
+        if (vis && vok && mx > 4.0 && g_cfg.pf_ring > 0 && sb_pf_active()) { /* W764: Belegstellen in Bildfolgen (Bild = PF src/t), hoechstens 80 je Lauf */
+            static volatile LONG s_ln;
+            if (InterlockedIncrement(&s_ln) <= 80) {
+                float c0[4];
+                ip_clip(o->pref[0], o->mvp, c0);
+                HLOG_I("INTERP p2welt764 stelle: src=%u t=%.3f i=%u n=%u abstand_m=%.1f ndc=%.3f,%.3f weg_px=%.1f erg=%s hinter_auge=%d",
+                       B->frame, t, i, o->nv, vok ? wmin / 100.0 : -1.0, c0[3] > 1e-6f ? c0[0] / c0[3] : 0.0f,
+                       c0[3] > 1e-6f ? c0[1] / c0[3] : 0.0f, mx, res == IO_LERP ? "lerp" : "halt_welt", behind);
+            }
+        }
+    }
     if (o->jmp && (res == IO_HALT_W || res == IO_TICK)) { R->rd[kind][IO_SPRUNG]++; }
     ic_radar_eye(ctx, B, A, i, lerp, kind, res, t, &eye);
     if (eye) { R->rd[kind][IO_AUGE]++; }
@@ -721,5 +895,22 @@ static void ic_radar_log(void)
         len = m > 0 ? len + m : -1;
     }
     HLOG_I("%s (n/lerp/halt_welt/halt_kamera/statisch/tick/rueckfall/sprung/auge)", buf);
+    { /* W764: P2-Welt-Draws (Muendungsfeuer, Funken, Rauch, Einschlaege) - Weg gegen das Tick-Bild je Zwischenbild */
+        LONG pn[IC_P2B], pe[IC_P2B], nt = 0;
+        double pm[IC_P2B];
+        int b;
+        for (b = 0; b < IC_P2B; b++) {
+            const LONG64 ps = InterlockedExchange64(&ic_p2r_sum[b], 0);
+            pn[b] = InterlockedExchange(&ic_p2r_n[b], 0); pe[b] = InterlockedExchange(&ic_p2r_eye[b], 0);
+            pm[b] = pn[b] ? (double)ps / 100.0 / pn[b] : 0.0;
+            nt += pn[b];
+        }
+        if (nt) {
+            HLOG_I("INTERP p2welt764 bild: je_bild=%.2f | abstand <3m/<10m/<30m/weiter/nebenziel: draws=%ld/%ld/%ld/%ld/%ld "
+                   "weg_zum_tickbild_px=%.1f/%.1f/%.1f/%.1f/%.1f hinter_auge=%ld/%ld/%ld/%ld/%ld", fr ? (double)nt / fr : 0.0,
+                   (long)pn[0], (long)pn[1], (long)pn[2], (long)pn[3], (long)pn[4], pm[0], pm[1], pm[2], pm[3], pm[4],
+                   (long)pe[0], (long)pe[1], (long)pe[2], (long)pe[3], (long)pe[4]);
+        }
+    }
     InterlockedExchange(&ic_eye_ln, 0); /* W675: naechster Block darf wieder Detailzeilen schreiben */
 }

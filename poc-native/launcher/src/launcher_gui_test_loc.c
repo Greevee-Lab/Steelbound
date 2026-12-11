@@ -2212,6 +2212,7 @@ void pergame_gui_selftest(int *pass, int *fail)
     char why[300] = "", tmp[1024], cfg[1200], lcf[1200], t[800];
     launcher_settings_t a, keep_s = g_s, keep_base = g_disk_base;
     int keep_ok = g_disk_base_ok, keep_game = g_game, keep_page = g_page, keep_skip = g_locgate_skip;
+    unsigned keep_mw = g_mon_w, keep_mh = g_mon_h; /* W745: g/g2 mit festem Breitbild-Monitor, g3 mit 4:3 */
     lgame_state_t keep_loc = g_loc;
     loc_sumrow_t r[LOC_SUM_N];
     u8_GetTempPath(tmp, sizeof tmp);
@@ -2356,8 +2357,12 @@ void pergame_gui_selftest(int *pass, int *fail)
             strcpy_s(why, sizeof why, "f: SB_USER_CFG bleibt im Launcher gesetzt");
         g_locfix_path[0] = '\0';
     }
-    /* g: 16:9 ueberall statt 4:3 (Startbereit, Anzeige-Vorschau/Text, Warnband), Texte ohne "geteilt" */
+    /* g: 16:9 ueberall statt 4:3 (Startbereit, Anzeige-Vorschau/Text, Warnband), Texte ohne "geteilt".
+     * W745: Monitor fest 2560x1440 - auf einem 4:3-Monitor (CI-Runner 1024x768) sperrt R11 die Raender zu Recht
+     * (kein Bereich ausserhalb des Bildes), das prueft g3 getrennt. */
     if (!why[0]) {
+        g_mon_w = 2560;
+        g_mon_h = 1440;
         g_loc.loc_widescreen = LGAME_WIDE_169;
         update_aspect_info();
         ui_apply_rules();
@@ -2423,6 +2428,25 @@ void pergame_gui_selftest(int *pass, int *fail)
         gfx_sync_ui();
         ui_apply_rules();
     }
+    /* g3 (W745): auf einem 4:3-Monitor entscheidet R11 ueber die Raender (Bild fuellt den Monitor), nie die LoC-Sperre:
+     * LoC-16:9 sperrt weiterhin nichts, und frei/grau folgt genau R11 */
+    if (!why[0]) {
+        g_mon_w = 1024;
+        g_mon_h = 768;
+        g_loc.loc_widescreen = LGAME_WIDE_169;
+        update_aspect_info();
+        ui_apply_rules();
+        if (loc_lock_key(ID_EDGE) || loc_lock_key(ID_EDGE_W) || loc_lock_key(ID_EDGE_S))
+            strcpy_s(why, sizeof why, "g3: 4:3-Monitor: LoC sperrt die Raender (W627: frei)");
+        else if ((IsWindowEnabled(ctl(ID_EDGE)) != FALSE) == (g_rr[11].active != 0))
+            _snprintf_s(why, sizeof why, _TRUNCATE, "g3: 4:3-Monitor: Raender frei=%d, R11=%d",
+                        IsWindowEnabled(ctl(ID_EDGE)) != FALSE, g_rr[11].active);
+        g_loc.loc_widescreen = LGAME_WIDE_43;
+        update_aspect_info();
+        ui_apply_rules();
+    }
+    g_mon_w = keep_mw;
+    g_mon_h = keep_mh;
     if (!why[0]) {
         static const char *const kKeys[] = { "gui.loc_shared_rows", "gui.loc_switched", "gui.of_banner_loc", "gui.vol_status" };
         int li, k;
@@ -2453,7 +2477,7 @@ void pergame_gui_selftest(int *pass, int *fail)
     if (!why[0]) {
         GT_OK("65e W402 LAUNCHER-PERGAME (SB/LoC getrennt gespeichert und angezeigt, hin und her inkl. ungespeicherter Werte, "
               "LoC-Start mit user_loc.cfg + Spielerblock, nie PAL, PAL/Replay in LoC gesperrt mit Grund, Zielhilfe/Automatik frei mit Arcade-Hinweis (W440), "
-              "SB frei, 16:9 in Startbereit/Anzeige/Warnband, Texte DE/EN ohne 'geteilt')");
+              "SB frei, 16:9 in Startbereit/Anzeige/Warnband, Raender frei (4:3-Monitor: R11), Texte DE/EN ohne 'geteilt')");
     } else {
         GT_FAIL("65e W402 LAUNCHER-PERGAME", "%s", why);
     }
@@ -3159,20 +3183,35 @@ void lay_gui_selftest(int *pass, int *fail)
         }
         lay_gt_page_check(why, sizeof why, tag);
     }
-    /* b: Mindestflaeche und grosse Flaeche (Ziehen nachgestellt) */
+    /* b: Mindestflaeche, grosse Flaeche und Uebergroesse (Ziehen nachgestellt). W745: Windows laesst ein Fenster nie
+     * groesser ziehen als SM_CXMAXTRACK/SM_CYMAXTRACK (Bildschirm + Rahmen; CI-Runner 1024x768 -> 1044x788). Erwartet:
+     * das Fenster bekommt die gezogene Groesse, hoechstens diese Grenze (keine eigene Obergrenze des Launchers), und
+     * die Layout-Flaeche folgt der Client-Flaeche. Die Uebergroesse prueft die Grenze auf jedem Rechner. */
     if (!why[0]) {
-        static const int kSz[2][2] = { { 1040, 660 }, { 1700, 1040 } };
+        static const int kSz[3][2] = { { 1040, 660 }, { 1700, 1040 }, { 16000, 9000 } };
+        const int mtx = GetSystemMetrics(SM_CXMAXTRACK), mty = GetSystemMetrics(SM_CYMAXTRACK);
         lay_switch(LLAY_B, LLAY_SZ_NORMAL);
-        for (k = 0; k < 2 && !why[0]; k++) {
-            RECT cr;
+        for (k = 0; k < 3 && !why[0]; k++) {
+            RECT cr, wr;
             char tag[32];
+            int ew = SX(kSz[k][0]), eh = SX(kSz[k][1]), cw, ch;
+            ew = ew < mtx ? ew : mtx;
+            eh = eh < mty ? eh : mty;
             SetWindowPos(g_hwnd, NULL, 0, 0, SX(kSz[k][0]), SX(kSz[k][1]),
                          SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
             pump();
+            GetWindowRect(g_hwnd, &wr);
             GetClientRect(g_hwnd, &cr);
-            if (g_lay.tw < kSz[k][0] - 1 || g_lay.th < kSz[k][1] - 1) {
-                _snprintf_s(why, sizeof why, _TRUNCATE, "b gezogen %dx%d: Flaeche %dx%d",
-                            kSz[k][0], kSz[k][1], g_lay.tw, g_lay.th);
+            cw = (int)cr.right * 96 / g_dpi;
+            ch = (int)cr.bottom * 96 / g_dpi;
+            if (wr.right - wr.left < ew - 2 || wr.bottom - wr.top < eh - 2) {
+                _snprintf_s(why, sizeof why, _TRUNCATE, "b gezogen %dx%d: Fenster %ldx%ld statt %dx%d (Grenze %dx%d)",
+                            kSz[k][0], kSz[k][1], wr.right - wr.left, wr.bottom - wr.top, ew, eh, mtx, mty);
+                break;
+            }
+            if (g_lay.tw < cw - 1 || g_lay.th < ch - 1 || g_lay.tw < g_lay.min_w || g_lay.th < g_lay.min_h) {
+                _snprintf_s(why, sizeof why, _TRUNCATE, "b gezogen %dx%d: Flaeche %dx%d, Client %dx%d (min %dx%d)",
+                            kSz[k][0], kSz[k][1], g_lay.tw, g_lay.th, cw, ch, g_lay.min_w, g_lay.min_h);
                 break;
             }
             _snprintf_s(tag, sizeof tag, _TRUNCATE, "b %dx%d", kSz[k][0], kSz[k][1]);
@@ -9206,7 +9245,8 @@ __declspec(noinline) void w486_gui_selftest(int *pass, int *fail)
 }
 
 /* W496 NET-TELEMETRY (Fall 77g): Frage "anonyme Netzwerkstatistik" (einmal, Ja = Standard, Esc/X = Nein und hoechstens
- * noch einmal fragen), Schalter auf der Netzwerk-Seite, net_report im LoC-Start nur online + Zustimmung. Temp-user.cfg. */
+ * noch einmal fragen), Schalter auf der Netzwerk-Seite, net_report im LoC-Start genau mit Zustimmung (W757: auch LAN).
+ * Temp-user.cfg. */
 static int w496_has(const char *path, const char *needle)
 {
     char b[4096] = "";
@@ -9242,7 +9282,7 @@ __declspec(noinline) void w496_gui_selftest(int *pass, int *fail)
         nrq_eval();
         pump();
         set[0] = 0;
-        nrq_set_append(set, sizeof set, 1);
+        nrq_set_append(set, sizeof set);
         if (!g_nrq_open || !IsWindowVisible(ctl(ID_NRQ_YES)) || !IsWindowVisible(ctl(ID_NRQ_NO)) ||
             (ctl(ID_START_BIG) && IsWindowVisible(ctl(ID_START_BIG))))
             strcpy_s(why, sizeof why, "Dialog nicht offen bzw. nicht modal");
@@ -9273,11 +9313,11 @@ __declspec(noinline) void w496_gui_selftest(int *pass, int *fail)
             pump();
         }
         set[0] = 0;
-        nrq_set_append(set, sizeof set, 1);
+        nrq_set_append(set, sizeof set);
         if (!why[0] && (g_nrq_cfg != -1 || !w496_has(cfg, "launcher_net_report_dismiss=2") || strcmp(set, "net_report=0")))
             strcpy_s(why, sizeof why, "Esc: Zaehler/Zustimmung");
     }
-    /* 5. Ja (Standard-Knopf) -> net_report=1 nur online */
+    /* 5. Ja (Standard-Knopf) -> net_report=1 (W757: auch LAN/offline) */
     if (!why[0]) {
         write_file(cfg, "launcher_loc_online=1\n");
         nrq_load();
@@ -9286,12 +9326,15 @@ __declspec(noinline) void w496_gui_selftest(int *pass, int *fail)
         on_command(ID_NRQ_YES, BN_CLICKED);
         pump();
         set[0] = 0;
-        nrq_set_append(set, sizeof set, 1);
+        nrq_set_append(set, sizeof set);
         if (g_nrq_open || g_nrq_cfg != 1 || !w496_has(cfg, "launcher_net_report=1") || strcmp(set, "net_report=1"))
             _snprintf_s(why, sizeof why, _TRUNCATE, "Ja: Zustand/Datei/Start (%s)", set);
+        /* W757: kein Online-Schalter mehr im Wert - LAN/offline reiht der Client ein (vorher 0 = alles geloescht) */
+        g_loc_online = 0;
         set[0] = 0;
-        nrq_set_append(set, sizeof set, 0);
-        if (!why[0] && strcmp(set, "net_report=0") != 0) strcpy_s(why, sizeof why, "Ja: offline gesendet");
+        nrq_set_append(set, sizeof set);
+        if (!why[0] && strcmp(set, "net_report=1") != 0) strcpy_s(why, sizeof why, "Ja: LAN/offline ohne net_report=1 (W757)");
+        g_loc_online = 1;
     }
     /* 6. Schalter (gleicher Kurztext) */
     if (!why[0]) {
@@ -9321,7 +9364,7 @@ __declspec(noinline) void w496_gui_selftest(int *pass, int *fail)
     onl_sync_ui();
     if (!why[0]) {
         GT_OK("77g W496 NET-TELEMETRY (Frage anonyme Netzwerkstatistik: einmal, modal, Ja/Nein, Esc/X = Nein und hoechstens "
-              "noch einmal, Schalter mit gleichem Kurztext, net_report=1 nur online mit Zustimmung)");
+              "noch einmal, Schalter mit gleichem Kurztext, net_report=1 genau mit Zustimmung, auch LAN - W757)");
     } else {
         GT_FAIL("77g W496 NET-TELEMETRY", "%s", why);
     }

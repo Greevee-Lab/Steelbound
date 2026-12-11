@@ -38,6 +38,9 @@ SRC = [
     "launcher/src/launcher_gui_msg.c",  # W632 LAUNCHER-DIALOG (gui.dlg_*)
     "launcher/src/launcher_gui_gbanana.c",  # W650 PACK-MGR (gui.gb_*, gui.gbh_*, gui.pk_tab_*)
     "launcher/src/launcher_gui_netrep.c",  # W496 NET-TELEMETRY
+    "launcher/src/launcher_gui_perfrep.c",  # W768 PERF-REPORT
+    "launcher/src/launcher_xmas.c",  # W792 LAUNCHER-XMAS (gui.xmas_greet)
+    "launcher/src/launcher_gui_lxsetup.c",  # W755 LINUX-SETUP (gui.lxs_*)
     "launcher/src/launcher_gui_account.c",  # W462 LAUNCHER-SPLIT
     "launcher/src/launcher_gui_test_loc.c",  # W462 LAUNCHER-SPLIT
     "launcher/src/launcher_gui_test.c",  # W462 LAUNCHER-SPLIT
@@ -70,6 +73,8 @@ SRC = [
     "harness/src/loc_rb_resim.c",  # W346 LOC-ROLLBACK-R4: Meldung bei Desync (loc.rb_*; W464: aus loc_rollback.c)
     "harness/src/loc_rb_input.c",  # W464: Rollback-Gruende der Eingabeschicht (ovl.rb_why_*, aus loc_rollback.c)
     "harness/src/loc_rulenet.c",  # W420 LOC-CLIPDUMP: Match-Regel/Version (loc.rule_*, loc.ver_*)
+    "harness/src/loc_bot.c",  # W731 BOT-COMMS: Rueckmeldung der Bots auf COMM-Befehle (loc.botcomm.*)
+    "harness/src/loc_botnotify_rule.h",  # W802 BOT-NOTIFY: Textschluessel je Meldung (loc.botcomm.*)
     "harness/src/krnl_file.c",  # W434 LOC-PILOT-LOST: Spielstand-Ordner (loc.save_*)
     "harness/src/loc_chatnet.c",  # W437 LOC-CHAT: Systemzeilen und Eingabeaufforderung (chat.*)
     "harness/src/loc_netpanel.c",  # W447 LOC-NET-AUTO: Netz-Panel der Lobby (ovl.np_*)
@@ -83,6 +88,8 @@ SRC = [
     "harness/src/loc_botload.c",  # W705 BOT-VTPICK: Arten der Waffen-Presets (ovl.bt_ld_*)
     "harness/src/loc_botui.c",  # W668 BOT-NEXT: Status des Bot-Overlays (ovl.bt_st_*)
     "harness/src/loc_hostmig_prog.h",  # W523 HOSTMIG-SCOPE (hm_decide: Toast-Beschreibungen)
+    "harness/src/ctrl_light_core.c",  # W789 CTRL-LIGHT-OVERLAY: Lampentabelle (ovl.cl_ev_*, ovl.cl_bt_*)
+    "harness/src/ctrl_light.c",  # W789: Anzeige (ovl.cl_unbound)
 ]
 
 # W180 EXPORT: Quellen, die im Community-Export (noch) fehlen duerfen (Pack

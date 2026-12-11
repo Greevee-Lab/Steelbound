@@ -76,6 +76,21 @@ static __inline int ip_grain_d(unsigned grs, unsigned serial, float t, unsigned 
     return 1;
 }
 
+/* W756 GRAIN-GIF (#228): Korn-Versatz fuer Bild k (1, 2, ...) des Korn-GIFs (sb_grain_gif.c): das Bild steht (Wiedergabe
+ * des juengsten Ticks mit t = 1), nur das Korn ist je GIF-Bild neu - nach derselben Regel wie ein Zwischenbild (Regel b
+ * oben: gleichverteilter Versatz in Texturbreiten, deterministisch aus Tick-Nummer, Bild k und Op-Index), unabhaengig vom
+ * Korn-Takt. k = 0: kein Versatz (GIF-Bild 0 = das Tick-Bild selbst, bitgleich zur Pausen-Neuzeichnung). */
+static __inline int ip_grain_d_gif(unsigned grs, unsigned serial, unsigned k, unsigned i, float d[2])
+{
+    unsigned h;
+    d[0] = d[1] = 0.0f;
+    if (!grs || !k) { return 0; }
+    h = ip_grain_mix(serial * 0x9E3779B1u ^ (k * 0x27D4EB2Fu + 0x165667B1u) ^ (i + 1u) * 0xC2B2AE3Du);
+    d[0] = (float)(h >> 8) * (1.0f / 16777216.0f);
+    d[1] = (float)(ip_grain_mix(h ^ 0x68E31DA4u) >> 8) * (1.0f / 16777216.0f);
+    return 1;
+}
+
 /* W683: Korn-Felder @68..@79 eines b0-Satzes p fuer Op i (Korn-Stufen grs) im Bild (serial, t) mit Korn-Takt clock;
  * alle 0 = kein Korn (Tick-Bild, Spieltakt, kein Korn-Draw). Eine Stelle fuer die Wiedergabe (ip_grain_b0) und den
  * Selbsttest (GRAIN678). */
@@ -84,6 +99,17 @@ static __inline void ip_grain_fields(unsigned char *p, unsigned grs, unsigned se
     float d[2];
     memset(p + IP_GRAIN_B0_ST, 0, 12);
     if (ip_grain_d(grs, serial, t, i, clock, d)) {
+        memcpy(p + IP_GRAIN_B0_ST, &grs, 4);
+        memcpy(p + IP_GRAIN_B0_DU, d, 8);
+    }
+}
+
+/* W756: Korn-Felder wie ip_grain_fields, aber mit dem GIF-Versatz fuer Bild k (ip_grain_d_gif). */
+static __inline void ip_grain_fields_gif(unsigned char *p, unsigned grs, unsigned serial, unsigned k, unsigned i)
+{
+    float d[2];
+    memset(p + IP_GRAIN_B0_ST, 0, 12);
+    if (ip_grain_d_gif(grs, serial, k, i, d)) {
         memcpy(p + IP_GRAIN_B0_ST, &grs, 4);
         memcpy(p + IP_GRAIN_B0_DU, d, 8);
     }

@@ -23,6 +23,8 @@
 #include "loc_net.h" /* W440 LOC-LOBBY-MODES: loc_assist_gate */
 #include "sb_mstone.h" /* W713 PROTON-DIAG: Meilenstein input */
 #include "input_sbc_usb.h" /* W713: sbc_bridge_active */
+#include "ctrl_light.h" /* W789 CTRL-LIGHT-OVERLAY: Profil + Geraeteklasse */
+#include "ctrl_light_core.h"
 static int g_ms_input_seen; /* W713: Meilenstein input gesetzt */
 
 static uint8_t g_fake_input[512];
@@ -107,7 +109,11 @@ static void prof_ensure(void)
         /* W668 BOT-NEXT: Tasten der Aktion "bot_menu" (Standard Umschalt+F6 wie orig_view Umschalt+F8; leere Zeile = aus) */
         nn = imap_bind_key_combos(&g_prof.bot_menu, nvk, nmod, 4);
         sb_ovl_set_bots_binding(nvk, nmod, nn);
+        /* W756 GRAIN-GIF: Tasten der Aktion "grain_gif" (Standard keine; leere/fehlende Zeile = aus) */
+        nn = imap_bind_key_combos(&g_prof.grain_gif, nvk, nmod, 4);
+        sb_ovl_set_ggif_binding(nvk, nmod, nn);
         loc_rpc_set_profile(&g_prof); /* W457: Tastennamen der Replay-Bedienhilfe */
+        ctl_set_profile(&g_prof); /* W789: Tastennamen der Controller-Lampen-Anzeige */
     }
     {
         /* W283 ORIG-KEY-BIND: Aktion "orig_view" (Standard
@@ -361,6 +367,7 @@ static void sbc_merge(sbc_in_t *s)
     if (!sbc_poll_hold(&u)) {
         return; /* kein Geraet/Fixture: Tastatur pur */
     }
+    ctl_note_sbc(u.buttons); /* W789: zuletzt benutztes Geraet = Original-Controller (nur Klasse) */
     if (g_prof_init && g_prof.has_sbc && sb_vr_active()) {
         /* W560: allein auf vr_recenter belegte Tasten nur bei aktivem VR
          * aus dem Spiel nehmen (der Knopf zentriert dann nur). */
@@ -385,11 +392,11 @@ static void sbc_merge(sbc_in_t *s)
         memset(&in, 0, sizeof in);
         in.cur[0] = s->aiming_x; in.cur[1] = s->aiming_y;
         in.cur[2] = s->sight_x;  in.cur[3] = s->sight_y;
-        in.idle[0] = 0x7F; in.idle[1] = 0x7F; in.idle[2] = 0; in.idle[3] = 0;
+        in.idle[0] = 0x7F; in.idle[1] = 0x7F; in.idle[2] = 0; in.idle[3] = IMAP_SIGHT_Y_REST; /* W754 */
         in.sbc[0] = u.aiming_x; in.sbc[1] = u.aiming_y;
         in.sbc[2] = u.sight_x;  in.sbc[3] = u.sight_y;
         in.sbc_center[0] = 0x80; in.sbc_center[1] = 0x80;
-        in.sbc_center[2] = 0; in.sbc_center[3] = 0;
+        in.sbc_center[2] = 0; in.sbc_center[3] = SBC_SIGHT_Y_REST; /* W749/W754: spielneutral */
         if (g_sbc_mouse_live && g_cfg.mouse_aim) {
             if (!g_cfg.mouse_sight) {
                 in.mouse_src = as->m_aim_src & 3u;
@@ -418,7 +425,7 @@ static void sbc_merge(sbc_in_t *s)
         if (s->sight_x == 0 && u.sight_x != 0) {
             s->sight_x = u.sight_x;
         }
-        if (s->sight_y == 0 && u.sight_y != 0) {
+        if (s->sight_y == IMAP_SIGHT_Y_REST && u.sight_y != SBC_SIGHT_Y_REST) { /* W754: Ruhe beider Seiten */
             s->sight_y = u.sight_y;
         }
     }
@@ -705,7 +712,7 @@ static void w87_toggle_assist(sbc_in_t *s, imap_state_t *ts, unsigned chg)
  * eigenes Menue, Maus nicht per F10 frei), VT online [0x53831C]=1,
  * ESC-Menue zu, kein aktiver Original-Controller. */
 #define W236_PIT_REL (-1)  /* Fadenkreuz-Nick = Arm + Sicht-Nick (gemessen W236_a2) */
-#define W236_PIT_BIAS (-1) /* sight_y = e_y - 1 (Out = ~sight_y) */
+#define W236_PIT_BIAS IMAP_SIGHT_Y_REST /* sight_y = e_y - 1 (Out = ~sight_y), W754: = Ruhe der Profil-Abbildung */
 #define W236_SIGHT_DZ 25   /* Totzone Missions-Mapper |Out| <= 25,6 */
 static void w236_aim_assist(sbc_in_t *s, const imap_state_t *gs)
 {
@@ -1173,6 +1180,7 @@ u32 __stdcall hook_XInputGetState(u32 h, u32 pState)
                            "aktiv), Maustasten an");
                 }
             }
+            ctl_note_snap(&snap); /* W789: zuletzt benutztes Geraet (nur Klasse Pad/Joystick, Vergleich mit dem vorigen Poll) */
             if (chat_blocks_all()) imap_snap_block_ui(&snap); /* W437 (alt): Chatzeile offen -> Spiel ohne Eingabe */
             else if (loc_chat_typing()) imap_snap_block_keys(&snap); /* W558: nur die Tastatur pausiert */
             {
@@ -1224,6 +1232,8 @@ u32 __stdcall hook_XInputGetState(u32 h, u32 pState)
                 if (imap_action_net_hud(&g_prof, &g_prof_st, &snap)) { sb_nhud_toggle(); }
                 /* W668 BOT-NEXT: bot_menu aus Pad/Controller (Flanke) */
                 if (imap_action_bot_menu(&g_prof, &g_prof_st, &snap)) { (void)sb_ovl_request_bots("Belegung"); }
+                /* W756 GRAIN-GIF: grain_gif aus Pad/Controller (Flanke) */
+                if (g_cfg.overlay && imap_action_grain_gif(&g_prof, &g_prof_st, &snap)) { sb_ovl_request_ggif("Belegung"); }
                 /* W290 QUICK-SHOT: quick_shot aus Pad/Controller (Flanke) */
                 if (g_cfg.overlay && imap_action_quick_shot(&g_prof, &g_prof_st, &snap)) {
                     sb_ovl_request_qshot("Belegung");

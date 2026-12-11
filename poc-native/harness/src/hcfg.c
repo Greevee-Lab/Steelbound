@@ -49,6 +49,7 @@ static const hcfg_key_t g_cfg_keys[] = {
     HK_B("aa_a2c", aa_a2c, 1),
     HK_I("aa_ab", aa_ab, 0),
     HK_I("aa_bbsync", aa_bbsync, 1),
+    HK_B("aa_centroid", aa_centroid, 1), /* FIX(W779) */
     HK_I("aa_diag", aa_diag, 0),
     HK_I("aim_diag", aim_diag, 0),
     HK_RET("aim_turn_gain"),
@@ -174,6 +175,9 @@ static const hcfg_key_t g_cfg_keys[] = {
     HK_I("contig_reuse", contig_reuse, 1),
     HK_I("contig_reuse_ms", contig_reuse_ms, 2000),
     HK_B("ctrl_despike", ctrl_despike, 1),
+    HK_B("ctrl_light_overlay", ctrl_light_overlay, 0), /* W789 CTRL-LIGHT-OVERLAY (#244): Controller-Lampe + belegte Taste unten mittig */
+    HK_I("ctrl_light_test", ctrl_light_test, 0), /* W789 TEST: 1 Log + Bilder, 2 + Probelampen */
+    HK_C("ctrl_light_test_dev", ctrl_light_test_dev, 0, 4, 0), /* W789 TEST: Geraeteklasse erzwingen */
     HK_I("ctx_lock", ctx_lock, 1),
     HK_I("ctx_wait_diag", ctx_wait_diag, 0),
     HK_I("d3d_debug", d3d_debug, 0),
@@ -299,7 +303,11 @@ static const hcfg_key_t g_cfg_keys[] = {
     HK_I("interp_bsets_nod", interp_bsets_nod, 1),
     HK_B("interp_clerp", interp_clerp, 1),
     HK_T("interp_ddfile", interp_ddfile, NULL),
+    HK_C("interp_ddop", interp_ddop, 0, 65536, 0),
+    HK_C("interp_ddreg", interp_ddreg, -1, 65535, -1),
     HK_I("interp_ddrel", interp_ddrel, 0),
+    HK_C("interp_ddsteps", interp_ddsteps, 0, 32, 0),
+    HK_C("interp_ddtgt", interp_ddtgt, -2, 63, -1),
     HK_I("interp_diag", interp_diag, 0),
     HK_I("interp_eyediag", interp_eyediag, 0),
     HK_I("interp_eyefix", interp_eyefix, 1),
@@ -316,11 +324,12 @@ static const hcfg_key_t g_cfg_keys[] = {
     HK_I("interp_shots", interp_shots, 0),
     HK_I("interp_shots_mrel", interp_shots_mrel, 0),
     HK_I("interp_shots_sdelay", interp_shots_sdelay, 45),
-    HK_I("interp_vb_kv", interp_vb_kv, 1536),
+    HK_I("interp_vb_kv", interp_vb_kv, 0), /* W746: 0 = IP_VERTS_INIT (512 K), waechst nach Bedarf */
     HK_I("interp_verify", interp_verify, 0),
     HK_I("ip_cb_ring", ip_cb_ring, 1),
     HK_I("ip_gdiag", ip_gdiag, 0),
     HK_I("ip_match_compact", ip_match_compact, 1),
+    HK_I("ip_va_floor_mb", ip_va_floor_mb, 768), /* W746: Tick-Puffer nur mit so viel freiem Adressraum danach */
     HK_I("ip_vb_gpu", ip_vb_gpu, 3),
     HK_I("iso_selftest", iso_selftest, 0),
     HK_B("keep_display_on", keep_display_on, 1),
@@ -345,6 +354,7 @@ static const hcfg_key_t g_cfg_keys[] = {
     HK_RET("loc_audio_fpos"),
     HK_I("loc_audio_loopcount", loc_audio_loopcount, 1),
     HK_B("loc_auto_host", loc_auto_host, 0),
+    HK_I("loc_avail_test", loc_avail_test, 0), /* W790 TEST */
     HK_I("loc_bbtex", loc_bbtex, 1),
     HK_I("loc_bloom_diag", loc_bloom_diag, 0),
     HK_C("loc_bloom_fast", loc_bloom_fast, 0, 16, 4),
@@ -360,19 +370,28 @@ static const hcfg_key_t g_cfg_keys[] = {
     HK_I("loc_bot_spike_view", loc_bots_view, 0),
     HK_RET("loc_bot_spike_vt"),
     HK_B("loc_bots", loc_bots, 0),
+    HK_X("loc_bots_ab_fields", loc_bots_ab_fields, 0),
     HK_X("loc_bots_ab_off", loc_bots_ab_off, 0),
     HK_X("loc_bots_ab_on", loc_bots_ab_on, 0),
+    HK_I("loc_bots_ab_prof", loc_bots_ab_prof, -1),
     HK_I("loc_bots_ab_side", loc_bots_ab_side, 1),
+    HK_I("loc_bots_ab_wpos", loc_bots_ab_wpos, -1),
     HK_I("loc_bots_allies", loc_bots_allies, 0),
     HK_I("loc_bots_climb_pct", loc_bots_climb_pct, 0),
+    HK_S("loc_bots_comm_test", loc_bots_comm_test, NULL), /* W731 TEST */
     HK_I("loc_bots_diag", loc_bots_diag, 0),
     HK_I("loc_bots_dodgeprobe", loc_bots_dodgeprobe, 0),
     HK_I("loc_bots_enemies", loc_bots_enemies, 3),
     HK_I("loc_bots_ford_cm", loc_bots_ford_cm, 0),
     HK_I("loc_bots_gearprobe", loc_bots_gearprobe, 0),
+    HK_B("loc_bots_human_lock", loc_bots_human_lock, 1),
     HK_I("loc_bots_human_m", loc_bots_human_m, 180),
+    HK_I("loc_bots_mirror", loc_bots_mirror, 0),
     HK_B("loc_bots_name", loc_bots_name, 1),
+    HK_I("loc_bots_nolock", loc_bots_nolock, 0),
     HK_I("loc_bots_player", loc_bots_player, 0),
+    HK_I("loc_bots_power_side0", loc_bots_power_side0, -1),
+    HK_I("loc_bots_power_side1", loc_bots_power_side1, -1),
     HK_S("loc_bots_probe", loc_bots_probe, NULL),
     HK_I("loc_bots_projdiag", loc_bots_projdiag, 0),
     HK_S("loc_bots_roster", loc_bots_roster, NULL),
@@ -403,8 +422,10 @@ static const hcfg_key_t g_cfg_keys[] = {
     HK_B("loc_chat_mission_team", loc_chat_mission_team, 1),
     HK_T("loc_chat_test", loc_chat_test, NULL),
     HK_I("loc_clip_diag", loc_clip_diag, 0),
+    HK_B("loc_comm_team_guard", loc_comm_team_guard, 1),
     HK_I("loc_crash_test", loc_crash_test, 0),
     HK_I("loc_crash_test_mode", loc_crash_test_mode, 0),
+    HK_B("loc_cull", loc_cull, 1),
     HK_B("loc_dash_relaunch", loc_dash_relaunch, 1),
     HK_I("loc_dbg_skip", loc_dbg_skip, 0),
     HK_X("loc_dbg_xp", loc_dbg_xp, 0),
@@ -482,9 +503,11 @@ static const hcfg_key_t g_cfg_keys[] = {
     HK_I("loc_net_diag", loc_net_diag, 0),
     HK_I("loc_net_leave_reset", loc_net_leave_reset, 1),
     HK_I("loc_net_nodelay", loc_net_nodelay, 1),
+    HK_B("loc_net_pairs", loc_net_pairs, 1), /* W788 */
     HK_B("loc_net_panel", loc_net_panel, 1),
     HK_I("loc_net_panel_test", loc_net_panel_test, 0),
     HK_S("loc_net_peers", loc_net_peers, "auto"),
+    HK_I("loc_net_pilots_test", loc_net_pilots_test, 0), /* W788 TEST */
     HK_I("loc_net_port", loc_net_port, 1000),
     HK_I("loc_net_rtt", loc_net_rtt, 10),
     HK_B("loc_net_warn", loc_net_warn, 1), /* W726 */
@@ -500,6 +523,7 @@ static const hcfg_key_t g_cfg_keys[] = {
     HK_I("loc_pace_diag", loc_pace_diag, 0),
     HK_I("loc_pad_keys", loc_pad_keys, 1),
     HK_I("loc_pd_spec", loc_pd_spec, 1),
+    HK_I("loc_proj_diag", loc_proj_diag, 0),
     HK_I("loc_psdump", loc_psdump, 0),
     HK_B("loc_punch_legacy", loc_punch_legacy, 0),
     HK_I("loc_raindiag", loc_raindiag, 0),
@@ -601,6 +625,8 @@ static const hcfg_key_t g_cfg_keys[] = {
     HK_I("loc_wma", loc_wma, 1),
     HK_I("loc_wma_demo", loc_wma_demo, 0),
     HK_I("loc_wma_fail_test", loc_wma_fail_test, 0),
+    HK_C("loc_wsel_diag", loc_wsel_diag, 0, 2, 0),
+    HK_B("loc_wsel_guard", loc_wsel_guard, 1),
     HK_I("loc_xact_rpc", loc_xact_rpc, 1),
     HK_I("loc_xb_prio", loc_xb_prio, 1),
     HK_C("loc_xnaddr_wait_ms", loc_xnaddr_wait_ms, 0, 15000, 6000),
@@ -647,6 +673,8 @@ static const hcfg_key_t g_cfg_keys[] = {
     HK_I("movie_skip_delay", movie_skip_delay, 0),
     HK_I("net_hud", net_hud, 0),
     HK_I("net_hud_pos", net_hud_pos, 1),
+    HK_C("notify_level", notify_level, 0, 2, 2), /* W787 NOTIFY (#226): 0 aus, 1 nur Warnungen/Probleme, 2 alle */
+    HK_I("notify_test", notify_test, 0), /* W787 TEST */
     HK_I("ntsc_u", ntsc_u, 1),
     HK_I("nullcall_diag", nullcall_diag, 1),
     HK_I("orig_hint", orig_hint, 0),
@@ -1187,6 +1215,16 @@ static int set_key_special(const char *k, const char *v)
     }
     if (strcmp(k, "net_report") == 0) {
         g_cfg.net_report = atoi(v) == 1 ? 1 : 0;
+        return 1;
+    }
+    if (strcmp(k, "perf_report") == 0) { /* W768 */
+        int n = atoi(v); /* 0 aus, 1 sammeln (Vorschau im Launcher fehlt: nicht senden), 2 sammeln und senden */
+        g_cfg.perf_report = n == 1 || n == 2 ? n : 0;
+        return 1;
+    }
+    if (strcmp(k, "perf_lboot") == 0) { /* W768: ms, 0..600000 */
+        int n = atoi(v);
+        g_cfg.perf_lboot = n < 0 ? 0 : n > 600000 ? 600000 : n;
         return 1;
     }
     if (strcmp(k, "loc_stall_hold") == 0) {

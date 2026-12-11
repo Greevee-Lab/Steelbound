@@ -664,9 +664,9 @@ static void on_command_inner(int id, int code);
 #define LSET_ABOUT_Y (CY0 + LSET_NET_H + 12)
 #define LSET_LANG_H 130
 #define LSET_BG_Y (LSET_LANG_Y + LSET_LANG_H + 12)
-#define LSET_BG_H 76
+#define LSET_BG_H 108 /* W792: + Zeile "Seasonal theme" unter Background image (vorher 76) */
 #define LSET_TOOLS_Y (LSET_BG_Y + LSET_BG_H + 12)
-#define LSET_TOOLS_H 116
+#define LSET_TOOLS_H 108 /* W792: 116 -> 108 (Knopf +74 -> +72); Datenordner-Karte 146 -> 122 (Inhalt bis +108) */
 #define LSET_DATA_Y (LSET_TOOLS_Y + LSET_TOOLS_H + 12)
 #define LSET_RADIO_Y(i) (CY0 + 62 + (i) * 66)
 static const char *const kNetmTitle[NETM_N] = { "gui.netm_steel", "gui.netm_ver", "gui.netm_off" };
@@ -1373,9 +1373,13 @@ void lset_build(HWND w)
         mk(w, K_BTN, ID_NETQ0 + i, P_PLAY, UPD_X + 18 + i * ((UPD_W - 36 + 8) / 3), UPD_Y + 96,
            (UPD_W - 36 + 8) / 3 - 8, 28, LT(kNetqBtn[i]), 0);
     }
-    mk(w, K_BTN, ID_LSET_TOOLS, P_LSET, COL2 + 18, LSET_TOOLS_Y + 74, 190, 28, LT("gui.lset_tools_open"), 0);
+    mk(w, K_BTN, ID_LSET_TOOLS, P_LSET, COL2 + 18, LSET_TOOLS_Y + 72, 190, 28, LT("gui.lset_tools_open"), 0);
+    /* W792 LAUNCHER-XMAS: Karte Launcher, zweite Zeile unter "Background image" */
+    mk(w, K_TOGGLE, ID_XMAS, P_LSET, COL2 + 18, LSET_BG_Y + 72, COLW - 36, 28, LT("gui.xmas"), 0);
+    ui_set_checked(ID_XMAS, g_xmas_on);
     mk(w, K_BTN, ID_LSET_DATA, P_LSET, COL2 + COLW - 18 - 112, LSET_DATA_Y + 40, 112, 26, LT("gui.adv_open_folder"),
        0);
+    prq_build_lset(w, COL2, LSET_DATA_Y, COLW); /* W768: Schalter + Vorschau Leistungsberichte (Karte Datenordner) */
     mk(w, K_BTN, ID_LSET_RELPAGE, P_LSET, CX0 + 18, CY0 + LSET_NET_H - 42, 150, 28,
        LT("gui.upd_open"), 0);
     nrq_build(w); /* W496 */
@@ -1393,6 +1397,7 @@ void lset_relabel(void)
     }
     if (ctl(ID_LSET_OPEN)) ui_settext(ctl(ID_LSET_OPEN), LT("gui.lset_title"));
     if (ctl(ID_LSET_TOOLS)) ui_settext(ctl(ID_LSET_TOOLS), LT("gui.lset_tools_open"));
+    if (ctl(ID_XMAS)) ui_settext(ctl(ID_XMAS), LT("gui.xmas")); /* W792 */
     if (ctl(ID_LSET_DATA)) ui_settext(ctl(ID_LSET_DATA), LT("gui.adv_open_folder"));
     if (ctl(ID_LSET_RELPAGE)) ui_settext(ctl(ID_LSET_RELPAGE), LT("gui.upd_open"));
     nrq_relabel(); /* W496 */
@@ -1407,7 +1412,7 @@ int lset_visible(int id, int page)
     if (id == ID_LSET_OPEN) {
         return 1;
     }
-    if ((id >= ID_NETM0 && id < ID_NETM0 + NETM_N) || id == ID_LSET_DATA || id == ID_BG || id == ID_LANG ||
+    if ((id >= ID_NETM0 && id < ID_NETM0 + NETM_N) || id == ID_LSET_DATA || id == ID_BG || id == ID_XMAS || id == ID_LANG ||
         id == ID_LANG_LBL) {
         return page == P_LSET;
     }
@@ -1691,6 +1696,12 @@ static void on_command_inner(int id, int code)
     case ID_UPD_OPEN:
         upd_open_page();
         break;
+    case ID_XMAS: /* W792: saisonales Design, sofort in launcher_ui.cfg und sofort sichtbar */
+        ui_set_checked(ID_XMAS, !g_xmas_on);
+        xmas_set(!g_xmas_on);
+        ui_cfg_save_bg(g_client_dir, g_bg_on);
+        set_status_k(LT(g_xmas_on ? "gui.xmas_on" : "gui.xmas_off"), 0);
+        break;
     case ID_BG:
         g_bg_on = !g_bg_on;
         ui_set_checked(ID_BG, g_bg_on);
@@ -1752,6 +1763,13 @@ static void on_command_inner(int id, int code)
             set_status(LT("gui.ovlscheme_status"));
             redraw_all(); /* W573: Vorschau */
         }
+        break;
+    case ID_NOTIFY: /* W787 NOTIFY: Benachrichtigungen (wirkt beim naechsten Start; im Spiel ESC > General sofort) */
+        if (code == CBN_SELCHANGE && !g_updating) set_status(LT("gui.notify_status"));
+        break;
+    case ID_CTRLLIGHT: /* W789 CTRL-LIGHT-OVERLAY: Schalter (wirkt beim naechsten Start; im Spiel ESC > General sofort) */
+        ui_set_checked(ID_CTRLLIGHT, !ui_checked(ID_CTRLLIGHT));
+        set_status(LT("gui.ctrllight_status"));
         break;
     case ID_PH_VIEW: /* W445: Reichweite eigene VT-Teile folgt der Ansicht (nur Cinematic) */
         if (code == CBN_SELCHANGE && !g_updating) {
@@ -2265,6 +2283,9 @@ static void on_command_inner(int id, int code)
         }
         break;
     case ID_CTRL_SBCCHK:
+        if (lx_under_wine()) {
+            joy_card_scan(); /* W748: xpad-Gamepad mit VID/PID des Original-Controllers? */
+        }
         update_sbc_status();
         set_status(LT("gui.msg_sbc"));
         break;
@@ -2274,8 +2295,12 @@ static void on_command_inner(int id, int code)
     case ID_CTRL_BROWSER: /* W179 KEYS-HTML */
         keyshtml_open();
         break;
-    case ID_CTRL_ZADIG: /* W185 ZADIG-HELP */
-        zadig_open();
+    case ID_CTRL_ZADIG: /* W185 ZADIG-HELP; W755: unter Wine/Proton der Einrichtungsassistent */
+        if (lx_under_wine()) {
+            lxw_open();
+        } else {
+            zadig_open();
+        }
         break;
     case ID_PK_LIST: /* W148 PACK-LAUNCHER, W172: Detail rechts folgt */
         if (code == LBN_SELCHANGE) {
@@ -2681,12 +2706,9 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         HDC dc;
         ui_batch_paint(); /* W641: gesammeltes Neuzeichnen - erst den aktuellen Stand zusammensetzen */
         dc = BeginPaint(h, &ps);
-        if (g_bb.dc) {
-            GdiFlush();
-            BitBlt(dc, ps.rcPaint.left, ps.rcPaint.top,
-                   ps.rcPaint.right - ps.rcPaint.left,
-                   ps.rcPaint.bottom - ps.rcPaint.top, g_bb.dc,
-                   ps.rcPaint.left, ps.rcPaint.top, SRCCOPY);
+        if (g_bb.dc) { /* W792: ueber xmas_blit (ohne Skin genau das bisherige BitBlt) */
+            xmas_blit(dc, ps.rcPaint.left, ps.rcPaint.top, ps.rcPaint.right - ps.rcPaint.left,
+                      ps.rcPaint.bottom - ps.rcPaint.top);
         }
         EndPaint(h, &ps);
         return 0;
@@ -2694,8 +2716,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_PRINTCLIENT:
         ui_batch_paint(); /* W641 */
         if (g_bb.dc) {
-            GdiFlush();
-            BitBlt((HDC)wp, 0, 0, g_bb.w, g_bb.h, g_bb.dc, 0, 0, SRCCOPY);
+            xmas_blit((HDC)wp, 0, 0, g_bb.w, g_bb.h); /* W792 */
         }
         return 0;
     case WM_DRAWITEM: {
@@ -2747,6 +2768,9 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         if (motion_timer(wp)) { /* W665: Takt der Animationen */
             return 0;
         }
+        if (xmas_timer(wp)) { /* W792: Schnee/Lichterkette */
+            return 0;
+        }
         if (wp == 1 && g_page == P_CTRL && update_pad_status()) {
             redraw_rect(CX0, CY0 + 392, COLW, 104);
         }
@@ -2789,6 +2813,12 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         free(j);
         return 0;
     }
+    case WM_APP_NRQ: /* W757 REPORT-FLUSH: Ergebnis des Berichts-Versands */
+        nrq_flush_msg(lp);
+        return 0;
+    case WM_APP_PRQ: /* W768: Vorschau vor dem ersten Senden der Leistungsberichte */
+        prq_gate_msg();
+        return 0;
     case WM_APP_GB: /* W650 PACK-MGR: Ergebnis eines GameBanana-Auftrags / Fortschritt */
         gbc_msg(wp, lp);
         return 0;
@@ -2873,6 +2903,9 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (g_nrq_open && g_o.shot == 0) {
             nrq_dismiss(); /* W496: Fenster zu ohne Antwort = Nein, naechster Start fragt hoechstens noch einmal */
+        }
+        if (g_prq_open && g_o.shot == 0) {
+            prq_dismiss(); /* W768: ebenso fuer die Frage Leistungsberichte */
         }
         PostQuitMessage(0);
         return 0;
@@ -3479,6 +3512,22 @@ void ctrl040_reset(void)
     _snprintf_s(g_ctrl040_msg, sizeof g_ctrl040_msg, _TRUNCATE, LT("gui.ctrl_reset_040"), names);
 }
 
+/* W217 FIRST-RUN: Arbeitsflaeche in 96-dpi-Einheiten (Fenster nur, wenn es passt; der Client zeichnet im Fenstermodus
+ * DPI-unbewusst). W745: --sim-work WxH (Pixel) stellt eine andere nach (Selbsttest, z. B. CI-Runner 1024x728). */
+void firstrun_work_area(int *ww, int *wh)
+{
+    RECT wa;
+    int d = g_dpi >= 96 ? g_dpi : 96;
+    *ww = *wh = 0;
+    if (g_o.sim_work_w > 0 && g_o.sim_work_h > 0) {
+        SetRect(&wa, 0, 0, g_o.sim_work_w, g_o.sim_work_h);
+    } else if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0)) {
+        return;
+    }
+    *ww = (wa.right - wa.left) * 96 / d;
+    *wh = (wa.bottom - wa.top) * 96 / d;
+}
+
 static void gui_fill(void)
 {
     char note[256] = { 0 };
@@ -3491,12 +3540,8 @@ static void gui_fill(void)
         /* W217 FIRST-RUN: Sprache nach Windows (ausser --lang), Fenster nur,
          * wenn es auf den Monitor passt (sonst randlos). Der Client zeichnet
          * im Fenstermodus DPI-unbewusst -> Arbeitsflaeche in 96-dpi-Einheiten. */
-        RECT wa;
-        int ww = 0, wh = 0, d = g_dpi >= 96 ? g_dpi : 96;
-        if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0)) {
-            ww = (wa.right - wa.left) * 96 / d;
-            wh = (wa.bottom - wa.top) * 96 / d;
-        }
+        int ww, wh;
+        firstrun_work_area(&ww, &wh);
         if (app_firstrun_defaults(&g_s, g_o.lang[0] ? 0u : (unsigned)GetUserDefaultUILanguage(),
                                   ww, wh) & 1) {
             sb_lang_set(g_s.lang);
@@ -3573,6 +3618,7 @@ void gui_teardown(void)
         DestroyWindow(g_hwnd);
         g_hwnd = NULL;
     }
+    xmas_free(); /* W792 (Takt gehoert zum Fenster) */
     g_ui_n = 0;
     g_tip = NULL; /* W172: gehoert zum Fenster (mit zerstoert) */
     g_undo_on = 0; /* W171: Rueckgaengig gehoert zum Fenster */
@@ -3897,7 +3943,10 @@ int gui_main(const char *client_override, const gui_opts_t *o)
     g_diag_open = ui_cfg_load_key(g_client_dir, "diag_open", 0); /* W171 */
     g_log_window = ui_cfg_load_key(g_client_dir, "log_window", 0); /* W639: Standard ohne Konsolenfenster */
     g_start_sound = ui_cfg_load_key(g_client_dir, "start_sound", 1) ? 1 : 0; /* W648: Startsound, Standard an */
+    g_lx_autostart = ui_cfg_load_key(g_client_dir, "lx_bridge_start", 0) ? 1 : 0; /* W755: Bridge mitstarten, Standard aus */
     g_motion_on = ui_cfg_load_key(g_client_dir, "animations", 1) ? 1 : 0; /* W665: Animationen (auch Start), Standard an */
+    g_xmas_on = ui_cfg_load_key(g_client_dir, "seasonal", 1) ? 1 : 0; /* W792: saisonales Design, Standard an */
+    xmas_init(); /* W792: Zeitraum einmal beim Start */
     g_app_show_console = g_log_window;
     g_alpha_tools = ui_cfg_load_tools(g_client_dir); /* W272, W301: test_tools, Rueckfall alpha_tools */
     g_loctp_mode_cfg = ui_cfg_load_key(g_client_dir, "loctp_mode", -1); /* W351 */
@@ -3911,6 +3960,7 @@ int gui_main(const char *client_override, const gui_opts_t *o)
                   MB_ICONERROR | MB_OK);
         return 1;
     }
+    lxs_autostart(); /* W755: Option "Start the SBC bridge with Steelbound" (nur reines Wine, nie in Tests/Shots) */
 #if SB_LAUNCHER_SELFTEST
     QueryPerformanceCounter(&pt[1]);
 #endif
@@ -4202,6 +4252,7 @@ int gui_main(const char *client_override, const gui_opts_t *o)
         RedrawWindow(g_hwnd, NULL, NULL, RDW_UPDATENOW | RDW_ALLCHILDREN); /* Intro sofort, keine Oberflaeche davor */
     }
     SetFocus(ctl(ID_START_BIG));
+    prq_note_boot(); /* W768: Launcher-Start bis Fenster (nur fuer den Leistungsbericht, nur mit Zustimmung gesendet) */
     nrq_eval(); /* W496: einmaliger Dialog (Fokus auf "Yes", nur im eigenen Fenster) */
     SetTimer(g_hwnd, 1, 100, NULL); /* Gamepad-Live-Anzeige (10 Hz) */
     if (lupd_auto_check(g_upd_ver, g_upd_cfg)) {
@@ -4209,7 +4260,10 @@ int gui_main(const char *client_override, const gui_opts_t *o)
     }
     g_snp_live = 1; /* W403: ab hier echter Fensterbetrieb (Shots/Selbsttest kommen nie hierher) */
     snp_kick();
+    nrq_flush_kick(); /* W757: vorgemerkte Berichte (auch aus LAN-Spielen) ueber den Konto-Dienst */
+    prq_gate_eval(); /* W768: Leistungsberichte liegen, Vorschau fehlt -> Vorschau zeigen, bevor etwas gesendet wird */
     SetTimer(g_hwnd, SNP_TIMER, SNP_FAST_MS, NULL); /* Takt; Abstand je Sichtbarkeit in snp_tick */
+    xmas_sync_timer(); /* W792: Takt des Weihnachts-Skins (nur im Zeitraum, Schalter an) */
     /* W535 AVVT: Strg+Tab / Strg+Umschalt+Tab (Seite vor/zurueck) und Strg+Z (W171 Muster C) per
      * Tastenkuerzel-Tabelle (TranslateAccelerator, fenstergebunden) statt eigener GetKeyState-Abfrage. */
     g_kbacc = kbacc_create();
@@ -4226,6 +4280,15 @@ int gui_main(const char *client_override, const gui_opts_t *o)
         }
         if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE && g_nrq_open) {
             nrq_dismiss(); /* W496: Esc = Nein (fuer jetzt) */
+            continue;
+        }
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE && g_prq_open) {
+            prq_dismiss(); /* W768: Esc = Nein (fuer jetzt) */
+            continue;
+        }
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN && g_prq_open) {
+            uictl_t *u = ui_by_hwnd(GetFocus());
+            on_command(u && u->id == ID_PRQ_NO ? ID_PRQ_NO : ID_PRQ_YES, BN_CLICKED); /* W768: Standard = Ja */
             continue;
         }
         if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN && g_nrq_open) {

@@ -2257,7 +2257,7 @@ static void w305_run(w305_sim_t *s, unsigned dur_ms)
 static int w305_is_neutral(const sbc_state_t *c, uint16_t tog, uint8_t tuner)
 {
     return c->aiming_x == 0x80 && c->aiming_y == 0x80 && c->rot_lever == 0 &&
-           c->sight_x == 0 && c->sight_y == 0 && c->pedal_l == 0 &&
+           c->sight_x == 0 && c->sight_y == SBC_SIGHT_Y_REST && c->pedal_l == 0 && /* W749: Sicht Y spielneutral */
            c->pedal_m == 0 && c->pedal_r == 0 && c->buttons[0] == 0 &&
            c->buttons[1] == 0 && c->buttons[2] == tog && c->gear == 0 &&
            c->tuner == tuner;

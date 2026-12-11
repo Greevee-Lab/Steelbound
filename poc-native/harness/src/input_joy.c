@@ -640,15 +640,21 @@ static void ijoy_w2u8(const WCHAR *w, char *out, int cap)
 typedef struct {
     DIDEVICEINSTANCEW inst[IJOY_MAX_DEV];
     int n;
+    int sbc_seen; /* W748: Original-Controller als Joystick gemeldet */
 } ijoy_enum_t;
+
+static volatile LONG g_ijoy_sbc_seen; /* W748: Ergebnis der letzten echten Aufzaehlung */
 
 static BOOL CALLBACK ijoy_enum_cb(LPCDIDEVICEINSTANCEW di, LPVOID ctx)
 {
     ijoy_enum_t *e = (ijoy_enum_t *)ctx;
     DWORD vidpid = di->guidProduct.Data1;
-    /* Original-Controller (VID 0x0A7B PID 0xD000) nie doppelt erfassen. */
-    if (LOWORD(vidpid) == 0x0A7B && HIWORD(vidpid) == 0xD000)
+    /* Original-Controller (VID 0x0A7B PID 0xD000) nie doppelt erfassen. W748: aber merken - unter Wine meldet
+     * der Linux-Treiber xpad ihn als Gamepad, solange die SBC-Bridge ihn nicht uebernommen hat. */
+    if (LOWORD(vidpid) == 0x0A7B && HIWORD(vidpid) == 0xD000) {
+        e->sbc_seen = 1;
         return DIENUM_CONTINUE;
+    }
     if (e->n < IJOY_MAX_DEV) e->inst[e->n++] = *di;
     return DIENUM_CONTINUE;
 }
@@ -1093,6 +1099,7 @@ int ijoy_scan(void)
     } else {
         IDirectInput8_EnumDevices(g_di, DI8DEVCLASS_GAMECTRL, ijoy_enum_cb, e,
                                   DIEDFL_ATTACHEDONLY);
+        InterlockedExchange(&g_ijoy_sbc_seen, e->sbc_seen);
     }
     for (i = 0; i < e->n && nn < IJOY_MAX_DEV; i++) {
         int kept = 0;
@@ -1135,6 +1142,8 @@ int ijoy_scan(void)
 }
 
 int ijoy_count(void) { return g_ndev; }
+
+int ijoy_sbc_seen(void) { return (int)InterlockedCompareExchange(&g_ijoy_sbc_seen, 0, 0); }
 
 const ijoy_info_t *ijoy_info(int i)
 {

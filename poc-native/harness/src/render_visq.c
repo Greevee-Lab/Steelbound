@@ -260,7 +260,9 @@ void sb_visq_draw_note(void) { if (g_vq_cur) { g_vq_ndraw++; } }
  * (Sonne FUN_0001D8F0, Flares FUN_0001B900/0001BA10) laufen als P2-Pixel ins
  * Welt-RT (rhw=1); dafuer war der Tiefentest bisher immer aus ("RHW: kein
  * Depth-Test") -> verdeckte Lichter zaehlten als sichtbar. Die NV2A testet
- * auch Bildschirm-Vertices gegen den Z-Puffer (ZENABLE/ZFUNC des Spiels). */
+ * auch Bildschirm-Vertices gegen den Z-Puffer (ZENABLE/ZFUNC des Spiels).
+ * W758 LOC-SUN-OCCLUSION (#232): gilt fuer jede Primitive - LoC misst die Sonne mit einem Faecher
+ * (FUN_00036AB0/00036D10), der bis W758 ohne Tiefentest auch hinter Gebaeuden zaehlte (render_visqz.h). */
 int sb_visq_ztest(void)
 {
     extern unsigned m3d_zenable;
@@ -270,7 +272,7 @@ int sb_visq_ztest(void)
  * Objekt-Occlusion-Vorpass FUN_00025790) -> dort gilt allein vis_ztest. */
 int sb_visq_in_test(void) { return g_vq_cur != NULL; }
 
-/* FIX(SB-SUN-WHITEOUT,W477) vis_zfar (render_visqz.h): vortransformierter Punkt im
+/* FIX(SB-SUN-WHITEOUT,W477) vis_zfar (render_visqz.h): vortransformierter Punkt (W758: jeder Draw) im
  * Sichtbarkeitstest mit Tiefentest, alle z > 1 -> 1 = Draw auslassen (Ergebnis 0 wie NV2A,
  * unabhaengig davon, ob der Treiber z clippt oder klemmt). vis_zfar=2 (TEST): z auf 1,0
  * klemmen = AMD-Verhalten nachstellen, Draw bleibt. Vor dem Hochladen aufrufen (v wird bei 2
@@ -297,7 +299,8 @@ int sb_visq_zfar(im_vertex_t *v, unsigned n, int rhw, unsigned prim)
     unsigned i, on = 0;
     D3D11_VIEWPORT vp;
     UINT nvp = 1;
-    if (!g_cfg.vis_zfar || !rhw || prim != 1u || !v || !n || !sb_visq_ztest()) { return 0; }
+    (void)prim; /* W758: jede Primitive (LoC-Sonne = Faecher), wie der Tiefentest in render_im.c (sb_visqz_game_depth) */
+    if (!g_cfg.vis_zfar || !rhw || !v || !n || !sb_visq_ztest()) { return 0; }
     if (!sb_visqz_behind_far(&v[0].pos[2], (unsigned)(sizeof *v / sizeof(float)), n, fx_nv(0x354u, 0x201u))) { return 0; }
     g_vqz_n++;
     memset(&vp, 0, sizeof vp);
@@ -327,7 +330,10 @@ void sb_visq_draw_diag(const im_vertex_t *v, unsigned n, int rhw, unsigned prim,
 {
     extern unsigned rs_dmask, rs_cmask;
     D3D11_VIEWPORT vp; UINT nvp = 1;
-    if (!g_vq_cur || !v || !n || prim != 1u) { return; } /* nur Punkte (Sonne, Flares); Zeile bei End */
+    float zmin = 1e30f, zmax = -1e30f;
+    unsigned i;
+    if (!g_vq_cur || !v || !n) { return; } /* Sonne/Flares (SB: Punkte, W758 LoC: Faecher); Zeile bei End */
+    for (i = 0; i < n; i++) { if (v[i].pos[2] < zmin) { zmin = v[i].pos[2]; } if (v[i].pos[2] > zmax) { zmax = v[i].pos[2]; } }
     memset(&vp, 0, sizeof vp);
     if (g_ctx) { ID3D11DeviceContext_RSGetViewports(g_ctx, &nvp, &vp); }
     g_vq_onscr = v[0].pos[0] >= vp.TopLeftX && v[0].pos[0] < vp.TopLeftX + vp.Width &&
@@ -341,8 +347,8 @@ void sb_visq_draw_diag(const im_vertex_t *v, unsigned n, int rhw, unsigned prim,
            fx_nv(0x300u, 0u), fx_nv(0x33Cu, 0x207u), fx_nv(0x340u, 0u));
     {
         size_t l = strlen(g_vq_dd);
-        _snprintf_s(g_vq_dd + l, sizeof g_vq_dd - l, _TRUNCATE, " vs=0x%X em=%d rowe=%d raw=(%.2f %.2f %.2f %.2f) m0=(%.3f %.3f %.3f %.3f) m3=(%.3f %.3f %.3f %.3f)",
-                  g_vqd_vs, g_vqd_em, g_vqd_rowe, g_vqd_raw[0], g_vqd_raw[1], g_vqd_raw[2], g_vqd_raw[3],
+        _snprintf_s(g_vq_dd + l, sizeof g_vq_dd - l, _TRUNCATE, " z=%.6f..%.6f vs=0x%X em=%d rowe=%d raw=(%.2f %.2f %.2f %.2f) m0=(%.3f %.3f %.3f %.3f) m3=(%.3f %.3f %.3f %.3f)",
+                  zmin, zmax, g_vqd_vs, g_vqd_em, g_vqd_rowe, g_vqd_raw[0], g_vqd_raw[1], g_vqd_raw[2], g_vqd_raw[3],
                   g_vqd_mat[0][0], g_vqd_mat[0][1], g_vqd_mat[0][2], g_vqd_mat[0][3],
                   g_vqd_mat[3][0], g_vqd_mat[3][1], g_vqd_mat[3][2], g_vqd_mat[3][3]);
     }
@@ -592,13 +598,23 @@ done:
         float fl[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
         /* W337: + Sonnen-Elevation/-Azimut (FUN_0001D8F0) */
         static const unsigned ad[8] = { 0x356D58u, 0x351684u, 0x357DCCu, 0x357DD0u, 0x311590u, 0x31158Cu, 0x352110u, 0x352168u };
+        /* W765 (LoC, FUN_00039B30/FUN_0003A840): Blendung Hauptpass [0x306B40] / Lock-On [0x306840], Umgebungslicht
+         * Hauptpass [0x3038A0] (VS c145) / Lock-On [0x30603C], Sonnenrichtung [0x306B6C]/[0x307108] */
+        static const unsigned adl[8] = { 0x306B40u, 0x306840u, 0x3038A0u, 0x3038A4u, 0x30603Cu, 0x306040u, 0x306B6Cu, 0x307108u };
         unsigned q;
-        for (q = 0; q < 8u; q++) { __try { fl[q] = *(volatile float *)(uintptr_t)SBA(ad[q]); } __except (EXCEPTION_EXECUTE_HANDLER) {} }
+        for (q = 0; q < 8u; q++) {
+            __try { fl[q] = *(volatile float *)(uintptr_t)(g_sba_loc ? adl[q] : SBA(ad[q])); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
         /* W511: jedes Bild mit Treffer oder Blendung > 0 (gedeckelt), sonst wie bisher */
         if (nsun[s] < 120u || g_present_no - lastf[s] >= 300u || ((*out || fl[0] > 0.0f || fl[1] > 0.0f) && nhot++ < 4000u)) {
             nsun[s]++; lastf[s] = g_present_no;
-            HLOG_W("VISQ sun f=%u idx=0x%X n=%u blend356D58=%.4f blend351684=%.4f pos357DCC=(%.4f,%.4f) a311590=%.4f b31158C=%.4f elev=%.4f azim=%.4f",
-                   g_present_no, index, *out, fl[0], fl[1], fl[2], fl[3], fl[4], fl[5], fl[6], fl[7]);
+            if (g_sba_loc) { /* W765: LoC 0x3FFE = Hauptmonitor, 0x3FFF = Lock-On */
+                HLOG_W("VISQ sun f=%u idx=0x%X n=%u glare_main=%.4f glare_lock=%.4f amb_main=(%.4f,%.4f) amb_lock=(%.4f,%.4f) pitch=%.4f yaw=%.4f",
+                       g_present_no, index, *out, fl[0], fl[1], fl[2], fl[3], fl[4], fl[5], fl[6], fl[7]);
+            } else {
+                HLOG_W("VISQ sun f=%u idx=0x%X n=%u blend356D58=%.4f blend351684=%.4f pos357DCC=(%.4f,%.4f) a311590=%.4f b31158C=%.4f elev=%.4f azim=%.4f",
+                       g_present_no, index, *out, fl[0], fl[1], fl[2], fl[3], fl[4], fl[5], fl[6], fl[7]);
+            }
         }
     }
     if (g_cfg.vis_diag && (g_vq_nlog < 64u || (g_vq_ncalls % 2000u) == 0u)) {

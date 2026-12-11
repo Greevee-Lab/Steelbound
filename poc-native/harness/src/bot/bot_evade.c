@@ -91,15 +91,154 @@ static int dodge_hold_full(const bot_vehicle_model *vm)
     return BOT_DODGE_HMAX;
 }
 
+/* W735: Wahrnehmung eines anfliegenden Geschosses (LOC_BOT_AI §28). Was ein Mensch im VT hat:
+ *  - Hauptmonitor (60 Grad waagerecht, Sicht folgt dem Waffenarm): das Geschoss selbst oder der Schuetze (Muendungsfeuer, Leuchtspur von ihm her;
+ *    Schuetze nur mit eigener Sichtlinie, bot_sense) liegt im Kegel um die Arm-Gier;
+ *  - Warnung des Spiels (FUN_000CDD90 -> FUN_000BFCA0: Warnton + HUD-Farbe, ohne Richtung): jedes Geschoss, das unter Lock auf mich abgefeuert
+ *    wurde (VT+0x98 Bit 18, solange es fliegt), Lenkrakete auf mich naeher als 1000 m (VT+0x9C Bit 30).
+ * Rueckgabe: Klasse BOT_PV_SEEN / BOT_PV_WARN / BOT_PV_BLIND fuer diesen Tick; *in_cone: im Kegel (half, Halbwinkel); *front: Geschoss oder
+ * Schuetze in der vorderen Haelfte (bis 90 Grad, Kennzahl "von hinten") */
+static int pv_class(const bot_ctx *c, const bot_proj *pj, double half, int *in_cone, int *front)
+{
+    const bot_own *o = c->own;
+    double view = (c->w->valid & BOT_W_OWN_AIM) ? o->aim_yaw : o->hull_yaw, rp, ro = 9.0;
+    int hm = pj->target == c->s->platz, warn;
+    rp = bot_rel_angle(view, o->pos, pj->pos);
+    if (pj->owner >= 0 && pj->owner < BOT_MAX_VT && ((c->s->seen >> pj->owner) & 1u))
+        ro = bot_rel_angle(view, o->pos, c->w->vt[pj->owner].pos);
+    warn = hm && (!pj->guided || sqrt((pj->pos.x - o->pos.x) * (pj->pos.x - o->pos.x) + (pj->pos.y - o->pos.y) * (pj->pos.y - o->pos.y) +
+                                      (pj->pos.z - o->pos.z) * (pj->pos.z - o->pos.z)) <= BOT_MISSILE_ALARM_M);
+    *in_cone = rp <= half || ro <= half;
+    *front = rp <= 0.5 * BOT_PI || ro <= 0.5 * BOT_PI;
+    if (rp <= BOT_VIEW_MONITOR || ro <= BOT_VIEW_MONITOR) return BOT_PV_SEEN;
+    return warn ? BOT_PV_WARN : BOT_PV_BLIND;
+}
+
+/* W735: Treffer-Pruefung nach dem Vorbeiflug und Zaehlung je Klasse (Eintrag frei) */
+static void pv_close(bot_ctx *c, bot_pv *e)
+{
+    bot_counters *q = &c->s->ctr;
+    int hit = (c->w->valid & BOT_W_OWN_HP) && e->hp - c->own->hp >= 0.5 * e->dmg;
+    q->pv_thr[e->cls]++;
+    q->pv_dodge[e->cls] += e->dodged;
+    q->pv_hit[e->cls] += (uint32_t)hit;
+    q->pv_hitd[e->cls] += (uint32_t)(hit && e->dodged);
+    if (e->skipped && !e->dodged) { q->pv_skip++; q->pv_skiphit += (uint32_t)hit; }
+    if (e->back && e->cls == BOT_PV_BLIND) { q->pv_back[0]++; q->pv_back[1] += e->dodged; q->pv_back[2] += (uint32_t)hit; }
+    e->used = 0;
+}
+
+/* W735: Gedaechtnis-Eintrag eines Geschosses (anlegen, *fresh = 1; voll: aeltesten abschliessen) */
+static bot_pv *pv_get(bot_ctx *c, const bot_proj *pj, int *fresh)
+{
+    bot_pv *e = 0;
+    int i;
+    *fresh = 0;
+    for (i = 0; i < BOT_PV_N; i++)
+        if (c->s->pv[i].used && c->s->pv[i].id == pj->id) return &c->s->pv[i];
+    *fresh = 1;
+    for (i = 0; i < BOT_PV_N; i++)
+        if (!c->s->pv[i].used) { e = &c->s->pv[i]; break; }
+    if (!e) {
+        e = &c->s->pv[0];
+        for (i = 1; i < BOT_PV_N; i++)
+            if (c->s->pv[i].last < e->last) e = &c->s->pv[i];
+        pv_close(c, e);
+    }
+    memset(e, 0, sizeof *e);
+    e->used = 1;
+    e->id = pj->id;
+    e->cls = BOT_PV_BLIND;
+    e->back = 1;
+    e->perc_age = -1.0;
+    e->last = (int)c->tick;
+    return e;
+}
+
+/* W735: Treffer-Aufmerksamkeit (Profil aware_hits/aware_delay_s, Nutzer 8.12.): wer von hinten ohne Warnung beschossen wird, merkt es an den Treffern.
+ * Ein Treffer = LP-Verlust >= BOT_AWARE_MIN_HP seit dem letzten Tick; Treffer mit hoechstens BOT_AWARE_TICKS Abstand zaehlen in Folge. Ab aware_hits
+ * Treffern in Folge gilt nach aware_delay_s die Wahrnehmung BOT_AWARE_TICKS lang rundum (jeder weitere Treffer verlaengert). Nur Spielzustand, Tick
+ * und Profil - deterministisch, Teil des Blocks. */
+static void aw_update(bot_ctx *c)
+{
+    bot_state *s = c->s;
+    int t = (int)c->tick;
+    if (!(c->w->valid & BOT_W_OWN_HP)) return;
+    if (s->aw_hp >= 0.0 && s->aw_hp - c->own->hp >= BOT_AWARE_MIN_HP) {
+        if (s->aw_hits > 0 && t - s->aw_last > BOT_AWARE_TICKS) s->aw_hits = 0;
+        s->aw_hits++;
+        s->aw_last = t;
+        if (s->aw_hits >= s->prof.aware_hits) {
+            int from = t + (int)(s->prof.aware_delay_s / BOT_TICK_S + 0.5);
+            if (s->aw_until <= t) { s->aw_from = from; s->ctr.aw_on++; } /* neu (sonst laeuft sie schon bzw. ist schon angesetzt) */
+            s->aw_until = from + BOT_AWARE_TICKS;
+        }
+    }
+    s->aw_hp = c->own->hp;
+    if (s->aw_until > t && t >= s->aw_from) s->ctr.aw_ticks++;
+}
+
+/* W735: Wahrnehmungskegel dieses Ticks (Halbwinkel): Profil, waehrend der Treffer-Aufmerksamkeit rundum */
+static double aw_half(const bot_ctx *c)
+{
+    const bot_state *s = c->s;
+    if (s->aw_until > (int)c->tick && (int)c->tick >= s->aw_from) return BOT_PI;
+    return s->prof.evade_view;
+}
+
+/* W735: Kandidat dieses Ticks notieren (Klasse, Wahrnehmung, LP vor dem Einschlag); Rueckgabe: vom Bot wahrgenommen. half = Wahrnehmungskegel
+ * (>= BOT_PI: rundum); die Warnung des Spiels zaehlt nur mit BOT_F_EVWARN. Die Reaktion zaehlt ab der Wahrnehmung: im ersten Kandidaten-Tick
+ * wahrgenommen = ab dem Abschuss (Schuetze bzw. Warnung von Anfang an), spaeter = ab dieser Flugzeit. */
+static int pv_note(bot_ctx *c, const bot_proj *pj, double half)
+{
+    int first, in_cone = 0, front = 0, k = pv_class(c, pj, half, &in_cone, &front);
+    bot_pv *e = pv_get(c, pj, &first);
+    double dmg = proj_damage(c, pj);
+    int warn = k == BOT_PV_WARN && (c->s->prof.feat & BOT_F_EVWARN);
+    if (k < e->cls) e->cls = (uint8_t)k;
+    if (front) e->back = 0;
+    if (e->perc_age < 0.0 && (half >= BOT_PI || in_cone || warn)) e->perc_age = first ? 0.0 : pj->age;
+    e->last = (int)c->tick;
+    e->hp = (c->w->valid & BOT_W_OWN_HP) ? c->own->hp : 0.0;
+    e->dmg = dmg > 0.0 ? dmg : 300.0;
+    return e->perc_age >= 0.0;
+}
+
+/* W735: Ausweichen gegen dieses Geschoss begonnen (Kennzahl) */
+static void pv_dodged(bot_ctx *c, uint32_t id)
+{
+    int i;
+    for (i = 0; i < BOT_PV_N; i++)
+        if (c->s->pv[i].used && c->s->pv[i].id == id) c->s->pv[i].dodged = 1;
+}
+
+/* W735: "geht vorbei" ohne Schritt (Kennzahl) */
+static void pv_skipped(bot_ctx *c, uint32_t id)
+{
+    int i;
+    for (i = 0; i < BOT_PV_N; i++)
+        if (c->s->pv[i].used && c->s->pv[i].id == id) c->s->pv[i].skipped = 1;
+}
+
+/* W735: Flugzeit seit der Wahrnehmung (Reaktion), < 0 = nicht wahrgenommen */
+static double pv_seen_for(const bot_ctx *c, const bot_proj *pj)
+{
+    int i;
+    for (i = 0; i < BOT_PV_N; i++)
+        if (c->s->pv[i].used && c->s->pv[i].id == pj->id)
+            return c->s->pv[i].perc_age < 0.0 ? -1.0 : pj->age - c->s->pv[i].perc_age;
+    return -1.0;
+}
+
 /* W668 Reaktives Ausweichen: gefaehrlichstes fremdes Geschoss aus der Geschossliste (bot_world.proj).
  * Ungelenkt: naechste Annaeherung der Bahn relativ zu uns (linear) innerhalb von 4 s und naeher als Trefferradius + 6 m;
  * gelenkt auf uns: Abstand / Annaeherungsgeschwindigkeit. Geschosse, die einen anderen Platz verfolgen, zaehlen nicht.
  * Rueckgabe: Index in proj (frueheste Bedrohung) oder -1; *tti Zeit bis zum Einschlag (s), *mx/*mz Ausweichrichtung
  * (Einheitsvektor Boden-Ebene): quer zur Flugbahn, weg vom Annaeherungspunkt; ohne klare Seite fest je Geschoss. */
-static int proj_threat(const bot_ctx *c, double *tti, double *mx, double *mz, double *miss)
+static int proj_threat(bot_ctx *c, double *tti, double *mx, double *mz, double *miss)
 {
     const bot_world *w = c->w;
-    double best = 1e9, hr = c->me->radius > 1.0 ? c->me->radius : BOT_HIT_R;
+    double best = 1e9, hr = c->me->radius > 1.0 ? c->me->radius : BOT_HIT_R, half = aw_half(c);
     int i, found = -1;
     if (!(w->valid & BOT_W_PROJ) || !(w->valid & BOT_W_OWN_POS)) return -1;
     for (i = 0; i < w->n_proj && i < BOT_MAX_PROJ; i++) {
@@ -123,6 +262,9 @@ static int proj_threat(const bot_ctx *c, double *tti, double *mx, double *mz, do
             if (vc < 5.0) continue;
             t = d / vc;
         }
+        /* W735: jeder Kandidat ins Gedaechtnis (Klasse, Wahrnehmung, Treffer-Pruefung); ausweichen nur vor Wahrgenommenem - was der Bot nicht
+         * kommen sieht (ausserhalb seines Kegels, ohne Warnung, nicht durch Treffer aufmerksam), trifft ihn; danach greift die normale Trefferreaktion */
+        if (!pv_note(c, pj, half)) continue;
         el = bot_hypot2(vx, vz);
         if (el < 1.0 || t >= best) continue;
         ex = -vz / el;
@@ -153,8 +295,32 @@ void bot_evade_update(bot_ctx *c)
     /* W668: mit Geschossliste entscheidet die Liste (Raketen auf uns sind darin); die Warnlampe nur ohne */
     int alarm = (c->w->valid & BOT_W_OWN_MISSILE) && c->own->missile_alarm && !(c->w->valid & BOT_W_PROJ);
     double prep_s = vm->dodge_prep_ticks * BOT_TICK_S;
+    double tti = 0.0, mx = 0.0, mz = 0.0, miss = 0.0;
+    int i, k;
     c->dodge = 0;
     c->chaff = 0;
+    /* W735: Geschoss-Gedaechtnis - 4 Ticks nach dem letzten Kandidaten-Tick (Vorbeiflug bzw. Einschlag) Treffer pruefen und zaehlen; die Liste wird
+     * jeden Tick gelesen (auch waehrend eines Seitenschritts), damit Wahrnehmung und LP vor dem Einschlag stimmen */
+    aw_update(c);
+    for (i = 0; i < BOT_PV_N; i++)
+        if (s->pv[i].used && c->tick > s->pv[i].last + 4) pv_close(c, &s->pv[i]);
+    k = proj_threat(c, &tti, &mx, &mz, &miss);
+    /* W727 (#224): Chaff nur gegen eine LENKWAFFE auf mich. target ist das Lock-Ziel des Schuetzen und steht bei jedem unter Lock abgefeuerten
+     * Geschoss (Kanone, ungelenkte Rakete) - vorher warf der Bot bei jedem gelockten Beschuss Chaff. Zaehler chaff_unguided: so oft haette die alte
+     * Regel geworfen. W738: eigener Schritt vor dem Seitenschritt mit eigener Reaktion/Entscheidung je Stufe (Profil chaff_reaction_s/chaff_prob;
+     * Nutzer 8.12.: Veteran und Godlike chaffen sehr gut, Rekrut spaet und unsicher). Vorher hing der Wurf an der Ausweich-Entscheidung
+     * (evade_reaction_s, evade_prob) und fiel waehrend eines laufenden Seitenschritts aus - der Veteran taeuschte im Spiel 74 % der Lenkraketen,
+     * das Ass 92 %. Fenster weiter ueber evade_timing (Rekrut wirft zu frueh, die Wolke ist vor der Rakete verbraucht). */
+    if (k >= 0) {
+        const bot_proj *pj = &c->w->proj[k];
+        if (pj->target == s->platz && c->own->chaff > 0 && (c->w->valid & BOT_W_OWN_CHAFF) && s->chaff_id != pj->id &&
+            pv_seen_for(c, pj) >= p->chaff_reaction_s * (1.0 - 0.3 * p->jitter + 0.6 * p->jitter * bot_rand01(s->seed, (int64_t)pj->id, s->platz, BR_REACT)) &&
+            tti <= 1.5 + (1.0 - p->evade_timing) * bot_rand01(s->seed, (int64_t)pj->id, s->platz, BR_EVADE_TIME) * 3.0) {
+            s->chaff_id = pj->id; /* je Geschoss einmal entscheiden */
+            if (!pj->guided) s->ctr.chaff_unguided++;
+            else if (bot_rand01(s->seed, (int64_t)pj->id, s->platz, BR_CHAFF) < p->chaff_prob) { c->chaff = 1; s->ctr.chaff_proj++; }
+        }
+    }
     /* W690: Wirkung des letzten Seitenschritts - kein Treffer (LP-Verlust < halber Geschoss-Schaden) bis kurz nach dem Vorbeiflug */
     if (s->dchk_until && c->tick >= s->dchk_until) {
         if ((c->w->valid & BOT_W_OWN_HP) && s->dchk_hp - c->own->hp < 0.5 * s->dchk_dmg) {
@@ -172,8 +338,6 @@ void bot_evade_update(bot_ctx *c)
     if (s->steer_until > c->tick) /* W690: laufendes Ausweichen durch Lenken (Fahrt halten) */
         c->want_heading = c->own->hull_yaw + 0.9 * s->steer_dir;
     {
-        double tti = 0.0, mx = 0.0, mz = 0.0, miss = 0.0;
-        int k = proj_threat(c, &tti, &mx, &mz, &miss);
         if (k >= 0) {
             const bot_proj *pj = &c->w->proj[k];
             int hm = pj->target == s->platz;
@@ -183,8 +347,9 @@ void bot_evade_update(bot_ctx *c)
                 if (c->w->valid & BOT_W_OWN_ENERGY) { s->ctr.thr_n++; s->ctr.thr_en += (uint32_t)(1000.0 * bclamp(en, 0.0, 1.0)); }
             }
             /* Profil: Reaktion ab dem Abschuss (Flugzeit des Geschosses), Entscheidung je Geschoss fest (Kennung). W690: menschliche
-             * Streuung der Reaktion je Geschoss (0,7..1,3 x Profil) - auch das Ass ist schnell, aber nicht framegenau gleich */
-            if (pj->age >= p->evade_reaction_s * (1.0 - 0.3 * p->jitter + 0.6 * p->jitter * bot_rand01(s->seed, (int64_t)pj->id, s->platz, BR_REACT)) &&
+             * Streuung der Reaktion je Geschoss (0,7..1,3 x Profil) - auch das Ass ist schnell, aber nicht framegenau gleich. W735: Reaktion ab
+             * der Wahrnehmung (Schuetze im Blick bzw. Warnung: ab dem Abschuss; Geschoss kommt erst spaeter in den Blick: ab da) */
+            if (pv_seen_for(c, pj) >= p->evade_reaction_s * (1.0 - 0.3 * p->jitter + 0.6 * p->jitter * bot_rand01(s->seed, (int64_t)pj->id, s->platz, BR_REACT)) &&
                 bot_rand01(s->seed, (int64_t)pj->id, s->platz, BR_EVADE_DECIDE) < p->evade_prob) {
                 double lat = mx * bot_cos(c->own->hull_yaw) - mz * bot_sin(c->own->hull_yaw); /* quer zum Rumpf (+ = rechts) */
                 double fwd = mx * bot_sin(c->own->hull_yaw) + mz * bot_cos(c->own->hull_yaw);
@@ -203,6 +368,7 @@ void bot_evade_update(bot_ctx *c)
                         s->steer_dir = sd;
                         s->steer_until = (int)c->tick + (int)(tti / BOT_TICK_S) + 2;
                         s->ctr.dodge_steer++;
+                        pv_dodged(c, pj->id);
                     }
                 }
                 if (tti <= win && tti >= 0.5 * prep_s) {
@@ -218,7 +384,7 @@ void bot_evade_update(bot_ctx *c)
                     double need = hr + p->dodge_margin - miss, lat_m, cost;
                     int hold = hm ? dodge_hold_full(vm) : (need > 0.0 ? dodge_hold(vm, need, tti) : 0);
                     int dir = lat > 0.0 ? 1 : -1, ok = hold > 0;
-                    if (!hm && need <= 0.0) { if (s->skip_id != pj->id) { s->skip_id = pj->id; s->ctr.dodge_skip++; } return; }
+                    if (!hm && need <= 0.0) { if (s->skip_id != pj->id) { s->skip_id = pj->id; s->ctr.dodge_skip++; } pv_skipped(c, pj->id); return; }
                     if (ok && !hm && p->jitter >= 0.5) {
                         hold += (int)(bot_rand(s->seed, (int64_t)pj->id, s->platz, BR_HOLD) % (uint32_t)(p->model >= 2 ? 2 : p->model == 1 ? 3 : 4));
                         if (hold > BOT_DODGE_HMAX) hold = BOT_DODGE_HMAX;
@@ -240,6 +406,7 @@ void bot_evade_update(bot_ctx *c)
                         s->ctr.evades++;
                         s->ctr.dodges_proj++;
                         s->steer_until = 0;
+                        pv_dodged(c, pj->id);
                         if (c->w->valid & BOT_W_OWN_HP) { /* W690: Wirkung pruefen (kurz nach dem Vorbeiflug) */
                             double dmg = proj_damage(c, pj);
                             s->dchk_until = (int)c->tick + (int)(tti / BOT_TICK_S) + 6;
@@ -253,17 +420,9 @@ void bot_evade_update(bot_ctx *c)
                         s->thr_speed_dir = fwd >= 0.0 ? 1 : -1;
                         s->thr_speed_until = (int)c->tick + (int)(tti / BOT_TICK_S) + 4;
                         s->ctr.dodge_speed++;
+                        pv_dodged(c, pj->id);
                         c->want_speed = s->thr_speed_dir > 0 ? c->me->v_max : 0.0;
                     }
-                }
-                /* W727 (#224): Chaff nur gegen eine LENKWAFFE auf mich. target ist das Lock-Ziel des Schuetzen und steht bei jedem unter
-                 * Lock abgefeuerten Geschoss (Kanone, ungelenkte Rakete) - vorher warf der Bot bei jedem gelockten Beschuss Chaff. Der
-                 * Seitenschritt oben bleibt unveraendert (hm). Zaehler chaff_unguided: so oft haette die alte Regel geworfen. */
-                if (hm && c->own->chaff > 0 && (c->w->valid & BOT_W_OWN_CHAFF) && s->chaff_id != pj->id &&
-                    tti <= 1.5 + (1.0 - p->evade_timing) * bot_rand01(s->seed, (int64_t)pj->id, s->platz, BR_EVADE_TIME) * 3.0) {
-                    s->chaff_id = pj->id; /* je Geschoss einmal entscheiden */
-                    if (pj->guided) { c->chaff = 1; s->ctr.chaff_proj++; }
-                    else s->ctr.chaff_unguided++;
                 }
             }
             return;

@@ -34,6 +34,7 @@
 #endif
 #include "sb_version.h" /* W421: sb_netver_strict (min_client_version aus /v1/info) */
 #include "launcher_camp.h" /* W491: --steelnet campaign-probe */
+#include "sb_edition.h" /* W757: --steelnet netrep (Fassung der crash-Zeile) */
 
 #define printf cli_printf
 
@@ -1447,6 +1448,36 @@ int lacc_cli(const char *client_dir, int argc, char **argv)
         rc = lcamp_probe_tls(test, 5000, ce, sizeof ce); /* W534: TLS + Pin nur hier (Entwickler-CLI) */
         if (rc == 0) printf("ok campaign=%s\n", test ? "test" : "season");
         else printf("error %s\n", ce[0] ? ce : "net");
+        return rc == 0 ? 0 : 1;
+    }
+    if (strcmp(act, "netrep") == 0) { /* W757 REPORT-FLUSH: netrep DIR - Berichts-Warteschlange von DIR senden, derselbe
+                                       * Weg wie die Oberflaeche (lach_run "netrep"); nur Zahlen in der Ausgabe */
+        lach_res_t *res = (lach_res_t *)calloc(1, sizeof *res);
+        char e[48] = "";
+        if (!res || !a1[0]) {
+            free(res);
+            printf("error bad\n");
+            return 1;
+        }
+        rc = lach_run("netrep", a1, SB_NET_VERSION, NULL, NULL, SB_EDITION_COMMUNITY ? 1 : 0, 60000, NULL, res, e, sizeof e);
+        printf("%s taken=%d sent=%d dropped=%d left=%d busy=%d err=%s\n", rc == 0 ? "ok" : "error", res->nrq.taken,
+               res->nrq.sent, res->nrq.dropped, res->nrq.left, res->nrq.busy, e[0] ? e : "-");
+        free(res);
+        return rc == 0 ? 0 : 1;
+    }
+    if (strcmp(act, "perfrep") == 0) { /* W768 PERF-REPORT: perfrep DIR - Leistungsberichte von DIR senden (Weg wie die
+                                        * Oberflaeche, lach_run "perfrep"); nur Zahlen in der Ausgabe */
+        lach_res_t *res = (lach_res_t *)calloc(1, sizeof *res);
+        char e[48] = "";
+        if (!res || !a1[0]) {
+            free(res);
+            printf("error bad\n");
+            return 1;
+        }
+        rc = lach_run("perfrep", a1, SB_NET_VERSION, NULL, NULL, 0, 60000, NULL, res, e, sizeof e);
+        printf("%s taken=%d sent=%d dropped=%d left=%d busy=%d err=%s\n", rc == 0 ? "ok" : "error", res->nrq.taken,
+               res->nrq.sent, res->nrq.dropped, res->nrq.left, res->nrq.busy, e[0] ? e : "-");
+        free(res);
         return rc == 0 ? 0 : 1;
     }
     lacc_server(&s);

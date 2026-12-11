@@ -16,14 +16,17 @@
 #include "loc_chat.h"    /* W474: LCH_SES_* */
 #include "loc_botui.h"   /* W668: Bot-Liste */
 #include "loc_botload.h" /* W705 */
+#include "loc_menuinfo.h"   /* W790: Kampagnenpiloten */
+#include "loc_lobbywidget.h" /* W790: loc_lobbywidget_avail */
 #include "hlog.h"
+#include "loc_netpilots.h" /* W788 NET-PANEL-PILOTS */
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
 
 typedef uint32_t u32;
 
-#define NP_ROWS 10  /* W668: + 2 Bot-Zeilen (Gegner/Verbuendete). W520: + Host-Wechsel, Vorschlag. W453: Netzmodus, Verzoegerung, schlechtester Ping, (W494 Hinweis weite Lobby), Modus/Sichtbarkeit, Host-Regel */
+#define NP_ROWS 13  /* W790: + 2 Zeilen Kampagnenpiloten. W788: + schwaechste Verbindung. W668: + 2 Bot-Zeilen (Gegner/Verbuendete). W520: + Host-Wechsel, Vorschlag. W453: Netzmodus, Verzoegerung, schlechtester Ping, (W494 Hinweis weite Lobby), Modus/Sichtbarkeit, Host-Regel */
 #define NP_COLS 96
 #define NP_PING_OK 80   /* gruen bis hier: Grenze von Auto -> Direkt (loc_rbn.c direct_rtt, W447) */
 #define NP_PING_MID 150 /* gelb bis hier, darueber rot (wie W447: > 150 ms auffaellig) */
@@ -90,6 +93,29 @@ static int np_vis(int tun)
 
 /* W668 BOT-NEXT: Bots belegen sichtbar Plaetze - je Seite eine Zeile "[BOT] Gegner (3): Vet G2, Ass Zuf, ..." aus der
  * Liste des Matches (Host: eigene, Beitretende: die des Hosts). Rufnamen und Platz vergibt das Spiel erst beim Start. */
+/* W790 CAMP-AVAILABLE (#209): Kampagnenpiloten beim Hosten/Warten - frei je Seite bzw. "niemand frei", darunter (nur
+ * wenn > 0) in Lobbys wartende und kaempfende Piloten. Nur Zahlen, der eigene Pilot zaehlt nie (Dienst). */
+static void np_avail_rows(np_snap *n, const lmi_info *av)
+{
+    wchar_t fmt[NP_COLS], sd[NP_COLS];
+    int fr = lmi_avail_show(av), lob = av->avail.n[LMI_AV_LOBBY][0], bat = av->avail.n[LMI_AV_BATTLE][0];
+    if (fr == LMI_AVS_NONE || n->nrow >= NP_ROWS) return;
+    if (fr > 0) {
+        lmi_avail_sides(av, LMI_AV_FREE, sd, NP_COLS);
+        np_lw(sd[0] ? "ovl.av_now" : "ovl.av_now_n", fmt, NP_COLS);
+        _snwprintf_s(n->row[n->nrow], NP_COLS, _TRUNCATE, fmt, fr, sd);
+        n->col[n->nrow++] = OVS_RGB_OK;
+    } else {
+        np_lw("ovl.av_none", n->row[n->nrow], NP_COLS);
+        n->col[n->nrow++] = OVS_RGB_MID;
+    }
+    if ((lob > 0 || bat > 0) && n->nrow < NP_ROWS) {
+        np_lw("ovl.av_more", fmt, NP_COLS);
+        _snwprintf_s(n->row[n->nrow], NP_COLS, _TRUNCATE, fmt, lob, bat);
+        n->col[n->nrow++] = OVS_RGB_DIM;
+    }
+}
+
 static void np_bot_rows(np_snap *n)
 {
     lbr_roster r;
@@ -123,6 +149,39 @@ static void np_bot_rows(np_snap *n)
         _snwprintf_s(n->row[n->nrow], NP_COLS, _TRUNCATE, fmt, cnt, lst);
         n->col[n->nrow++] = side ? OVS_RGB_INFO : OVS_RGB_MID;
     }
+}
+
+/* W788 NET-PANEL-PILOTS (#222): eine Zeile "Schwaechste Verbindung: <Pilot> - <Weg>, <Einstufung>", nur wenn eine eigene
+ * Verbindung auffaellt (Relay, instabil/schlecht oder getrennt) - der Host sieht es vor dem Start, ohne das Panel zu
+ * ueberladen; die ganze Tabelle steht im F3-Panel. Farbe nach Einstufung (gut gruen, instabil gelb, schlecht rot). */
+static void np_weak_row(np_snap *n)
+{
+    lnp_in in;
+    lnp_out o;
+    char names[LNP_MAXP][24], relays[LNP_MAXP][24];
+    wchar_t nm[NP_COLS], rt[32], gr[24], fmt[NP_COLS];
+    const lnp_peer *p;
+    int g;
+    if (n->nrow >= NP_ROWS) return;
+    memset(names, 0, sizeof names);
+    memset(relays, 0, sizeof relays);
+    static lnp_hold s_hold; /* Beruhigung (Spiel-Thread) */
+    if (!loc_net_pilots_read(&in, names, relays, LNP_MAXP) || in.npeer <= 0) return;
+    lnp_build_ex(&in, &s_hold, GetTickCount(), &o);
+    if (o.worst < 0) return;
+    p = &in.p[o.worst];
+    g = p->up ? o.row[o.worst].grade : LNP_G_NONE; /* beruhigte Einstufung (Zeile i = Pilot i) */
+    if (p->up && p->l.path != 2 && g < LNP_G_UNST) return;
+    np_name(names[o.worst], nm, NP_COLS);
+    if (!nm[0]) _snwprintf_s(nm, NP_COLS, _TRUNCATE, L"P%d", o.worst + 1);
+    if (!p->up) np_lw("ovl.nh_pl_down", rt, 32);
+    else if (p->l.path == 2) np_lw("ovl.nh_pl_relay", rt, 32);
+    else np_lw(p->l.why == LNP_W_LAN ? "ovl.nh_pl_lan" : "ovl.nh_pl_direct", rt, 32);
+    np_lw(g == LNP_G_POOR ? "ovl.nh_pl_poor" : g == LNP_G_UNST ? "ovl.nh_pl_unst" : g == LNP_G_GOOD ? "ovl.nh_pl_good" : "", gr, 24);
+    if (!gr[0]) wcscpy_s(gr, 24, L"-");
+    np_lw("ovl.np_weak", fmt, NP_COLS);
+    _snwprintf_s(n->row[n->nrow], NP_COLS, _TRUNCATE, fmt, nm, rt, gr);
+    n->col[n->nrow++] = !p->up || g == LNP_G_POOR ? OVS_RGB_BAD : g == LNP_G_UNST ? OVS_RGB_MID : OVS_RGB_OK;
 }
 
 static void loc_netpanel_frame_w564(unsigned f);
@@ -217,6 +276,7 @@ static void loc_netpanel_frame_w564(unsigned f)
             np_lw("ovl.np_far", n.row[n.nrow], NP_COLS);
             n.col[n.nrow++] = OVS_RGB_BAD;
         }
+        np_weak_row(&n); /* W788: auffaelligste Verbindung (Relay, instabil/schlecht, getrennt) - Einzelheiten im F3-Panel */
         /* Zeile 4: Sim/Arcade (W440) und Sichtbarkeit der Lobby */
         np_lw(lm == LAS_ARCADE ? "ovl.nh_lm_arcade" : "ovl.nh_lm_sim", a, NP_COLS);
         np_lw(vis == 2 ? "ovl.np_vis_pub" : vis == 1 ? "ovl.np_vis_code" : "ovl.np_vis_lan", b, NP_COLS);
@@ -250,6 +310,17 @@ static void loc_netpanel_frame_w564(unsigned f)
         if (have_rule) {
             np_lw(r_on ? "ovl.np_rule_on" : "ovl.np_rule_off", n.row[n.nrow], NP_COLS);
             n.col[n.nrow++] = OVS_RGB_DIM;
+        }
+    }
+    { /* W790 CAMP-AVAILABLE: Kampagnenpiloten beim Hosten/Warten in einer Kampagnen-Match-Lobby (auch allein) */
+        lmi_info av;
+        if (loc_lobbywidget_avail(&av) > 0) {
+            if (!n.show) { /* allein in der eigenen Lobby (noch kein Spielstrom): nur Kopf + Kampagnenzeilen */
+                n.show = 1;
+                np_lw("ovl.av_title", n.row[n.nrow], NP_COLS);
+                n.col[n.nrow++] = OVS_RGB_INFO;
+            }
+            np_avail_rows(&n, &av);
         }
     }
     if (n.show && loc_botui_avail()) np_bot_rows(&n); /* W668: Bot-Liste des Hosts (auch Solo-Lobby) */

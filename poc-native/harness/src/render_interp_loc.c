@@ -987,6 +987,8 @@ void li_hud_census(const ip_list_t *L)
  *    mit Mitte in +-0,16 um die simulierte Bildlage a_j (Marke sitzt ~0,04 hoeher), dazu Beschriftungen (texturiert,
  *    6 Vertices) rechts oben daneben. Bewegt sich der Partner-Draw gegen die Vorliste anders als a_j (> 0,012), ist es
  *    ein ruhendes HUD-Element bzw. das Fadenkreuz -> nicht markiert; ohne Bewegung nur Linien mit 4/8/24 Vertices.
+ *    W750 (#236): "folgt" nur, wenn a_j sich so weit bewegt hat, dass ein ruhender Zug widerspraeche; ohne Mass gilt die eigene
+ *    letzte Messung ueber die Partnerkette, erst ohne jede die Vorgabe (lh_mark_follow/lh_mark_class, KONZEPT Abschnitt 34).
  *  - Kompassband: untexturierter Linien-Draw mit >= 100 Vertices, alle Bezugspunkte bei y -0,65..-0,48, Breite > 1.
  * Fadenkreuz-Draws (law 2) bleiben beim Fadenkreuz. */
 /* W653 LOC-OWNVT-HUDNUM: Sicht-Leiste - die kleinen Zahlen/Striche der Sicht-Gier (0/10/20 ...) unten im HUD. Das Spiel
@@ -999,89 +1001,186 @@ void li_hud_census(const ip_list_t *L)
  * aus der gezeigten Sicht dieses Bilds (ip_la_prep: k * (gezeigt - simuliert B)).
  * Erkennung: k wird aus der Bewegung selbst geeicht (nur Paare mit gleicher Vertexzahl, alle Bezuege gleich weit
  * verschoben, Sicht-Schritt 0,003..0,3 rad, Verhaeltnis innerhalb 25 % der laufenden Eichung); markiert wird erst nach
- * LI_SIG_MIN gleichen Eichungen. W741: markiert wird je Draw nach seiner eigenen Bewegung (li_sight_scale), nicht mehr jeder
+ * LI_SIG_MIN gleichen Eichungen. W741: markiert wird je Draw nach seiner eigenen Bewegung (heute li_view_scan), nicht mehr jeder
  * Zug mit der Kennung der Eichung; dieselbe Regel fuer das Sicht-Nicken (senkrecht, eigene Eichung). */
 #define LI_SIG_MIN 6
-typedef struct { lh_scale_t s; unsigned sig0; unsigned short vp[4]; } li_axis_t; /* Eichung einer Achse + Kennung (W653/W722) */
-static li_axis_t li_ax[2]; /* 0 = Sicht-Gier (waagerecht), 1 = Sicht-Nicken (senkrecht, W741) */
-double li_sig_k, li_sigp_k;
-int li_sig_n, li_sigp_n;
-volatile LONG li_sig_lists, li_sig_rep, li_sig_newid; /* W722: li_sig_newid = Leiste unter neuer Kennung erkannt */
+/* W743 LOC-HUD-INSTANT: Eichungen je Bewegungsart (0 Gier waagerecht, 1 Nicken senkrecht, 2 Drehung mit der Gier), je bis
+ * LH_CAL_N Faktoren mit Kennung (loc_hud_math.h lh_cal_step). Bis W743 EIN Faktor je Achse (li_ax[2]). */
+static lh_calset_t li_cal[3];
+double li_sig_k, li_sigp_k, li_sigr_k;
+int li_sig_n, li_sigp_n, li_sigr_n;
+volatile LONG li_sig_lists, li_sig_rep, li_sig_newid; /* W722: li_sig_newid = Sicht-Element unter neuer Kennung erkannt */
 volatile LONG li_sigp_lists, li_sigp_rep, li_sig_still; /* W741 */
-static int li_sig_subvp(const ip_op_t *o)
+volatile LONG li_sigr_lists, li_sigr_rep, li_sig_cand; /* W743 */
+/* W743: Draw in einem Teilfenster seines Ziels (HUD-Leisten), nicht im ganzen Bild. */
+static int li_view_subvp(const ip_op_t *o)
 {
     return o->rtl[0] && o->rtl[1] && o->vpg[2] && o->vpg[3] &&
            !(o->vpg[0] == 0 && o->vpg[1] == 0 && o->vpg[2] == o->rtl[0] && o->vpg[3] == o->rtl[1]);
 }
-/* Eichung k einer Achse aus der Bewegung (lh_scale_step, unveraendert W653/W722): d = Schritte der Bezuege in der Achse,
- * dc = groesster Schritt quer, da = Winkel-Schritt der simulierten Sicht. */
-static void li_axis_cal(li_axis_t *x, const ip_op_t *o, const double d[4], double dc, double da)
+/* W743: Kandidat fuer ein Sicht-Element = 2D-Draw (ohne Tiefe) ohne andere Regel, der ueber dem Weltbild liegt: im Weltziel nach
+ * der Weltkopie (HUD der Hauptsicht) oder in jedem anderen Ziel ohne Kamera (Karte/Radar, Monitore). Keine Auswahl nach Form,
+ * Textur, Vertexzahl oder Teilfenster mehr (bis W743: untexturierter Zug >= 100 Vertices in einem Teilfenster des Weltziels) -
+ * ob ein Draw der Sicht folgt, misst allein seine Bewegung. */
+static int li_view_cand(const ip_op_t *o, unsigned i, const ID3D11RenderTargetView *wt, unsigned sp)
 {
-    const int same = x->s.n > 0 && o->sig0 == x->sig0 && memcmp(o->vpg, x->vp, sizeof x->vp) == 0;
-    const int rc = lh_scale_step(&x->s, d, dc, da, same, LI_SIG_MIN);
-    if (rc == 2 || rc == 4) { /* neue Eichung bzw. (W722, #220) die Leiste unter neuer Kennung: dieses Teilfenster */
-        x->sig0 = o->sig0; memcpy(x->vp, o->vpg, sizeof x->vp);
-        if (rc == 4 && x == &li_ax[0]) { InterlockedIncrement(&li_sig_newid); }
-    }
+    if (o->kind != IP_DRAW || o->cls || o->law || o->vp.Width <= 0.0f || o->vp.Height <= 0.0f) { return 0; }
+    return o->rtv != wt || i > sp;
 }
-/* W741 LOC-AIM-JITTER (#193): Welche Zuege folgen der Sicht? Regel R7 je Draw und Achse: ein Zug ist Leiste der Gier
- * (LA_LAW_SIG, waagerecht k * Gier) bzw. des Nickens (LA_LAW_SIGP, senkrecht k_p * Nicken), wenn ER sich zuletzt so bewegt
- * hat (lh_follow gegen die bestaetigte Eichung der Achse); ohne Mass in diesem Tick (Sicht ruht, Ziffern wechseln) gilt die
- * Einstufung seines Partners der Vorliste, ausser die eigene Bewegung widerspricht. Bis W741 war jeder Zug mit der Kennung der
- * Eichung Leiste - die Nick-Leiter des Cockpits der dritten Generation (gleiche Signatur, gleiches Teilfenster) wanderte so
- * beim Schwenken waagerecht um k * Vorgriff mit und sprang je Tick zurueck. */
-static void li_sight_scale(ip_list_t *L, const ip_list_t *A)
+/* W741/W743 R7 Sicht-Elemente (KONZEPT_KAMERA_MODELL Abschnitte 31 und 33): Welche 2D-Draws haengen an der Sicht? Ein Draw folgt
+ * der Sicht, wenn ER sich von Tick zu Tick starr so bewegt hat, wie sich die simulierte Sicht gedreht hat - waagerecht um
+ * k * Gier-Schritt (Gier-Leiste), senkrecht um k_p * Nick-Schritt (Nick-Leiter) oder gedreht um c * Gier-Schritt um einen
+ * festen Punkt (Sicht-Kegel der Karte) -, mit einem bestaetigten Faktor seiner Art (lh_cal_follow). Waagerecht und senkrecht
+ * je fuer sich (ein Element darf beiden folgen). Ohne Mass in diesem Tick (Sicht ruht, Ziffern wechseln) gilt die Einstufung
+ * seines Partners der Vorliste, ausser die eigene Bewegung widerspricht (lh_view_class). Faktoren und Drehpunkt traegt der Draw
+ * (o->hk, o->hky, o->hp), die Matrix bildet ic_view_mat je Wiedergabe. */
+static void li_view_scan(ip_list_t *L, const ip_list_t *A)
 {
-    unsigned sp = 0, i, nsig = 0, nsigp = 0;
+    unsigned sp = 0, i, nx = 0, ny = 0, nr = 0, ncand = 0;
     ID3D11RenderTargetView *wt;
+    L->hm_nsig = L->hm_nsigp = L->hm_nsigr = 0;
     if (!L->la_ok) { return; }
     wt = la_world_rtv(L, &sp);
     if (!wt || !sp) { return; }
+    for (i = 0; i < L->nops; i++) {
+        ip_op_t *o = &L->ops[i];
+        const ip_op_t *a = NULL;
+        int f[3] = { -1, -1, -1 }, ax, px = 0, py = 0, pr = 0;
+        double kk[3] = { 0.0, 0.0, 0.0 }, piv[2] = { 0.0, 0.0 };
+        lh_vcls_t c;
+        if (!li_view_cand(o, i, wt, sp)) { continue; }
+        ncand++;
+        if (A && A->la_ok && o->match >= 0 && (unsigned)o->match < A->nops) { a = &A->ops[o->match]; }
+        if (a && a->nv == o->nv && a->sig0 == o->sig0) { /* Bezuege vergleichbar: Eichung und Einstufung aus der Bewegung */
+            double d[3][4], dc[3], ax4[4], ay4[4], bx4[4], by4[4], th = 0.0, rest = 0.0, xmin = 9.0, xmax = -9.0, ymin = 9.0, ymax = -9.0;
+            const double day = la_wrap((double)L->la_s[0] - A->la_s[0]), dap = la_wrap((double)L->la_s[1] - A->la_s[1]);
+            const double da[3] = { day, dap, day };
+            int q, rot;
+            for (q = 0; q < 4; q++) {
+                ax4[q] = a->rn[q][0]; ay4[q] = a->rn[q][1]; bx4[q] = o->rn[q][0]; by4[q] = o->rn[q][1];
+                d[0][q] = bx4[q] - ax4[q]; d[1][q] = by4[q] - ay4[q];
+                xmin = fmin(xmin, d[0][q]); xmax = fmax(xmax, d[0][q]); ymin = fmin(ymin, d[1][q]); ymax = fmax(ymax, d[1][q]);
+            }
+            /* quer = Ungleichheit der Bezuege in der anderen Achse (starre Verschiebung); eine gleichmaessige Bewegung quer ist die
+             * andere Achse (diagonal schauen), kein Gegenbeleg */
+            dc[0] = ymax - ymin; dc[1] = xmax - xmin;
+            rot = lh_rigid_rot(ax4, ay4, bx4, by4, 0.5 * o->vp.Width, 0.5 * o->vp.Height, &th, piv, &rest);
+            for (q = 0; q < 4; q++) { d[2][q] = rot ? th : 0.0; }
+            dc[2] = rot ? rest : 1.0; /* nicht starr: kein Mass fuer die Drehung */
+            for (ax = 0; ax < 3; ax++) {
+                const int rc = lh_cal_step(&li_cal[ax], o->sig0, o->vpg, d[ax], dc[ax], da[ax], LI_SIG_MIN);
+                if (rc == 4 && ax == 0) { InterlockedIncrement(&li_sig_newid); }
+                f[ax] = lh_cal_follow(&li_cal[ax], o->sig0, o->vpg, d[ax], dc[ax], da[ax], LI_SIG_MIN, &kk[ax]);
+                if (rc && (g_cfg.loc_hud_diag & 32) && (g_cfg.loc_replay_tick[0] || g_cfg.loc_steps[0])) { /* DIAG(W743): Messungen der Eichung */
+                    static volatile LONG nlog;
+                    if (InterlockedIncrement(&nlog) <= 400) {
+                        HLOG_I("LOCHUD eichung: art=%d rc=%d ser=%u i=%u nv=%u sig0=%08X vp=%u,%u,%u,%u rt=%s schritt=%.5f winkel=%.5f "
+                               "verh=%.4f quer=%.5f folgt=%d k=%.4f", ax, rc, L->serial, i, o->nv, o->sig0, o->vpg[0], o->vpg[1],
+                               o->vpg[2], o->vpg[3], o->rtv == wt ? "welt" : "neben", d[ax][0], da[ax],
+                               fabs(da[ax]) > 1e-9 ? d[ax][0] / da[ax] : 0.0, dc[ax], f[ax], kk[ax]);
+                    }
+                }
+            }
+            if (f[2] == 1 && rot != 1) { f[2] = -1; } /* Drehung ohne bestimmbaren Drehpunkt */
+        }
+        if (a && a->law == LA_LAW_SIG) { px = a->hk != 0.0f; py = a->hky != 0.0f; }
+        if (a && a->law == LA_LAW_SIGR) { pr = 1; }
+        c = lh_view_class(f[0], f[1], f[2], px, py, pr);
+        if (!c.x && !c.y && !c.r) {
+            if (f[0] == 0 || f[1] == 0 || f[2] == 0) { InterlockedIncrement(&li_sig_still); }
+            continue;
+        }
+        if (c.r) { /* Drehung: eigener Faktor/Drehpunkt dieses Ticks, sonst die des Partners */
+            o->law = LA_LAW_SIGR;
+            o->hk = f[2] == 1 ? (float)kk[2] : a->hk; o->hky = 0.0f;
+            o->hp[0] = f[2] == 1 ? (float)piv[0] : a->hp[0]; o->hp[1] = f[2] == 1 ? (float)piv[1] : a->hp[1];
+            nr++;
+        } else { /* Verschiebung je Achse */
+            o->law = LA_LAW_SIG;
+            o->hk = !c.x ? 0.0f : f[0] == 1 ? (float)kk[0] : a->hk;
+            o->hky = !c.y ? 0.0f : f[1] == 1 ? (float)kk[1] : a->hky;
+            o->hp[0] = o->hp[1] = 0.0f;
+            nx += c.x; ny += c.y;
+        }
+        o->flag = 0; /* Inhalt Tick N: kein Vertex-Lerp ueber wandernde Ziffern bzw. einen drehenden Zug */
+    }
+    L->hm_nsig = nx; L->hm_nsigp = ny; L->hm_nsigr = nr;
+    if (nx) { InterlockedIncrement(&li_sig_lists); }
+    if (ny) { InterlockedIncrement(&li_sigp_lists); }
+    if (nr) { InterlockedIncrement(&li_sigr_lists); }
+    InterlockedExchangeAdd(&li_sig_cand, (LONG)ncand);
+    li_sig_k = lh_cal_k(&li_cal[0], LI_SIG_MIN, &li_sig_n); /* Zeile LOCHUD sicht (zuletzt genutzte bestaetigte Eichung) */
+    li_sigp_k = lh_cal_k(&li_cal[1], LI_SIG_MIN, &li_sigp_n);
+    li_sigr_k = lh_cal_k(&li_cal[2], LI_SIG_MIN, &li_sigr_n);
+}
+
+/* W743 weltfeste 2D-Elemente der Hauptsicht (R7, KONZEPT_KAMERA_MODELL Abschnitt 33): ein 2D-Draw im Weltziel nach der Weltkopie,
+ * im ganzen Bild (kein HUD-Teilfenster), der sich von Tick zu Tick so bewegt wie ein ferner Weltpunkt unter dem Kamera-Schritt
+ * der Listen (lh_world_follow), haengt an der Welt - etwa die Querbalken neben dem Fadenkreuz der 2. Generation (folgen Gier
+ * und Nicken wie die Welt, nicht dem Fadenkreuz; W743 Messung). Lage im Bild: dieselbe Sicht-Korrektur C wie die Welt, an seiner
+ * Mitte (ic_view_mat). Einstufung je Kennung bestaetigt wie eine Eichung (lh_w2d_note): ein Zug ist weltfest, wenn er selbst folgt
+ * oder seine Kennung bestaetigt ist und er nicht widerspricht (unabhaengig von der Paarung - die Querbalken der 2. Generation
+ * liegen paarweise deckungsgleich). Ein ruhender Zug derselben Kennung widerspricht, sobald die Kamera sich dreht; ruht sie, ist
+ * auch die Abbildung D * C die Einheit. Nach den Zielmarken (W394, genauer Weltanker) und vor den Sicht-Skalen. */
+volatile LONG li_w2d_lists, li_w2d_rep, li_w2d_held; /* W750: li_w2d_held = Zuege einer bestaetigten Kennung, die ohne Mass im Bild
+                                                     * fest bleiben (eigene Messung widersprach bzw. Kennung gemischt) */
+static lh_w2d_set_t li_w2d_ids; /* Bestaetigung je Kennung (nur Swap-Thread) */
+static void li_w2d_scan(ip_list_t *L, const ip_list_t *A)
+{
+    unsigned sp = 0, i, n = 0;
+    double Ai[16], E[16];
+    int have = 0, k, j;
+    ID3D11RenderTargetView *wt;
+    L->hm_nw2d = 0;
+    if (!L->la_ok) { return; }
+    wt = la_world_rtv(L, &sp);
+    if (!wt || !sp) { return; }
+    if (A && A->cam_ok && L->cam_ok && la_m4inv_d(Ai, A->cam_vp)) {
+        for (k = 0; k < 4; k++) {
+            for (j = 0; j < 4; j++) {
+                E[k * 4 + j] = Ai[k * 4] * L->cam_vp[j] + Ai[k * 4 + 1] * L->cam_vp[4 + j] + Ai[k * 4 + 2] * L->cam_vp[8 + j] +
+                               Ai[k * 4 + 3] * L->cam_vp[12 + j];
+            }
+        }
+        have = 1;
+    }
     for (i = sp + 1u; i < L->nops; i++) {
         ip_op_t *o = &L->ops[i];
         const ip_op_t *a = NULL;
-        int fy = -1, fp = -1;
-        unsigned char law = 0;
-        if (o->kind != IP_DRAW || o->cls || o->rtv != wt || o->law || o->has_tex || o->nv < 100u || !li_sig_subvp(o)) { continue; }
-        if (A && A->la_ok && o->match >= 0 && (unsigned)o->match < A->nops) { a = &A->ops[o->match]; }
-        if (a && a->nv == o->nv && a->sig0 == o->sig0) { /* Bezuege vergleichbar: Eichung und Einstufung aus der Bewegung */
-            double dx[4], dy[4], mx = 0.0, my = 0.0;
-            const double day = la_wrap((double)L->la_s[0] - A->la_s[0]), dap = la_wrap((double)L->la_s[1] - A->la_s[1]);
+        int f = -1;
+        if (o->kind != IP_DRAW || o->cls || o->rtv != wt || li_view_subvp(o)) { continue; }
+        if (A && o->match >= 0 && (unsigned)o->match < A->nops) { a = &A->ops[o->match]; }
+        if (o->law) { o->w2v = a ? a->w2v : 0; continue; } /* W750: eigene Messung ueber eine andere Regel hinweg tragen (Zielmarke W394) */
+        if (have && a && a->nv == o->nv && a->sig0 == o->sig0) {
+            double ax[4], ay[4], bx[4], by[4];
             int q;
-            for (q = 0; q < 4; q++) {
-                dx[q] = (double)o->rn[q][0] - a->rn[q][0]; dy[q] = (double)o->rn[q][1] - a->rn[q][1];
-                mx = fmax(mx, fabs(dx[q])); my = fmax(my, fabs(dy[q]));
+            for (q = 0; q < 4; q++) { ax[q] = a->rn[q][0]; ay[q] = a->rn[q][1]; bx[q] = o->rn[q][0]; by[q] = o->rn[q][1]; }
+            f = lh_world_follow(ax, ay, bx, by, E);
+        }
+        { /* Bestaetigung je Kennung (lh_w2d_note), Entscheidung je Zug aus eigener Messung, sonst eigener letzter Messung, sonst
+           * der Kennung (lh_w2d_class, W750) */
+            const int conf = lh_w2d_note(&li_w2d_ids, o->sig, o->vpg, f, LI_SIG_MIN); /* Kennung mit Vertexzahl: feste Form */
+            const int own = a ? a->w2v : 0;
+            o->w2v = (unsigned char)lh_w2d_own(f, own);
+            if (!lh_w2d_class(f, own, conf)) {
+                if (f == -1 && conf) { InterlockedIncrement(&li_w2d_held); } /* W750: ohne Mass, eigene Messung bzw. gemischte Kennung haelt ihn fest */
+                continue;
             }
-            li_axis_cal(&li_ax[0], o, dx, my, day);
-            li_axis_cal(&li_ax[1], o, dy, mx, dap);
-            li_sig_k = li_ax[0].s.k; li_sig_n = li_ax[0].s.n; li_sigp_k = li_ax[1].s.k; li_sigp_n = li_ax[1].s.n;
-            if (li_sig_n >= LI_SIG_MIN) { fy = lh_follow(dx, my, day, li_sig_k); }
-            if (li_sigp_n >= LI_SIG_MIN) { fp = lh_follow(dy, mx, dap, li_sigp_k); }
         }
-        { /* Einstufung (loc_hud_math.h lh_sig_class): eigene Bewegung, sonst die des Partners */
-            const int c = lh_sig_class(fy, fp, !a ? 0 : a->law == LA_LAW_SIG ? 1 : a->law == LA_LAW_SIGP ? 2 : 0);
-            law = c == 1 ? LA_LAW_SIG : c == 2 ? LA_LAW_SIGP : 0;
-        }
-        if (!law) {
-            if (fy == 0 || fp == 0) { InterlockedIncrement(&li_sig_still); }
-            continue;
-        }
-        o->law = law;
-        o->flag = 0; /* Inhalt Tick N: kein Vertex-Lerp ueber wandernde Ziffern */
-        if (law == LA_LAW_SIG) { nsig++; } else { nsigp++; }
+        o->law = LA_LAW_W2D;
+        o->flag = 0; /* Inhalt Tick N */
+        n++;
     }
-    L->hm_nsig = nsig;
-    L->hm_nsigp = nsigp;
-    if (nsig) { InterlockedIncrement(&li_sig_lists); }
-    if (nsigp) { InterlockedIncrement(&li_sigp_lists); }
+    L->hm_nw2d = n;
+    if (n) { InterlockedIncrement(&li_w2d_lists); }
 }
 
-void li_hud_mark(ip_list_t *L, const ip_list_t *A)
+/* W394 Zielmarken je VT und Radar-Karte (Weltbezug bzw. Gier des VT). */
+static void li_hud_marks(ip_list_t *L, const ip_list_t *A)
 {
-    unsigned sp = 0, i, n = 0, ncmp = 0;
+    unsigned sp = 0, i, n = 0;
     int j;
     ID3D11RenderTargetView *wt;
-    li_sight_scale(L, A); /* W653: Sicht-Leiste (braucht nur die Sicht der Liste) */
     if (!L->hm_ok && !L->hm_gok) { return; }
     wt = la_world_rtv(L, &sp);
     if (!wt || !sp) { return; }
@@ -1133,23 +1232,13 @@ void li_hud_mark(ip_list_t *L, const ip_list_t *A)
     }
     for (i = sp + 1u; i < L->nops; i++) {
         ip_op_t *o = &L->ops[i];
-        double cx, cy, ymin = 9.0, ymax = -9.0, xmin = 9.0, xmax = -9.0;
-        int q, best = -1;
+        double cx, cy;
+        int best = -1;
+        const ip_op_t *pa;
         if (o->kind != IP_DRAW || o->cls || o->rtv != wt || o->law) { continue; }
-        for (q = 0; q < 4; q++) {
-            if (o->rn[q][0] < xmin) { xmin = o->rn[q][0]; } if (o->rn[q][0] > xmax) { xmax = o->rn[q][0]; }
-            if (o->rn[q][1] < ymin) { ymin = o->rn[q][1]; } if (o->rn[q][1] > ymax) { ymax = o->rn[q][1]; }
-        }
-        if (!o->has_tex && o->nv >= 100u && ymin > -0.65 && ymax < -0.48 && xmax - xmin > 1.0) { /* Kompassband */
-            o->law = LA_LAW_CMP;
-            ncmp++;
-            if (A && A->hm_gok && L->hm_gok && o->match >= 0 && (unsigned)o->match < A->nops) { /* Eichung NDC je rad */
-                double dg = la_wrap((double)L->hm_gier - A->hm_gier), dx = o->rn[0][0] - A->ops[o->match].rn[0][0];
-                if (fabs(dg) > 0.003 && fabs(dg) < 0.2 && fabs(dx / dg - li_cmp_k) < 0.25) { li_cmp_k += 0.05 * (dx / dg - li_cmp_k); }
-            }
-            continue;
-        }
-        if (!L->hm_ok || o->nv > 32u || o->nv == 22u) { continue; }
+        pa = (A && o->match >= 0 && (unsigned)o->match < A->nops) ? &A->ops[o->match] : NULL;
+        o->hmo = pa ? pa->hmo : 0u; /* W750: eigene letzte Marken-Messung ueber Pausen tragen, auch ohne Gegner in der Naehe */
+        if (!L->hm_ok || o->nv > 32u || o->nv == 22u) { continue; } /* Kompassband (>= 100 Vertices) danach, li_hud_compass */
         cx = (o->rn[0][0] + o->rn[1][0] + o->rn[2][0] + o->rn[3][0]) * 0.25;
         cy = (o->rn[0][1] + o->rn[1][1] + o->rn[2][1] + o->rn[3][1]) * 0.25;
         for (j = 0; j < LS_MAXV && best < 0; j++) {
@@ -1163,20 +1252,18 @@ void li_hud_mark(ip_list_t *L, const ip_list_t *A)
         }
         if (best < 0) { continue; }
         InterlockedIncrement(&li_hm_cand);
-        {
-            int moved_ok = -1; /* -1 unbekannt, 0 passt nicht, 1 passt */
-            double ex = 0.0, ey = 0.0;
-            if (A && A->hm_ok && A->hm_c[best][3] > 0.0 && o->match >= 0 && (unsigned)o->match < A->nops) {
-                const ip_op_t *a = &A->ops[o->match];
-                double ax0 = (a->rn[0][0] + a->rn[1][0] + a->rn[2][0] + a->rn[3][0]) * 0.25;
-                double ay0 = (a->rn[0][1] + a->rn[1][1] + a->rn[2][1] + a->rn[3][1]) * 0.25;
-                ex = L->hm_a[best][0] - A->hm_a[best][0];
-                ey = L->hm_a[best][1] - A->hm_a[best][1];
-                moved_ok = fabs((cx - ax0) - ex) < 0.012 && fabs((cy - ay0) - ey) < 0.012;
+        { /* W750: Marke nur nach eigener Messung (lh_mark_follow), ohne Mass nach der eigenen letzten, erst ohne jede nach der
+           * Vorgabe von W394 (in Ruhe nur untexturierte Linien mit 4/8/24 Vertices, Lock-On-Rahmen) - lh_mark_class */
+            int m = -1, mk; /* -1 kein Mass, 0 widerspricht, 1 folgt */
+            if (pa && A->hm_ok && A->hm_c[best][3] > 0.0) {
+                const double ax0 = (pa->rn[0][0] + pa->rn[1][0] + pa->rn[2][0] + pa->rn[3][0]) * 0.25;
+                const double ay0 = (pa->rn[0][1] + pa->rn[1][1] + pa->rn[2][1] + pa->rn[3][1]) * 0.25;
+                m = lh_mark_follow(cx - ax0, cy - ay0, L->hm_a[best][0] - A->hm_a[best][0], L->hm_a[best][1] - A->hm_a[best][1]);
             }
-            if (moved_ok == 0) { InterlockedIncrement(&li_hm_rej_mv); continue; }
-            if (fabs(ex) + fabs(ey) < 0.004 && (o->has_tex || (o->nv != 4u && o->nv != 8u && o->nv != 24u))) {
-                InterlockedIncrement(&li_hm_rej_st);
+            mk = lh_mark_class(m, best, o->hmo, !o->has_tex && (o->nv == 4u || o->nv == 8u || o->nv == 24u));
+            o->hmo = (unsigned char)lh_mark_own(m, best, o->hmo);
+            if (!mk) {
+                InterlockedIncrement(m == 0 ? &li_hm_rej_mv : &li_hm_rej_st); /* verworfen: Bewegung widerspricht / ohne Mass */
                 continue;
             }
         }
@@ -1185,7 +1272,46 @@ void li_hud_mark(ip_list_t *L, const ip_list_t *A)
         n++;
     }
     L->hm_n = n;
+    if (n) { InterlockedIncrement(&li_hm_lists); InterlockedExchangeAdd(&li_hm_draws, (LONG)n); }
+}
+
+/* W394 Kompassband: untexturierter Linien-Draw mit >= 100 Vertices, alle Bezugspunkte bei y -0,65..-0,48, Breite > 1 - folgt
+ * der Gier des VT, nicht der Sicht (W653). Nach den Sicht-Elementen: ein Zug, der der Sicht folgt, ist kein Kompassband. */
+static void li_hud_compass(ip_list_t *L, const ip_list_t *A)
+{
+    unsigned sp = 0, i, ncmp = 0;
+    ID3D11RenderTargetView *wt;
+    L->hm_ncmp = 0;
+    if (!L->hm_ok && !L->hm_gok) { return; }
+    wt = la_world_rtv(L, &sp);
+    if (!wt || !sp) { return; }
+    for (i = sp + 1u; i < L->nops; i++) {
+        ip_op_t *o = &L->ops[i];
+        double ymin = 9.0, ymax = -9.0, xmin = 9.0, xmax = -9.0;
+        int q;
+        if (o->kind != IP_DRAW || o->cls || o->rtv != wt || o->law || o->has_tex || o->nv < 100u) { continue; }
+        for (q = 0; q < 4; q++) {
+            if (o->rn[q][0] < xmin) { xmin = o->rn[q][0]; } if (o->rn[q][0] > xmax) { xmax = o->rn[q][0]; }
+            if (o->rn[q][1] < ymin) { ymin = o->rn[q][1]; } if (o->rn[q][1] > ymax) { ymax = o->rn[q][1]; }
+        }
+        if (!(ymin > -0.65 && ymax < -0.48 && xmax - xmin > 1.0)) { continue; }
+        o->law = LA_LAW_CMP;
+        ncmp++;
+        if (A && A->hm_gok && L->hm_gok && o->match >= 0 && (unsigned)o->match < A->nops) { /* Eichung NDC je rad */
+            double dg = la_wrap((double)L->hm_gier - A->hm_gier), dx = o->rn[0][0] - A->ops[o->match].rn[0][0];
+            if (fabs(dg) > 0.003 && fabs(dg) < 0.2 && fabs(dx / dg - li_cmp_k) < 0.25) { li_cmp_k += 0.05 * (dx / dg - li_cmp_k); }
+        }
+    }
     L->hm_ncmp = ncmp;
     if (ncmp) { InterlockedIncrement(&li_hm_cmp); }
-    if (n) { InterlockedIncrement(&li_hm_lists); InterlockedExchangeAdd(&li_hm_draws, (LONG)n); }
+}
+
+/* Reihenfolge = Vorrang (W743): Marken mit Weltbezug (genau, ueber die Sicht-Korrektur C), dann die Sicht-Elemente aus ihrer
+ * eigenen Bewegung, dann das Kompassband (Gier des VT). Fadenkreuz-Draws (law 2) hat li_aim_reticle schon vorher markiert. */
+void li_hud_mark(ip_list_t *L, const ip_list_t *A)
+{
+    li_hud_marks(L, A);
+    li_w2d_scan(L, A);
+    li_view_scan(L, A);
+    li_hud_compass(L, A);
 }

@@ -110,7 +110,7 @@ long long loc_vpf_poll_time(void)
 
 /* Zielhebel: Block-Wert (uint8) -> Byte im Eingabesatz. Belegt W394 (DIAG-Paare Block/Satz, Lauf C2/C3): Stufen wie in SB
  * (W87_rel), 0x7F und 0x80 = 0 (Totzone), darueber v - 0x80, darunter v - 0x7F; Zielhebel y mit umgekehrtem Vorzeichen.
- * Sicht x unveraendert, Sicht y bitweise invertiert (Ruhewert -1, wie SB "~sight_y"). */
+ * Sicht x unveraendert, Sicht y bitweise invertiert (wie SB "~sight_y"; W754: Block-Ruhe IMAP_SIGHT_Y_REST -1 -> Satz 0). */
 int loc_vpf_conv_aim(int v)
 {
     return lh_conv_aim(v);

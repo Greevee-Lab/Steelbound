@@ -191,6 +191,19 @@ int sbc_bridge_parse(const uint8_t *pkt, int n, uint8_t last[SBC_USB_RAW_MAX], u
 /* Datagram to the helper: "SBC1" + type + data. Returns its length or SBC_ERR_ARG. */
 int sbc_bridge_build(char type, const uint8_t *data, unsigned len, uint8_t *pkt, unsigned cap);
 
+/* W748: last bridge state (sbc_usb_open / reader thread), for the launcher status under Wine. */
+enum {
+    SBC_BST_IDLE = 0,   /* not tried yet */
+    SBC_BST_NO_WS,      /* ws2_32 not available */
+    SBC_BST_NO_ANSWER,  /* no answer from the helper (not running?) */
+    SBC_BST_NO_CTRL,    /* helper answered: no controller plugged in */
+    SBC_BST_CONNECTED,  /* open (report or 'W') */
+    SBC_BST_CLOSED      /* was open, closed again (unplugged/helper gone) */
+};
+int sbc_bridge_state(void);
+/* SBC_BRIDGE_* for this process (environment + Wine detection), like sbc_usb_open uses it. */
+int sbc_bridge_mode(void);
+
 /* 1 = a bridge device is open right now. */
 int sbc_bridge_active(void);
 
@@ -231,6 +244,19 @@ typedef struct {
     int gear_map_set;
     uint8_t gear_raw[7];
 } sbc_cal_t;
+
+/* W749 SBC-DEADZONE: spielneutraler Wert des Sichtwechsel-Sticks Y. Das Spiel liest Sicht Y als
+ * (0xFFFF - Wort) >> 8 = ~High-Byte (SB-Mapper 0x4A141, LoC FUN_0001AC70): High-Byte 0 ergibt -1, erst
+ * High-Byte -1 ergibt 0. Die Missions-Totzone (|Out| < 25,6) verdeckt das; der LoC-Replay-Viewer
+ * (FUN_0002CFB0) addiert die Live-Bank je Bild ohne Totzone - eine Mitte 0 laesst die Kamera dort
+ * stetig nach unten wandern (#235). Darum ist -1 die Mitte von sight_y (Kalibrierung, Neutralstand). */
+#define SBC_SIGHT_Y_REST (-1)
+
+/* Nennwerte (Spiel-Einheiten) einer Achse: min, Mitte (spielneutral), max. */
+void sbc_usb_axis_nominal(int axis, int *mn, int *md, int *mx);
+
+/* Wert, den das Spiel aus dem Achswert v (Spiel-Einheiten) liest: sight_y -> ~v (Ruhe -1 -> 0), sonst v. */
+int sbc_usb_axis_game(int axis, int v);
 
 /* Achsen-Kurzname ("aim_x" ...) bzw. -1 bei unbekanntem Namen. */
 const char *sbc_usb_axis_name(int axis);

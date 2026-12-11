@@ -1,7 +1,8 @@
 /* launcher_gui_help.c - Hilfeseiten: Tastenuebersicht HTML (W179), Controller-SVG (W182), Zadig-Anleitung (W185).
  * W462 LAUNCHER-SPLIT: aus launcher_gui.c verschoben (unveraendert), gemeinsamer Zustand
- * in launcher_gui_int.h. */
+ * in launcher_gui_int.h. W748: Linux-Anleitung Original-Controller (SBC-Bridge unter Wine/Proton). */
 #include "launcher_gui_int.h"
+#include "launcher_start.h" /* W748: lst_under_wine */
 /* W179 KEYS-HTML: Tastenuebersicht als lokale HTML-Datei              */
 /* ------------------------------------------------------------------ */
 /* Gleiche Quelle wie update_ctrl_overview (keine doppelte Pflege):
@@ -1970,6 +1971,11 @@ void zadig_open(void)
     char *html = (char *)calloc(1, ZHTML_CAP); /* W535: Heap statt statisch */
     FILE *f = NULL;
     size_t hlen;
+    if (lx_under_wine()) { /* W748: unter Wine/Proton gibt es kein Zadig - Linux-Anleitung (SBC-Bridge) */
+        free(html);
+        linux_setup_open();
+        return;
+    }
     zadig_path(path, sizeof path);
     if (!html) {
         char t[1500];
@@ -2093,8 +2099,251 @@ void gbhelp_open(void)
 
 void update_sbc_status(void)
 {
-    /* W171: Ergebnis merken (R25: Controller gewaehlt, Geraet fehlt) */
-    g_sbc_rc = lctrl_sbc_status(g_sbc_txt, sizeof g_sbc_txt);
+    /* W171: Ergebnis merken (R25: Controller gewaehlt, Geraet fehlt). W748: unter Wine Bridge-Texte und - wenn die
+     * letzte Joystick-Aufzaehlung den Original-Controller als Gamepad sah (xpad) - der Hinweis, die Bridge zu starten. */
+    g_sbc_rc = lctrl_sbc_status2(g_sbc_txt, sizeof g_sbc_txt, lx_under_wine() && ijoy_sbc_seen());
+}
+
+/* ------------------------------------------------------------------ */
+/* W748 LINUX-SBC: Original-Controller unter Wine/Proton               */
+/* ------------------------------------------------------------------ */
+/* Unter Wine ist winusb.dll ein Stub; der Controller kommt ueber die SBC-Bridge (tools/linux/sbc-bridge.py, im
+ * Paket linux/), die auf der Linux-Seite laeuft. Der Launcher startet sie nicht selbst (kein Weg aus Wine heraus,
+ * der sauber, sicher und belegt ist - Bericht W748), sondern zeigt, wie: Knopf "Linux setup" statt "Setup guide",
+ * lokale HTML-Anleitung mit den fertigen Befehlen (Unix-Pfad per wine_get_unix_file_name, sonst Platzhalter), die
+ * Steam-Startoption in der Zwischenablage. Unter Windows bleibt alles wie bisher. */
+int g_lx_sim_wine;
+const char *g_lx_test_unix;
+char g_lx_clip[1200];
+
+int lx_under_wine(void)
+{
+    return g_lx_sim_wine || lst_under_wine();
+}
+
+const char *sbc_guide_btn_label(void)
+{
+    return LT(lx_under_wine() ? "gui.lx_btn" : "gui.zadig_btn");
+}
+
+int lx_bridge_unix_path(char *out, size_t cap)
+{
+    typedef char *(__cdecl *unix_name_fn)(const wchar_t *);
+    wchar_t exe[MAX_PATH + 32], *s;
+    DWORD n, a;
+    unix_name_fn fn;
+    char *u;
+    out[0] = '\0';
+    if (g_lx_test_unix) {
+        strncpy_s(out, cap, g_lx_test_unix, _TRUNCATE);
+        return out[0] == '/';
+    }
+    n = GetModuleFileNameW(NULL, exe, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH || (s = wcsrchr(exe, L'\\')) == NULL) {
+        return 0;
+    }
+    wcscpy_s(s + 1, (size_t)(exe + sizeof exe / sizeof exe[0] - (s + 1)), L"linux\\sbc-bridge.py");
+    a = GetFileAttributesW(exe);
+    if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_DIRECTORY)) {
+        return 0; /* not shipped next to the launcher (dev build, or removed) */
+    }
+    /* Wine export (kernel32): Unix path in the Unix code page, HeapAlloc'd on the process heap. */
+    fn = (unix_name_fn)(void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "wine_get_unix_file_name");
+    if (!fn || (u = fn(exe)) == NULL) {
+        return 0;
+    }
+    if (u[0] == '/' && strlen(u) < cap) {
+        strcpy_s(out, cap, u);
+    }
+    HeapFree(GetProcessHeap(), 0, u);
+    return out[0] == '/';
+}
+
+/* Text in die Zwischenablage (CF_UNICODETEXT; unter Wine landet er in der Linux-Zwischenablage). Test/Shot: nur
+ * merken, nie die echte Zwischenablage anfassen. 1 = ok. */
+static int lx_clip_set(const char *u8)
+{
+    int nw, ok = 0;
+    HGLOBAL g;
+    strncpy_s(g_lx_clip, sizeof g_lx_clip, u8, _TRUNCATE);
+    if (g_o.shot != 0 || g_in_gui_selftest) {
+        return 1;
+    }
+    nw = MultiByteToWideChar(CP_UTF8, 0, u8, -1, NULL, 0);
+    if (nw <= 0 || !OpenClipboard(g_hwnd)) {
+        return 0;
+    }
+    if (EmptyClipboard() && (g = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)nw * sizeof(wchar_t))) != NULL) {
+        wchar_t *w = (wchar_t *)GlobalLock(g);
+        if (w) {
+            MultiByteToWideChar(CP_UTF8, 0, u8, -1, w, nw);
+            GlobalUnlock(g);
+            ok = SetClipboardData(CF_UNICODETEXT, g) != NULL;
+        }
+        if (!ok) {
+            GlobalFree(g);
+        }
+    }
+    CloseClipboard();
+    return ok;
+}
+
+int lx_clip_put(const char *u8) /* W755: fuer den Einrichtungsassistenten */
+{
+    return lx_clip_set(u8);
+}
+
+/* Abschnitt ohne Liste (Absatz + Befehlsblock folgen), schliessen mit zadig_section_end. */
+static void lx_section_open(char *out, size_t cap, size_t *o, const char *head)
+{
+    static char e[256];
+    keyshtml_add(out, cap, o, "<section><h2>");
+    keyshtml_escape(head ? head : "", e, sizeof e);
+    keyshtml_add(out, cap, o, e);
+    keyshtml_add(out, cap, o, "</h2>\n");
+}
+
+/* Befehlsblock (escaped) unter einem Absatz. */
+static void lx_pre(char *out, size_t cap, size_t *o, const char *cmd)
+{
+    static char e[4096];
+    keyshtml_add(out, cap, o, "<pre>");
+    keyshtml_escape(cmd ? cmd : "", e, sizeof e);
+    keyshtml_add(out, cap, o, e);
+    keyshtml_add(out, cap, o, "</pre>\n");
+}
+
+static void lx_link(char *out, size_t cap, size_t *o, const char *text, const char *url)
+{
+    static char e[1024];
+    keyshtml_add(out, cap, o, "<p>");
+    keyshtml_escape(text, e, sizeof e);
+    keyshtml_add(out, cap, o, e);
+    keyshtml_add(out, cap, o, " <a href=\"");
+    keyshtml_add(out, cap, o, url); /* fixed address, no user input */
+    keyshtml_add(out, cap, o, "\">");
+    keyshtml_add(out, cap, o, url);
+    keyshtml_add(out, cap, o, "</a></p>\n");
+}
+
+void linux_setup_build(char *out, size_t cap, const char *bridge_unix)
+{
+    size_t o = 0;
+    char cmd[2600];
+    int real = lctrl_linux_cmd(LCTRL_LX_STEAM, bridge_unix, cmd, sizeof cmd) == 1;
+    keyshtml_add(out, cap, &o, "<!DOCTYPE html>\n<html lang=\"");
+    keyshtml_add(out, cap, &o, sb_lang_code());
+    keyshtml_add(out, cap, &o, "\">\n<head>\n<meta charset=\"utf-8\">\n"
+                 "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>Steelbound " U8_DASH
+                 " ");
+    keyshtml_add(out, cap, &o, LT("gui.lx_title"));
+    keyshtml_add(out, cap, &o, "</title>\n");
+    keyshtml_css(out, cap, &o);
+    zadig_css(out, cap, &o);
+    keyshtml_add(out, cap, &o, "</head>\n<body><div class=\"wrap\">\n<h1>Steelbound " U8_DASH " ");
+    keyshtml_add(out, cap, &o, LT("gui.lx_title"));
+    keyshtml_add(out, cap, &o, "</h1>\n");
+    zadig_p(out, cap, &o, LT("gui.lx_intro"));
+    if (!real) {
+        zadig_warn(out, cap, &o, LT("gui.lx_missing"));
+    }
+    keyshtml_add(out, cap, &o, "<div class=\"grid\">\n");
+    zadig_section_open(out, cap, &o, LT("gui.lx_need_h"), LT("gui.lx_need"), 0);
+    zadig_section_end(out, cap, &o);
+    lx_section_open(out, cap, &o, LT("gui.lx_udev_h"));
+    zadig_p(out, cap, &o, LT("gui.lx_udev"));
+    lctrl_linux_cmd(LCTRL_LX_UDEV, bridge_unix, cmd, sizeof cmd);
+    lx_pre(out, cap, &o, cmd);
+    zadig_section_end(out, cap, &o);
+    lx_section_open(out, cap, &o, LT("gui.lx_check_h"));
+    zadig_p(out, cap, &o, LT("gui.lx_check"));
+    lctrl_linux_cmd(LCTRL_LX_MONITOR, bridge_unix, cmd, sizeof cmd);
+    lx_pre(out, cap, &o, cmd);
+    zadig_section_end(out, cap, &o);
+    lx_section_open(out, cap, &o, LT("gui.lx_steam_h"));
+    zadig_p(out, cap, &o, LT("gui.lx_steam"));
+    lctrl_linux_cmd(LCTRL_LX_STEAM, bridge_unix, cmd, sizeof cmd);
+    lx_pre(out, cap, &o, cmd);
+    zadig_p(out, cap, &o, LT("gui.lx_idle"));
+    zadig_section_end(out, cap, &o);
+    lx_section_open(out, cap, &o, LT("gui.lx_lutris_h"));
+    zadig_p(out, cap, &o, LT("gui.lx_lutris"));
+    lctrl_linux_cmd(LCTRL_LX_LUTRIS, bridge_unix, cmd, sizeof cmd);
+    lx_pre(out, cap, &o, cmd);
+    zadig_section_end(out, cap, &o);
+    zadig_section_open(out, cap, &o, LT("gui.lx_launch_h"), LT("gui.lx_launch"), 1);
+    zadig_section_end(out, cap, &o);
+    zadig_section_open(out, cap, &o, LT("gui.lx_fix_h"), LT("gui.lx_fix"), 0);
+    zadig_section_end(out, cap, &o);
+    keyshtml_add(out, cap, &o, "<section class=\"full\">");
+    lx_link(out, cap, &o, LT("gui.lx_more"), LX_README_URL);
+    keyshtml_add(out, cap, &o, "</section>\n</div>\n<footer>");
+    keyshtml_add(out, cap, &o, LT("gui.keys_local"));
+    keyshtml_add(out, cap, &o, "</footer></div></body>\n</html>\n");
+}
+
+static void lx_guide_path(char *out, size_t cap)
+{
+    char acp[1024];
+    if (sb_userdata_path(SB_UD_ROOT, acp, sizeof acp) == 1) {
+        char u8[1024];
+        u8_from_acp(acp, u8, sizeof u8);
+        _snprintf_s(out, cap, _TRUNCATE, "%s/linux_controller_guide.html", u8);
+        return;
+    }
+    _snprintf_s(out, cap, _TRUNCATE, "%s/linux_controller_guide.html", g_client_dir);
+}
+
+/* Knopf "Linux setup": Anleitung schreiben + oeffnen, Steam-Startoption in die Zwischenablage. Fehler als Klartext
+ * in die Statuszeile. Test/Shot: nur schreiben, nie oeffnen (stiehlt nie den Fokus). */
+void linux_setup_open(void)
+{
+    enum { LHTML_CAP = 65536 };
+    char path[1200], unix_path[1100], cmd[2600], t[1500];
+    char *html = (char *)calloc(1, LHTML_CAP);
+    FILE *f = NULL;
+    size_t hlen;
+    int clip;
+    lx_guide_path(path, sizeof path);
+    if (!lx_bridge_unix_path(unix_path, sizeof unix_path)) {
+        unix_path[0] = '\0';
+    }
+    if (!html) {
+        _snprintf_s(t, sizeof t, _TRUNCATE, LT("gui.zadig_write_err"), path);
+        set_status_k(t, 2);
+        return;
+    }
+    linux_setup_build(html, LHTML_CAP, unix_path);
+    hlen = strlen(html);
+    if (u8_fopen_s(&f, path, "wb") != 0 || !f || (hlen && fwrite(html, 1, hlen, f) != hlen)) {
+        if (f) {
+            fclose(f);
+        }
+        free(html);
+        _snprintf_s(t, sizeof t, _TRUNCATE, LT("gui.zadig_write_err"), path);
+        set_status_k(t, 2);
+        return;
+    }
+    fclose(f);
+    free(html);
+    clip = lctrl_linux_cmd(LCTRL_LX_STEAM, unix_path, cmd, sizeof cmd) >= 0 && lx_clip_set(cmd);
+    if (g_o.shot != 0 || g_in_gui_selftest) {
+        printf("[open] %s\n", path);
+        set_status(LT(clip ? "gui.lx_open_ok" : "gui.lx_open_noclip"));
+        return;
+    }
+    {
+        wchar_t w[1200];
+        HINSTANCE rc;
+        u8_to_w(path, w, 1200);
+        rc = ShellExecuteW(g_hwnd, L"open", w, NULL, NULL, SW_SHOWNORMAL);
+        if ((INT_PTR)rc <= 32) {
+            _snprintf_s(t, sizeof t, _TRUNCATE, LT("gui.zadig_open_err"), path);
+            set_status_k(t, 2);
+        } else {
+            set_status(LT(clip ? "gui.lx_open_ok" : "gui.lx_open_noclip"));
+        }
+    }
 }
 
 /* W159: VR-Startknopf je OpenXR-Runtime freischalten + Hinweistext.
@@ -2456,6 +2705,9 @@ void ui_from_settings(const launcher_settings_t *s)
         if (ctl(ID_OVLSKIN)) combo_sel(ctl(ID_OVLSKIN), sk);
         sk = (s->overlay_scheme >= 0 && s->overlay_scheme <= 5) ? s->overlay_scheme : 0; /* W564b */
         if (ctl(ID_OVLSCHEME)) combo_sel(ctl(ID_OVLSCHEME), sk);
+        sk = (s->notify_level >= 0 && s->notify_level <= 2) ? s->notify_level : 2; /* W787 */
+        if (ctl(ID_NOTIFY)) combo_sel(ctl(ID_NOTIFY), sk);
+        if (ctl(ID_CTRLLIGHT)) ui_set_checked(ID_CTRLLIGHT, s->ctrl_light_overlay ? 1 : 0); /* W789 */
     }
     { /* W303 AUDIO-VOLUME: auf 5 gerundet anzeigen, Rohwert merken (ui_to_settings behaelt ihn, wenn unveraendert) */
         const int vv[4] = { s->volume_master, s->volume_music, s->volume_sfx, s->volume_voice };
@@ -2587,6 +2839,10 @@ void ui_to_settings(launcher_settings_t *s)
         oc = ctl(ID_OVLSCHEME); /* W564b */
         sel = oc ? ComboBox_GetCurSel(oc) : 0;
         s->overlay_scheme = (sel >= 0 && sel <= 5) ? sel : 0;
+        oc = ctl(ID_NOTIFY); /* W787 */
+        sel = oc ? ComboBox_GetCurSel(oc) : 2;
+        s->notify_level = (sel >= 0 && sel <= 2) ? sel : 2;
+        if (ctl(ID_CTRLLIGHT)) s->ctrl_light_overlay = ui_checked(ID_CTRLLIGHT) ? 1 : 0; /* W789 */
     }
     { /* W303 AUDIO-VOLUME */
         int *vp[4] = { &s->volume_master, &s->volume_music, &s->volume_sfx, &s->volume_voice };

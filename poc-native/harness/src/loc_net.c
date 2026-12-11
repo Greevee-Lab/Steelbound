@@ -27,9 +27,10 @@
 #include "loc_live_hle.h" /* W479 LIVE-LOGON */
 #include "loc_camp_bridge.h" /* W491 CAMP-CLIENT */
 #include "sb_lang.h" /* W517: Hinweis Fortsetzung */
-#include "sb_origview.h" /* W517: sb_ov_toast_msg */
+#include "notify.h" /* W787 NOTIFY (W517: Treffpunkt-Verbindung) */
 #include "sb_mstone.h" /* W713 PROTON-DIAG: Meilenstein net */
 #include "loc_netwarn_rule.h" /* W726 NET-INDICATOR */
+#include "loc_netpilots.h" /* W788 NET-PANEL-PILOTS */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -925,6 +926,7 @@ int loc_net_install(void)
         tc.hold_ms = g_cfg.loc_transport_hold;
         tc.qos_reserve_ms = g_cfg.loc_transport_qos;
         tc.nodirect = g_cfg.loc_transport_nodirect;
+        tc.pair_info = g_cfg.loc_net_pairs; /* W788 */
         strcpy_s(tc.netcut_file, sizeof tc.netcut_file, g_cfg.loc_test_netcut); /* W366 TEST */
         tc.route_auto = g_cfg.loc_route;                                      /* W395 */
         tc.open_hold_ms = g_cfg.loc_transport_open_hold < 0 ? 0 : g_cfg.loc_transport_open_hold > 10000 ? 10000
@@ -959,14 +961,18 @@ int loc_net_install(void)
         strncpy_s(tc.lan_targets, sizeof tc.lan_targets, g_cfg.loc_lan_targets, _TRUNCATE);
         _snprintf_s(tc.status_path, sizeof tc.status_path, _TRUNCATE, "%s%sloc_net_status.txt", od ? od : "",
                     od ? "/" : "");
-        tc.net_report = g_cfg.net_report == 1;  /* W496: nur mit Zustimmung (ohne Treffpunkt bleibt der Bericht aus) */
+        tc.net_report = g_cfg.net_report == 1;  /* W496: nur mit Zustimmung (W757: ohne Treffpunkt nur Absturz-Teil) */
         strncpy_s(tc.netrep_dir, sizeof tc.netrep_dir, hcfg_out_dir(), _TRUNCATE); /* Warteschlange/Laufmarke */
+        tc.perf_report = g_cfg.perf_report == 2; /* W768: Leistungsberichte des vorigen Laufs am Treffpunkt senden (erst nach der Vorschau im Launcher) */
         tc.gpu_vendor = g_sb_gpu_vendor;
         g_ln.tun = loctun_start(&tc, &g_ln, g_ln.sim, ln_log);
         if (g_ln.tun) loctun_set_game_fn(g_ln.tun, ln_game_info); /* W496 */
         g_ln.xna_wait_ms = g_cfg.loc_xnaddr_wait_ms; /* W548 */
-        if (g_ln.tun && g_cfg.loc_lobby[0] && g_cfg.loc_stall_hold > 0) { /* W519: nur online (Treffpunkt) */
-            locnet_hold_config(2500, g_cfg.loc_stall_hold * 1000, 10000);
+        /* W519, W784: jeder Betrieb mit eigenem Transport (Treffpunkt, LAN-Modus, feste Mitspieler), nicht nur online -
+         * sonst entfernt die Stille-Regel des Spiels (> 200 Abfragen) nach einem Haenger auf jedem Client lokal und zu
+         * verschiedenen Ticks den jeweils anderen (Aktiv-Maske 0x3FD gegen 0x3FE) -> Lockstep laeuft auseinander */
+        if (locnet_hold_cap_for(g_ln.tun != NULL, g_cfg.loc_stall_hold) > 0) {
+            locnet_hold_config(2500, locnet_hold_cap_for(g_ln.tun != NULL, g_cfg.loc_stall_hold), 10000);
             HLOG_I("LOCSTALL: Stillstaende im Spielstrom werden bis %d s gehalten (ab 2,5 s Stille, danach Original-Grenze "
                    "10 s; loc_stall_hold=0 = aus)", g_cfg.loc_stall_hold);
         }
@@ -1022,7 +1028,11 @@ void loc_net_lobby_frame(unsigned f)
                 sb_lang_w("loc.relink_fail_t", t1, 160);
                 sb_lang_w("loc.relink_fail_d", t2, 240);
             }
-            if (r >= 1 && r <= 3) sb_ov_toast_msg(t1, t2, r == 1 ? 150000u : 7000u);
+            /* W787: ein Schluessel - "wieder verbunden"/"gescheitert" ersetzt "Reconnecting" an Ort und Stelle */
+            if (r == 1) notify_post(NF_WARN, "net.relink", t1, t2, 0, NF_F_STICKY);
+            else if (r == 2) notify_post(NF_INFO, "net.relink", t1, t2, 7000u, NF_F_GOOD);
+            else if (r == 3) notify_post(NF_PROBLEM, "net.relink", t1, t2, 9000u, 0);
+            else notify_clear("net.relink");
         }
     }
     /* W519 STALLHOLD: der Hinweis "Waiting for <Pilot> ..." (gehaltener Stillstand) ist seit W726 Teil des Netz-Hinweises
@@ -1301,6 +1311,10 @@ int loc_net_hud_read(loc_net_hud *o) /* W374 F3-Overlay */
  * Verbindungstabelle *(0x3116AC) +4 Socket -> Mitspieler wie beim Halten), Rollback (R2, ein Mitspieler) = Stau-Ticks des
  * Zeitabgleichs x 50 ms. Gehaltener Stillstand (W519) aus locnet_hold_get (einziger Leser). Ohne eigenen Transport
  * (Original-TCP, DIAG) keine Namen und keine Zuordnung -> 0. Bots haben keine Verbindung und erscheinen nie. */
+static SRWLOCK s_lnp_lk = SRWLOCK_INIT; /* W788: Match ja/nein und "bremst" der W726-Regel (Spiel-Thread -> F3-Abtastung) */
+static int s_lnp_match, s_lnp_nslow, s_lnp_self_slow;
+static uint32_t s_lnp_slow[LNP_MAXP];
+
 int loc_net_warn_sample(lnw_in *o, char names[][24], int cap)
 {
     int i, n = 0, n_up = 0, self = -1, k;
@@ -1368,6 +1382,71 @@ int loc_net_warn_sample(lnw_in *o, char names[][24], int cap)
             o->hold_left_ms = hi.left_ms;
         }
         if (hi.last_ok_vip_set) o->back_id = hi.ok_vip ? hi.ok_vip : 1u;
+    }
+    AcquireSRWLockExclusive(&s_lnp_lk); /* W788: Match ja/nein fuer das F3-Panel */
+    s_lnp_match = o->in_match;
+    ReleaseSRWLockExclusive(&s_lnp_lk);
+    return 1;
+}
+
+void loc_net_pilots_slow(const uint32_t *ids, int n, int self) /* W788 */
+{
+    int i;
+    if (n < 0 || !ids) n = 0;
+    if (n > LNP_MAXP) n = LNP_MAXP;
+    AcquireSRWLockExclusive(&s_lnp_lk);
+    for (i = 0; i < n; i++) s_lnp_slow[i] = ids[i];
+    s_lnp_nslow = n;
+    s_lnp_self_slow = self ? 1 : 0;
+    ReleaseSRWLockExclusive(&s_lnp_lk);
+}
+
+int loc_net_pilots_read(lnp_in *in, char names[][24], char relays[][24], int cap) /* W788 */
+{
+    int i, k, np;
+    loctun_peer_hud ph;
+    loctun_pair pr[LNP_MAXREP];
+    if (!in) return 0;
+    memset(in, 0, sizeof *in);
+    if (!g_cfg.loc_boot || !g_cfg.loc_net || !g_ln.tun) return 0;
+    in->self_nat = loctun_nat_class(g_ln.tun);
+    AcquireSRWLockShared(&s_lnp_lk);
+    in->in_match = s_lnp_match;
+    in->self_slow = s_lnp_self_slow;
+    for (i = 0; i < 32 && in->npeer < LNP_MAXP && in->npeer < cap; i++) {
+        lnp_peer *p;
+        memset(&ph, 0, sizeof ph);
+        if (!loctun_peer_hud_get(g_ln.tun, i, &ph)) break;
+        if (!ph.vip) continue; /* noch ohne HELLO (Verbindung im Aufbau): keine Kennung, keine Zuordnung */
+        p = &in->p[in->npeer];
+        p->id = ph.vip;
+        p->up = ph.up;
+        p->l.path = ph.up ? ph.path : 0;
+        p->l.why = ph.why;
+        p->l.rtt = ph.up && ph.srtt > 0.0 ? (int)(ph.srtt + 0.5) : -1;
+        p->l.jit = ph.up && ph.srtt > 0.0 ? (int)(ph.rttvar + 0.5) : -1;
+        p->l.loss_pm = ph.loss_in > ph.loss_peer ? ph.loss_in : ph.loss_peer;
+        p->l.outs = (int)ph.out_n;
+        p->l.since_out_ms = ph.since_out_ms;
+        p->nat = ph.nat;
+        for (k = 0; k < s_lnp_nslow; k++) p->slow |= s_lnp_slow[k] == ph.vip;
+        if (names) strncpy_s(names[in->npeer], 24, ph.pilot, _TRUNCATE);
+        if (relays) strncpy_s(relays[in->npeer], 24, ph.path == 2 ? ph.route : "", _TRUNCATE);
+        in->npeer++;
+    }
+    ReleaseSRWLockShared(&s_lnp_lk);
+    np = loctun_pairs_get(g_ln.tun, pr, LNP_MAXREP);
+    for (i = 0; i < np && in->nrep < LNP_MAXREP; i++) {
+        lnp_rep *r = &in->r[in->nrep++];
+        r->from = pr[i].from;
+        r->to = pr[i].to;
+        r->l.path = pr[i].path;
+        r->l.why = pr[i].why;
+        r->l.rtt = pr[i].rtt;
+        r->l.jit = pr[i].jit;
+        r->l.loss_pm = pr[i].loss_pm;
+        r->l.outs = pr[i].outs;
+        r->l.since_out_ms = pr[i].since_out_ms;
     }
     return 1;
 }

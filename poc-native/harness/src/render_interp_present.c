@@ -953,10 +953,12 @@ static void pd_stat_log(LONGLONG now)
         LONG dr = InterlockedExchange(&g_bh_draws, 0), fr = InterlockedExchange(&g_bh_frames, 0);
         LONG rs = InterlockedExchange(&g_bh_restart, 0), fl = InterlockedExchange(&g_bh_fail, 0);
         LONG ip = InterlockedExchange(&g_bh_impure, 0);
+        extern LONG g_bh_reproj;
+        LONG rp = InterlockedExchange(&g_bh_reproj, 0);
         if (g_bl_rec || dr || fl) {
             HLOG_I("INTERP bloomR6: %.1fs Bloom-Draws aufgezeichnet=%u in die Historie=%ld Bilder=%ld Neubeginn=%ld Fehler=%ld "
-                   "Tabelle voll=%u Ziel_mit_Fremd-Draws=%ld", secs, g_bl_rec, (long)dr, (long)fr, (long)rs, (long)fl, g_bl_full,
-                   (long)ip);
+                   "Tabelle voll=%u Ziel_mit_Fremd-Draws=%ld umprojiziert=%ld", secs, g_bl_rec, (long)dr, (long)fr, (long)rs,
+                   (long)fl, g_bl_full, (long)ip, (long)rp);
         }
         g_bl_rec = g_bl_full = 0;
     }
@@ -1036,11 +1038,17 @@ static void pd_stat_log(LONGLONG now)
             InterlockedExchange(&li_vpf_n[2], 0); InterlockedExchange(&li_vpf_n[3], 0);
             /* W653: eigene Zeile (LOCHUD bleibt unveraendert), nur Zaehler */
             HLOG_I("LOCHUD sicht: %.1fs Sicht-Leiste Listen=%ld Wiedergaben verschoben=%ld | Eichung %.3f NDC/rad (n=%d) | neue Kennung=%ld"
-                   " | Nick-Leiste Listen=%ld Wiedergaben verschoben=%ld Eichung %.3f NDC/rad (n=%d) | Zuege ohne Sicht=%ld", secs,
+                   " | Nick-Leiste Listen=%ld Wiedergaben verschoben=%ld Eichung %.3f NDC/rad (n=%d) | Zuege ohne Sicht=%ld"
+                   " | Dreh-Element Listen=%ld Wiedergaben gedreht=%ld Eichung %.3f rad/rad (n=%d) | 2D-Kandidaten=%ld"
+                   " | Weltfest-2D Listen=%ld Wiedergaben=%ld festgehalten=%ld", secs,
                    (long)InterlockedExchange(&li_sig_lists, 0), (long)InterlockedExchange(&li_sig_rep, 0), li_sig_k, li_sig_n,
                    (long)InterlockedExchange(&li_sig_newid, 0), /* W722 (#220): neue Kennung = Leiste nach Ziel-/Teilfensterwechsel wiedererkannt */
                    (long)InterlockedExchange(&li_sigp_lists, 0), (long)InterlockedExchange(&li_sigp_rep, 0), li_sigp_k, li_sigp_n,
-                   (long)InterlockedExchange(&li_sig_still, 0)); /* W741: Leiste des Nickens; Zuege im Teilfenster, die keiner Sicht folgen */
+                   (long)InterlockedExchange(&li_sig_still, 0), /* W741: Leiste des Nickens; Zuege, die keiner Sicht folgen */
+                   (long)InterlockedExchange(&li_sigr_lists, 0), (long)InterlockedExchange(&li_sigr_rep, 0), li_sigr_k, li_sigr_n,
+                   (long)InterlockedExchange(&li_sig_cand, 0), /* W743: Sicht-Element mit Drehung (Kegel der Karte); gepruefte 2D-Draws */
+                   (long)InterlockedExchange(&li_w2d_lists, 0), (long)InterlockedExchange(&li_w2d_rep, 0), /* W743: weltfeste 2D-Draws */
+                   (long)InterlockedExchange(&li_w2d_held, 0)); /* W750: ohne Mass im Bild fest (eigene Messung/gemischte Kennung) */
         }
         if (g_cfg.loc_local_aim) { /* W505 ISSUE-106: eigene Zeile (LOCHUD bleibt unveraendert), nur Zaehler */
             unsigned sm[3];

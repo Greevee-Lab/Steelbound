@@ -32,6 +32,7 @@
 extern int g_fxr_bypass; /* W580 SB-FX: Vergleich (B) in render_fx_rem.c */
 int fxr_ab_noshadow(void); /* W589 TEST sbfx_ab */
 #include "render_aa.h" /* W592 EDGE-AA */
+#include "render_bloomlag.h" /* W783: BLOOMLAG_DECAY (Abkling-Quad im Spielpfad) */
 int g_aa_a2c_draw; /* W592: dieser Draw nutzt Alpha-to-Coverage (render_im.c setzt den Blend-Zustand) */
 
 #define RQ_VS_MAX 96
@@ -768,6 +769,7 @@ void rq_ps_prewarm_tick(void)
     nm = g_rqp_nan_mark;
     { extern int g_rqp_shadow_hq; hq0 = g_rqp_shadow_hq; g_rqp_shadow_hq = hq; }
     g_rqp_nan_mark = g_cfg.shader_nan_mark;
+    g_rqp_centroid = g_cfg.aa_centroid; /* FIX(W779) */
     AcquireSRWLockExclusive(&rq_pw_lk);
     { /* fertige Auftraege frueherer Wechsel freigeben */
         rq_pw_job_t **pp = &rq_pw_jobs;
@@ -1241,6 +1243,7 @@ static rq_psent_t *rq_ps_get_slow0(unsigned handle)
     memcpy(e->d, d, sizeof d);
     { long long qg = rq_qpc(); int okg; g_shz_n++; /* DIAG(PERF-BENCH,W137) */
       g_rqp_nan_mark = g_cfg.shader_nan_mark; /* W302 DIAG */
+      g_rqp_centroid = g_cfg.aa_centroid; /* FIX(W779) */
       { extern int g_rqp_shadow_hq; g_rqp_shadow_hq = e->hq = (g_cfg.shadow_hq > 0 || g_cfg.sbfx_ab); } /* W589 SB-FX2 (TEST sbfx_ab: immer erzeugen) */
       okg = rqp_hlsl(d, 0xF, src, sizeof src, &e->info);
       g_shz_gen += rq_qpc() - qg;
@@ -1497,7 +1500,7 @@ static int rq_raw_upload(unsigned prim, unsigned n)
     g_rq_rec.xoff = off;
     g_rq_rec.xstride = 16u;
     g_rq_rec.xsrv = srv;
-    g_rq_rawx[0] = off; g_rq_rawx[1] = st; g_rq_rawx[2] = prim; g_rq_rawx[3] = n;
+    g_rq_rawx[0] = off; g_rq_rawx[1] = st; g_rq_rawx[2] = (prim == 6u && sb_strip_wind()) ? 16u : prim; g_rq_rawx[3] = n; /* W747: 16 = Strip mit Umlauf */
     g_rq_rawi = (mode == 1u) ? (off + rawb) / 4u : 0xFFFFFFFFu;
     return 1;
 }
@@ -1529,7 +1532,7 @@ int rq_expand_upload(unsigned prim, unsigned n, unsigned nout, int idx)
     }
     /* W383 (#62): hoechstens nout Eintraege (= reservierter Platz), nur ganze Primitive wie im_fast_expand.
      * Vorher liefen Streifen bis IM_VB_MAX*3 Eintraege bei Platz fuer IM_VB_MAX -> Ueberlauf im Mapping. */
-    e = rq_exp_fill((unsigned char *)X, (const unsigned char *)P, stride, prim, n, nout, IM_VB_MAX);
+    e = rq_exp_fill((unsigned char *)X, (const unsigned char *)P, stride, (prim == 6u && sb_strip_wind()) ? 16u : prim, n, nout, IM_VB_MAX); /* W747 */
     if (nout >= IM_VB_MAX) { /* DIAG(LOC-GH-DATA,W383): gekappter (bzw. randvoller) Draw */
         static unsigned ncap;
         if (ncap < 4u) { ncap++; HLOG_I("SHADE W383: Strom-2-Expansion gekappt prim=%u n=%u nout=%u geschrieben=%u (#%u)", prim, n, nout, e, ncap); }
@@ -2176,6 +2179,7 @@ int rq_bind(ID3D11ShaderResourceView *srv0, int rhw)
         int s0rt = srvk[0] && rq_stage_is_rt(0);
         unsigned lbc = (g_sba_loc || g_ip_recording) ? shfx_loc_bloom_class(tgt) : 0u; /* W507 LOC-BLOOM-LAG; W620 R6: SB nur fuer Zwischenbilder */
         shfx_rq_consts(&pblk[24u * 4u], srvk, tgt, is3d, fogps, s0rt, g_rq_pse->info.nstages, lbc);
+        if (lbc == BLOOMLAG_DECAY && g_sba_loc) { shfx_bl_game_decay(tgt); } /* W783: Hauptbild-Bloom-Ziel fuer die Umprojektion */
         if (g_ip_recording) { /* W193 PAUSE-LIVE: Eingaben fuer die Neuberechnung in der Pause */
             unsigned sxp[4], snn[4];
             sb_tex_stages(sxp, snn);

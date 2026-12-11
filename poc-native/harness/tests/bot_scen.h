@@ -493,13 +493,15 @@ static void s11_kiting(void)
     bot_map *m = new_map();
     double sum = 0.0, r_short, r_long;
     int n = 0, seed;
+    bot_profile pa = *P(2);
+    pa.feat &= ~BOT_F_WSEL; /* W815: Kiting ohne Feuerhalten im Anmarsch messen (das Halten auf 1000-1300 m aendert den Verlauf, nicht die Kiting-Regel) */
     bot_mission_init(m, 11);
     r_short = m->wcaps[SW_MG].r_eff;
     r_long = m->wcaps[SW_LONG].r_eff;
     for (seed = 0; seed < 3; seed++) {
         sim_world *w = new_world(m, 1100u + seed, 600.0);
         int t;
-        sim_add(w, 0, 0, ST_MEDIUM, SIM_CTL_BOT, P(2), 0.0, -700.0, 0.0);
+        sim_add(w, 0, 0, ST_MEDIUM, SIM_CTL_BOT, &pa, 0.0, -700.0, 0.0);
         sim_add(w, 5, 1, ST_HEAVY, SIM_CTL_BOT, P(1), 100.0 * seed, 700.0, 3.14);
         sim_loadout(w, 0, SW_LONG, -1, -1, -1);
         sim_loadout(w, 5, SW_MG, -1, -1, -1);

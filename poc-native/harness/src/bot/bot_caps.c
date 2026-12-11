@@ -18,6 +18,21 @@ double bot_t_flight(const bot_weapon_caps *wc, double d)
     return t;
 }
 
+/* W733: Ticks, bis eine Rakete des Spielmodells X m geflogen ist (FUN_000CB360/FUN_000CBAA0: Weg je Tick v x BOT_TICK_S x f, f ab 1 je Tick
+ * x accel_f bis v_max_f). Ohne Modell (v_max_f 0) die alte Schaetzung bot_t_flight. Hoechstens 1200 Ticks (Lebensdauer im Spiel). */
+int bot_guided_ticks(const bot_weapon_caps *wc, double X)
+{
+    double s = 0.0, f = 1.0;
+    int n;
+    if (wc->v_proj <= 1.0) return 0;
+    if (wc->v_max_f < 1.0) return (int)(bot_t_flight(wc, X) / BOT_TICK_S + 0.5);
+    for (n = 0; n < 1200 && s < X; n++) {
+        s += wc->v_proj * BOT_TICK_S * f;
+        f = bmin(f * wc->accel_f, wc->v_max_f);
+    }
+    return n;
+}
+
 /* Elevation fuer Distanz d und Hoehenunterschied h (Ziel - Waffe); high = Steilfeuer. 1 = loesbar. */
 int bot_ballistic_pitch(double v, double g, double d, double h, int high, double *pitch)
 {
@@ -31,29 +46,105 @@ int bot_ballistic_pitch(double v, double g, double d, double h, int high, double
     return 1;
 }
 
+/* W730: Bahnhoehe auf Distanz d (relativ zur Muendung), wenn das Spiel flach-ballistisch auf den Punkt (X, Y) zielt (FUN_000CCB30) */
+static int ray_path_height(double v, double g, double X, double Y, double d, double *yd)
+{
+    double phi, c;
+    if (!bot_ballistic_pitch(v, g, X, Y, 0, &phi)) return 0;
+    c = bot_cos(phi);
+    if (c < 0.05) return 0;
+    *yd = d * bot_sin(phi) / c - g * d * d / (2.0 * v * v * c * c);
+    return 1;
+}
+
+/* W730 freies Feuer, wenn das Spiel das Rohr legt (vm.aim_rmax): Zielpunkt P = Augenknoten + Fadenkreuz-Strahl(th) x L (L = Reichweite der
+ * Waffe, FUN_000B8B00), Elevation flach-ballistisch Muendung -> P (FUN_000CCB30). Gesucht der Strahl-Nick th (oben positiv), bei dem die Bahn
+ * auf der Zieldistanz d die Hoehe h hat; e = Augenknoten ueber der Muendung, h relativ zur Muendung. Die Bahnhoehe bei d waechst mit th ->
+ * Halbierung in [-lim, lim] (deterministisch, 40 Schritte). 1 = Bahn trifft h auf 0,5 m. Vorher stellte die KI den Arm wie ein Rohr
+ * (Muendung -> Ziel + eigener Abfall) - das Spiel schoss damit um (d / L) x e + Durchhang zu hoch. */
+int bot_aim_ray_pitch(double v, double g, double L, double e, double d, double h, double lim, double *th)
+{
+    double lo = -lim, hi = lim, yd = 0.0, mid = 0.0;
+    int k, ok = 0;
+    if (L < 1.0 || d < 1.0 || v <= 1.0 || lim <= 0.0) return 0;
+    for (k = 0; k < 40; k++) {
+        mid = 0.5 * (lo + hi);
+        if (!ray_path_height(v, g, L * bot_cos(mid), e + L * bot_sin(mid), d, &yd) || yd > h) hi = mid;
+        else lo = mid;
+    }
+    mid = 0.5 * (lo + hi);
+    ok = ray_path_height(v, g, L * bot_cos(mid), e + L * bot_sin(mid), d, &yd) && fabs(yd - h) < 0.5;
+    if (ok) *th = mid;
+    return ok;
+}
+
 /* Trefferchance einer Waffe auf ein Ziel mit Trefferradius hit_r (Konzept §3.1 Feuerdisziplin):
  * Streuung x Distanz, Flugzeit x Quergeschwindigkeit (Rest nach Vorhalt) + Ausweichraum, eigene Zielabweichung,
  * Abwertung ueber 70 % der Maximalreichweite. */
 double bot_p_hit(const bot_weapon_caps *wc, double d, double v_cross, double lead, double aim_err, double v_self,
                  double hit_r)
 {
-    double t, sig_s, sig_m, p;
+    return bot_p_hit_u(wc, d, v_cross, lead, aim_err, v_self, hit_r, 1.0, NULL);
+}
+
+/* W800: Stufendosierung der Flaechenwirkung - Godlike/Ass (Gefechtsmodell 2) voll, Veteran ordentlich, Rekrut zielt weiter direkt (alte Annahme) */
+double bot_area_use(const bot_profile *p)
+{
+    if (!p || !(p->feat & BOT_F_AREA)) return 0.0;
+    return p->model >= 2 ? 1.0 : (p->model == 1 ? 0.6 : 0.0);
+}
+
+static double p_cover(double r, double sig_s, double sig_m)
+{
+    return r <= 0.0 ? 0.0 : bmin(1.0, r / sig_s) * bmin(1.0, r / bmax(sig_m, 1e-3));
+}
+
+/* W800: Wirkung in der Flaeche (FUN_000CF8F0: jeder Gegner-VT waagrecht < Waffe+0x18 unter dem Sprengpunkt; FUN_000D52A0: direkt getroffen
+ * voller Schaden, sonst Mindestschaden Waffe+0x36). Das Ziel liegt in der Flaeche, wenn die Bahn waagrecht hoechstens area_reach am Ziel
+ * vorbeigeht (Zuender 4: Sprengung ueber dem Zielpunkt, Zuender 7: Zerlegung unter Lock erst <= burst_r / 2 vom Ziel). Faecher: jedes Projektil
+ * i liegt um d x tan((i - (n-1)/2) x fan) seitlich (FUN_000CCFB0). Stufe u: Reichweite der Flaeche hit_r + u x (area_reach - hit_r). */
+double bot_p_hit_u(const bot_weapon_caps *wc, double d, double v_cross, double lead, double aim_err, double v_self, double hit_r, double u,
+                   double *dmg_frac)
+{
+    double t, sig_s, sig_m, p, frac;
+    if (dmg_frac) *dmg_frac = 0.0;
     if (!wc->usable || d > wc->r_max || d < wc->r_min) return 0.0;
     t = bot_t_flight(wc, d);
     if (wc->guided) {
         p = 0.85 - 0.25 * bclamp(v_cross / 25.0, 0.0, 1.0);
+        frac = p;
     } else if (wc->melee) {
         p = 0.9;
+        frac = p;
     } else {
-        double r = hit_r;
-        if (wc->area) r += wc->area_radius * 0.7;
         sig_s = d * wc->spread + d * aim_err + v_self * 0.01 * d / 50.0 + 0.5;
         /* Ausweichraum: ein stehendes Ziel weicht kaum aus (Anteil waechst mit der Quergeschwindigkeit) */
         sig_m = v_cross * t * (1.0 - bclamp(lead, 0.0, 1.0)) + 0.5 * BOT_JINK_ACC * t * t * bclamp(0.15 + v_cross / 8.0, 0.0, 1.0);
-        p = bmin(1.0, r / sig_s) * bmin(1.0, r / bmax(sig_m, 1e-3));
+        if (wc->burst_r > 0.0 && u > 0.0) {
+            double reach = hit_r + bclamp(u, 0.0, 1.0) * bmax(wc->area_reach - hit_r, 0.0), pa = 0.0, pd;
+            int n = wc->fan > 0.0 && wc->n_proj > 1 ? wc->n_proj : 1, i;
+            for (i = 0; i < n; i++) {
+                double off = n > 1 ? d * tan(fabs((double)i - 0.5 * (double)(n - 1)) * wc->fan) : 0.0;
+                pa += p_cover(reach - off, sig_s, sig_m);
+            }
+            pa /= (double)n;
+            pd = wc->airburst ? 0.0 : p_cover(hit_r, sig_s, sig_m); /* Luftzerleger: zerlegt sich vor dem Ziel, kein Direkttreffer */
+            p = bmax(pa, pd);
+            frac = pd + (p - pd) * wc->area_share;
+        } else {
+            double r = hit_r;
+            if (wc->area) r += wc->area_radius * 0.7;
+            p = p_cover(r, sig_s, sig_m);
+            frac = p;
+        }
     }
     /* W668: Abwertung erst ab 85 % der Reichweite (vorher 70 %; Lauf B0M2: 200-400 m 40 % Treffer, Modell sagte deutlich weniger) */
-    if (d > 0.85 * wc->r_max && wc->r_max > 1.0) p *= 1.0 - 0.8 * (d - 0.85 * wc->r_max) / (0.15 * wc->r_max);
+    if (d > 0.85 * wc->r_max && wc->r_max > 1.0) {
+        double k = 1.0 - 0.8 * (d - 0.85 * wc->r_max) / (0.15 * wc->r_max);
+        p *= k;
+        frac *= k;
+    }
+    if (dmg_frac) *dmg_frac = bclamp(frac, 0.0, 1.0);
     return bclamp(p, 0.0, 1.0);
 }
 
@@ -77,7 +168,7 @@ static int weapon_class(const bot_weapon_data *wd, const bot_weapon_caps *wc)
     return BOT_WC_CANNON;
 }
 
-static void weapon_caps(const bot_weapon_data *wd, bot_weapon_caps *wc, double max_pitch)
+static void weapon_caps(const bot_weapon_data *wd, bot_weapon_caps *wc, double max_pitch, int game_aim)
 {
     int spb = (wd->valid & BOT_WD_BURST) ? (wd->shots_per_burst > 0 ? wd->shots_per_burst : 1) : 1;
     int bt = (wd->valid & BOT_WD_BURST) ? wd->burst_ticks : 0;
@@ -106,6 +197,52 @@ static void weapon_caps(const bot_weapon_data *wd, bot_weapon_caps *wc, double m
     wc->area_radius = wc->area ? ((wd->valid & BOT_WD_AREA) && wd->area_radius > 0.0 ? wd->area_radius : 15.0) : 0.0;
     wc->energy_req = (wd->valid & BOT_WD_ENERGY) ? wd->energy_req : ((wc->melee || wc->needs_still) ? 1.0 : 0.0);
     wc->usable = (wd->is_sub != 2) && wd->damage > 1.0 && wd->r_max > 0.0 && (wc->melee || wd->v_proj > 0.0);
+    /* W805: Nahkampf-Trefferpruefung (Zuender 5, FUN_000D61F0): Strahllaenge aus dem Waffensatz, ohne Spielmodell 20 m vom Arm (kleinster Wert der
+     * Spieldaten) */
+    if (wc->melee) {
+        wc->melee_len = (wd->valid & BOT_WD_MELEE_LEN) && wd->melee_len > 1.0 ? wd->melee_len : 20.0;
+        wc->melee_body = (wd->valid & BOT_WD_MELEE_LEN) ? wd->melee_body : 0;
+    }
+    /* W730: legt das Spiel das Rohr (vm.aim_rmax), loest es Steilfeuer auf dem hohen Ast (keine Hebelgrenze) und erst ab Waffe+0x20 - naeher
+     * zielt es fest auf diese Entfernung (FUN_000CCB30 Fall 0/4: Haubitzen 900 m, Granate weit hinter dem Ziel); flache Loesung bei
+     * Flugbahntyp 1/2/3/9/13 */
+    wc->aim_flat = (wd->valid & BOT_WD_TRAJ) && (wd->traj == 1 || wd->traj == 2 || wd->traj == 3 || wd->traj == 9 || wd->traj == 13);
+    wc->v_aim = (wd->valid & BOT_WD_VAIM) && wd->v_aim > 1.0 ? wd->v_aim : wd->v_proj;
+    if (game_aim && wc->indirect) {
+        wc->max_pitch = 0.5 * BOT_PI - 0.01;
+        if ((wd->valid & BOT_WD_AIMMIN) && wd->aim_min > wc->r_min && wd->aim_min < wc->r_max) wc->r_min = wd->aim_min;
+    }
+    if (wd->valid & BOT_WD_GUIDE) {
+        /* W733 Lenkmodell des Spiels (FUN_000CBAA0): Wenderate je Tick nach Lenkklasse Waffe+0x3D (1: 0,2 Grad, 2: Gier 0,8 / Nick 0,5, 3: 1,5,
+         * 5: Gier 12 / Nick 0,5), Suchkegel (Gier) 60 Grad bei Klasse 3, 144 bei 5, sonst 45 */
+        static const double k_turn[6][3] = { { 0.0, 0.0, 0.7853982 }, { 0.0034907, 0.0034907, 0.7853982 }, { 0.0139626, 0.0087266, 0.7853982 },
+                                             { 0.0261799, 0.0261799, 1.0471976 }, { 0.0, 0.0, 0.7853982 }, { 0.2094395, 0.0087266, 2.5132741 } };
+        int g = wd->guide >= 0 && wd->guide < 6 ? wd->guide : 0;
+        if (wc->guided) {
+            wc->turn_yaw = k_turn[g][0];
+            wc->turn_pitch = k_turn[g][1];
+            wc->seeker_cone = k_turn[g][2];
+        }
+        wc->v_max_f = wd->v_max_f > 1.0 ? wd->v_max_f : 1.0;
+        wc->accel_f = wd->accel_f > 1.0 ? wd->accel_f : 1.0;
+        /* Luftzerleger (Zuender 7, FUN_000D6940): erst nach Waffe+0x20 Flugweg scharf, unter Lock Zerlegung <= Waffe+0x18 / 2 waagrecht vom Ziel,
+         * Wirkung auf jeden VT unter dem Sprengpunkt <= Waffe+0x18 waagrecht (FUN_000CF8F0) - also nur Ziele ab aim_min - burst_r / 2. Den
+         * Wirkradius in der Trefferchance setzt W800 fuer Zuender 4 und 7 gemeinsam (unten; nur fuer Zuender 7 verschob er die Waffenwahl von den
+         * Haubitzen zu den Mehrfachraketen, W733 Labor M) */
+        if (game_aim && wd->fuse == 7 && wd->burst_r > 1.0 && (wd->valid & BOT_WD_AIMMIN) && wd->aim_min > 0.0) {
+            wc->airburst = 1;
+            wc->r_min = bmax(wd->aim_min - 0.5 * wd->burst_r, 0.0);
+        }
+        /* W800: Flaechenwirkung aus dem Waffensatz (Zuender 4 Haubitzen/AVTGM, 7 Mehrfachraketen): Wirkradius Waffe+0x18, Mindestschaden +0x36
+         * (0 = voller Schaden), Faecher +0x3E - ersetzt die Vorgabe 15 m (W730/W733 offen). Wirkt in der Trefferchance je Stufe (bot_p_hit_u) */
+        if (game_aim && (wd->fuse == 4 || wd->fuse == 7) && wd->burst_r > 1.0) {
+            wc->burst_r = wd->burst_r;
+            wc->area_reach = wd->fuse == 7 ? 0.5 * wd->burst_r : wd->burst_r;
+            wc->area_share = wd->dmg_min > 0 && wd->damage > 1.0 ? bmin(1.0, (double)wd->dmg_min / wd->damage) : 1.0;
+            wc->fan = wd->fan_deg > 0.0 ? wd->fan_deg * (BOT_PI / 180.0) : 0.0;
+            wc->n_proj = pps;
+        }
+    }
     wc->cls = weapon_class(wd, wc);
     /* r_eff: groesste Distanz mit p_hit >= 50 % auf ein bewegtes Referenzziel (halber Vorhalt) */
     wc->r_eff = wc->r_min;
@@ -154,7 +291,8 @@ void bot_caps_compute(bot_map *m)
         m->cls_climb[i] = cls_climb_tab[i];
         m->cls_ford[i] = m->ford_in > 0.0 ? m->ford_in : BOT_FORD_DEFAULT;
     }
-    for (i = 0; i < m->n_weapons && i < BOT_MAX_WEAPONS; i++) weapon_caps(&m->weapon[i], &m->wcaps[i], fabs(m->vm.aim_y_per_unit) * m->vm.lever_max); /* W717: Vorzeichen = Hebelrichtung */
+    for (i = 0; i < m->n_weapons && i < BOT_MAX_WEAPONS; i++) /* W717: Vorzeichen = Hebelrichtung */
+        weapon_caps(&m->weapon[i], &m->wcaps[i], fabs(m->vm.aim_y_per_unit) * m->vm.lever_max, m->vm.aim_rmax);
     for (i = 0; i < m->n_vts && i < BOT_MAX_VT_TYPES; i++) {
         const bot_vt_data *vd = &m->vt[i];
         bot_vt_caps *vc = &m->vcaps[i];

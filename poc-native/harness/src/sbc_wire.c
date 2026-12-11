@@ -351,6 +351,12 @@ int sbc_wire_poll(sbc_state_t *st)
         static sbc_autocal_t ac;
         static sbc_cal_t eff;
         static int eff_ok;
+        if (!eff_ok) {
+            /* W749: bis das Ruhefenster steht, gelten Nennmitte + Totzone der federnden Achsen
+             * (sbc_usb_autocal_build ohne Ruhe) - kein Rohwert-Vorlauf. */
+            sbc_usb_autocal_build(NULL, &g_cfg.sbc_cal, g_cfg.sbc_axis_dead, g_cfg.sbc_pedal_dead, &eff);
+            eff_ok = 1;
+        }
         if (!ac.done && sbc_usb_autocal_feed(&ac, st)) {
             sbc_usb_autocal_build(&ac, &g_cfg.sbc_cal, g_cfg.sbc_axis_dead,
                                   g_cfg.sbc_pedal_dead, &eff);
@@ -363,14 +369,11 @@ int sbc_wire_poll(sbc_state_t *st)
                        g_cfg.sbc_pedal_dead);
             } else {
                 HLOG_W("SBC: Auto-Kalibrierung: nie ruhig (Hebel/Pedal beim Start "
-                       "bewegt?) - nur cfg-Werte");
+                       "bewegt?) - federnde Achsen: Nennmitte + Totzone %d, Pedale: nur cfg-Werte",
+                       g_cfg.sbc_axis_dead);
             }
         }
-        if (eff_ok) {
-            sbc_usb_cal_apply(&eff, st);
-        } else {
-            sbc_usb_cal_apply(&g_cfg.sbc_cal, st);
-        }
+        sbc_usb_cal_apply(&eff, st);
     } else if (have) {
         sbc_usb_cal_apply(&g_cfg.sbc_cal, st);
     }

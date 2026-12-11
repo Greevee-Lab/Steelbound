@@ -9,6 +9,7 @@
 #include "loc_aim.h" /* W390: DIAG-Datei (loc_aim_diag_file) */
 #include "loc_sync.h"
 #include "render_pace.h" /* W393 LOC-PACING: letzter fertiger Stand ohne Sperre */
+#include "loc_proj.h"    /* W762 PROJ-INTERP */
 
 #include <windows.h>
 #include <stdio.h>
@@ -682,6 +683,7 @@ void loc_smooth_anchor_tick(u32 gtick)
         pb.v[j].yaw = (float)cur[j].yaw;
     }
     ls_publish(&pb);
+    loc_proj_tick(gtick); /* W762 (#241): Geschossliste dieses Lockstep-Ticks fuer die Darstellung (nur lesen) */
 }
 
 int loc_smooth_get(loc_smooth_pub_t *out)

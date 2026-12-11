@@ -316,6 +316,8 @@ static int path_matches_sbc(const char *path)
 #define SBC_BRIDGE_POLL_MS 100    /* like the WinUSB IN pipe */
 #define SBC_BRIDGE_HELLO_MS 1000  /* keepalive interval */
 #define SBC_BRIDGE_DEAD_MS 3500   /* quiet this long -> helper gone (IO) */
+#define SBC_BRIDGE_DRAIN_MAX 256  /* datagrams fetched per poll at most (W748, see bridge_recv_latest) */
+#define SBC_FIONREAD 0x4004667FL  /* _IOR('f', 127, u_long): bytes queued */
 
 typedef UINT_PTR sbc_sock_t;
 #define SBC_SOCK_BAD ((sbc_sock_t)~(UINT_PTR)0)
@@ -328,6 +330,7 @@ typedef struct {
     int (WINAPI *recv_)(sbc_sock_t, char *, int, int);
     int (WINAPI *setsockopt_)(sbc_sock_t, int, int, const char *, int);
     int (WINAPI *closesocket_)(sbc_sock_t);
+    int (WINAPI *ioctl_)(sbc_sock_t, long, unsigned long *);
     int (WINAPI *lasterror)(void);
 } sbc_ws_t;
 
@@ -335,15 +338,8 @@ static sbc_ws_t g_ws;
 static INIT_ONCE g_ws_once = INIT_ONCE_STATIC_INIT;
 static int g_ws_ok;
 
-/* Bridge state for the diagnostic line (written by the reader thread, read by log/F11). */
-enum {
-    SBC_BST_IDLE = 0,   /* not tried yet */
-    SBC_BST_NO_WS,      /* ws2_32 not available */
-    SBC_BST_NO_ANSWER,  /* no answer from the helper (not running?) */
-    SBC_BST_NO_CTRL,    /* helper answered: no controller plugged in */
-    SBC_BST_CONNECTED,  /* open (report or 'W') */
-    SBC_BST_CLOSED      /* was open, closed again (unplugged/helper gone) */
-};
+/* Bridge state SBC_BST_* (input_sbc_usb.h) for the diagnostic line and the launcher status
+ * (written by the reader thread / sbc_usb_open, read by log/F11/launcher). */
 static volatile LONG g_br_state;
 static volatile LONG g_br_opens;
 
@@ -363,9 +359,10 @@ static BOOL CALLBACK ws_load(PINIT_ONCE once, PVOID param, PVOID *ctx)
     g_ws.recv_ = (int (WINAPI *)(sbc_sock_t, char *, int, int))(void *)GetProcAddress(m, "recv");
     g_ws.setsockopt_ = (int (WINAPI *)(sbc_sock_t, int, int, const char *, int))(void *)GetProcAddress(m, "setsockopt");
     g_ws.closesocket_ = (int (WINAPI *)(sbc_sock_t))(void *)GetProcAddress(m, "closesocket");
+    g_ws.ioctl_ = (int (WINAPI *)(sbc_sock_t, long, unsigned long *))(void *)GetProcAddress(m, "ioctlsocket");
     g_ws.lasterror = (int (WINAPI *)(void))(void *)GetProcAddress(m, "WSAGetLastError");
     if (g_ws.startup && g_ws.socket_ && g_ws.connect_ && g_ws.send_ && g_ws.recv_ &&
-        g_ws.setsockopt_ && g_ws.closesocket_ && g_ws.lasterror &&
+        g_ws.setsockopt_ && g_ws.closesocket_ && g_ws.ioctl_ && g_ws.lasterror &&
         g_ws.startup(MAKEWORD(2, 2), wsa) == 0) {
         g_ws_ok = 1;
     }
@@ -462,6 +459,19 @@ int sbc_bridge_parse(const uint8_t *pkt, int n, uint8_t last[SBC_USB_RAW_MAX], u
     }
 }
 
+int sbc_bridge_state(void)
+{
+    LONG st = InterlockedCompareExchange(&g_br_state, 0, 0);
+    return (st < SBC_BST_IDLE || st > SBC_BST_CLOSED) ? SBC_BST_IDLE : (int)st;
+}
+
+int sbc_bridge_mode(void)
+{
+    uint32_t ip;
+    unsigned port;
+    return bridge_target(&ip, &port);
+}
+
 int sbc_bridge_active(void)
 {
     return InterlockedCompareExchange(&g_br_state, 0, 0) == SBC_BST_CONNECTED;
@@ -527,6 +537,29 @@ static int bridge_recv(sbc_usb_dev_t *dev)
     rc = sbc_bridge_parse((const uint8_t *)pkt, n, dev->last, &dev->last_len);
     if (rc != SBC_ERR_TIMEOUT) {
         dev->rx_ms = GetTickCount64();
+    }
+    return rc;
+}
+
+/* W748: like bridge_recv, then everything that is already queued, keeping the newest state.
+ * The helper sends every change; a caller that polls slower than the controller changes
+ * (the launcher's 100 ms UI timer in "Test & calibrate") otherwise reads an ever older
+ * backlog - one datagram per tick - and the display lags seconds behind. Each 'I' carries
+ * the complete state, so the newest one is all that matters. Bounded (DRAIN_MAX). */
+static int bridge_recv_latest(sbc_usb_dev_t *dev)
+{
+    int rc = bridge_recv(dev), k;
+    for (k = 0; k < SBC_BRIDGE_DRAIN_MAX && rc != SBC_ERR_IO; k++) {
+        unsigned long queued = 0;
+        int r2;
+        if (g_ws.ioctl_(dev->sock, SBC_FIONREAD, &queued) != 0 || queued == 0) {
+            break;
+        }
+        r2 = bridge_recv(dev);
+        if (r2 == SBC_ERR_TIMEOUT || (r2 == SBC_BRIDGE_PKT_WAIT && rc == SBC_OK)) {
+            continue; /* ignored datagram / 'W' does not replace a report */
+        }
+        rc = r2; /* newer report, 'N' (unplugged) or IO */
     }
     return rc;
 }
@@ -615,7 +648,7 @@ static int bridge_poll_raw(sbc_usb_dev_t *dev, uint8_t raw[SBC_USB_RAW_MAX], uns
             return SBC_ERR_IO;
         }
     }
-    rc = bridge_recv(dev);
+    rc = bridge_recv_latest(dev);
     if (rc == SBC_OK) {
         memcpy(raw, dev->last, SBC_USB_RAW_MAX);
         *len = dev->last_len;
@@ -922,16 +955,36 @@ static int ax_is_aim(int a) { return a == SBC_AX_AIM_X || a == SBC_AX_AIM_Y; }
 static int ax_is_pedal(int a) { return a >= SBC_AX_PEDAL_L; }
 static int ax_is_signed(int a) { return a == SBC_AX_ROT || a == SBC_AX_SIGHT_X || a == SBC_AX_SIGHT_Y; }
 
-/* Nennwerte (Spiel-Einheiten) je Achse: min, Mitte, max. */
+/* Nennwerte (Spiel-Einheiten) je Achse: min, Mitte, max. W749: Mitte von sight_y = SBC_SIGHT_Y_REST
+ * (spielneutral, s. Header). */
 static void ax_nominal(int a, int *mn, int *md, int *mx)
 {
     if (ax_is_signed(a)) {
-        *mn = -128; *md = 0; *mx = 127;
+        *mn = -128; *md = a == SBC_AX_SIGHT_Y ? SBC_SIGHT_Y_REST : 0; *mx = 127;
     } else if (ax_is_pedal(a)) {
         *mn = 0; *md = 0; *mx = 255;
     } else {
         *mn = 0; *md = 0x80; *mx = 255;
     }
+}
+
+void sbc_usb_axis_nominal(int axis, int *mn, int *md, int *mx)
+{
+    int a = 0, b = 0, c = 0;
+    if (axis >= 0 && axis < SBC_AX_COUNT) {
+        ax_nominal(axis, &a, &b, &c);
+    }
+    if (mn) *mn = a;
+    if (md) *md = b;
+    if (mx) *mx = c;
+}
+
+int sbc_usb_axis_game(int axis, int v)
+{
+    if (axis == SBC_AX_SIGHT_Y) {
+        return (int)(int8_t)(uint8_t)~(uint8_t)(int8_t)v; /* (0xFFFF - Wort) >> 8 = ~High-Byte */
+    }
+    return v;
 }
 
 int sbc_usb_cal_set(sbc_cal_t *cal, const char *key, const char *val)
@@ -1192,7 +1245,7 @@ int sbc_usb_autocal_feed(sbc_autocal_t *ac, const sbc_state_t *st)
 void sbc_usb_autocal_build(const sbc_autocal_t *ac, const sbc_cal_t *cfg,
                            int axis_dead, int pedal_dead, sbc_cal_t *out)
 {
-    int a;
+    int a, stable;
     if (!out) {
         return;
     }
@@ -1201,34 +1254,40 @@ void sbc_usb_autocal_build(const sbc_autocal_t *ac, const sbc_cal_t *cfg,
     } else {
         memset(out, 0, sizeof *out);
     }
-    if (!ac || !ac->done || !ac->stable) {
-        return;
-    }
+    stable = ac && ac->done && ac->stable;
     for (a = 0; a < SBC_AX_COUNT; a++) {
-        int mn, md, mx, r = ac->rest[a];
+        int mn, md, mx, r = stable ? ac->rest[a] : 0;
         sbc_axis_cal_t *c = &out->ax[a];
         if (ax_is_aim(a)) {
             continue; /* W141: Reibungshebel ohne Mitte (cfg-Raender gelten) */
         }
+        ax_nominal(a, &mn, &md, &mx);
         if (cfg && cfg->ax[a].set && (cfg->ax[a].lo != 0 || cfg->ax[a].hi != 0) &&
-            !(cfg->ax[a].dead > 0 && cfg->ax[a].lo == (ax_is_signed(a) ? -128 : 0) &&
-              cfg->ax[a].hi == (ax_is_signed(a) ? 127 : 255) &&
-              cfg->ax[a].mid == (ax_is_signed(a) || ax_is_pedal(a) ? 0 : 0x80))) {
+            !(cfg->ax[a].dead > 0 && cfg->ax[a].lo == mn && cfg->ax[a].hi == mx && cfg->ax[a].mid == md)) {
             continue; /* explizite Raender aus der cfg gewinnen */
         }
-        ax_nominal(a, &mn, &md, &mx);
         if (ax_is_pedal(a)) {
             int d = (cfg && cfg->ax[a].set && cfg->ax[a].dead > 0) ? cfg->ax[a].dead : pedal_dead;
+            if (!stable) {
+                continue; /* Pedal-Ruhe unbekannt (am Blech bis 23): nur cfg-Werte */
+            }
             if (r < 0 || r > 48 || mx - r - d < 16) {
                 continue;
             }
             c->lo = r; c->mid = r; c->hi = mx; c->dead = d; c->set = 1;
         } else {
             int d = (cfg && cfg->ax[a].set && cfg->ax[a].dead > 0) ? cfg->ax[a].dead : axis_dead;
-            if (r - md > 48 || md - r > 48 || r - d <= mn || r + d >= mx) {
+            /* W749: Ruhe der federnden Achse = ihre Spielmitte. Ohne ruhiges Startfenster (Hebel beim
+             * Start bewegt) bzw. bei Ruhe weit neben der Nennmitte gilt die Nennmitte - die Totzone
+             * wirkt also immer (eine Regel fuer alle federnden Achsen, nicht nur bei Erfolg). */
+            int rest = md;
+            if (stable && !(r - md > 48 || md - r > 48 || r - d <= mn || r + d >= mx)) {
+                rest = r;
+            }
+            if (d <= 0) {
                 continue;
             }
-            c->lo = mn; c->mid = r; c->hi = mx; c->dead = d; c->set = 1;
+            c->lo = mn; c->mid = rest; c->hi = mx; c->dead = d; c->set = 1;
         }
     }
 }
@@ -1372,6 +1431,7 @@ void sbc_usb_neutral_hold(const sbc_state_t *last, int have_last, sbc_state_t *o
     memset(out, 0, sizeof *out);
     out->aiming_x = 0x80;
     out->aiming_y = 0x80;
+    out->sight_y = (int8_t)SBC_SIGHT_Y_REST; /* W749: spielneutral (Spiel liest ~sight_y) */
     out->tuner = 0xFF; /* > 12: Hook behaelt den Tastatur-/letzten Tuner */
     if (last && have_last) {
         out->buttons[2] = (uint16_t)(last->buttons[2] & SBC_TOGGLE_MASK2);

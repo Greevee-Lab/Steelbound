@@ -23,6 +23,7 @@
 #define RENDER_BLOOMLAG_H
 
 #include <math.h>
+#include <string.h> /* W783: memcmp/memcpy (bloomlag_cam_step) */
 
 #define BLOOMLAG_DECAY 1u  /* Abkling-Quad (SRCALPHA/INVSRCALPHA) in ein LoC-Bloom-Ziel */
 #define BLOOMLAG_ADD 2u    /* additiver Draw (ONE/ONE) in ein LoC-Bloom-Ziel */
@@ -101,6 +102,86 @@ static float bloomlag_span(unsigned ser0, float t0, unsigned ser, float t)
     else { return -1.0f; }
     if (d < 0.0f) { d = 0.0f; }
     return d > BLOOMLAG_SPAN_MAX ? -1.0f : d;
+}
+
+/* W781 LOC-HALO-LAG (Nutzer 8.12.): Die Historie H liegt im Bildraum. Dreht die Kamera, bleibt ihr Inhalt (mittleres Alter
+ * mit Enhanced ~2,6 Ticks) an der alten Bildstelle stehen: der farbige Schein zieht hinter Boden, Masten und VTs her. Vor dem
+ * Abklingschritt eines Bilds wird H deshalb mit der Kameradrehung seit dem letzten gezeigten Bild umprojiziert (der Schein
+ * haftet an der Welt, die zeitliche Glaettung bleibt). Bloom ist grob (14^2) und weit: Abbildung ueber Richtungen (Punkte im
+ * Unendlichen, wie der Himmel R3) - nur die Drehung/Projektion der Kamera, ohne Verschiebung des Auges (Zeile 3 der Matrix).
+ * V = Welt -> Clip (Zeilenvektor: clip_j = sum_i p_i V[4i + j]) des vorigen (Vp) und dieses Bilds (Vc). Mit A = 3x3 aus den
+ * Zeilen 0..2 und den Spalten x, y, w gilt fuer eine Richtung d: (X w, Y w, w) = d A. Bildpunkt (X, Y) dieses Bilds -> (X, Y, 1)
+ * Hm mit Hm = Ac^-1 Ap, Vorbild-Punkt = (q0 / q2, q1 / q2), gueltig fuer q2 > 0 (Richtung vor beiden Kameras).
+ * h[9] zeilenweise: q_j = X h[j] + Y h[3 + j] + h[6 + j]. Rueckgabe 0 = nicht umprojizieren (Matrix singulaer, Richtung hinter
+ * der Kamera an einer Bildecke oder Sprung > BLOOMLAG_RP_MAX in NDC: Schnitt/Neubeginn, Historie bleibt wie sie ist). */
+#define BLOOMLAG_RP_MAX 1.0f /* groesster Weg einer Bildecke je Bild (NDC, 1 = halbe Bildbreite) */
+
+static int bloomlag_inv3(double o[9], const double m[9])
+{
+    double c0 = m[4] * m[8] - m[5] * m[7], c1 = m[5] * m[6] - m[3] * m[8], c2 = m[3] * m[7] - m[4] * m[6];
+    double det = m[0] * c0 + m[1] * c1 + m[2] * c2;
+    if (!(fabs(det) > 1e-12)) { return 0; }
+    det = 1.0 / det;
+    o[0] = c0 * det; o[1] = (m[2] * m[7] - m[1] * m[8]) * det; o[2] = (m[1] * m[5] - m[2] * m[4]) * det;
+    o[3] = c1 * det; o[4] = (m[0] * m[8] - m[2] * m[6]) * det; o[5] = (m[2] * m[3] - m[0] * m[5]) * det;
+    o[6] = c2 * det; o[7] = (m[1] * m[6] - m[0] * m[7]) * det; o[8] = (m[0] * m[4] - m[1] * m[3]) * det;
+    return 1;
+}
+
+/* Bildpunkt (X, Y) in NDC dieses Bilds -> Vorbild (*xp, *yp); 0 = Richtung hinter der vorigen Kamera. */
+static int bloomlag_rp_map(const float h[9], float X, float Y, float *xp, float *yp)
+{
+    float q0 = X * h[0] + Y * h[3] + h[6], q1 = X * h[1] + Y * h[4] + h[7], q2 = X * h[2] + Y * h[5] + h[8];
+    if (!(q2 > 1e-6f)) { return 0; }
+    *xp = q0 / q2; *yp = q1 / q2;
+    return 1;
+}
+
+static int bloomlag_reproj(const double Vp[16], const double Vc[16], float h[9])
+{
+    static const int kc[3] = { 0, 1, 3 };
+    static const float kx[4] = { -1.0f, 1.0f, -1.0f, 1.0f }, ky[4] = { -1.0f, -1.0f, 1.0f, 1.0f };
+    double Ap[9], Ac[9], Ai[9];
+    int i, j, k;
+    for (i = 0; i < 3; i++) {
+        for (j = 0; j < 3; j++) { Ap[3 * i + j] = Vp[4 * i + kc[j]]; Ac[3 * i + j] = Vc[4 * i + kc[j]]; }
+    }
+    if (!bloomlag_inv3(Ai, Ac)) { return 0; }
+    for (i = 0; i < 3; i++) {
+        for (j = 0; j < 3; j++) {
+            double s = 0.0;
+            for (k = 0; k < 3; k++) { s += Ai[3 * i + k] * Ap[3 * k + j]; }
+            h[3 * i + j] = (float)s;
+        }
+    }
+    if (!(h[8] > 0.0f)) { return 0; } /* Bildmitte hinter der vorigen Kamera */
+    for (k = 0; k < 4; k++) { /* jede Bildecke vor der vorigen Kamera, Weg begrenzt */
+        float xp, yp;
+        if (!bloomlag_rp_map(h, kx[k], ky[k], &xp, &yp) || fabsf(xp - kx[k]) > BLOOMLAG_RP_MAX ||
+            fabsf(yp - ky[k]) > BLOOMLAG_RP_MAX) { return 0; }
+    }
+    return 1;
+}
+
+/* W783 LOC-HALO-LAG-20: EINE Regel fuer beide Wege - die Bloom-Historie wird vor jedem Abklingschritt mit der Kameradrehung
+ * seit dem vorigen Schritt umprojiziert. Zwischenbilder (W781): Historie H je gezeigtem Bild, Kamera aus dem Kamera-Modell
+ * (ic_frame_view). Spielpfad ohne Zwischenbilder (20 FPS): das 14^2-Spielziel je Spielbild, Kamera aus den Welt-Draws dieses
+ * Spielbilds (render_shfx.c shfx_bl_cam_*, dieselbe Wahl icm_cam_pick_pre wie das Kamera-Modell). Nur die Quelle der Kamera
+ * unterscheidet sich; Zustand, Entscheidung (hier) und Pass (render_shfx.c bl_reproj_rt, Catmull-Rom) sind gemeinsam.
+ * Zustand je Historie: Kamera V des letzten Schritts (ok = bekannt). Schritt mit Kamera V (NULL = in diesem Bild keine sichere
+ * Kamera) und on (Bedingungen des Wegs: LoC-Hauptbild-Bloom mit Enhanced-Bloom, kein Neubeginn/keine Luecke): Rueckgabe 1 und h,
+ * wenn umzuprojizieren ist - beide Kameras bekannt, nicht bitgleich (keine Drehung: nichts zu tun) und bloomlag_reproj
+ * plausibel (sonst Schnitt: Historie bleibt). Danach gilt V als Kamera der Historie (auch ohne Umprojektion: der Schritt
+ * schreibt den Glow von V hinein); ohne V ist die Historie fuer den naechsten Schritt ohne Kamera (kein Umprojizieren). */
+typedef struct { int ok; double V[16]; } bloomlag_cam_t;
+
+static int bloomlag_cam_step(bloomlag_cam_t *s, const double *V, int on, float h[9])
+{
+    int r = 0;
+    if (on && V && s->ok && memcmp(s->V, V, sizeof s->V) != 0) { r = bloomlag_reproj(s->V, V, h); }
+    s->ok = V != NULL;
+    if (V) { memcpy(s->V, V, sizeof s->V); }
+    return r;
 }
 
 #endif

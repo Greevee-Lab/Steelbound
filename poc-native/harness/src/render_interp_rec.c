@@ -3,6 +3,8 @@
  * render_interp_int.h, Modulkarte docs/RENDER_ARCH.md. */
 #include "render_interp_int.h"
 #include "render_aa.h" /* W592 EDGE-AA */
+#include "render_cull.h" /* W747 */
+#include "render_vabudget.h" /* W746 INTEL-VA */
 static unsigned ip_ccap[IP_LISTS];
 float *ip_cw[IP_LISTS];
 float (*ip_cj[IP_LISTS])[2];
@@ -43,21 +45,33 @@ static void ip_cw_rec(int li, unsigned vbcap, unsigned vstart, unsigned n, const
     }
 }
 
-/* DIAG(W742 #180/#166) loc_interp_dbg Bit 32: Objekt-Lage ALLER Vertices je Liste (Index wie im Tick-VB, o->vstart + k,
- * k < o->nsv), fuer die volle Nahebenen-Pruefung in ip_match (ip_eye_full_diag): wie viele Draws deckt das Zwischenbild an
- * einem Vertex auf, den keiner der 4 Bezuege vertritt? */
+/* Objekt-Lage der Vertices je Liste (Index wie im Tick-VB, o->vstart + k, k < o->nsv).
+ * W744 (#219): fuer jeden Welt-Draw mit mehr als 4 Vertices (ip_vpos_want) - der Vertex-Lerp neuer Eingangsdaten prueft in
+ * ip_match ALLE Vertices auf denselben Weltpunkt (icm_raw_all_same), nicht nur die 4 Bezuege; bei n <= 4 sind die Bezuege alle
+ * Vertices. DIAG(W742) loc_interp_dbg Bit 32: zusaetzlich jeder Draw (volle Nahebenen-Pruefung ip_eye_full_diag).
+ * Der Puffer waechst mit der belegten Vertexzahl (nicht vbcap: Adressraum), Inhalt bleibt beim Wachsen erhalten; scheitert das
+ * Wachsen, fehlt der Draw (ip_vpos_has) und gilt fuer den Vertex-Lerp als nicht geprueft (gehalten). */
 float (*ip_vpos[IP_LISTS])[4];
 unsigned ip_vposcap[IP_LISTS];
+static int ip_vpos_want(int cls, unsigned nsv)
+{
+    return (g_cfg.loc_interp_dbg & 32) || (cls && nsv > 4u);
+}
 static void ip_vpos_rec(int li, unsigned vbcap, unsigned vstart, unsigned nsv, const im_vertex_t *v, const im_vertex_t *src,
                         unsigned prim, unsigned nsrc, unsigned ib1)
 {
     unsigned k;
-    if (ip_vposcap[li] < vbcap) {
-        free(ip_vpos[li]);
-        ip_vpos[li] = (float (*)[4])malloc((size_t)vbcap * sizeof ip_vpos[li][0]);
-        ip_vposcap[li] = ip_vpos[li] ? vbcap : 0u;
+    const unsigned need = vstart + nsv;
+    if (need > vbcap) { return; }
+    if (ip_vposcap[li] < need) {
+        unsigned cap = need + need / 2u + 4096u;
+        float (*np)[4];
+        if (cap > vbcap) { cap = vbcap; }
+        np = (float (*)[4])realloc(ip_vpos[li], (size_t)cap * sizeof ip_vpos[li][0]);
+        if (!np) { return; }
+        ip_vpos[li] = np;
+        ip_vposcap[li] = cap;
     }
-    if (!ip_vposcap[li] || vstart + nsv > ip_vposcap[li]) { return; }
     for (k = 0; k < nsv; k++) {
         const float *p = v ? v[k].pos : src[ib1 ? k : sb_im_exp_src(prim, nsrc, k)].pos;
         memcpy(ip_vpos[li][vstart + k], p, sizeof ip_vpos[li][0]);
@@ -158,6 +172,7 @@ ID3D11Buffer *ip_cbl; /* W583: Bloom-Konstanten im Zwischenbild (Spiel-Thread) *
 ID3D11PixelShader *ip_dbg_ps; /* DIAG: Klassifikationsbild (interp_diag>=3) */
 ID3D11PixelShader *ip_id_ps;  /* DIAG(W251 INTERP-GROUND): Draw-ID-Bild (nur SV_Position, Farbe aus b1) */
 unsigned ip_dd_lo, ip_dd_ser; /* DIAG(W251): Listen B (Serien lo..ser), deren Bilder ID-Bilder bekommen (interp_ddrel) */
+unsigned ip_dd_stop; /* DIAG(W772) interp_ddop: Wiedergabe-Ende fuer ID-/Farbbild (0 = alle Ops) */
 /* DIAG(W284 INTERP-RAWCHG) interp_ddfile: Tick-Liste (relativ zum Missionsbeginn) statt eines Bereichs */
 static unsigned *ip_ddf_t, ip_ddf_n;
 static int ip_ddf_state; /* 0 = nicht geladen, 1 = geladen, -1 = aus */
@@ -240,9 +255,66 @@ void ip_list_unref(ip_list_t *L)
     for (j = 0; j < L->nrefs && j < IP_REFS_MAX; j++) { ip_shref_drop(&L->refo[j]); }
 }
 
+/* FIX(W746 INTEL-VA): Die Tick-Puffer wachsen nach dem gemessenen Bedarf des Ticks, der nicht hineinpasste
+ * (render_vabudget.h), fuer alle Listen gleich - die naechsten Ticks derselben Szene brauchen dasselbe. Vorher fest
+ * 60 MB VB + 64 MB Stream 2 je Satz ab dem Start (bis 12 Puffer, 1,5 GB Adressraum auf Geraeten, die DYNAMIC-/GPU-
+ * Puffer im Prozess abbilden), obwohl das LoC-Menue nur ~14 + 11 MB je Tick braucht. */
+static void ip_list_grow(const ip_list_t *L)
+{
+    int i;
+    for (i = 0; i < IP_LISTS; i++) {
+        ip_list_t *o = &g_ipl[i];
+        if (!o->want) { o->want = L->want; }
+        o->want = sb_vab_grow(o->want, L->vneed, IP_VERTS_MAX);
+        if (g_cfg.shading) {
+            if (!o->rqxwant) { o->rqxwant = IP_RQX_INIT; }
+            if (!o->rqcwant) { o->rqcwant = IP_RQC_INIT; }
+            o->rqxwant = sb_vab_grow(o->rqxwant, L->rqxneed, IP_RQX_MAX);
+            o->rqcwant = sb_vab_grow(o->rqcwant, L->rqcneed, IP_RQC_MAX);
+        }
+    }
+}
+
+/* FIX(W746 INTEL-VA): Puffer von bytes Bytes nur, wenn danach mindestens ip_va_floor_mb Adressraum frei bleibt.
+ * Sonst bleibt der bisherige (kleinere) Puffer: grosse Ticks laufen ueber und kommen ohne Zwischenbild - statt
+ * dass der Treiber spaeter keinen Adressraum mehr findet (Intel-Berichte 0.8/0.9: mem>3 GB, C++-Ausnahme im
+ * Treiber, DXGI_ERROR_DRIVER_INTERNAL_ERROR, Haenger). Nur 32-Bit-Prozesse; frei = GlobalMemoryStatusEx. */
+unsigned st_ip_va_deny;
+int sb_interp_va_room(unsigned long long bytes)
+{
+#if defined(_M_IX86)
+    static ULONGLONG last_log;
+    MEMORYSTATUSEX ms;
+    ms.dwLength = sizeof ms;
+    if (g_cfg.ip_va_floor_mb <= 0 || !GlobalMemoryStatusEx(&ms)) { return 1; }
+    if (sb_vab_room(ms.ullAvailVirtual, bytes, (unsigned)g_cfg.ip_va_floor_mb)) { return 1; }
+    st_ip_va_deny++;
+    if (!last_log || GetTickCount64() - last_log >= 10000u) {
+        last_log = GetTickCount64();
+        HLOG_W("INTERP: Adressraum knapp (frei %u MB, Puffer %u MB, Untergrenze %d MB) - Tick-Puffer bleibt (%u mal)",
+               (unsigned)(ms.ullAvailVirtual >> 20), (unsigned)(bytes >> 20), g_cfg.ip_va_floor_mb, st_ip_va_deny);
+    }
+    return 0;
+#else
+    (void)bytes;
+    return 1;
+#endif
+}
+
 void ip_list_reset(ip_list_t *L)
 {
     unsigned i;
+    if (L->overflow) { ip_list_grow(L); } /* W746: Bedarf des uebergelaufenen Ticks */
+    { /* DIAG(W746): neuer Hoechststand des Tick-Bedarfs (je +10 %), Groessenwahl der Tick-Puffer nachvollziehbar */
+        static unsigned mx_v, mx_x;
+        if (L->vneed > mx_v + mx_v / 10u || L->rqxneed > mx_x + mx_x / 10u) {
+            if (L->vneed > mx_v) { mx_v = L->vneed; }
+            if (L->rqxneed > mx_x) { mx_x = L->rqxneed; }
+            HLOG_I("INTERP: Tick-Bedarf max %u Vertices, Stream 2 %u KB (Puffer %u Vertices / %u KB, Ueberlauf %d)", mx_v,
+                   mx_x >> 10, L->vbcap, L->rqxcap >> 10, L->overflow);
+        }
+    }
+    L->vneed = L->rqxneed = L->rqcneed = 0;
     ip_list_unref(L); /* W361 */
     while (L->cp_original) {
         ip_cp_t *p = L->cp_original;
@@ -419,6 +491,10 @@ int ip_vb_ensure(ip_list_t *L)
         if (L->want > IP_VERTS_MAX) { L->want = IP_VERTS_MAX; }
     }
     if (L->vb && L->vbcap >= L->want) { return 1; }
+    /* W746: volle neue Groesse - der alte Puffer wird erst frei, wenn die GPU ihn nicht mehr liest */
+    if (!sb_interp_va_room((unsigned long long)L->want * sizeof(im_vertex_t))) {
+        return L->vb != NULL; /* W746: bisheriger Puffer bleibt, grosse Ticks laufen ueber */
+    }
     L->nodisc &= ~1u; /* W125: neuer Puffer -> erstes Map DISCARD */
     if (L->vb) { ID3D11Buffer_Release(L->vb); L->vb = NULL; L->vbcap = 0; }
     memset(&bd, 0, sizeof bd);
@@ -444,7 +520,11 @@ int ip_rq_ensure(ip_list_t *L)
     if (!g_cfg.shading) { return 1; }
     if (!L->rqxwant) { L->rqxwant = IP_RQX_INIT; }
     if (!L->rqcwant) { L->rqcwant = IP_RQC_INIT; }
-    if (!L->rqx || L->rqxcap < L->rqxwant) {
+    /* W746: Anlegen/Wachsen nur mit Adressraum-Reserve - sonst bleibt der bisherige Puffer (ohne Puffer: Tick ohne
+     * Zwischenbild) */
+    if ((!L->rqx || L->rqxcap < L->rqxwant) && !sb_interp_va_room(L->rqxwant)) {
+        if (!L->rqx) { return 0; }
+    } else if (!L->rqx || L->rqxcap < L->rqxwant) {
         L->nodisc &= ~2u; /* W125 */
         if (L->rqxsrv) { ID3D11ShaderResourceView_Release(L->rqxsrv); L->rqxsrv = NULL; }
         if (L->rqx) { ID3D11Buffer_Release(L->rqx); L->rqx = NULL; L->rqxcap = 0; }
@@ -457,8 +537,11 @@ int ip_rq_ensure(ip_list_t *L)
         if (FAILED(ip_mkbuf(&bd, &L->rqx))) { L->rqx = NULL; return 0; } /* W139 warm_vb */
         L->rqxcap = L->rqxwant;
         if (rq_xsrv_supported()) { L->rqxsrv = rq_mksrv(L->rqx, L->rqxcap); }
+        if (L->rqxcap > IP_RQX_INIT) { HLOG_I("INTERP: Stream-2-Puffer %u MB (W746 nach Bedarf)", L->rqxcap >> 20); }
     }
-    if (!L->rqc || L->rqccap < L->rqcwant) {
+    if ((!L->rqc || L->rqccap < L->rqcwant) && !sb_interp_va_room(L->rqcwant * 16ull)) {
+        if (!L->rqc) { return 0; } /* W746 */
+    } else if (!L->rqc || L->rqccap < L->rqcwant) {
         L->nodisc &= ~4u; /* W125 */
         if (L->rqc) { ID3D11Buffer_Release(L->rqc); L->rqc = NULL; L->rqccap = 0; }
         memset(&bd, 0, sizeof bd);
@@ -536,7 +619,9 @@ static ID3D11Buffer *ip_mk_default(unsigned bytes, UINT bind)
 {
     D3D11_BUFFER_DESC bd;
     ID3D11Buffer *b = NULL;
-    int cr = sb_ctx_release_all(); /* Device-Aufruf ohne ctx_lock (40-64 MB) */
+    int cr;
+    if (!sb_interp_va_room(bytes)) { st_vbg_fail++; return NULL; } /* W746: GPU-Kopie nur mit Adressraum-Reserve (UMA) */
+    cr = sb_ctx_release_all(); /* Device-Aufruf ohne ctx_lock (40-64 MB) */
     memset(&bd, 0, sizeof bd);
     bd.ByteWidth = bytes;
     bd.Usage = D3D11_USAGE_DEFAULT;
@@ -742,11 +827,11 @@ void *sb_interp_rq_xmap(unsigned bytes, ID3D11Buffer **buf, UINT *off, ID3D11Sha
     unsigned pos;
     if (ip_rec < 0 || !bytes) { return NULL; }
     L = &g_ipl[ip_rec];
+    L->rqxneed += (bytes + 255u) & ~255u; /* W746 */
     if (L->overflow || !L->rqx) { return NULL; }
     pos = L->rqxpos;
     if (pos + bytes > L->rqxcap) {
         L->overflow = 1;
-        if (L->rqxwant < IP_RQX_MAX) { L->rqxwant += L->rqxwant / 2u; }
         return NULL;
     }
     if (FAILED(ip_map(L->rqx, (pos || (L->nodisc & 2u)) ? D3D11_MAP_WRITE_NO_OVERWRITE : D3D11_MAP_WRITE_DISCARD, &m))) {
@@ -767,11 +852,11 @@ int sb_interp_rq_xwrite(const void *data, unsigned bytes, ID3D11Buffer **buf, UI
     unsigned pos;
     if (ip_rec < 0 || !bytes) { return 0; }
     L = &g_ipl[ip_rec];
+    L->rqxneed += (bytes + 255u) & ~255u; /* W746 */
     if (L->overflow || !L->rqx) { return 0; }
     pos = L->rqxpos;
     if (pos + bytes > L->rqxcap) {
         L->overflow = 1;
-        if (L->rqxwant < IP_RQX_MAX) { L->rqxwant += L->rqxwant / 2u; }
         return 0;
     }
     if (FAILED(ip_map(L->rqx, (pos || (L->nodisc & 2u)) ? D3D11_MAP_WRITE_NO_OVERWRITE : D3D11_MAP_WRITE_DISCARD, &m))) {
@@ -805,11 +890,11 @@ int sb_interp_rq_cwrite(const void *data, unsigned nconst, ID3D11Buffer **buf, U
     unsigned pos;
     if (ip_rec < 0 || !nconst) { return 0; }
     L = &g_ipl[ip_rec];
+    L->rqcneed += nconst; /* W746 */
     if (L->overflow || !L->rqc) { return 0; }
     pos = L->rqcpos;
     if (pos + nconst > L->rqccap) {
         L->overflow = 1;
-        if (L->rqcwant < IP_RQC_MAX) { L->rqcwant += L->rqcwant / 2u; }
         return 0;
     }
     if (FAILED(ip_map(L->rqc, (pos || (L->nodisc & 4u)) ? D3D11_MAP_WRITE_NO_OVERWRITE : D3D11_MAP_WRITE_DISCARD, &m))) {
@@ -844,10 +929,10 @@ im_vertex_t *sb_interp_vb_begin(unsigned n, ID3D11Buffer **vb, unsigned *start)
     D3D11_MAPPED_SUBRESOURCE m;
     if (ip_rec < 0 || !n) { return NULL; }
     L = &g_ipl[ip_rec];
+    L->vneed += n; /* W746: Bedarf auch nach einem Ueberlauf */
     if (L->overflow || !L->vb) { return NULL; }
     if (L->nverts + n > L->vbcap) {
         L->overflow = 1;
-        if (L->want < IP_VERTS_MAX) { L->want = L->want + L->want / 2u; }
         return NULL;
     }
     if (FAILED(ip_map(L->vb, (L->nverts || (L->nodisc & 1u)) ? D3D11_MAP_WRITE_NO_OVERWRITE : D3D11_MAP_WRITE_DISCARD, &m))) {
@@ -871,10 +956,10 @@ int sb_interp_vb_write(const im_vertex_t *v, unsigned n, ID3D11Buffer **vb, unsi
     D3D11_MAPPED_SUBRESOURCE m;
     if (ip_rec < 0 || !n) { return 0; }
     L = &g_ipl[ip_rec];
+    L->vneed += n; /* W746 */
     if (L->overflow || !L->vb) { return 0; }
     if (L->nverts + n > L->vbcap) {
         L->overflow = 1;
-        if (L->want < IP_VERTS_MAX) { L->want = L->want + L->want / 2u; }
         return 0;
     }
     if (FAILED(ip_map(L->vb, (L->nverts || (L->nodisc & 1u)) ? D3D11_MAP_WRITE_NO_OVERWRITE : D3D11_MAP_WRITE_DISCARD, &m))) {
@@ -904,7 +989,7 @@ int sb_interp_vb_write(const im_vertex_t *v, unsigned n, ID3D11Buffer **vb, unsi
 /* Interp-VS (Stream 0 = Tick N, Stream 1 = Tick N-1), b0 wie IM-Pfad. */
 static const char *kIP_VS =
     IP_GRAIN_CB_HLSL /* W678: b0 mit Korn-Stufen/-Versatz */
-    "cbuffer IP : register(b1) { row_major float4x4 mvp0; float ip_t; float ip_a; };\n" /* W594: ip_a = Farbe/UV zur Phase t */
+    "cbuffer IP : register(b1) { row_major float4x4 mvp0; float ip_t; float ip_a; float ip_sdiv; };\n" /* W594: ip_a = Farbe/UV zur Phase t; W769: ip_sdiv = Strom geteilt */
     "struct VSIN { float4 pos : POSITION0; float4 col : COLOR0;\n"
     "              float2 uv : TEXCOORD0; float4 pos0 : POSITION1;\n"
     "              float4 col0 : COLOR1; float2 uv0 : TEXCOORD1;\n" /* W594: Strom 1 (Tick N-1) */
@@ -920,7 +1005,7 @@ static const char *kIP_VS =
     "  float ew0 = c0.w, ew1 = c1.w;\n" /* w fuer die W224-Pruefung */
     "#ifdef IP_HW\n" /* FIX(W237/W429): P2 im RT (Strom w = 1): echte Clip-w aus Strom 3/4, homogener Lerp (SB, interp_p2hom) */
     "  ew0 *= i.hw0; ew1 *= i.hw1;\n"
-    "  bool pre = (c0.w == 1.0 && c1.w == 1.0);\n" /* Strom schon durch w geteilt (wie das exakte Bild) */
+    "  bool pre = ip_sdiv > 0.5;\n" /* W769: Strom geteilt je Draw (ip_op_t.sdiv) statt w = 1 - mit Kamera-Abbildung ist c.w != 1 */
     "  c0 *= i.hw0; c1 *= i.hw1;\n"
     "#endif\n"
     "  o.pos = c0 + ip_t * (c1 - c0);\n" /* gleiche Komponenten bleiben bitgenau (W73) */
@@ -1067,12 +1152,19 @@ static void ip_snap(ip_op_t *o)
 
 /* PERF(IM-PERF,W99): Quell-Vertex des expandierten Vertex k (Spiegel der
  * Expansion in sb_im_submit: STRIP/FAN/POLYGON/QUADS/QUADSTRIP/LINELOOP). */
+/* FIX(W747 #230) loc_cull: LoC zeichnet 3D-Dreiecke mit der CullMode des Spiels (render_cull.h). Dafuer muessen
+ * aufgeklappte Strips die Umlaufrichtung behalten: ungerade Dreiecke (i-1, i-2, i) wie die Hardware, sonst haette jedes
+ * zweite Dreieck die falsche Seite. Gleiche Dreiecke, gleiche Abdeckung; nur die Ecken-Reihenfolge. */
+int sb_strip_wind(void)
+{
+    return g_sba_loc && g_cfg.loc_cull;
+}
 unsigned sb_im_exp_src(unsigned prim, unsigned n, unsigned k)
 {
     static const unsigned char q6[6] = { 0, 1, 2, 0, 2, 3 };
     switch (prim) {
     case 3: return (k < n) ? k : 0u;
-    case 6: return k / 3u + k % 3u;
+    case 6: return sb_strip_src(k / 3u, k % 3u, (k / 3u) & 1u ? sb_strip_wind() : 0);
     case 7: case 10: return (k % 3u) ? k / 3u + k % 3u : 0u;
     case 8: return (k / 6u) * 4u + q6[k % 6u];
     case 9: return (k / 6u) * 2u + q6[k % 6u];
@@ -1170,7 +1262,7 @@ void sb_interp_rec_draw(const im_vertex_t *v, unsigned n, unsigned topo,
         }
         if (g_cfg.interp_eyediag > 0) { ip_cw_rec(ip_rec, L->vbcap, vstart, n, mvp, v, NULL, 0, 0, tw, twn, twp); } /* DIAG(W224) */
     }
-    if (g_cfg.loc_interp_dbg & 32) { ip_vpos_rec(ip_rec, L->vbcap, vstart, n, v, NULL, 0u, 0u, 0u); } /* DIAG(W742) */
+    if (ip_vpos_want(cls, n)) { ip_vpos_rec(ip_rec, L->vbcap, vstart, n, v, NULL, 0u, 0u, 0u); } /* W744, DIAG(W742) */
     ip_rec_draw_core((const float (*)[4])pref, sb_interp_hash(v, sizeof *v, n), n, topo, mvp,
                      has_tex, cls, sig, rawhash, vstart, q0, 0u, n);
 }
@@ -1245,7 +1337,7 @@ void sb_interp_rec_draw_src(const im_vertex_t *src, unsigned prim, unsigned nsrc
         }
         if (g_cfg.interp_eyediag > 0) { ip_cw_rec(ip_rec, L->vbcap, vstart, n, mvp, NULL, src, prim, nsrc, tw, twn, twp); } /* DIAG(W224) */
     }
-    if (g_cfg.loc_interp_dbg & 32) { ip_vpos_rec(ip_rec, L->vbcap, vstart, nsv, NULL, src, prim, nsrc, ib1); } /* DIAG(W742) */
+    if (ip_vpos_want(cls, nsv)) { ip_vpos_rec(ip_rec, L->vbcap, vstart, nsv, NULL, src, prim, nsrc, ib1); } /* W744, DIAG(W742) */
     step = n > 64u ? n / 64u : 1u; /* Stichprobe exakt wie sb_interp_hash */
     for (i = 0; i < n; i += step) {
         const unsigned *w = (const unsigned *)src[sb_im_exp_src(prim, nsrc, i)].pos;
@@ -1274,8 +1366,24 @@ static void ip_rec_draw_core(const float pref[4][4], unsigned outhash, unsigned 
     o->ah = s_ip_ah; /* W594 */
     s_ip_ah = 0u;
     o->cls = (unsigned char)(cls ? 1 : 0);
+    o->pre = (unsigned char)(cls == IP_CLS_PRE); /* W759 */
+    o->sdiv = (unsigned char)(cls == IP_CLS_PRE && g_ip_p2div); /* W769: Strom geteilt (Merkmal fuer den Zwischenbild-VS) */
+    g_ip_p2div = 0;
     o->topo = topo;
     memcpy(o->mvp, mvp, sizeof o->mvp);
+    if (cls == IP_CLS_PRE) { /* W764: Projektion des Spiels (Objekt -> Strom) mal Bildabbildung = Objekt -> Clip wie gezeichnet */
+        if (g_ip_p2m_ok) {
+            int r, c;
+            for (r = 0; r < 4; r++) {
+                for (c = 0; c < 4; c++) {
+                    o->p2m[r * 4 + c] = g_ip_p2m[r * 4] * mvp[c] + g_ip_p2m[r * 4 + 1] * mvp[4 + c] + g_ip_p2m[r * 4 + 2] * mvp[8 + c] +
+                                        g_ip_p2m[r * 4 + 3] * mvp[12 + c];
+                }
+            }
+            o->p2mv = 1;
+        }
+        g_ip_p2m_ok = 0;
+    }
     o->has_tex = has_tex;
     o->vstart = vstart;
     o->nv = n;

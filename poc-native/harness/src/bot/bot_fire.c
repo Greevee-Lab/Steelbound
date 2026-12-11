@@ -28,6 +28,43 @@ int bot_lock_wait_over(const bot_ctx *c)
     return s->nolock_since >= 0 && s->nolock_tgt == s->target && c->tick - s->nolock_since >= BOT_LOCK_WAIT;
 }
 
+/* W733: Lenkrakete in den sichtbaren Chaff-Schutz des Ziels (FUN_000CBAA0): kommt sie dem Ziel naeher als BOT_DECOY_R, solange VT+0x2FC > 0,
+ * ist sie getaeuscht (Zielpunkt bis 50 m neben und 50 m unter dem Ziel, Wenderate 0,2 Grad je Tick) und endet meist vor dem Ziel im Boden.
+ * Labor Aufstellung B: 21 % der Lenkraketen flogen in eine schon aktive Wolke. Schutz = Wurf (Leuchtkoerper 10 Ticks im Flug) bzw. Wolke
+ * (bot_vt.chaff). 1 = Feuer jetzt sinnlos (der Schutz haelt, bis die Rakete auf 500 m heran ist). */
+static int guided_into_chaff(const bot_ctx *c, const bot_weapon_caps *wc)
+{
+    int e = c->s->target;
+    if (!wc->guided || wc->v_max_f < 1.0 || e < 0 || e >= BOT_MAX_VT || !(c->w->valid & BOT_W_VTS)) return 0;
+    if (c->w->vt[e].chaff <= 0) return 0;
+    return bot_guided_ticks(wc, bmax(c->tdist - BOT_DECOY_R, 0.0)) <= c->w->vt[e].chaff;
+}
+
+/* W733: kann die Lenkung des Spiels das Ziel halten (FUN_000CBAA0)? Die Rakete fliegt BOT_GUIDE_FREE Ticks geradeaus, dann dreht sie mit
+ * hoechstens turn_yaw je Tick (Anlauf BOT_GUIDE_RAMP Ticks); faellt das Ziel aus dem Suchkegel (Gier), verliert sie es und fliegt geradeaus
+ * weiter. Bedingung: Sichtlinien-Drehrate (Quergeschwindigkeit / Abstand) hoechstens die halbe Wenderate, und das Ziel wandert in der freien
+ * Flugphase hoechstens um den halben Suchkegel. Labor Aufstellung B: DL-GM (0,2 Grad je Tick) auf 40-110 m verlor das Ziel nach 11-40 Ticks. */
+static int guided_trackable(const bot_ctx *c, const bot_weapon_caps *wc)
+{
+    double nx, nz, vc, t0, d = bmax(c->tdist, 1.0);
+    if (!wc->guided || wc->turn_yaw <= 0.0 || !c->has_target) return 1;
+    nx = bot_sin(c->tbear);
+    nz = bot_cos(c->tbear);
+    vc = fabs(c->tvel.x * nz - c->tvel.z * nx); /* die Rakete fliegt auf das Ziel zu - es dreht nur seine Querfahrt die Sichtlinie */
+    if (vc / d > 0.5 * wc->turn_yaw / BOT_TICK_S) return 0;
+    t0 = (double)(BOT_GUIDE_FREE + BOT_GUIDE_RAMP / 2) * BOT_TICK_S;
+    return vc * t0 / d <= 0.5 * wc->seeker_cone;
+}
+
+/* W730: Waffe trifft im Spiel nur unter Lock: Steilfeuer, wenn das Spiel das Rohr legt (vm.aim_rmax) - ohne Lock zielt es auf Augenknoten +
+ * Strahl x Reichweite und schiesst den festen Bogen auf r_max (FUN_000B8B00/FUN_000CCB30 Fall 0/4; Lauf S21: 72 von 72 Haubitzen-Granaten
+ * ohne Lock, Abschuss-Nick 0,76-0,82 rad bei Arm 0,20-0,61, Granate endet 1,79-1,93 km vom Schuetzen - Ziele lagen 0,84-1,97 km entfernt). Unter Lock
+ * loest das Spiel den hohen Ast auf den Zielknoten. Gelenkte Waffen haben ihre eigene Regel (guided). Nur mit Lock-Daten im Weltbild. */
+static int lock_needed(const bot_ctx *c, const bot_weapon_caps *wc)
+{
+    return wc->indirect && c->m->vm.aim_rmax && (c->w->valid & BOT_W_OWN_LOCK);
+}
+
 /* W717: kann die Waffe in dieser Lage ueberhaupt schiessen? Dieselben Bedingungen wie die Feuerregel (want_fire/bot_fire_decide),
  * damit die Waffenwahl keine Waffe haelt, die das Feuer dauerhaft sperrt (Nutzer-Log 4.12.: Godlike-Bots mit Lenkrakete ohne Lock bzw.
  * Scharfschuetzengewehr, auf das ein Gegner aufgeschaltet war - Kontakt ohne Schuss, Grund "lock"/"fernrohr"): gelenkt ohne
@@ -36,9 +73,12 @@ int bot_lock_wait_over(const bot_ctx *c)
 static int slot_ready(const bot_ctx *c, int k, const bot_weapon_caps *wc)
 {
     const bot_state *s = c->s;
+    /* W730: Steilfeuer legt im Spiel nur der Lock aufs Ziel (lock_needed) - ein ungesehenes Ziel ohne Lock laesst sich nicht aufschalten */
+    if (c->has_target && !c->t_seen && lock_needed(c, wc) && !(c->own->lock_target == s->target)) return 0;
     if (!c->has_target || !c->t_seen) return 1;
     if (!bot_ammo_worth(c, k)) return 0;
-    if (wc->guided && bot_lock_wait_over(c)) return 0;
+    if ((wc->guided || lock_needed(c, wc)) && bot_lock_wait_over(c)) return 0;
+    if (!guided_trackable(c, wc)) return 0; /* W733: Lenkung kann das Ziel nicht halten */
     if (wc->needs_scope && (s->prof.model < 1 || c->tdist <= 0.3 * wc->r_eff || s->intent == BOT_INT_RETREAT ||
                             ((c->w->valid & BOT_W_OWN_LOCKED_BY) && c->own->locked_by)) && s->intent != BOT_INT_SNIPE)
         return 0;
@@ -62,6 +102,20 @@ void bot_ready_slots(const bot_ctx *c, bot_wslot out[BOT_WSLOTS])
     }
 }
 
+/* W805 (Lueckenliste #8): Faktor fuer den erwarteten Schaden einer Flaechenwaffe (Wirkradius aus dem Waffensatz) durch weitere bekannte Gegner
+ * um das Ziel - jeder nimmt area_share (FUN_000CF8F0/FUN_000D52A0); wie die Zielwahl (W800) hoechstens 3, je Nachbar mit der halben
+ * Wahrscheinlichkeit des Ziels (er steht bis zu area_reach daneben), nach Stufe u (bot_area_use). 1 = keine Flaeche oder keine Nachbarn. */
+double bot_area_group(const bot_ctx *c, const bot_weapon_caps *wc, double u)
+{
+    int j, n = 0;
+    if (!wc || wc->burst_r <= 0.0 || u <= 0.0 || !c->has_target || c->s->target < 0 || c->s->target >= BOT_MAX_VT) return 1.0;
+    for (j = 0; j < BOT_MAX_VT; j++)
+        if (j != c->s->target && c->w->vt[j].present && c->w->vt[j].alive && bot_enemy(c, j) && (c->s->known & (1u << j)) &&
+            dist2d(c->w->vt[j].pos, c->tpos) < wc->area_reach)
+            n++;
+    return 1.0 + 0.5 * bclamp(u, 0.0, 1.0) * wc->area_share * (double)(n > 3 ? 3 : n);
+}
+
 static double slot_value(const bot_ctx *c, int k)
 {
     const bot_wslot *sl = &c->own->slot[k];
@@ -69,16 +123,32 @@ static double slot_value(const bot_ctx *c, int k)
     double v, f, d;
     if (sl->weapon == BOT_NONE || sl->weapon >= c->m->n_weapons) return -1.0;
     wc = &c->m->wcaps[sl->weapon];
-    if (!wc->usable) return -1.0;
+    if (!bot_wcaps_firable(wc)) return -1.0; /* W803: Waffe ohne Magazin - want_fire schiesst sie nie (sl->mag <= 0), nicht aktiv schalten */
     f = bot_ammo_factor(c, k);
     if (f <= 0.0) return -1.0;
     if (!c->has_target) return wc->dps * bmin(wc->r_eff, 800.0) / 800.0 * f * (1.0 - 0.3 * wc->cost);
     d = c->tdist;
-    v = wc->dps * bot_p_hit(wc, d, 6.0, c->s->prof.lead, 0.0, 0.0, c->tcaps->radius) * f;
+    /* W733: Ziel naeher als die Mindestentfernung - die Waffe kann jetzt nicht wirken, nicht waehlen (Labor M: bei leerem MG-Magazin wechselte der
+     * Bot auf 240 m kurz zu den Mehrfachraketen, das Spiel schoss die Salve noch, waehrend VT+0xFB das MG meldete - 12 Raketen ueber das Ziel) */
+    if (d < wc->r_min) return -1.0;
+    /* W800: erwarteter Schaden mit Flaechenwirkung (Wirkradius, Mindestschaden und Faecher aus dem Waffensatz; je Stufe dosiert) - eine
+     * Flaechenwaffe zaehlt naheliegende Einschlaege mit dem Mindestschaden, nicht mit dem vollen */
+    {
+        double frac, u = bot_area_use(&c->s->prof);
+        double ph = bot_p_hit_u(wc, d, 6.0, c->s->prof.lead, 0.0, 0.0, c->tcaps->radius, u, &frac);
+        frac = bot_wsel_frac(c, wc, d, ph, frac); /* W815: Trefferchance nach Messtabelle (Anteil w_wsel), Lenkwaffe gegen wahrgenommenen Chaff */
+        v = wc->dps * frac * f * bot_area_group(c, wc, u); /* W805 (Lueckenliste #8): Flaeche auch auf weitere Gegner um das Ziel */
+    }
     if (c->s->prof.model >= 1) v *= 1.0 - evadable(c, wc, d); /* W691: MG nach Lage (Kanonengranaten werden ausgewichen) */
     if (!bot_ammo_worth(c, k)) v *= 0.1;
     if (!c->t_seen && !wc->indirect) v *= 0.3;
     if (bot_ammo_worth(c, k) && !slot_ready(c, k, wc)) v *= 0.15; /* W717 (lohnt nicht: oben schon x 0,1) */
+    /* W808: Fernrohr-Waffe in der Scharfschuetzen-Absicht nur am Stellungspunkt (dort haelt der Bot fuer das Fernrohr, bot_fire_decide) - auf dem Weg
+     * dorthin feuert sie nie (Halt "fernrohr"). Testfolge Mensch M2: VT 13 (Fernrohr-Gewehr + Kanone) hielt das Gewehr 1558-2529 Ticks je Partie
+     * und schoss einmal; jetzt traegt unterwegs die Kanone. Nur die Waffenwahl - slot_ready (Taktik, Stellungswahl) bleibt unveraendert. */
+    else if (wc->needs_scope && c->s->intent == BOT_INT_SNIPE && c->has_target && c->t_seen && fabs(c->speed) >= 2.0 &&
+             (c->s->snipe_reloc_until > (int)c->tick || dist2d(c->own->pos, c->s->goal) >= 40.0))
+        v *= 0.02; /* schiesst unterwegs nie - jede andere Waffe mit Wirkung geht vor */
     /* Reichweite fuer die naechste Lage behalten: auf Distanz ohne Treffer zaehlt r_eff */
     if (v <= 0.0) v = 1e-3 * wc->dps * bclamp(wc->r_max / bmax(c->tdist, 1.0), 0.0, 1.0) * f;
     return v;
@@ -136,6 +206,84 @@ static int hold(bot_ctx *c, int why)
     return 0;
 }
 
+/* W699/W685 Toleranzkegel der Feuerfreigabe (rad): ganze Zielbreite (+ Splitter/Flaeche, halbe Streuung, 1 m) auf Zieldistanz, Rekrut doppelt,
+ * mit Munitionsueberschuss bis 1,8-fach (Druckfeuer). */
+static double aim_cone(bot_ctx *c, const bot_weapon_caps *wc, int k)
+{
+    const bot_profile *p = &c->s->prof;
+    double d = bmax(c->tdist, 10.0);
+    /* W800: Flaechenwaffe mit Wirkradius aus dem Waffensatz - Kegel bis zur Reichweite der Flaeche (je Stufe) */
+    double ar = wc->area ? 0.7 * wc->area_radius : 0.0, u = bot_area_use(p);
+    double lim;
+    if (wc->burst_r > 0.0 && u > 0.0) ar += u * bmax(wc->area_reach - ar, 0.0);
+    lim = (bmin(c->tcaps->radius, 6.0) + ar + 0.5 * d * wc->spread + 1.0) / d;
+    /* W808 geprueft, beim Merge (W813) weggelassen: Einzelschuss-Waffen ohne Druckfeuer-Aufweitung mit Kegel je Stufe (Profil aim_gate) - freie
+     * Fernschuesse ab 400 m blieben gleich (45 -> 44 Schuss, je 1 Treffer), Turnier im Rauschen (LOC_BOT_AI §39) */
+    if (p->model == 0) lim *= 2.0;
+    lim *= 1.0 + 0.8 * bot_ammo_surplus(c, k);
+    return bmax(lim, 0.012);
+}
+
+/* W801 (#237): Direktfeuer bei Hoehenunterschied. Das Spiel legt das Rohr selbst (FUN_0008E2B0: je Tick hoechstens Waffe+0x14 auf die Loesung,
+ * nach dem Waffenwechsel aus der Wechselstellung ~0) - der Schuss verlaesst die Muendung mit shot_pitch, nicht mit dem Arm. In der Ebene liegt
+ * die Loesung nahe 0, am Hang um den Hoehenwinkel daneben: die ersten Schuesse jedes Feuerstosses und fast jeder Einzelschuss langsamer Kanonen
+ * schlugen im Hang vor dem Ziel ein (Labor K_m12, bergauf 33 % Bodenschuesse). Freigabe erst, wenn der Abschuss-Nick auf Zieldistanz im
+ * Toleranzkegel der Bahn zum Zielknoten liegt, die Bahn mit diesem Nick nicht vor dem Ziel im Gelaende endet und die Muendung den Zielknoten sieht (das Auge liegt 3-8 m hoeher; an einer Kante sah
+ * es das Ziel knapp, die Linie von der Muendung schnitt den Hang). Rekrut: doppelte Toleranz, Muendung in 30 % der Sekunden
+ * ungeprueft - ein Anfaenger haelt gelegentlich in die Kante, nicht dauernd. Nur Gelaende und eigenes Rohr: kein Wissen ueber das Ziel
+ * ausser der wahrgenommenen Lage (W735). Nick-Toleranz ohne die Druckfeuer-Aufweitung des Seitenkegels: am Hang liegt der Boden dicht unter der
+ * Bahn, schon 0,02-0,035 rad zu tief schlugen auf 400-600 m im Hang ein (Labor K_m12 mit Seitenkegel). Rueckgabe 0 = halten. */
+/* W801: endet die Bahn mit dem Nick th (Muendung, Bodentempo v, Abfall g) vor dem Ziel im Gelaende? Abtastung im Rasterschritt der KI bis eine
+ * Zielbreite vor das Ziel; nur Hoehenraster (Ebenenkarten: Muendungslinie bot_los). 1 = frei. */
+static int arc_clear(const bot_ctx *c, double mh, double th, double v, double g)
+{
+    const bot_map *m = c->m;
+    double d = c->tdist, ux, uz, step, x, ct = bot_cos(th), tt = bot_sin(th) / bmax(ct, 1e-3), y0 = c->own->pos.y + mh;
+    if (!(m->valid & BOT_M_HEIGHT) || (m->valid & BOT_M_LAYERS) || d < 20.0) return 1;
+    ux = (c->tpos.x - c->own->pos.x) / d;
+    uz = (c->tpos.z - c->own->pos.z) / d;
+    step = bclamp(m->h_cell * 0.5, 8.0, 25.0);
+    for (x = step; x < d - bmax(c->tcaps->radius, step); x += step) {
+        double y = y0 + x * tt - (g > 0.0 ? g * x * x / (2.0 * v * v * ct * ct) : 0.0);
+        if (bot_ground(m, c->own->pos.x + ux * x, c->own->pos.z + uz * x) > y) return 0;
+    }
+    return 1;
+}
+
+static int slope_clear(bot_ctx *c, const bot_weapon_caps *wc, int k)
+{
+    bot_state *s = c->s;
+    const bot_profile *p = &s->prof;
+    int sub = k >= 3, clear;
+    double mh = c->me->muzzle_h[sub];
+    if (!(p->feat & BOT_F_SLOPE) || wc->indirect || wc->guided || wc->melee || wc->area) return 1;
+    if (c->own->shot_pitch_ok && wc->aim_flat && wc->v_proj > 1.0) {
+        double d = bmax(c->tdist, 10.0), dy = c->tpos.y + c->tcaps->aim_h - (c->own->pos.y + mh), need = bot_atan2(dy, d);
+        double lim = (bmin(c->tcaps->radius, 6.0) + 0.5 * d * wc->spread + 1.0) / d * (p->model == 0 ? 2.0 : 1.0);
+        if (wc->gravity > 0.05 && !bot_ballistic_pitch(wc->v_proj, wc->gravity, d, dy, 0, &need)) need = bot_atan2(dy, d);
+        if (fabs(c->own->shot_pitch[sub] - need) > lim) {
+            s->ctr.holds_fire++;
+            s->ctr.sl_brl++;
+            return hold(c, BOT_HOLD_AIM);
+        }
+    }
+    /* Muendung sieht den Zielknoten (auch Gebaeude/Hindernisse); mit Rohr des Spiels zusaetzlich die Bahn selbst mit dem unteren Rand der
+     * Waffenstreuung: streift die Linie den Hang (Labor: 0-3 m Luft), schlugen schon 0,006-0,02 rad zu tief vor dem Ziel ein */
+    clear = bot_los(c->m, c->own->pos, mh, c->tpos, c->tcaps->aim_h);
+    if (clear && c->own->shot_pitch_ok && wc->aim_flat && wc->v_proj > 1.0)
+        clear = arc_clear(c, mh, c->own->shot_pitch[sub] - 0.5 * wc->spread, wc->v_proj, wc->gravity);
+    if (!clear) {
+        if (p->model == 0 && bot_rand01(s->seed, c->tick / 20, s->platz, BR_SLOPE) < 0.3) {
+            s->ctr.sl_rk++;
+            return 1;
+        }
+        s->ctr.holds_fire++;
+        s->ctr.sl_los++;
+        return hold(c, BOT_HOLD_PHIT);
+    }
+    return 1;
+}
+
 /* Feuerentscheidung fuer einen Slot; 1 = Abzug halten */
 static int want_fire(bot_ctx *c, int k, double aim_err, double lead, double vcross, int locked)
 {
@@ -144,6 +292,8 @@ static int want_fire(bot_ctx *c, int k, double aim_err, double lead, double vcro
     const bot_wslot *sl = &c->own->slot[k];
     const bot_weapon_caps *wc;
     double ph, thr, en = (c->w->valid & BOT_W_OWN_ENERGY) && c->own->energy_max > 0.0 ? c->own->energy / c->own->energy_max : 1.0;
+    /* W805: Nahkampfwaffe (Magazin 0, Energie) - eigene Freigabe (bot_melee.c, LOC_BOT_AI §36) */
+    if (sl->weapon != BOT_NONE && sl->weapon < c->m->n_weapons && c->m->wcaps[sl->weapon].melee) return bot_melee_want(c, k);
     if (sl->weapon == BOT_NONE || sl->weapon >= c->m->n_weapons || sl->mag <= 0) { c->why = BOT_FS_NOWPN; return 0; }
     wc = &c->m->wcaps[sl->weapon];
     if (!wc->usable) { c->why = BOT_FS_NOWPN; return 0; }
@@ -158,6 +308,17 @@ static int want_fire(bot_ctx *c, int k, double aim_err, double lead, double vcro
     if (wc->needs_still && c->speed > 1.0) return hold(c, BOT_HOLD_MOVING);
     if (wc->energy_req > 0.0 && en < wc->energy_req - 1e-6) return hold(c, BOT_HOLD_ENERGY);
     if (wc->guided && !locked && (c->w->valid & BOT_W_OWN_LOCK)) return hold(c, BOT_HOLD_NOLOCK);
+    /* W733: Lenkrakete nicht in eine aktive Chaff-Wolke und nicht, wenn die Lenkung das Ziel nicht halten kann (Trefferchance 0) */
+    if (wc->guided && guided_into_chaff(c, wc)) { s->ctr.holds_fire++; s->ctr.gm_chaff++; return hold(c, BOT_HOLD_PHIT); }
+    if (wc->guided && !guided_trackable(c, wc)) { s->ctr.holds_fire++; s->ctr.gm_track++; return hold(c, BOT_HOLD_PHIT); }
+    /* W733: die Rakete fliegt vom Abschusspunkt (Muendung, je Typ tiefer als das Auge) 11 Ticks geradeaus und verfolgt dann den Zielknoten -
+     * eine Kuppe zwischen Muendung und Zielknoten faengt sie ab, auch wenn das Auge (Lock) das Ziel sieht */
+    if (wc->guided && wc->turn_yaw > 0.0 && !bot_los(c->m, c->own->pos, c->me->muzzle_h[k >= 3 ? 1 : 0], c->tpos, c->tcaps->aim_h)) {
+        s->ctr.holds_fire++;
+        s->ctr.gm_los++;
+        return hold(c, BOT_HOLD_PHIT);
+    }
+    if (lock_needed(c, wc) && !locked) return hold(c, BOT_HOLD_NOLOCK); /* W730: Steilfeuer nur unter Lock */
     /* W663: im Spiel trifft freies Zielen kaum (Lauf I7M2: ohne Lock 1/186, mit Lock 47/143; mit Lock fuehrt das Spiel
      * die Waffe selbst auf die Zielmitte) -> Direktfeuer nur mit Lock, frei hoechstens bei sehr kleinem Zielfehler */
     /* W663: freies Feuer nur, wenn der Arm wirklich auf dem Haltepunkt steht: Ablage auf Zieldistanz unter dem
@@ -171,11 +332,8 @@ static int want_fire(bot_ctx *c, int k, double aim_err, double lead, double vcro
      * Munitionsueberschuss bis 1,8-fach (Druckfeuer: lieber oefter schiessen und auch mal nicht treffen, Nutzer 2.12.). Seit der
      * Hebel-Vorsteuerung (bot_pilot_aim) steht der Arm in wenigen Ticks im Kegel; vorher kroch er heran (W696 L20 "arm"). */
     if ((p->feat & BOT_F_AIMGATE) && !locked && !wc->indirect && !wc->melee && (c->w->valid & BOT_W_OWN_AIM)) {
-        double d = bmax(c->tdist, 10.0), e = fabs(bot_wrap(c->own->aim_yaw - c->aim_yaw));
-        double lim = (bmin(c->tcaps->radius, 6.0) + (wc->area ? 0.7 * wc->area_radius : 0.0) + 0.5 * d * wc->spread + 1.0) / d;
-        if (p->model == 0) lim *= 2.0;
-        lim *= 1.0 + 0.8 * bot_ammo_surplus(c, k);
-        if (e > bmax(lim, 0.012)) {
+        double e = fabs(bot_wrap(c->own->aim_yaw - c->aim_yaw));
+        if (e > aim_cone(c, wc, k)) {
             double rel = bot_wrap(c->aim_yaw - c->own->hull_yaw), rng = c->me->arm_range > 0.1 ? c->me->arm_range : 2.0;
             double dh = s->hull_prev_tick == (int)c->tick - 1 ? fabs(bot_wrap(c->own->hull_yaw - s->hull_prev)) : 0.0;
             s->ctr.arm_why[fabs(rel) > rng ? 0 : (dh > 0.01 ? 1 : (c->tick - s->target_since < 20 ? 2 : 3))]++;
@@ -199,10 +357,13 @@ static int want_fire(bot_ctx *c, int k, double aim_err, double lead, double vcro
           ((wc->cost <= 0.7 && bot_ammo_surplus(c, k) >= 0.25) || bot_lock_wait_over(c)))) {
         return hold(c, BOT_HOLD_NOLOCK);
     }
+    if (!slope_clear(c, wc, k)) return 0; /* W801: Rohr auf dem Ziel-Nick, Muendung sieht das Ziel - mit und ohne Lock */
     /* Ausweich-Reserve: Gauss/Railgun nur, wenn gerade nicht gelockt (Ass/Veteran) */
     if (wc->energy_req >= 0.85 && !wc->melee && p->energy_discipline > 0.2 && (c->w->valid & BOT_W_OWN_LOCKED_BY) && c->own->locked_by) return hold(c, BOT_HOLD_ENERGY);
     if (!bot_ammo_worth(c, k)) { s->ctr.holds_fire++; return hold(c, BOT_HOLD_WORTH); }
-    ph = bot_p_hit(wc, c->tdist, vcross, lead, aim_err, c->speed, c->tcaps->radius);
+    /* W815: Schuss ohne realistische Chance (Messtabelle) halten, wenn eine bessere Gelegenheit absehbar ist (Lock, Annaeherung) - begrenzt (bot_wsel.c) */
+    if (bot_wsel_hold(c, k, wc, locked)) { s->ctr.holds_fire++; return hold(c, BOT_HOLD_PHIT); }
+    ph = bot_p_hit_u(wc, c->tdist, vcross, lead, aim_err, c->speed, c->tcaps->radius, bot_area_use(p), NULL); /* W800: Flaeche je Stufe */
     /* Schwelle: Profil + Knappheit; teure Schuesse kosten erst, wenn die Munition knapp wird (Budget §5) */
     {
         double sc = bot_ammo_scarcity(c, k);
@@ -229,7 +390,7 @@ void bot_fire_decide(bot_ctx *c)
     const bot_vehicle_model *vm = &c->m->vm;
     const bot_weapon_caps *wm = 0;
     double lead, t, aim_err, vcross, lx, lz, nx, nz, dy;
-    int locked, k, wslot = 0;
+    int locked, k, wslot = 0, seek;
     c->fire_main = c->fire_sub = 0;
     c->want_scope = 0;
     if (!c->has_target) { c->aim_valid = 0; s->ctr.fstate[BOT_FS_NOTGT]++; return; }
@@ -245,6 +406,17 @@ void bot_fire_decide(bot_ctx *c)
                 s->first_contact = (int)c->tick;
                 s->ctr.first_sum += (uint32_t)(c->tick - s->run_since);
                 s->ctr.first_n++;
+                s->ctr.mar_cpath += (uint32_t)(s->mar_path + 0.5); /* W732 Kennzahl: Fahrweg / Luftlinie bis zum Kontakt */
+                s->ctr.mar_cline += (uint32_t)(bot_hypot2(c->own->pos.x - s->run_x, c->own->pos.z - s->run_z) + 0.5);
+                s->ctr.mar_cn++;
+                { /* W814 Kennzahl: Verbuendete in 400 m beim ersten Kontakt (gemeinsam ankommen statt einzeln) */
+                    int j, na = 0;
+                    for (j = 0; j < BOT_MAX_VT; j++)
+                        if (bot_ally(c, j) && dist2d(c->w->vt[j].pos, c->own->pos) <= 400.0) na++;
+                    s->ctr.ap_c_ally += (uint32_t)na;
+                    if (!na) s->ctr.ap_c_alone++;
+                    if (s->ctr.rsp_lives <= 1) { s->ctr.ap_c0_sum += (uint32_t)(c->tick - s->run_since); s->ctr.ap_c0_n++; }
+                }
             }
             break;
         }
@@ -291,8 +463,12 @@ void bot_fire_decide(bot_ctx *c)
     /* W663: braucht der Schuss einen Lock (LOCKFIRE) und es gibt noch keinen, auf die Zielmitte zielen - der Lock-Kandidat
      * des Spiels braucht das Ziel im Fadenkreuz; mit 90 % Vorhalt bekam das Ass nie einen Lock (Lauf L1M2: Ass 45 Schuss,
      * Veteran 162). Vorhalt bleibt fuer freies Feuer (LEADFREE) und unter Lock ist er ohnehin ohne Wirkung. */
-    if ((p->feat & BOT_F_LOCKFIRE) && vm->lock_fire && !locked && (c->w->valid & BOT_W_OWN_LOCK) && wm && !wm->indirect &&
-        !wm->needs_scope && !((p->feat & BOT_F_LEADFREE) && vm->lock_lead < 0.2 && c->lead_m > 4.0)) {
+    /* W730: Steilfeuer, das nur unter Lock trifft, sucht den Lock immer auf der Zielmitte (kein freier Vorhalt) */
+    /* W808 geprueft und verworfen: Vorhalt nach Ablauf der Lock-Wartezeit statt Zielmitte (in der Ersatzwelt S73 quer 300 m frei 0 -> 91 %). Im Spiel
+     * kam der Lock dann nicht wieder (der Kandidat braucht das Fadenkreuz auf der Mitte): Testfolge Mensch Godlike gelockt 39 -> 18 % der MG-Schuesse,
+     * freies MG 9 % Treffer, je Geschoss 47 -> 20 % (LOC_BOT_AI §39). Die Mitte haelt die Lock-Suche auch nach der Wartezeit offen. */
+    if ((p->feat & BOT_F_LOCKFIRE) && vm->lock_fire && !locked && (c->w->valid & BOT_W_OWN_LOCK) && wm &&
+        (lock_needed(c, wm) || (!wm->indirect && !wm->needs_scope && !((p->feat & BOT_F_LEADFREE) && vm->lock_lead < 0.2 && c->lead_m > 4.0)))) {
         lx = c->tpos.x;
         lz = c->tpos.z;
     }
@@ -317,9 +493,16 @@ void bot_fire_decide(bot_ctx *c)
         double th = c->tpos.y + c->tcaps->aim_h, dy_eye = th - (c->own->pos.y + c->me->eye_h);
         dy = (wm && wm->area ? c->tpos.y : th) - (c->own->pos.y + c->me->muzzle_h[wslot >= 3 ? 1 : 0]);
         c->t_elev = bot_atan2(dy_eye, bmax(c->tdist, 1.0));
-        c->aim_pitch = (c->want_lock && !locked && !bot_lock_wait_over(c)) ? c->t_elev : bot_atan2(dy, bmax(c->tdist, 1.0));
+        seek = c->want_lock && !locked && !bot_lock_wait_over(c);
+        c->aim_pitch = seek ? c->t_elev : bot_atan2(dy, bmax(c->tdist, 1.0));
     }
-    if (wm && wm->indirect) {
+    if (wm && lock_needed(c, wm)) {
+        /* W730: Steilfeuer, wenn das Spiel das Rohr legt: unter Lock loest es den hohen Ast auf den Zielknoten selbst - der Arm bleibt auf dem
+         * Lock-Strahl (Augenknoten -> Zielknoten), damit der Kandidat kommt bzw. nach einem Verlust wiederkommt. Die eigene Elevation (unten)
+         * wirkte im Spiel nicht: ohne Lock schoss es fest auf r_max */
+        c->aim_pitch = c->t_elev;
+        s->arty_pitch = c->t_elev;
+    } else if (wm && wm->indirect) {
         /* W723: Elevation fuer die Entfernung zum Vorhaltepunkt - vorher die aktuelle Entfernung, der Vorhalt wirkte nur in der Seite: ein
          * an- oder abfahrendes Ziel (10 m/s, 3-7 s Flugzeit) lag 30-70 m vor oder hinter dem Einschlag, Splitterradius 22 m (Ersatzwelt S54:
          * 0-1 von 12 Treffern gegen 8-11 auf ein stehendes Ziel). Die W719-Anfahrt (direkt auf Kampfdistanz statt Kreisbahn) machte genau
@@ -330,6 +513,17 @@ void bot_fire_decide(bot_ctx *c)
             bot_ballistic_pitch(wm->v_proj, wm->gravity, dl, dy, 0, &pitch);
         c->aim_pitch = pitch;
         s->arty_pitch = pitch;
+    } else if (seek && vm->lock_fire) {
+        /* W730: Lock-Suche (Direktfeuer wartet auf den Lock) bleibt auf dem Lock-Strahl - vorher ueberschrieb die Rohr-Elevation (unten) den
+         * Strahl fuer jede Waffe mit Abfall (alle Kanonen, g 1 m/s^2), der Arm stand 0,01-0,02 rad neben dem Kegel-Mittelpunkt */
+    } else if (wm && vm->aim_rmax && wm->aim_flat && wm->v_aim > 1.0) {
+        /* W730 freies Direktfeuer, wenn das Spiel das Rohr legt: Strahl so, dass die flache Bahn zum Zielpunkt (Auge + Strahl x r_max) durch das
+         * Ziel geht (bot_aim_ray_pitch); vorher Arm = Rohr Muendung -> Ziel + Abfall, das Spiel schoss damit um (d / r_max) x (Auge - Muendung)
+         * + Durchhang zu hoch */
+        double pitch, lim = fabs(vm->aim_y_per_unit) * vm->lever_max;
+        if (bot_aim_ray_pitch(wm->v_aim, wm->gravity, wm->r_max, c->me->eye_h - c->me->muzzle_h[wslot >= 3 ? 1 : 0], bmax(c->tdist, 1.0), dy,
+                              lim > 0.05 ? lim : 0.78, &pitch))
+            c->aim_pitch = pitch;
     } else if (wm && wm->gravity > 0.05 && wm->v_proj > 1.0) {
         double pitch;
         if (bot_ballistic_pitch(wm->v_proj, wm->gravity, c->tdist, dy, 0, &pitch)) c->aim_pitch = pitch;

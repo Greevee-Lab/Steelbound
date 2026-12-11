@@ -19,6 +19,9 @@ static const char *const k_mem[5] = {NULL, "lt1", "1_2", "2_3", "gt3"};
 static const char *const k_acc[4] = {NULL, "r", "w", "x"};
 static const char *const k_game[3] = {NULL, "sb", "loc"};
 static const char *const k_ed[3] = {NULL, "community", "private"};
+static const char *const k_cxx[SBCT_X_N] = {NULL, "bad_alloc", "std", "other"}; /* W746 */
+static const char *const k_vfb[5] = {NULL, "lt64", "64_256", "256_1g", "gt1g"};
+static const char *const k_vram[5] = {NULL, "lt512", "512_2g", "2_8g", "gt8g"};
 
 static volatile LONG g_phase;
 
@@ -194,6 +197,106 @@ int sbct_mem_class(void)
     return used < (1ull << 30) ? 1 : used < (2ull << 30) ? 2 : used < (3ull << 30) ? 3 : 4;
 }
 
+/* W746: groesster freier Block im Adressraum (ein grosser Puffer des Treibers braucht einen zusammenhaengenden Bereich) */
+int sbct_vfb_class_mb(unsigned mb) { return mb < 64u ? 1 : mb < 256u ? 2 : mb < 1024u ? 3 : 4; }
+static uintptr_t va_big_free(void)
+{
+    MEMORY_BASIC_INFORMATION mi;
+    uintptr_t a = 0x10000u, big = 0;
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    while (a < (uintptr_t)si.lpMaximumApplicationAddress && VirtualQuery((void *)a, &mi, sizeof mi) == sizeof mi) {
+        if (mi.State == MEM_FREE && mi.RegionSize > big) big = mi.RegionSize;
+        if ((uintptr_t)mi.BaseAddress + mi.RegionSize <= a) break;
+        a = (uintptr_t)mi.BaseAddress + mi.RegionSize;
+    }
+    return big;
+}
+int sbct_vfb_class(void)
+{
+    uintptr_t big = va_big_free();
+    return big ? sbct_vfb_class_mb((unsigned)(big >> 20)) : 0;
+}
+
+/* W811 ISSUE-246: Adressraum in MB (abgerundet) fuer Absturzbericht und Watchdog-Zeile. */
+int sbct_va_stat(sbct_va_t *v)
+{
+    MEMORYSTATUSEX ms;
+    if (!v) return 0;
+    memset(v, 0, sizeof *v);
+    ms.dwLength = sizeof ms;
+    if (!GlobalMemoryStatusEx(&ms) || ms.ullTotalVirtual < ms.ullAvailVirtual) return 0;
+    v->total_mb = (unsigned)(ms.ullTotalVirtual >> 20);
+    v->free_mb = (unsigned)(ms.ullAvailVirtual >> 20);
+    v->used_mb = v->total_mb - v->free_mb;
+    v->big_mb = (unsigned)(va_big_free() >> 20);
+    return 1;
+}
+
+void sbct_va_line(const sbct_va_t *v, char *o, size_t cap)
+{
+    if (!o || !cap) return;
+    if (!v || !v->total_mb) {
+        _snprintf_s(o, cap, _TRUNCATE, "address space: unknown");
+        return;
+    }
+    _snprintf_s(o, cap, _TRUNCATE, "address space: used %u MB of %u MB, free %u MB, largest free block %u MB%s",
+                v->used_mb, v->total_mb, v->free_mb, v->big_mb,
+                v->total_mb <= 4096u && v->big_mb < 64u ? " (nearly exhausted)" : "");
+}
+int sbct_vram_class(unsigned mb) { return mb < 512u ? 1 : mb < 2048u ? 2 : mb < 8192u ? 3 : 4; }
+
+/* W746: Typname einer CatchableType-Liste (x86: absolute Zeiger). bad_alloc schliesst bad_array_new_length ein (Basis). */
+int sbct_cxx_info(const EXCEPTION_RECORD *er, int *thr)
+{
+    int kind = 0;
+    if (thr) *thr = 0;
+    if (!er || er->ExceptionCode != 0xE06D7363u || er->NumberParameters < 3) return 0;
+#if defined(_M_IX86)
+    __try {
+        const unsigned char *ti = (const unsigned char *)er->ExceptionInformation[2];
+        const int *cta;
+        int i, n;
+        unsigned rva = 0;
+        if (!ti) return 0;
+        if (thr) *thr = sbct_mod_at((uintptr_t)ti, &rva);
+        kind = SBCT_X_OTHER;                         /* C++-Ausnahme; Typliste ggf. unlesbar */
+        cta = *(const int *const *)(ti + 12);       /* ThrowInfo.pCatchableTypeArray */
+        n = cta ? cta[0] : 0;
+        for (i = 0; i < n && i < 16; i++) {
+            const unsigned char *ct = (const unsigned char *)(uintptr_t)cta[1 + i];
+            const char *nm = ct ? (const char *)(*(const unsigned char *const *)(ct + 4) + 8) : NULL; /* pType->name */
+            if (!nm) continue;
+            if (strcmp(nm, ".?AVbad_alloc@std@@") == 0) { kind = SBCT_X_BAD_ALLOC; break; }
+            if (strcmp(nm, ".?AVexception@std@@") == 0) kind = SBCT_X_STD;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return kind;
+    }
+#endif
+    return kind;
+}
+
+int sbct_drv_ok(const char *s)
+{
+    int part = 0, dig = 0;
+    unsigned v = 0;
+    if (!s || !s[0]) return 0;
+    for (; *s; s++) {
+        if (*s >= '0' && *s <= '9') {
+            v = v * 10u + (unsigned)(*s - '0');
+            if (++dig > 5 || v > 65535u) return 0;
+        } else if (*s == '.' && dig && part < 3) {
+            part++;
+            dig = 0;
+            v = 0;
+        } else {
+            return 0;
+        }
+    }
+    return part == 3 && dig > 0;
+}
+
 int sbct_dxr_from_hr(long hr)
 {
     switch ((unsigned long)hr) {
@@ -265,6 +368,12 @@ int sbct_format(char *out, int cap, const sbct_rec *r)
     if (sbct_cmp_ok(r->cmp)) o = ap(out, cap, o, " cmp=%s", r->cmp, 0); /* W713 */
     if (r->dxvk == 1 || r->dxvk == 2) o = ap(out, cap, o, " dxvk=%u", NULL, (unsigned)(r->dxvk - 1));
     if (sb_ms_name(r->ms)) o = ap(out, cap, o, " ms=%s", sb_ms_name(r->ms), 0);
+    if (sbct_mod_name(r->thr)) o = ap(out, cap, o, " thr=%s", k_mod[r->thr], 0); /* W746 */
+    if (r->cxx > 0 && r->cxx < SBCT_X_N) o = ap(out, cap, o, " cxx=%s", k_cxx[r->cxx], 0);
+    if (r->vfb > 0 && r->vfb < 5) o = ap(out, cap, o, " vfb=%s", k_vfb[r->vfb], 0);
+    if (r->vram > 0 && r->vram < 5) o = ap(out, cap, o, " vram=%s", k_vram[r->vram], 0);
+    if (r->rthr == 1 || r->rthr == 2) o = ap(out, cap, o, " rthr=%u", NULL, (unsigned)(r->rthr - 1));
+    if (sbct_drv_ok(r->drv)) o = ap(out, cap, o, " drv=%s", r->drv, 0);
     o = ap(out, cap, o, "\n", "", 0);
     return o;
 }
@@ -371,6 +480,26 @@ int sbct_parse(const char *line, sbct_rec *r)
         } else if (strcmp(k, "ms") == 0) {
             bit = 1u << 19;
             ok = (r->ms = sb_ms_from_name(v)) != 0;
+        } else if (strcmp(k, "thr") == 0) { /* W746 */
+            bit = 1u << 20;
+            ok = (r->thr = find_name(k_mod, SBCT_M_N, v)) != 0;
+        } else if (strcmp(k, "cxx") == 0) {
+            bit = 1u << 21;
+            ok = (r->cxx = find_name(k_cxx, SBCT_X_N, v)) != 0;
+        } else if (strcmp(k, "vfb") == 0) {
+            bit = 1u << 22;
+            ok = (r->vfb = find_name(k_vfb, 5, v)) != 0;
+        } else if (strcmp(k, "vram") == 0) {
+            bit = 1u << 23;
+            ok = (r->vram = find_name(k_vram, 5, v)) != 0;
+        } else if (strcmp(k, "rthr") == 0) {
+            bit = 1u << 24;
+            ok = dec(v, 1u, &u);
+            r->rthr = ok ? (int)u + 1 : 0;
+        } else if (strcmp(k, "drv") == 0) {
+            bit = 1u << 25;
+            ok = sbct_drv_ok(v) && strlen(v) < sizeof r->drv;
+            if (ok) strcpy_s(r->drv, sizeof r->drv, v);
         }
         if (!ok || (seen & bit)) { /* unbekannt, ungueltig oder doppelt: ganze Zeile verwerfen */
             memset(r, 0, sizeof *r);
@@ -407,6 +536,12 @@ int sbct_json(char *out, int cap, const sbct_rec *r, unsigned now)
     if (sbct_cmp_ok(r->cmp)) o = ap(out, cap, o, ",\"compat\":\"%s\"", r->cmp, 0); /* W713 */
     if (r->dxvk == 1 || r->dxvk == 2) o = ap(out, cap, o, ",\"dxvk\":%u", NULL, (unsigned)(r->dxvk - 1));
     if (sb_ms_name(r->ms)) o = ap(out, cap, o, ",\"ms\":\"%s\"", sb_ms_name(r->ms), 0);
+    if (sbct_mod_name(r->thr)) o = ap(out, cap, o, ",\"thr\":\"%s\"", k_mod[r->thr], 0); /* W746 */
+    if (r->cxx > 0 && r->cxx < SBCT_X_N) o = ap(out, cap, o, ",\"cxx\":\"%s\"", k_cxx[r->cxx], 0);
+    if (r->vfb > 0 && r->vfb < 5) o = ap(out, cap, o, ",\"vfb\":\"%s\"", k_vfb[r->vfb], 0);
+    if (r->vram > 0 && r->vram < 5) o = ap(out, cap, o, ",\"vram\":\"%s\"", k_vram[r->vram], 0);
+    if (r->rthr == 1 || r->rthr == 2) o = ap(out, cap, o, ",\"rthr\":%u", NULL, (unsigned)(r->rthr - 1));
+    if (sbct_drv_ok(r->drv)) o = ap(out, cap, o, ",\"drv\":\"%s\"", r->drv, 0);
     return o;
 }
 
@@ -427,7 +562,7 @@ int sbct_path(wchar_t *out, int cap, const char *dir, int utf8, const char *name
 
 int sbct_write(const wchar_t *path, const sbct_rec *r)
 {
-    char line[400];
+    char line[512];
     HANDLE f;
     DWORD w = 0;
     int n;
@@ -520,4 +655,38 @@ int sbct_launcher_note_ex(const char *dir_u8, int cls, unsigned long code, int g
     r.rt = run_s ? sbct_rt_class(run_s) : 0;
     ct_fill_w713(&r, ms, cmp, dxvk);
     return sbct_write(cp, &r) ? 1 : -1;
+}
+
+/* W757 REPORT-FLUSH: gemeinsamer Bauer der "crash"-Zeile (vorher nur loc_tun_netrep.c nr_report_crash) */
+int sbct_report_line(char *out, int cap, const sbct_rec *r, const char *ver, unsigned gpu, int comm, unsigned now)
+{
+    char v[20] = "", ct[768];
+    int o, n = 0;
+    if (!out || cap <= 0) return -1;
+    out[0] = 0;
+    if (r && r->gpu) gpu = r->gpu;
+    if (r && r->ed) comm = r->ed == SBCT_E_COMMUNITY;
+    if (r && r->ver[0]) strcpy_s(v, sizeof v, r->ver);
+    else sbct_clean_ver(ver, v, 17);
+    if (r) n = sbct_json(ct, (int)sizeof ct, r, now);
+    o = _snprintf_s(out, (size_t)cap, _TRUNCATE, "{\"t\":\"net_report\",\"r\":{\"v\":1,\"kind\":\"crash\"%s%s%s,\"ed\":\"%s\","
+                    "\"gpu\":%u%s}}", v[0] ? ",\"ver\":\"" : "", v, v[0] ? "\"" : "", comm ? "community" : "private",
+                    gpu & 0xFFFFu, n > 0 ? ct : "");
+    if (o <= 0 || o >= cap || o >= SBCT_QLINE) { /* abgeschnitten: lieber nichts als ein kaputter Bericht */
+        out[0] = 0;
+        return -1;
+    }
+    return o;
+}
+
+int sbct_qline_ok(const char *line, size_t len)
+{
+    static const char pre[] = "{\"t\":\"net_report\",\"r\":{\"v\":1,";
+    size_t i;
+    if (!line || len == 0 || len >= SBCT_QLINE || len < sizeof pre || strncmp(line, pre, sizeof pre - 1) != 0 ||
+        line[len - 1] != '}')
+        return 0;
+    for (i = 0; i < len; i++)
+        if (line[i] == '\\' ||(unsigned char)line[i] < 0x20 || (unsigned char)line[i] > 0x7e) return 0;
+    return 1;
 }

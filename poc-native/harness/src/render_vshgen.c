@@ -238,7 +238,7 @@ int rqv_hlsl_ex(const rqv_prog_t *p, int lerp, const rqv_raw_t *raw, char *buf, 
     }
     rqs(&s, "%s", IP_GRAIN_CB_HLSL); /* W678: b0 mit Korn-Stufen/-Versatz (render_interp_grain.h) */
     if (cmon) { rqs(&s, "cbuffer CM : register(b6) { float4 cm[16]; };\n"); } /* 2 Eintraege: R_N [0..3], R_t [4..7]; [8..15] */
-    if (lerp) { rqs(&s, "cbuffer IP : register(b1) { row_major float4x4 mvp0; float ip_t; };\n"); }
+    if (lerp) { rqs(&s, "cbuffer IP : register(b1) { row_major float4x4 mvp0; float ip_t; float ip_a; float ip_sdiv; };\n"); } /* W769 ip_sdiv */
     if (raw) {
         rqs(&s, "cbuffer VC : register(b3) { float4 vc[%u]; float4 rq_fog; float4 rq_misc; uint4 rq_raw; uint4 rq_raw2;"
                 " float4 rq_inl[%u]; };\n", nc, raw->ninl ? raw->ninl : 1u);
@@ -248,6 +248,7 @@ int rqv_hlsl_ex(const rqv_prog_t *p, int lerp, const rqv_raw_t *raw, char *buf, 
                 "float rq_s16(uint a) { return (float)((int)(rq_ld(a) << 16) >> 16); }\n"
                 "uint rq_src(uint id) { uint pr = rq_raw.z; uint t = id / 3u; uint k = id - t * 3u;\n"
                 "  if (pr == 6u) return t + k;\n"
+                "  if (pr == 16u) return t + (((t & 1u) != 0u && k < 2u) ? 1u - k : k);\n" /* W747: Strip mit Umlaufrichtung */
                 "  if (pr == 7u || pr == 10u) return k == 0u ? 0u : t + k;\n"
                 "  if (pr == 8u || pr == 9u) { uint q = id / 6u; uint j = id - q * 6u;\n"
                 "    uint m = (j == 0u || j == 3u) ? 0u : (j == 1u ? 1u : ((j == 2u || j == 4u) ? 2u : 3u));\n"
@@ -288,7 +289,7 @@ int rqv_hlsl_ex(const rqv_prog_t *p, int lerp, const rqv_raw_t *raw, char *buf, 
                 "  float ew0 = c0.w, ew1 = c1.w;\n");
         if (lerp & 4) { /* FIX(W237/W429): P2 im RT (Strom w = 1): echte Clip-w aus Strom 3/4, homogener Lerp im Clip-Raum */
             rqs(&s, "  ew0 *= i.hw0; ew1 *= i.hw1;\n"
-                    "  bool pre = (c0.w == 1.0 && c1.w == 1.0);\n"
+                    "  bool pre = ip_sdiv > 0.5;\n" /* W769: Merkmal Strom geteilt statt w = 1 */
                     "  c0 *= i.hw0; c1 *= i.hw1;\n");
         }
         rqs(&s, "  o.pos = c0 + ip_t * (c1 - c0);\n");

@@ -298,8 +298,15 @@ unsigned shfx_loc_bloom_last(float *a, float *k); /* W620: letzter Bloom-Draw mi
 /* W620 CAM-W4 R6: Bloom-Historie je gezeigtem Bild (Zwischenbilder, render_shfx.c): vor/nach einem aufgezeichneten
  * Bloom-Draw; pre = 1 -> Draw geht in die Historie, danach shfx_bh_post */
 int shfx_bh_pre(ID3D11DeviceContext *c, ID3D11DeviceContext1 *c1, ID3D11Buffer *cbl, ID3D11RenderTargetView *sh_rtv,
-                unsigned cls, float a, float k, const float *pc, unsigned op, unsigned ser, float t);
+                unsigned cls, float a, float k, const float *pc, unsigned op, unsigned ser, float t,
+                const double *V); /* W781: V = Weltkamera dieses Bilds (Umprojektion der Historie), NULL = keine */
 void shfx_bh_post(ID3D11DeviceContext *c, unsigned n, unsigned ib1);
+/* W783 LOC-HALO-LAG-20: dieselbe Umprojektion im Spielpfad ohne Zwischenbilder (render_shfx.c): Kamera aus den 3D-Draws je Ziel
+ * (note, render_im.c) bis zur ersten Kopie eines Ziels mit >= 32 Draws (copy: loc_render.c bbc_copy, render_rtt.c Selbstkopie;
+ * Regel la_world_rtv), dort der Schritt; decay merkt das Hauptbild-Bloom-Ziel (Abkling-Quad, render_shade.c) */
+void shfx_bl_cam_note(const float mvp[16], unsigned nv, int pre, const void *key);
+void shfx_bl_cam_copy(const void *key);
+void shfx_bl_game_decay(int tgt);
 void shfx_bh_diag(unsigned n_present); /* DIAG(W625 #169) bh_diag: Bloom-Ziele und R6-Historie zuruecklesen (Zeile BHDIAG) */
 ID3D11Resource *ip_bl_game_res(ID3D11Resource *sh); /* DIAG(W625): Spiel-Ressource zum Zwischenbild-Schatten */
 extern LONG g_bh_draws, g_bh_frames, g_bh_restart, g_bh_fail;
@@ -368,7 +375,17 @@ extern unsigned g_ip_sigparts[3]; /* DIAG(FPS-INTERP-2): VS/Textur/PS des naechs
 int sb_ip_hlerp(void); /* FIX(W429 M3-ROAD-FIX): wirksamer interp_hlerp-Modus (interp_p2hom: 3 in SB) */
 extern const float *g_ip_tw;
 extern unsigned g_ip_tw_n, g_ip_tw_prim;
+/* W764 FX-WORLD-INTERP: Projektion des Spiels (Objekt -> Strom, Zeilenvektoren) des naechsten P2-Draws im RT; render_im.c setzt,
+ * ip_rec_draw_core verbraucht (g_ip_p2m_ok = 0 danach) */
+extern float g_ip_p2m[16];
+extern int g_ip_p2m_ok;
+/* W769 SB-FX-WORLD: der naechste P2-Draw im RT hat einen vorzeitig durch w geteilten Strom (kein Augenebenen-Fall W742);
+ * render_im.c setzt, ip_rec_draw_core verbraucht (-> ip_op_t.sdiv, g_ip_p2div = 0 danach) */
+extern int g_ip_p2div;
 unsigned sb_interp_hash(const void *base, unsigned stride, unsigned n);
+/* cls der rec_draw-Aufrufe: 0 = 2D, 1 = 3D, IP_CLS_PRE = 3D, dessen Vertices schon im Bild stehen (P2 im RT, W759: die Matrix
+ * ist die Bildabbildung des Ziels und keine Kamera, render_interp_cam.c ic_cam_of) */
+#define IP_CLS_PRE 2
 void sb_interp_rec_draw(const im_vertex_t *v, unsigned n, unsigned topo,
                         const float mvp[16], unsigned has_tex, int cls,
                         unsigned sig, unsigned rawhash, unsigned vstart);
@@ -377,6 +394,7 @@ int sb_interp_vb_write(const im_vertex_t *v, unsigned n, ID3D11Buffer **vb, unsi
 im_vertex_t *sb_interp_vb_begin(unsigned n, ID3D11Buffer **vb, unsigned *start);
 void sb_interp_vb_end(unsigned n);
 unsigned sb_im_exp_src(unsigned prim, unsigned n, unsigned k);
+int sb_strip_wind(void); /* W747: Strips mit Umlaufrichtung aufklappen (render_interp_rec.c) */
 /* W264 DRAW-OPT2 (im_strip_ib, render_im.c): fester Indexpuffer mit dem Strip/Fan/Quad->Liste-Muster.
  * sb_im_ib_first: erster Index des Abschnitts fuer prim (0xFFFFFFFF = kein Muster); sb_im_ib_bind: an c
  * binden (R16_UINT). g_ip_ib1: Abschnitt+1 des naechsten rec_draw_src (0 = Liste im Tick-VB), dort verbraucht. */
@@ -411,6 +429,11 @@ void sb_interp_release_later(IUnknown *u);
 #define SB_REC1_WAIT 1  /* angefordert, Tick beginnt nach dem naechsten Present */
 #define SB_REC1_RUN 2   /* dieser Tick wird aufgezeichnet (am naechsten Swap fertig) */
 #define SB_REC1_READY 3 /* Liste bereit (sb_interp_photo_census/_render) */
+/* W756 GRAIN-GIF: Korn-Versatz der Pausen-/Foto-Wiedergabe fuer GIF-Bild k (0 = aus, render_interp_grain.h
+ * ip_grain_d_gif); hits = Korn-Draws mit Versatz seit dem letzten Setzen (0 = Bild ohne Monitor-Korn). Spiel-Thread. */
+void sb_interp_grain_gif(unsigned k);
+unsigned sb_interp_grain_gif_hits(void);
+void sb_interp_grain_census(unsigned *ngrs, unsigned *nmfx); /* W756: Korn-/Monitor-Effekt-Draws des juengsten Ticks */
 void sb_interp_rec1_request(void);
 int sb_interp_rec1_state(void);
 void sb_interp_rec1_arm(void);

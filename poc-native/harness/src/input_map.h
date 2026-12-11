@@ -12,6 +12,7 @@
  */
 #include <stdint.h>
 #include "input_joy.h" /* W221: imap_joy_state_t, IMAP_JOY_MAX */
+#include "input_sbc_usb.h" /* W754: SBC_SIGHT_Y_REST */
 
 #ifdef __cplusplus
 extern "C" {
@@ -35,6 +36,13 @@ typedef struct {
     uint8_t tuner, gear;
 } imap_block_t;
 #pragma pack(pop)
+
+/* W754 VIEWY-CENTER: spielneutraler Block-Wert von sight_y fuer ALLE Eingabearten (Profil-Abbildung: Tastatur, Maus,
+ * Gamepad, HOTAS; Original-Controller W749). Das Spiel liest Sicht Y als ~sight_y (SBC_SIGHT_Y_REST): ein Block-Wert 0
+ * waere "eine Stufe nach unten", was der LoC-Replay-Viewer (FUN_0002CFB0, ohne Totzone) jedes Bild aufaddiert (#235).
+ * Die Profil-Abbildung gibt den Offset o (-127..127, 0 = Ruhe) als o + IMAP_SIGHT_Y_REST aus; das Spiel liest -o:
+ * Ruhe 0, Vollausschlag +-127 symmetrisch. Wer die Ruhe des Blocks prueft, vergleicht mit diesem Wert. */
+#define IMAP_SIGHT_Y_REST SBC_SIGHT_Y_REST
 
 /* Tastaturabfrage (Hook: key_down aus hooks_bots.c -> Replay-Slots +
  * echte Tastatur; Test: Stub). */
@@ -234,6 +242,7 @@ typedef struct {
     int prev_quick_shot;  /* W290: Pegel der Aktion quick_shot (ohne Tasten) im Vor-Poll */
     int prev_net_hud;     /* W374: Pegel der Aktion net_hud (ohne Tasten) im Vor-Poll */
     int prev_bot_menu;    /* W668: Pegel der Aktion bot_menu (ohne Tasten) im Vor-Poll */
+    int prev_grain_gif;   /* W756: Pegel der Aktion grain_gif (ohne Tasten) im Vor-Poll */
     /* W380 LOC-DODGE: Ausweich-Hilfe (imap_slide_assist) */
     uint8_t sa_prev;      /* digitale Slide-Belegung im Vor-Poll gedrueckt */
     uint8_t sa_hold;      /* restliche Polls mit gehaltenem Pedal */
@@ -462,6 +471,9 @@ typedef struct imap_profile_s { /* W552: Tag fuer die Vorab-Deklaration (imap_to
      * das Fenster aus, sb_overlay.c). bot_menu_set = 1: Zeile steht im Profil (auch leer = aus); fehlt sie, gilt Umschalt+F6. */
     imap_bind_t bot_menu;
     int bot_menu_set;
+    /* W756 GRAIN-GIF (#228): Client-Aktion "grain_gif" = Bild als 1-Sekunden-GIF mit laufendem Monitor-Korn (sb_grain_gif.h).
+     * Standard ohne Belegung (fehlende/leere Zeile = aus), letzte Zeile gewinnt; Tasten wertet das Fenster aus. */
+    imap_bind_t grain_gif;
     /* W457 LOC-REPLAY-CTRL: Replay-Aktionen (imap_lrp_t). lrp_set[i] = 1: Zeile steht im Profil (auch leer = aus);
      * fehlt sie, gilt IMAP_LRP_DEFAULTS[i] (imap_profile_parse). Alle Quellen (Tastatur, Pad, SBC, Joystick). */
     imap_bind_t lrp[IMAP_LRP_N];
@@ -518,7 +530,7 @@ void imap_mouse_preview(const imap_state_t *st, const imap_snap_t *snap,
  * relativer Stick, Achsen). Nur auf Kopien: st = Stand nach dem letzten Poll,
  * snap = dessen Snapshot mit den jetzigen Quellen (raw_dx/raw_dy = noch nicht
  * abgeholte Deltas, pad = jetziger Stand, key = nebenwirkungsfreie Abfrage).
- * out = aiming_x, aiming_y (Block-Werte 0..255), sight_x, sight_y (-127..127). */
+ * out = aiming_x, aiming_y (Block-Werte 0..255), sight_x (-127..127), sight_y (-128..126, Ruhe IMAP_SIGHT_Y_REST, W754). */
 void imap_profile_axes_preview(const imap_profile_t *prof, const imap_state_t *st,
                                const imap_snap_t *snap, int out[4]);
 /* W159: Client-Aktion "vr_recenter" (VR: Blick zentrieren). 1 = steigende
@@ -555,6 +567,8 @@ int imap_action_quick_shot(const imap_profile_t *prof, imap_state_t *st,
 int imap_action_net_hud(const imap_profile_t *prof, imap_state_t *st, const imap_snap_t *snap);
 /* W668 BOT-NEXT: Aktion "bot_menu", Pad/Controller/Joystick-Flanke (Tasten: Fenster). Unbelegt -> 0. */
 int imap_action_bot_menu(const imap_profile_t *prof, imap_state_t *st, const imap_snap_t *snap);
+/* W756 GRAIN-GIF: Aktion "grain_gif", Pad/Controller/Joystick-Flanke (Tasten: Fenster). Unbelegt -> 0. */
+int imap_action_grain_gif(const imap_profile_t *prof, imap_state_t *st, const imap_snap_t *snap);
 /* W299 REPLAY: Pegel der Aktion "replay_exit" (alle Quellen inkl. Tastatur). Unbelegt -> 0. */
 int imap_action_replay_exit(const imap_profile_t *prof, const imap_snap_t *snap);
 #define IMAP_REPLAY_EXIT_DEFAULT "KEY:BACKSPACE"
@@ -650,11 +664,11 @@ typedef struct {
 
 typedef struct {
     int cur[IMAP_ARB_N];        /* Blockwert vor SBC (Tastatur/Maus) */
-    int idle[IMAP_ARB_N];       /* Leerlaufwert des Blocks (0x7F bzw. 0) */
+    int idle[IMAP_ARB_N];       /* Leerlaufwert des Blocks (0x7F bzw. 0, Sicht Y IMAP_SIGHT_Y_REST) */
     unsigned mouse_src;         /* Bit i = Achse i kam von der Maus */
     float mpos[IMAP_ARB_N];     /* Mausakku je Achse (Hebelstufen) */
     int sbc[IMAP_ARB_N];        /* SBC-Wert (Spiel-Einheiten) */
-    int sbc_center[IMAP_ARB_N]; /* SBC-Neutral (0x80 bzw. 0) */
+    int sbc_center[IMAP_ARB_N]; /* SBC-Neutral (0x80 bzw. 0, Sicht Y SBC_SIGHT_Y_REST) */
     int dead;                   /* SBC-Bewegungsschwelle */
     float wake;                 /* Maus-Bewegungsschwelle */
 } imap_arb_in_t;
@@ -697,8 +711,8 @@ int imap_arb_pad1(imap_arb1_t *a, int mouse, int pad, float mpos,
  * Sicht ab, also kein Regelkreis. Sichthebel = (Soll - Ist)/kv, gerundet,
  * +-127; Reste innerhalb der Totzone werden auf den kleinsten wirksamen
  * Schritt (dz+1) gerundet oder verworfen (unter halbem Schritt) - so
- * entsteht kein Pendeln. Eine eigene Sicht-Eingabe (sight_x/y != 0,
- * Pfeile/Stick) gewinnt je Achse.
+ * entsteht kein Pendeln. Eine eigene Sicht-Eingabe (sight_x != 0 bzw.
+ * sight_y != pit_bias, Pfeile/Stick) gewinnt je Achse.
  * Rueckgabe: Bit 0 = X gesteuert, Bit 1 = Y gesteuert (0 = nichts). */
 typedef struct {
     float vyaw, vpit;   /* Sicht-Soll [0x35212C] / [0x355F04] (rad) */
@@ -713,7 +727,7 @@ typedef struct {
     float edge_y;
     int pit_dir;        /* +1/-1: Wirkung e_y auf vpit ([0x346FAC]) */
     int pit_rel;        /* +1/-1: Sicht-Nick im Vorzeichen des Arm-Nicks */
-    int pit_bias;       /* sight_y = e_y + pit_bias (Mapper Out = ~sight_y: -1) */
+    int pit_bias;       /* sight_y = e_y + pit_bias (Mapper Out = ~sight_y: IMAP_SIGHT_Y_REST); Ruhe = pit_bias */
     unsigned lock_axes; /* mode 2: Bit 0 X, Bit 1 Y (Achse kam von der Maus) */
 } imap_assist_in_t;
 int imap_aim_assist(imap_block_t *blk, int mode, const imap_assist_in_t *in);

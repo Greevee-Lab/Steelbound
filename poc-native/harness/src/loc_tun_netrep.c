@@ -14,10 +14,15 @@
  * nur Codes) in netrep_dir und geht bei der naechsten Anmeldung raus; danach wird die Datei geloescht. Laufmarke:
  * existiert sie beim Start noch, endete der vorige Lauf ohne geordnetes Ende -> nur der Code "crash" (keine Daten).
  *
+ * W757 REPORT-FLUSH: ohne Treffpunkt (LAN/System Link) mit Zustimmung nur der Absturz-Teil (Datensatz/Laufmarke ->
+ * Warteschlange, eigene Laufmarke), kein Senden. Die Warteschlange schickt dann der Launcher ueber den Konto-Dienst
+ * (POST /v1/net_report, launcher_netrep_q.c), sobald kein Client laeuft und die Stufe steelnet erlaubt ist.
+ *
  * Alles im Transport-Thread bzw. unter t->cs, Takt 1 s (nr_tick); kein Einfluss auf Spiel-Thread oder Netz-Timing. */
 #include "loc_tun_int.h"
 #include "sb_edition.h"
 #include "sb_crashtel.h" /* W522 CRASH-TELEMETRY */
+#include "sb_perfrep_core.h" /* W768 PERF-REPORT: Warteschlange der Leistungsberichte */
 
 #define NR_Q 4
 #define NR_LINE 1000 /* W707: + sgp/sgm/lq (Dienst: Bericht bis 1024 Byte) */
@@ -62,6 +67,7 @@ typedef struct tnetrep {
     char qpath[300], mpath[300];
     double tick_at;
     int exited;
+    int lan;            /* W757: ohne Treffpunkt - nur Absturz-Teil (Datensatz/Laufmarke -> Warteschlange) */
     /* TEST */
     int test_only;      /* loctun_netrep_test aktiv: der Transport-Thread taktet nicht mehr (kein Wettlauf) */
     int test_gi_on;
@@ -135,11 +141,8 @@ static void nr_load(loctun *t)
     while (r->nq < NR_Q && fgets(line, sizeof line, f)) {
         size_t l = strlen(line);
         while (l && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = 0;
-        /* nur eigene Zeilen (Form pruefen, nichts Fremdes weitersenden) */
-        static const char pre[] = "{\"t\":\"net_report\",\"r\":{\"v\":1,";
-        if (l > 0 && l < NR_LINE && strncmp(line, pre, sizeof pre - 1) == 0 &&
-            line[l - 1] == '}' && !strchr(line, '\\'))
-            strcpy_s(r->q[r->nq++], NR_LINE, line);
+        /* nur eigene Zeilen (Form pruefen, nichts Fremdes weitersenden; W757: gemeinsame Pruefung mit dem Launcher) */
+        if (l < NR_LINE && sbct_qline_ok(line, l)) strcpy_s(r->q[r->nq++], NR_LINE, line);
     }
     fclose(f);
 }
@@ -302,20 +305,10 @@ void nr_on_link_drop(loctun *t, const tlink *L, const char *why)
  * die Laufmarke) wie bisher nur der Code "crash". */
 static void nr_report_crash(loctun *t, const sbct_rec *cr)
 {
-    char b[NR_LINE], ver[20], ct[400];
-    int o, n = 0, comm = SB_EDITION_COMMUNITY ? 1 : 0;
-    unsigned gpu = t->c.gpu_vendor;
-    if (cr && cr->gpu) gpu = cr->gpu;
-    if (cr && cr->ed) comm = cr->ed == SBCT_E_COMMUNITY;
-    if (cr && cr->ver[0]) strcpy_s(ver, sizeof ver, cr->ver);
-    else nr_clean(tl_myver(t), ver, 17, 0);
-    if (cr) n = sbct_json(ct, (int)sizeof ct, cr, sbct_now());
-    o = _snprintf_s(b, sizeof b, _TRUNCATE, "{\"t\":\"net_report\",\"r\":{\"v\":1,\"kind\":\"crash\"");
-    if (ver[0]) o += _snprintf_s(b + o, sizeof b - o, _TRUNCATE, ",\"ver\":\"%s\"", ver);
-    o += _snprintf_s(b + o, sizeof b - o, _TRUNCATE, ",\"ed\":\"%s\",\"gpu\":%u%s", comm ? "community" : "private",
-                     gpu & 0xFFFFu, n > 0 ? ct : "");
-    if (o <= 0 || o >= (int)sizeof b - 3) return; /* abgeschnitten: lieber nichts als ein kaputter Bericht */
-    strcat_s(b, sizeof b, "}}");
+    char b[NR_LINE];
+    /* W757: dieselbe Zeile wie beim Launcher (sb_crashtel.c sbct_report_line); abgeschnitten -> nichts */
+    if (sbct_report_line(b, (int)sizeof b, cr, tl_myver(t), t->c.gpu_vendor, SB_EDITION_COMMUNITY ? 1 : 0, sbct_now()) <= 0)
+        return;
     nr_push(t, b);
     tl_logf(t, "LOCNETREP: Netzbericht \"crash\" eingereiht (%s, %d in der Warteschlange)",
             cr && sbct_cls_name(cr->cls) ? sbct_cls_name(cr->cls) : "ohne Datensatz", t->nr->nq);
@@ -339,21 +332,29 @@ void nr_start(loctun *t)
     char qp[300] = "", mp[300] = "";
     wchar_t cp[700] = L"";
     if (t->c.netrep_dir[0]) {
-        _snprintf_s(qp, sizeof qp, _TRUNCATE, "%s\\net_report_q.txt", t->c.netrep_dir);
-        _snprintf_s(mp, sizeof mp, _TRUNCATE, "%s\\net_report_run.txt", t->c.netrep_dir);
+        _snprintf_s(qp, sizeof qp, _TRUNCATE, "%s\\" SBCT_QFILE, t->c.netrep_dir);
+        _snprintf_s(mp, sizeof mp, _TRUNCATE, "%s\\" SBCT_MARK, t->c.netrep_dir);
         sbct_path(cp, 700, t->c.netrep_dir, 0, SBCT_FILE); /* W522: Absturz-Datensatz */
     }
     if (!t->c.net_report) { /* keine Zustimmung (bzw. zurueckgezogen): nichts behalten, nichts senden */
         if (qp[0] && DeleteFileA(qp)) tl_logf(t, "LOCNETREP: Zustimmung aus - alte Warteschlange geloescht");
         if (mp[0]) DeleteFileA(mp);
         if (cp[0] && DeleteFileW(cp)) tl_logf(t, "LOCNETREP: Zustimmung aus - alter Absturz-Datensatz geloescht"); /* W522 */
+        if (qp[0]) { /* W757: auch die Versand-Ablage des Launchers */
+            char sp[300];
+            _snprintf_s(sp, sizeof sp, _TRUNCATE, "%s\\" SBCT_SFILE, t->c.netrep_dir);
+            if (DeleteFileA(sp)) tl_logf(t, "LOCNETREP: Zustimmung aus - Versand-Ablage geloescht");
+        }
         return;
     }
-    if (!t->c.lobby[0]) return; /* nur steelnet (LAN/Test ohne Treffpunkt: kein Bericht) */
     r = (tnetrep *)calloc(1, sizeof *r);
     if (!r) return;
     t->nr = r;
     r->relay_i = -1;
+    /* W757 REPORT-FLUSH: ohne Treffpunkt (LAN/System Link, Test) nur der Absturz-Teil - Datensatz bzw. Laufmarke des
+     * vorigen Laufs einreihen, eigene Laufmarke; keine Lobby-/Match-Berichte, kein Senden (kein Steuerkanal). Die
+     * Warteschlange bleibt liegen; der Launcher schickt sie ueber den Konto-Dienst (launcher_netrep_q.c). */
+    r->lan = !t->c.lobby[0];
     strcpy_s(r->qpath, sizeof r->qpath, qp);
     strcpy_s(r->mpath, sizeof r->mpath, mp);
     nr_load(t);
@@ -369,7 +370,8 @@ void nr_start(loctun *t)
             fclose(f);
         }
     }
-    tl_logf(t, "LOCNETREP: Netzbericht an (Zustimmung), %d Eintraege in der Warteschlange", r->nq);
+    tl_logf(t, "LOCNETREP: Netzbericht an (Zustimmung%s), %d Eintraege in der Warteschlange",
+            r->lan ? ", ohne Treffpunkt: nur Absturz, Versand ueber den Launcher" : "", r->nq);
 }
 
 void nr_free(loctun *t)
@@ -513,6 +515,17 @@ static void nr_tick_in(loctun *t, double now)
     now += r->test_dt;
     if (now - r->tick_at < NR_TICK_MS) return;
     r->tick_at = now;
+    if (r->lan) { /* W757: ohne Treffpunkt nur die Phase fuer den Absturz-Datensatz (W522) */
+        memset(&gi, 0, sizeof gi);
+        if (r->test_gi_on) {
+            gi = r->test_gi;
+            have = 1;
+        } else if (t->game_fn) {
+            have = t->game_fn(&gi);
+        }
+        sbct_set_phase(have && gi.in_mission ? SBCT_P_MATCH : SBCT_P_MENU);
+        return;
+    }
     if (t->play_mode) r->mode = (int)t->play_mode;
     /* Lobby */
     joined = t->lb_joined;
@@ -583,8 +596,92 @@ static void nr_tick_in(loctun *t, double now)
     }
 }
 
+/* ------------------------------------------------------------------ W768 PERF-REPORT */
+/* Leistungsberichte des vorigen Laufs (perf_report_q.txt, geschrieben am geordneten Ende, sb_perfrep.c) ueber den
+ * angemeldeten Steuerkanal senden: eigene Zustimmung (cfg perf_report, unabhaengig vom Netzbericht), Dienst meldet
+ * welcome "perflog":true, nur im Menue (angemeldet, keiner Lobby beigetreten, keine Mission) - nie waehrend eines
+ * Matches. Einmal je Lauf; danach ist die Datei weg (neue Zeilen entstehen erst am Ende dieses Laufs und gehen mit dem
+ * Launcher bzw. dem naechsten Start raus). Nur Zeilen in eigener Form (sbpr_qline_ok). */
+void pq_on_welcome(loctun *t, const char *m, const char *e)
+{
+    const char *v, *ve;
+    v = js_get(m, e, "perflog", &ve);
+    t->pq_srv = v && ve - v == 4 && memcmp(v, "true", 4) == 0;
+}
+
+static int pq_send(loctun *t, int in_mission)
+{
+    char (*q)[SBPR_QLINE];
+    int i, n;
+    if (!t->c.perf_report || !t->pq_srv || t->pq_done || !t->c.netrep_dir[0]) return 0;
+    if (!t->my_cid || t->lb_state != LB_HELLO || t->lb_joined || in_mission) return 0;
+    t->pq_done = 1;
+    q = (char (*)[SBPR_QLINE])calloc(SBPR_Q, SBPR_QLINE);
+    if (!q) return 0;
+    n = sbpr_q_read(t->c.netrep_dir, 0, SBPR_QFILE, q, SBPR_Q);
+    for (i = 0; i < n; i++) lb_send(t, q[i]);
+    if (n) {
+        sbpr_q_write(t->c.netrep_dir, 0, SBPR_QFILE, q, 0); /* gesendet -> Datei weg */
+        tl_logf(t, "LOCNETREP: %d Leistungsbericht(e) gesendet", n);
+    }
+    SecureZeroMemory(q, (size_t)SBPR_Q * SBPR_QLINE);
+    free(q);
+    return n;
+}
+
+static void pq_tick(loctun *t, double now)
+{
+    loctun_game_info gi;
+    int have = 0;
+    if (!t->c.perf_report || t->pq_done || !t->pq_srv || now - t->pq_at < NR_TICK_MS) return;
+    t->pq_at = now;
+    memset(&gi, 0, sizeof gi);
+    if (t->game_fn) have = t->game_fn(&gi);
+    pq_send(t, have && gi.in_mission);
+}
+
+/* TEST (loc_net_selftest "W768"): op 1 = welcome (a = perflog true/false, angemeldet im Menue), op 2 = senden mit
+ * in_mission = a (Rueckgabe gesendete Zeilen, out = Mitschnitt), op 3 = Lobby beigetreten a (1/0), op 4 = pq_done
+ * zuruecksetzen. */
+int loctun_perfq_test(loctun *t, int op, int a, char *out, int cap)
+{
+    int ret = 0;
+    if (out && cap > 0) out[0] = 0;
+    if (!t) return -1;
+    EnterCriticalSection(&t->cs);
+    t->test_cap = out;
+    t->test_cap_len = 0;
+    t->test_cap_max = cap;
+    switch (op) {
+    case 1: {
+        char w[40];
+        strcpy_s(w, sizeof w, a ? "{\"perflog\":true}" : "{\"perflog\":false}");
+        if (!t->my_cid) t->my_cid = 7;
+        if (t->lb_state == LB_OFF || t->lb_state == LB_CONNECTING) t->lb_state = LB_HELLO;
+        pq_on_welcome(t, w, w + strlen(w));
+        break;
+    }
+    case 2:
+        ret = pq_send(t, a);
+        break;
+    case 3:
+        t->lb_joined = a;
+        t->lb_state = a ? LB_LOBBY : LB_HELLO;
+        break;
+    case 4:
+        t->pq_done = 0;
+        break;
+    default:
+        ret = -2;
+    }
+    t->test_cap = NULL;
+    LeaveCriticalSection(&t->cs);
+    return ret;
+}
+
 void nr_tick(loctun *t, double now)
 {
+    pq_tick(t, now); /* W768: Leistungsberichte (eigene Zustimmung, auch ohne Netzbericht) */
     if (t->nr && !t->nr->test_only) nr_tick_in(t, now);
 }
 

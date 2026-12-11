@@ -12,6 +12,7 @@
 #include "launcher_gui_int.h"
 #include "sb_crashtel.h" /* W522 */
 #include "launcher_start.h" /* W713 PROTON-DIAG */
+#include "sb_perfrep_core.h" /* W768 PERF-REPORT */
 
 #define NRQ_KEY "launcher_net_report"
 #define NRQ_DISMISS_KEY "launcher_net_report_dismiss"
@@ -42,12 +43,14 @@ int nrq_consent(void)
     return g_nrq_cfg == 1;
 }
 
-/* ";net_report=0/1" an den --set des LoC-Starts: 1 nur online und mit Zustimmung, sonst ausdruecklich 0 (ein alter
- * Wert in user_loc.cfg zaehlt nicht). */
-void nrq_set_append(char *set, size_t cap, int onl)
+/* ";net_report=0/1" an den --set des LoC-Starts: 1 genau mit Zustimmung, sonst ausdruecklich 0 (ein alter Wert in
+ * user_loc.cfg zaehlt nicht). W757 REPORT-FLUSH: auch LAN/offline 1 - vorher gab es dort 0, und der Client loeschte
+ * Warteschlange und Absturz-Datensatz wie bei zurueckgezogener Zustimmung. Ohne Treffpunkt reiht der Client nur ein
+ * (kein Versand); geschickt wird ueber steelnet (online) bzw. den Launcher (nrq_flush_kick). */
+void nrq_set_append(char *set, size_t cap)
 {
     size_t k = strlen(set);
-    _snprintf_s(set + k, cap - k, _TRUNCATE, "%snet_report=%d", k ? ";" : "", onl && nrq_consent() ? 1 : 0);
+    _snprintf_s(set + k, cap - k, _TRUNCATE, "%snet_report=%d", k ? ";" : "", nrq_consent() ? 1 : 0);
 }
 
 /* ------------------------------------------------------------------ W522 CRASH-TELEMETRY Stufe 2 */
@@ -87,6 +90,109 @@ static void nrq_crash_forget(void)
     if (!ct_real_dirs()) return;
     ld_dirs(g_client_dir, NULL, logs, NULL, sizeof logs);
     if (sbct_path(cp, 700, logs, 1, SBCT_FILE)) DeleteFileW(cp);
+    lnrq_forget(logs); /* W757: auch Warteschlange, Versand-Ablage und Laufmarke (wie der Client ohne Zustimmung) */
+}
+
+/* ------------------------------------------------------------------ W757 REPORT-FLUSH */
+/* Vorgemerkte Berichte (Warteschlange des Spiels, Absturz-Datensatz) ueber den Konto-Dienst senden, auch wenn nie
+ * online gespielt wird (LAN/System Link, Bots, SB). Nur mit Zustimmung, Stufe "Mit steelnet verbinden" und Online-
+ * Dienst an; echter Fensterbetrieb (Shots/Selbsttest: g_nrq_fl_dry zaehlt nur). Ein Auftrag zur Zeit (Konto-Weg
+ * lach_run "netrep", Hintergrund-Thread); ohne Netz still - die Berichte bleiben liegen. */
+typedef struct {
+    HWND h;
+    char dir[1200];
+    lnrq_res_t r;
+    int net, perf;  /* W768: Netzbericht-Warteschlange (W496/W522) bzw. Leistungsberichte (eigene Zustimmung) senden */
+    lnrq_res_t pr;  /* W768: Ergebnis Leistungsberichte */
+} nrq_fl_job;
+static int g_nrq_fl_busy, g_nrq_fl_again, g_nrq_fl_sent;
+int g_nrq_fl_dry, g_nrq_fl_dry_n;
+
+static DWORD WINAPI nrq_fl_thread(LPVOID p)
+{
+    nrq_fl_job *j = (nrq_fl_job *)p;
+    lach_res_t *res = (lach_res_t *)calloc(1, sizeof *res);
+    char e[48];
+    if (res) {
+        if (j->net) {
+            lach_run("netrep", j->dir, SB_NET_VERSION, NULL, NULL, SB_EDITION_COMMUNITY ? 1 : 0, 60000, NULL, res, e, sizeof e);
+            j->r = res->nrq;
+        }
+        if (j->perf) { /* W768: eigener Auftrag, POST /v1/perf_report */
+            memset(res, 0, sizeof *res);
+            lach_run("perfrep", j->dir, SB_NET_VERSION, NULL, NULL, 0, 60000, NULL, res, e, sizeof e);
+            j->pr = res->nrq;
+        }
+        free(res);
+    } else {
+        j->r.left = 1;
+    }
+    if (!PostMessageW(j->h, WM_APP_NRQ, 0, (LPARAM)j)) free(j);
+    return 0;
+}
+
+int nrq_flush_kick(void)
+{
+    nrq_fl_job *j;
+    HANDLE th;
+    int net = nrq_consent(), perf = prq_level() == 2; /* W768: Leistungsberichte erst nach der Vorschau */
+    if ((!net && !perf) || netm_get() != NETM_STEEL || !onl_srv_on()) return 0;
+    if (g_nrq_fl_dry) {
+        g_nrq_fl_dry_n++;
+        return 1;
+    }
+    if (!g_hwnd || !g_snp_live || !ct_real_dirs()) return 0;
+    if (g_nrq_fl_busy) { /* laeuft schon: danach noch einmal (z. B. Spielende waehrend des Start-Versands) */
+        g_nrq_fl_again = 1;
+        return 0;
+    }
+    j = (nrq_fl_job *)calloc(1, sizeof *j);
+    if (!j) return 0;
+    j->h = g_hwnd;
+    ld_dirs(g_client_dir, NULL, j->dir, NULL, sizeof j->dir);
+    j->net = net && j->dir[0] && lnrq_pending(j->dir);
+    j->perf = perf && j->dir[0] && lprq_pending(j->dir); /* W768 */
+    if (!j->net && !j->perf) {
+        free(j);
+        return 0;
+    }
+    g_nrq_fl_busy = 1;
+    if (j->net) g_nrq_fl_sent = 0; /* W768: ein reiner Leistungsbericht-Versand laesst "Report sent" stehen */
+    th = CreateThread(NULL, 0, nrq_fl_thread, j, 0, NULL);
+    if (!th) {
+        g_nrq_fl_busy = 0;
+        free(j);
+        return 0;
+    }
+    CloseHandle(th);
+    return 1;
+}
+
+void nrq_flush_msg(LPARAM lp)
+{
+    nrq_fl_job *j = (nrq_fl_job *)lp;
+    g_nrq_fl_busy = 0;
+    if (j) {
+        if (j->net) {
+            g_nrq_fl_sent = j->r.sent > 0 && j->r.left == 0 && !j->r.busy;
+            printf("[netrep] W757: %d gesendet, %d verworfen, %d liegen%s%s%s\n", j->r.sent, j->r.dropped, j->r.left,
+                   j->r.busy ? " (Spiel laeuft)" : "", j->r.error[0] ? ", " : "", j->r.error);
+        }
+        if (j->perf)
+            printf("[perfrep] W768: %d Leistungsbericht(e) gesendet, %d verworfen, %d liegen%s%s%s\n", j->pr.sent,
+                   j->pr.dropped, j->pr.left, j->pr.busy ? " (Spiel laeuft)" : "", j->pr.error[0] ? ", " : "", j->pr.error);
+        free(j);
+    }
+    if (g_nrq_fl_again) {
+        g_nrq_fl_again = 0;
+        nrq_flush_kick();
+    }
+    dg_relabel(); /* Karte: "Report sent" */
+}
+
+int nrq_flush_sent(void)
+{
+    return g_nrq_fl_sent && nrq_consent();
 }
 
 /* ------------------------------------------------------------------ W644 EXIT-WATCH */
@@ -263,6 +369,11 @@ int xw_end(int game, unsigned long code)
     return xw_finish(g, code, &x, g_xw[g].since, 1);
 }
 
+int nrq_ct_running(void) /* W792: LoC-Spiel laeuft (Weihnachts-Skin bewegt sich dann nicht) */
+{
+    return g_ct_proc != NULL;
+}
+
 void nrq_ct_watch(void *proc)
 {
     if (g_ct_proc) CloseHandle(g_ct_proc);
@@ -289,6 +400,8 @@ void nrq_ct_tick(void)
     KillTimer(g_hwnd, NRQ_CT_TIMER);
     nrq_crash_after_exit(code, SBCT_G_LOC, g_ct_t0);
     xw_end(1, code); /* W644 */
+    prq_after_exit(); /* W768: Leistungsbericht liegt, Vorschau fehlt -> Hinweis */
+    nrq_flush_kick(); /* W757: Warteschlange (auch nach LAN-Spielen) ueber den Konto-Dienst */
 }
 
 /* SB-Start: ";net_report=1" nur mit Zustimmung und Stufe steelnet (SB sendet nie selbst; der Absturz-Datensatz geht
@@ -320,6 +433,7 @@ void nrq_load(void)
     }
     fclose(f);
     if (g_nrq_cfg != 1) nrq_crash_forget(); /* W522: ohne Zustimmung kein liegender Absturz-Datensatz */
+    prq_load(); /* W768: eigene Zustimmung Leistungsberichte */
 }
 
 static void nrq_show(int on)
@@ -342,7 +456,7 @@ void nrq_eval(void)
         nrq_show(1);
         return;
     }
-    sbcq_eval();
+    prq_eval(); /* W768: danach die Frage zu den Leistungsberichten (sie ruft sbcq_eval) */
 }
 
 void nrq_set(int yes)
@@ -351,6 +465,7 @@ void nrq_set(int yes)
     onl_save_key(NRQ_KEY, g_nrq_cfg); /* Shots/Selbsttest: nie geschrieben */
     if (!g_nrq_cfg) nrq_crash_forget(); /* W522 */
     if (g_nrq_cfg) xw_ct_pending_flush(); /* W713: Zustimmung per Knopf auf der Startbericht-Karte */
+    if (g_nrq_cfg) nrq_flush_kick(); /* W757: eben vorgemerkten Bericht gleich senden */
     if (ctl(ID_LNET_NETREP)) ui_set_checked(ID_LNET_NETREP, g_nrq_cfg == 1);
 }
 
@@ -359,7 +474,7 @@ static void nrq_answer(int yes)
     nrq_set(yes);
     set_status_k(LT(yes ? "gui.nrq_done_yes" : "gui.nrq_done_no"), 1);
     nrq_show(0);
-    sbcq_eval(); /* W629: danach die Frage nach dem Original-Controller */
+    prq_eval(); /* W768: Leistungsberichte, danach W629 Original-Controller */
 }
 
 /* Esc bzw. Fenster zu ohne Antwort: wie "No" (nichts senden), naechster Start fragt hoechstens noch einmal. */
@@ -373,7 +488,7 @@ void nrq_dismiss(void)
         ui_refresh_visibility();
         redraw_all();
     }
-    if (g_hwnd && g_o.shot == 0) sbcq_eval(); /* W629 (nicht beim Schliessen des Fensters: dann ist g_hwnd weg) */
+    if (g_hwnd && g_o.shot == 0) prq_eval(); /* W768/W629 (nicht beim Schliessen des Fensters: dann ist g_hwnd weg) */
 }
 
 /* W713: Knopf "Send anonymous report" ohne bestehende Zustimmung - dieselbe Frage wie beim Erststart (ein Klick auf
@@ -392,6 +507,7 @@ void nrq_build(HWND w)
     by = SBCQ_Y + SBCQ_H - 52; /* W629: Frage Original-Controller (gleiche Bauart) */
     mk(w, K_ACCENT, ID_SBCQ_YES, P_PLAY, NRQ_X + NRQ_W - 22 - NRQ_YES_W, by, NRQ_YES_W, 34, LT("gui.sbcq_yes"), 0);
     mk(w, K_BTN, ID_SBCQ_NO, P_PLAY, NRQ_X + NRQ_W - 22 - NRQ_YES_W - 12 - NRQ_NO_W, by, NRQ_NO_W, 34, LT("gui.sbcq_no"), 0);
+    prq_build(w); /* W768 */
 }
 
 void nrq_relabel(void)
@@ -400,12 +516,15 @@ void nrq_relabel(void)
     if (ctl(ID_NRQ_NO)) ui_settext(ctl(ID_NRQ_NO), LT("gui.nrq_no"));
     if (ctl(ID_SBCQ_YES)) ui_settext(ctl(ID_SBCQ_YES), LT("gui.sbcq_yes")); /* W629 */
     if (ctl(ID_SBCQ_NO)) ui_settext(ctl(ID_SBCQ_NO), LT("gui.sbcq_no"));
+    prq_relabel(); /* W768 */
 }
 
 /* Sichtbarkeit: offen = nur die beiden Knoepfe (und Fenster-Knoepfe), alles andere aus; sonst Knoepfe aus.
  * W629: ebenso fuer die Frage nach dem Original-Controller. */
 int nrq_visible(int id)
 {
+    int pv = prq_visible(id); /* W768: Frage Leistungsberichte offen = nur ihre Knoepfe */
+    if (pv >= 0) return pv;
     if (id == ID_NRQ_YES || id == ID_NRQ_NO) return g_nrq_open;
     if (id == ID_SBCQ_YES || id == ID_SBCQ_NO) return g_sbcq_open && !g_nrq_open;
     if ((!g_nrq_open && !g_sbcq_open) || id == ID_CLOSE || id == ID_MIN) return -1;
@@ -422,16 +541,20 @@ int nrq_command(int id)
         sbcq_answer(id == ID_SBCQ_YES);
         return 1;
     }
-    return 0;
+    return prq_command(id); /* W768 */
 }
 
 void nrq_paint(void)
 {
+    if (g_prq_open) { /* W768 */
+        prq_paint();
+        return;
+    }
     if (g_sbcq_open && !g_nrq_open) { /* W629 */
         L_fill(0, TITLE_H, WIN_W, WIN_H - TITLE_H, C_DIALOG, 235, 0);
         L_fill(NRQ_X, SBCQ_Y, NRQ_W, SBCQ_H, C_DIALOG, 255, 12);
         card(NRQ_X, SBCQ_Y, NRQ_W, SBCQ_H, LT("gui.sbcq_title"));
-        label(F_SMALL, LT("gui.sbcq_text"), NRQ_X + 22, SBCQ_Y + 50, NRQ_W - 44, SBCQ_H - 50 - 70, C_TEXT);
+        label(F_SMALL, LT(lx_under_wine() ? "gui.sbcq_text_linux" : "gui.sbcq_text"), NRQ_X + 22, /* W748 */ SBCQ_Y + 50, NRQ_W - 44, SBCQ_H - 50 - 70, C_TEXT);
         return;
     }
     if (!g_nrq_open) return;
@@ -485,7 +608,7 @@ static void sbcq_show(int on)
 
 void sbcq_eval(void)
 {
-    if (g_sbcq_open || g_sbcq_asked_now) return;
+    if (g_sbcq_open || g_sbcq_asked_now || g_prq_open) return; /* W768: nicht ueber der Frage Leistungsberichte */
     if (!g_sbcq_test && (g_o.shot != 0 || g_in_gui_selftest)) return; /* Shots nur per --state sbc_ask; andere Tests unberuehrt */
     if (sbcq_should_ask(g_sbcq_cfg, g_s.sbc_usb, g_upd_ask, g_nrq_open)) {
         g_sbcq_asked_now = 1;
@@ -501,8 +624,9 @@ void sbcq_answer(int guide)
     sbcq_show(0);
     if (guide) {
         show_page(P_CTRL);
-        zadig_open(); /* vorhandene Anleitung (HTML im Datenordner; Shots/Selbsttest: nur schreiben) */
+        zadig_open(); /* vorhandene Anleitung (HTML im Datenordner; Shots/Selbsttest: nur schreiben; W748: unter
+                       * Wine die Linux-Anleitung) */
     } else {
-        set_status_k(LT("gui.sbcq_later"), 1);
+        set_status_k(LT(lx_under_wine() ? "gui.sbcq_later_linux" : "gui.sbcq_later"), 1);
     }
 }

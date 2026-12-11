@@ -202,7 +202,9 @@ void ovs_anchor(ovs_corner c, unsigned w, unsigned h, unsigned margin, unsigned 
  *   unten links   Chat (W437/W452)
  *   unten rechts  Lobby-Infopanel (W453)
  *   rechts Mitte  Lobby-Widget Hauptmenue/MatchMaking (W460)
- *   Wasserzeichen unten rechts, Original-Vergleich-Toast oben mittig in der Spielbox (melden sich ebenfalls an)
+ *   Wasserzeichen unten rechts (meldet sich ebenfalls an)
+ *   Benachrichtigungen (W787 notify.c) zeichnen als letztes Overlay vor ESC-Menue/F2 und suchen sich selbst einen
+ *   freien Platz gegen alle Anmeldungen dieses Bildes (ovs_layout_list) und die Kernbereiche der Ansicht
  * Neue Overlays nehmen ovs_layout_place: Platz in ihrer Ecke, von der Ecke weg gestapelt hinter allem, was
  * in diesem Bild dort schon angemeldet ist. Overlays mit eigener Lage melden sich mit ovs_layout_claim an.
  * Der Plan leert sich automatisch, sobald ein neues Present (g_present_no) beginnt. Zeichenreihenfolge in
@@ -217,9 +219,9 @@ typedef enum {
     OVS_SLOT_LOBBYWIDGET,/* Lobby-Widget rechts (W460) */
     OVS_SLOT_REPLAYHELP, /* LoC-Replay-Bedienhilfe oben rechts (W457) */
     OVS_SLOT_WATERMARK,  /* Versions-Wasserzeichen */
-    OVS_SLOT_TOAST,      /* Original-Vergleich-Hinweis */
+    OVS_SLOT_NOTIFY,     /* W787: Benachrichtigungen (vorher Einzel-Hinweis W278 und Netz-Hinweis W726) */
     OVS_SLOT_CAMPMAP,    /* W541: Kampagnenkarte des Hauptmenue-Widgets (links unten bzw. linker Seitenbalken) */
-    OVS_SLOT_NETWARN,    /* W726: Netz-Hinweis (Match: oben mittig im Spielbild, Lobby: unten rechts ueber dem Infopanel) */
+    OVS_SLOT_CTRLLIGHT,  /* W789: Controller-Lampe unten mittig im Spielbild (ctrl_light.c) */
     OVS_SLOT_N
 } ovs_slot;
 /* Flaeche anmelden (Pixel im Backbuffer); ersetzt eine fruehere Anmeldung desselben Slots in diesem Bild */
@@ -237,6 +239,8 @@ int ovs_layout_place_at(ovs_slot id, unsigned x, unsigned y, unsigned w, unsigne
                         unsigned *oy);
 /* Anmeldung dieses Bildes abfragen (r = x, y, w, h). 1 = angemeldet. */
 int ovs_layout_get(ovs_slot id, unsigned r[4]);
+/* W787: alle Anmeldungen dieses Bildes ausser self (r[i] = x, y, w, h). Rueckgabe = Anzahl (<= max). */
+int ovs_layout_list(ovs_slot self, unsigned (*r)[4], int max);
 /* 1 = Rechteck ueberlappt eine Anmeldung dieses Bildes (ausser self) */
 int ovs_layout_hits(ovs_slot self, unsigned x, unsigned y, unsigned w, unsigned h);
 

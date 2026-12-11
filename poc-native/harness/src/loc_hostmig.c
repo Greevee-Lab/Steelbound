@@ -22,7 +22,7 @@
 #include "hcfg.h"
 #include "hlog.h"
 #include "sb_lang.h"
-#include "sb_origview.h"
+#include "notify.h" /* W787 NOTIFY (Host-Wechsel-Meldungen) */
 #include "loc_sync.h" /* TEST: Fortsetzung der Testfolge */
 #include "loc_rulenet.h" /* W689: Bot-Liste geht an den neuen Host */
 
@@ -33,8 +33,8 @@
 #include <wchar.h>
 
 #define HM_MAX 48
-#define HM_LS_EXPELLED 0x31 /* Client hat den Host verloren (Meldung, wartet auf A) */
-#define HM_LS_INGAME 0x4E
+/* HM_LS_EXPELLED 0x31 / HM_LS_CANCELED 0x51 (Meldungen, warten auf A) und hm_ls_ingame: loc_hostmig_prog.h (W777) */
+#define HM_LS_INGAME 0x4E /* nur noch fuer den Menue-Neuaufbau (TEST loc_hostmig_rebuild, unveraendert) */
 
 static hm_step s_st[HM_MAX];
 static int s_n, s_cur, s_hit, s_jumps, s_run;
@@ -107,6 +107,21 @@ static int hm_lstate(void)
     return v;
 }
 
+/* W777: Host der Session (Platz 0) im Spiel nicht mehr verbunden, dieser Client ist selbst nicht Host (G+0x18).
+ * 1 = verloren, 0 = verbunden bzw. selbst Host, -1 = unbekannt. */
+static int hm_session_host_lost(void)
+{
+    int r = -1;
+    __try {
+        const unsigned char *g = *(const unsigned char *const *)(uintptr_t)0x361708u;
+        const unsigned char *conn = *(const unsigned char *const *)(uintptr_t)HMM_VA_CONN;
+        if (g && conn) r = g[0x18] != 1 && !(conn[0] & 1);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        r = -1;
+    }
+    return r;
+}
+
 static int hm_menu0(unsigned *w)
 {
     int ok = 0;
@@ -141,7 +156,10 @@ static void hm_toast(const char *kt, const char *kd, const char *a, const char *
     sb_lang_w(kt, t1, 160);
     sb_lang_w(kd, t2, 240);
     hm_fill(t1, a, b, f1, 200);
-    sb_ov_toast_msg(f1, t2, ms);
+    /* W787 NOTIFY: ein Schluessel fuer den Ablauf (neuer Host -> gelungen/gescheitert ersetzen sich), Prioritaet aus dem
+     * Ergebnis (gescheitert = Problem, gelungen = gute Nachricht, laufend = Warnung) */
+    notify_post(strstr(kt, "_fail") ? NF_PROBLEM : strstr(kt, "_ok") ? NF_INFO : NF_WARN, "net.hostmig", f1, t2, ms,
+                strstr(kt, "_ok") ? NF_F_GOOD : 0u);
 }
 
 /* host: 1 = neuer Host, 0 = Mitspieler, 3 = abgebender Host (Auto-Host) */
@@ -505,10 +523,16 @@ void loc_hostmig_frame(unsigned f)
     if (ls != s_prev_ls) {
         /* Dienst entscheidet; zaehlt nur, wenn auch er den Host verlor. Nicht nach einem schon gemeldeten Wechsel (dann
          * ist der Host des Transports bereits der neue). */
-        if (ls == HM_LS_EXPELLED && !s_pend && !s_run && !s_gone_skip) loc_net_host_gone();
+        /* W777: auch die Meldung 0x51 (Session in VT-Auswahl/Briefing abgebrochen), wenn das Spiel dabei den Host der
+         * Session verlor - sonst kam der Wechsel erst nach der Haltefrist des Dienstes (~120 s) */
+        int lost = ls == HM_LS_CANCELED ? hm_session_host_lost() : 0;
+        if (ls == HM_LS_CANCELED)
+            HLOG_I("LOCHOSTMIG: Spiel hat die Session abgebrochen (Lobby-Zustand 0x51, vorher 0x%02X) - Host der Session %s",
+                   s_prev_ls & 0xFF, lost == 1 ? "verloren" : lost == 0 ? "verbunden bzw. selbst Host" : "unbekannt");
+        if ((ls == HM_LS_EXPELLED || lost == 1) && !s_pend && !s_run && !s_gone_skip) loc_net_host_gone();
         /* W523: 0x31 als Folge eines schon gemeldeten Wechsels zaehlt nicht gegen den neuen Host (einmal); eine neue
          * Session (Host bietet an / beigetreten) beendet die Ausnahme */
-        if (ls == HM_LS_EXPELLED || ls == 0x22 || ls == 0x23 || ls == 0x2E) s_gone_skip = 0;
+        if (hm_ls_lost_msg(ls) || ls == 0x22 || ls == 0x23 || ls == 0x2E) s_gone_skip = 0;
         if (s_watch > 0) {
             s_watch--;
             HLOG_I("LOCHOSTMIG: Lobby-Zustand 0x%02X nach dem Host-Wechsel (Bild %u)", ls & 0xFF, f);
@@ -539,7 +563,7 @@ void loc_hostmig_frame(unsigned f)
         }
     }
     if (s_hint_pend == HM_ACT_HINT_31 && f - s_hint_at > 60u * 60u) s_hint_pend = 0; /* kein 0x31 binnen 60 s */
-    if ((s_hint_pend == HM_ACT_HINT_AFTER && ls >= 0 && ls < HM_LS_INGAME) || (s_hint_pend == HM_ACT_HINT_31 && ls == HM_LS_EXPELLED)) {
+    if ((s_hint_pend == HM_ACT_HINT_AFTER && ls >= 0 && !hm_ls_ingame(ls)) || (s_hint_pend == HM_ACT_HINT_31 && hm_ls_lost_msg(ls))) {
         hm_toast("loc.hostmig_now_t", s_hint_live ? (s_hint_new ? "loc.hostmig_live_new_d" : "loc.hostmig_live_d")
                                                   : (s_hint_new ? "loc.hostmig_hand_new_d" : "loc.hostmig_hand_d"),
                  s_hint_host, NULL, 15000u);
@@ -556,18 +580,18 @@ void loc_hostmig_frame(unsigned f)
                   : s_hmm_ok ? hm_decide_mem(rb, g_cfg.loc_hostmig_mem, ls, ev.me_new, ev.me_old, ev.reason, s_run, &kd) /* W540 */
                              : hm_decide(rb, ls, ev.me_new, ev.me_old, ev.reason, s_run, &kd); /* W523 (loc_hostmig_prog.h) */
         if (ev.reason == 3) hm_toast(kt, kd, ev.host, NULL, 9000u);
-        else hm_toast(kt, kd, ev.old, ev.host, (rb && !ev.live) || ls >= HM_LS_INGAME ? 9000u : 15000u);
+        else hm_toast(kt, kd, ev.old, ev.host, (rb && !ev.live) || hm_ls_ingame(ls) ? 9000u : 15000u);
         HLOG_I("LOCHOSTMIG: Host-Wechsel erhalten (%s, %s, Lobby-Zustand 0x%02X)%s%s",
                ev.reason == 3 ? "Auto-Host" : ev.reason == 2 ? "Host verloren" : "Host gegangen",
                ev.me_new ? "neuer Host" : ev.me_old ? "bisheriger Host" : "Mitspieler", ls & 0xFF, ev.live ? " - Xbox Live" : "",
-               act == HM_ACT_MEM ? (ls >= HM_LS_INGAME ? " - Mission laeuft weiter, danach Wechsel im Spielspeicher"
+               act == HM_ACT_MEM ? (hm_ls_ingame(ls) ? " - Mission laeuft weiter, danach Wechsel im Spielspeicher"
                                                        : " - Wechsel im Spielspeicher")
-               : rb && !ev.live ? "" : ls >= HM_LS_INGAME ? " - Mission laeuft weiter, kein Neuaufbau" : " - kein Neuaufbau (von Hand weiter)");
+               : rb && !ev.live ? "" : hm_ls_ingame(ls) ? " - Mission laeuft weiter, kein Neuaufbau" : " - kein Neuaufbau (von Hand weiter)");
         if (!ev.live) loc_rule_bots_hostmig(ev.me_new); /* W689: System Link - Lobby behaelt ihre Bots */
         s_ho_sent = 0;
         s_watch = 24;
         s_hint_pend = 0;
-        s_gone_skip = ls != HM_LS_EXPELLED;
+        s_gone_skip = !hm_ls_lost_msg(ls);
         if (act == HM_ACT_HINT_AFTER || act == HM_ACT_HINT_31) { /* W523: Hinweis nach der Mission bzw. zur Meldung 0x31 */
             s_hint_pend = act;
             s_hint_at = f;
@@ -578,7 +602,7 @@ void loc_hostmig_frame(unsigned f)
             EnterCriticalSection(&s_hmm_cs);
             s_hmm_req.have = 1;
             s_hmm_req.role = ev.me_new ? HMM_NEW : HMM_JOIN;
-            s_hmm_req.post = ls >= 0x49 || (ls >= 0x32 && ls <= 0x35) || ls == 0x2F || ls == 0x30;
+            s_hmm_req.post = hm_ls_post(ls);
             s_hmm_req.seq0 = ev.rules_seq;
             s_hmm_req.at_ms = GetTickCount();
             s_hmm_cancel = 0;

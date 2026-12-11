@@ -1374,6 +1374,12 @@ void locnet_hold_config(int start_ms, int cap_ms, int orig_ms)
 
 int locnet_hold_enabled(void) { return s_lnh_cap > 0; }
 
+int locnet_hold_cap_for(int have_transport, int hold_s) /* W784 */
+{
+    if (!have_transport || hold_s <= 0) return 0;
+    return (hold_s > 120 ? 120 : hold_s) * 1000;
+}
+
 int locnet_hold_poll(SOCKET s, uint32_t vip, unsigned long long now_ms, int real_rd, locnet_hold_peer_fn fn, void *ctx)
 {
     lnh_ent *e;

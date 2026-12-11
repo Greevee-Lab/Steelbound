@@ -54,6 +54,15 @@ static double la_toward(double target, double cur, double mx)
 }
 static double la_dz(double v) { return fabs(v) < 0.0008726646774448454 ? 0.0 : v; }
 
+/* W761 LOC-FREECAM-JUMP (GitHub #240): Vorgriff nur, solange das Spiel eigene Eingaben verrechnet. Spielmodus [0x306B30]
+ * == 2 ist die Wiedergabe (Replay-Viewer und Titel-Demo; FUN_0002F100 ruft dann den Viewer FUN_0002CFB0): verrechnet
+ * werden die aufgezeichneten Saetze, eigene gibt es nicht, und gezeigt wird die Replay-Kamera statt der eigenen Sicht.
+ * Ein Vorgriff dort (Lockstep-Nachfuehren W613: n = 0, jede Sichtaenderung des aufgezeichneten VT wurde als Versatz
+ * uebernommen und abgebaut) drehte die Replay-Kamera ueber die Sicht-Korrektur C kurz weg und zurueck. */
+#define LA_GAME_MODE 0x306B30u
+#define LA_GAME_MODE_PLAYBACK 2u
+static int la_mode_predicts(uint32_t mode) { return mode != LA_GAME_MODE_PLAYBACK; }
+
 /* Vorhersage moeglich (Zustand ohne Sonderpfad)? */
 static int la_can(const la_state_t *s)
 {
@@ -99,7 +108,7 @@ static int la_step(la_state_t *s, const uint8_t in[14])
 }
 
 /* ---- Kamera-Korrektur fuer Welt-Draws (Zeilenvektor, clip = [p,1] * M) ----
- * Kamera VP = T(-e) R P. Die Sicht dreht die Kamera um das Auge e: Gier um die Welt-Hochachse up (Einheitsvektor),
+ * Kamera VP = T(-e) R P. Die Sicht dreht die Kamera um das Auge e: Gier um die Hochachse up (Einheitsvektor; Rumpf, W782),
  * Nick um die Kamera-Querachse. Neue Kamera VP' = G^-1 * VP (G = Drehung um e), fuer jedes Objekt MVP' = MVP * C
  * mit C = VP^-1 * G^-1 * VP. Rueckgabe 0, wenn VP nicht invertierbar ist. */
 static int la_m4inv_d(double o[16], const double m[16])
@@ -176,9 +185,28 @@ static void la_cam_yawpitch(const double VP[16], double *yaw, double *pitch)
     *yaw = atan2(f[0], f[2]);
     *pitch = asin(la_clamp(f[1], -1.0, 1.0));
 }
+/* W782 (#243): Achse, um die das Spiel die Sicht giert = Hochachse des VT-Rumpfs, nicht die Welt-Hochachse. Kamera =
+ * Rumpf * Gier(Sicht) * Nick(Sicht) (Messlauf W782: auf der Schraege dreht die Tick-Kamera um die geneigte Rumpfachse). Mit dem
+ * Sicht-Nick p der Kamera VP (rad, + = Blick nach oben) liegt die Rumpf-Hochachse in der Ebene Blick f / Kamera-Hochachse u:
+ * ub = sin(p) f + cos(p) u. Auf ebenem Boden = Welt-Hochachse. Rueckgabe 0, wenn VP keine Achsen hat. */
+static int la_cam_body_up(const double VP[16], double pitch, double up[3])
+{
+    double f[3], u[3], d, sp = sin(pitch), cp = cos(pitch);
+    int i;
+    f[0] = VP[3]; f[1] = VP[7]; f[2] = VP[11];
+    u[0] = VP[1]; u[1] = VP[5]; u[2] = VP[9];
+    la_norm3(f);
+    d = u[0] * f[0] + u[1] * f[1] + u[2] * f[2];
+    for (i = 0; i < 3; i++) u[i] -= d * f[i];
+    d = sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+    if (!(d > 1e-12)) return 0;
+    for (i = 0; i < 3; i++) up[i] = sp * f[i] + cp * u[i] / d;
+    la_norm3(up);
+    return 1;
+}
 /* turn = Drehung nach Bild-rechts (rad), nick = nach Bild-oben; unabhaengig von der Haendigkeit der Welt (LoC: Welt
- * rechtshaendig, Bild-rechts = -x). Gier um die Welt-Hochachse up (Vorzeichen so, dass f nach rechts dreht), Nick um
- * f x u (f dreht zur Kamera-Hochachse u). */
+ * rechtshaendig, Bild-rechts = -x). Gier um die Hochachse up (W782: Rumpf-Hochachse aus la_cam_body_up; Vorzeichen so,
+ * dass f nach rechts dreht), Nick um f x u (f dreht zur Kamera-Hochachse u). */
 static int la_cam_corr(double C[16], const double VP[16], const double up[3], double turn, double nick)
 {
     double f[3], r[3], e[3], u[3], Ry[9], Rp[9], G[9], W[16], VPi[16], T[16], ay[3], ap[3], d;

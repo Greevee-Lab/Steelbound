@@ -44,6 +44,14 @@ int loccamp_gw_status(const uint8_t *r, int n);
 /* Rahmenpruefung Server -> Spiel: > 0 = Laenge des ersten vollstaendigen Rahmens (Kopf + Nutzlast), 0 = noch
  * unvollstaendig, -1 = Nutzlast > 0x1400 (Verbindung trennen). */
 int loccamp_frame(const uint8_t *b, int n);
+/* W790 CAMP-AVAILABLE (#209): eigene Seite aus der Serverantwort GetUserInfo (cmd 0x2021, nur der eigene Pilot;
+ * Nutzlast: u8 Status 0 = gelistet, 16 B Pilotname, u8 Lager 0 keins / 1 HSD / 2 PRF / 3 RB / 4 JAR, u16 Laenge,
+ * Pilotdaten - Kampagnenserver command/tx.rs). f = ein ganzer Rahmen (loccamp_frame). Rueckgabe
+ * LOCCAMP_SIDE_SKIP = anderer Rahmen/zu kurz, -1 = kein gelisteter Pilot, 0 = gelistet ohne Seite (neutral/sonst),
+ * 1..3 = HSD/PRF/RB. Liest nur Status und Lager, nie Name oder Pilotdaten. */
+#define LOCCAMP_CMD_USERINFO 0x2021u
+#define LOCCAMP_SIDE_SKIP (-2)
+int loccamp_user_side(const uint8_t *f, int n);
 /* base64url ohne '=' (wie steelnet) -> Bytes. Rueckgabe Laenge bzw. -1 (ungueltiges Zeichen, Puffer zu klein). */
 int loccamp_b64url_dec(const char *in, uint8_t *out, int cap);
 /* Grobe Ticketpruefung im Client (die Signatur prueft nur der Server): Groesse, Magie "SBCT", Version 1, Konto-ID

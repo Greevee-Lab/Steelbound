@@ -19,7 +19,7 @@ void imap_state_init(imap_state_t *st)
     /* W423 LOC-XSB-LOOP (#71): Client-Aktionen (Menue/Pause, Foto, Feedback, ...) reagieren nur auf eine echte
      * Flanke nach dem Start - eine schon beim Start gehaltene Taste/Achse muss erst losgelassen werden. */
     st->prev_vr_recenter = st->prev_pause = st->prev_feedback_shot = st->prev_feedback_clip = 1;
-    st->prev_photo = st->prev_orig_view = st->prev_quick_shot = st->prev_net_hud = st->prev_bot_menu = 1;
+    st->prev_photo = st->prev_orig_view = st->prev_quick_shot = st->prev_net_hud = st->prev_bot_menu = st->prev_grain_gif = 1;
 }
 
 void imap_mouse_center(imap_state_t *st)
@@ -126,6 +126,7 @@ static int imap_axis_centered(imap_axis_t ax, const imap_axis_map_t *m,
 static void imap_collect_suppression(const imap_profile_t *prof,
                                      imap_snap_t *snap);
 static int imap_clampi(int v, int lo, int hi);
+static int imap_sight_y_block(int o);
 
 /* W634 LOC-LS-DIRECT (s. input_map.h): naechster Poll der Profil-Abbildung auf Kopien - dieselben Schritte wie
  * imap_profile_apply fuer die vier Achsen (Unterdrueckung, Maus-Akku, relativer Stick, Achsen in derselben Reihenfolge,
@@ -151,7 +152,7 @@ void imap_profile_axes_preview(const imap_profile_t *prof, const imap_state_t *s
     o = imap_axis_centered(IMAP_AX_SIGHT_X, &prof->axis[IMAP_AX_SIGHT_X], &s2, &sn, 127, 127, NULL);
     out[2] = imap_clampi(o, -127, 127);
     o = imap_axis_centered(IMAP_AX_SIGHT_Y, &prof->axis[IMAP_AX_SIGHT_Y], &s2, &sn, 127, 127, NULL);
-    out[3] = imap_clampi(o, -127, 127);
+    out[3] = imap_sight_y_block(o);
 }
 
 /* Echte Maustaste: W79 input_source=1 -> snap->real_vk (Fenster-
@@ -794,6 +795,13 @@ static int imap_clampi(int v, int lo, int hi)
     return v;
 }
 
+/* W754 VIEWY-CENTER: Profil-Offset o von Sicht Y (0 = Ruhe) -> Block-Wert. Das Spiel liest ~Wert, also -o
+ * (input_map.h IMAP_SIGHT_Y_REST): Ruhe 0 fuer jede Eingabeart, Vollausschlag +-127 symmetrisch (Block -128..126). */
+static int imap_sight_y_block(int o)
+{
+    return imap_clampi(o, -127, 127) + IMAP_SIGHT_Y_REST;
+}
+
 /* W132 PAD-ARB: einachsige Arbitrierung Pad gegen Maus - exakt die
  * Zustandstabelle von imap_arb_axes (W128, "zuletzt aktives Geraet
  * gewinnt"), einachsig, in Offset-Einheiten (0 = neutral). mouse =
@@ -1142,6 +1150,7 @@ static void imap_collect_suppression(const imap_profile_t *prof,
     imap_supp_bind(&prof->menu_back, snap); /* W438 */
     imap_supp_bind(&prof->chat, snap); /* W437 */
     imap_supp_bind(&prof->bot_menu, snap); /* W668 */
+    imap_supp_bind(&prof->grain_gif, snap); /* W756 */
     for (k = 0; k < IMAP_LRP_N; k++) imap_supp_bind(&prof->lrp[k], snap); /* W457 */
 }
 
@@ -1361,7 +1370,7 @@ void imap_profile_apply(imap_block_t *blk, imap_state_t *st,
     blk->sight_x = (int8_t)imap_clampi(o, -127, 127);
     o = imap_axis_centered(IMAP_AX_SIGHT_Y, &prof->axis[IMAP_AX_SIGHT_Y], st,
                            snap, 127, 127, NULL);
-    blk->sight_y = (int8_t)imap_clampi(o, -127, 127);
+    blk->sight_y = (int8_t)imap_sight_y_block(o);
     blk->pedal_l =
         (uint8_t)imap_axis_pedal(&prof->axis[IMAP_AX_PEDAL_L], snap);
     blk->pedal_m =
@@ -1600,6 +1609,24 @@ int imap_action_bot_menu(const imap_profile_t *prof, imap_state_t *st, const ima
     lvl = imap_bind_active(&prof->bot_menu, &loc) ? 1 : 0;
     hit = (lvl && !st->prev_bot_menu) ? 1 : 0;
     st->prev_bot_menu = lvl;
+    return hit;
+}
+
+/* W756 GRAIN-GIF: Aktion "grain_gif" (Pad/Controller/Joystick, Flanke; Tasten wertet das Fenster aus). */
+int imap_action_grain_gif(const imap_profile_t *prof, imap_state_t *st, const imap_snap_t *snap)
+{
+    imap_snap_t loc;
+    int lvl, hit;
+    if (prof->grain_gif.n == 0) {
+        st->prev_grain_gif = 0;
+        return 0;
+    }
+    loc = *snap;
+    loc.key = imap_key_off;
+    imap_collect_suppression(prof, &loc);
+    lvl = imap_bind_active(&prof->grain_gif, &loc) ? 1 : 0;
+    hit = (lvl && !st->prev_grain_gif) ? 1 : 0;
+    st->prev_grain_gif = lvl;
     return hit;
 }
 
@@ -1885,7 +1912,8 @@ enum {
     IMAP_ACT_MENU_BACK = 10, /* W438: LoC-Menue-Pad B (Zurueck) */
     IMAP_ACT_CHAT = 11, /* W437: Chatzeile (LoC online) */
     IMAP_ACT_LRP0 = 12, /* W457: Replay-Aktionen LoC, IMAP_ACT_LRP0 + imap_lrp_t (bis + IMAP_LRP_N - 1) */
-    IMAP_ACT_BOT_MENU = IMAP_ACT_LRP0 + IMAP_LRP_N /* W668: Bot-Overlay */
+    IMAP_ACT_BOT_MENU = IMAP_ACT_LRP0 + IMAP_LRP_N, /* W668: Bot-Overlay */
+    IMAP_ACT_GRAIN_GIF /* W756: Korn-GIF */
 };
 
 static const char *const kLrpNames[IMAP_LRP_N] = IMAP_LRP_NAMES; /* W457 */
@@ -1941,6 +1969,10 @@ static int imap_elem_parse(const char *name, imap_elem_t *e)
     }
     if (imap_strieq(name, "net_hud")) { /* W374: Netz-Overlay */
         e->action = IMAP_ACT_NET_HUD;
+        return 0;
+    }
+    if (imap_strieq(name, "grain_gif")) { /* W756: Korn-GIF */
+        e->action = IMAP_ACT_GRAIN_GIF;
         return 0;
     }
     if (imap_strieq(name, "bot_menu")) { /* W668: Bot-Overlay */
@@ -2507,6 +2539,7 @@ static unsigned imap_profile_joy_used(const imap_profile_t *p)
     m |= imap_bind_joy_used(&p->replay_exit); /* W299 */
     m |= imap_bind_joy_used(&p->net_hud);     /* W374 */
     m |= imap_bind_joy_used(&p->bot_menu);    /* W668 */
+    m |= imap_bind_joy_used(&p->grain_gif);   /* W756 */
     for (i = 0; i < IMAP_LRP_N; i++) m |= imap_bind_joy_used(&p->lrp[i]); /* W457 */
     return m;
 }
@@ -2595,6 +2628,7 @@ int imap_profile_parse(const char *text, const char *name, imap_profile_t *out)
             out->net_hud.n = 0;
             out->net_hud_set = 1;
         }
+        if (e.action == IMAP_ACT_GRAIN_GIF) { out->grain_gif.n = 0; } /* W756: letzte Zeile gewinnt, leer/fehlt = aus */
         if (e.action == IMAP_ACT_BOT_MENU) { /* W668: letzte Zeile gewinnt, leer = aus */
             out->bot_menu.n = 0;
             out->bot_menu_set = 1;
@@ -2639,6 +2673,8 @@ int imap_profile_parse(const char *text, const char *name, imap_profile_t *out)
                 rc = imap_bind_add(&out->replay_exit, alt, &out->has_pad, &out->has_sbc);
             } else if (e.action == IMAP_ACT_NET_HUD) { /* W374 */
                 rc = imap_bind_add(&out->net_hud, alt, &out->has_pad, &out->has_sbc);
+            } else if (e.action == IMAP_ACT_GRAIN_GIF) { /* W756 */
+                rc = imap_bind_add(&out->grain_gif, alt, &out->has_pad, &out->has_sbc);
             } else if (e.action == IMAP_ACT_BOT_MENU) { /* W668 */
                 rc = imap_bind_add(&out->bot_menu, alt, &out->has_pad, &out->has_sbc);
             } else if (e.action == IMAP_ACT_MENU_BACK) { /* W438 */
@@ -3066,6 +3102,7 @@ int imap_profile_equal(const imap_profile_t *a, const imap_profile_t *b)
     if (a->net_hud_set != b->net_hud_set) return 1;
     if (imap_bind_equal(&a->bot_menu, &b->bot_menu)) return 1; /* W668 */
     if (a->bot_menu_set != b->bot_menu_set) return 1;
+    if (imap_bind_equal(&a->grain_gif, &b->grain_gif)) return 1; /* W756 */
     if (imap_bind_equal(&a->menu_back, &b->menu_back)) return 1; /* W438 */
     if (a->menu_back_set != b->menu_back_set) return 1;
     if (imap_bind_equal(&a->chat, &b->chat)) return 1; /* W437 */
@@ -3279,7 +3316,7 @@ int imap_aim_assist(imap_block_t *blk, int mode, const imap_assist_in_t *in)
             mask |= 1;
         }
     }
-    if (blk->sight_y == 0 && in->sy != 0.0f && in->pit_dir && in->pit_rel) {
+    if (blk->sight_y == in->pit_bias && in->sy != 0.0f && in->pit_dir && in->pit_rel) { /* W754: Ruhe = pit_bias */
         int ay = blk->aiming_y;
         int ny = ay <= 0x7F ? 0x7F - ay : 0x80 - ay; /* Hebel 0x00-Seite = + */
         float t = (float)ny * in->sy;

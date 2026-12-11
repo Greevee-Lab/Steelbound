@@ -128,6 +128,11 @@ static __inline unsigned lw_screen_content(int scr)
     default: return 0u;
     }
 }
+/* W790 CAMP-AVAILABLE (#209): Kampagnenpiloten fuer das Lobby-Infopanel beim Hosten/Warten in einer Kampagnen-Match-
+ * Lobby. -1 = nicht in einer solchen Lobby, 0 = dort, aber keine Zahlen (aelterer Dienst / noch keine Antwort), 1 = Zahlen
+ * in out. Spiel-Thread (Wert aus loc_lobbywidget_frame). */
+struct lmi_info;
+int loc_lobbywidget_avail(struct lmi_info *out);
 /* W541: Taste zum Ein-/Ausblenden der Uebersicht (loc_menu_overview_key, Standard F1), nur in den Menueseiten des
  * Widgets ausgewertet (sonst geht die Taste unveraendert ans Spiel). UI-Thread; 1 = verbraucht. */
 int loc_lobbywidget_wndproc(void *hwnd, unsigned msg, uintptr_t wp, intptr_t lp);

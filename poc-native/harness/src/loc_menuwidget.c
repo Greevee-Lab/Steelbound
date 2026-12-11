@@ -330,6 +330,43 @@ static int mw_render_right(const mw_snap *sn, float fy)
     mw_item *p;
     P->ni = 0;
     mw_rows_alloc(&sn->mi, sn->content, rows);
+    if ((sn->content & (LW_C_CR | LW_C_MAP)) && sn->mi.avail_state == 1) {
+        /* W790 CAMP-AVAILABLE (#209): Kampagnenpiloten jetzt - Kopf mit der Zahl freier Piloten, je Seite frei / im
+         * Gefecht; niemand da: ein knapper Satz. Nur Zahlen vom Dienst, der eigene Pilot zaehlt nie. */
+        const lmi_avail *a = &sn->mi.avail;
+        int fr = a->n[LMI_AV_FREE][0], s;
+        mw_lang("ovl.mw_av", t, 48);
+        p = mw_add(P, 0, fy, OVS_LP_PAD + OVS_LP_INSET, RW - 70.0f, y, y + R_HEAD - 1.0f, OVS_RGB_ACCENT, 0,
+                   DT_LEFT | DT_END_ELLIPSIS);
+        if (p) wcscpy_s(p->txt, 48, t);
+        if (fr > 0) {
+            mw_lang("ovl.mw_av_free", fmt, 48);
+            p = mw_add(P, 0, fy, RW - 70.0f, RW - OVS_LP_PAD, y, y + R_HEAD - 1.0f, OVS_RGB_ACCENT, 3, DT_RIGHT);
+            if (p) _snwprintf_s(p->txt, 48, _TRUNCATE, fmt, fr);
+        }
+        mw_add(P, 1, fy, OVS_LP_PAD + OVS_LP_INSET, RW - OVS_LP_PAD, y + R_HEAD - 1.0f, y + R_HEAD - 0.5f, OVS_RGB_ACCENT, 0, 0)
+            ->bga = lmi_avail_total(&sn->mi) ? 0.35f : 0.12f;
+        y += R_HEAD;
+        if (lmi_avail_total(&sn->mi) == 0) {
+            p = mw_add(P, 0, fy, OVS_LP_PAD + OVS_LP_INSET, RW - OVS_LP_PAD, y, y + OVS_LP_LH, 0x8A9096u, 1,
+                       DT_LEFT | DT_END_ELLIPSIS);
+            if (p) mw_lang("ovl.mw_av_none", p->txt, 48);
+            y += OVS_LP_LH;
+        } else {
+            mw_lang("ovl.mw_av_row", fmt, 48);
+            for (s = 1; s <= 3; s++) {
+                int f1 = a->n[LMI_AV_FREE][s], b1 = a->n[LMI_AV_BATTLE][s];
+                p = mw_add(P, 0, fy, OVS_LP_PAD + OVS_LP_INSET, OVS_LP_PAD + OVS_LP_INSET + 30.0f, y, y + OVS_LP_LH,
+                           kSide[s - 1], 3, DT_LEFT);
+                if (p) wcscpy_s(p->txt, 48, kSideName[s - 1]);
+                p = mw_add(P, 0, fy, OVS_LP_PAD + OVS_LP_INSET + 32.0f, RW - OVS_LP_PAD, y, y + OVS_LP_LH,
+                           f1 > 0 ? OVS_RGB_TEXT : 0x8A9096u, 1, DT_LEFT | DT_END_ELLIPSIS);
+                if (p) _snwprintf_s(p->txt, 48, _TRUNCATE, fmt, f1, b1);
+                y += OVS_LP_LH;
+            }
+        }
+        nb++;
+    }
     for (i = 0; i < LMI_BLOCKS; i++) {
         const lmi_block *b = &sn->mi.b[i];
         int empty = b->n == 0;
@@ -828,6 +865,35 @@ static u32 mw_camp_sig(const lmi_camp *c, unsigned W, unsigned H)
     return h | 1u;
 }
 
+/* W776: Kopfzeile Saison + Runde/Zug mit gemessenen Breiten statt fester Spalte (76 Einheiten): "ROUND 1 · TURN 2/8" ist
+ * breiter und wurde vom Namensrechteck ueberdeckt ("...UND 1 · TURN 2/8"). Passen Name und Runde nebeneinander, steht
+ * die Runde in ihrer gemessenen Breite rechts und der Name endet davor (Rechtecke ueberlappen nie, Spaltenregel); sonst
+ * steht die Runde in einer eigenen Zeile unter dem Namen. Zu langer Name: Auslassung, nie die Runde. Liefert das neue y. */
+static float mw_left_title(mw_panel *P, float fy, const lmi_camp *c, float x0, float x1, float y)
+{
+    wchar_t fmt[64], nm[48], rd[48];
+    float nw, rw;
+    mw_item *p;
+    MultiByteToWideChar(CP_UTF8, 0, c->name, -1, nm, 48);
+    mw_lang("ovl.mw_round", fmt, 64);
+    _snwprintf_s(rd, 48, _TRUNCATE, fmt, c->round, c->turn, c->turns);
+    nw = mw_text_w(P, fy, 0, nm);
+    rw = mw_text_w(P, fy, 3, rd) + 2.0f;
+    if (x0 + nw + 8.0f + rw <= x1) {
+        p = mw_add(P, 0, fy, x0, x1 - rw - 4.0f, y, y + C_L1, OVS_RGB_ACCENT, 0, DT_LEFT | DT_END_ELLIPSIS);
+        if (p) wcscpy_s(p->txt, 48, nm);
+        p = mw_add(P, 0, fy, x1 - rw, x1, y, y + C_L1, OVS_RGB_DIM, 3, DT_RIGHT);
+        if (p) wcscpy_s(p->txt, 48, rd);
+        return y + C_L1;
+    }
+    p = mw_add(P, 0, fy, x0, x1, y, y + C_L1, OVS_RGB_ACCENT, 0, DT_LEFT | DT_END_ELLIPSIS);
+    if (p) wcscpy_s(p->txt, 48, nm);
+    y += C_L1;
+    p = mw_add(P, 0, fy, x0, x1, y, y + C_L2, OVS_RGB_DIM, 3, DT_LEFT | DT_END_ELLIPSIS);
+    if (p) wcscpy_s(p->txt, 48, rd);
+    return y + C_L2;
+}
+
 /* cw = Breite der Flaeche in Einheiten (W557: CW normal, groesser in der grossen Ansicht; Karte = cw - 8), hdr = Kopf
  * mit Saison, Countdown und Einflussbalken (0 = nur die Karte), hpx = feste Panelhoehe in Pixeln (W557b, nur ohne
  * Kopf: Karte senkrecht mittig, gleich hoch wie die Infospalte daneben; 0 = nach Inhalt) */
@@ -845,12 +911,7 @@ static int mw_render_left(const mw_snap *sn, float fy, float cw, int hdr, unsign
     if (hdr) { /* W557: grosse Ansicht ohne Kopf (Angaben stehen in der Zusammenfassung daneben) */
     /* Zeile 1: Saison, Runde/Zug */
     /* W557b: Name endet vor der Spalte Runde/Zug (x1 - 76), sonst faerbt deren Rechteck das Namensende (Spaltenregel) */
-    p = mw_add(P, 0, fy, x0, x1 - 78.0f, y, y + C_L1, OVS_RGB_ACCENT, 0, DT_LEFT | DT_END_ELLIPSIS);
-    if (p) MultiByteToWideChar(CP_UTF8, 0, c->name, -1, p->txt, 48);
-    mw_lang("ovl.mw_round", fmt, 64);
-    p = mw_add(P, 0, fy, x1 - 76.0f, x1, y, y + C_L1, OVS_RGB_DIM, 3, DT_RIGHT);
-    if (p) _snwprintf_s(p->txt, 48, _TRUNCATE, fmt, c->round, c->turn, c->turns);
-    y += C_L1;
+    y = mw_left_title(P, fy, c, x0, x1, y);
     /* Zeile 2: Countdown */
     if (sn->secs >= 0) {
         lmi_countdown(sn->secs, cda, (int)sizeof cda);
@@ -1306,7 +1367,7 @@ void lmw_draw(ID3D11RenderTargetView *rtv, int save)
     AcquireSRWLockShared(&s_lock);
     sn = s_snap;
     ReleaseSRWLockShared(&s_lock);
-    if (g_cfg.loc_menu_overview_test == 1 && s_shot_n < 12) { /* TEST: je Seite 2 s nach dem Wechsel, sonst alle 12 s */
+    if ((g_cfg.loc_menu_overview_test == 1 || g_cfg.loc_menu_overview_test == 3) && s_shot_n < 12) { /* W790: 3 */ /* TEST: je Seite 2 s nach dem Wechsel, sonst alle 12 s */
         static int s_shot_scr = -1;
         static u32 s_scr_t;
         (void)changed;

@@ -99,15 +99,30 @@ static int hm_parse(const char *p, hm_step *out, int cap)
  * rb = loc_hostmig_rebuild (TEST/0.7.0), ls = Lobby-Zustand G+0x15, reason 1 left / 2 lost / 3 auto, run = Ablauf laeuft.
  * *desc = Sprachschluessel der Toast-Beschreibung. 0.6.3 (rb = 0): nie ein Ablauf ueber das Menue-Pad. */
 enum { HM_ACT_NONE = 0, HM_ACT_HINT_AFTER = 1, HM_ACT_PEND = 2, HM_ACT_LEAVE = 3, HM_ACT_HINT_31 = 4 };
+/* W777 LOC-HOSTDROP-VTSEL: zwei Meldungen des Spiels beenden eine Session ohne Mission. 0x31 „expelled“ (Lobby, Host
+ * still, FUN_0005AFB0, OK = Menue-Ergebnis 0x1D) und 0x51 „This session was canceled because the number of participants
+ * dropped below ...“ (FUN_00052BA0 je Lobby-Bild in VT-Auswahl/Bewaffnung/Briefing 0x49-0x4C, z. B. nachdem das Spiel
+ * den Host per Stillegrenze entfernt hat; FUN_0005CBE0, OK = 0x3D). Beide fuehren ueber FUN_0005CCD0 nach Zustand 1
+ * (Netz neu, MatchMaking). Fuer den Host-Wechsel gelten beide gleich: Meldung, keine Mission. */
+#define HM_LS_EXPELLED 0x31
+#define HM_LS_CANCELED 0x51
+static int hm_ls_lost_msg(int ls) { return ls == HM_LS_EXPELLED || ls == HM_LS_CANCELED; }
+/* im Match bzw. Ergebnis/Debriefing (0x4E-0x50); die Meldung 0x51 zaehlt nicht dazu */
+static int hm_ls_ingame(int ls) { return ls >= 0x4E && ls != HM_LS_CANCELED; }
+/* Start, VT-Auswahl, Match, Ergebnis (das Spiel macht selbst weiter, Speicher-Wechsel danach); ohne die Meldung 0x51 */
+static int hm_ls_post(int ls)
+{
+    return (ls >= 0x49 && ls != HM_LS_CANCELED) || (ls >= 0x32 && ls <= 0x35) || ls == 0x2F || ls == 0x30;
+}
 /* HM_ACT_HINT_AFTER: Hinweis erneut, sobald das Spiel die Mission verlaesst; HM_ACT_HINT_31: erneut, sobald das Spiel
  * seine Meldung „expelled“ (0x31) zeigt (kommt ~10 s nach dem Weggang, der erste Hinweis ist dann fast abgelaufen) */
 static int hm_decide(int rb, int ls, int me_new, int me_old, int reason, int run, const char **desc)
 {
-    int ingame = ls >= 0x4E; /* im Match bzw. Ergebnis/Debriefing (0x4F/0x50) */
+    int ingame = hm_ls_ingame(ls); /* im Match bzw. Ergebnis/Debriefing (0x4F/0x50) */
     if (reason == 3) *desc = "loc.hostmig_rebuild_d";
     else if (rb) *desc = ls == 0x4E ? "loc.hostmig_inmatch_d" : "loc.hostmig_rebuild_d";
     else *desc = ingame ? "loc.hostmig_inmatch_hand_d" : me_new ? "loc.hostmig_hand_new_d" : "loc.hostmig_hand_d";
-    if (!rb) return me_old ? HM_ACT_NONE : ingame ? HM_ACT_HINT_AFTER : ls != 0x31 ? HM_ACT_HINT_31 : HM_ACT_NONE;
+    if (!rb) return me_old ? HM_ACT_NONE : ingame ? HM_ACT_HINT_AFTER : !hm_ls_lost_msg(ls) ? HM_ACT_HINT_31 : HM_ACT_NONE;
     if (run) return HM_ACT_NONE;
     if (me_old && reason == 3 && (ls == 0x22 || ls == 0x23)) return HM_ACT_LEAVE;
     return me_old ? HM_ACT_NONE : HM_ACT_PEND;
@@ -186,8 +201,9 @@ static void hmm_step(const hmm_in *in, hmm_out *o)
     }
     if (in->role != HMM_NEW && in->role != HMM_JOIN) return;
     /* Match, Start (Mesh, VT-Wahl), Ergebnis/Debriefing, Live/Chat: das Spiel macht selbst weiter; danach ab 0x31 bzw.
-     * MatchMaking (0x01/0x02) */
-    if (ls >= 0x49 || (ls >= 0x32 && ls <= 0x36) || ls == 0x2F || ls == 0x30 || ls < 0 || (ls >= 0x07 && ls <= 0x21)) {
+     * MatchMaking (0x01/0x02). W777: die Meldung 0x51 (Session vor der Mission abgebrochen) ist kein Warten, sondern wie
+     * 0x31 zu bestaetigen. */
+    if (hm_ls_post(ls) || ls == 0x36 || ls < 0 || (ls >= 0x07 && ls <= 0x21)) {
         o->act = HMM_A_WAIT;
         o->why = "warten";
         return;
@@ -208,9 +224,13 @@ static void hmm_step(const hmm_in *in, hmm_out *o)
             o->why = "alten Host entfernen";
         }
         return;
-    case 0x31:
+    case HM_LS_EXPELLED:
         o->param = 0x1D;
         o->why = "Meldung bestaetigen";
+        return;
+    case HM_LS_CANCELED: /* W777: Host in VT-Auswahl/Briefing weg, das Spiel brach die Session ab */
+        o->param = 0x3D;
+        o->why = "Meldung bestaetigen (Session abgebrochen)";
         return;
     case 0x01:
         return; /* Netz neu, das Spiel geht selbst nach 2 */
@@ -336,7 +356,7 @@ enum { HM_ACT_MEM = 5 };
 static int hm_decide_mem(int rb, int mem, int ls, int me_new, int me_old, int reason, int run, const char **desc)
 {
     if (rb || !mem || reason == 3 || me_old) return hm_decide(rb, ls, me_new, me_old, reason, run, desc);
-    if (ls >= 0x49 || (ls >= 0x32 && ls <= 0x35) || ls == 0x2F || ls == 0x30)
+    if (hm_ls_post(ls))
         *desc = "loc.hostmig_mem_inmatch_d"; /* Start/Match/Ergebnis: danach automatisch */
     else
         *desc = me_new ? "loc.hostmig_mem_new_d" : "loc.hostmig_mem_d";
@@ -351,7 +371,7 @@ static int hm_decide_mem(int rb, int mem, int ls, int me_new, int me_old, int re
  * unabhaengig von loc_hostmig_rebuild/_mem. HM_ACT_HINT_AFTER: zweiter Hinweis, sobald das Spiel die Mission verlaesst. */
 static int hm_decide_live(int ls, int me_new, int me_old, const char **desc)
 {
-    int ingame = ls >= 0x4E; /* im Match bzw. Ergebnis/Debriefing (0x4F/0x50) */
+    int ingame = hm_ls_ingame(ls); /* im Match bzw. Ergebnis/Debriefing (0x4F/0x50) */
     *desc = ingame ? "loc.hostmig_live_inmatch_d" : me_new ? "loc.hostmig_live_new_d" : "loc.hostmig_live_d";
     return me_old || !ingame ? HM_ACT_NONE : HM_ACT_HINT_AFTER;
 }

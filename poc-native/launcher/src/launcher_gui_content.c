@@ -2616,8 +2616,8 @@ static void show_page_body(int p)
         static int once;
         if (!once) {
             once = 1;
+            joy_card_scan(); /* W282; W748: vor dem SBC-Status (xpad-Hinweis unter Wine) */
             update_sbc_status();
-            joy_card_scan(); /* W282 */
         }
         update_pad_status();
     }
@@ -2856,6 +2856,10 @@ void ui_apply_language(void)
                                             "ovl.v_sch_jar", "ovl.v_sch_auto" };
         combo_refill(ID_OVLSKIN, kSkin, 3);
         combo_refill(ID_OVLSCHEME, kSch, 6);
+        {
+            static const char *const kNf[] = { "gui.notify_0", "gui.notify_1", "gui.notify_2" }; /* W787 */
+            combo_refill(ID_NOTIFY, kNf, 3);
+        }
     }
     combo_refill(ID_GPUPREF, kGpu, 2); /* W551 */
     ui_settext(ctl(ID_GP_RESET), LT("gui.gfx_reset"));
@@ -2907,6 +2911,7 @@ void ui_apply_language(void)
     ui_settext(ctl(ID_LIVE), LT("gui.ton_live"));
     ui_settext(ctl(ID_LOGWIN), LT("gui.log_window")); /* W639 */
     ui_settext(ctl(ID_IF_SNDSTART), LT("gui.if_snd")); /* W648 */
+    ui_settext(ctl(ID_CTRLLIGHT), LT("gui.ctrllight")); /* W789 */
     ui_settext(ctl(ID_IF_ANIM), LT("gui.if_anim")); /* W665 */
     ui_settext(ctl(ID_HRTF), LT("gui.hrtf")); /* W356 */
     ui_settext(ctl(ID_SAVE_LOCK), LT("gui.save_lock")); /* W190 */
@@ -2958,7 +2963,7 @@ void ui_apply_language(void)
     ui_settext(ctl(ID_CTRL_JOY), LT("gui.joy_btn")); /* W221 */
     ui_settext(ctl(ID_CTRL_EXPORT), LT("gui.cx_export")); /* W419 */
     ui_settext(ctl(ID_CTRL_IMPORT), LT("gui.cx_import"));
-    ui_settext(ctl(ID_CTRL_ZADIG), LT("gui.zadig_btn")); /* W185 */
+    ui_settext(ctl(ID_CTRL_ZADIG), sbc_guide_btn_label()); /* W185, W748: unter Wine "Linux setup" */
     ui_settext(ctl(ID_CTRL_SBC), LT("gui.sbc"));
     ui_settext(ctl(ID_CTRL_SBCCHK), LT("gui.btn_check"));
     ui_settext(ctl(ID_CTRL_MOUSEOFF), LT("gui.ctl_mouseoff"));

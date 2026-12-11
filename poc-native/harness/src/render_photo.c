@@ -21,6 +21,7 @@
 #include "sb_userdata.h"
 #include "render_qa.h" /* rq_in_mission */
 #include "sb_pause.h" /* W290: sb_pause_count */
+#include "sb_gpumem.h" /* W780: Grafikspeicher als 64-Bit-Wert */
 #include <math.h>
 #include <stdlib.h>
 
@@ -353,29 +354,25 @@ static void ph_free_sc(void)
 
 /* W233 SHOT-8K-MONITOR: Grenzen der skalierten Zwischenziele aus dem Grafikspeicher der Karte.
  * D3D11-Einzelressource <= min(max(128 MB, 1/4 VRAM), 2048 MB) (D3D11_REQ_RESOURCE_SIZE_IN_MEGABYTES_EXPRESSION_*),
- * Summe <= min(3 GB, 60 % VRAM), mindestens 256 MB. Ohne Abfrage: 2048 MB / 3 GB (bisher). */
+ * Summe <= min(3 GB, 60 % VRAM), mindestens 256 MB. Ohne Abfrage: 2048 MB / 3 GB (bisher).
+ * W780: Grafikspeicher aus sb_gpumem (64 Bit). Bisher DedicatedVideoMemory, im 32-Bit-Prozess ab 4 GB abgeschnitten:
+ * grosse Karten bekamen zu kleine Grenzen (Rest modulo 4 GB, im schlimmsten Fall 128/256 MB statt 2048 MB/3 GB). */
 static void ph_sc_limits(double *res_max, double *total_max)
 {
     IDXGIDevice *dx = NULL;
     IDXGIAdapter *ad = NULL;
     DXGI_ADAPTER_DESC ds;
-    double vram = 0.0;
-    *res_max = 2048.0 * 1048576.0;
-    *total_max = 3.0e9;
+    sb_gpumem_t gm;
+    gm.ded = 0;
+    gm.src = SB_GM_SRC_NONE;
     if (g_dev && SUCCEEDED(ID3D11Device_QueryInterface(g_dev, &IID_IDXGIDevice, (void **)&dx)) && dx) {
         if (SUCCEEDED(IDXGIDevice_GetAdapter(dx, &ad)) && ad) {
-            if (SUCCEEDED(IDXGIAdapter_GetDesc(ad, &ds))) { vram = (double)ds.DedicatedVideoMemory; }
+            if (SUCCEEDED(IDXGIAdapter_GetDesc(ad, &ds))) { sb_gpumem_query(&ds.AdapterLuid, ds.DedicatedVideoMemory, &gm); }
             IDXGIAdapter_Release(ad);
         }
         IDXGIDevice_Release(dx);
     }
-    if (vram > 0.0) {
-        double r = vram * 0.25, t = vram * 0.6;
-        if (r < 128.0 * 1048576.0) { r = 128.0 * 1048576.0; }
-        if (r < *res_max) { *res_max = r; }
-        if (t < 256.0 * 1048576.0) { t = 256.0 * 1048576.0; }
-        if (t < *total_max) { *total_max = t; }
-    }
+    sb_gpumem_photo_limits(gm.ded, res_max, total_max);
 }
 
 /* Liste anlegen und in r/pi eintragen. Rueckgabe Anzahl.
@@ -1358,6 +1355,51 @@ static unsigned ph_mission_no(int *inm)
     return v + 1u;
 }
 
+/* Neue Datei im Fotoordner (Ordner wird angelegt): Steelbound_JJJJ-MM-TT_hh-mm-ss_M<nn>|_Menue[_k].<ext>, erster freier
+ * Name. dir/name UTF-8, wpath fuer die Ausgabe. W756: eine Stelle fuer Foto, Schnell-Screenshot und Korn-GIF. */
+static void ph_new_path(const char *ext, char *dir, size_t dcap, char *name, size_t ncap, wchar_t *wpath, int wcap)
+{
+    char path8[800];
+    wchar_t wdir[700];
+    SYSTEMTIME lt;
+    unsigned mno;
+    int inm, k;
+    sb_photo_dir(dir, dcap);
+    ph_widen(dir, wdir, 700);
+    ph_mkdirs(wdir);
+    GetLocalTime(&lt);
+    mno = ph_mission_no(&inm);
+    for (k = 1; k < 100; k++) {
+        char sfx[8];
+        sfx[0] = 0;
+        if (k > 1) { _snprintf_s(sfx, sizeof sfx, _TRUNCATE, "_%d", k); }
+        if (inm) {
+            _snprintf_s(name, ncap, _TRUNCATE, "Steelbound_%04u-%02u-%02u_%02u-%02u-%02u_M%02u%s.%s", lt.wYear,
+                        lt.wMonth, lt.wDay, lt.wHour, lt.wMinute, lt.wSecond, mno, sfx, ext);
+        } else {
+            _snprintf_s(name, ncap, _TRUNCATE, "Steelbound_%04u-%02u-%02u_%02u-%02u-%02u_Menue%s.%s", lt.wYear,
+                        lt.wMonth, lt.wDay, lt.wHour, lt.wMinute, lt.wSecond, sfx, ext);
+        }
+        _snprintf_s(path8, sizeof path8, _TRUNCATE, "%s\\%s", dir, name);
+        ph_widen(path8, wpath, wcap);
+        if (GetFileAttributesW(wpath) == INVALID_FILE_ATTRIBUTES) { break; }
+    }
+}
+
+int sb_photo_new_file(const char *ext, char *name, size_t ncap, wchar_t *wpath, int wcap)
+{
+    char dir[600];
+    if (!ext || !name || !wpath || ncap < 2u || wcap < 2) { return 0; }
+    ph_new_path(ext, dir, sizeof dir, name, ncap, wpath, wcap);
+    return wpath[0] != 0;
+}
+
+void sb_photo_frame_box(unsigned w, unsigned h, unsigned *bx, unsigned *by, unsigned *bw, unsigned *bh)
+{
+    if (ph_crop_now()) { ph_box43(w, h, bx, by, bw, bh); }
+    else { *bx = 0; *by = 0; *bw = w; *bh = h; }
+}
+
 /* Kleinere Groesse als Rueckfall (8K -> 4K -> Fenster, xN -> xN/2). 0 = keine. */
 static int ph_size_smaller(int size)
 {
@@ -1373,21 +1415,20 @@ static int ph_capture(ID3D11Resource *still)
 {
     unsigned W, H, TW, TH, ty, tx;
     unsigned sf = 1, IW, IH; /* W249: Kantenglaettung (intern sf-fach, IW x IH) */
-    int cockpit, direct, ok = 0, inm, size, crop, jpg = g_cfg.photo_jpg ? 1 : 0, asp = ph_asp_cfg();
+    int cockpit, direct, ok = 0, size, crop, jpg = g_cfg.photo_jpg ? 1 : 0, asp = ph_asp_cfg();
     int fxmode = 0, pass; /* W559: 0 ohne Nachbearbeitung, 1 Standbild wie gezeigt, 2 hochaufgeloest (Gesamtbild) */
     ID3D11Texture2D *fxfull = NULL;
     ID3D11RenderTargetView *fxrtv = NULL;
     float K, KS;
     ph_geo_t g;
-    char dir[600], name[160], path8[800];
-    wchar_t wdir[700], wpath[800];
-    SYSTEMTIME lt;
+    char dir[600], name[160];
+    wchar_t wpath[800];
     ph_enc_t enc;
     BYTE *strip = NULL;
     DXGI_FORMAT fmt;
     long long q0 = rq_qpc(), q1;
     LARGE_INTEGER qf;
-    unsigned ntiles = 0, ncam_tot = 0, mno;
+    unsigned ntiles = 0, ncam_tot = 0;
     sb_ph_rep_t sc_r;
     ph_init_t sc_pi;
     cockpit = !(ph_world() && ph_rec_ok());
@@ -1435,29 +1476,7 @@ static int ph_capture(ID3D11Resource *still)
         return 0;
     }
     /* Datei */
-    sb_photo_dir(dir, sizeof dir);
-    ph_widen(dir, wdir, 700);
-    ph_mkdirs(wdir);
-    GetLocalTime(&lt);
-    mno = ph_mission_no(&inm);
-    {
-        int k;
-        for (k = 1; k < 100; k++) {
-            char sfx[8];
-            sfx[0] = 0;
-            if (k > 1) { _snprintf_s(sfx, sizeof sfx, _TRUNCATE, "_%d", k); }
-            if (inm) {
-                _snprintf_s(name, sizeof name, _TRUNCATE, "Steelbound_%04u-%02u-%02u_%02u-%02u-%02u_M%02u%s.%s", lt.wYear,
-                            lt.wMonth, lt.wDay, lt.wHour, lt.wMinute, lt.wSecond, mno, sfx, jpg ? "jpg" : "png");
-            } else {
-                _snprintf_s(name, sizeof name, _TRUNCATE, "Steelbound_%04u-%02u-%02u_%02u-%02u-%02u_Menue%s.%s", lt.wYear,
-                            lt.wMonth, lt.wDay, lt.wHour, lt.wMinute, lt.wSecond, sfx, jpg ? "jpg" : "png");
-            }
-            _snprintf_s(path8, sizeof path8, _TRUNCATE, "%s\\%s", dir, name);
-            ph_widen(path8, wpath, 800);
-            if (GetFileAttributesW(wpath) == INVALID_FILE_ATTRIBUTES) { break; }
-        }
-    }
+    ph_new_path(jpg ? "jpg" : "png", dir, sizeof dir, name, sizeof name, wpath, 800);
     if (direct) { TW = W; TH = H; } else { TW = IW < PH_TW ? IW : PH_TW; TH = IH < PH_TH ? IH : PH_TH; } /* intern */
     strip = (BYTE *)malloc((size_t)W * 3u * (size_t)(TH / sf));
     if (!strip) {

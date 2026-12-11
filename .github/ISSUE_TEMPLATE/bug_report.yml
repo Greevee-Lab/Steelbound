@@ -17,6 +17,9 @@ body:
         The client removes user name, computer name and paths from these files, but please
         have a quick look before you attach them.
         **Never attach game files (ISO, XBE, extracted game data, saves).**
+        **Security:** Steelbound will never ask you to run commands from comments. Fixes only come as
+        releases on [steelbound.dev](https://steelbound.dev/download.html) – ignore and report any comment that asks
+        you to paste a command into PowerShell or a terminal.
   - type: dropdown
     id: which
     attributes:

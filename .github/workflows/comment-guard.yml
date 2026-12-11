@@ -1,0 +1,76 @@
+# Comment guard: hides issue/comment text that tells readers to run download-and-execute commands
+# (e.g. "iex (irm ...)", "powershell -enc ...", "curl ... | bash"), labels the issue and posts a short warning.
+# Security notes:
+# - Runs only on issue/comment events, never checks out code, never runs repository scripts.
+# - The comment text is read inside JavaScript from the event payload; it is never interpolated into a shell.
+# - Token: the default GITHUB_TOKEN with the minimum permissions below.
+# - actions/github-script is pinned to a full commit SHA (v7).
+name: Comment guard
+
+on:
+  issues:
+    types: [opened, edited]
+  issue_comment:
+    types: [created, edited]
+
+permissions:
+  issues: write
+  contents: read
+
+concurrency:
+  group: comment-guard-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Scan for download-and-execute instructions
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const isComment = context.eventName === 'issue_comment';
+            const item = isComment ? context.payload.comment : context.payload.issue;
+            const body = String((item && item.body) || '');
+            const author = (item && item.user && item.user.login) || '';
+            const assoc = (item && item.author_association) || '';
+            // Maintainer posts are not scanned (they may quote the pattern in warnings).
+            if (['OWNER', 'MEMBER', 'COLLABORATOR'].includes(assoc)) return;
+
+            const text = body.replace(/​|‌|‍|﻿/g, '');
+            const rules = [
+              ['powershell-iex', /\b(iex|invoke-expression)\b[\s\S]{0,80}\b(irm|iwr|invoke-restmethod|invoke-webrequest|downloadstring|net\.webclient)\b/i],
+              ['powershell-iex-rev', /\b(irm|iwr|invoke-restmethod|invoke-webrequest)\b[\s\S]{0,120}\|\s*(iex|invoke-expression)\b/i],
+              ['powershell-encoded', /\bpowershell(\.exe)?\b[^\n]{0,60}\s-(e|en|enc|encodedcommand)\s+[A-Za-z0-9+\/=]{20,}/i],
+              ['shell-pipe', /\b(curl|wget)\b[^\n]{0,200}\|\s*(sudo\s+)?(ba|z)?sh\b/i],
+              ['mshta-rundll', /\b(mshta|rundll32|regsvr32)\b[^\n]{0,40}(https?:|\\\\)/i],
+              ['obfuscated-format', /\(\s*["'][^"']*\{0\}[^"']*["']\s*-f\s*["']/i],
+              ['certutil-download', /\bcertutil\b[^\n]{0,40}-urlcache/i],
+            ];
+            const hits = rules.filter(([, re]) => re.test(text)).map(([name]) => name);
+            if (hits.length === 0) return;
+
+            core.warning(`Comment guard: ${hits.join(', ')} by ${author} on #${context.payload.issue.number}`);
+
+            if (isComment) {
+              await github.graphql(
+                'mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: SPAM}) { minimizedComment { isMinimized } } }',
+                { id: item.node_id });
+            }
+            const label = 'security: suspicious comment';
+            const already = (context.payload.issue.labels || []).some(l => l.name === label);
+            if (already) return; // warned once per issue; further posts are only hidden
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner, repo: context.repo.repo,
+              issue_number: context.payload.issue.number, labels: [label],
+            });
+            await github.rest.issues.createComment({
+              owner: context.repo.owner, repo: context.repo.repo,
+              issue_number: context.payload.issue.number,
+              body: [
+                '**Security notice:** a post in this issue asked readers to run a command that downloads and executes code from the internet. It has been hidden automatically.',
+                '',
+                'Steelbound will never ask you to run commands from comments. Fixes only come as releases on [steelbound.dev](https://steelbound.dev/download.html). If you already ran such a command, disconnect from the internet, run a full antivirus scan and change your passwords from another device.',
+              ].join('\n'),
+            });

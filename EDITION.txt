@@ -1,14 +1,15 @@
 Steel Battalion - Game Preservation Project
 Edition: community
-Stand: 2026-12-11 (Commit 44ec45f4+lokal)
+Stand: 2026-12-11 (Commit 54e17c75+lokal)
 
 Dateien (sha256):
 cbebac7504a5349af3f1880c28416100f3608b8c1f82814f8378f8c46c01edf9  .github/DISCUSSION_TEMPLATE/general.yml
 02ef4ceacf69cd6473cc49c12cd99f0ab0cab1d4e225bacdddf70d0006f16547  .github/FUNDING.yml
-80e983479cd0f1ed9dd7aaf8cad6b712de6943a0084e62e0f58cf16ff9fabb2e  .github/ISSUE_TEMPLATE/bug_report.yml
+037d993b35823abff95e3888b3040b04d6c02dc5db4ea577dc8614caea7be3f5  .github/ISSUE_TEMPLATE/bug_report.yml
 3dac35791b1b3742f2f1438be9009a8fef0bcafacc86f2efd84a6d8806b12c1a  .github/ISSUE_TEMPLATE/config.yml
 4c8a4480bbe0b1463a9239bd3c4e16b634306a9ae2a883aa003ef8a1654e61bf  .github/ISSUE_TEMPLATE/idea.yml
 88843e80c524897282e3b2ae5b16e2effe11f23cc1098678b67e75f1ebd5c984  .github/workflows/build.yml
+3af90430db7ee615626ccae2946be658456b21e609f680585afe25ba25c3c54f  .github/workflows/comment-guard.yml
 a0865eaba4fc9b2298fb7a11449e00888673691cd9b53beaee4aeee211a3fa43  .github/workflows/game-label.yml
 09c8d7e510d514cce4415609d16fd1e41021d25ca49b346e4a3a2c736e174cf1  CODE_SIGNING.md
 b09d4b1a4f8a1193bdca0de65bff4b75acb20236a7d0c88e4fb2cb455cc5360b  CONTRIBUTING.md

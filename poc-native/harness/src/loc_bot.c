@@ -45,6 +45,7 @@
 typedef uint32_t u32;
 
 #include "loc_lshook.h" /* W887: Entnahme-Haken @0x4E920 (loc_ls_hooked) */
+#include "loc_campext.h" /* W958: lce_capture_filter, lbr_vt_faction */
 
 /* ---- LoC 1.0 (Dekompilat w245_decall.txt, LOC_BOT.md) ---- */
 #define LB_VA_FICHE 0x5C616u   /* call 0x4FA80 */
@@ -54,6 +55,12 @@ typedef uint32_t u32;
 #define LB_FN_FICHE 0x4FA80u
 #define LB_FN_MASK 0x50E10u
 #define LB_FN_OCC 0x4F5A0u     /* Platz belegt (Adresse in PEERS+0, 36 B != 0) */
+/* W958 Nachtrag 2: Beuteliste der Kampagne am Missionsende (FUN_000F3010, nur Modus 0); Aufrufe in FUN_000F3C00 und
+ * FUN_00127570. Danach entfernt lb_capture_call die Eintraege von Bot-Plaetzen (lce_capture_filter). */
+#define LB_VA_CAP1 0xF3C16u    /* call 0xF3010 */
+#define LB_VA_CAP2 0x12758Eu   /* call 0xF3010 */
+#define LB_FN_CAP 0xF3010u
+#define LB_CAP_PTR 0x278BB0u   /* *: Missionsende-Block, +0x620 Beuteliste (300 x 8 B), +0xF80 Zaehler */
 #define LB_FN_CONN 0x4F7F0u    /* Platz verbunden ([[0x3116AC]+16i] Bit 0) */
 #define LB_MASK 0x306830u      /* Teilnehmermaske der Mission */
 #define LB_NPL 0x3071A0u       /* Spielerzahl (hoechster Platz + 1) */
@@ -284,6 +291,7 @@ static struct {
         int ph, relby, first_side, side[10], in[10], dead[10], hp0[10], hpc[10];
         u32 t0, rel, first, fire[2], alive_t[2]; double rdist;
     } duel;
+    int test_left_set; /* W958 TEST loc_test_mission_s: Restzeit dieser Mission schon gekuerzt */
 } s_lb;
 static loc_bot_radio_fn s_radio; /* W731: Funk-Schnittstelle (F2) */
 
@@ -814,6 +822,10 @@ static void lb_choose(lb_bot_t *b, int idx, int conquest, int player_vt)
         if (s_map.vt[t].hp > 6500.0) continue; /* Festungen (12000/15000 LP) nur als Einzel-VT */
         allow |= (uint64_t)1 << t;
     }
+    /* W958 (Nutzer): Kampagne - nur VTs der Fraktion der eigenen Seite (Liste des Hosts, alle Clients gleich; im Live-Free-
+     * Labor mit fac_lab ebenso). Laborliste loc_bots_vt gilt in der Kampagne nicht (Nachtrag 3). */
+    if (b->fac >= 0) allow = lce_vt_mask_faction(allow, s_map.n_vts < 35 ? s_map.n_vts : 35, b->fac + 1);
+    if (b->fac >= 0 || loc_rule_fac_session() == LBR_FS_CAMPAIGN) list = NULL;
     if (gensel) { /* W668: nur VTs der gewaehlten Generation (sonst wie zufaellig) */
         uint64_t g = 0;
         for (t = 0; t < s_map.n_vts && t < 35; t++)
@@ -839,12 +851,14 @@ static void lb_choose(lb_bot_t *b, int idx, int conquest, int player_vt)
         }
         if (want >= 0 && want < s_map.n_vts && s_map.vt[want].hp > 0.0) vt = want;
     }
-    if (vt < 0 && b->vtsel == LBR_VT_SINGLE && b->vtype >= 0 && b->vtype < s_map.n_vts && s_map.vt[b->vtype].hp > 0.0)
-        vt = b->vtype; /* W705: Einzel-VT der Liste (vom Host gewaehlt, gilt in jedem Modus) */
-    if (vt < 0) {
+    if (vt < 0 && b->vtsel == LBR_VT_SINGLE && b->vtype >= 0 && b->vtype < s_map.n_vts && s_map.vt[b->vtype].hp > 0.0 &&
+        (b->fac < 0 || lbr_vt_faction(b->vtype) == b->fac + 1))
+        vt = b->vtype; /* W705: Einzel-VT der Liste (vom Host gewaehlt, gilt in jedem Modus; W958 Kampagne: der Seitenfraktion) */
+    if (vt < 0 && (allow || b->fac < 0)) { /* ohne Kampagne unveraendert */
         int at = k_rot[(idx + (int)(b->seed % 3u)) % (int)(sizeof k_rot / sizeof k_rot[0])];
         vt = bot_pick_vt_mask(at, &s_map, pr, b->seed, b->slot, allow);
     }
+    if (vt < 0 && b->fac >= 0) vt = lce_gen1_vt(b->fac + 1); /* W958: Gen 1 der Seite */
     if (vt < 0) vt = 5;
     b->vt = vt;
     b->arche = s_map.vcaps[vt].archetype;
@@ -1075,16 +1089,23 @@ static int lb_prepare(void)
     s_lb.n = n;
     if (nfac) { /* W863: Fraktion je Seite (Log fuer den Vergleich Host <-> Mitspieler) */
         static const char *const k_fac[3] = {"HSD", "PRF", "RB"};
-        char sig[128];
-        int k = 0;
+        char sig[320];
+        int k = 0, bad = 0;
         sig[0] = 0;
-        for (i = 0; i < n && k < (int)sizeof sig - 12; i++)
-            if (s_lb.b[i].fac >= 0)
-                k += _snprintf_s(sig + k, sizeof sig - (size_t)k, _TRUNCATE, " %d:%s", s_lb.b[i].slot, k_fac[s_lb.b[i].fac]);
-        HLOG_I("LOCBOT-FAC: Fraktion je Seite (Kampagne) - Seite des Hosts %s, Gegenseite %s; Bots Platz:Fraktion%s",
+        for (i = 0; i < n; i++) {
+            const lb_bot_t *b = &s_lb.b[i];
+            int vf = lbr_vt_faction(b->vt); /* W958: Fraktion des geflogenen VT (Shop-Katalog) */
+            if (b->fac < 0) continue;
+            if (vf != b->fac + 1) bad++;
+            if (k < (int)sizeof sig - 24)
+                k += _snprintf_s(sig + k, sizeof sig - (size_t)k, _TRUNCATE, " %d:%s/VT%d %s%s", b->slot, k_fac[b->fac], b->vt,
+                                 vf >= 1 && vf <= 3 ? k_fac[vf - 1] : "-", vf != b->fac + 1 ? "(!)" : "");
+        }
+        HLOG_I("LOCBOT-FAC: Fraktion je Seite (Kampagne) - Seite des Hosts %s, Gegenseite %s; Bots Platz:Fraktion/VT "
+               "VT-Fraktion%s; VTs %s",
                lbr_game_faction(&ros, LBR_SIDE_ALLY, camp) >= 0 ? k_fac[lbr_game_faction(&ros, LBR_SIDE_ALLY, camp)] : "-",
                lbr_game_faction(&ros, LBR_SIDE_ENEMY, camp) >= 0 ? k_fac[lbr_game_faction(&ros, LBR_SIDE_ENEMY, camp)] : "-",
-               sig);
+               sig, bad ? "NICHT fraktionsrein" : "fraktionsrein");
     } else if (ros.fac[0] || ros.fac[1]) {
         HLOG_I("LOCBOT-FAC: Liste mit Fraktion je Seite, aber keine Kampagnen-Sitzung - Bots wie der Host");
     }
@@ -4166,6 +4187,17 @@ uint32_t __cdecl loc_bot_take(uint32_t i, uint32_t pout)
             return 0;
         }
         if (!s_lb.map_ok && !s_lb.trk_have) lb_map_init();
+        if (g_cfg.loc_test_mission_s > 0 && !s_lb.test_left_set) {
+            /* TEST (W958, nur Beleglaeufe, alle Clients mit derselben Einstellung): Restzeit der Mission einmal auf
+             * loc_test_mission_s kuerzen (20 Ticks/s, [0x30700C]) - Zeitende (Code 6) statt 60 min. Schreibt im Entnahmeweg
+             * des Lockstep-Rahmens k, also auf jedem Client an derselben Stelle. */
+            u32 want = (u32)g_cfg.loc_test_mission_s * 20u, left = rd32(LB_LEFT);
+            if (left > want) {
+                *(volatile u32 *)(uintptr_t)LB_LEFT = want;
+                HLOG_W("LOCBOT: TEST loc_test_mission_s - Restzeit %u -> %u Ticks (Rahmen %u)", left, want, k);
+            }
+            if (left) s_lb.test_left_set = 1; /* Uhr laeuft (vorher 0 = noch nicht gesetzt) */
+        }
         lb_track(tick);
         loc_gnd_tick(tick); /* W854 DIAG/TEST (loc_gnd_diag, loc_gnd_test), Standard aus */
         if (s_lb.map_ok) lb_comm_tick(k); /* W731: Befehle der Menschen (einmal je Tick, vor dem ersten bot_think) */
@@ -4695,6 +4727,57 @@ static int lb_put(u32 va, const uint8_t *expect, void *target)
     return 1;
 }
 
+/* W958 Nachtrag 2 (Nutzer): in der Kampagne ist nur die VT eines Menschen erbeutbar. Nach dem Aufbau der Beuteliste
+ * (FUN_000F3010) werden die Eintraege der Bot-Plaetze der letzten Mission entfernt, bevor Anzeige (Debriefing) und
+ * VtCapture sie lesen. Nach dem Missionsende, ausserhalb des Lockstep; jeder Client baut nur seine eigene Beute, die
+ * Bot-Plaetze kommen aus derselben Liste des Hosts (s_lb bleibt bis zum naechsten Missionsstart). */
+#define LB_CAP_BITS 0x5C59ECu  /* Beute-Bits: u32 je (eigener Platz * 0xAE8 + Platz * 4), Bit 31 - j = VT j (FUN_000F3010) */
+#define LB_CAP_CNT 0x5C594Cu   /* Zahl der VTs je Platz (+ Platz * 0xAE8), FUN_000F3010 */
+static void __cdecl lb_capture_call(void)
+{
+    u32 mask, cb;
+    int k, rm = 0, before = 0, slots[LB_MAXB], ns = 0, camp = loc_rule_fac_session() == LBR_FS_CAMPAIGN;
+    char sig[160];
+    for (k = 0; k < s_lb.n && k < LB_MAXB; k++) slots[ns++] = s_lb.b[k].slot;
+    mask = lce_bot_slot_mask(slots, ns);
+    if (camp && mask && g_cfg.loc_test_capture_bot) { /* TEST (W958, nur Beleglaeufe): eigene Beute von VT 0 des ersten Bot-Platzes */
+        int me = (int)rd32(LB_ME), s;
+        for (s = 0; s <= 9 && !((mask >> s) & 1u); s++) {}
+        __try {
+            if (me >= 0 && me <= 9 && s <= 9) {
+                int n = (int)rd32(LB_CAP_CNT + (u32)s * 0xAE8u);
+                *(volatile u32 *)(uintptr_t)(LB_CAP_BITS + (u32)me * 0xAE8u + (u32)s * 4u) |= 0x80000000u;
+                HLOG_W("LOCBOT-CAPTURE: TEST loc_test_capture_bot - Beute-Bit VT 0 von Bot-Platz %d gesetzt (VTs dort %d)", s, n);
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            HLOG_W("LOCBOT-CAPTURE: TEST Beute-Bit nicht setzbar");
+        }
+    }
+    ((void(__cdecl *)(void))(uintptr_t)LB_FN_CAP)();
+    if (!camp || !mask) return; /* Nachtrag 3: nur Kampagne (FUN_000F3010 baut die Liste ohnehin nur dort) */
+    sig[0] = 0;
+    __try {
+        cb = rd32(LB_CAP_PTR);
+        if (cb) {
+            const uint8_t *e = (const uint8_t *)(uintptr_t)(cb + 0x620u);
+            int32_t *cnt = (int32_t *)(uintptr_t)(cb + 0xF80u);
+            int j, o = 0;
+            for (j = 0; j < LCE_CAP_N && o < (int)sizeof sig - 16; j++, e += 8)
+                if (e[0] & 1u)
+                    o += _snprintf_s(sig + o, sizeof sig - (size_t)o, _TRUNCATE, " %u:VT%u%s", e[1], *(const uint16_t *)(e + 2),
+                                     e[1] < 10u && (mask >> e[1] & 1u) ? "(Bot)" : "");
+            before = *cnt;
+            rm = lce_capture_filter((uint8_t *)(uintptr_t)(cb + 0x620u), LCE_CAP_N, mask, cnt);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        HLOG_W("LOCBOT-CAPTURE: Beuteliste nicht lesbar - unveraendert");
+        return;
+    }
+    if (rm || before)
+        HLOG_I("LOCBOT-CAPTURE: Beuteliste %d Eintraege (Platz:VT%s), %d von Bot-Plaetzen entfernt (Bot-Maske %03X) - nur VTs "
+               "von Menschen erbeutbar", before, sig, rm, mask);
+}
+
 void loc_bot_install(void)
 {
     static const uint8_t k_fiche[5] = {0xE8, 0x65, 0x34, 0xFF, 0xFF}; /* call 0x4FA80 */
@@ -4711,6 +4794,16 @@ void loc_bot_install(void)
     lb_put(LB_VA_MASK, k_mask, (void *)lb_mask_call);
     lb_put(LB_VA_OCC1, k_occ1, (void *)lb_occ_call);
     lb_put(LB_VA_OCC2, k_occ2, (void *)lb_occ_call);
+    { /* W958 Nachtrag 2: Beute nur von Menschen (beide Aufrufe von FUN_000F3010, Bytevergleich) */
+        static const uint8_t k_cap1[5] = {0xE8, 0xF5, 0xF3, 0xFF, 0xFF}; /* call 0xF3010 @0xF3C16 */
+        static const uint8_t k_cap2[5] = {0xE8, 0x7D, 0xBA, 0xFC, 0xFF}; /* call 0xF3010 @0x12758E */
+        if (!memcmp((const void *)(uintptr_t)LB_VA_CAP1, k_cap1, 5) && !memcmp((const void *)(uintptr_t)LB_VA_CAP2, k_cap2, 5)) {
+            lb_put(LB_VA_CAP1, k_cap1, (void *)lb_capture_call);
+            lb_put(LB_VA_CAP2, k_cap2, (void *)lb_capture_call);
+        } else {
+            HLOG_W("LOCBYTES LOCBOT-CAPTURE @0x%X/0x%X: Byte-Mismatch - Beutefilter aus", LB_VA_CAP1, LB_VA_CAP2);
+        }
+    }
     s_inst = 1;
     lbl_set_rule_source(lb_rule); /* W803: Anzeige der Presets mit den festen Waffen (Overlay) */
     HLOG_I("LOCBOT: Bots bereit (KI %08X, Missionsstart @0x%X/@0x%X, Conquest @0x%X/@0x%X) - Gegner %d, Verbuendete %d, "

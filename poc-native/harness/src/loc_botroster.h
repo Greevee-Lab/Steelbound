@@ -117,6 +117,10 @@ enum { LBR_FS_OFF = 0, LBR_FS_CAMPAIGN = 1, LBR_FS_LIVEFREE = 2 };
 int lbr_set_factions(lbr_roster *r, int ally, int enemy);
 int lbr_set_factions_lab(lbr_roster *r, int ally, int enemy);
 int lbr_game_faction(const lbr_roster *r, int side, int sess);
+/* W958: Fraktion eines VT-Typs wie der Shop-Katalog der Kampagne (sbcampaign sql/fork/base_0100_data.sql, Tabelle shop
+ * "type"/faction; Namen wie LOC_BOTS_VT_WAFFEN_DATEN.md): 1 HSD, 2 PRF, 3 RB; 0 = keiner Seite (Jaralaccs 16/17/18/28,
+ * "Dammy" 4, ohne Namen 32+, ungueltig). Bot-Plan des Servers waehlt nur VTs der Seitenfraktion (bot_plan.rs candidates). */
+int lbr_vt_faction(int vt);
 int lbr_parse_text(const char *s, lbr_roster *r, uint32_t seed);
 int lbr_build_text(const lbr_roster *r, char *out, int cap);
 

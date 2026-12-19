@@ -1,12 +1,20 @@
 /* loc_campbots.h - W824 KAMP-K31: Bot-Plan vom Kampagnenserver auf die Bot-Liste des Hosts anwenden (Lobby).
- * Schalter [game] loc_camp_bots ("" = aus, sonst "<Seite des Hosts><Gegenseite>", 1 HSD / 2 PRF / 3 RB, z. B. "12").
+ * Paarung: W958 in Kampagnen-Sitzungen aus dem Spiel (Sitzungsattribute, loc_campbots_pairing); Labor-Override [game]
+ * loc_camp_bots ("" = aus, sonst "<Seite des Hosts><Gegenseite>", 1 HSD / 2 PRF / 3 RB, z. B. "12"; gesetzt = gewinnt).
  * Aufruf aus dem Regelkanal-Thread (loc_rulenet.c), nur ausserhalb der Mission. Doku docs/loc/LOC_CAMPAIGN.md "W824". */
 #pragma once
 #include <stdint.h>
 #include "loc_campext.h"
 
-/* host = eigene Rolle Host, lobby = Lobby einer Bot-Sitzung (System Link oder, seit W836, Xbox Live; nicht in der Mission), account = eigenes steelnet-Konto (0 = keins). */
-void loc_campbots_tick(int host, int lobby, uint32_t account, uint32_t now);
+/* host = eigene Rolle Host, lobby = Lobby einer Bot-Sitzung (System Link oder, seit W836, Xbox Live; nicht in der Mission),
+ * camp = Kampagnen-Sitzung (LBR_SESS_CAMPAIGN), account = eigenes steelnet-Konto (0 = keins).
+ * W958: Plan-Anfrage in jeder Kampagnen-Sitzung mit der Paarung aus dem Spiel (loc_campbots_pairing); Free Play/System
+ * Link nur mit dem Labor-Schalter loc_camp_bots. */
+void loc_campbots_tick(int host, int lobby, int camp, uint32_t account, uint32_t now);
+/* W958: Paarung je Seite fuer Plan und Auffuellen (Regelkanal-Thread): 1 = bekannt, *ally/*enemy 1 HSD, 2 PRF, 3 RB
+ * (Seite des Hosts / Gegenseite). Quelle: loc_camp_bots gesetzt = Labor-Override (gewinnt), sonst bei camp die
+ * Sitzungsattribute des Spiels (lce_pair_from_game), sonst keine. Grund ohne Paarung einmal je Wechsel im Log. */
+int loc_campbots_pairing(int camp, int *ally, int *enemy);
 /* Missionsende bzw. Lobby verlassen: Plan vergessen (jedes Gefecht bekommt einen eigenen Plan). */
 void loc_campbots_reset(void);
 /* K32: Missionsstart (Regelkanal-Thread): angewandten Plan fuer diese Mission merken. */

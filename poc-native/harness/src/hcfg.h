@@ -41,6 +41,8 @@ typedef struct {
     char loc_route_sim[256];    /* W395 TEST: je Weg Verzoegerung/Ausfall (loctun_cfg.route_sim), leer = aus */
     int loc_transport_open_hold; /* W409: ms, OPEN eines Mitspielers halten, solange das eigene Spiel TCP 1000 nicht annimmt (0 = sofort S_FIN) */
     int loc_transport_open_hold_start; /* W869: ms, Obergrenze des Haltens, solange das eigene Spiel nachweislich noch startet (<= open_hold = aus, max 10000) */
+    int loc_test_capture_bot;   /* W958 TEST: 1 = am Missionsende eigene Beute VT 0 des ersten Bot-Platzes setzen (Kampagne, Beleg des Beutefilters), Standard 0 */
+    int loc_test_mission_s;     /* W958 TEST: Sekunden, Restzeit der Mission einmal darauf kuerzen (Zeitende Code 6; alle Clients gleich einstellen), 0 = aus */
     int loc_test_item_drop;     /* W924 TEST: 1 = Item-Drop-Wurf der Kampagne gelingt immer (FUN_000F2750, nur Testlaeufe), Standard 0 */
     int loc_test_open_refuse;   /* W409 TEST: ms, eigenes Spiel gilt nach jedem OPEN so lange als "lauscht nicht" (0 = aus) */
     int guest_wx;       /* W339 SEC-A3: W^X fuer das Gastabbild: -1 automatisch (LoC 1, SB 0), 0 aus, 1 strikt, 2 Diagnose */
@@ -116,7 +118,7 @@ typedef struct {
     int loc_lobby_cut_mode;   /* W500 TEST: 0 = harter Reset, 1 = still liegenlassen (Dienst merkt nichts) */
     int loc_live;             /* W479 LIVE-LOGON: 1 = LoC im Xbox-Live-Modus (XOnline-HLE, steelnet als Live-Dienst, braucht Treffpunkt + Konto; docs/loc/LOC_LIVE.md), 0 = System Link wie bisher (Standard) */
     int loc_camp;             /* W491 CAMP-CLIENT: 1 = Kampagne im Xbox-Live-Modus anbieten (Standard; Ticket + Steelbound-Zugang, docs/loc/LOC_CAMPAIGN.md), 0 = Campaign bleibt grau */
-    char loc_camp_bots[3];    /* W824 KAMP-K31: "" = aus; "<Seite Host><Gegenseite>" (1 HSD, 2 PRF, 3 RB), z. B. "12": Host fragt in der System-Link-Lobby mit Bots den Bot-Plan beim Kampagnenserver an (Erweiterungskanal), Rueckfall Veteran/Gen 1 */
+    char loc_camp_bots[3];    /* W824 KAMP-K31 Labor: "" = aus; "<Seite Host><Gegenseite>" (1 HSD, 2 PRF, 3 RB), z. B. "12": Host fragt in einer Bot-Sitzung ausserhalb der Kampagne (System Link, Live Free Mission) den Bot-Plan an; W958: in der Kampagne ignoriert (Paarung aus dem Spiel) */
     char loc_camp_id[33];     /* W491: "" bzw. "season" = Produktivsaison steelbound-s1 (47100), "test" = Testkampagne steelbound-test (47103) */
     char loc_camp_host[128];  /* W491: Zugang (Hostname), "" = Treffpunkt-Host (relay.steelbound.dev) */
     int loc_camp_port;        /* W491: Zugangsport, 0 = nach Kampagne */

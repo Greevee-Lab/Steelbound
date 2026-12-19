@@ -4892,6 +4892,7 @@ static void w736_clamp_tests(void)
 #include "w864_online_bots_tests.h" /* W864 LOC-ONLINE-BOTS: Host-Bots in Xbox Live Free Play, Kampagne gesperrt */
 #include "w851_lobby_tests.h" /* W851 KAMP-LOBBY: Bots ab Lobby-Oeffnung, 4 gegen 4, BEGIN N je Seite */
 #include "w863_fraktion_tests.h" /* W863 KAMP-FRAKTION-CLIENT: Plan v2, Fraktion je Seite in der Bot-Liste */
+#include "w958_campbots_tests.h" /* W958 HOTFIX-CAMPBOTS: Paarung aus dem Spiel, fraktionsreine Bots in der Kampagne */
 #include "w860_netmenu_tests.h" /* W860 ISSUE-260: CONNECTION TYPE nur mit passendem Netzweg */
 #include "w947_widget_net_tests.h" /* W947 LOBBY-WIDGET-MODE (#273): Widget nur mit Lobbys des Netzwegs */
 
@@ -5008,6 +5009,7 @@ static void w420_rule_tests(void)
     w836_k30_tests(); /* W836 KAMP-K30 */
     w851_tests();     /* W851 KAMP-LOBBY */
     w863_tests();     /* W863 KAMP-FRAKTION-CLIENT */
+    w958_tests();     /* W958 HOTFIX-CAMPBOTS */
     w864_tests();     /* W864 LOC-ONLINE-BOTS */
     /* Spielstelle als Modell: Regel aus = Original (Pause 0 nach Nachladen), Regel an = nie schneller als Dauerfeuer */
     {

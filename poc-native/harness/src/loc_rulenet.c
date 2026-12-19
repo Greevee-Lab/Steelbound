@@ -335,8 +335,11 @@ static void lrn_camp_leave(void)
 static void lrn_fill(int fm, int camp, int *on, int *hint)
 {
     lbr_roster r;
-    int a = 0, e = 0, br = 0, ch, set = 0;
-    if (camp && loc_campbots_nobots()) { /* W923: der Kampagnenserver sagt "keine Bots" (Admin-Seite) - nicht auffuellen */
+    int a = 0, e = 0, br = 0, ch, set = 0, pa = 0, pe = 0;
+    /* W958 (Nutzer): in der Kampagne fliegt jeder Bot einen VT der Fraktion seiner Seite - auch vor dem Plan. Ohne
+     * Paarung (Grund im Log, loc_campbots_pairing) ist die Fraktion einer Seite unbekannt: dann nicht auffuellen. */
+    int nopair = camp && fm > 0 && !loc_campbots_pairing(camp, &pa, &pe);
+    if (camp && (loc_campbots_nobots() || nopair)) { /* W923: der Kampagnenserver sagt "keine Bots" (Admin-Seite) - nicht auffuellen */
         int was = 0;
         EnterCriticalSection(&s_cs);
         if (!s_mission && s_bot_local.n > 0) {
@@ -346,7 +349,9 @@ static void lrn_fill(int fm, int camp, int *on, int *hint)
         }
         LeaveCriticalSection(&s_cs);
         *on = 1;
-        if (was) HLOG_I("LOCBOTS: Kampagne ohne Bot-Auffuellung - %d Bots aus der Liste genommen, kein Auffuellen", was);
+        if (was)
+            HLOG_I("LOCBOTS: Kampagne ohne Bot-Auffuellung (%s) - %d Bots aus der Liste genommen, kein Auffuellen",
+                   nopair ? "keine Paarung" : "Kampagnenserver", was);
         return;
     }
     if (fm <= 0) { /* W864: Kampagne ohne Auffuellen (loc_bots_fill=0): Liste beginnt trotzdem leer - nie die eigene Liste */
@@ -375,6 +380,10 @@ static void lrn_fill(int fm, int camp, int *on, int *hint)
     r = s_bot_local;
     if (!*on) lbr_clear(&r, r.seed);
     ch = lbr_camp_fill(&r, a, e, fm);
+    if (ch >= 0 && camp) { /* W958: Fraktion je Seite + Einzel-VT Gen 1 der Seitenfraktion (Plan-Eintraege bleiben) */
+        int fx = lce_fill_factions(&r, pa, pe);
+        ch = fx < 0 ? -1 : ch + fx;
+    }
     { /* DIAG W863 (Labor, Kampagnen-Ersatz nur in Live Free Mission): Fraktion je Seite wie ein Plan v2, mit Labor-Kennung
        * in der Liste - ob sie gilt, entscheidet jeder Client allein aus der Liste (lbr_game_faction), nicht aus dem Schalter */
         int fa, fe;
@@ -608,8 +617,8 @@ static DWORD WINAPI lrn_thread(LPVOID unused)
                     bot_need_hint = 0;
                 }
                 /* W824 KAMP-K31: Host in der Lobby einer Bot-Sitzung (W836: System Link oder Xbox Live) - Bot-Plan anfragen/
-                 * anwenden (ohne Schalter ohne Wirkung) */
-                loc_campbots_tick(role == LRU_ROLE_HOST, sl != 0, (n && n->tun) ? loctun_account(n->tun) : 0u, now);
+                 * anwenden (W958: Kampagne mit der Paarung aus dem Spiel, sonst nur mit Labor-Schalter loc_camp_bots) */
+                loc_campbots_tick(role == LRU_ROLE_HOST, sl != 0, camp, (n && n->tun) ? loctun_account(n->tun) : 0u, now);
                 if (role == LRU_ROLE_JOIN && br.n > 0) { /* W689: Anzeige aus eigener Sicht (Log bei Aenderung) */
                     int vf = 0, vb = 0, vk;
                     vk = loc_rule_bots_view(&vf, &vb) ? (vf | vb << 1 | h << 2) : -1;

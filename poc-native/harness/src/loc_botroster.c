@@ -153,6 +153,14 @@ int lbr_game_faction(const lbr_roster *r, int side, int sess)
     return r->fac[side] - 1; /* Spiel intern 0 HSD, 1 PRF, 2 RB (FUN_0011FC60 rechnet +1 fuer den Server) */
 }
 
+int lbr_vt_faction(int vt)
+{
+    /* Index = VT-Typ 0..31 (H HSD, P PRF, R RB, - keiner), Quelle: Shop-Katalog sbcampaign base_0100_data.sql (W958) */
+    static const char k[] = "HHHH-PPPHHPPPHPP---HHHHRHRRR-RRP";
+    if (vt < 0 || vt >= (int)(sizeof k - 1)) return 0;
+    return k[vt] == 'H' ? 1 : k[vt] == 'P' ? 2 : k[vt] == 'R' ? 3 : 0;
+}
+
 int lbr_valid(const lbr_roster *r)
 {
     int i;

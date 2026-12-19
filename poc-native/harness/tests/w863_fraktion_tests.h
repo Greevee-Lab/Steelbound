@@ -102,6 +102,10 @@ static void w863_plan_tests(void)
     pl2.s[1].faction = LCE_F_NONE;
     CHECK(lce_plan_build_v(&pl2, LCE_VER2, p, sizeof p) == -1 && lce_plan_build_v(&pl, 3, p, sizeof p) == -1,
           "W863: v2 ohne Fraktion bzw. Version 3 nicht baubar");
+    /* W958: der Server-Vektor (ext_tests.rs) traegt auf der PRF-Seite Jaralaccs N (18, keiner Seite) - das echte
+     * candidates() waehlt nur VTs der Seitenfraktion; der Client wendet so einen Plan nicht an (Rueckfall) */
+    CHECK(!lce_apply(&pl, 0x863u, &ros), "W958: Server-Vektor mit Jaralaccs auf der PRF-Seite nicht anwendbar");
+    pl.s[0].vt[1] = 10; /* ab hier Prominence M1 (PRF) */
     /* Uebernahme in die Liste: Seite 0 = Seite des Hosts (core_api/ext.rs), Seite 1 = Gegenseite */
     CHECK(lce_apply(&pl, 0x863u, &ros) && ros.n == 5 && ros.fac[LBR_SIDE_ALLY] == LCE_F_PRF && ros.fac[LBR_SIDE_ENEMY] == LCE_F_HSD &&
               lbr_valid(&ros),
@@ -116,7 +120,9 @@ static void w863_plan_tests(void)
               lbr_hash(&ros1) != lbr_hash(&ros) && !lbr_equal(&ros1, &ros),
           "W863: Plan v1 -> keine Fraktion (bisheriges Verhalten); Fraktion aendert Pruefsumme und Vergleich");
     lce_fallback(&q, &pl2);
-    CHECK(lce_apply(&pl2, 1u, &ros1) && !ros1.fac[0] && !ros1.fac[1], "W863: Rueckfall Veteran/Gen 1 ohne Fraktion (wie bisher)");
+    CHECK(lce_apply(&pl2, 1u, &ros1) && ros1.fac[LBR_SIDE_ALLY] == q.s[0].faction && ros1.fac[LBR_SIDE_ENEMY] == q.s[1].faction &&
+              lce_roster_faction_pure(&ros1),
+          "W958: Rueckfall Veteran/Gen 1 traegt die Fraktion der Anfrage (vorher W863 ohne)");
     pl2 = pl;
     pl2.s[1].faction = LCE_F_NONE;
     CHECK(!lce_apply(&pl2, 1u, &ros1), "W863: Plan mit nur einer Fraktion nicht anwendbar");
@@ -162,6 +168,17 @@ static void w863_plan_tests(void)
             if (ver == 2 ? (pl2.s[0].faction != q.s[0].faction || pl2.s[1].faction != q.s[1].faction)
                          : (pl2.s[0].faction || pl2.s[1].faction))
                 ok = 0;
+            { /* W958: v2 nur anwendbar, wenn jeder VT zur Fraktion seiner Seite gehoert */
+                int s2i, v2i, pure = 1;
+                for (s2i = 0; s2i < 2; s2i++)
+                    for (v2i = 0; v2i < pl2.s[s2i].n; v2i++)
+                        if (pl2.s[s2i].faction && lbr_vt_faction(pl2.s[s2i].vt[v2i]) != pl2.s[s2i].faction) pure = 0;
+                if (!pure) {
+                    if (lce_apply(&pl2, 5u, &ros1)) ok = 0;
+                    if (!ok) printf("  W863 Fuzz: Fall %d (Version %d)\n", it, ver);
+                    continue;
+                }
+            }
             if (!lce_apply(&pl2, 5u, &ros1) || !lbr_valid(&ros1) ||
                 lbr_game_faction(&ros1, LBR_SIDE_ALLY, 1) != (ver == 2 ? (int)q.s[0].faction - 1 : -1) ||
                 lbr_game_faction(&ros1, LBR_SIDE_ENEMY, 1) != (ver == 2 ? (int)q.s[1].faction - 1 : -1))

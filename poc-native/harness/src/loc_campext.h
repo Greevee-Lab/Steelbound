@@ -52,7 +52,8 @@ typedef struct { uint8_t faction, bot_slots, nh; lce_human h[LCE_SIDE_CAP]; } lc
 /* bot_plan_req: Lobby beim Missionsstart; Seite 0 = Seite des Hosts (der Host steht dort mit seinem Konto). */
 typedef struct { uint16_t turn; uint8_t map; lce_side_req s[2]; } lce_plan_req;
 /* faction (W863): Fraktion der Seite aus einer Antwort in Version 2 (LCE_F_HSD..LCE_F_RB, gleich der angefragten);
- * LCE_F_NONE = Antwort in Version 1 bzw. Rueckfall (Bots behalten den Pilotblock des Hosts, Verhalten vor W863). */
+ * LCE_F_NONE = Antwort in Version 1 (Bots behalten den Pilotblock des Hosts, Verhalten vor W863); der Rueckfall traegt
+ * seit W958 die Fraktion der Anfrage. */
 typedef struct { uint8_t faction; uint16_t power; uint8_t n; uint16_t vt[LCE_SIDE_CAP]; } lce_side_plan;
 /* bot_plan_resp; plan_id 0 = Rueckfall (kein Plan vom Server) */
 typedef struct { uint64_t plan_id; uint16_t table_version; lce_side_plan s[2]; } lce_plan;
@@ -90,14 +91,64 @@ int lce_plan_parse_v(const uint8_t *p, int n, int ver, const lce_plan_req *req, 
 /* Gegenstueck (Selbsttest, Fuzz); _v Version 2 verlangt je Seite eine Fraktion 1..3. */
 int lce_plan_build(const lce_plan *pl, uint8_t *out, int cap);
 int lce_plan_build_v(const lce_plan *pl, int ver, uint8_t *out, int cap);
-/* Rueckfall "Veteran, Gen 1 der Seite": Staerke 100, je Bot der Gen-1-VT der Seite, plan_id 0. */
+/* Rueckfall "Veteran, Gen 1 der Seite": Staerke 100, je Bot der Gen-1-VT der Seite, plan_id 0. W958: mit der Fraktion
+ * je Seite aus der Anfrage (Bots zeigen sie auch ohne Server, lce_apply -> lbr_set_factions). */
 void lce_fallback(const lce_plan_req *r, lce_plan *out);
+/* W958 HOTFIX-CAMPBOTS: Paarung (Fraktion je Seite) aus dem Spiel, rein (Selbsttest). Quelle beim Host einer
+ * Kampagnen-Sitzung: Xbox-Live-Sitzungsattribute 1/2 = Fraktion der Spielseite 0/1 (u64 an N+0x6850/N+0x6858,
+ * N = [0x361708]; intern 0 HSD, 1 PRF, 2 RB; "beliebig" = 0x7FFFFFFF_FFFFFFFF bzw. -1), eigene Fraktion own = Pilot+0x3B,
+ * angezeigte shown = Pilot+7, eigene Spielseite host_side = Pilot+0x24 (FUN_000514D0 Fall 9 setzt beim Anlegen Seite 0 =
+ * shown, Seite 1 = Gegner, Pilot+0x24 = 0; FUN_000F4E70 leitet Seite/Anzeige daraus ab).
+ * Ergebnis im Kampagnenprotokoll (1 HSD, 2 PRF, 3 RB): ally = Fraktion der Seite des Hosts (Anfrage Seite 0,
+ * LBR_SIDE_ALLY), enemy = Gegenseite. Gueltig nur: host_side 0/1, beide Attribute 0..2 und verschieden, Attribut der
+ * Host-Seite == shown, und own == shown (oder own 3 = JAR, der fuer die angezeigte Seite kaempft, Fall 9).
+ * Rueckgabe LCE_PAIR_OK bzw. der Grund (ally/enemy dann 0). */
+enum { LCE_PAIR_OK = 0, LCE_PAIR_SIDE = 1, LCE_PAIR_ANY0 = 2, LCE_PAIR_ANY1 = 3, LCE_PAIR_SAME = 4, LCE_PAIR_OWN = 5,
+       LCE_PAIR_READ = 6 };
+int lce_pair_from_game(uint64_t attr0, uint64_t attr1, int own, int shown, int host_side, int *ally, int *enemy);
+/* W958: Quelle der Paarung fuer Plan-Anfrage und Auffuellen des Hosts (rein; loc_campbots_tick/_pairing fuehren sie):
+ * camp = Kampagnen-Sitzung -> immer das Spiel (Nachtrag 3: der Labor-Schalter wird dort ignoriert); sonst lab_set = Labor-
+ * Schalter loc_camp_bots gesetzt -> Labor (Free Play/System Link);
+ * sonst keine (Free Play/System Link ohne Schalter: keine Plan-Anfrage, Verhalten vor W958). */
+enum { LCE_PSRC_NONE = 0, LCE_PSRC_LAB = 1, LCE_PSRC_GAME = 2 };
+int lce_plan_source(int lab_set, int camp);
+const char *lce_pair_name(int why);
+/* W958 (Nutzer): Kampagne - jeder Bot fliegt einen VT der Fraktion seiner Seite, schon vor dem Plan. Bringt die Liste
+ * des Auffuellens (lbr_camp_fill: "Gen 1" ohne Fraktion) auf die Paarung: Fraktion je Seite setzen, jeder Eintrag ohne
+ * Einzel-VT der Seitenfraktion wird "Veteran, Einzel-VT Gen 1 der Seite" (wie lce_fallback, Preset aus Seed + Platz);
+ * Einzel-VTs der Seitenfraktion (Plan) bleiben. Wechselt die Paarung, werden alle Eintraege neu gesetzt. Deterministisch
+ * (nur Liste + Paarung). Ohne Bots bleibt die Liste ohne Fraktion (SBBT traegt sie nur mit Bots). Rueckgabe Zahl der
+ * geaenderten Eintraege (Fraktion zaehlt 1), -1 = ungueltige Paarung/Liste. */
+int lce_fill_factions(lbr_roster *r, int ally, int enemy);
+/* W958: 1 = jeder Bot der Liste fliegt einen Einzel-VT der Fraktion seiner Seite (Liste mit Fraktion je Seite; leere
+ * Liste = 1). */
+int lce_roster_faction_pure(const lbr_roster *r);
+/* W958 Nachtrag 2 (Nutzer): von Bots wird in der Kampagne nichts erbeutet. Beuteliste des Spiels am Missionsende
+ * (FUN_000F3010, nur Kampagne: [[0x278BB0]+0x620], LCE_CAP_N Eintraege zu 8 Byte: +0 Flags Bit 0 belegt / Bit 1 behalten,
+ * +1 Platz des bisherigen Besitzers, +2 u16 VT-Typ, +4 u32 Serie; Zaehler [[0x278BB0]+0xF80]). Anzeige (FUN_00101960,
+ * FUN_00101020) und VtCapture (FUN_001014A0 -> FUN_001010F0 je Platz) lesen nur Eintraege mit Bit 0. Entfernt (8 Byte 0)
+ * jeden belegten Eintrag eines Bot-Platzes (bot_mask Bit i = Platz i war in dieser Mission ein Bot), Zaehler -= entfernte
+ * (nicht unter 0). Menschliche Beute bleibt unveraendert. Rueckgabe Zahl der entfernten Eintraege. */
+#define LCE_CAP_N 300
+int lce_capture_filter(uint8_t *tab, int n, uint32_t bot_mask, int32_t *count);
+/* W958 Nachtrag 3: Maske der Bot-Plaetze (Bit i = Platz i, nur 0..9) aus n Plaetzen der Mission (lb_capture_call). */
+uint32_t lce_bot_slot_mask(const int *slots, int n);
+/* W958 Nachtrag 3: VT-Auswahlmaske einer Kampagnen-Seite (lb_choose): aus allow (Bit t = VT-Typ t, t < ntypes <= 64) nur
+ * die VTs der Fraktion fac (1 HSD, 2 PRF, 3 RB; lbr_vt_faction). fac ausserhalb 1..3 -> allow unveraendert. */
+uint64_t lce_vt_mask_faction(uint64_t allow, int ntypes, int fac);
+/* W958 Nachtrag 3: Plan auf die Liste anwenden, sonst Rueckfall (rein; loc_campbots.c lcb_set fuehrt es aus).
+ * LCE_AP_PLAN = Plan angewandt; LCE_AP_FALLBACK = Plan nicht anwendbar (fremde/JAR-VTs, ungueltig), *fb = Rueckfall der
+ * Anfrage req (lce_fallback, mit Fraktion) und *out dessen Liste - nur mit fb != NULL und einem Server-Plan (plan_id != 0);
+ * LCE_AP_NONE = weder noch (*out unveraendert). */
+enum { LCE_AP_NONE = 0, LCE_AP_PLAN = 1, LCE_AP_FALLBACK = 2 };
+int lce_apply_plan(const lce_plan *pl, const lce_plan_req *req, uint32_t seed, lbr_roster *out, lce_plan *fb);
 /* Gen-1-VT einer Seite: HSD 0 Vitzh, PRF 7 Decider, RB 27 Colt; sonst -1. */
 int lce_gen1_vt(int faction);
 /* Plan -> Bot-Liste des Hosts (SBBT v3): Seite 0 -> LBR_SIDE_ALLY, Seite 1 -> LBR_SIDE_ENEMY; je Bot Einzel-VT
  * (LBR_VT_SINGLE), Preset aus dem Plan (lbl_pick_auto mit Plan-Id/Seed), Stufe + Feinstaerke aus der Staerke. Seed
  * bleibt. W863: Fraktion je Seite (Plan v2) -> lbr_roster.fac[LBR_SIDE_ALLY/ENEMY]; ohne (v1/Rueckfall) bleibt fac 0.
- * Eine Seite mit, die andere ohne Fraktion bzw. zweimal dieselbe ist ungueltig (0). 1 = ok (Liste gueltig). */
+ * Eine Seite mit, die andere ohne Fraktion bzw. zweimal dieselbe ist ungueltig (0). W958: mit Fraktion muss jeder VT
+ * der Seite zu ihr gehoeren (lbr_vt_faction), sonst 0 (Rueckfall). 1 = ok (Liste gueltig). */
 int lce_apply(const lce_plan *pl, uint32_t seed, lbr_roster *out);
 
 int lce_result_valid(const lce_result *r);

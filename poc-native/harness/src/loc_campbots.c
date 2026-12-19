@@ -1,6 +1,7 @@
 /* loc_campbots.c - W824 KAMP-K31: Bot-Plan vom Kampagnenserver auf die Bot-Liste des Hosts anwenden (loc_campbots.h).
  *
- * Ablauf (Host, System Link, Lobby, Schalter loc_camp_bots = "<Seite des Hosts><Gegenseite>", z. B. "12" = HSD gegen PRF):
+ * Ablauf (Host, Lobby einer Kampagnen-Sitzung mit der Paarung aus dem Spiel - W958; Labor: jede Bot-Sitzung mit
+ * loc_camp_bots = "<Seite des Hosts><Gegenseite>", z. B. "12" = HSD gegen PRF):
  *  1. Lobby-Stand (Menschen je Seite mit gewaehltem VT, loc_bot_lobby_vts) + Bot-Plaetze je Seite aus der eigenen Liste
  *     -> bot_plan_req. Aendert sich der Stand, wird neu gefragt, sobald er 1 s ruhig ist (alle Menschen haben gewaehlt).
  *  2. Anfrage ueber den Erweiterungskanal der Kampagnen-Bruecke (loccamp_ext_submit). Antwort -> Plan streng pruefen
@@ -50,6 +51,10 @@ static struct {
     lbr_roster ros;    /* N5: Liste dieses Plans (Vergleich mit der in der Mission angewandten Liste) */
     int have, fallback, mission;
 } C;
+
+/* W958: der Host steht in der Lobby einer Sitzung mit Plan-Quelle (Kampagne bzw. Labor-Schalter) - Zug im Hintergrund
+ * frisch halten (vorher nur mit loc_camp_bots). Nur Regelkanal-Thread. */
+static int s_plan_on;
 
 /* side_counts-Cache (Regelkanal-Thread schreibt, Widget liest unter Sperre) */
 static SRWLOCK s_klock = SRWLOCK_INIT;
@@ -358,14 +363,79 @@ static uint32_t lcb_fnv(const void *p, int n)
     return h | 1u;
 }
 
-/* Seiten aus dem Schalter: "12" -> 1, 2 (HSD/PRF/RB = 1/2/3, verschieden). 0 = aus/ungueltig. */
-static int lcb_sides(int *a, int *b)
+/* Seiten aus dem Labor-Schalter: "12" -> 1, 2 (HSD/PRF/RB = 1/2/3, verschieden). 0 = aus/ungueltig. */
+static int lcb_sides_lab(int *a, int *b)
 {
     const char *s = g_cfg.loc_camp_bots;
     if (!s[0] || !s[1] || s[2]) return 0;
     *a = s[0] - '0';
     *b = s[1] - '0';
     return *a >= LCE_F_HSD && *a <= LCE_F_RB && *b >= LCE_F_HSD && *b <= LCE_F_RB && *a != *b;
+}
+
+/* W958 HOTFIX-CAMPBOTS: Paarung aus dem Spiel (Host einer Kampagnen-Sitzung). Sitzungsattribute 1/2 = Fraktion der
+ * Spielseite 0/1 (u64, N = [0x361708]), eigener Pilot [0x72702C]: +0x3B eigene, +7 angezeigte Fraktion, +0x24 Spielseite.
+ * Nur lesen (SEH); Bewertung rein in lce_pair_from_game (Selbsttest). */
+#define LCB_N_PTR 0x361708u
+#define LCB_N_ATTR0 0x6850u
+#define LCB_N_ATTR1 0x6858u
+#define LCB_PILOT_PTR 0x72702Cu
+static int lcb_pair_game(int *ally, int *enemy)
+{
+    uint64_t a0 = 0, a1 = 0;
+    int own = -1, shown = -1, side = -1, ok = 0;
+    __try {
+        uint32_t n = *(volatile const uint32_t *)(uintptr_t)LCB_N_PTR, p = *(volatile const uint32_t *)(uintptr_t)LCB_PILOT_PTR;
+        if (n && p) {
+            a0 = *(volatile const uint64_t *)(uintptr_t)(n + LCB_N_ATTR0);
+            a1 = *(volatile const uint64_t *)(uintptr_t)(n + LCB_N_ATTR1);
+            own = *(volatile const uint8_t *)(uintptr_t)(p + 0x3Bu);
+            shown = *(volatile const uint8_t *)(uintptr_t)(p + 7u);
+            side = *(volatile const uint8_t *)(uintptr_t)(p + 0x24u);
+            ok = 1;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ok = 0;
+    }
+    *ally = *enemy = 0;
+    if (!ok) return LCE_PAIR_READ;
+    return lce_pair_from_game(a0, a1, own, shown, side, ally, enemy);
+}
+
+/* Paarung fuer Plan und Auffuellen (Regelkanal-Thread). Quelle (lce_plan_source): in einer Kampagnen-Sitzung immer das
+ * Spiel (Nachtrag 3: loc_camp_bots wird dort ignoriert, Log einmal), sonst der Labor-Schalter loc_camp_bots, sonst keine.
+ * Log einmal je Wechsel von Quelle/Ergebnis. */
+static struct { int src, why, a, e; } s_pair = {-1, -1, 0, 0};
+static int s_lab_ignored;
+int loc_campbots_pairing(int camp, int *ally, int *enemy)
+{
+    int a = 0, e = 0, src = lce_plan_source(g_cfg.loc_camp_bots[0] != 0, camp), why;
+    if (camp && g_cfg.loc_camp_bots[0] && !s_lab_ignored) {
+        s_lab_ignored = 1;
+        HLOG_I("LOCCAMPEXT: loc_camp_bots in der Kampagne ignoriert (Labor-Schalter nur Free Play/System Link) - Paarung aus "
+               "dem Spiel");
+    }
+    if (src == LCE_PSRC_LAB) why = lcb_sides_lab(&a, &e) ? LCE_PAIR_OK : LCE_PAIR_SAME;
+    else if (src == LCE_PSRC_GAME) why = lcb_pair_game(&a, &e);
+    else why = LCE_PAIR_SIDE;
+    if (why != LCE_PAIR_OK) a = e = 0;
+    if (src != s_pair.src || why != s_pair.why || a != s_pair.a || e != s_pair.e) {
+        static const char *const k_f[4] = {"-", "HSD", "PRF", "RB"};
+        s_pair.src = src;
+        s_pair.why = why;
+        s_pair.a = a;
+        s_pair.e = e;
+        if (src && why == LCE_PAIR_OK)
+            HLOG_I("LOCCAMPEXT: Paarung aus %s: Seite des Hosts %s (%d), Gegenseite %s (%d)",
+                   src == 1 ? "loc_camp_bots (Labor-Override)" : "dem Spiel (Sitzungsattribute)", k_f[a], a, k_f[e], e);
+        else if (src == 1)
+            HLOG_I("LOCCAMPEXT: loc_camp_bots ungueltig (zwei verschiedene Seiten 1-3, z. B. 12) - kein Bot-Plan");
+        else if (src == 2)
+            HLOG_I("LOCCAMPEXT: keine Paarung aus dem Spiel (%s) - kein Bot-Plan, kein Auffuellen", lce_pair_name(why));
+    }
+    if (ally) *ally = a;
+    if (enemy) *enemy = e;
+    return why == LCE_PAIR_OK;
 }
 
 /* Grund, warum kein Plan angefragt wird (Log einmal je Wechsel) */
@@ -378,13 +448,9 @@ static void lcb_why(const char *why)
 }
 
 /* Lobby -> Anfrage. 0 = kein gueltiger Stand (nicht frisch, keine Bots, Regeln verletzt). */
-static int lcb_build(lce_plan_req *r, const lbr_roster *ros, uint32_t account, int *mission)
+static int lcb_build(lce_plan_req *r, const lbr_roster *ros, uint32_t account, int fa, int fb, int *mission)
 {
-    int rel[10], vt[10], me = -1, i, fa, fb;
-    if (!lcb_sides(&fa, &fb)) {
-        lcb_why("loc_camp_bots ungueltig (zwei verschiedene Seiten 1-3, z. B. 12)");
-        return 0;
-    }
+    int rel[10], vt[10], me = -1, i;
     if (!loc_bot_lobby_vts(rel, vt, &me)) {
         lcb_why("Lobby-Stand fehlt (Lobby-Liste nicht gezeichnet)");
         return 0;
@@ -421,11 +487,23 @@ static int lcb_build(lce_plan_req *r, const lbr_roster *ros, uint32_t account, i
 static void lcb_set(const lce_plan *pl, int fallback, const char *why)
 {
     lbr_roster cur, nr;
+    lce_plan fb;
+    int how;
     loc_rule_bots_local(&cur);
-    if (!lce_apply(pl, cur.seed, &nr)) {
+    /* W958 Nachtrag 3: ein abgelehnter Server-Plan (VT fremder Fraktion, Jaralaccs, sonst ungueltig) geht in den Rueckfall
+     * der Anfrage (lce_apply_plan, rein) - das Gefecht bekommt Bots der richtigen Seite und ein Bot-Ergebnis */
+    how = lce_apply_plan(pl, &C.req, cur.seed, &nr, fallback ? NULL : &fb);
+    if (!how) {
         HLOG_W("LOCCAMPEXT: Plan nicht anwendbar - Bot-Liste bleibt");
         C.st = LCB_SET;
         return;
+    }
+    if (how == LCE_AP_FALLBACK) {
+        HLOG_W("LOCCAMPEXT: Plan %016llX nicht anwendbar (VT fremder Fraktion bzw. ungueltig) - Rueckfall",
+               (unsigned long long)pl->plan_id);
+        pl = &fb;
+        fallback = 1;
+        why = "Plan nicht anwendbar";
     }
     /* Bots ohne Platz (Seite voll) bleiben wie in der eigenen Liste aussen vor; der Plan deckt genau die Plaetze */
     if (!loc_rule_bots_set_plan(&nr)) {
@@ -564,23 +642,32 @@ void loc_campbots_reset(void)
     if (C.st == LCB_ASKED) loccamp_ext_cancel(LOCCAMP_EXT_PLAN);
     memset(&C, 0, sizeof C);
     s_why = NULL;
+    s_plan_on = 0;
+    s_pair.src = -1; /* W958: naechste Lobby meldet ihre Paarung wieder */
     InterlockedExchange(&s_nobots, 0); /* W923: naechstes Gefecht fragt neu (s_nobots_seen bleibt bis zum naechsten Plan) */
 }
 
-void loc_campbots_tick(int host, int lobby, uint32_t account, uint32_t now)
+void loc_campbots_tick(int host, int lobby, int camp, uint32_t account, uint32_t now)
 {
     lbr_roster ros;
     lce_plan_req r;
     uint32_t key;
-    int mission = -1;
+    int mission = -1, fa = 0, fb = 0;
+    /* W958: Plan-Quelle = Kampagnen-Sitzung (Paarung aus dem Spiel) oder Labor-Schalter loc_camp_bots (jede Bot-Sitzung) */
+    int on = lce_plan_source(g_cfg.loc_camp_bots[0] != 0, camp) != LCE_PSRC_NONE;
     if (R.sending) return; /* K32: Ergebnis der letzten Mission belegt den Platz noch (hoechstens 10 s) */
-    if (!g_cfg.loc_camp_bots[0] || !host || !lobby) {
-        if (C.st != LCB_IDLE && (!host || !g_cfg.loc_camp_bots[0])) loc_campbots_reset();
+    s_plan_on = on && host && lobby;
+    if (!on || !host || !lobby) {
+        if (C.st != LCB_IDLE && (!host || !on)) loc_campbots_reset();
         if (!lobby) InterlockedExchange(&s_nobots, 0); /* W923: ohne Bot-Sitzung kein "keine Bots" der Lobby */
         return;
     }
+    if (!loc_campbots_pairing(camp, &fa, &fb)) { /* Grund steht im Log (loc_campbots_pairing, einmal je Wechsel) */
+        if (C.st != LCB_IDLE) loc_campbots_reset();
+        return;
+    }
     loc_rule_bots_local(&ros);
-    if (ros.n <= 0 || !lcb_build(&r, &ros, account, &mission)) return; /* Stand unvollstaendig: alten Plan behalten */
+    if (ros.n <= 0 || !lcb_build(&r, &ros, account, fa, fb, &mission)) return; /* Stand unvollstaendig: alten Plan behalten */
     { /* Stand = Lobby-Umriss wie der Plan-Schluessel des Servers (W835: Seiten, Menschen/Plaetze je Seite, Host + sein VT;
        * fremde VTs normalisiert er auf Gen 1) plus Karte. Ein VT-Wechsel eines Mitspielers aendert den Plan nicht und
        * kostet so keine Plan-Anfrage (Server: 1/30 s je Identitaet, Vorrat 3). */
@@ -737,7 +824,7 @@ void loc_campbots_bg_tick(int host, uint32_t now)
     }
     lcb_item_end_tick(); /* W924 Nachtrag 5: Item-Wurf am Missionsende */
     lcb_key_tick(now);   /* W911: vor dem Bot-Ergebnis (das kehrt waehrend des Wartens frueh zurueck) */
-    if (g_cfg.loc_camp_bots[0] || (want && now - (uint32_t)want < 2u * LCB_COUNTS_EVERY_MS)) lcb_counts_tick(now, 0);
+    if (s_plan_on || g_cfg.loc_camp_bots[0] || (want && now - (uint32_t)want < 2u * LCB_COUNTS_EVERY_MS)) lcb_counts_tick(now, 0);
     else if (K.asked) lcb_counts_tick(now, 0); /* laufende Abfrage abholen */
     if (R.armed && !R.checked) { /* N5: laeuft die Mission mit der Liste des Plans? (Wettlauf Liste gegen Start) */
         lbr_roster ap;

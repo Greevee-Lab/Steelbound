@@ -231,6 +231,7 @@ void lce_fallback(const lce_plan_req *r, lce_plan *out)
     memset(out, 0, sizeof *out);
     for (s = 0; s < 2; s++) {
         int v = lce_gen1_vt(r->s[s].faction);
+        out->s[s].faction = (uint8_t)(v < 0 ? LCE_F_NONE : r->s[s].faction); /* W958: Bots zeigen die Seite auch ohne Server */
         out->s[s].power = LCE_FALLBACK_POWER;
         out->s[s].n = r->s[s].bot_slots > LCE_SIDE_CAP ? LCE_SIDE_CAP : r->s[s].bot_slots;
         for (i = 0; i < out->s[s].n; i++) out->s[s].vt[i] = (uint16_t)(v < 0 ? 0 : v);
@@ -260,6 +261,7 @@ int lce_apply(const lce_plan *pl, uint32_t seed, lbr_roster *out)
         if (pl->s[s].power > LCE_MAX_POWER || pl->s[s].n > LCE_SIDE_CAP) return 0;
         for (i = 0; i < pl->s[s].n; i++, k++) {
             int vt = pl->s[s].vt[i];
+            if (pl->s[s].faction && lbr_vt_faction(vt) != pl->s[s].faction) return 0; /* W958: nur VTs der Seitenfraktion */
             /* Preset reproduzierbar aus Plan und Seed (alle Teilnehmer bekommen die Liste vom Host; die Wahl muss nur
              * beim Host gleich bleiben, damit derselbe Plan dieselbe Liste ergibt) */
             int preset = lbl_pick_auto(vt, lce_mix(seed ^ (uint32_t)pl->plan_id ^ (uint32_t)(pl->plan_id >> 32), (uint32_t)k));
@@ -270,6 +272,137 @@ int lce_apply(const lce_plan *pl, uint32_t seed, lbr_roster *out)
     }
     if (!lbr_valid(&r)) return 0;
     *out = r;
+    return 1;
+}
+
+/* ---- W958 HOTFIX-CAMPBOTS: Paarung aus dem Spiel, fraktionsreine Liste ---- */
+int lce_pair_from_game(uint64_t attr0, uint64_t attr1, int own, int shown, int host_side, int *ally, int *enemy)
+{
+    uint64_t mine, other;
+    if (ally) *ally = 0;
+    if (enemy) *enemy = 0;
+    if (host_side != 0 && host_side != 1) return LCE_PAIR_SIDE;
+    if (attr0 > 2u) return LCE_PAIR_ANY0; /* beliebig (0x7FFFFFFF_FFFFFFFF, -1), JAR 3, neutral 4, sonst ungueltig */
+    if (attr1 > 2u) return LCE_PAIR_ANY1;
+    if (attr0 == attr1) return LCE_PAIR_SAME;
+    mine = host_side ? attr1 : attr0;
+    other = host_side ? attr0 : attr1;
+    /* eigene Seite muss die angezeigte Fraktion sein (Fall 9 bzw. FUN_000F4E70); eigene Fraktion gleich oder JAR (3) */
+    if (shown < 0 || shown > 2 || (uint64_t)shown != mine || (own != shown && own != 3)) return LCE_PAIR_OWN;
+    if (ally) *ally = (int)mine + 1;
+    if (enemy) *enemy = (int)other + 1;
+    return LCE_PAIR_OK;
+}
+
+int lce_capture_filter(uint8_t *tab, int n, uint32_t bot_mask, int32_t *count)
+{
+    int i, rm = 0;
+    if (!tab || n <= 0 || n > LCE_CAP_N || !(bot_mask & 0x3FFu)) return 0;
+    for (i = 0; i < n; i++) {
+        uint8_t *e = tab + 8 * i;
+        if ((e[0] & 1u) && e[1] < 10u && (bot_mask >> e[1] & 1u)) {
+            memset(e, 0, 8);
+            rm++;
+        }
+    }
+    if (count && rm) *count = *count > rm ? *count - rm : 0;
+    return rm;
+}
+
+uint32_t lce_bot_slot_mask(const int *slots, int n)
+{
+    uint32_t m = 0;
+    int k;
+    for (k = 0; slots && k < n; k++)
+        if (slots[k] >= 0 && slots[k] <= 9) m |= 1u << slots[k];
+    return m;
+}
+
+uint64_t lce_vt_mask_faction(uint64_t allow, int ntypes, int fac)
+{
+    uint64_t f = 0;
+    int t;
+    if (fac < LCE_F_HSD || fac > LCE_F_RB) return allow;
+    for (t = 0; t < ntypes && t < 64; t++)
+        if ((allow >> t & 1u) && lbr_vt_faction(t) == fac) f |= (uint64_t)1 << t;
+    return f;
+}
+
+int lce_apply_plan(const lce_plan *pl, const lce_plan_req *req, uint32_t seed, lbr_roster *out, lce_plan *fb)
+{
+    lbr_roster r;
+    if (!pl || !out) return LCE_AP_NONE;
+    if (lce_apply(pl, seed, &r)) {
+        *out = r;
+        return LCE_AP_PLAN;
+    }
+    if (!fb || !req || !pl->plan_id) return LCE_AP_NONE;
+    lce_fallback(req, fb);
+    if (!lce_apply(fb, seed, &r)) return LCE_AP_NONE;
+    *out = r;
+    return LCE_AP_FALLBACK;
+}
+
+int lce_plan_source(int lab_set, int camp)
+{
+    return camp ? LCE_PSRC_GAME : lab_set ? LCE_PSRC_LAB : LCE_PSRC_NONE; /* Nachtrag 3: Kampagne immer aus dem Spiel */
+}
+
+const char *lce_pair_name(int why)
+{
+    switch (why) {
+    case LCE_PAIR_OK: return "ok";
+    case LCE_PAIR_SIDE: return "eigene Spielseite unbekannt";
+    case LCE_PAIR_ANY0: return "Sitzungsattribut Seite 0 beliebig bzw. ungueltig";
+    case LCE_PAIR_ANY1: return "Sitzungsattribut Seite 1 beliebig bzw. ungueltig";
+    case LCE_PAIR_SAME: return "beide Seiten dieselbe Fraktion";
+    case LCE_PAIR_OWN: return "eigene Fraktion passt nicht zur eigenen Seite";
+    case LCE_PAIR_READ: return "Spielspeicher nicht lesbar";
+    default: return "?";
+    }
+}
+
+int lce_fill_factions(lbr_roster *r, int ally, int enemy)
+{
+    lbr_roster t;
+    int i, ch = 0, newpair;
+    if (!r || !lbr_valid(r) || ally < LCE_F_HSD || ally > LCE_F_RB || enemy < LCE_F_HSD || enemy > LCE_F_RB || ally == enemy)
+        return -1;
+    t = *r;
+    if (!t.n) { /* ohne Bots keine Fraktion (SBBT: Byte 25 nur mit Bots, lbr_parse) */
+        ch = t.fac[0] || t.fac[1] || t.fac_lab;
+        t.fac[0] = t.fac[1] = t.fac_lab = 0;
+        *r = t;
+        return ch;
+    }
+    newpair = t.fac[LBR_SIDE_ALLY] != ally || t.fac[LBR_SIDE_ENEMY] != enemy;
+    if (newpair) {
+        if (!lbr_set_factions(&t, ally, enemy)) return -1;
+        ch++;
+    }
+    for (i = 0; i < t.n; i++) {
+        lbr_bot *b = &t.b[i];
+        int fac = b->side == LBR_SIDE_ALLY ? ally : enemy, vt = lce_gen1_vt(fac), preset;
+        if (!newpair && b->vt == LBR_VT_SINGLE && lbr_vt_faction(b->vtype) == fac) continue; /* Plan bzw. schon gesetzt */
+        preset = lbl_pick_auto(vt, lce_mix(t.seed ^ 0x57958u, (uint32_t)i));
+        b->vt = LBR_VT_SINGLE;
+        b->vtype = (uint8_t)vt;
+        b->preset = (uint8_t)(preset < 0 ? 0 : preset);
+        ch++;
+    }
+    if (!lbr_valid(&t)) return -1;
+    *r = t;
+    return ch;
+}
+
+int lce_roster_faction_pure(const lbr_roster *r)
+{
+    int i;
+    if (!r) return 0;
+    if (!r->n) return 1; /* keine Bots */
+    if (!r->fac[LBR_SIDE_ALLY] || !r->fac[LBR_SIDE_ENEMY]) return 0;
+    for (i = 0; i < r->n; i++)
+        if (r->b[i].vt != LBR_VT_SINGLE || lbr_vt_faction(r->b[i].vtype) != r->fac[r->b[i].side]) return 0;
     return 1;
 }
 

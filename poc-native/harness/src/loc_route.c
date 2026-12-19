@@ -20,8 +20,10 @@ void locroute_set_avail(locroute *r, int slot, int avail, double now)
     if (p->avail == avail) return;
     if (avail) {
         unsigned short seq = p->seq;
+        double left = p->left_at;
         memset(p, 0, sizeof *p);
         p->seq = seq; /* Probennummern laufen weiter (spaete Antworten alter Proben treffen nichts) */
+        p->left_at = left; /* W855: Hin-und-Her-Erkennung ueberdauert einen kurzen Wegfall */
         p->avail = 1;
         p->avail_at = now;
         p->next_probe = now;
@@ -40,7 +42,9 @@ int locroute_probe_due(locroute *r, int slot, double now, unsigned short *seq)
     if (slot < 0 || slot >= LOCROUTE_MAXP) return 0;
     p = &r->p[slot];
     if (!p->avail || now < p->next_probe) return 0;
-    if (locroute_alive(p, now) == 0 && p->n > 0) ivl = LOCROUTE_IVL_DEAD;
+    /* W855: der aktive Weg bleibt auch im Ausfall im schnellen Takt (gehaltener Weg: Wiederkehr sofort erkennen, sonst
+     * gewinnt nach einem Aussetzer der eigenen Leitung der andere Weg das Rennen um den Lebensbeweis) */
+    if (locroute_alive(p, now) == 0 && p->n > 0 && slot != r->active) ivl = LOCROUTE_IVL_DEAD;
     else if (!r->decided || slot == r->active) ivl = slot == r->active ? LOCROUTE_IVL_ACTIVE : LOCROUTE_IVL_FAST;
     else ivl = LOCROUTE_IVL;
     if (ivl != LOCROUTE_IVL_DEAD) p->ivl = ivl;
@@ -59,13 +63,15 @@ int locroute_probe_ack(locroute *r, int slot, unsigned short seq, double now)
 {
     locroute_path *p;
     double s;
-    int k;
+    int k, steady;
     if (slot < 0 || slot >= LOCROUTE_MAXP) return 0;
     p = &r->p[slot];
     k = seq % LOCROUTE_RING;
     if (!p->avail || p->rs[k] != seq || p->rt[k] <= 0 || p->rg[k] || p->rt[k] < p->avail_at) return 0;
     s = now - p->rt[k];
     if (s < 0 || s > 5000.0) return 0;
+    steady = p->n > 0 && locroute_alive(p, now) == 2; /* W855: Antwort ohne vorherige Luecke (vor dem Eintragen pruefen) */
+    if (!steady) p->ok_since = now;
     p->rg[k] = 1;
     if (p->n == 0) {
         p->srtt = s;
@@ -159,9 +165,23 @@ int locroute_best(const locroute *r, double now, int fallback)
     return best_excl(r, now, fallback, -1);
 }
 
+double locroute_min_gap(const locroute *r, double now)
+{
+    int f = r->flap - (int)((now - r->last_switch) / LOCROUTE_FLAP_DECAY_MS); /* Ruhe baut die Stufe ab */
+    f = f < 0 ? 0 : (f > LOCROUTE_FLAP_MAX ? LOCROUTE_FLAP_MAX : f);
+    return LOCROUTE_MIN_GAP_MS * (double)(1 << f);
+}
+
 static void sw(locroute *r, int to, double now, int why, int *pwhy)
 {
     if (to == r->active) return;
+    if ((why == 2 || why == 3) && r->active >= 0) { /* W855: Hin und Her erkennen (nach der ersten Wahl) */
+        int dec = (int)((now - r->last_switch) / LOCROUTE_FLAP_DECAY_MS);
+        r->flap = r->flap > dec ? r->flap - dec : 0;
+        if (r->p[to].left_at > 0 && now - r->p[to].left_at < LOCROUTE_FLAP_WIN_MS && r->flap < LOCROUTE_FLAP_MAX) r->flap++;
+        r->p[r->active].left_at = now > 0 ? now : 0.001;
+    }
+    r->holding = 0;
     r->dual = r->active;
     r->dual_until = now + LOCROUTE_DUAL_MS;
     if (why == 2 || why == 3) r->nswitch++; /* erste Wahl und vorlaeufige Wege zaehlen nicht */
@@ -205,11 +225,29 @@ int locroute_step(locroute *r, double now, int ready, int *why)
         if (b >= 0) sw(r, b, now, 4, why);
         return r->active;
     }
-    if (alive_a == 0) { /* Ausfall: sofort auf den naechsten lebenden Weg */
+    if (alive_a == 0) { /* Ausfall: sofort auf den naechsten lebenden Weg - W855: nur mit Lebensbeweis */
         b = best_excl(r, now, 1, act);
-        if (b >= 0) sw(r, b, now, 3, why);
+        if (b >= 0) {
+            const locroute_path *pa = &r->p[act], *pb = &r->p[b];
+            double ivl = pa->ivl > 0 ? pa->ivl : LOCROUTE_IVL;
+            double proof = ivl + pa->srtt + 4.0 * pa->jit + LOCROUTE_PROOF_MS;
+            if (locroute_alive(pb, now) == 2 && pb->n > 0 &&
+                (pb->ok_since <= pa->last_ok || now - pb->ok_since >= proof)) {
+                sw(r, b, now, 3, why);
+                return r->active;
+            }
+            /* alle Wege still (eigene Leitung) bzw. der andere antwortet erst seit eben: Weg halten, Offenes doppelt */
+            if (!r->holding) {
+                r->holding = 1;
+                r->nhold++;
+            }
+            if (locroute_dual(r, now) != b) r->kick = 1;
+            r->dual = b;
+            r->dual_until = now + 300.0;
+        }
         return r->active;
     }
+    r->holding = 0;
     if (alive_a == 1) { /* verdaechtig: doppelt senden, bis klar ist, ob der Weg ausfaellt */
         b = best_excl(r, now, 1, act);
         if (b >= 0 && (r->dual != b || r->dual_until < now + 300.0)) {
@@ -228,7 +266,8 @@ int locroute_step(locroute *r, double now, int ready, int *why)
             if (r->cand != b) {
                 r->cand = b;
                 r->cand_since = now;
-            } else if (now - r->cand_since >= LOCROUTE_SUSTAIN_MS && now - r->last_switch >= LOCROUTE_MIN_GAP_MS) {
+            } else if (now - r->cand_since >= LOCROUTE_SUSTAIN_MS && now - r->last_switch >= locroute_min_gap(r, now) &&
+                       now - r->p[b].ok_since >= locroute_min_gap(r, now)) { /* W855: Ziel antwortet so lange lueckenlos */
                 sw(r, b, now, 2, why);
             }
             return r->active;

@@ -28,13 +28,20 @@ typedef struct {
     int page;
     const char *key;
     wchar_t icon;
+    const char *section; /* W827: Zwischentitel ueber diesem Reiter (NULL = keiner) */
 } hub_tab_t;
+#define HUB_SECTION_H 28 /* W827: Hoehe eines Zwischentitels in der Reiterliste */
 
 static const hub_tab_t kTabsOpts[] = {
-    { P_LSET, "gui.hub_general", 0xE713 }, /* Allgemein = heutige Launcher-Einstellungen */
+    { P_LSET, "gui.hub_general", 0xE713, NULL }, /* Allgemein = heutige Launcher-Einstellungen */
 };
 static const hub_tab_t kTabsNet[] = {
-    { P_NETI, "gui.hub_info", 0xE946 }, /* Info */
+    { P_NETI, "gui.hub_info", 0xE946, NULL }, /* Info */
+    /* W827 KAMP-K40: Kampagnen-Tab (launcher_gui_camp.c) */
+    { P_CWAR, "gui.hub_camp_war", 0xE81E, "gui.hub_camp" }, /* Lage (WAR-Karte kompakt) */
+    { P_CPILOT, "gui.hub_camp_pilot", 0xE77B, NULL },        /* Mein Pilot */
+    { P_CTRADE, "gui.hub_camp_trade", 0xE719, NULL },        /* Handel (kommt mit der naechsten Season) */
+    { P_CXFER, "gui.hub_camp_xfer", 0xE8AB, NULL },          /* Uebertrag (kommt mit der naechsten Season) */
 };
 static const struct {
     const hub_tab_t *tab;
@@ -93,14 +100,26 @@ int hub_game_page(void)
     return g_hub_gpage;
 }
 
+/* W827: Lage eines Reiters (Zwischentitel davor ruecken die folgenden Reiter nach unten) */
+static int hub_tab_y(int a, int i)
+{
+    int k, y = HUB_TAB_Y;
+    for (k = 0; k <= i; k++) {
+        if (kHub[a].tab[k].section) y += HUB_SECTION_H;
+        if (k < i) y += 44;
+    }
+    return y;
+}
+
 void hub_build(HWND w)
 {
     int a, i, id = ID_HUBNAV0;
     for (a = 0; a < HUB_N; a++) {
         for (i = 0; i < kHub[a].n; i++, id++) {
-            mk(w, K_NAV, id, PG_ALL, 12, HUB_TAB_Y + i * 44, NAV_W - 24, 38, LT(kHub[a].tab[i].key), 0);
+            mk(w, K_NAV, id, PG_ALL, 12, hub_tab_y(a, i), NAV_W - 24, 38, LT(kHub[a].tab[i].key), 0);
         }
     }
+    camp_build(w); /* W827: Knoepfe der Kampagnen-Seiten */
     /* steelnet > Info ohne Stufe steelnet: Weg in die Einstellungen (unten in der Hinweiskarte) */
     mk(w, K_BTN, ID_HUB_GOOPT, P_NETI, CX0 + 18, CY0 + 156 - 46, 190, 28, LT("gui.hub_goopt"), 0);
     /* W472: Lobbykarte ohne (gueltige) Anmeldung: Weg zur Konto-Seite (unter dem Hinweis) */
@@ -117,20 +136,31 @@ void hub_relabel(void)
     }
     if (ctl(ID_HUB_GOOPT)) ui_settext(ctl(ID_HUB_GOOPT), LT("gui.hub_goopt"));
     if (ctl(ID_HUB_GOACC)) ui_settext(ctl(ID_HUB_GOACC), LT("gui.hub_goacc"));
+    camp_relabel(); /* W827 */
 }
 
-static int hub_net_ready(void)
+int hub_net_ready(void)
 {
     return netm_get() == NETM_STEEL && onl_srv_on();
 }
 
+/* W827: Seiten, auf denen die Lobbyliste gebraucht wird (steelnet > Info, Campaign > Situation fuer K42) */
+static int hub_lobby_page(int p)
+{
+    return p == P_NETI || p == P_CWAR;
+}
+
 int hub_visible(int id, int page)
 {
-    int area = hub_area_of(page), ta;
+    int area = hub_area_of(page), ta, cv = camp_visible(id, page);
+    if (cv >= 0) { /* W827: Knoepfe der Kampagnen-Seiten */
+        return cv;
+    }
     if ((id >= ID_NAV0 && id < ID_NAV0 + P_N) || id == ID_NAVSUB_MATCH || id == ID_NAVSUB_ACC ||
         (id >= ID_NAVSUB_GFX0 && id < ID_NAVSUB_GFX0 + GFX_NTAB) || /* W627: Unterpunkte von Graphics */
         (id >= ID_NAVSUB_DISP0 && id < ID_NAVSUB_DISP0 + DISP_NTAB) || /* W632: Unterpunkte von Display */
-        (id >= ID_NAVSUB_PK0 && id < ID_NAVSUB_PK0 + PK_NTAB)) { /* W650: Unterpunkte von Packs */
+        (id >= ID_NAVSUB_MOD0 && id < ID_NAVSUB_MOD0 + MOD_NTAB) || /* W650: Unterpunkte von Packs */
+        (id >= ID_NAVSUB_CTL0 && id < ID_NAVSUB_CTL0 + CTL_NTAB)) { /* W882: Unterpunkte von Steuerung */
         return area == HUB_GAME ? -1 : 0; /* Spiel-Navigation nur im Spielbereich */
     }
     if (id >= ID_HUBNAV0 && id < ID_HUBNAV_END) {
@@ -147,6 +177,9 @@ int hub_visible(int id, int page)
 
 int hub_command(int id, int code)
 {
+    if (camp_command(id, code)) { /* W827 */
+        return 1;
+    }
     if (id >= ID_HUBNAV0 && id < ID_HUBNAV_END) {
         int p = hub_tab_page(id);
         if (code == BN_CLICKED && p >= 0) {
@@ -190,7 +223,6 @@ lacc_lobbies_t g_hubl;
 int g_hubl_state = -2;
 ULONGLONG g_hubl_wait = HUB_LOB_MS; /* W472: Abstand bis zum naechsten Abruf */
 static int g_hubl_fails;            /* W472: Fehler in Folge (wachsender Abstand) */
-int g_hubl_dry, g_hubl_dry_n;
 ULONGLONG g_hubl_t0; /* GetTickCount64 des letzten Anstosses (0 = noch keiner) */
 static int g_hubl_busy, g_hubl_gen;
 static SYSTEMTIME g_hubl_when;
@@ -235,7 +267,7 @@ static void hubl_set_state(int st)
     if (st != 1) {
         memset(&g_hubl, 0, sizeof g_hubl);
     }
-    if (g_hwnd && g_page == P_NETI) {
+    if (g_hwnd && hub_lobby_page(g_page)) {
         ui_refresh_visibility(); /* Knopf zur Konto-Seite */
         redraw_all();
     }
@@ -249,7 +281,7 @@ int hub_lobby_kick(void)
     hubl_job_t *j;
     HANDLE th;
     ULONGLONG now = GetTickCount64();
-    if (g_page != P_NETI || !hub_net_ready() || g_hubl_busy || !g_hwnd) {
+    if (!hub_lobby_page(g_page) || !hub_net_ready() || g_hubl_busy || !g_hwnd) {
         return 0;
     }
     if (g_o.shot != 0 && !g_hubl_dry) { /* Bilder: Zustand aus hub_lobby_fixture bleibt, nie Kontodatei/Netz */
@@ -273,11 +305,13 @@ int hub_lobby_kick(void)
     if (g_hubl_t0 != 0 && (!hub_lobby_due(now - g_hubl_t0) || now - g_hubl_t0 < g_hubl_wait)) {
         return 0;
     }
+#if SB_LAUNCHER_SELFTEST /* W939 V8: Trockenlauf nur im Test-Launcher (launcher_testhooks.h) */
     if (g_hubl_dry) { /* Selbsttest: nie Netz */
         g_hubl_dry_n++;
         g_hubl_t0 = now;
         return 1;
     }
+#endif
     if (!g_snp_live || g_o.shot != 0 || !IsWindowVisible(g_hwnd) || IsIconic(g_hwnd)) {
         return 0;
     }
@@ -303,7 +337,7 @@ int hub_lobby_kick(void)
 
 void hub_tick(void)
 {
-    if (g_page != P_NETI) {
+    if (!hub_lobby_page(g_page)) {
         if (g_hwnd) KillTimer(g_hwnd, HUB_TIMER);
         return;
     }
@@ -348,6 +382,9 @@ void hub_lobby_result(const lacc_lobbies_t *r)
 
 int hub_wndproc(UINT msg, WPARAM wp, LPARAM lp)
 {
+    if (camp_wndproc(msg, wp, lp)) { /* W827: Kampagnendaten (Timer, Ergebnis) */
+        return 1;
+    }
     if (msg == WM_TIMER && wp == HUB_TIMER) {
         hub_tick();
         return 1;
@@ -374,7 +411,8 @@ void hub_page_shown(int page)
     }
     if (ctl(ID_GAME_SB)) InvalidateRect(ctl(ID_GAME_SB), NULL, FALSE); /* W473: Unterstreichung nur im Spielbereich */
     if (ctl(ID_GAME_LOC)) InvalidateRect(ctl(ID_GAME_LOC), NULL, FALSE);
-    if (page == P_NETI) {
+    camp_page_shown(page); /* W827: Abruf der Kampagnendaten nur auf Situation / My pilot */
+    if (hub_lobby_page(page)) { /* W827: + Campaign > Situation (offene Kampagnen-Lobbys, K42) */
         SetTimer(g_hwnd, HUB_TIMER, HUB_TICK_MS, NULL);
         acc_page_shown(); /* W473: Zeile Konto - Konto laden, Status einmal holen (nur Stufe steelnet, nie im Bild) */
         if ((g_hubl_state == -5 || g_hubl_state == -4) && (g_o.shot == 0 || g_hubl_dry)) {
@@ -400,6 +438,7 @@ void hub_net_changed(void)
     g_hubl_fails = 0;
     memset(&g_hubl, 0, sizeof g_hubl);
     hub_lobby_kick();
+    camp_net_changed(); /* W827: Kampagnendaten ebenso */
 }
 
 /* Bilder/Selbsttest: Beispiel-Liste (erfundene Namen wie in der Suchliste, kein Netz). */
@@ -431,6 +470,8 @@ void hub_lobby_fixture(int n)
             e->max_players = 10;
             e->players = i == 0 ? 2 : 10;
             e->started = i == 1;
+            e->bot_side[0] = i == 0 ? 1 : 0; /* W846 K42: Kampagnen-Lobby mit 2 Menschen + 4 Bots (1 + 3) */
+            e->bot_side[1] = i == 0 ? 3 : 0;
         }
         g_hubl.nlive = 2;
     }
@@ -443,12 +484,20 @@ void hub_lobby_fixture(int n)
 /* ------------------------------------------------------------------ */
 void hub_paint_nav(void)
 {
-    int a = hub_area_of(g_page);
+    int a = hub_area_of(g_page), i;
     if (a == HUB_GAME || !kHub[a].title) {
         return;
     }
     L_text(F_TINY, LT(kHub[a].title), 26, TITLE_H + 16 + 2, NAV_W - 40, 20, C_FAINT,
            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+    for (i = 0; i < kHub[a].n; i++) { /* W827: Zwischentitel (z. B. CAMPAIGN) ueber ihrer Reitergruppe */
+        if (kHub[a].tab[i].section) {
+            int y = hub_tab_y(a, i) - HUB_SECTION_H;
+            L_fill(26, y + 8, NAV_W - 52, 1, RGB(255, 255, 255), 22, 0);
+            L_text(F_TINY, LT(kHub[a].tab[i].section), 26, y + 10, NAV_W - 40, 18, C_FAINT,
+                   DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+        }
+    }
 }
 
 /* Zeile Schluessel | Wert (Karten Status/Piloten) */
@@ -614,7 +663,6 @@ static void paint_neti_lobbies(void)
         for (i = 0; i < g_hubl.n && shown < sl_rows; i++, shown++) {
             const lacc_lobby_t *e = &g_hubl.l[i];
             int ry = hy + 26 + shown * NETI_ROW;
-            COLORREF bg = e->arcade ? RGB(0xD2, 0x78, 0x0F) : RGB(0x3C, 0x6E, 0x9B); /* Farben der Suchliste (W443) */
             L_text(F_TINY, e->host, x + 18, ry, e->bots > 0 ? 92 : 132, 22, e->started ? C_DIM : C_TEXT,
                    DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
             if (e->bots > 0) { /* W689: Bots des Hosts belegen Plaetze - klar gekennzeichnet ("+3 BOT") */
@@ -623,9 +671,11 @@ static void paint_neti_lobbies(void)
                 L_text(F_TINY, bt, x + 110, ry, 42, 22, e->started ? C_FAINT : C_ACCENT,
                        DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
             }
-            L_fill(x + 156, ry + 3, 58, 16, bg, e->started ? 140 : 255, 4);
-            L_text(F_TINY, LT(e->arcade ? "gui.hub_lob_arc" : "gui.hub_lob_sim"), x + 156, ry + 3, 58, 16,
-                   RGB(255, 255, 255), DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+            if (e->arcade) { /* W870: Marke ASSISTS nur bei Lobbys mit Hilfen (Farbe der Suchliste W443), normale ohne */
+                L_fill(x + 156, ry + 3, 58, 16, RGB(0xD2, 0x78, 0x0F), e->started ? 140 : 255, 4);
+                L_text(F_TINY, LT("gui.hub_lob_arc"), x + 156, ry + 3, 58, 16, RGB(255, 255, 255),
+                       DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+            }
             _snprintf_s(t, sizeof t, _TRUNCATE, "%d/%d", e->players, e->max_players);
             label1(F_TINY, t, x + 224, ry, 52, 22, e->started || e->players >= e->max_players ? C_DIM : C_TEXT);
             label1(F_TINY, LT(e->started ? "gui.hub_lob_run" : "gui.hub_lob_open"), x + 278, ry, 52, 22,
@@ -639,9 +689,15 @@ static void paint_neti_lobbies(void)
         label1(F_TINY, LT("gui.hub_lob_live"), x + 28, ly + 2, COLW - 46, 22, C_ACCENT);
         for (i = 0; i < g_hubl.nlive && lv_shown < lv_rows; i++, lv_shown++) {
             const lacc_lobby_t *e = &g_hubl.lv[i];
-            int ry = ly + 26 + lv_shown * NETI_ROW;
-            L_text(F_TINY, e->host, x + 18, ry, 132, 22, e->started ? C_DIM : C_TEXT,
+            int ry = ly + 26 + lv_shown * NETI_ROW, nb = e->bot_side[0] + e->bot_side[1];
+            L_text(F_TINY, e->host, x + 18, ry, nb > 0 ? 92 : 132, 22, e->started ? C_DIM : C_TEXT,
                    DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+            if (nb > 0) { /* W864: Bot-Plaetze der Session (W846 bot_slots, schon gekappt) wie bei System Link ("+3 BOT") */
+                char bt[24];
+                _snprintf_s(bt, sizeof bt, _TRUNCATE, LT("gui.hub_lob_bots"), nb);
+                L_text(F_TINY, bt, x + 110, ry, 42, 22, e->started ? C_FAINT : C_ACCENT,
+                       DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+            }
             L_fill(x + 156, ry + 3, 58, 16, RGB(0x4E, 0x8A, 0x22), e->started ? 140 : 255, 4);
             L_text(F_TINY, LT(e->chat ? "gui.hub_lob_live_chat" : "gui.hub_lob_live_match"), x + 156, ry + 3, 58, 16,
                    RGB(255, 255, 255), DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);

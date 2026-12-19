@@ -898,7 +898,7 @@ static int rq_compile_x(const char *src, const char *target, ID3DBlob **out)
  * (Strom 3/4; SB mit interp_p2hom, sb_ip_hlerp). */
 static int rq_lerp_flags(void)
 {
-    return (g_cfg.interp_eyefix ? 2 : 1) | (sb_ip_hlerp() ? 4 : 0);
+    return 2 | (sb_ip_hlerp() ? 4 : 0);
 }
 
 static int rq_mklayout(const rq_vsent_t *e, int lerp, ID3DBlob *b, ID3D11InputLayout **out, int raw)
@@ -1222,7 +1222,7 @@ static rq_psent_t *rq_ps_get_slow0(unsigned handle)
     ID3DBlob *b = NULL;
     __try {
         pdef = *(unsigned *)(uintptr_t)((handle & ~1u) + 8u);
-        if (pdef < 0x10000u || pdef >= SB_HOST_LIM()) { return NULL; } /* W315 host_hi_addr */
+        if (pdef < 0x10000u || pdef >= SB_HOST_LIM()) { return NULL; } /* W315 LAA */
         memcpy(d, (const void *)(uintptr_t)pdef, sizeof d);
     } __except (EXCEPTION_EXECUTE_HANDLER) { return NULL; }
     for (i = 0; i < g_rqps_n; i++) {
@@ -1312,7 +1312,7 @@ unsigned rq_lookstat_bits(void)
 
 int rq_in_mission(void)
 {
-    if (g_sba_loc) { return g_cfg.loc_shading; } /* W285: LoC hat keine SB-Szenenadressen (Null-Seite) */
+    if (g_sba_loc) { return 1; } /* W285: LoC hat keine SB-Szenenadressen (Null-Seite) */
     return rq_u32(M3D_SCENE_ADDR) == 0x2Cu && rq_u32(M3D_MLOOP_ADDR) == 1u;
 }
 
@@ -1357,7 +1357,6 @@ int rq_begin(const float (*vin)[16][4], unsigned n, int vb)
     if (g_cfg.shade_ab && rq_ab_skip()) { return 0; } /* DIAG(W100/W112): A/B-Bildpaare */
     if (!rq_init()) { return 0; }
     if (g_cfg.shade_scope == 0 && !rq_in_mission()) { g_rq_stat_skip[0]++; g_rq_why = 0u; return 0; }
-    if (g_sba_loc && !g_cfg.loc_glow && loc_render_is_bbtex(sb_tex_xptr())) { g_rq_why = 14u; return 0; } /* W285: LoC-Glow mit Backbuffer-Textur -> alter Pfad (Szene korrekt, Glow offen) */
     if (rs_cmask == 0u) { g_rq_stat_skip[1]++; g_rq_why = 1u; return 0; } /* reiner Tiefenpass */
     if (g_im_shader < 0x10000u || !g_im_pshader) { g_rq_stat_skip[2]++; g_rq_why = 2u; return 0; }
     g_rq_vse = rq_vs_get(g_im_shader);
@@ -1821,7 +1820,7 @@ int rq_bind(ID3D11ShaderResourceView *srv0, int rhw)
     if (g_cfg.shade_pbconst >= 2) { /* DIAG(W80): PSDef-Konstanten im Speicher je Draw vs. Eintrag */
         unsigned pdef = rq_u32((g_im_pshader & ~1u) + 8u), q;
         g_rq_pdchk++;
-        if (pdef >= 0x10000u && pdef < SB_HOST_LIM()) { /* W315 host_hi_addr */
+        if (pdef >= 0x10000u && pdef < SB_HOST_LIM()) { /* W315 LAA */
             for (q = 10u; q < 45u; q++) {
                 unsigned lv;
                 if (q >= 26u && q < 43u) { continue; }
@@ -1875,7 +1874,7 @@ int rq_bind(ID3D11ShaderResourceView *srv0, int rhw)
         }
         /* W358 LOC-LOOK: LoC-Modelle (SHORT3 + NORMSHORT3-Normale) rechnen das Vertex-Licht in P2-Programmen
          * (DP4-oPos + 50..82 Befehle Licht); ohne oD0 aus dem Programm bleibt die Rohfarbe -> flach/vollhell. */
-        fg[4] = rq_loc_od0_from_prog((int)g_rq_kind, g_sba_loc, g_cfg.loc_vsod0, mask) ? 1.0f : 0.0f; /* oD0 aus dem Programm */
+        fg[4] = rq_loc_od0_from_prog((int)g_rq_kind, g_sba_loc, mask) ? 1.0f : 0.0f; /* oD0 aus dem Programm */
         fg[5] = 1.0f;                                             /* oT0 aus dem Programm */
         fg[6] = (mask & 2u) ? 1.0f : 0.0f;                        /* oD1 */
         fg[7] = 0.0f;
@@ -1950,7 +1949,7 @@ int rq_bind(ID3D11ShaderResourceView *srv0, int rhw)
                     tsc[k * 4u + 1] = 1.0f / (float)h;
                     tsc[k * 4u + 2] = 1.0f;
                     tsc[k * 4u + 3] = (zs > 0.0f) ? 1.0f / zs : 1.0f;
-                    if (g_sba_loc && g_cfg.loc_shadow_border) {
+                    if (g_sba_loc) {
                         /* FIX(W512 ISSUE109): ADDRESSU/V = BORDER (4) -> Abtastungen ausserhalb der Karte vergleichen
                          * gegen die Randfarbe des Spiels statt gegen das Randtexel (rq_shadow, tsc.z = 2 + Randtiefe).
                          * LoC: Randfarbe 0xFFFFFFFF = groesste Tiefe -> beleuchtet wie auf der NV2A. Vorher hing der
@@ -2053,7 +2052,7 @@ int rq_bind(ID3D11ShaderResourceView *srv0, int rhw)
              * 128x128 (DXT1, POINT, MIRROR/WRAP) mit UV weit ueber 1; die Texel-Skala 1/128 machte daraus
              * ~11 riesige Texel: mit linearem Filter ein weicher Schleier, mit dem POINT-Filter des Spiels
              * Rechteckbloecke (W358 loc_texfilt). Wie FIX(SHADE-FX,W121) fuer den SB-Monitor-Wash. */
-            int swznorm = g_sba_loc && g_cfg.loc_swznorm && !lin && !isrt;
+            int swznorm = g_sba_loc && !lin && !isrt;
             if (swznorm && !mfx_norm && g_rq_tmax[k] > 1.5f && rhw) {
                 static unsigned nlog;
                 if (nlog < 8u) {
@@ -2061,7 +2060,7 @@ int rq_bind(ID3D11ShaderResourceView *srv0, int rhw)
                     HLOG_I("LOCLOOK: swizzled Stufe %u %ux%u normiert (UV bis %.1f, vortransformiert) statt Texel-Skala", k, w, h, g_rq_tmax[k]);
                 }
             }
-            int lps = rq_loc_lin_progscale(g_sba_loc, g_cfg.loc_lintexel, isrt, lin, rhw, (int)g_rq_kind,
+            int lps = rq_loc_lin_progscale(g_sba_loc, isrt, lin, rhw, (int)g_rq_kind,
                                            g_rq_vse && g_rq_vse->tsrc[k] < 0); /* W368 LOC-COCKPIT */
             if (lps) {
                 static unsigned lxp[16], nl;
@@ -2074,7 +2073,7 @@ int rq_bind(ID3D11ShaderResourceView *srv0, int rhw)
                            k, sx[k], w, h, g_im_shader, g_rq_kind);
                 }
             }
-            if (rq_loc_texel_scale(g_sba_loc, g_cfg.loc_swznorm, isrt, lin, rhw, rtscale, mfx_norm, g_rq_tmax[k]) || lps) {
+            if (rq_loc_texel_scale(g_sba_loc, isrt, lin, rhw, rtscale, mfx_norm, g_rq_tmax[k]) || lps) {
                 tsc[k * 4u + 0] = 1.0f / (float)w;
                 tsc[k * 4u + 1] = 1.0f / (float)h;
             }

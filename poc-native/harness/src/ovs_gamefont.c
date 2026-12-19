@@ -330,8 +330,3 @@ int ovs_gamefont_ensure(int which)
     ReleaseSRWLockExclusive(&s_gf_lk);
     return st > 0;
 }
-
-int ovs_gamefont_selftest(char *msg, size_t cap)
-{
-    return ovs_ttf_selftest(msg, cap);
-}

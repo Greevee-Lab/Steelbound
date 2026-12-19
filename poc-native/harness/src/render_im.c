@@ -120,6 +120,7 @@ void sb_render_im_color(unsigned reg, unsigned color)
 void sb_render_im_end_nolock(void)
 {
     g_submit_vb = 0; /* DIAG(MOVIE): IM-Pfad */
+    if (g_cfg.replay_freecam) sb_viewmap_freecam_xform(&g_im_buf[0][0][0], (unsigned)g_im_nverts, IM_SLOTS); /* W882 */
     if (g_cfg.rtt_rb_sync == 2) { /* W215: Zellenkarte zusaetzlich auf der CPU rastern (W614: Versatz dort in Festkomma) */
         sb_rtt_rbc_im(g_im_prim, &g_im_buf[0][0][0], (unsigned)g_im_nverts, IM_SLOTS, g_im_col_last);
     }
@@ -237,7 +238,7 @@ static const vb_decl_t *sb_vb_decl(unsigned handle)
                 if (stream != 0 || fmt == 0x02u) {
                     continue; /* nur Stream 0; 0x02 = NONE */
                 }
-                if (i == 0 && (fmt == 0x22u || fmt == 0x32u || fmt == 0x42u || (g_sba_loc && g_cfg.loc_short3 && fmt == 0x35u))) { /* W311: LoC-Modelle SHORT3 */
+                if (i == 0 && (fmt == 0x22u || fmt == 0x32u || fmt == 0x42u || (g_sba_loc && fmt == 0x35u))) { /* W311: LoC-Modelle SHORT3 */
                     d->pos.off = off; d->pos.fmt = fmt; d->pos.ok = 1;
                 } else if (fmt == 0x40u && !d->col.ok) {
                     d->col.off = off; d->col.fmt = fmt; d->col.ok = 1;
@@ -599,10 +600,8 @@ static int rt_vp_matrix(float m[16])
  * sb_rtt_lookup exakt ab (erster Data-Match + Dims + rtt/srv + bound==i).
  * Trifft zu, bindet der erste Textur-Zugriff im Draw auf BB um, waehrend das
  * MVP schon fuers RT gerechnet ist -> RT-gemappter Draw landet Vollbild auf
- * BB (Seiten-Schmier statt Pillarbox, s. BERICHT W45). Aktion
- * (rtt_selfclip=1): Draw per Scissor auf die Aspect-Box einclippen -> Seiten
- * schwarz, Mitte/S40/Draw-Folge exakt wie bisher (der folgende Wash-Draw
- * entweicht weiter wie bisher, sonst deckt er die Welt in S40 zu). */
+ * BB (Seiten-Schmier statt Pillarbox, s. BERICHT W45). Seit W106 liest der
+ * Draw eine Kopie und das Ziel bleibt das RT (der W45-Box-Clip entfiel mit W938). */
 static unsigned g_rtt_self_n;
 static int rtt_self_sample(void)
 {
@@ -1315,7 +1314,7 @@ void sb_im_submit(void)
     /* W297 LOC-MISSION: Schatten-Tiefenpass der LoC-Mission (1800x1800, Aufrufer 0x32546) bindet eine
      * Dummy-Farbflaeche (Data=0) und schreibt Farbe (Maske 0x01010101). Auf der Xbox unsichtbar, bei uns
      * landete er im Backbuffer und deckte die untere Box graublau ab (Zensus A9). Nur LoC-Profil. */
-    if (g_sba_loc && g_cfg.loc_nodummy && g_rtt_dummy) { g_ph_zone = z0; return; }
+    if (g_sba_loc && g_rtt_dummy) { g_ph_zone = z0; return; }
     if (g_sba_loc && g_cfg.loc_dbg_skip && g_cfg.loc_dbg_xp && sb_tex_xptr() == g_cfg.loc_dbg_xp) { g_ph_zone = z0; return; } /* DIAG(W368) */
     if (g_cfg.imlock_diag) { g_iml_on = 1; memset(g_iml_ph, 0, sizeof g_iml_ph); iq0 = rq_qpc(); } /* DIAG(LOC-IM-LOCK) */
     if (!RQP_ON) { sb_im_submit_body(); mfx_end(); if (iq0) { iml_submit_end(iq0, inv); g_iml_on = 0; } g_ph_zone = z0; return; }
@@ -1399,12 +1398,11 @@ static void sb_im_submit_body(void)
      * (aspect_mode=0 streckt gewollt Vollbild). */
     if (g_mfx_kind != MFX_LINES && rtt_self_sample()) {
         g_rtt_self_n++;
-        self_clip = (g_cfg.rtt_selfclip && g_cfg.aspect_mode && !g_cfg.rtt_selfcopy) ? 1 : 0; /* W106: mit rtt_selfcopy bleibt der Draw im RT */
         if (g_rtt_self_n <= 12u || (g_rtt_self_n % 1000u) == 0u) {
             HLOG_W("RTT self #%u: f=%u xp=0x%X slot=%d %ux%u prim=%u n=%u%s",
                    g_rtt_self_n, g_present_no, sb_tex_xptr(), g_rtt_bound,
                    g_rtt[g_rtt_bound].w, g_rtt[g_rtt_bound].h, g_im_prim, n,
-                   g_cfg.rtt_selfcopy ? " (Kopie, Ziel bleibt)" : self_clip ? " (clip)" : " (alt: Vollbild)");
+                   " (Kopie, Ziel bleibt)");
         }
     }
     if (g_cfg.loc_raindiag) { /* DIAG(W642/W669) loc_raindiag: Linsen-Draws der Regentropfen zaehlen (LoC und SB) */
@@ -1442,7 +1440,7 @@ static void sb_im_submit_body(void)
       /* FIX(ISSUE111,W518) loc_ui2d: LoC-UI-Programm (oPos = v0 * cS + cO, keine Matrix) ist immer 2D. Die gezoomte
        * Einsatzkarte im Lobby-/Briefing-Menue ragt ueber -64..704 x -64..544 hinaus (gemessen y -144..624) und fiel
        * sonst in den 3D-Pfad (Positionen mit der zuletzt gesetzten Welt-Matrix -> schmales schraeges Band). */
-      if (g_sba_loc && g_cfg.loc_ui2d && !g_im_force3d && g_im_shader >= 0x10000u) {
+      if (g_sba_loc && !g_im_force3d && g_im_shader >= 0x10000u) {
           const vsh_prog_t *up = vsh_program(g_im_shader);
           if (up && up->ui2d) {
               int wide = 1;
@@ -1501,8 +1499,7 @@ static void sb_im_submit_body(void)
         else if (vsh_p && vsh_p->kind == 2 && vsh_read_mat(vsh_p, vsh_mat, vsh_zadd)) { vsh_em = 2; }
         /* W563 LOC-LIGHTS (#147): LoC-Effekt-Sprites (Cockpit-Lampen Kollision/BLNC/Feuer) - Quad-Ecken +-8/+-4 lagen im
          * Pixelbereich, der alte Pfad nahm sie als Bildschirmpixel (Ecke oben links). Nur IM-Draws mit rhw. */
-        else if (vsh_p && vsh_p->p2x && rhw && !g_submit_vb && g_sba_loc && g_cfg.loc_fx_zadd &&
-                 vsh_read_mat(vsh_p, vsh_mat, vsh_zadd)) { vsh_em = 2; }
+        else if (vsh_p && vsh_p->p2x && rhw && !g_submit_vb && g_sba_loc && vsh_read_mat(vsh_p, vsh_mat, vsh_zadd)) { vsh_em = 2; }
         if (vsh_em == 2) { sb_view_zclip(vsh_mat, vsh_zadd); } /* W595 VIEW-DIST: Himmelskuppel an der Original-Fernebene */
         /* DIAG(W567 LOC-MONFX, #151) loc_lampdiag>=2: dieselben Sprites je Ziel (Backbuffer/Haupt-RT/Untermonitor-RT) zaehlen */
         if (vsh_p && vsh_p->p2x && rhw && !g_submit_vb && g_sba_loc && g_cfg.loc_lampdiag >= 2) {
@@ -1554,7 +1551,7 @@ static void sb_im_submit_body(void)
             static unsigned nfix;
             ID3D11ShaderResourceView *fsrv = sb_tex_get(); /* Prefetch: Cache fuellen */
             sb_tex_fmt(&ffmt, &ftlin);
-            if (g_cfg.film_tex_keep && (!ftlin || !fsrv) && sb_tex_hdr_linear(sb_tex_xptr())) {
+            if ((!ftlin || !fsrv) && sb_tex_hdr_linear(sb_tex_xptr())) {
                 /* W261 FILM-ALTTAB: Upload der Film-Textur gescheitert (Lock-Ersatz, lin-skip,
                  * Drossel, Cache voll). Bisher: Cache ohne Linear-Eintrag -> 3D-Pfad, Pixel-
                  * koordinaten als NDC -> weisse Flaeche (keine SRV) im rechten oberen Viertel
@@ -1848,7 +1845,7 @@ static void sb_im_submit_body(void)
     if (!rtt_active() && !sb_mv_on() && sb_cp_frame()) { /* W264: indiziert liegen die Quell-Vertices 1:1 im Tick-VB (wie Liste) */
         sb_cp_draw(mvp, vsh_p2bb ? 1 : (rhw ? 2 : 0), rhw ? NULL : pb, pst, n, ibf != 0xFFFFFFFFu ? 5u : g_im_prim);
     }
-    if (rhw && fb_vw > 0.0f && !self_clip && g_cfg.rhw_fbclip && rhw_fbclip_rect(mvp, pb, pst, n, fb_vw, fb_vh, &fb_rc)) {
+    if (rhw && fb_vw > 0.0f && !self_clip && rhw_fbclip_rect(mvp, pb, pst, n, fb_vw, fb_vh, &fb_rc)) {
         self_clip = 2; /* W657 FIX(ISSUE191): auf den Xbox-Framebuffer clippen */
     }
     if (g_cfg.shadow_diag) { extern float g_im_diag_mvp[16]; memcpy(g_im_diag_mvp, mvp, sizeof g_im_diag_mvp); } /* DIAG(SHADOWBUF,W127) */
@@ -2203,7 +2200,7 @@ static void sb_im_submit_body(void)
                    rhw, sb_tex_xptr());
         }
     }
-    if (g_cfg.rtt_selfcopy_seq && rtt_active()) {
+    if (rtt_active()) {
         /* FIX(RAIN-DROPS,W642) rtt_selfcopy_seq: Abtastbereich der Stufe 0 (UV-Huelle) und gezeichnetes Rechteck
          * (Pixel des RT, nur bei rhw mit w = 1) fuer die Selbst-Sampling-Kopie (render_rtt.c rtt_selfcopy_srv /
          * rtt_note_draw). UV ausserhalb 0..1 (WRAP) oder kein rhw -> unbekannt = ganzes RT. */
@@ -2739,7 +2736,7 @@ static void sb_im_submit_body(void)
     }
     /* FIX(RAIN-DROPS,W642) rtt_selfcopy_seq: Draw liest sein gebundenes RT ueber die Selbstkopie -> direkt in T statt in
      * den MSAA-Zwilling (aa_direct_begin), damit die Nachkopie der Rechtecke ohne Aufloesen des ganzen RT auskommt. */
-    const int aadir = g_cfg.rtt_selfcopy_seq && g_aa_on && g_rtt_selfread >= 0 && g_rtt_selfread == g_rtt_bound &&
+    const int aadir = g_aa_on && g_rtt_selfread >= 0 && g_rtt_selfread == g_rtt_bound &&
                       aa_direct_begin(g_ctx, &aad_r, &aad_d, &aad_t);
     if (g_aa_on && !aadir) { extern int g_aa_a2c_draw; aa_predraw(g_ctx, g_rq_active && g_aa_a2c_draw); } /* W592 EDGE-AA: Laden + A2C vor der Aufzeichnung */
     g_ip_aadir = aadir; /* W642: Zwischenbilder zeichnen diesen Draw ebenso direkt */
@@ -2747,7 +2744,7 @@ static void sb_im_submit_body(void)
         shfx_bl_cam_note(mvp, nout, rhw != 0, rtt_active() ? (const void *)g_rtt[g_rtt_bound].rtv : (const void *)g_rtv);
     }
     ID3D11RasterizerState *cull_prev = NULL; /* FIX(W747) loc_cull: CullMode des Spiels (render_cull.h) */
-    const int cull_set = sb_cull_applies(g_sba_loc, g_cfg.loc_cull, g_im_prim, !rhw || vsh_em == 2) ? im_cull_begin(&cull_prev) : 0;
+    const int cull_set = sb_cull_applies(g_sba_loc, g_im_prim, !rhw || vsh_em == 2) ? im_cull_begin(&cull_prev) : 0;
     if (g_ip_recording) { /* FPS-INTERP (W69): Draw samt Zustand aufzeichnen */
         long long q0 = RQP_ON ? rq_qpc() : 0;
         g_phud_in_cap = 1; /* W125: Zwischenbilder hier stecken in cap */

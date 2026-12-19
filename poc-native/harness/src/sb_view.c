@@ -45,7 +45,6 @@ void sb_view_ab_set(int on, int pct, int fog, int azim, int elev)
 }
 
 int sb_view_max_pct(void) { return g_sba_loc ? SBV_MAX_LOC : sb_viewmap_available() ? SBV_MAX_SB : SBV_EXT_FROM; } /* W614 */
-int sb_view_effective_pct(void) { return g_eff_pct; }
 
 static int sv_rd(unsigned a, unsigned *v)
 {

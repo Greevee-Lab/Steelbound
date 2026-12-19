@@ -9,8 +9,6 @@
 #include "loc_solo.h" /* W555 */
 #include "loc_net.h"
 #include "loc_assist.h"
-#include "loc_rollback.h"
-#include "loc_rbn.h"
 #include "loc_netpanel.h"
 #include "loc_rulenet.h" /* W453: Host-Regel */
 #include "loc_chat.h"    /* W474: LCH_SES_* */
@@ -28,7 +26,7 @@ typedef uint32_t u32;
 
 #define NP_ROWS 13  /* W790: + 2 Zeilen Kampagnenpiloten. W788: + schwaechste Verbindung. W668: + 2 Bot-Zeilen (Gegner/Verbuendete). W520: + Host-Wechsel, Vorschlag. W453: Netzmodus, Verzoegerung, schlechtester Ping, (W494 Hinweis weite Lobby), Modus/Sichtbarkeit, Host-Regel */
 #define NP_COLS 96
-#define NP_PING_OK 80   /* gruen bis hier: Grenze von Auto -> Direkt (loc_rbn.c direct_rtt, W447) */
+#define NP_PING_OK 80   /* gruen bis hier (W447) */
 #define NP_PING_MID 150 /* gelb bis hier, darueber rot (wie W447: > 150 ms auffaellig) */
 #define NP_PING_FAR 250 /* W494 LOC-FARPING: ab hier Hinweis "Match wirkt verzoegert" (adaptive Verzoegerung > 3 Ticks) */
 
@@ -44,7 +42,7 @@ typedef struct np_snap {
 static SRWLOCK s_lock = SRWLOCK_INIT;
 static np_snap s_snap;
 static volatile LONG s_shot_req, s_shot_n;
-static int s_log[8]; /* letzter geloggter Stand (nur Zahlen, ohne Ping) */
+static int s_log[4]; /* letzter geloggter Stand (nur Zahlen, ohne Ping) */
 
 static void np_lw(const char *key, wchar_t *o, int cap)
 {
@@ -194,18 +192,15 @@ void loc_netpanel_frame(unsigned f)
 static void loc_netpanel_frame_w564(unsigned f)
 {
     np_snap n;
-    loc_rb_lobby lb;
     loc_net_hud nh;
-    int have_rb, have_net, live, lsrc = 0, lm, k, ping = -1, vis, r_on = 0, r_src = 0, r_mis = 0, have_rule;
+    int have_net, live, lsrc = 0, lm, k, ping = -1, vis, r_on = 0, r_src = 0, r_mis = 0, have_rule;
     wchar_t a[NP_COLS], b[NP_COLS], fmt[NP_COLS], nm[NP_COLS];
     u32 now;
     if (!g_cfg.loc_net_panel || !g_sba_loc || (f % 30u) != 0u) return; /* 2x/s bei 60 Bildern */
     memset(&n, 0, sizeof n);
-    memset(&lb, 0, sizeof lb);
     memset(&nh, 0, sizeof nh);
     nm[0] = 0;
     now = GetTickCount();
-    have_rb = loc_rb_lobby_read(&lb);
     have_net = loc_net_hud_read(&nh);
     /* W474 CHATTABS: zentraler Lobby-Zustand (gemeinsam mit dem Chat-Reiter "Lobby"): nur in der Lobby, nicht im Match,
      * nicht nach dem Verlassen (frueher Sitzung/Transport -> Panel blieb im Hauptmenue stehen) */
@@ -226,31 +221,14 @@ static void loc_netpanel_frame_w564(unsigned f)
         np_lw("ovl.np_solo_end", n.row[n.nrow], NP_COLS);
         n.col[n.nrow++] = OVS_RGB_DIM;
     } else if (n.show) {
-        /* Zeile 1: Netzmodus und Profil */
-        const char *pk = loc_rb_off() ? "ovl.np_rboff" /* W729 */ : lb.net_mode == 2 ? "ovl.np_ls" : lb.net_mode == 1 ? "ovl.np_rb" :
-                         lb.prof == RBN_PROF_AUTO_LS ? "ovl.np_auto_ls" : /* W562 */
-                         lb.prof == RBN_PROF_DIRECT ? "ovl.np_auto_direct" : lb.prof == RBN_PROF_ROLLBACK ? "ovl.np_auto_rb" :
-                         lb.npeer > 0 ? "ovl.np_auto_fixed" : "ovl.np_auto_wait";
+        /* Zeile 1: Netzmodus (W887: immer Lockstep), Zeile 2: Verzoegerung folgt dem Ping */
         np_lw("ovl.np_title", fmt, NP_COLS);
-        np_lw(pk, a, NP_COLS);
+        np_lw("ovl.np_lockstep", a, NP_COLS);
         _snwprintf_s(n.row[n.nrow], NP_COLS, _TRUNCATE, fmt, a);
-        n.col[n.nrow++] = loc_rb_off() ? OVS_RGB_OK : lb.net_mode == 0 && (lb.prof == RBN_PROF_DIRECT || lb.prof == RBN_PROF_AUTO_LS) ? OVS_RGB_OK : OVS_RGB_MID;
-        /* Zeile 2: Verzoegerung (Start -> Ziel) bzw. Lockstep */
-        if (lb.net_mode != 2 && lb.d_start > 0 && !loc_rb_off()) { /* W729: ohne Rollback keine R2-Verzoegerung */
-            if (lb.d_target > 0 && lb.d_target != lb.d_start) {
-                np_lw("ovl.np_delay2", fmt, NP_COLS);
-                _snwprintf_s(n.row[n.nrow], NP_COLS, _TRUNCATE, fmt, lb.d_start, lb.d_target, lb.d_start * 50,
-                             lb.d_target * 50);
-            } else {
-                np_lw(lb.d_start == 1 ? "ovl.np_delay1" : "ovl.np_delay", fmt, NP_COLS);
-                _snwprintf_s(n.row[n.nrow], NP_COLS, _TRUNCATE, fmt, lb.d_start, lb.d_start * 50);
-            }
-            n.col[n.nrow++] = OVS_RGB_TEXT;
-        } else if (lb.net_mode == 2 || lb.prof == RBN_PROF_AUTO_LS || loc_rb_off()) { /* W562: Auto -> Lockstep wie Lockstep */
-            np_lw("ovl.np_ls_delay", n.row[n.nrow], NP_COLS);
-            n.col[n.nrow++] = OVS_RGB_TEXT;
-        }
-        /* Zeile 3: schlechtester Ping der Lobby - Transport (mit Pilotname) bzw. Eingabeschicht */
+        n.col[n.nrow++] = OVS_RGB_OK;
+        np_lw("ovl.np_ls_delay", n.row[n.nrow], NP_COLS);
+        n.col[n.nrow++] = OVS_RGB_TEXT;
+        /* Zeile 3: schlechtester Ping der Lobby - Transport (mit Pilotname) */
         if (have_net && nh.npeer > 0) {
             for (k = 0; k < nh.npeer; k++) {
                 int p = (int)(nh.peer[k].ping + 0.5);
@@ -258,11 +236,6 @@ static void loc_netpanel_frame_w564(unsigned f)
                 ping = p;
                 np_name(nh.peer[k].name, nm, NP_COLS);
             }
-        }
-        if (ping < 0 && have_rb) {
-            for (k = 0; k < lb.npeer; k++)
-                if (lb.peer[k].rtt > ping) ping = lb.peer[k].rtt;
-            nm[0] = 0;
         }
         if (ping > 0) {
             np_lw(nm[0] ? "ovl.np_ping" : "ovl.np_ping_n", fmt, NP_COLS);
@@ -325,11 +298,11 @@ static void loc_netpanel_frame_w564(unsigned f)
     }
     if (n.show && loc_botui_avail()) np_bot_rows(&n); /* W668: Bot-Liste des Hosts (auch Solo-Lobby) */
     { /* Log nur bei Aenderung, nur Zahlen (ohne Ping, der schwankt) */
-        int cur[8] = { n.show, lb.net_mode, lb.prof, lb.d_start, lb.d_target, lm, vis, have_rule ? r_on : -1 };
+        int cur[4] = { n.show, lm, vis, have_rule ? r_on : -1 };
         if (memcmp(cur, s_log, sizeof cur) != 0) {
             memcpy(s_log, cur, sizeof cur);
-            HLOG_I("LOCNETPANEL: show=%d mode=%d prof=%d d=%d/%d ping=%d lm=%d vis=%d rule=%d rows=%d f=%u", cur[0], cur[1],
-                   cur[2], cur[3], cur[4], ping, cur[5], cur[6], cur[7], n.nrow, f);
+            HLOG_I("LOCNETPANEL: show=%d ping=%d lm=%d vis=%d rule=%d rows=%d f=%u", cur[0], ping, cur[1], cur[2], cur[3],
+                   n.nrow, f);
         }
     }
     AcquireSRWLockExclusive(&s_lock);

@@ -26,12 +26,11 @@ typedef uint32_t u32;
 
 void imouse_release_keys(void); /* input_mouse.c (UI-Thread) */
 void imouse_release_kbd(void);  /* W558: nur Tastatur (input_mouse.c, UI-Thread) */
-/* W558 SBC-TOGGLES (Nutzerentscheid): Chatzeile pausiert nur die Tastatur (chat_kbd_only=1, Standard) -> beim Oeffnen
+/* W558 SBC-TOGGLES (Nutzerentscheid): Chatzeile pausiert nur die Tastatur -> beim Oeffnen
  * und Schliessen nur Tastatur-Tasten loesen; Maus, Pad, Joystick und Original-Controller wirken weiter. */
 static void chat_release(void)
 {
-    if (g_cfg.chat_kbd_only) imouse_release_kbd();
-    else imouse_release_keys();
+    imouse_release_kbd();
 }
 HWND sb_render_hwnd(void);       /* d3d11_render.c (W452: Fenster ohne eigene Nachricht kennen) */
 
@@ -533,14 +532,13 @@ int loc_chat_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN: case WM_XBUTTONDOWN:
     case WM_LBUTTONDBLCLK: case WM_RBUTTONDBLCLK: case WM_MBUTTONDBLCLK: case WM_XBUTTONDBLCLK:
     case WM_MOUSEWHEEL:
-        return g_cfg.chat_kbd_only ? 0 : 1; /* W437 (alt): Maustasten nicht ans Spiel; W558: die Maus wirkt weiter */
+        return 0; /* W558: die Maus wirkt weiter */
     default:
         return 0;
     }
 }
 
 int loc_chat_typing(void) { return s_typing != 0; }
-int loc_chat_avail(void) { return s_avail != 0; }
 
 /* ------------------------------------------------------------------ Testfolge (TEST, loc_chat_test) */
 /* "ms:AKTION;..." ab dem ersten Moment mit Chat + verbundenem Mitspieler. AKTION: O (Chat-Taste), E (Enter),

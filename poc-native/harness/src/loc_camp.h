@@ -52,6 +52,12 @@ int loccamp_frame(const uint8_t *b, int n);
 #define LOCCAMP_CMD_USERINFO 0x2021u
 #define LOCCAMP_SIDE_SKIP (-2)
 int loccamp_user_side(const uint8_t *f, int n);
+/* W924 I3: Item-Bestand des eigenen Piloten aus GetUserInfo (0x2021): Pilotdaten ab Nutzlast +20 (u16 Laenge davor),
+ * Bestand Pilot+0x21C, 30 x u8 (docs/loc/LOC_CAMPAIGN.md "Item-Drops"). Rueckgabe Zahl der Arten mit Bestand > 0, -1 =
+ * anderer Rahmen / nicht gelistet / Pilotdaten zu kurz (out dann unveraendert). */
+#define LOCCAMP_N_ITEMS 30
+#define LOCCAMP_PILOT_ITEMS 0x21Cu
+int loccamp_user_items(const uint8_t *f, int n, uint8_t out[LOCCAMP_N_ITEMS]);
 /* base64url ohne '=' (wie steelnet) -> Bytes. Rueckgabe Laenge bzw. -1 (ungueltiges Zeichen, Puffer zu klein). */
 int loccamp_b64url_dec(const char *in, uint8_t *out, int cap);
 /* Grobe Ticketpruefung im Client (die Signatur prueft nur der Server): Groesse, Magie "SBCT", Version 1, Konto-ID
@@ -111,5 +117,56 @@ extern const uint8_t loccamp_swap_reload_orig[6];
 extern const uint8_t loccamp_swap_reload_new[6];
 #define LOCCAMP_SCREEN_CAMPAIGN 3 /* CAMPAIGN-Menue (Pilot laden, LISTED PILOT) */
 #define LOCCAMP_SCREEN_MAIN 8     /* MAIN MENU */
+
+/* W845 KAMP-K34: Hinweis bei abgelehntem Kauf und nicht angenommener Beute.
+ * Das Spiel zeigt fuer VtAdd-Status 2 mit kuerzerer Liste nichts an (es bucht die SP der fehlenden VTs zurueck,
+ * FUN_001204b0, sbcampaign economy::VT_ADD_REFUSED), und eine kuerzere VtCapture-Antwort (Hangar voll, Beute nicht
+ * bestaetigt, W820/W830) bleibt ebenso stumm. Die Bruecke liest deshalb nur mit: Anfrage Spiel -> Server
+ * (VtAdd 0x1042: u16 n, n x u16 Typ; VtCapture 0x1046: 16 B Pilotname, u16 n, n x (u16 Typ, u32 Serie)) und Antwort
+ * (0x2042: u8 Status, u16 n, n x (u16 Typ, u32 Serie); 0x2046: u8 Status, 16 B Name, u16 n, n x (u16, u32)), alles
+ * Little-Endian. Fehlen VTs in der Antwort, entsteht eine Meldung; die Rahmen bleiben unveraendert. Einen Grund schickt
+ * der Server nicht (Status 2 ist das einzige Zeichen) - der Text nennt die Gruende, die fuer die Klasse der fehlenden
+ * VTs moeglich sind (Klassen wie sbcampaign sql/fork/k06_economy.sql), und verweist auf steelnet > Campaign > My pilot.
+ * Rein (kein Netz, kein Spielspeicher); Selbsttest loc_net_selftest "w845". */
+#define LOCCAMP_CMD_VTADD_REQ 0x1042u
+#define LOCCAMP_CMD_VTADD 0x2042u
+#define LOCCAMP_CMD_CAPTURE_REQ 0x1046u
+#define LOCCAMP_CMD_CAPTURE 0x2046u
+#define LOCCAMP_LIST_MAX 64 /* Gateway: VT-Listen <= 64 Eintraege */
+#define LOCCAMP_NAME_LEN 16
+/* groesste mitgelesene Anfrage: VtCapture mit Name + 64 Eintraegen */
+#define LOCCAMP_WATCH_BUF (4 + LOCCAMP_NAME_LEN + 2 + LOCCAMP_LIST_MAX * 6)
+
+/* Kaufklassen (Konzept §3.2); LOCCAMP_CL_UNKNOWN = Typ ausserhalb der Tabelle */
+enum { LOCCAMP_CL_GEN1 = 0, LOCCAMP_CL_GEN2W, LOCCAMP_CL_GEN2S, LOCCAMP_CL_GEN3, LOCCAMP_CL_PRIZE, LOCCAMP_CL_JARN,
+       LOCCAMP_CL_JARCLAIM, LOCCAMP_CL_UNKNOWN, LOCCAMP_CL_N };
+int loccamp_vt_class(unsigned vt_type);
+
+/* Mitleser je Spielverbindung (mit Nullen anlegen). */
+typedef struct {
+    uint8_t buf[LOCCAMP_WATCH_BUF];
+    int have;      /* Bytes des laufenden Rahmens in buf */
+    unsigned skip; /* Rest eines Rahmens, der nicht gebraucht wird */
+    int off;       /* 1 = Strom kaputt (Laenge > 0x1400): nichts mehr mitlesen */
+    int add_n, cap_n; /* offene Anfrage (-1 = keine) */
+    uint16_t add_t[LOCCAMP_LIST_MAX];
+    uint16_t cap_t[LOCCAMP_LIST_MAX];
+    uint32_t cap_s[LOCCAMP_LIST_MAX];
+} loccamp_watch;
+void loccamp_watch_init(loccamp_watch *w);
+/* Bytes Spiel -> Server, beliebig gestueckelt. */
+void loccamp_watch_up(loccamp_watch *w, const uint8_t *b, int n);
+
+enum { LOCCAMP_NOTE_NONE = 0, LOCCAMP_NOTE_BUY = 1, LOCCAMP_NOTE_CAPTURE = 2 };
+typedef struct {
+    int kind;
+    int asked, got;          /* angefragt / erhalten */
+    int refused[LOCCAMP_CL_N]; /* fehlende VTs je Klasse */
+    const char *title_key;   /* Sprachschluessel Zeile 1 (Platzhalter %d %d = fehlend, angefragt) */
+    const char *text_key;    /* Sprachschluessel Zeile 2 (Grund) */
+} loccamp_note;
+/* Ganzer Rahmen Server -> Spiel (Laenge aus loccamp_frame). 1 = Meldung in *nt, 0 = nichts (anderer Rahmen, alles
+ * erhalten, keine offene Anfrage, Antwort kaputt). Eine Antwort schliesst die offene Anfrage ihrer Art. */
+int loccamp_watch_down(loccamp_watch *w, const uint8_t *f, int n, loccamp_note *nt);
 
 #endif

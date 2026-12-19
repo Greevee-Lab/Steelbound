@@ -2,6 +2,7 @@
  * W462 LAUNCHER-SPLIT: aus launcher_gui.c verschoben (unveraendert), gemeinsamer Zustand
  * in launcher_gui_int.h. */
 #include "launcher_gui_int.h"
+#include "launcher_modlib.h" /* W894 Nachtrag 1: lml_file_title */
 /* W254 REPLAY-LAUNCHER (experimentell): gespeicherte Replays der       */
 /* gewaehlten Fassung auflisten und direkt abspielen. Der Client fuehrt */
 /* das Spielmenue selbst bis zur Wiedergabe ([input] replay_autoplay).  */
@@ -314,14 +315,11 @@ static LRESULT CALLBACK rp_proc(HWND hd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX:
     case WM_CTLCOLORSTATIC:
-        return ctlcolor((HDC)wp, (HWND)lp, msg == WM_CTLCOLORSTATIC);
+        return ctlcolor((HDC)wp, (HWND)lp);
     case WM_ERASEBKGND: {
         RECT r;
         GetClientRect(hd, &r);
-        if (!g_br_dialog) {
-            g_br_dialog = CreateSolidBrush(C_DIALOG);
-        }
-        FillRect((HDC)wp, &r, g_br_dialog);
+        FillRect((HDC)wp, &r, dialog_brush());
         return 1;
     }
     case WM_TIMER:
@@ -509,7 +507,6 @@ void open_bind_dialog(void)
  * (lcx_parse), Rueckfrage "als neues Profil", dann wie der Belegungsdialog: Profildatei profiles/user_<x>.ini
  * schreiben (nie ueberschreiben) und auswaehlen; Seitenwerte in die Oberflaeche (gespeichert erst mit
  * Speichern/Starten), Kalibrierung/Totzonen direkt in user.cfg (wie Assistent/HOTAS-Dialog). */
-int g_in_gui_selftest; /* (vorlaeufig, Definition W403 unten) */
 static lcx_data_t g_cx;    /* gross: nie auf dem Stapel */
 char g_cx_name[64]; /* Name des neuen Profils */
 static char g_cx_miss[8][96];
@@ -557,7 +554,8 @@ int cx_import_check(const char *path, const ijoy_info_t *list, int nlist, int sb
         _snprintf_s(q, qcap, _TRUNCATE, "%s %s", err, LT("gui.cx_nochange"));
         return 1;
     }
-    if (lcx_import_name(g_client_dir, g_cx.profile, g_cx_name, sizeof g_cx_name) != 0) {
+    /* W894 Nachtrag 1 (2): nie ein Name, den ein Library-Eintrag noch nennt (sonst gehoerte ihm das neue Profil) */
+    if (lcx_import_name(g_client_dir, g_cx.profile, g_cx_name, sizeof g_cx_name, mlib_profile_named) != 0) {
         _snprintf_s(q, qcap, _TRUNCATE, "%s %s", LT("gui.cx_noname"), LT("gui.cx_nochange"));
         memset(&g_cx, 0, sizeof g_cx);
         return 1;
@@ -646,7 +644,7 @@ static int cx_file_dialog(int save, const char *defname, char *out, size_t cap)
     wchar_t filter[256], title[128], *w;
     const char *flt = LT("gui.cx_filter");
     const char *bar = strchr(flt, '|');
-    if (g_o.shot || g_in_gui_selftest) {
+    if (gui_offscreen()) {
         return 0;
     }
     file[0] = 0;
@@ -699,15 +697,14 @@ void ctrl_export(void)
     set_status_k(msg, 1);
 }
 
-void ctrl_import(void)
+/* W892 SHARE: Import einer .sbcontrols-Datei ohne Dateidialog (Knopf Import... und Packs > Community/GameBanana):
+ * pruefen, fragen, als neues Profil. 0 = importiert. Selbsttest: Antwort ueber g_cx_confirm_auto (1 ja, 0 nein). */
+static int ctrl_import_run(const char *path)
 {
     static ijoy_info_t list[IJOY_MAX_DEV];
-    char path[1200], q[1400], msg[600], st[200];
+    char q[1400], msg[600], st[200];
     int n = 0, k, sbc;
-    if (!cx_file_dialog(0, NULL, path, sizeof path)) {
-        return;
-    }
-    if (ijoy_init() == 0) { /* fehlende Geraete melden (nur Namen) */
+    if (g_cx_confirm_auto < 0 && ijoy_init() == 0) { /* fehlende Geraete melden (nur Namen) */
         n = ijoy_scan();
         if (n > IJOY_MAX_DEV) { n = IJOY_MAX_DEV; }
         for (k = 0; k < n; k++) {
@@ -715,22 +712,87 @@ void ctrl_import(void)
             if (in) { list[k] = *in; } else { memset(&list[k], 0, sizeof list[k]); }
         }
     }
-    sbc = lctrl_sbc_status(st, sizeof st) == 0;
+    sbc = g_cx_confirm_auto < 0 && lctrl_sbc_status(st, sizeof st) == 0;
+    mlib_prepare(); /* W894 Nachtrag 1 (10): Uebernahme vor dem neuen Profil (sonst galte es als eigenes) */
     if (cx_import_check(path, list, n, sbc, q, sizeof q) != 0) {
         set_status_k(q, 2);
-        ui_msgbox(g_hwnd, q, LT("gui.cx_import_title"), MB_ICONWARNING | MB_OK);
-        return;
+        if (g_cx_confirm_auto < 0) {
+            ui_msgbox(g_hwnd, q, LT("gui.cx_import_title"), MB_ICONWARNING | MB_OK);
+        }
+        return 1;
     }
-    if (ui_msgbox(g_hwnd, q, LT("gui.cx_import_title"), MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON1) != IDYES) {
+    if (g_cx_confirm_auto >= 0 ? !g_cx_confirm_auto
+                               : ui_msgbox(g_hwnd, q, LT("gui.cx_import_title"), MB_ICONQUESTION | MB_YESNO |
+                                                                                    MB_DEFBUTTON1) != IDYES) {
         set_status(LT("gui.cx_cancel"));
-        return;
+        return 1;
     }
-    if (cx_import_apply(1, msg, sizeof msg) != 0) {
+    if (cx_import_apply(g_cx_confirm_auto < 0, msg, sizeof msg) != 0) {
         set_status_k(msg, 2);
-        ui_msgbox(g_hwnd, msg, LT("gui.cx_import_title"), MB_ICONERROR | MB_OK);
-        return;
+        if (g_cx_confirm_auto < 0) {
+            ui_msgbox(g_hwnd, msg, LT("gui.cx_import_title"), MB_ICONERROR | MB_OK);
+        }
+        return 1;
+    }
+    { /* W894 MODS: lokaler Import erscheint in der Library (Quelle "local file", Name = Dateiname). Nachtrag 1 (1):
+       * Name ueber lml_file_title (beliebig lange Dateinamen, Schnitt an UTF-8-Zeichengrenzen) */
+        char nm[128], id[40];
+        lml_file_title(path, ".sbcontrols", nm, sizeof nm, 80);
+        mlib_add_controls(path, g_cx_name, nm, "", "", NULL, g_game == LGAME_LOC, id, sizeof id);
+        mlib_refresh();
     }
     set_status_k(msg, 1);
+    return 0;
+}
+
+/* W894 MODS: heruntergeladene .sbcontrols als neues lokales Profil anlegen - gleicher Parser und gleiche Namensregel wie
+ * Import..., aber NICHT waehlen und keine Werte uebernehmen (nicht angewendet; waehlen per Controls > Control layout
+ * bzw. Library > Use...). Eigene Profile werden nie ueberschrieben. 0 = angelegt (prof = Name). */
+int ctrl_add_profile(const char *path, char *prof, size_t pcap, char *msg, size_t mcap)
+{
+    char q[1400], pp[1200], dir[1100], err[512];
+    if (cx_import_check(path, NULL, 0, 0, q, sizeof q) != 0) {
+        strncpy_s(msg, mcap, q, _TRUNCATE);
+        return 1;
+    }
+    if (!g_cx_name[0] || lctrl_input_profile_path(g_client_dir, g_cx_name, pp, sizeof pp) != 0 ||
+        u8_GetFileAttributes(pp) != INVALID_FILE_ATTRIBUTES) {
+        _snprintf_s(msg, mcap, _TRUNCATE, "%s %s", LT("gui.cx_noname"), LT("gui.cx_nochange"));
+        return 1;
+    }
+    _snprintf_s(dir, sizeof dir, _TRUNCATE, "%s/profiles", g_client_dir);
+    lcfg_mkdir_p(dir);
+    if (lctrl_bind_save(pp, &g_cx.bind, g_cx.profile, err, sizeof err) != 0) {
+        _snprintf_s(msg, mcap, _TRUNCATE, "%s %s", err, LT("gui.cx_nochange"));
+        return 1;
+    }
+    strcpy_s(prof, pcap, g_cx_name);
+    refresh_ctrl_profiles(NULL); /* neu in der Auswahl, Auswahl bleibt */
+    return 0;
+}
+
+/* W892 Nachtrag 3: nie verschachtelt (GameBanana-Downloads warten, solange ein Austausch-Dialog offen ist) */
+int ctrl_import_path(const char *path)
+{
+    int rc;
+    if (g_share_busy > 0) {
+        set_status_k(LT("gui.gb_share_busy"), 2);
+        return 1;
+    }
+    share_enter();
+    rc = ctrl_import_run(path);
+    share_leave();
+    return rc;
+}
+
+void ctrl_import(void)
+{
+    char path[1200];
+    share_enter();
+    if (cx_file_dialog(0, NULL, path, sizeof path)) {
+        ctrl_import_run(path);
+    }
+    share_leave();
 }
 
 /* W419: Beispieldatei (Fixture, keine persoenlichen Daten): HOTAS + Pad, Steuerungswerte, zwei unbekannte
@@ -2271,6 +2333,7 @@ void paint_packs(void)
         L_ring(CX0, CY0, CW, PK_BAND_H, C_ACCENT, 90, 8);
         label1(F_SMALL, b, CX0 + 14, CY0, CW - 14 - 196, PK_BAND_H, C_TEXT);
     }
+    mlib_paint_packs_bar(); /* W894 MODS: Leiste "Mod manager..." unter den Karten (Mods > Browse, Texture packs) */
     /* --- links oben: installierte Packs --- */
     card(CX0, y0, PKL_W, PK_LIST_CARD_H - s, LT(g_game == LGAME_LOC ? "gui.pk_list_loc" : "gui.pk_list")); /* W556; W629 */
     /* W287: Packs experimentell = Symbol ID_XEXP_PACKS */
@@ -2597,6 +2660,9 @@ static void show_page_body(int p)
     if (p == P_EXTRAS && g_game == LGAME_LOC) { /* W666: Extras nur SB (die Looks wirken nur in der SB-Mission) */
         p = P_ADV;
     }
+    if (g_page == P_CTRL && p != P_CTRL) {
+        g_ctl_tab = 0; /* W882: Steuerung oeffnet nach dem Verlassen wieder auf Controller (Spruenge aus anderen Seiten) */
+    }
     if (p == P_ALPHA && !g_alpha_tools) { /* W272: Seite ausgeblendet */
         p = P_ADV;
     }
@@ -2610,6 +2676,9 @@ static void show_page_body(int p)
     }
     if (g_game == LGAME_LOC) {
         loc_gate_sync(); /* W403: Disc geprueft/geaendert -> Startknopf passend (nie aus dem Zeichnen) */
+    }
+    if (p == P_MODS) {
+        mods_layout_game(); /* W894 N2: Segment-Leisten je Spiel (SB 3, LoC 4) vor der Sichtbarkeit */
     }
     ui_apply_visibility(p); /* W641: nur Aenderungen, gesammelt (vorher ShowWindow je Element) */
     if (p == P_CTRL) {
@@ -2630,7 +2699,11 @@ static void show_page_body(int p)
     }
     if (p == P_PACKS) { /* W148 (W572: beide Spiele, Liste des aktiven Spiels) */
         packs_refresh(1);
-        gbc_page_shown(); /* W650: Netz nur, wenn der Reiter Community offen ist */
+    }
+    if (p == P_MODS) { /* W894 MODS: Browse (Netz nur dort, W650) bzw. Library (lokal, nie Netz) */
+        packs_refresh(1); /* Library bildet die Texturpakete des Spiels ab */
+        gbc_page_shown();
+        mlib_page_shown();
     }
     if (p == P_LNET && g_game == LGAME_LOC) {
         onl_sync_ui(); /* W392: Schalter/Grau zum gemerkten Stand */
@@ -2681,11 +2754,15 @@ static void show_page_body(int p)
  * Begruendung: erst das Bild (Anzeige, Grafik, Packs = was die Texturen-Auswahl auf Grafik schaltet), dann das, was
  * man im Spiel sieht und bedient (Interface = Einblendungen, Steuerung, Ton), danach Online (nur LoC), Werkzeuge
  * ausserhalb des Spiels und zuletzt Erweitert. Beide Leisten gleich bis Ton & Extras. */
-static const int kNavSb[NAV_ORDER_N] = { P_PLAY, P_DISPLAY, P_GFX, P_PACKS, P_IFACE, P_CTRL, P_AUDIO, P_MUSIC, P_EXTRAS,
-                                         P_ADV, -1 }; /* W610: Tools wieder nur LoC; W601: + Music nach Audio (beide Spiele);
-                                                       * W666: + Extras vor Erweitert (nur SB) */
-static const int kNavLoc[NAV_ORDER_N] = { P_PLAY, P_DISPLAY, P_GFX, P_PACKS, P_IFACE, P_CTRL, P_AUDIO, P_MUSIC, P_LNET,
-                                          P_TOOLS, P_ADV };
+static const int kNavSb[NAV_ORDER_N] = { P_PLAY, P_DISPLAY, P_GFX, P_PACKS, P_MODS, P_IFACE, P_CTRL, P_AUDIO, P_MUSIC,
+                                         P_PHOTOS, P_EXTRAS, P_ADV, -1 }; /* W610: Tools wieder nur LoC; W601: + Music nach Audio (beide
+                                                                 * Spiele); W666: + Extras vor Erweitert (nur SB); W894: + Mods
+                                                                 * nach Packs (verwaltet Packs, Steuerungen, VT-Pakete) */
+static const int kNavLoc[NAV_ORDER_N] = { P_PLAY, P_DISPLAY, P_GFX, P_PACKS, P_MODS, P_IFACE, P_CTRL, P_AUDIO, P_MUSIC,
+                                          P_PHOTOS, P_LNET, P_TOOLS, P_ADV };
+/* W929 LAUNCHER-PHOTOS-PAGE (Nutzer 17.12.): Photos (Fotoordner, Foto-/Screenshot-Einstellungen, Korn-GIF, Replays &
+ * Video-Export) als eigener Punkt direkt nach Audio/Music in beiden Spielen - wie Ton und Musik etwas, das aus dem
+ * Spiel herauskommt (Aufnahme/Ausgabe), keine Spiel- oder Bildeinstellung; vorher die untere Karte auf Audio. */
 const int *nav_order(void)
 {
     return g_game == LGAME_LOC ? kNavLoc : kNavSb;
@@ -2693,7 +2770,8 @@ const int *nav_order(void)
 
 int nav_order_n(void)
 {
-    return g_game == LGAME_LOC ? NAV_ORDER_N : NAV_ORDER_N - 1; /* W573: LoC 10, SB 8; W601: + Music (LoC 11, SB 9); W666: SB 10 */
+    return g_game == LGAME_LOC ? NAV_ORDER_N : NAV_ORDER_N - 1; /* W573: LoC 10, SB 8; W601: + Music (LoC 11, SB 9); W666: SB 10;
+                                                                 * W894: + Mods (LoC 12, SB 11); W929: + Photos (LoC 13, SB 12) */
 }
 
 /* W171: Strg+Tab / Strg+Umschalt+Tab = naechste/vorige Seite (zyklisch, W397: in der Reihenfolge der Leiste;
@@ -2918,6 +2996,8 @@ void ui_apply_language(void)
     ui_settext(ctl(ID_PH_BROWSE), LT("gui.btn_browse")); /* W195 */
     ui_settext(ctl(ID_PH_OPEN), LT("gui.extras_open"));
     ui_settext(ctl(ID_LOC_INSIG), LT("gui.tool_open")); /* W554; W573: Knopf der Werkzeug-Karte */
+    wpl_relabel(); /* W873 */
+    rcam_relabel(); /* W882 */
     music_relabel(); /* W601 */
     extras_relabel(); /* W666 */
     ui_settext(ctl(ID_PK_USEHD), LT(packs_inactive() ? "gui.pk_use" : "gui.pk_use_orig")); /* W573, W626 */
@@ -2963,6 +3043,7 @@ void ui_apply_language(void)
     ui_settext(ctl(ID_CTRL_JOY), LT("gui.joy_btn")); /* W221 */
     ui_settext(ctl(ID_CTRL_EXPORT), LT("gui.cx_export")); /* W419 */
     ui_settext(ctl(ID_CTRL_IMPORT), LT("gui.cx_import"));
+    ui_settext(ctl(ID_CTRL_COMM), LT("gui.mod_mgr")); /* W892; W894: Mod manager... */
     ui_settext(ctl(ID_CTRL_ZADIG), sbc_guide_btn_label()); /* W185, W748: unter Wine "Linux setup" */
     ui_settext(ctl(ID_CTRL_SBC), LT("gui.sbc"));
     ui_settext(ctl(ID_CTRL_SBCCHK), LT("gui.btn_check"));
@@ -3006,6 +3087,7 @@ void ui_apply_language(void)
     ui_settext(ctl(ID_PK_CHECK), LT("gui.pk_check"));
     ui_settext(ctl(ID_PK_CHECKALL), LT("gui.pk_checkall"));
     gbc_lang(); /* W650 PACK-MGR */
+    mlib_lang(); /* W894 MODS */
     ui_settext(ctl(ID_PK_FOLDER), LT("gui.pk_folder"));
     ui_settext(ctl(ID_PK_CAPRESET), LT("gui.pk_capreset"));
     ui_settext(ctl(ID_PK_LVL2), LT("gui.pk_x2"));

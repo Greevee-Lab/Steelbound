@@ -21,7 +21,6 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
     /* Ordnername mit Umlauten und sz: "w82_uemlaeut_ss" */
     const char *uml = "w82_" U8_UE "ml" U8_AE "ut_" U8_SZ;
     u8_GetTempPath(tmp, sizeof tmp);
-    g_locgate_skip = 1; /* W400: aeltere LoC-Startweg-Faelle pruefen die Kette ohne steelnet (Fall 65d prueft die Sperre) */
     g_in_gui_selftest = 1; /* W403 */
 
     /* 20: UTF-8-Pfade (Datei, Suche, Profile in Umlaut-Ordner) */
@@ -687,9 +686,10 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
                     { "interface", P_IFACE }, { "ui", P_IFACE }, { "9", P_IFACE }, /* W573 */
                     { "tools", P_TOOLS }, { "testtools", P_ALPHA }, { "10", -1 }, { "xyz", -1 },
                     { "music", P_MUSIC }, { "extras", P_EXTRAS }, /* W601, W666 */
+                    { "mods", P_MODS }, { "photos", P_PHOTOS }, /* W894, W929 */
                 };
                 int seen[P_N] = { 0 }, cur = P_PLAY, n;
-                ok44 = gui_page_count() == 13; /* W272: + Alpha Test; W572: + LoC Multiplayer; W573: + Interface, Tools; W601: + Music; W666: + Extras */
+                ok44 = gui_page_count() == 15; /* W929: + Photos; W894: + Mods; W272: + Alpha Test; W572: + LoC Multiplayer; W573: + Interface, Tools; W601: + Music; W666: + Extras */
                 for (i = 0; i < (int)(sizeof al / sizeof al[0]); i++) {
                     if (gui_page_from_name(al[i].n) != al[i].p) {
                         ok44 = 0;
@@ -1933,7 +1933,7 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
                     GT_FAIL("58 save-lock", "%s", why58);
                 }
             }
-            /* --- 59 (W195 PHOTO-MODE): Karte "Extras" auf Ton & Extras: Fotoordner (Feld,
+            /* --- 59 (W195 PHOTO-MODE): Karte "Fotos & Screenshots" (W929: Seite Photos, nicht mehr Audio): Fotoordner (Feld,
              * Durchsuchen, Ordner oeffnen), Standard-Aufnahmeaufloesung, Format; Einstellung
              * <-> Oberflaeche, user.cfg-Rundweg [photo] (Umlaut-Pfad, x4, jpg), --set,
              * Standardordner gesetzt, "Ordner oeffnen" ohne Ordner = Hinweis (kein Absturz) --- */
@@ -1944,7 +1944,7 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
                 static const int ids59[] = { ID_PH_DIR, ID_PH_BROWSE, ID_PH_OPEN, ID_PH_RES, ID_PH_FMT, ID_PH_ASP };
                 for (k59 = 0; k59 < 6 && ok59; k59++) {
                     uictl_t *u59 = ui_find(ids59[k59]);
-                    if (!u59 || !ui_visible_on(u59, P_AUDIO) || ui_visible_on(u59, P_ADV)) {
+                    if (!u59 || !ui_visible_on(u59, P_PHOTOS) || ui_visible_on(u59, P_AUDIO) || ui_visible_on(u59, P_ADV)) {
                         ok59 = 0;
                         _snprintf_s(why59, sizeof why59, _TRUNCATE, "Element %d fehlt/falsche Seite", ids59[k59]);
                     }
@@ -2012,6 +2012,106 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
                     GT_FAIL("59 photo-extras", "%s", why59);
                 }
             }
+            /* --- 59g (W871 GRAIN-GIF-OPTS): Zeile "Grain GIF" in der Foto-Karte: Groesse 360/540/720/1080/Full, Dauer
+             * 1..3 s; Standard 540/1 (= W756), Rundweg Oberflaeche und user.cfg [photo], ungueltige Werte, Satz zur
+             * Dateigroesse waechst mit Stufe/Dauer, Layout (Karte ueber der Fusszeile, Zeile ohne Ueberlappung) --- */
+            {
+                char why[200] = "", f[1300];
+                launcher_settings_t a, b;
+                int ok = 1, si, sc, lo0 = -1, hi0 = -1;
+                static const int ids[] = { ID_GG_SIZE, ID_GG_SECS, ID_PH_CSELF, ID_RP_LABEL, ID_RP_LOGO };
+                uictl_t *gs = ui_find(ID_GG_SIZE), *gc = ui_find(ID_GG_SECS);
+                for (si = 0; si < 5 && ok; si++) {
+                    uictl_t *u = ui_find(ids[si]);
+                    if (!u || !ui_visible_on(u, P_PHOTOS) || ui_visible_on(u, P_AUDIO)) { ok = 0; _snprintf_s(why, sizeof why, _TRUNCATE, "Element %d fehlt/falsche Seite", ids[si]); } /* W929 */
+                }
+                if (ok && (gs->x + gs->w > gc->x || gc->x + gc->w > CX0 + 362 || gs->y < PHY_TOP + PHY_CS + 30 ||
+                           gs->y + gs->h_ > PHY_TOP + PHY_RP || PHY_TOP + PHY_CARD_H > WIN_H - BOT_H - 8)) { /* W929: Seite Photos */
+                    ok = 0; strcpy_s(why, sizeof why, "Layout: Ueberlappung oder Karte reicht in die Fusszeile");
+                }
+                lcfg_defaults(&a);
+                if (ok && (a.grain_gif_size != 540 || a.grain_gif_secs != 1)) { ok = 0; strcpy_s(why, sizeof why, "Standard nicht 540/1 s"); }
+                for (si = 0; si < SB_GGIF_NSIZES && ok; si++) {
+                    for (sc = 1; sc <= 3 && ok; sc++) {
+                        int lo, hi;
+                        a.grain_gif_size = kSbGgifSize[si];
+                        a.grain_gif_secs = sc;
+                        ui_from_settings(&a);
+                        lcfg_defaults(&b);
+                        ui_to_settings(&b);
+                        if (b.grain_gif_size != a.grain_gif_size || b.grain_gif_secs != sc) {
+                            ok = 0; _snprintf_s(why, sizeof why, _TRUNCATE, "Oberflaeche-Rundweg %d/%d s", a.grain_gif_size, sc);
+                        }
+                        sb_ggif_estimate(si, sc, &lo, &hi);
+                        if (lo <= 0 || hi < lo || (sc == 1 && (lo < lo0 || hi < hi0))) {
+                            ok = 0; _snprintf_s(why, sizeof why, _TRUNCATE, "Dateigroesse %d/%d s: %d..%d", a.grain_gif_size, sc, lo, hi);
+                        }
+                        if (sc == 1) { lo0 = lo; hi0 = hi; }
+                    }
+                }
+                if (ok) { /* user.cfg-Rundweg + Grenzen */
+                    a.grain_gif_size = 0;
+                    a.grain_gif_secs = 3;
+                    _snprintf_s(f, sizeof f, _TRUNCATE, "%sw871_user_%lu.cfg", tmp, GetCurrentProcessId());
+                    u8_DeleteFile(f);
+                    lcfg_defaults(&b);
+                    if (lcfg_save_user(f, &a) != 0 || lcfg_load_file(f, &b) != 0 || b.grain_gif_size != 0 || b.grain_gif_secs != 3) {
+                        ok = 0; strcpy_s(why, sizeof why, "user.cfg-Rundweg Full/3 s");
+                    }
+                    lcfg_apply_set(&b, "grain_gif_size=999");
+                    lcfg_apply_set(&b, "grain_gif_secs=7");
+                    if (ok && (b.grain_gif_size != 540 || b.grain_gif_secs != 1)) { ok = 0; strcpy_s(why, sizeof why, "ungueltige Werte nicht auf 540/1 s"); }
+                    lcfg_apply_set(&b, "grain_gif_size=1080");
+                    lcfg_apply_set(&b, "grain_gif_secs=2");
+                    if (ok && (b.grain_gif_size != 1080 || b.grain_gif_secs != 2)) { ok = 0; strcpy_s(why, sizeof why, "--set 1080/2 s"); }
+                    u8_DeleteFile(f);
+                }
+                lcfg_defaults(&a);
+                ui_from_settings(&a);
+                if (ok) {
+                    GT_OK("59g grain-gif (Groesse/Dauer, Standard 540/1 s, Rundweg Oberflaeche/user.cfg, Grenzen, Dateigroesse, Layout)");
+                } else {
+                    GT_FAIL("59g grain-gif", "%s", why);
+                }
+            }
+            /* --- 59h (W886 KORN-GIF-INGAME): Werte, die das Spiel im Foto-Panel in user.cfg [photo] merkt (Form wie
+             * ov_ph_persist), erscheinen in den Launcher-Listen; ungueltige Werte klammern Launcher und Client gleich
+             * (eine Regel sb_ggif_opts.h) --- */
+            {
+                char why[200] = "", f[1300];
+                launcher_settings_t a;
+                int ok = 1, k;
+                static const struct { int size, secs, sel_size, sel_secs; } kV[] = { { 360, 2, 0, 1 }, { 0, 3, 4, 2 },
+                    { 1080, 1, 3, 0 }, { 777, 9, 1, 0 } };
+                _snprintf_s(f, sizeof f, _TRUNCATE, "%sw886_user_%lu.cfg", tmp, GetCurrentProcessId());
+                for (k = 0; k < (int)(sizeof kV / sizeof kV[0]) && ok; k++) {
+                    char txt[400];
+                    FILE *fp = NULL;
+                    _snprintf_s(txt, sizeof txt, _TRUNCATE, "[photo]\nphoto_view=0\nphoto_size=4k\nphoto_format=png\nphoto_aspect=2\n"
+                                "photo_hud=1\nphoto_cine_self=0\nphoto_fx=1\ngrain_gif_size=%d\ngrain_gif_secs=%d\n", kV[k].size, kV[k].secs);
+                    u8_DeleteFile(f);
+                    if (u8_fopen_s(&fp, f, "wb") != 0 || !fp) { ok = 0; strcpy_s(why, sizeof why, "Testdatei nicht schreibbar"); break; }
+                    fputs(txt, fp);
+                    fclose(fp);
+                    lcfg_defaults(&a);
+                    if (lcfg_load_file(f, &a) != 0) { ok = 0; strcpy_s(why, sizeof why, "Laden fehlgeschlagen"); break; }
+                    ui_from_settings(&a);
+                    if (ComboBox_GetCurSel(ctl(ID_GG_SIZE)) != kV[k].sel_size || ComboBox_GetCurSel(ctl(ID_GG_SECS)) != kV[k].sel_secs ||
+                        a.grain_gif_size != sb_ggif_size_clamp(kV[k].size) || a.grain_gif_secs != sb_ggif_secs_clamp(kV[k].secs)) {
+                        ok = 0;
+                        _snprintf_s(why, sizeof why, _TRUNCATE, "Spielwerte %d/%d s -> Listen %d/%d (soll %d/%d)", kV[k].size, kV[k].secs,
+                                    ComboBox_GetCurSel(ctl(ID_GG_SIZE)), ComboBox_GetCurSel(ctl(ID_GG_SECS)), kV[k].sel_size, kV[k].sel_secs);
+                    }
+                }
+                u8_DeleteFile(f);
+                lcfg_defaults(&a);
+                ui_from_settings(&a);
+                if (ok) {
+                    GT_OK("59h grain-gif Spielwerte (Foto-Panel-cfg -> Launcher-Listen, gleiche Klammerung wie der Client)");
+                } else {
+                    GT_FAIL("59h grain-gif Spielwerte", "%s", why);
+                }
+            }
             /* --- 63 (W250 UPDATE-CHECK): Erstabfrage / Hinweis / Einstellung.
              * Testbetrieb (shot != 0): kein Netz, nichts wird gespeichert. */
             {
@@ -2075,9 +2175,9 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
                     g_onl_fix_srv = 1;
                     u8_DeleteFile(cfg63);
                     strcpy_s(g_ucfg_test, sizeof g_ucfg_test, keep63);
-                    /* Erstabfrage sichtbar auf SB- und LoC-Spielen, Antwort beendet sie */
+                    /* W896: Erstabfrage ist eine Frage des Abfragesystems (Dialog, Faelle 74ap-74au) - keine Karte und
+                     * keine Knoepfe mehr auf Spielen (SB und LoC); ihre Antwort setzt die Stufe ueber netm_set */
                     for (m = 0; m < 2 && !why63[0]; m++) {
-                        int i3;
                         g_game = m ? LGAME_LOC : LGAME_SB;
                         g_upd_cfg = -1;
                         g_loc_online = 0;
@@ -2085,16 +2185,16 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
                         loctab_nav_layout();
                         show_page(P_PLAY);
                         pump();
-                        for (i3 = 0; i3 < NETM_N; i3++) {
-                            if (!IsWindowVisible(ctl(ID_NETQ0 + i3)))
-                                _snprintf_s(why63, sizeof why63, _TRUNCATE, "%s: Erstabfrage Knopf %d fehlt",
-                                            m ? "LoC" : "SB", i3);
-                        }
-                        if (!why63[0] && (IsWindowVisible(ctl(ID_UPD_OPEN)) || ui_find(ID_UPD_YES) || ui_find(ID_UPD_AUTO)))
+                        if (ui_find(2904) || ui_find(2905) || ui_find(2906))
+                            _snprintf_s(why63, sizeof why63, _TRUNCATE, "%s: Knoepfe der alten Erstabfrage-Karte noch da",
+                                        m ? "LoC" : "SB");
+                        if (!why63[0] && (IsWindowVisible(ctl(ID_UPD_OPEN)) || ui_find(1150) || ui_find(1151) || ui_find(ID_UPD_AUTO)))
                             strcpy_s(why63, sizeof why63, "alte Update-Frage/Schalter noch da");
-                        on_command(ID_NETQ0 + (m ? NETM_STEEL : NETM_VER), BN_CLICKED);
+                        if (!why63[0] && m && (IsWindowVisible(ctl(ID_LOC_MP_ACC)) != 0) != (mp_card_acc_btn() != 0))
+                            strcpy_s(why63, sizeof why63, "LoC: Karte Multiplayer fehlt waehrend der offenen Frage");
+                        netm_set(m ? NETM_STEEL : NETM_VER);
                         pump();
-                        if (!why63[0] && (g_upd_ask || g_upd_cfg != 1 || g_upd_busy || IsWindowVisible(ctl(ID_NETQ0)) ||
+                        if (!why63[0] && (g_upd_ask || g_upd_cfg != 1 || g_upd_busy ||
                                           netm_get() != (m ? NETM_STEEL : NETM_VER)))
                             _snprintf_s(why63, sizeof why63, _TRUNCATE, "%s: Antwort nicht uebernommen", m ? "LoC" : "SB");
                         if (!why63[0] && m && (g_upd_ask || (IsWindowVisible(ctl(ID_LOC_MP_ACC)) != 0) != (mp_card_acc_btn() != 0))) /* W635: nur noch Create account */
@@ -2102,7 +2202,7 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
                     }
                     g_game = LGAME_SB;
                     loctab_nav_layout();
-                    on_command(ID_NETQ0 + NETM_OFF, BN_CLICKED);
+                    netm_set(NETM_OFF);
                     if (!why63[0] && (g_upd_cfg != 0 || g_loc_online || netm_get() != NETM_OFF))
                         strcpy_s(why63, sizeof why63, "offline: Zustand falsch");
                     g_onl_fix_srv = fs0;
@@ -2195,23 +2295,22 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
             w522_gui_selftest(pass, fail); /* W522 CRASH-TELEMETRY (Fall 77h) */
             w757_gui_selftest(pass, fail); /* W757 REPORT-FLUSH (Fall 77j) */
             w768_gui_selftest(pass, fail); /* W768 PERF-REPORT (Fall 77k) */
+            w859_gui_selftest(pass, fail); /* W859 SLOW-PC (Fall 77m, #259) */
+            w873_gui_selftest(pass, fail); /* W873 LOADOUT-DEFAULTS (Fall 74aa, #263) */
+            w882_gui_selftest(pass, fail); /* W882 REPLAY-KAMERA (Fall 74ab) */
+            w892_gui_selftest(pass, fail); /* W892 SHARE: Steuerungen/VT-Konfigurationen austauschen (Fall 74ac) */
+            w897_gui_selftest(pass, fail); /* W897 HANGAR: Kern, Fenster, Apply/Reset/Undo, Sammlung (Fall 74ae) */
+            w896_gui_selftest(pass, fail); /* W896 QUESTIONS: Abfragesystem (Faelle 74ap-74as, R1 74av/74aw; LoC 74at/74au + R1 74ax-74az in W897) */
             acc_gui_selftest(pass, fail); /* W328 STEELNET-ACCOUNT (Fall 75/76) */
             accpage_gui_selftest(pass, fail); /* W399 LAUNCHER-ACCOUNT-PAGE (Fall 75b) */
             accux_gui_selftest(pass, fail);   /* W418 LAUNCHER-ACCOUNT-UX (Fall 75c) */
             w487_gt_gui_selftest(pass, fail); /* W487 LIVE-GAMERTAG (Fall 75d) */
             w502_accpage_gui_selftest(pass, fail); /* W502 ACCOUNT-PAGE (Fall 75e) */
             onl_gui_selftest(pass, fail); /* W334 LOC-SEC: Online (steelnet) (Fall 77) */
-            /* W729: 77b/77c/77f/74y pruefen den ruhenden Netzmodus-Pfad (Rollback waehlbar, g_lnet_rb_off = 0); den
-             * ausgelieferten Zustand (Rollback aus) prueft 77i */
-            g_lnet_rb_off = 0;
-            smooth_gui_selftest(pass, fail); /* W387 LOC-SMOOTH-OPP: Gegner glaetten (Fall 77b) */
-            lnet_gui_selftest(pass, fail);   /* W392 LAUNCHER-NETTAB: Seite Netzwerk (Fall 77c) */
-            g_lnet_rb_off = 1;
+            lnet_gui_selftest(pass, fail);   /* W392 LAUNCHER-NETTAB: Seite Netzwerk (Fall 77c; W887 ohne Rollback, 77b entfiel) */
             privacy_gui_selftest(pass, fail); /* W450 LAUNCHER-PRIVACY-INFO (Fall 77d) */
             hub_gui_selftest(pass, fail); /* W470 LAUNCHER-HUB (Fall 77e) */
-            g_lnet_rb_off = 0; /* W729: ruhender Pfad */
             mppolish_gui_selftest(pass, fail); /* W473 LAUNCHER-MP-POLISH (Fall 77f) */
-            g_lnet_rb_off = 1;
             w629_gui_selftest(pass, fail); /* W629 LAUNCHER-REVIEW (Fall 74o) */
             w632_gui_selftest(pass, fail); /* W632 LAUNCHER-POLISH + Launcher-Dialog (Fall 74p) */
             w633_gui_selftest(pass, fail); /* W633 ESC-SIMPLE: ESC-Werte -> Launcher (Fall 74q) */
@@ -2222,10 +2321,8 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
             w650_gui_selftest(pass, fail); /* W650 PACK-MGR: Packs > Community (GameBanana, ohne Netz) (74w) */
             w648_gui_selftest(pass, fail); /* W648 INTRO-PLUS: Vorspann, Startsound, Schalter Interface (74v) */
             w666_gui_selftest(pass, fail); /* W666 SB-EXTRAS: Seite Extras nur SB, Look/ESC-Gleichlauf, Vorschau (74x) */
-            g_lnet_rb_off = 0; /* W729: ruhender Pfad */
-            w658_gui_selftest(pass, fail); /* W658 LNET-LAYOUT: Netzwerk-Seite in Karten, cfg unveraendert (74y) */
-            g_lnet_rb_off = 1;
-            w729_gui_selftest(pass, fail); /* W729 RB-OFF: Rollback voruebergehend aus (77i) */
+            w929_gui_selftest(pass, fail); /* W929 LAUNCHER-PHOTOS-PAGE: Photos eigene Seite, Audio nur Ton (74br) */
+            w658_gui_selftest(pass, fail); /* W658 LNET-LAYOUT: Netzwerk-Seite in Karten, cfg unveraendert (74y; W887: 77i entfiel) */
             w665_gui_selftest(pass, fail); /* W665 LAUNCHER-MOTION: Hoehe, Leiste nie gequetscht, Animationen (74z) */
             w676_gui_selftest(pass, fail); /* W676 MONQ-SHARP: Schalter Sharp monitor image (75a) */
             w683_gui_selftest(pass, fail); /* W683 GRAIN-CLOCK: Auswahl Grain timing (75f) */
@@ -2234,6 +2331,9 @@ void gui_selftest(const char *client_override, int *pass, int *fail)
             w755_gui_selftest(pass, fail); /* W755 LINUX-SETUP: Einrichtungsassistent (75i) */
             w787_gui_selftest(pass, fail); /* W787 NOTIFY: Auswahl Notifications auf Interface (75j) */
             w789_gui_selftest(pass, fail); /* W789 CTRL-LIGHT-OVERLAY: Schalter auf Interface (75k) */
+            w827_gui_selftest(pass, fail); /* W827 KAMP-K40: Kampagnen-Tab (78m) */
+            w839_gui_selftest(pass, fail); /* W839 KAMP-K40b: My pilot/Transfer mit eigenen Daten (79i) */
+            w850_gui_selftest(pass, fail); /* W850 KAMP-HANDEL: Trade (80h) */
             w792_gui_selftest(pass, fail); /* W792 LAUNCHER-XMAS: Zeitraum, Schalter, Ueberlagerung (75l) */
             /* --- 64 (W259 SETTINGS-RESET): Launcher bleibt offen, im Spiel wird
              * per ESC "Als Standard speichern" gesichert, danach startet derselbe
@@ -4343,7 +4443,7 @@ static void w290_card(void)
     int k;
     for (k = 0; k < (int)(sizeof ids / sizeof ids[0]); k++) {
         uictl_t *u = ui_find(ids[k]);
-        if (!u || !ui_visible_on(u, P_AUDIO) || ui_visible_on(u, P_GFX)) { W290_WHY("Element %d fehlt/falsche Seite", ids[k]); return; }
+        if (!u || !ui_visible_on(u, P_PHOTOS) || ui_visible_on(u, P_AUDIO) || ui_visible_on(u, P_GFX)) { W290_WHY("Element %d fehlt/falsche Seite", ids[k]); return; } /* W929 */
     }
     if (ComboBox_GetCount(ctl(ID_PH_RES)) != 6 || ComboBox_GetCount(ctl(ID_PH_VIEW)) != 4 || ComboBox_GetCount(ctl(ID_PH_ASP)) != 2) { /* W428: 4 Ansichten */
         W290_WHY("Listen Groesse/Ansicht/Bildformat (%d/%d/%d)", ComboBox_GetCount(ctl(ID_PH_RES)),
@@ -4583,7 +4683,7 @@ void w290_gui_selftest(const char *client_override, int *pass, int *fail)
         u8_to_w(dir, w, 1200);
         RemoveDirectoryW(w);
     }
-    if (!g_w290_why[0]) W282_OK("W290 QUICKSHOT gui (Karte Fotos & Screenshots auf Ton & Extras: Elemente, Kolben, Listen, Standard, Rundweg Oberflaeche/user.cfg, alte cfg; Belegungsdialog: altes Profil -> F12/Shift+F12, Lernen Strg+F12 / Druck / Umschalt+F12, kein Konflikt, Alle leeren behaelt, Datei [client], leer bleibt leer)");
+    if (!g_w290_why[0]) W282_OK("W290 QUICKSHOT gui (Karte Fotos & Screenshots auf Photos (W929): Elemente, Kolben, Listen, Standard, Rundweg Oberflaeche/user.cfg, alte cfg; Belegungsdialog: altes Profil -> F12/Shift+F12, Lernen Strg+F12 / Druck / Umschalt+F12, kein Konflikt, Alle leeren behaelt, Datei [client], leer bleibt leer)");
     else W282_FAIL("W290 QUICKSHOT gui", g_w290_why);
     if (!g_w428_why[0]) W282_OK("W428 CINEMATIC gui (Ansicht Cinematic als 4. Eintrag, Rundweg Oberflaeche/user.cfg photo_view=3, photo_view=4 -> wie im Spiel)");
     else W282_FAIL("W428 CINEMATIC gui", g_w428_why);
@@ -4605,11 +4705,14 @@ static void w303_card(void)
         uictl_t *u = ui_find(kVolId[k]);
         if (!u || !ui_visible_on(u, P_AUDIO) || ui_visible_on(u, P_GFX)) { W303_WHY("Regler %d fehlt/falsche Seite", kVolId[k]); return; }
         if (ComboBox_GetCount(u->h) != VOL_N) { W303_WHY("Regler %d: %d Eintraege", kVolId[k], ComboBox_GetCount(u->h)); return; }
-        if (u->y + u->h_ > CY0 + 140 + EXY || u->y + u->h_ > CY0 + 152 + EXY) { W303_WHY("Regler %d ragt in die Fotokarte", kVolId[k]); return; }
+        if (u->y + u->h_ > CY0 + 140 + EXY) { W303_WHY("Regler %d ragt aus der Tonkarte", kVolId[k]); return; } /* W929: Fotokarte auf Photos */
     }
     {
         uictl_t *d = ui_find(ID_PH_DIR), *t = ui_find(ID_AUDIO);
-        if (!d || d->y < CY0 + 152 + EXY || !t || t->y + t->h_ > CY0 + 82) { W303_WHY("Lage Ton-Schalter/Fotokarte"); return; }
+        if (!d || ui_visible_on(d, P_AUDIO) || !ui_visible_on(d, P_PHOTOS) || !t || t->y + t->h_ > CY0 + 82) { /* W929 */
+            W303_WHY("Lage Ton-Schalter/Fotokarte (Fotokarte gehoert auf Photos)");
+            return;
+        }
     }
     { /* W356 AUDIO-2: Schalter "Kopfhoerer" rechts neben "Ton an", in der Tonkarte, ueber den Reglern */
         uictl_t *h = ui_find(ID_HRTF), *t = ui_find(ID_AUDIO);
@@ -4807,7 +4910,7 @@ void w303_gui_selftest(const char *client_override, int *pass, int *fail)
         ShowWindow(g_hwnd, SW_HIDE);
         gui_teardown();
     }
-    if (!g_w303_why[0]) W282_OK("W303 AUDIO-VOLUME gui (Karte Ton & Lautstaerke: 4 Regler auf Ton & Extras, Listen 100..0 %, Standard 100 = Original, Lage ueber Fotokarte, Rundweg Oberflaeche/user.cfg [audio], Rohwert 83 bleibt, Klemmen; W356 Kopfhoerer-Schalter: Lage, Standard aus, Rundweg audio_hrtf)");
+    if (!g_w303_why[0]) W282_OK("W303 AUDIO-VOLUME gui (Karte Ton & Lautstaerke: 4 Regler auf Audio, Listen 100..0 %, Standard 100 = Original, Regler in der Tonkarte, Fotokarte auf Photos (W929), Rundweg Oberflaeche/user.cfg [audio], Rohwert 83 bleibt, Klemmen; W356 Kopfhoerer-Schalter: Lage, Standard aus, Rundweg audio_hrtf)");
     else W282_FAIL("W303 AUDIO-VOLUME gui", g_w303_why);
     if (!g_w303_why[0] && !g_w564_why[0]) W282_OK("W564 OVERLAY-SKIN gui (W573: Liste Overlay style + W564b Farbschema auf Interface, beide Spiele, nicht mehr Ton & Extras, Standard Steelbound, Rundweg Oberflaeche/user.cfg [overlay] overlay_skin, Klemmen)");
     else if (!g_w303_why[0]) W282_FAIL("W564 OVERLAY-SKIN gui", g_w564_why);
@@ -5032,19 +5135,19 @@ static void w419_pure(const char *dir)
     cx_put_text(pp, "bi0 = KEY:A\n", 12);
     _snprintf_s(pp, sizeof pp, _TRUNCATE, "%s/profiles/user_hotas-2.ini", dir);
     cx_put_text(pp, "bi0 = KEY:A\n", 12);
-    if (lcx_import_name(dir, "user_hotas", name, sizeof name) != 0 || strcmp(name, "user_hotas-3") != 0) {
+    if (lcx_import_name(dir, "user_hotas", name, sizeof name, NULL) != 0 || strcmp(name, "user_hotas-3") != 0) {
         W419_WHY("Kollision: %s", name);
     }
-    if (lcx_import_name(dir, "My Layout \xC3\xBC!", name, sizeof name) != 0 || strcmp(name, "user_My_Layout___") != 0) {
+    if (lcx_import_name(dir, "My Layout \xC3\xBC!", name, sizeof name, NULL) != 0 || strcmp(name, "user_My_Layout___") != 0) {
         W419_WHY("Bereinigung: %s", name);
     }
-    if (lcx_import_name(dir, "keyboard_default", name, sizeof name) != 0 || strcmp(name, "user_keyboard_default") != 0) {
+    if (lcx_import_name(dir, "keyboard_default", name, sizeof name, NULL) != 0 || strcmp(name, "user_keyboard_default") != 0) {
         W419_WHY("mitgeliefert -> user_: %s", name);
     }
-    if (lcx_import_name(dir, "...", name, sizeof name) != 0 || strcmp(name, "user_imported") != 0) {
+    if (lcx_import_name(dir, "...", name, sizeof name, NULL) != 0 || strcmp(name, "user_imported") != 0) {
         W419_WHY("nur Punkte: %s", name);
     }
-    if (lcx_import_name(dir, "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ", name, sizeof name) != 0 ||
+    if (lcx_import_name(dir, "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ", name, sizeof name, NULL) != 0 ||
         strlen(name) != 45 || !lctrl_user_rest_ok(name + 5)) {
         W419_WHY("lang: %s", name);
     }
@@ -5085,8 +5188,8 @@ static void w419_gui(const char *dir)
         W419_WHY("Knoepfe fehlen/falsche Seite");
         return;
     }
-    if (ex->y < CY0 + 260 || ex->y + ex->h_ > pr->y || im->y != ex->y || ex->x + ex->w > im->x ||
-        im->x + im->w > CX0 + COLW - 18) {
+    if (ex->y < CY0 + 260 || ex->y + ex->h_ > pr->y || im->y != ex->y || im->x + im->w > ex->x ||
+        ex->x + ex->w > CX0 + COLW - 18) { /* W892: Reihenfolge Import... Export... */
         W419_WHY("Lage der Knoepfe (Karte/Ueberlappung)");
         return;
     }
@@ -5095,7 +5198,7 @@ static void w419_gui(const char *dir)
         int tw;
         sb_lang_set(l ? "de" : "en");
         tw = hdr_text_w(F_CARD, LT("gui.ctl_profile"), 0);
-        if (CX0 + 18 + tw + 6 > ex->x) { W419_WHY("Titel %s ueberlappt Export (%d)", l ? "DE" : "EN", tw); }
+        if (CX0 + 18 + tw + 6 > im->x) { W419_WHY("Titel %s ueberlappt Import (%d)", l ? "DE" : "EN", tw); }
         if (hdr_text_w(F_BODY, LT("gui.cx_export"), 0) + 12 > ex->w || hdr_text_w(F_BODY, LT("gui.cx_import"), 0) + 12 > im->w) {
             W419_WHY("Knopftext %s zu breit", l ? "DE" : "EN");
         }

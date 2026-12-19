@@ -48,7 +48,6 @@ void sb_tex_hud_format(char *o, size_t cap);         /* W345: Zustand der Anzeig
 int sb_tex_hdr_dims(unsigned xptr, unsigned *w, unsigned *h);
 /* W261 FILM-ALTTAB: 1 = Texturkopf meldet ein lineares Format (ohne Cache). */
 int sb_tex_hdr_linear(unsigned xptr);
-void sb_tex_hdr_info(unsigned xptr, unsigned *c0, unsigned *data, unsigned *fmt, unsigned *size);
 
 #ifdef __cplusplus
 }

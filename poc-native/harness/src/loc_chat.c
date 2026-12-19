@@ -754,10 +754,10 @@ int lch_page(int scene, int text_id, int nitems)
     return LCH_PAGE_OTHER;
 }
 
-int lch_session_from(int streams, int scene, int page, int lockstep, int rb_mission)
+int lch_session_from(int streams, int scene, int page, int lockstep, int ls_mission)
 {
     if (streams <= 0) return LCH_SES_NONE;
-    if (lockstep || rb_mission) return LCH_SES_MATCH;
+    if (lockstep || ls_mission) return LCH_SES_MATCH;
     if (scene == 8) return page == LCH_PAGE_OTHER ? LCH_SES_LOBBY : LCH_SES_NONE;
     if (scene >= 0 && scene <= 6 && scene != 2) return LCH_SES_NONE; /* Logos, Titel, Hauptmenue, Benutzerdaten */
     return LCH_SES_MATCH;

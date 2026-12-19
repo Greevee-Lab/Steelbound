@@ -166,3 +166,13 @@ void sb_sha256_hex(const uint8_t in[32], char hex[65])
     }
     hex[64] = '\0';
 }
+
+int sb_sha256_eq_hex(const void *data, size_t n, const char *hex)
+{
+    uint8_t dg[32];
+    char h[65];
+    if (!data || !hex) return 0;
+    sb_sha256(data, n, dg);
+    sb_sha256_hex(dg, h);
+    return strcmp(h, hex) == 0;
+}

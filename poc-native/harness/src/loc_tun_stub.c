@@ -37,7 +37,6 @@ int loctun_peer_stall(loctun *t, uint32_t vip, int *rx_age_ms) /* W519 */
     if (rx_age_ms) *rx_age_ms = -1;
     return 0;
 }
-void loctun_set_app(loctun *t, uint16_t gp, loctun_app_fn fn) { (void)t; (void)gp; (void)fn; } /* W338 */
 int loctun_version_state(loctun *t, char *need, int ncap, char *peer, int pcap) /* W420 */
 {
     (void)t;
@@ -99,6 +98,7 @@ uint16_t loctun_port(loctun *t) { (void)t; return 0; }
 void loctun_log_stats(loctun *t, int waited_s) { (void)t; (void)waited_s; }
 int loctun_lobby_state(loctun *t) { (void)t; return 0; }
 int loctun_relink_state(loctun *t) { (void)t; return 0; }
+uint32_t loctun_ctl_breaks(loctun *t) { (void)t; return 0u; } /* W836, W904: nie ein Abriss (kein Treffpunkt) */
 int loctun_hostmig_poll(loctun *t, loctun_hostmig_ev *ev) { (void)t; (void)ev; return 0; } /* W520 */
 int loctun_hostmig_rules(loctun *t, uint8_t s[8], long hx[5], unsigned *seq) /* W540 */
 {
@@ -133,6 +133,7 @@ int loctun_camp_ticket(loctun *t, uint8_t *out, int cap, long long *exp, char *e
     if (err && errcap > 0) strcpy_s(err, (size_t)errcap, "off");
     return -1;
 }
+int loctun_is_live(const loctun *t) { (void)t; return 0; } /* W514, W904: nie im Xbox-Live-Fluss (kein Transport) */
 int loctun_live_send(loctun *t, const char *json, int with_vip) { (void)t; (void)json; (void)with_vip; return 0; } /* W482 */
 void loctun_live_mode(loctun *t, int on) { (void)t; (void)on; } /* W501 */
 int loctun_live_poll(loctun *t, int id, char *err, int errcap, uint8_t sid[8], uint8_t key[16], loclive_sess *sess,
@@ -234,4 +235,18 @@ int loctun_netrep_test(loctun *t, int op, int a, int b, int c, const char *s, ch
     (void)t; (void)op; (void)a; (void)b; (void)c; (void)s;
     if (out && cap > 0) out[0] = 0;
     return -1;
+}
+int loctun_perfq_test(loctun *t, int op, int a, char *out, int cap) /* W768, W904: ohne Transport kein Bericht */
+{
+    (void)t; (void)op; (void)a;
+    if (out && cap > 0) out[0] = 0;
+    return -1;
+}
+/* W869: ohne Transport kein Halten - die reinen Funktionen geben das Grundverhalten zurueck */
+int loctun_start_state(int s) { (void)s; return 0; }
+int loctun_open_hold_limit(int hold, int hold_start, int listening, long pub_w2, long pub_age_ms, const char **why)
+{
+    (void)hold_start; (void)listening; (void)pub_w2; (void)pub_age_ms;
+    if (why) *why = "";
+    return hold < 0 ? 0 : hold;
 }

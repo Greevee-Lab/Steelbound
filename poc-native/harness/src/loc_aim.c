@@ -4,7 +4,6 @@
 #include "hlog.h"
 #include "sb_profile.h"
 #include "xdk_hooks.h"
-#include "loc_rbi.h"
 #include "loc_aim_law.h"
 #include "loc_vpf.h"
 #include "loc_hud_math.h"
@@ -440,7 +439,7 @@ static void la_ls_predict(loc_aim_pub_t *v)
     }
     v->ok = 1;
     v->n = n;
-    if (n > 0) { /* W394: Basis fuer den Zusatz-Schritt je Bild (Vorschau-Satz wie im Rollback) */
+    if (n > 0) { /* W394: Basis fuer den Zusatz-Schritt je Bild (Vorschau-Satz) */
         v->pst = o;
         v->have_pst = 1;
         memcpy(v->last_in, pend[n - 1], 14);
@@ -485,49 +484,22 @@ int loc_aim_ls_hud(int *ms)
     return s_ls_hud_on ? 1 : 2;
 }
 
-static void la_predict(const void *rbc, int ls)
+static void la_predict(void)
 {
     loc_aim_pub_t v;
-    la_state_t s0, s;
-    uint8_t pend[16][RBI_IN];
-    u32 pl = 0, mode = 0;
-    int n = 0, i, own;
+    u32 mode = 0;
+    int own;
     memset(&v, 0, sizeof v);
     v.gframe = hooks_frame_count();
     __try { mode = *(volatile const u32 *)(uintptr_t)LA_GAME_MODE; } __except (EXCEPTION_EXECUTE_HANDLER) { mode = 0; }
     own = la_mode_predicts(mode); /* W761 (#240): Wiedergabe -> kein Vorgriff, leere Veroeffentlichung (v.ok = 0) */
-    if (own && rbc && la_read(&s0, &pl) && la_can(&s0)) {
-        n = rbi_own_pending((const rbi_t *)rbc, pend, 16);
-        s = s0;
-        v.ok = 1;
-        for (i = 0; i < n; i++) {
-            if (!la_step(&s, pend[i])) {
-                v.ok = 0;
-                break;
-            }
-        }
-        if (v.ok) {
-            v.n = n;
-            v.bst = s; /* W442: Basis der Zielhilfe (auch n = 0) */
-            v.have_bst = 1;
-            if (n > 0) { /* W394: Basis fuer den Zusatz-Schritt je Bild */
-                v.pst = s;
-                v.have_pst = 1;
-                memcpy(v.last_in, pend[n - 1], 14);
-            }
-            v.dys = (float)la_wrap(s.ys - s0.ys);
-            v.dps = (float)la_wrap(s.ps - s0.ps);
-            v.dax = (float)la_wrap(s.ax - s0.ax);
-            v.day = (float)la_wrap(s.ay - s0.ay);
-        }
-        v.ys = (float)s0.ys; v.ps = (float)s0.ps; v.ax = (float)s0.ax; v.ay = (float)s0.ay;
-        v.yt = (float)s0.yt; v.pt = (float)s0.pt;
-    } else if (own && !rbc && ls && la_ls_on()) { /* W613: Lockstep-Mission - Vorgriff aus dem eigenen Ring */
+    if (own && la_ls_on()) { /* W613: Lockstep-Mission - Vorgriff aus dem eigenen Ring */
         la_ls_predict(&v);
         if (s_ls_same) return; /* W613: Stau-Bild - alte Veroeffentlichung gilt weiter */
     }
-    if (rbc || !ls || !own) { /* W613: Rollback bzw. Aushandlung, W761: Wiedergabe - kein Vorgriff aus dem Ring */
-        if (!own) { s_play_n++; la_ls_stat(); }
+    if (!own) { /* W761: Wiedergabe - kein Vorgriff aus dem Ring */
+        s_play_n++;
+        la_ls_stat();
         s_ls_same = 0;
         if (s_lsil.have_prev) { lsil_reset(&s_lsil); s_ls_wprev = -1; s_lv_have = 0; }
         InterlockedExchange(&s_ls_hud_on, 0);
@@ -550,15 +522,16 @@ static void la_predict(const void *rbc, int ls)
     }
 }
 
-void loc_aim_game_tick(int replay, int slot, const void *rbc, int ls)
+void loc_aim_game_tick(void)
 {
-    if (!g_sba_loc || replay) {
+    if (!g_sba_loc) {
         return;
     }
     if (g_cfg.loc_aim_diag & 5) {
-        la_diag_tick(slot);
+        la_diag_tick(-1);
     }
     if (g_cfg.loc_local_aim || (g_cfg.loc_aim_diag & 16) || g_cfg.aim_assist) { /* W442: Basis der Zielhilfe */
-        la_predict(rbc, ls);
+        la_predict();
     }
 }
+

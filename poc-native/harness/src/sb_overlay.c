@@ -43,6 +43,7 @@
 #include "kernel_hle.h" /* W190 SAVE-LOCK: krnl_savelock_* */
 #include "sb_photo.h" /* W195 PHOTO-MODE */
 #include "sb_grain_gif.h" /* W756 GRAIN-GIF */
+#include "sb_ggif_opts.h" /* W886 KORN-GIF-INGAME: Stufen/Dauer im Foto-Panel, eine Regel mit dem Launcher */
 #include "sb_rauto.h" /* W290: Test-Anker pN */
 #include "sb_origview.h" /* W278 ORIG-FLAG: Umschalttaste, EXP-Markierung */
 #include "notify.h" /* W787 NOTIFY: Benachrichtigungen (Screenshot, Korn-GIF, Controller, Shader-Vorbereitung) */
@@ -68,7 +69,6 @@ void imouse_release_keys(void);                /* input_mouse.c (UI-Thread) */
 int sb_render_pause_jpg(const char *path, unsigned *ow, unsigned *oh); /* d3d11_render.c (W188, unter ctx_lock) */
 #include "sb_pausenet.h" /* W357 LOC-PAUSE-NET */
 #include "loc_chatnet.h" /* W437 LOC-CHAT */
-#include "loc_rollback.h" /* W447 LOC-NET-AUTO: Netzmodus */
 #include "loc_botui.h" /* W668 BOT-NEXT: Bot-Overlay */
 #include "loc_botpanel_rule.h" /* W715 BOT-OVERLAY-UX: Zeilen des Bot-Panels */
 #include "loc_bot.h"          /* W715: Menschen je Seite (Lobby) */
@@ -124,7 +124,6 @@ enum {
     OI_RPFX, /* W299 REPLAY-FX: Replay-Bildfilter live (Vollbild-Ansicht, experimentell) */
     OI_MONVIEW, /* W319 MONITOR-VIEW: Monitoransicht (Gruppe Cockpit, nach "Cockpit") */
     OI_ALLY, /* W424 SB-ALLIED-SQUADS: verbuendete Trupps fern vom Spieler (Gruppe Spiel, ab naechster Mission) */
-    OI_NETMODE, /* W447 LOC-NET-AUTO: Netzmodus Auto/Rollback/Lockstep (Gruppe Spiel, nur LoC, ab naechster Mission) */
     OI_NETPANEL, /* W453 LOC-LOBBY-INFO: Lobby-Infopanel unten rechts an/aus (Gruppe Spiel, nur LoC, wirkt sofort) */
     OI_LOBBYWIDGET, /* W460 LOC-LOBBY-WIDGET: Widget offene Lobbys im Hauptmenue/MatchMaking an/aus (Gruppe Spiel, nur LoC) */
     OI_SHSUN, /* W466 LOC-ENHANCED-2: Sonnen-/Schattenkontrast (Gruppe Welt, Erweitert, nur LoC, wirkt sofort) */
@@ -172,7 +171,7 @@ enum { OG_QUICK, OG_GAME, OG_DISP, OG_CKP, OG_WORLD, OG_FX, OG_COLOR, OG_TEX, OG
 #define OG_NADV OG_S_BEGIN /* Gruppen der Ansicht esc_advanced=1 (Reihenfolge und Masse wie vor W633) */
 #define OV_NPAGES OG_N
 static const short kOgQuick[] = { OI_PRESET, OI_VIVID, OI_FPS, OI_WINMODE, OI_CHIDE, OI_SMON, OI_STEX }; /* W626: + Vivid */
-static const short kOgGame[] = { OI_NETMODE, OI_NETPANEL, OI_NETWARN, OI_LOBBYWIDGET, OI_ALLY, OI_ASSIST, OI_AUTOGEAR, OI_PROFILE, OI_MMODE, OI_MSENS, OI_STICKAIM, OI_STICKSENS, OI_NOTIFY, OI_CTRLLIGHT }; /* W789: Controller-Lampen-Anzeige ganz am Ende; + W424, W447, W453, W460; W546 (#136): Spiel-Optionen (Netz, Verbuendete) vor der Steuerung; W633: Profil; W787: Benachrichtigungen am Ende (Zeilen-Indizes der Test-Haken bleiben) */
+static const short kOgGame[] = { OI_NETPANEL, OI_NETWARN, OI_LOBBYWIDGET, OI_ALLY, OI_ASSIST, OI_AUTOGEAR, OI_PROFILE, OI_MMODE, OI_MSENS, OI_STICKAIM, OI_STICKSENS, OI_NOTIFY, OI_CTRLLIGHT }; /* W789: Controller-Lampen-Anzeige ganz am Ende; + W424, W447, W453, W460; W546 (#136): Spiel-Optionen (Netz, Verbuendete) vor der Steuerung; W633: Profil; W787: Benachrichtigungen am Ende (Zeilen-Indizes der Test-Haken bleiben) */
 static const short kOgGameA[] = { OI_SBCMOUSE, OI_MPAUSE, OI_SAVELOCK, OI_SLCOMMIT };
 static const short kOgDisp[] = { OI_FPS, OI_WINMODE, OI_RES, OI_RTS, OI_MONQ, OI_MSHARP, OI_GCLOCK, OI_EDGE, OI_OVLSKIN, OI_OVLSCHEME }; /* + W564, W564b; W676; W683 */
 static const short kOgDispA[] = { OI_EDGEW, OI_EDGES, OI_CPERSP, OI_CPANINI, OI_CWIDTH, OI_VRON }; /* Breitbild wie Launcher */
@@ -629,8 +628,7 @@ static int ov_row_fine(int i)
 static int ov_row_avail(int i)
 {
     if (ov_row_fine(i) && ov_simple()) { return 0; } /* W626; W633: mit esc_advanced=1 wieder alle Feinregler */
-    if (i == OI_NETMODE && loc_rb_off()) { return 0; } /* W729: Rollback voruebergehend aus - keine Netzmodus-Wahl */
-    if (i == OI_NETMODE || i == OI_NETPANEL || i == OI_NETWARN || i == OI_LOBBYWIDGET || i == OI_SHSUN || i == OI_MGLOW) { return g_sba_loc; } /* W447/W453/W460/W466/W588: nur in Line of Contact */
+    if (i == OI_NETPANEL || i == OI_NETWARN || i == OI_LOBBYWIDGET || i == OI_SHSUN || i == OI_MGLOW) { return g_sba_loc; } /* W447/W453/W460/W466/W588: nur in Line of Contact */
     if ((i >= OI_MGLASS && i <= OI_WDETAIL) || i == OI_VIEWFOG || i == OI_SUNAZ || i == OI_SUNEL) { return !g_sba_loc; } /* + W595 */ /* W580/W589: nur Steel Battalion (Gruppe in LoC ohnehin ausgeblendet) */
     return i != OI_SBCMOUSE || g_cfg.sbc_usb;
 }
@@ -1302,16 +1300,6 @@ static void ov_change(int i, int dir)
         g_cfg.auto_gear = !g_cfg.auto_gear;
         HLOG_I("OVERLAY: auto_gear -> %d (f=%u)", g_cfg.auto_gear, g_present_no);
         break;
-    case OI_NETMODE: { /* W447: Netzmodus Auto -> Rollback -> Lockstep, Wunsch im Hallo, ab der naechsten Mission */
-        int m = (loc_rb_net_mode() + (dir > 0 ? 1 : 2)) % 3;
-        if (loc_rb_net_mode_set(m)) {
-            HLOG_I("OVERLAY: loc_net_mode -> %d (ab naechster Mission, f=%u)", m, g_present_no);
-            ov_status_key("ovl.st_netmode");
-        } else {
-            ov_status_key("ovl.st_netmode_ls"); /* ohne Eingabeschicht gestartet: Lockstep bis zum Neustart */
-        }
-        break;
-    }
     case OI_MGLOW: /* W588: Menue-Leuchten an/aus, wirkt sofort (render_shfx liest g_cfg je Bild); Enhanced/Vivid verlangen an */
         g_cfg.loc_menu_glow = !g_cfg.loc_menu_glow;
         HLOG_I("OVERLAY: loc_menu_glow -> %d (f=%u)", g_cfg.loc_menu_glow, g_present_no);
@@ -2348,10 +2336,12 @@ static int ov_grp_at(int n)
 /* W188: Bildschirm wechseln (Render-Thread) */
 /* W290 QUICK-SHOT: Aufnahme-Einstellungen des Fotomodus (eine Konfiguration mit dem Schnell-Screenshot) beim
  * Verlassen in user.cfg merken, wenn sie sich geaendert haben (Verfahren wie "Als Standard speichern"). */
-static int g_ph_cfg0[7];
+static int g_ph_cfg0[9];
 static void ov_ph_cfg_snap(int *v)
 {
     v[6] = g_cfg.photo_fx; /* W559 */
+    v[7] = sb_ggif_size_clamp(g_cfg.grain_gif_size); /* W886 KORN-GIF-INGAME: wie der Launcher ([photo]) */
+    v[8] = sb_ggif_secs_clamp(g_cfg.grain_gif_secs);
     v[0] = g_cfg.photo_view;
     v[1] = sb_photo_size_eff();
     v[2] = g_cfg.photo_jpg;
@@ -2362,12 +2352,12 @@ static void ov_ph_cfg_snap(int *v)
 
 static void ov_ph_persist(void)
 {
-    static const char *const keys[7] = { "photo_view", "photo_size", "photo_format", "photo_aspect", "photo_hud", "photo_cine_self",
-                                         "photo_fx" /* W559 */ };
-    static const char *const secs[7] = { "photo", "photo", "photo", "photo", "photo", "photo", "photo" };
-    char b0[8], b1[8], b3[8], b5[12];
-    const char *vals[7];
-    int now[7], n;
+    static const char *const keys[9] = { "photo_view", "photo_size", "photo_format", "photo_aspect", "photo_hud", "photo_cine_self",
+                                         "photo_fx" /* W559 */, "grain_gif_size", "grain_gif_secs" /* W886 */ };
+    static const char *const secs[9] = { "photo", "photo", "photo", "photo", "photo", "photo", "photo", "photo", "photo" };
+    char b0[8], b1[8], b3[8], b5[12], b7[12], b8[12];
+    const char *vals[9];
+    int now[9], n;
     ov_ph_cfg_snap(now);
     if (memcmp(now, g_ph_cfg0, sizeof now) == 0) { return; }
     memcpy(g_ph_cfg0, now, sizeof now);
@@ -2387,9 +2377,14 @@ static void ov_ph_persist(void)
     _snprintf_s(b5, sizeof b5, _TRUNCATE, "%d", now[5]);
     vals[5] = b5;
     vals[6] = now[6] ? "1" : "0"; /* W559 */
-    n = sb_ovl_cfg_write(g_ov_save_path, 7, keys, secs, vals);
+    _snprintf_s(b7, sizeof b7, _TRUNCATE, "%d", now[7]); /* W886 */
+    _snprintf_s(b8, sizeof b8, _TRUNCATE, "%d", now[8]);
+    vals[7] = b7;
+    vals[8] = b8;
+    n = sb_ovl_cfg_write(g_ov_save_path, 9, keys, secs, vals);
     if (n >= 0) { HLOG_I("PHOTO: Einstellungen gemerkt (photo_view=%s photo_size=%s photo_format=%s photo_aspect=%s photo_hud=%s photo_cine_self=%s)", b0, b1, vals[2], b3, vals[4], b5); }
     if (n >= 0) { HLOG_I("PHOTO: Effekte gemerkt (photo_fx=%s)", vals[6]); } /* W559: eigene Zeile, die obere bleibt gleich */
+    if (n >= 0) { HLOG_I("PHOTO: Korn-GIF gemerkt (grain_gif_size=%s grain_gif_secs=%s)", b7, b8); } /* W886 */
     else { HLOG_W("PHOTO: Einstellungen merken fehlgeschlagen"); }
 }
 
@@ -2475,11 +2470,6 @@ static int ov_peek_vk(void)
         g_ov_peek_vk = vk;
     }
     return g_ov_peek_vk;
-}
-
-int sb_ovl_peek(void)
-{
-    return g_ov_peek != 0;
 }
 
 static void ov_close(const char *why)
@@ -3176,8 +3166,10 @@ static void ov_key_menu(int vk)
 enum { PR_VIEW, PR_FREECAM, PR_MECH, PR_RES, PR_FMT, PR_SHOT, PR_BACK, PR_YAW, PR_PITCH, PR_DIST, PR_RESET, PR_ASPECT, PR_MFX, PR_SHADER,
        PR_HUD /* W290: HUD im Foto an/aus (Monitor-Effekt bleibt) */,
        PR_CSELF /* W445: Reichweite eigene VT-Teile (nur Cinematic) */,
-       PR_FX /* W559 SHOT-POSTFX: Effekte wie auf dem Bildschirm / sauber */ };
-static const int kPhRows0[] = { PR_VIEW, PR_ASPECT, PR_MFX, PR_HUD, PR_CSELF, PR_FREECAM, PR_RES, PR_FMT, PR_FX, PR_SHOT, PR_BACK };
+       PR_FX /* W559 SHOT-POSTFX: Effekte wie auf dem Bildschirm / sauber */,
+       PR_GG_SIZE, PR_GG_SECS /* W886 KORN-GIF-INGAME: Korn-GIF Groesse / Dauer ([photo] grain_gif_size/_secs, wie Launcher) */ };
+static const int kPhRows0[] = { PR_VIEW, PR_ASPECT, PR_MFX, PR_HUD, PR_CSELF, PR_FREECAM, PR_RES, PR_FMT, PR_FX, PR_GG_SIZE,
+                                PR_GG_SECS, PR_SHOT, PR_BACK };
 static const int kPhRows1[] = { PR_FREECAM, PR_YAW, PR_PITCH, PR_DIST, PR_RESET, PR_SHOT, PR_BACK };
 #define PH_NR0 ((int)(sizeof kPhRows0 / sizeof kPhRows0[0]))
 #define PH_NR1 ((int)(sizeof kPhRows1 / sizeof kPhRows1[0]))
@@ -3263,6 +3255,18 @@ static void ov_ph_change(int it, int dir)
         ov_status_key(!g_cfg.photo_fx ? "ovl.ph_st_fx_clean" : kSbPhotoSize[u.size] != 1 ? "ovl.ph_st_fx_hi" : "ovl.ph_st_fx_screen");
         break;
     case PR_SHADER: sb_photo_set_effect(1, !u.shading); break;
+    case PR_GG_SIZE: case PR_GG_SECS: { /* W886 KORN-GIF-INGAME: Stufen wie die Launcher-Listen (sb_ggif_opts.h), im Kreis */
+        char t[400];
+        wchar_t w[200];
+        if (it == PR_GG_SIZE) { g_cfg.grain_gif_size = sb_ggif_size_step(g_cfg.grain_gif_size, dir); }
+        else { g_cfg.grain_gif_secs = sb_ggif_secs_step(g_cfg.grain_gif_secs, dir); }
+        HLOG_I("PHOTO: Korn-GIF -> Groesse %d, Dauer %d s (f=%u)", g_cfg.grain_gif_size, g_cfg.grain_gif_secs, g_present_no);
+        sb_ggif_estimate_text(sb_ggif_size_index(g_cfg.grain_gif_size), g_cfg.grain_gif_secs, LT("gui.gg_est"),
+                              LT("gui.gg_est_full"), LT("gui.gg_est_mem"), LT("gui.gg_dec")[0], t, sizeof t);
+        ov_wu8(w, 200, t);
+        ov_status(w); /* Satz zur Dateigroesse wie im Launcher */
+        break;
+    }
     case PR_HUD: /* W290 */
         if (u.world || u.view == SB_PV_CINE) { ov_status_key(u.view == SB_PV_CINE ? "ovl.ph_st_cine" : "ovl.ph_st_mfx_world"); break; }
         if (!u.rec) { ov_status_key("ovl.ph_st_norec"); break; }
@@ -5089,12 +5093,26 @@ static void ov_gg_tick(void)
     if (r.ok) {
         const char *sn = r.name;
         if (strncmp(sn, "Steelbound_", 11) == 0 && strlen(sn) > 22) { sn += 22; }
+        wchar_t red[80];
         sb_lang_w("ovl.gg_saved", t1, 160);
         MultiByteToWideChar(CP_UTF8, 0, sn, -1, nb, 200);
-        _snwprintf_s(t2, 200, _TRUNCATE, L"%s  \x00B7  %u\x00D7%u  \x00B7  %u KB", nb, r.w, r.h, r.kb);
+        red[0] = 0;
+        if (r.reduced) { /* W871: wegen der Speichergrenze kleiner als die Stufe */
+            wchar_t rr[64];
+            sb_lang_w("ovl.gg_reduced", rr, 64);
+            _snwprintf_s(red, 80, _TRUNCATE, L"  \x00B7  %s", rr);
+        }
+        if (r.kb >= 10240u) { /* W871: grosse GIFs in MB */
+            _snwprintf_s(t2, 200, _TRUNCATE, L"%s  \x00B7  %u\x00D7%u  \x00B7  %u s  \x00B7  %.1f MB%s", nb, r.w, r.h,
+                         r.frames / SB_GG_FRAMES, (double)r.kb / 1024.0, red);
+        } else {
+            _snwprintf_s(t2, 200, _TRUNCATE, L"%s  \x00B7  %u\x00D7%u  \x00B7  %u s  \x00B7  %u KB%s", nb, r.w, r.h,
+                         r.frames / SB_GG_FRAMES, r.kb, red);
+        }
     } else {
         sb_lang_w(r.err == SB_GG_E_NOGRAIN ? "ovl.gg_nograin" : r.err == SB_GG_E_NOREC ? "ovl.gg_norec"
-                  : r.err == SB_GG_E_VR ? "ovl.gg_vr" : "ovl.gg_fail", t1, 160);
+                  : r.err == SB_GG_E_VR ? "ovl.gg_vr" : r.err == SB_GG_E_MEM ? "ovl.gg_mem"
+                  : r.err == SB_GG_E_LOST ? "ovl.gg_lost" : "ovl.gg_fail", t1, 160);
     }
     if (g_ov_open) { ov_status(t1); }
     else { notify_post(r.ok ? NF_INFO : NF_WARN, "ggif", t1, t2, r.ok ? 2600u : 3500u, r.ok ? NF_F_GOOD : 0u); } /* W787 */
@@ -5808,8 +5826,6 @@ static void ov_label(int i, wchar_t *o, size_t cap)
         "ovl.lb_monview",
         /* W424 */
         "ovl.lb_ally",
-        /* W447 */
-        "ovl.lb_netmode",
         /* W453 */
         "ovl.lb_netpanel",
         /* W460 */
@@ -5948,11 +5964,6 @@ static void ov_value(int i, wchar_t *o, size_t cap)
                 i == OI_FXHAZE ? g_cfg.fx_haze : g_cfg.world_detail;
         if (v <= 0) { ov_wkey(o, cap, "ovl.v_offorig"); }
         else { _snwprintf_s(o, cap, _TRUNCATE, L"%d %%", v); }
-        break;
-    }
-    case OI_NETMODE: { /* W447 */
-        int m = loc_rb_net_mode();
-        ov_wkey(o, cap, m == 0 ? "ovl.v_nm_auto" : m == 1 ? "ovl.v_nm_rb" : "ovl.v_nm_ls");
         break;
     }
     case OI_STICKAIM: ov_wkey(o, cap, g_cfg.stick_aim ? "ovl.v_stickrel" : "ovl.v_stickpos"); break; /* W271 */
@@ -6219,6 +6230,7 @@ static int g_rel_rows_y, g_rel_rowh, g_rel_nrows, g_rel_valx, g_rel_tab_y0, g_re
 static int g_rel_side_h, g_rel_rows_x0, g_rel_head; /* W291: Seitenleiste, Listenbeginn, Kopfhoehe */
 
 /* W188: Textzeilen ueber den Auswahlzeilen je Menue-Bildschirm */
+#define OV_LINES 10 /* W938: max. Textzeilen eines Menue-Bildschirms (Beta-Hinweis) */
 static int ov_scr_lines(void)
 {
     switch (g_ov_scr) {
@@ -6230,7 +6242,7 @@ static int ov_scr_lines(void)
     case SC_FBKIND: return 2;
     case SC_FBTEXT: return 3;
     case SC_FBREVIEW: return 8;
-    case SC_WELCOME: return 9; /* W222: mit zwei Leerzeilen */
+    case SC_WELCOME: return OV_LINES; /* W222: mit zwei Leerzeilen; W938: + Wipe-Hinweis */
     default: return 0;
     }
 }
@@ -6349,8 +6361,8 @@ static void ov_paint_menu(void)
 {
     int W = (int)ov_bw, H = (int)ov_bh, rowh = S(12.5f), pad = S(6.0f), b = S(1.0f), y, k, nl = ov_scr_lines();
     int nr = ov_scr_rows();
-    wchar_t title[32], tag[48], ln[9][128], lb[64], vb[64], hint[96], rst[8]; /* W222: 9 Zeilen (Alpha-Hinweis) */
-    COLORREF lc[9];
+    wchar_t title[32], tag[48], ln[OV_LINES][128], lb[64], vb[64], hint[96], rst[8]; /* W222: Beta-Hinweis (W938: 10 Zeilen) */
+    COLORREF lc[OV_LINES];
     static const char *const rk[][MI_N] = {
         { NULL },
         { "ovl.m_continue", "ovl.m_settings", "ovl.m_photo", "ovl.m_feedback", "ovl.m_quit" },
@@ -6366,7 +6378,7 @@ static void ov_paint_menu(void)
         { NULL }, /* W668 SC_BOTS: eigenes Panel (W715 ov_paint_bots) */
     };
     tag[0] = 0;
-    for (k = 0; k < 9; k++) { ln[k][0] = 0; lc[k] = OV_C_TXT; }
+    for (k = 0; k < OV_LINES; k++) { ln[k][0] = 0; lc[k] = OV_C_TXT; }
     wcscpy_s(title, 32, OV_IS_FB(g_ov_scr) ? L"\x25A0 FEEDBACK" : L"\x25A0 SYS-MENU");
     switch (g_ov_scr) {
     case SC_WELCOME: { /* W222 ALPHA-WELCOME: Dank, Feedback-Tasten (echte Belegung), GitHub-Hinweis */
@@ -6395,14 +6407,16 @@ static void ov_paint_menu(void)
         ov_wkey(ln[0], 128, "ovl.w_thanks");
         lc[0] = OVS_C_TITLE;
         ov_wkey(ln[1], 128, "ovl.w_break");
+        ov_wkey(ln[2], 128, "ovl.w_wipe"); /* W938: Beta - bis 1.0 koennen Kampagne/Online-Daten zurueckgesetzt werden */
+        lc[2] = OVS_C_TITLE;
         for (j = 0; j < 3; j++) {
             ov_vk_wname(j == 2 ? VK_ESCAPE : (int)g_fb_vk[j][0], kn, 24);
             ov_wkey(ds, 96, dk[j]);
-            _snwprintf_s(ln[3 + j], 128, _TRUNCATE, L"%-5s %s", kn, ds);
+            _snwprintf_s(ln[4 + j], 128, _TRUNCATE, L"%-5s %s", kn, ds);
         }
-        ov_wkey(ln[7], 128, "ovl.w_reports");
-        ov_wkey(ln[8], 128, "ovl.w_helps");
-        lc[8] = OV_C_DIM;
+        ov_wkey(ln[8], 128, "ovl.w_reports");
+        ov_wkey(ln[9], 128, "ovl.w_helps");
+        lc[9] = OV_C_DIM;
         ov_wkey(hint, 96, "ovl.hint_welcome");
         break;
     }
@@ -6501,12 +6515,12 @@ static void ov_paint_menu(void)
     }
     if (OVS_TH->authentic) { /* W612 SKIN-AUTHENTIC: gleicher Inhalt im Aufbau der Spielmenues */
         static wchar_t rl[OV_MROWS][64], rv[OV_MROWS][64]; /* W668: 8 -> 12 Zeilen (Bot-Liste: 9 Bots + Hinzufuegen + Zurueck) */
-        const wchar_t *lp[9], *rp[OV_MROWS], *vp[OV_MROWS];
+        const wchar_t *lp[OV_LINES], *rp[OV_MROWS], *vp[OV_MROWS];
         wchar_t h1[48], h2[48];
         int dz[OV_MROWS], ry = 0, rh = 1;
         ovs_au_menu_t am;
         memset(&am, 0, sizeof am);
-        for (k = 0; k < nl && k < 9; k++) { lp[k] = ln[k]; }
+        for (k = 0; k < nl && k < OV_LINES; k++) { lp[k] = ln[k]; }
         for (k = 0; k < nr && k < OV_MROWS; k++) {
             int mi = g_ov_scr == SC_MENU ? ov_mi_at(k) : k;
             dz[k] = g_ov_scr == SC_MENU && mi == MI_PHOTO && !ov_photo_allowed();
@@ -6522,7 +6536,7 @@ static void ov_paint_menu(void)
         ov_wkey(h2, 48, OVS_TH->authentic == 1 ? "ovl.au_sb_ok" : "ovl.au_select");
         am.title = title;
         am.tag = tag;
-        am.nl = nl < 9 ? nl : 9;
+        am.nl = nl < OV_LINES ? nl : OV_LINES;
         am.ln = lp;
         am.lc = lc;
         am.input_line = g_ov_scr == SC_FBTEXT ? 1 : -1;
@@ -6705,7 +6719,7 @@ static void ov_paint_bots(void)
     hum[1] = v.flip ? v.he : v.ha; /* Menschen aus eigener Sicht */
     hum[0] = v.flip ? v.ha : v.he;
     wcscpy_s(title, 32, L"\x25A0 BOTS");
-    ov_wkey(tag, 48, "ovl.bt_tag");
+    ov_wkey(tag, 48, loc_botui_tag_key()); /* W864: SYSTEM LINK / XBOX LIVE / CAMPAIGN */
     y = ov_frame_head(W, H, title, tag);
     y += S(4.0f);
     g_rel_rows_y = y;
@@ -6847,7 +6861,8 @@ static void ov_paint_photo(void)
     static const char *const lk[] = { "ovl.ph_view", "ovl.ph_freecam", "ovl.ph_mech", "ovl.ph_res", "ovl.ph_fmt",
                                       "ovl.ph_shot", "ovl.lb_back", "ovl.ph_yaw", "ovl.ph_pitch", "ovl.ph_dist",
                                       "ovl.ph_reset", "ovl.ph_aspect", "ovl.ph_monitor_fx", "ovl.ph_shader", "ovl.ph_hud",
-                                      "ovl.ph_cself" /* W445 */, "ovl.ph_fx" /* W559 */ };
+                                      "ovl.ph_cself" /* W445 */, "ovl.ph_fx" /* W559 */,
+                                      "ovl.ph_gg_size", "ovl.ph_gg_secs" /* W886 */ };
     int W = (int)ov_bw, H = (int)ov_bh, rowh = S(12.5f), pad = S(6.0f), b = S(1.0f), th = S(OV_TABH), gap = S(3.0f);
     int y, k, t, x, tw[PH_NTABS], sum = 0, foc = g_ph_sel < 0;
     wchar_t lb[80], vb[80], nm[PH_NTABS][32], tag[48];
@@ -6924,6 +6939,11 @@ static void ov_paint_photo(void)
         case PR_HUD: ov_wkey(vb, 80, (g_cfg.photo_hud && u.view != SB_PV_CINE) ? "ovl.v_on" : "ovl.v_off"); break; /* W290; W428: Cinematic = aus */
         case PR_FX: ov_wkey(vb, 80, (g_cfg.photo_fx && !u.world) ? "ovl.ph_fx_screen" : "ovl.ph_fx_clean"); break; /* W559 */
         case PR_SHADER: ov_wkey(vb, 80, u.shading ? "ovl.ph_original" : "ovl.v_off"); break;
+        case PR_GG_SIZE: /* W886: Werte wie die Launcher-Liste (360p .. 1080p, Volle Groesse) */
+            if (sb_ggif_size_clamp(g_cfg.grain_gif_size) == 0) { ov_wkey(vb, 80, "gui.gg_full"); }
+            else { _snwprintf_s(vb, 80, _TRUNCATE, L"%dp", sb_ggif_size_clamp(g_cfg.grain_gif_size)); }
+            break;
+        case PR_GG_SECS: _snwprintf_s(vb, 80, _TRUNCATE, L"%d s", sb_ggif_secs_clamp(g_cfg.grain_gif_secs)); break; /* W886 */
         case PR_CSELF: /* W445: Reichweite in m (Zehntel), 0 = aus */
             if (g_cfg.photo_cine_self > 0) { _snwprintf_s(vb, 80, _TRUNCATE, L"%.1f m", (double)g_cfg.photo_cine_self * 0.1); }
             else { ov_wkey(vb, 80, "ovl.v_off"); }
@@ -6967,7 +6987,7 @@ static void ov_paint_photo(void)
         }
         y += rowh;
         if (it == PR_ASPECT) { ov_fill(pad, y - b / 2, W - pad, y - b / 2 + b, OV_C_DIM); }
-        if (it == PR_FMT || it == PR_RESET) { ov_fill(pad, y - b / 2, W - pad, y - b / 2 + b, OV_C_DIM); }
+        if (it == PR_FMT || it == PR_RESET || it == PR_FX || it == PR_GG_SECS) { ov_fill(pad, y - b / 2, W - pad, y - b / 2 + b, OV_C_DIM); } /* W886: Korn-GIF als eigener Block */
     }
     y += S(3.0f);
     ov_fill(pad, y, W - pad, y + b, OV_C_LINE);
@@ -6977,6 +6997,16 @@ static void ov_paint_photo(void)
         char nb[256], dshow[200];
         ov_wkey(l1, 96, "ovl.ph_hint1");
         ov_wkey(l2, 96, u.effect_pending ? "ovl.ph_effect_pending" : u.freecam ? "ovl.ph_hint_cam" : (u.rec ? "ovl.ph_hint_quick" : "ovl.ph_st_norec"));
+        if (!g_ph_tab && g_ph_sel >= 0 && g_ph_sel < PH_NR0 && (kPhRows0[g_ph_sel] == PR_GG_SIZE || kPhRows0[g_ph_sel] == PR_GG_SECS)) {
+            wchar_t kl[32], f[64]; /* W886: Belegung der Aktion grain_gif (Profil), wie die Taste beim Foto */
+            ov_key_label(g_gg_vk, g_gg_mod, kl, 32);
+            if (kl[0]) {
+                ov_wkey(f, 64, "ovl.ph_gg_key");
+                _snwprintf_s(l2, 96, _TRUNCATE, f, kl);
+            } else {
+                ov_wkey(l2, 96, "ovl.ph_gg_nokey");
+            }
+        }
         sb_photo_dir_show(dshow, sizeof dshow);
         _snprintf_s(nb, sizeof nb, _TRUNCATE, LT("ovl.ph_dir"), dshow);
         ov_wu8(l3, 128, nb);

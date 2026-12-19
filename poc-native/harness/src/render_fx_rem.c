@@ -1603,11 +1603,6 @@ static int fx_sbab_lit(void)
     }
     return 0;
 }
-const char *fxr_sbab_name(unsigned n)
-{
-    int ph = fxr_sbab_phase(n);
-    return ph < 0 ? NULL : kSbAbName[ph];
-}
 void fxr_sbab_present_end(unsigned n)
 {
     static int have, sv[11];

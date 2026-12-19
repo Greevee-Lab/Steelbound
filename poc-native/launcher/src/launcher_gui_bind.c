@@ -59,6 +59,7 @@ static char g_bind_saved[64];
  * Belegungsdialogs aufgerufen, danach schliesst der Dialog sofort. */
 void (*g_bind_testfn)(HWND hd);
 int g_bind_sel = -1;
+int g_bind_start_grp = -1; /* W882: Gruppe, die beim Oeffnen gewaehlt ist (-1 = erste Aktion) */
 int g_cap_mode; /* 0 = idle, 1 = ersetzen, 2 = hinzu */
 static int g_cap_mod;  /* W283: gedrueckte Zusatztaste (Zeile orig_view), 0 = keine */
 lctrl_pad_t g_cap_prev;
@@ -657,8 +658,53 @@ static void bind_refresh_conf(HWND hd)
  * Anzeigename vorn, Art-Marke (Achse / Taste fuer Achse), Kuerzel grau. */
 static const char *const kBindGrpKey[LCTRL_GROUP_N] = {
     "gui.bind_grp0", "gui.bind_grp1", "gui.bind_grp2",
-    "gui.bind_grp3", "gui.bind_grp4", "gui.bind_grp5"
+    "gui.bind_grp3", "gui.bind_grp4", "gui.bind_grp5",
+    "gui.bind_grp6" /* W882: Replay camera */
 };
+
+/* Belegte Quellen einer Zeile lesbar ("Space, Mouse Wheel_up, PAD:RB"), "nicht belegt" bei leerer Zeile (#75).
+ * W882: gemeinsam fuer die Belegungsliste und die Seite Steuerung > Replay-Kamera. */
+void bind_row_keys(const lctrl_bind_t *b, int idx, char *keys, size_t cap)
+{
+    int a;
+    keys[0] = '\0';
+    if (!b || idx < 0 || idx >= LCTRL_ELEM_N) {
+        return;
+    }
+    if (b->row[idx].n_alt == 0) {
+        strncpy_s(keys, cap, LT("gui.bind_unset"), _TRUNCATE);
+    }
+    for (a = 0; a < b->row[idx].n_alt; a++) {
+        char pr[160];
+        if (!lctrl_src_pretty(b->row[idx].alt[a], pr, sizeof pr)) {
+            const char *s = b->row[idx].alt[a];
+            size_t k, o = 0;
+            int word = 1;
+            if (_strnicmp(s, "KEY:", 4) == 0) {
+                s += 4; /* KEY:SPACE -> Space */
+            } else if (_strnicmp(s, "MOUSE:", 6) == 0) {
+                strcpy_s(pr, sizeof pr, "Mouse ");
+                o = 6;
+                s += 6; /* MOUSE:LEFT -> Mouse Left */
+            } else {
+                word = -1; /* Pad/Joystick: wie im Profil */
+            }
+            for (k = 0; s[k] && o + 1 < sizeof pr; k++) {
+                char ch = s[k];
+                if (word >= 0) {
+                    ch = word ? (char)toupper((unsigned char)ch) : (char)tolower((unsigned char)ch);
+                    word = !isalnum((unsigned char)ch);
+                }
+                pr[o++] = ch;
+            }
+            pr[o] = '\0';
+        }
+        if (a) {
+            strncat_s(keys, cap, ", ", _TRUNCATE);
+        }
+        strncat_s(keys, cap, pr, _TRUNCATE);
+    }
+}
 
 static void bind_draw_row(const DRAWITEMSTRUCT *d)
 {
@@ -685,41 +731,8 @@ static void bind_draw_row(const DRAWITEMSTRUCT *d)
         /* #75: rechts die belegten Tasten/Knoepfe (lesbar), nicht die interne Kennung */
         int cw = (w - SX(24)) * 2 / 5, cx = w - SX(6) - cw, nx = SX(18), nr = cx - SX(4);
         char keys[200];
-        int unset = g_bind.row[i].n_alt == 0, a;
-        keys[0] = '\0';
-        if (unset) {
-            strncpy_s(keys, sizeof keys, LT("gui.bind_unset"), _TRUNCATE);
-        }
-        for (a = 0; a < g_bind.row[i].n_alt; a++) {
-            char pr[160];
-            if (!lctrl_src_pretty(g_bind.row[i].alt[a], pr, sizeof pr)) {
-                const char *s = g_bind.row[i].alt[a];
-                size_t k, o = 0;
-                int word = 1;
-                if (_strnicmp(s, "KEY:", 4) == 0) {
-                    s += 4; /* KEY:SPACE -> Space */
-                } else if (_strnicmp(s, "MOUSE:", 6) == 0) {
-                    strcpy_s(pr, sizeof pr, "Mouse ");
-                    o = 6;
-                    s += 6; /* MOUSE:LEFT -> Mouse Left */
-                } else {
-                    word = -1; /* Pad/Joystick: wie im Profil */
-                }
-                for (k = 0; s[k] && o + 1 < sizeof pr; k++) {
-                    char ch = s[k];
-                    if (word >= 0) {
-                        ch = word ? (char)toupper((unsigned char)ch) : (char)tolower((unsigned char)ch);
-                        word = !isalnum((unsigned char)ch);
-                    }
-                    pr[o++] = ch;
-                }
-                pr[o] = '\0';
-            }
-            if (a) {
-                strncat_s(keys, sizeof keys, ", ", _TRUNCATE);
-            }
-            strncat_s(keys, sizeof keys, pr, _TRUNCATE);
-        }
+        int unset = g_bind.row[i].n_alt == 0;
+        bind_row_keys(&g_bind, i, keys, sizeof keys);
         if (sel) {
             cv_fill(&c, SX(2), SX(1), w - SX(4), h - SX(2), RGB(255, 255, 255),
                     dis ? 10 : 20, SX(4));
@@ -1457,10 +1470,7 @@ static void bind_paint_bg(HWND hd, HDC dc)
     GetClientRect(hd, &r);
     memset(&c, 0, sizeof c);
     if (!cv_make(&c, r.right, r.bottom)) {
-        if (!g_br_dialog) {
-            g_br_dialog = CreateSolidBrush(C_DIALOG);
-        }
-        FillRect(dc, &r, g_br_dialog);
+        FillRect(dc, &r, dialog_brush());
         return;
     }
     GdiFlush();
@@ -1576,7 +1586,7 @@ static LRESULT CALLBACK bind_proc(HWND hd, UINT msg, WPARAM wp, LPARAM lp)
         return TRUE;
     }
     case WM_CTLCOLORSTATIC: { /* W228: Hinweise gedimmt, Lernmodus/Konflikt farbig */
-        LRESULT br = ctlcolor((HDC)wp, (HWND)lp, 1);
+        LRESULT br = ctlcolor((HDC)wp, (HWND)lp);
         int cid = GetDlgCtrlID((HWND)lp), set = 1;
         COLORREF col = C_DIM;
         switch (cid) {
@@ -1601,7 +1611,7 @@ static LRESULT CALLBACK bind_proc(HWND hd, UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX:
-        return ctlcolor((HDC)wp, (HWND)lp, 0);
+        return ctlcolor((HDC)wp, (HWND)lp);
     case WM_ERASEBKGND:
         bind_paint_bg(hd, (HDC)wp);
         return 1;
@@ -1662,6 +1672,17 @@ static void bind_build(HWND hd, const char *base_name)
     }
     ListBox_SetCurSel(lb, 1); /* erste Aktion (Zeile 0 = Gruppenkopf) */
     g_bind_lb_prev = 1;
+    if (g_bind_start_grp > 0 && g_bind_start_grp < LCTRL_GROUP_N) { /* W882: aus Steuerung > Replay-Kamera geoeffnet */
+        int n = ListBox_GetCount(lb), k;
+        for (k = 0; k + 1 < n; k++) {
+            if ((int)ListBox_GetItemData(lb, k) == -100 - g_bind_start_grp) {
+                ListBox_SetCurSel(lb, k + 1);
+                ListBox_SetTopIndex(lb, k);
+                g_bind_lb_prev = k + 1;
+                break;
+            }
+        }
+    }
     /* Detailbereich (Platz setzt bind_layout) */
     mk(hd, K_STATIC, IDB_DNAME, PG_DIALOG, BD_IX, 52, BD_IW, 24, "", WS_VISIBLE);
     mk(hd, K_STATIC, IDB_CUR, PG_DIALOG, BD_IX, 78, BD_IW, 34, "", WS_VISIBLE);

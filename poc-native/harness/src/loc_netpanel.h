@@ -2,8 +2,7 @@
  *
  * Dauerhaft, solange der Lobby-Screen einer LoC-Sitzung aktiv ist (Mitspieler verbunden, keine Mission), dezent unten
  * rechts in der Ecke des Bildschirms (Backbuffer, Slot OVS_SLOT_LOBBYINFO, Chat unten links). Hoechstens 5 Zeilen:
- * Netzmodus (Auto -> Direkt/Rollback bzw. Rollback/Lockstep manuell), Verzoegerung in Ticks und ms (Start -> Ziel),
- * schlechtester Ping der Lobby (gruen bis 80 ms, gelb bis 150 ms, rot darueber), Sim/Arcade (W440) mit Sichtbarkeit der
+ * Netzmodus (Lockstep, W887), Verzoegerung folgt dem Ping, schlechtester Ping der Lobby (gruen bis 80 ms, gelb bis 150 ms, rot darueber), Sim/Arcade (W440) mit Sichtbarkeit der
  * Lobby (oeffentlich, privat mit Raumcode, System Link) und Host-Regel Clip dumping (W420). Aktualisiert sich 2x/s,
  * verschwindet in der Mission, bei offenem ESC-Menue und bei sichtbarem NET-Overlay (F3, zeigt mehr); Schalter
  * loc_net_panel (Standard 1, Launcher und ESC-Menue). Nur lesend: aendert nichts am Match. Log LOCNETPANEL nur Zahlen. */

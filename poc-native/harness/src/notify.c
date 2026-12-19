@@ -11,7 +11,7 @@
 #include "sb_state.h"
 #include "sb_lang.h"
 #include "loc_net.h"
-#include "loc_rollback.h"
+#include "loc_lshook.h" /* W887: Lockstep-Mission */
 #include "notify.h"
 #include "hlog.h"
 #include <stdlib.h>
@@ -69,7 +69,7 @@ static int nf_ctx_now(void)
     t = now | 1u;
     s_ctx_replay = 0;
     if (g_sba_loc) {
-        ctx = (loc_net_match_live() || loc_rb_in_mission()) ? NF_CTX_COCKPIT : NF_CTX_MENU;
+        ctx = (loc_net_match_live() || loc_ls_in_mission()) ? NF_CTX_COCKPIT : NF_CTX_MENU;
     } else if (!sb_state_mission_or_demo()) {
         ctx = NF_CTX_MENU;
     } else {

@@ -12,6 +12,7 @@
 #include "launcher_gui_int.h"
 #include "sb_crashtel.h" /* W522 */
 #include "launcher_start.h" /* W713 PROTON-DIAG */
+#include "sb_compat.h"      /* W857: SB_CS_* */
 #include "sb_perfrep_core.h" /* W768 PERF-REPORT */
 
 #define NRQ_KEY "launcher_net_report"
@@ -106,7 +107,6 @@ typedef struct {
     lnrq_res_t pr;  /* W768: Ergebnis Leistungsberichte */
 } nrq_fl_job;
 static int g_nrq_fl_busy, g_nrq_fl_again, g_nrq_fl_sent;
-int g_nrq_fl_dry, g_nrq_fl_dry_n;
 
 static DWORD WINAPI nrq_fl_thread(LPVOID p)
 {
@@ -137,10 +137,12 @@ int nrq_flush_kick(void)
     HANDLE th;
     int net = nrq_consent(), perf = prq_level() == 2; /* W768: Leistungsberichte erst nach der Vorschau */
     if ((!net && !perf) || netm_get() != NETM_STEEL || !onl_srv_on()) return 0;
+#if SB_LAUNCHER_SELFTEST /* W939 V8: Trockenlauf nur im Test-Launcher (launcher_testhooks.h) */
     if (g_nrq_fl_dry) {
         g_nrq_fl_dry_n++;
         return 1;
     }
+#endif
     if (!g_hwnd || !g_snp_live || !ct_real_dirs()) return 0;
     if (g_nrq_fl_busy) { /* laeuft schon: danach noch einmal (z. B. Spielende waehrend des Start-Versands) */
         g_nrq_fl_again = 1;
@@ -250,6 +252,47 @@ void xw_launch_begin(int game, const char *image_u8)
     lst_launch_begin(logs, game, image_u8);
 }
 
+/* W857 (#253): Text zur Shader-Compiler-Probe (Wine-Version, Mindestversion, Abhilfe). 1 = Start endet beim Schritt
+ * shader (Text gesetzt), 0 = in Ordnung. */
+int xw_shader_text(char *out, size_t cap, int full)
+{
+    char ver[24], v[40];
+    unsigned hr = 0;
+    int st = lst_shader_check(&hr, ver, sizeof ver);
+    if (!lst_shader_blocks(st)) {
+        if (out && cap) out[0] = '\0';
+        return 0;
+    }
+    if (ver[0]) _snprintf_s(v, sizeof v, _TRUNCATE, "Wine %s", ver);
+    else strcpy_s(v, sizeof v, "Wine");
+    _snprintf_s(out, cap, _TRUNCATE, LT(full ? "gui.sc_text" : "gui.sc_status"), v, hr);
+    return 1;
+}
+
+/* W857 (#253): vor dem Start unter Wine/Proton - mit diesem Shader-Compiler endet das Spiel beim Schritt shader.
+ * Klar sagen, was fehlt (Mindestversion, winetricks d3dcompiler_47), statt still abzubrechen. Start trotzdem moeglich
+ * (z. B. eigener Compiler im Spielordner); einmal bestaetigt, fragt der Launcher in diesem Lauf nicht mehr.
+ * 1 = starten, 0 = abgebrochen (Statuszeile gesetzt). */
+static int g_sc_ok;
+int xw_shader_gate(void)
+{
+    char t[1600];
+    if (g_sc_ok || !xw_shader_text(t, sizeof t, 1)) return 1;
+    strcat_s(t, sizeof t, "\n\n");
+    strcat_s(t, sizeof t, LT("gui.sc_ask"));
+    if (ui_msgbox(g_hwnd, t, LT("gui.sc_title"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES) {
+        g_sc_ok = 1;
+        return 1;
+    }
+    xw_shader_text(t, sizeof t, 0);
+    set_status_k(t, 2);
+    return 0;
+}
+
+#if SB_LAUNCHER_SELFTEST /* W939 V9: Selbsttest/Testzugriffe nur im Test-Launcher */
+#include "launcher_gui_netrep_test.inc"
+#endif
+
 void xw_launch_spawned(int ok, unsigned gle, void *proc)
 {
     if (!ct_real_dirs()) return;
@@ -303,7 +346,7 @@ void xw_tick(int game)
 static void xw_attention(void)
 {
     FLASHWINFO fi;
-    if (!g_hwnd || g_o.shot != 0 || g_in_gui_selftest) return;
+    if (!g_hwnd || gui_offscreen()) return;
     if (IsIconic(g_hwnd)) ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);
     memset(&fi, 0, sizeof fi);
     fi.cbSize = sizeof fi;
@@ -401,6 +444,7 @@ void nrq_ct_tick(void)
     nrq_crash_after_exit(code, SBCT_G_LOC, g_ct_t0);
     xw_end(1, code); /* W644 */
     prq_after_exit(); /* W768: Leistungsbericht liegt, Vorschau fehlt -> Hinweis */
+    spq_after_exit(); /* W859: eigener PC hat ein Online-Match gebremst -> Warnung */
     nrq_flush_kick(); /* W757: Warteschlange (auch nach LAN-Spielen) ueber den Konto-Dienst */
 }
 
@@ -434,6 +478,7 @@ void nrq_load(void)
     fclose(f);
     if (g_nrq_cfg != 1) nrq_crash_forget(); /* W522: ohne Zustimmung kein liegender Absturz-Datensatz */
     prq_load(); /* W768: eigene Zustimmung Leistungsberichte */
+    spq_load(); /* W859: zuletzt weggeklickte Langsamer-PC-Warnung */
 }
 
 static void nrq_show(int on)
@@ -508,6 +553,7 @@ void nrq_build(HWND w)
     mk(w, K_ACCENT, ID_SBCQ_YES, P_PLAY, NRQ_X + NRQ_W - 22 - NRQ_YES_W, by, NRQ_YES_W, 34, LT("gui.sbcq_yes"), 0);
     mk(w, K_BTN, ID_SBCQ_NO, P_PLAY, NRQ_X + NRQ_W - 22 - NRQ_YES_W - 12 - NRQ_NO_W, by, NRQ_NO_W, 34, LT("gui.sbcq_no"), 0);
     prq_build(w); /* W768 */
+    spq_build(w); /* W859 */
 }
 
 void nrq_relabel(void)
@@ -517,6 +563,7 @@ void nrq_relabel(void)
     if (ctl(ID_SBCQ_YES)) ui_settext(ctl(ID_SBCQ_YES), LT("gui.sbcq_yes")); /* W629 */
     if (ctl(ID_SBCQ_NO)) ui_settext(ctl(ID_SBCQ_NO), LT("gui.sbcq_no"));
     prq_relabel(); /* W768 */
+    spq_relabel(); /* W859 */
 }
 
 /* Sichtbarkeit: offen = nur die beiden Knoepfe (und Fenster-Knoepfe), alles andere aus; sonst Knoepfe aus.
@@ -524,6 +571,8 @@ void nrq_relabel(void)
 int nrq_visible(int id)
 {
     int pv = prq_visible(id); /* W768: Frage Leistungsberichte offen = nur ihre Knoepfe */
+    if (pv >= 0) return pv;
+    pv = spq_visible(id); /* W859: Langsamer-PC-Warnung offen = nur ihre Knoepfe */
     if (pv >= 0) return pv;
     if (id == ID_NRQ_YES || id == ID_NRQ_NO) return g_nrq_open;
     if (id == ID_SBCQ_YES || id == ID_SBCQ_NO) return g_sbcq_open && !g_nrq_open;
@@ -541,6 +590,7 @@ int nrq_command(int id)
         sbcq_answer(id == ID_SBCQ_YES);
         return 1;
     }
+    if (spq_command(id)) return 1; /* W859 */
     return prq_command(id); /* W768 */
 }
 
@@ -548,6 +598,10 @@ void nrq_paint(void)
 {
     if (g_prq_open) { /* W768 */
         prq_paint();
+        return;
+    }
+    if (g_spq_open) { /* W859 */
+        spq_paint();
         return;
     }
     if (g_sbcq_open && !g_nrq_open) { /* W629 */
@@ -572,7 +626,6 @@ void nrq_paint(void)
 int g_sbcq_cfg = 0;       /* 1 = beantwortet (nie wieder fragen) */
 int g_sbcq_open = 0;      /* Dialog sichtbar */
 int g_sbcq_asked_now = 0; /* in diesem Launcher-Lauf schon gezeigt */
-int g_sbcq_test = 0;      /* Selbsttest W629: Frage im Selbsttest zulassen */
 
 int sbcq_should_ask(int answered, int sbc_on, int upd_ask, int nrq_open)
 {
@@ -608,12 +661,14 @@ static void sbcq_show(int on)
 
 void sbcq_eval(void)
 {
-    if (g_sbcq_open || g_sbcq_asked_now || g_prq_open) return; /* W768: nicht ueber der Frage Leistungsberichte */
-    if (!g_sbcq_test && (g_o.shot != 0 || g_in_gui_selftest)) return; /* Shots nur per --state sbc_ask; andere Tests unberuehrt */
-    if (sbcq_should_ask(g_sbcq_cfg, g_s.sbc_usb, g_upd_ask, g_nrq_open)) {
+    if (g_sbcq_open || g_prq_open) return; /* W768: nicht ueber der Frage Leistungsberichte */
+    if (!g_sbcq_asked_now && (g_sbcq_test || !gui_offscreen()) && /* Shots nur per --state sbc_ask */
+        sbcq_should_ask(g_sbcq_cfg, g_s.sbc_usb, g_upd_ask, g_nrq_open)) {
         g_sbcq_asked_now = 1;
         sbcq_show(1);
+        return;
     }
+    spq_eval(); /* W859: Ende der Fragen-Kette - danach die Langsamer-PC-Warnung (prueft selbst Shots/Selbsttest) */
 }
 
 void sbcq_answer(int guide)
@@ -629,4 +684,5 @@ void sbcq_answer(int guide)
     } else {
         set_status_k(LT(lx_under_wine() ? "gui.sbcq_later_linux" : "gui.sbcq_later"), 1);
     }
+    spq_eval(); /* W859 */
 }

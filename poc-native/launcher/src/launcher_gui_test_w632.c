@@ -60,13 +60,13 @@ static void w632_part1(char *why, size_t cap)
         }
     }
     if (!why[0]) { /* Text je Modus (Kurztext) passt in die Zeile unter der Auswahl (EN/DE) */
-        static const char *const kK[] = { "gui.loc_pf_43", "gui.loc_pf_169", "gui.loc_pf_720" };
+        static const char *const kK[] = { "gui.loc_pf_43", "gui.loc_pf_169" };
         int li, k;
         char keep[8];
         strcpy_s(keep, sizeof keep, sb_lang_code());
         for (li = 0; li < 2 && !why[0]; li++) {
             sb_lang_set(li ? "de" : "en");
-            for (k = 0; k < 3 && !why[0]; k++) {
+            for (k = 0; k < 2 && !why[0]; k++) {
                 if (!ui_text_fits(F_TINY, LT(kK[k]), COL2 + 18, CY0 + 80, COLW - 36, DISP_LOC_DY + 12, 0))
                     _snprintf_s(why, cap, _TRUNCATE, "W632 1 %s: %s zu lang", li ? "de" : "en", kK[k]);
             }

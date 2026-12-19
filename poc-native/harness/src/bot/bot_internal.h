@@ -5,12 +5,14 @@
 #include <string.h>
 
 #define BOT_MAGIC 0x42544149u /* "BTAI" */
-#define BOT_STATE_VERSION 29u /* W815: Profil w_wsel, Zustand ws_hold_t0/ws_hold_tgt/ws_hold_last/ws_rel_t, Zaehler ws_*; W814: Zaehler ap_... (Anfahrt Phase U/K, Erstkontakt 1. Leben, Zugpruefung, Bogen), Zustand ap_run/ap_t1/gs_up_pull; W813: W807, W808, W809, W810 zusammengefuehrt; W808: kein neuer Zustand (Scharfschuetzen-Waffenwahl nur in bot_fire.c slot_value; Profil aim_gate beim Merge weggelassen, LOC_BOT_AI §39); W810: Profil w_range, Zustand chaff_seen, Zaehler rg_*; W809: Profil w_hold, Zaehler pq_sc/pq_hm/pq_hd/pq_lat/pq_at, Zustand der letzten Stellungswahl ep_* (Haltezeit ep_g0); W807: Zaehler pq_*, Messzustand pq_x/pq_z/pq_gx/pq_gz/pq_t; W806: Zaehler cb_..., rs_... (Tempo im Gefecht, Wende nach dem Loslaufen), Zustand rs_run/rs_st/rs_t1; W805: Nahkampf mel_phase/tgt/t0/cool/slot/turn/side, Zaehler mel_*; W804: Lage - Zaehler tw_.., cf_ticks, ret_.., die_.., sit_.., Zustand sit_int/sit_ret_t0/sit_eng2/sit_m, Profil w_sit (Staerkeregler); W738: Profil chaff_reaction_s/chaff_prob (Kopie im Zustand); W801: Zaehler sl_brl/sl_los/sl_rk; W737+W800 zusammengefuehrt; W800: Zaehler ar_pick (Zielwahl mit Flaechenbonus); W737: Formationsreihe ord_row, Sollpunkt-Kandidat ord_pt, Zaehler ord_jam/ord_close, bot_comm_ev.n; W735: Wahrnehmung anfliegender Geschosse (pv[], Zaehler pv_*), Treffer-Aufmerksamkeit (aw_*), Profil evade_view/aware_*; W734: Ausparken (park_wsum, pk_*), Schaltfolge (gs_*), DIAG dbg_nw/dbg_park; W732: Marsch-Kennzahlen (mar_*, mar_path); W733: Zaehler gm_*; W731: Befehle (ord_*, COMM); W727: Neustart-Gedaechtnis (life_*, rsp_*), Chaff-Zaehler je Ursache; W723: Stellung (weave_flank, Zaehler pos_.., ret_.., weave_flank), Profil w_pos; W691: Teamtaktik (team_focus/team_role/leash/cohes_ticks), Profil w_team/dodge_margin/jitter, skip_id; W702: W698 + W699 zusammengefuehrt; W699: Rumpf-Gier des letzten Ticks (hull_prev) statt aim_i; W698: Ebenen/Bereichsgraph (path_rg, path_lay, lay, fine_tl); W696: besuchte Basen (base_seen); W696: Erstkontakt, Pendeln, Drehen im Stand (Zaehler); W668: Geschossliste, Zaehler threats/dodges_proj; Drehen im Stand (turn_since); W685: Feuerlage fstate;
+#define BOT_STATE_VERSION 39u /* W938 Block 2: Profil ohne w_strafe/w_lowret/w_escfight/w_strafe_cov, Zustand ohne strafe_side/strafe_until, Zaehler ohne
+                               * sf_cov/sf_covn/sf_ticks/sf_block/lr_n/ef_ticks/sf_why (LOC_BOT_AI §54); W938: verworfene Bausteine entfernt - Profil ohne w_esc_eng/w_esc_near/w_path_thr/w_af_notake, Zustand ohne es_tk, Zaehler ohne
+                               * es_eng/pt_plan/pt_hit/rg_w921/rg_w921_why/hz_tk/hz_anf/hz_nr (LOC_BOT_AI §54); W918 Block 8: Profil w_af_notake; W918 Block 7: Profil w_armface, Zustand af_side/af_until, Zaehler aw_int/aw_mov/aw_face/af_ticks/af_block/af_far; W918 Block 6: Profil w_esc_eng/w_esc_near/w_path_thr, Zustand es_on/es_tk, Zaehler es_eng/pt_plan/pt_hit; W918 Block 3: Profil w_escort, Zaehler es_plan/es_screen; W918 Block 2: Profil w_strafe_base; W918: Zaehler pv_gm, bot_pv.gm (Lenkwaffen-Kennzahl); W893: Conquest-Rollen cq_role/cq_tgt/cq_goal/cq_t, Zaehler cq_role; W891: DIAG dbg_av (avoid-Sperrgruende); W815: Profil w_wsel, Zustand ws_hold_t0/ws_hold_tgt/ws_hold_last/ws_rel_t, Zaehler ws_*; W814: Zaehler ap_... (Anfahrt Phase U/K, Erstkontakt 1. Leben, Zugpruefung, Bogen), Zustand ap_run/ap_t1/gs_up_pull; W813: W807, W808, W809, W810 zusammengefuehrt; W808: kein neuer Zustand (Scharfschuetzen-Waffenwahl nur in bot_fire.c slot_value; Profil aim_gate beim Merge weggelassen, LOC_BOT_AI §39); W810: Profil w_range, Zustand chaff_seen, Zaehler rg_*; W809: Profil w_hold, Zaehler pq_sc/pq_hm/pq_hd/pq_lat/pq_at, Zustand der letzten Stellungswahl ep_* (Haltezeit ep_g0); W807: Zaehler pq_*, Messzustand pq_x/pq_z/pq_gx/pq_gz/pq_t; W806: Zaehler cb_..., rs_... (Tempo im Gefecht, Wende nach dem Loslaufen), Zustand rs_run/rs_st/rs_t1; W805: Nahkampf mel_phase/tgt/t0/cool/slot/turn/side, Zaehler mel_*; W804: Lage - Zaehler tw_.., cf_ticks, ret_.., die_.., sit_.., Zustand sit_int/sit_ret_t0/sit_eng2/sit_m, Profil w_sit (Staerkeregler); W738: Profil chaff_reaction_s/chaff_prob (Kopie im Zustand); W801: Zaehler sl_brl/sl_los/sl_rk; W737+W800 zusammengefuehrt; W800: Zaehler ar_pick (Zielwahl mit Flaechenbonus); W737: Formationsreihe ord_row, Sollpunkt-Kandidat ord_pt, Zaehler ord_jam/ord_close, bot_comm_ev.n; W735: Wahrnehmung anfliegender Geschosse (pv[], Zaehler pv_*), Treffer-Aufmerksamkeit (aw_*), Profil evade_view/aware_*; W734: Ausparken (park_wsum, pk_*), Schaltfolge (gs_*), DIAG dbg_nw/dbg_park; W732: Marsch-Kennzahlen (mar_*, mar_path); W733: Zaehler gm_*; W731: Befehle (ord_*, COMM); W727: Neustart-Gedaechtnis (life_*, rsp_*), Chaff-Zaehler je Ursache; W723: Stellung (weave_flank, Zaehler pos_.., ret_.., weave_flank), Profil w_pos; W691: Teamtaktik (team_focus/team_role/leash/cohes_ticks), Profil w_team/dodge_margin/jitter, skip_id; W702: W698 + W699 zusammengefuehrt; W699: Rumpf-Gier des letzten Ticks (hull_prev) statt aim_i; W698: Ebenen/Bereichsgraph (path_rg, path_lay, lay, fine_tl); W696: besuchte Basen (base_seen); W696: Erstkontakt, Pendeln, Drehen im Stand (Zaehler); W668: Geschossliste, Zaehler threats/dodges_proj; Drehen im Stand (turn_since); W685: Feuerlage fstate;
                                * W690: Ausweich-Zaehler (blind/Seite/blockiert), Kontakt, Festgefahren-Zeit, Referenz-Profil */
 
 /* Zufallszwecke (bot_rand zweck) */
 enum { BR_AIM_X = 1, BR_AIM_Y, BR_EVADE_DECIDE, BR_EVADE_TIME, BR_EVADE_SIDE, BR_ZIG, BR_PICK, BR_FLANK_SIDE,
-       BR_START, BR_REACT, BR_BURST, BR_SNIPE, BR_TACTIC, BR_LOADOUT, BR_THREAT, BR_HOLD, BR_RESPAWN /* W727 */, BR_SLOPE /* W801 */, BR_CHAFF /* W738 */, BR_MELEE /* W805 */ };
+       BR_START, BR_REACT, BR_BURST, BR_SNIPE, BR_TACTIC, BR_LOADOUT, BR_THREAT, BR_HOLD, BR_RESPAWN /* W727 */, BR_SLOPE /* W801 */, BR_CHAFF /* W738 */, BR_MELEE /* W805 */ /* BR_STRAFE (W918, letzter Wert) in W938 mit strafe_drive entfernt */ };
 
 /* Klassen-Schwellen (LOC_BOTS_VERHALTEN.md §2.2 / Datenblatt Kap. 4/5) - nur Hinweis, nie VT-/Waffen-IDs */
 #define BOT_T_SNIPER_V 700.0       /* Haupt, direkt, v >= -> Scharfschuetzengewehr */
@@ -57,6 +59,7 @@ enum { BR_AIM_X = 1, BR_AIM_Y, BR_EVADE_DECIDE, BR_EVADE_TIME, BR_EVADE_SIDE, BR
 #define BOT_MISSILE_ALARM_M 1000.0
 #define BOT_REF_CROSS 10.0         /* Quergeschwindigkeit Referenzziel fuer r_eff (m/s) */
 #define BOT_JINK_ACC 2.5
+#define BOT_NAV_EXACT_R 60.0       /* W890: genaue Anfahrt (nav_exact) - so viele m vor dem Ziel direkt */
 #define BOT_GUIDED_SPEEDUP 3.0      /* mittlere Raketengeschwindigkeit / Startwert (Platzhalter, W660 misst) */           /* Querbeschleunigung eines ausweichenden Ziels (m/s^2) */
 
 static double bclamp(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -142,6 +145,7 @@ typedef struct bot_ctx {
     int nav_why;                 /* W732 Kennzahl: Grund der Navigation fuer gedrosseltes Tempo (BOT_NW_*) */
     int gear_why;                /* W732 Kennzahl: Grund fuer einen Gang unter dem 5. (BOT_GW_*), -1 = 5. Gang/kein Vorwaerts */
     int gear_out;                /* W732 Kennzahl: gesetzter Gang (-1 R, 0 Stand, 1..5) */
+    int nav_exact;               /* W890: bot_nav_steer faehrt das Ziel genau an (ohne Ankunft am Hindernisrand, letzte BOT_NAV_EXACT_R m direkt) */
     bot_team team;               /* W691: Lagebild dieses Taktik-Takts (nur in bot_tactic_update gefuellt) */
     bot_thr thr;                 /* W804: Bedrohungsbild dieses Taktik-Takts (nur in bot_tactic_update gefuellt) */
 } bot_ctx;
@@ -212,6 +216,24 @@ double bot_team_cross(const bot_ctx *c, int e, bot_vec3 cand);
 double bot_team_sep(const bot_ctx *c, int e, bot_vec3 cand);
 double bot_team_leash(bot_ctx *c, double ox, double oz, double ux, double uz);
 int bot_team_crossfire(const bot_ctx *c, int e);
+
+/* bot_ctc.c (W890, #264): Capture the Container - Rollen im Team je Taktik-Takt aus dem geteilten Weltbild */
+enum { BOT_CTC_NONE = 0, BOT_CTC_RUN, BOT_CTC_FETCH, BOT_CTC_ESCORT, BOT_CTC_DEFEND, BOT_CTC_INTERCEPT, BOT_CTC_N };
+int bot_ctc_active(const bot_ctx *c);           /* CTC mit Rollen (Modus, beide Container mit Seite, Profil BOT_F_CTC, Seite bekannt) */
+void bot_ctc_plan(bot_ctx *c);                  /* Rolle und Ziel dieses Takts -> s->ctc_role, s->ctc_goal (BOT_CTC_NONE ohne CTC) */
+int bot_ctc_decide(bot_ctx *c, int combat);     /* Modusziel vor dem Kampf (combat 1: Ziel im Gefecht) bzw. ohne Ziel: Absicht/Ziel gesetzt -> 1 */
+double bot_ctc_target_f(const bot_ctx *c, int i); /* Zielwahl-Faktor fuer Gegner i (< 1 bevorzugt: Traeger meines Containers), 1 = neutral */
+double bot_ctc_arrive(const bot_ctx *c);        /* Ankunftsradius der Bewegung fuer die Absicht BOT_INT_CONTAINER (m) */
+/* bot_cq.c (W893 BOT-CQ-BASES): Conquest - Rollen im Team je Taktik-Takt aus dem geteilten Weltbild (Basenstand des Spiels) */
+enum { BOT_CQ_NONE = 0, BOT_CQ_TAKE, BOT_CQ_ESCORT, BOT_CQ_DEFEND, BOT_CQ_N };
+int bot_cq_active(const bot_ctx *c);            /* Conquest mit Rollen (Modus, Basen mit Wert/Radius, Profil BOT_F_CQ, Seite bekannt) */
+void bot_cq_plan(bot_ctx *c);                   /* Rolle, Rollenbasis und Ziel dieses Takts -> s->cq_role, s->cq_tgt, s->cq_goal */
+int bot_cq_decide(bot_ctx *c, int combat);      /* Modusziel vor dem Kampf bzw. ohne Ziel: Absicht/Ziel gesetzt -> 1 */
+double bot_cq_arrive(const bot_ctx *c);         /* Ankunftsradius fuer BOT_INT_BASE (m) */
+int bot_cq_holding(const bot_ctx *c);           /* Einnehmer/Verteidiger steht gut im Radius seiner Rollenbasis */
+/* bot_manip.c (W890 BOT-CTC-GRAB): Container mit dem Manipulator greifen (Knopf 23, Hauptwaffe), wie ein Spieler */
+void bot_manip_update(bot_ctx *c);              /* Holer am Container: Fahrt (Greifabstand), Rumpf und Zielarm auf den Container */
+void bot_manip_cmd(bot_ctx *c, bot_cmd *out);   /* Betrieb umschalten, Griff ausloesen; Hauptwaffe im Betrieb sonst gesperrt (Traeger legt nicht ab) */
 
 /* bot_threat.c (W804 Lage, LOC_BOT_AI §35) */
 double bot_enemy_dmg_u(const bot_ctx *c, int e, double d, double v_cross, double u); /* Gegner e auf mich: beobachtete Waffe, sonst Vorannahme */
@@ -304,3 +326,13 @@ void bot_comm_target(bot_ctx *c);
 void bot_comm_post(bot_ctx *c);
 void bot_comm_move(bot_ctx *c);
 void bot_comm_count(bot_ctx *c);
+
+/* ---- W921 BOT-WEAPONS (LOC_BOT_AI §53) ---- */
+/* Bit 0 frei: EVTAB (Ausweich-Abschlag nur fuer den Modellanteil bei jeder Waffe, W921 Block 1) verworfen und in W938 entfernt (LOC_BOT_AI §53.5, §54) - EVNG
+ * ist die engere Fassung, die im Standard an ist; nicht neu vergeben */
+#define BOT_W921_GMCH (1u << 1)    /* W921 Block 3: Lenkwaffe in der Waffenwahl gegen jedes Ziel mit der Chaff-Zeile (jeder VT traegt Chaff, Vorrat 10 je Leben; vorher nur nach gesehenem Wurf) (bot_wsel.c) */
+#define BOT_W921_EVNG (1u << 2)    /* W921 Block 3: Ausweich-Abschlag der Waffenwahl nur fuer den Modellanteil (die Messtabelle W815 enthaelt das Ausweichen), wenn in derselben Waffengruppe eine Lenkwaffe die Alternative ist (bot_fire.c) */
+/* Bit 3/4 frei: QUIET/QMILD (Einzelschuss ohne Vorhalt halten, W921 Block 5/6) verworfen und in W938 entfernt (LOC_BOT_AI §53.14, §54) - nicht neu vergeben */
+/* Bit 5/6 frei: RNG (Fernwaffen-Abstand) und HZA (Haubitzen-Anfahrt, W921 Block 7/8) verworfen und in W938 entfernt (LOC_BOT_AI §53.16, §53.18, §54) - nicht neu vergeben */
+#define BOT_W921_DEFAULT (BOT_W921_GMCH | BOT_W921_EVNG) /* W921: Bausteine, die im Spiel an sind - GMCH+EVNG seit W918 Block 11 (PO 17.12., Paket mit w_armface: 120 Halbpartien gepaart Schaden 1,086x, Abschuesse 1,157x, LOC_BOT_AI §52.15); EVTAB verworfen (A/B 12+12 nur in einer Richtung >= 1,15x, §53.5; entfernt W938); Staerke nach Stufe (bot_w921_use); das Labor schaltet je Seite um */
+double bot_w921_use(const bot_state *s, uint32_t bit); /* W921: Staerke eines Bausteins 0..1 - Rekrut 0, Veteran 0,5, Ass/Godlike 1; 0 wenn nicht an (BOT_W921_DEFAULT, bot_w921_lab) */

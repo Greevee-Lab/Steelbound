@@ -72,9 +72,17 @@ void lctrl_key_combo(int mod_vk, int vk, char *out, size_t cap);
 #define LCTRL_MENU_BACK_DEFAULT "KEY:BACKSPACE"
 #define LCTRL_MENU_BACK_ALT "KEY:INSERT"
 /* W457 LOC-REPLAY-CTRL: Replay-Aktionen von Line of Contact (Namen/Standard wie im Client, IMAP_LRP_NAMES/_DEFAULTS). */
-#define LCTRL_LRP_N 6
-#define LCTRL_LRP_NAMES { "replay_pause", "replay_next", "replay_prev", "replay_camera", "replay_speed", "replay_help" }
-#define LCTRL_LRP_DEFAULTS { "KEY:P", "KEY:T", "KEY:G", "KEY:PAGEUP", "KEY:PAGEDOWN", "KEY:F1" }
+/* W882 REPLAY-KAMERA: dahinter die Aktionen der freien Replay-Kamera (beide Spiele, nur waehrend der Wiedergabe). */
+#define LCTRL_LRP_N 28
+#define LCTRL_LRP_NAMES { "replay_pause", "replay_next", "replay_prev", "replay_camera", "replay_speed", "replay_help", \
+    "replay_freecam", "rcam_forward", "rcam_back", "rcam_left", "rcam_right", "rcam_up", "rcam_down", "rcam_turn_left", \
+    "rcam_turn_right", "rcam_look_up", "rcam_look_down", "rcam_zoom_in", "rcam_zoom_out", "rcam_roll_left", \
+    "rcam_roll_right", "rcam_fast", "rcam_slow", "rcam_reset", "rcam_dof", "rcam_focus_near", "rcam_focus_far", \
+    "rcam_clean" }
+#define LCTRL_LRP_DEFAULTS { "KEY:P", "KEY:T", "KEY:G", "KEY:PAGEUP", "KEY:PAGEDOWN", "KEY:F1", \
+    "KEY:F7, PAD:R3", "KEY:W", "KEY:S", "KEY:A", "KEY:D", "KEY:E", "KEY:Q", "KEY:LEFT", "KEY:RIGHT", "KEY:UP", \
+    "KEY:DOWN", "KEY:R, MOUSE:WHEEL_UP, PAD:RB", "KEY:F, MOUSE:WHEEL_DOWN, PAD:LB", "KEY:Z", "KEY:C", "KEY:SHIFT, PAD:A", \
+    "KEY:CTRL, PAD:X", "KEY:HOME, PAD:L3", "KEY:B, PAD:Y", "KEY:N, PAD:DL", "KEY:M, PAD:DR", "KEY:H, PAD:B" }
 /* W437 LOC-CHAT: Standard "Chat" (Client: IMAP_CHAT_DEFAULT). Fehlt die Zeile, gilt ENTER, sofern keine Spieltaste
  * (bi0..bi38) ENTER ohne Zusatztaste nutzt, sonst aus; leere Zeile heisst aus. */
 #define LCTRL_CHAT_DEFAULT "KEY:ENTER"
@@ -211,7 +219,7 @@ typedef struct {
     lctrl_kind_t kind;
 } lctrl_elem_t;
 
-#define LCTRL_ELEM_N 88 /* W756: + grain_gif; W668: + bot_menu; W457: + 6 LoC-Replay-Aktionen; W437: + chat; W438: + menu_back; W188: + Client-Aktion pause, W195: + photo, W271: + aim_center, W283: + orig_view, W290: + quick_shot, W299: + replay_exit, W374: + net_hud */
+#define LCTRL_ELEM_N 110 /* W882: + 22 Aktionen der freien Replay-Kamera; W756: + grain_gif; W668: + bot_menu; W457: + 6 LoC-Replay-Aktionen; W437: + chat; W438: + menu_back; W188: + Client-Aktion pause, W195: + photo, W271: + aim_center, W283: + orig_view, W290: + quick_shot, W299: + replay_exit, W374: + net_hud */
 extern const lctrl_elem_t kCtrlElems[LCTRL_ELEM_N];
 /* W159: Original-Controller-Tasten als Belegungs-Quellen (SBC:<name>).
  * Kanonische Namen bi0..38, parserstabil wie input_map.c (kBiAlias).
@@ -325,8 +333,8 @@ int lctrl_bind_combo_single_use(const lctrl_bind_t *b, const char *combo, char *
 /* --- W228 BIND-DIALOG: Darstellungs-Helfer (rein, testbar) ------------- */
 /* Gruppe einer Aktion fuer die gegliederte Liste (Reihenfolge = Anzeige):
  * 0 Tasten (bi0-38), 1 Achsen, 2 Tasten fuer Achsen (.neg/.pos), 3 Gaenge,
- * 4 Tuner, 5 Client-Aktionen. -1 = ungueltig. */
-#define LCTRL_GROUP_N 6
+ * 4 Tuner, 5 Client-Aktionen, 6 freie Replay-Kamera (W882: replay_freecam, rcam_*). -1 = ungueltig. */
+#define LCTRL_GROUP_N 7
 int lctrl_elem_group(int idx);
 /* Achse zu einem Tasten-Helfer ("rot.pos" -> Index von "rot"), sonst -1. */
 int lctrl_helper_axis(int idx);
@@ -511,7 +519,8 @@ int lcx_read_file(const char *path, lcx_data_t *d, char *err, size_t cap);
 /* Name fuer das neue Profil: "user_<rest>" (rest aus raw ohne "user_",
  * fremde Zeichen -> '_', max. 40), bei Kollision im Client-Ordner -2, -3 ...
  * 0 = ok, 1 = kein freier Name. */
-int lcx_import_name(const char *client_dir, const char *raw, char *out, size_t cap);
+/* reserved (optional): 1 = Name vergeben, obwohl die Datei fehlt (W894 Nachtrag 1: ein Library-Eintrag nennt ihn) */
+int lcx_import_name(const char *client_dir, const char *raw, char *out, size_t cap, int (*reserved)(const char *name));
 /* Fehlende Geraete (nur Namen): joyN-Zeilen genutzter Slots ohne Treffer in
  * list (bzw. Slot ohne Zeile und ohne n-tes Geraet), Original-Controller
  * (SBC-Quellen oder sbc_usb=1) ohne sbc_present. Rueckgabe = Anzahl. */

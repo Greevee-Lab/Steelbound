@@ -77,7 +77,6 @@ typedef struct {
 
 const char *sb_ms_name(int id);        /* NULL = ungueltig */
 int sb_ms_from_name(const char *name); /* 0 = unbekannt */
-const char *sb_ms_st_name(int st);
 
 /* ---- Zustand (rein) */
 void sb_ms_init(sb_ms_state *s, int role);
@@ -89,7 +88,6 @@ int sb_ms_parse(const char *txt, sb_ms_state *s);           /* 1 = gueltig */
 /* ---- Auswertung (rein) */
 int sb_ms_reached(const sb_ms_state *s, int id);  /* ok/skip/warn */
 int sb_ms_failed(const sb_ms_state *s);           /* erster Meilenstein mit fail (0 = keiner) */
-int sb_ms_progress(const sb_ms_state *s);         /* hoechster erreichter Meilenstein in Kettenreihenfolge */
 /* Schritt, an dem der Start stand: fail > run > erster nicht erreichter nach dem Fortschritt. g darf NULL sein
  * (dann zaehlt nur der Launcher-Teil). 0 = Start vollstaendig (menu erreicht). */
 int sb_ms_stop_step(const sb_ms_state *l, const sb_ms_state *g);

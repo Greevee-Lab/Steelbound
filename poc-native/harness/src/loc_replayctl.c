@@ -12,6 +12,7 @@
 #include "xdk_hooks.h"
 #include "hooks_int.h" /* replay_inject (TEST) */
 #include "loc_replayctl.h"
+#include "sb_rcam.h" /* W882: Bedienhilfe der freien Replay-Kamera (SB + LoC) im selben Panel */
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
@@ -52,7 +53,17 @@ static int s_help_prev;
 void loc_rpc_apply(const imap_profile_t *prof, const imap_snap_t *snap, uint16_t b[3])
 {
     int lvl[IMAP_LRP_N], i, ex, view;
-    if (!g_sba_loc || !prof || !snap || !b) return;
+    if (!prof || !snap || !b) return;
+    if (!g_sba_loc) { /* W882: SB nur die Hilfe-Taste der freien Replay-Kamera */
+        int h1 = sb_rcam_active() ? imap_action_lrp(prof, snap, IMAP_LRP_HELP) : 0;
+        if (h1 && !s_help_prev) {
+            LONG h = s_help < 0 ? (g_cfg.loc_replay_help ? 1 : 0) : s_help;
+            InterlockedExchange(&s_help, h ? 0 : 1);
+            HLOG_I("RCAM: Bedienhilfe %s (f=%u)", h ? "aus" : "an", hooks_frame_count());
+        }
+        s_help_prev = h1;
+        return;
+    }
     view = loc_rpc_viewer();
     for (i = 0; i < IMAP_LRP_N; i++) lvl[i] = view ? imap_action_lrp(prof, snap, i) : 0;
     ex = view ? imap_action_replay_exit(prof, snap) : 0;
@@ -129,8 +140,8 @@ static void rp_vk_name(int vk, int mods, wchar_t *o, int cap)
                  (mods & 4) ? L"Alt+" : L"", k);
 }
 
-/* Erste Tastatur-Belegung einer Bindung, sonst "-". */
-static void rp_bind_name(const imap_bind_t *b, wchar_t *o, int cap)
+/* Erste Tastatur-Belegung einer Bindung, sonst "-". W882: auch fuer die Hilfezeilen der freien Kamera (sb_rcam.c). */
+void loc_rpc_bind_name(const imap_bind_t *b, wchar_t *o, int cap)
 {
     int vks[4], mods[4], n = imap_bind_key_combos(b, vks, mods, 4);
     if (n <= 0) {
@@ -144,7 +155,11 @@ static void rp_build(rp_snap *n, int help)
 {
     wchar_t fmt[RP_COLS], a[32], b[32], c[32];
     imap_profile_t *p = &s_prof;
-    rp_bind_name(&p->lrp[IMAP_LRP_HELP], a, 32);
+    if (sb_rcam_active()) { /* W882: freie Kamera -> deren Bedienung (saubere Aufnahme: keine Zeile) */
+        n->nrow = sb_rcam_help_rows(p, n->row, n->col, RP_ROWS, help);
+        return;
+    }
+    loc_rpc_bind_name(&p->lrp[IMAP_LRP_HELP], a, 32);
     if (!help) { /* eingeklappt: nur der Hinweis auf die Hilfe-Taste */
         rp_lw("ovl.lrp_hint", fmt, RP_COLS);
         _snwprintf_s(n->row[n->nrow], RP_COLS, _TRUNCATE, fmt, a);
@@ -154,43 +169,43 @@ static void rp_build(rp_snap *n, int help)
     rp_lw("ovl.lrp_title", fmt, RP_COLS);
     _snwprintf_s(n->row[n->nrow], RP_COLS, _TRUNCATE, fmt, a);
     n->col[n->nrow++] = OVS_RGB_ACCENT;
-    rp_bind_name(&p->lrp[IMAP_LRP_PAUSE], a, 32);
+    loc_rpc_bind_name(&p->lrp[IMAP_LRP_PAUSE], a, 32);
     rp_lw(rp_rd(LRP_PAUSED) ? "ovl.lrp_pause_on" : "ovl.lrp_pause", fmt, RP_COLS);
     _snwprintf_s(n->row[n->nrow], RP_COLS, _TRUNCATE, fmt, a);
     n->col[n->nrow++] = rp_rd(LRP_PAUSED) ? OVS_RGB_MID : OVS_RGB_TEXT;
-    rp_bind_name(&p->lrp[IMAP_LRP_NEXT], a, 32);
-    rp_bind_name(&p->lrp[IMAP_LRP_PREV], b, 32);
+    loc_rpc_bind_name(&p->lrp[IMAP_LRP_NEXT], a, 32);
+    loc_rpc_bind_name(&p->lrp[IMAP_LRP_PREV], b, 32);
     rp_lw("ovl.lrp_player", fmt, RP_COLS);
     _snwprintf_s(n->row[n->nrow], RP_COLS, _TRUNCATE, fmt, a, b);
     n->col[n->nrow++] = OVS_RGB_TEXT;
-    rp_bind_name(&p->lrp[IMAP_LRP_CAMERA], a, 32);
+    loc_rpc_bind_name(&p->lrp[IMAP_LRP_CAMERA], a, 32);
     rp_lw("ovl.lrp_camera", fmt, RP_COLS);
     _snwprintf_s(n->row[n->nrow], RP_COLS, _TRUNCATE, fmt, a);
     n->col[n->nrow++] = OVS_RGB_TEXT;
     {
         u32 t = rp_rd(LRP_TEMPO);
-        rp_bind_name(&p->lrp[IMAP_LRP_SPEED], a, 32);
+        loc_rpc_bind_name(&p->lrp[IMAP_LRP_SPEED], a, 32);
         rp_lw("ovl.lrp_speed", fmt, RP_COLS);
         _snwprintf_s(n->row[n->nrow], RP_COLS, _TRUNCATE, fmt, a, (t >= 1u && t <= 10u) ? (int)t : 1);
         n->col[n->nrow++] = (t > 1u && t <= 10u) ? OVS_RGB_MID : OVS_RGB_TEXT;
     }
-    rp_bind_name(&p->axis[IMAP_AX_SIGHT_X].neg, a, 32);
-    rp_bind_name(&p->axis[IMAP_AX_SIGHT_X].pos, b, 32);
-    rp_bind_name(&p->axis[IMAP_AX_SIGHT_Y].neg, c, 32);
+    loc_rpc_bind_name(&p->axis[IMAP_AX_SIGHT_X].neg, a, 32);
+    loc_rpc_bind_name(&p->axis[IMAP_AX_SIGHT_X].pos, b, 32);
+    loc_rpc_bind_name(&p->axis[IMAP_AX_SIGHT_Y].neg, c, 32);
     rp_lw("ovl.lrp_look", fmt, RP_COLS);
     {
         wchar_t d[32];
-        rp_bind_name(&p->axis[IMAP_AX_SIGHT_Y].pos, d, 32);
+        loc_rpc_bind_name(&p->axis[IMAP_AX_SIGHT_Y].pos, d, 32);
         _snwprintf_s(n->row[n->nrow], RP_COLS, _TRUNCATE, fmt, a, b, c, d);
     }
     n->col[n->nrow++] = OVS_RGB_TEXT;
-    rp_bind_name(&p->axis[IMAP_AX_ROT].neg, a, 32);
-    rp_bind_name(&p->axis[IMAP_AX_ROT].pos, b, 32);
-    rp_bind_name(&p->btn[LRP_BI_MAIN], c, 32);
+    loc_rpc_bind_name(&p->axis[IMAP_AX_ROT].neg, a, 32);
+    loc_rpc_bind_name(&p->axis[IMAP_AX_ROT].pos, b, 32);
+    loc_rpc_bind_name(&p->btn[LRP_BI_MAIN], c, 32);
     rp_lw("ovl.lrp_menu", fmt, RP_COLS);
     _snwprintf_s(n->row[n->nrow], RP_COLS, _TRUNCATE, fmt, a, b, c);
     n->col[n->nrow++] = OVS_RGB_TEXT;
-    rp_bind_name(&p->replay_exit, a, 32);
+    loc_rpc_bind_name(&p->replay_exit, a, 32);
     rp_lw("ovl.lrp_exit", fmt, RP_COLS);
     _snwprintf_s(n->row[n->nrow], RP_COLS, _TRUNCATE, fmt, a);
     n->col[n->nrow++] = OVS_RGB_TEXT;
@@ -207,7 +222,25 @@ void loc_rpc_frame(unsigned f)
     rp_snap n;
     int view, help;
     u32 cur[6];
-    if (!g_sba_loc) return;
+    if (!g_sba_loc) { /* W882: SB nur fuer die Bedienhilfe der freien Replay-Kamera */
+        memset(&n, 0, sizeof n);
+        if ((f % 15u) != 0u) return;
+        help = s_help < 0 ? g_cfg.loc_replay_help : (int)s_help;
+        n.show = sb_rcam_active() && s_have_prof;
+        if (n.show) {
+            AcquireSRWLockShared(&s_lock);
+            rp_build(&n, help);
+            ReleaseSRWLockShared(&s_lock);
+        }
+        AcquireSRWLockExclusive(&s_lock);
+        n.gen = s_snap.gen;
+        n.t = s_snap.t;
+        if (memcmp(&n, &s_snap, sizeof n) != 0) n.gen++;
+        n.t = GetTickCount();
+        s_snap = n;
+        ReleaseSRWLockExclusive(&s_lock);
+        return;
+    }
     if (g_cfg.loc_replay_ctrl_test >= 1 && !s_test_demo_done && rp_rd(LRP_MODE) == 2u && rp_rd(LRP_DEMO) != 0u) {
         /* TEST: Titel-Demo (eingebautes Replay) als bedienbarer Viewer - ohne Spielstand mit gespeichertem Replay */
         __try {
@@ -312,7 +345,7 @@ void loc_rpc_frame(unsigned f)
     if ((f % 15u) != 0u) return; /* Zeilen 4x/s */
     memset(&n, 0, sizeof n);
     help = s_help < 0 ? g_cfg.loc_replay_help : (int)s_help;
-    n.show = view && s_have_prof;
+    n.show = (view || sb_rcam_active()) && s_have_prof;
     if (n.show) {
         AcquireSRWLockShared(&s_lock);
         rp_build(&n, help);
@@ -342,7 +375,7 @@ int loc_rpc_visible(void)
 {
     int a;
     u32 t;
-    if (!g_sba_loc || g_cfg.vr_enable || sb_ovl_open()) return 0;
+    if ((!g_sba_loc && !sb_rcam_active()) || g_cfg.vr_enable || sb_ovl_open()) return 0;
     AcquireSRWLockShared(&s_lock);
     a = s_snap.show && s_snap.nrow > 0;
     t = s_snap.t;

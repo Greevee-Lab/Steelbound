@@ -123,6 +123,7 @@ static void pv_close(bot_ctx *c, bot_pv *e)
     q->pv_dodge[e->cls] += e->dodged;
     q->pv_hit[e->cls] += (uint32_t)hit;
     q->pv_hitd[e->cls] += (uint32_t)(hit && e->dodged);
+    if (e->gm) { q->pv_gm[0]++; q->pv_gm[1] += e->dodged; q->pv_gm[2] += (uint32_t)hit; } /* W918 */
     if (e->skipped && !e->dodged) { q->pv_skip++; q->pv_skiphit += (uint32_t)hit; }
     if (e->back && e->cls == BOT_PV_BLIND) { q->pv_back[0]++; q->pv_back[1] += e->dodged; q->pv_back[2] += (uint32_t)hit; }
     e->used = 0;
@@ -148,6 +149,7 @@ static bot_pv *pv_get(bot_ctx *c, const bot_proj *pj, int *fresh)
     memset(e, 0, sizeof *e);
     e->used = 1;
     e->id = pj->id;
+    e->gm = (uint8_t)(pj->guided != 0); /* W918 */
     e->cls = BOT_PV_BLIND;
     e->back = 1;
     e->perc_age = -1.0;

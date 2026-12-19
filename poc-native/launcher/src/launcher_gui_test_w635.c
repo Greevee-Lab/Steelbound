@@ -72,8 +72,8 @@ __declspec(noinline) void w635_gui_selftest(int *pass, int *fail)
 
     /* 1 + 2: entfernte Elemente / Pfeil-Knoepfe auf allen Seiten beider Spiele (Details im Layout-Pruefer 74o) */
     for (g = 0; g < 2 && !why[0]; g++) {
-        static const int kP[] = { P_PLAY, P_DISPLAY, P_GFX, P_PACKS, P_IFACE, P_CTRL, P_AUDIO, P_MUSIC, P_LNET, P_TOOLS,
-                                  P_EXTRAS, P_ADV, P_LSET }; /* W666: + Extras (nur SB) */
+        static const int kP[] = { P_PLAY, P_DISPLAY, P_GFX, P_PACKS, P_IFACE, P_CTRL, P_AUDIO, P_MUSIC, P_PHOTOS, P_LNET,
+                                  P_TOOLS, P_EXTRAS, P_ADV, P_LSET }; /* W666: + Extras (nur SB); W929: + Photos */
         int p;
         loctab_set_game(g ? LGAME_LOC : LGAME_SB);
         for (p = 0; p < (int)(sizeof kP / sizeof kP[0]) && !why[0]; p++) {

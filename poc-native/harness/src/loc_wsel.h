@@ -17,7 +17,4 @@ void loc_wsel_init_hook(void);
 /* Schalter uebernehmen (vor dem Setzen der Patches, loc_boot.c). */
 void loc_wsel_init(void);
 
-/* Zaehler: Suchen ohne Treffer im Puffer (nicht hinter den Puffer gelesen). */
-uint32_t loc_wsel_miss_count(void);
-
 #endif

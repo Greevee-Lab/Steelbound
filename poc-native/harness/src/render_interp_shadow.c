@@ -256,7 +256,7 @@ void ip_list_snap(ip_list_t *L, int li)
          * nur aeusserste Ebene). Sicher wie die Zuordnung ohne Sperre (swap_match_unlock): L ist noch nicht in der Historie,
          * Schreibzugriffe gehen nur auf Eintraege/Sicherungen von L (bak[li]); der Takt-Thread stellt den Pipeline-Zustand
          * nach seiner Wiedergabe wieder her. Messung: Snap 1-2 ms (bis 10 ms) je Swap am Stueck. */
-        if (g_cfg.im_lock_split > 0 && (i & 63u) == 63u) { sb_ctx_yield(); }
+        if ((i & 63u) == 63u) { sb_ctx_yield(); }
         if (o->kind == IP_COPY) { /* W340: Quelle = Schatten des BB, Ziel = Schatten der Textur (braucht RT-Bindung) */
             o->cp_es = ip_sh_ref(L, li, (ID3D11View *)o->cps, 0);
             o->cp_ed = ip_sh_ref(L, li, (ID3D11View *)o->cpd, 1);

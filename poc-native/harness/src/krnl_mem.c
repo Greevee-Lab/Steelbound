@@ -1,7 +1,6 @@
 /* krnl_mem.c - Kernel-HLE: Speicher (NtAllocateVirtualMemory, LIFO-Reuse,
  * Ex-/Mem-Regionen, Contiguous/System/Pool-Speicher, Mm*-Abfragen).
  * W68 SPLIT: 1:1 aus kernel_hle.c verschoben. */
-#include "loc_rollback.h" /* W330: Write-Watch/Freigabe-Meldung */
 #include "krnl_int.h"
 #include "loc_mem.h" /* W277 LOC-DISC */
 #include <intrin.h> /* W493: _ReturnAddress (LOCMEM-Aufrufer) */
@@ -13,7 +12,6 @@ static int in_game_region(u32 va, u32 size)
 
 /* ----- Speicher ----- */
 static void memreg_add(u32 va, u32 size, u32 kind);
-static void exreg_mark_released(u32 va); /* W338 */
 /* LIFO_REUSE */
 #define LIFO_N 64
 static u32 lifo_va[LIFO_N];
@@ -64,23 +62,22 @@ static u32 lifo_pop(u32 sz)
     lifo_miss++;
     return 0;
 }
-/* PERF(FILM-FPS,W123) mem_wc_strip: Xbox-D3D legt Texturen/Puffer mit
+/* PERF(FILM-FPS,W123): Xbox-D3D legt Texturen/Puffer mit
  * PAGE_READWRITE|PAGE_WRITECOMBINE (0x404) an (GPU liest per DMA). Auf dem Host
  * liest nur die CPU (Hashes, Upload-Kopie nach D3D11); WC-/NOCACHE-Seiten sind
  * dafuer ungecacht (~60 ns je Lesezugriff): Bink-Film 512x422 brauchte ~75 ms je
- * Bild fuer Hash + Upload. 1 = Bits weglassen (gleicher Inhalt, gleiche
- * Adressen), 0 = alt. Erste 16 Faelle -> "MEM wc-strip #n". */
+ * Bild fuer Hash + Upload. Daher Bits weglassen (gleicher Inhalt, gleiche
+ * Adressen). Erste 16 Faelle -> "MEM wc-strip #n". */
 static DWORD host_prot(const char *fn, u32 va, u32 size, u32 prot)
 {
     static unsigned nwc;
     DWORD p = prot ? prot : PAGE_READWRITE;
     if (p & (PAGE_WRITECOMBINE | PAGE_NOCACHE)) {
-        DWORD q = g_cfg.mem_wc_strip ? (p & ~(DWORD)(PAGE_WRITECOMBINE | PAGE_NOCACHE)) : p;
+        DWORD q = p & ~(DWORD)(PAGE_WRITECOMBINE | PAGE_NOCACHE);
         if (!q) { q = PAGE_READWRITE; }
         if (nwc < 16u) {
             nwc++;
-            HLOG_I("MEM wc-strip #%u: %s va=0x%X size=0x%X prot=0x%X -> 0x%X (mem_wc_strip=%d)", nwc, fn, va, size,
-                   prot, q, g_cfg.mem_wc_strip);
+            HLOG_I("MEM wc-strip #%u: %s va=0x%X size=0x%X prot=0x%X -> 0x%X", nwc, fn, va, size, prot, q);
         }
         p = q;
     }
@@ -100,15 +97,6 @@ u32 __stdcall hle_NtAllocateVirtualMemory(u32 pBase, u32 zeroBits, u32 pSize,
     if (type == 0) {
         type = (base == 0) ? (MEM_COMMIT | MEM_RESERVE) : MEM_COMMIT;
     }
-    if (g_loc_rb_ww && (type & MEM_RESERVE)) { type |= MEM_WRITE_WATCH; } /* W330: nur LoC mit loc_rb=1 */
-    if (base == 0 && g_loc_rb_alloc) { /* W346 R3: beim Neurechnen denselben Block wie in der ersten Rechnung */
-        unsigned ra = 0;
-        if (g_loc_rb_alloc(0, size, type, prot, &ra) && ra) {
-            *(u32 *)(uintptr_t)pBase = ra;
-            *(u32 *)(uintptr_t)pSize = (size + 0xFFFu) & ~0xFFFu;
-            return X_STATUS_SUCCESS;
-        }
-    }
     if (base == 0) {
         u32 want = (size + 0xFFFu) & ~0xFFFu;
         u32 re = lifo_pop(want);
@@ -126,32 +114,11 @@ u32 __stdcall hle_NtAllocateVirtualMemory(u32 pBase, u32 zeroBits, u32 pSize,
         /* Loader-Region: Seiten gehoeren uns, nur RWX + nullen */
         DWORD old;
         VirtualProtect((LPVOID)(uintptr_t)base, size, PAGE_EXECUTE_READWRITE, &old);
-        if (g_loc_rb_prewrite) { InterlockedIncrement(&g_loc_rb_memev); } /* W330: Schutz im Abbild geaendert */
         memset((void *)(uintptr_t)base, 0, size);
         r = (void *)(uintptr_t)base;
     } else {
-        /* W355: Commit in einen reservierten Bereich (das Spiel belegt im Kampf so neue Heap-Seiten). Beim Neurechnen
-         * (R2) dieselbe Belegung: Seiten wie frisch genullt, kein zweiter Registereintrag (sonst Neuaufbau mitten im
-         * Neurechnen und Inhalt der ersten Rechnung in "frischem" Speicher). */
-        unsigned fresh = 0;
-        if (g_loc_rb_alloc && (type & MEM_COMMIT)) {
-            unsigned io = base;
-            MEMORY_BASIC_INFORMATION mb;
-            if (g_loc_rb_alloc(2, size, type, prot, &io) && io) {
-                *(u32 *)(uintptr_t)pBase = io;
-                *(u32 *)(uintptr_t)pSize = ((base + size + 0xFFFu) & ~0xFFFu) - io;
-                return X_STATUS_SUCCESS;
-            }
-            if (VirtualQuery((LPCVOID)(uintptr_t)base, &mb, sizeof mb) && mb.State == MEM_RESERVE &&
-                (u32)((uintptr_t)mb.BaseAddress + mb.RegionSize) >= base + size) {
-                fresh = 1; /* ganzer Bereich war nur reserviert */
-            }
-        }
+        /* Commit in einen reservierten Bereich (das Spiel belegt im Kampf so neue Heap-Seiten) */
         r = VirtualAlloc((LPVOID)(uintptr_t)base, size, type, flProtect);
-        if (r && g_loc_rb_alloc && (type & MEM_COMMIT)) {
-            unsigned io = (unsigned)(uintptr_t)r | fresh; /* Bit 0 = frisch (r ist seitenausgerichtet) */
-            (void)g_loc_rb_alloc(3, size, type, prot, &io);
-        }
     }
     if (!r) {
         HLOG_W("NtAllocateVirtualMemory(base=0x%X size=0x%X) FEHLER %lu", base, size,
@@ -161,25 +128,20 @@ u32 __stdcall hle_NtAllocateVirtualMemory(u32 pBase, u32 zeroBits, u32 pSize,
     *(u32 *)(uintptr_t)pBase = (u32)(uintptr_t)r;
     *(u32 *)(uintptr_t)pSize = (size + 0xFFFu) & ~0xFFFu;
     memreg_add((u32)(uintptr_t)r, size, 2);
-    if (base == 0 && g_loc_rb_alloc) { unsigned ra = (unsigned)(uintptr_t)r; (void)g_loc_rb_alloc(1, size, type, prot, &ra); } /* W346 */
     HLOG_T("NtAllocateVirtualMemory -> 0x%X (0x%X)", (u32)(uintptr_t)r, size);
     return X_STATUS_SUCCESS;
 }
 
 static int exreg_find(u32 va); /* M2c (Def. unten) */
-static int ct_find_exact(u32 va); /* W177 contig_noalias (Def. unten) */
-static int g_ct_full; /* W177 contig_noalias (s. unten) */
-static unsigned ct_phys_to_virt(unsigned pm); /* W177 contig_noalias (Def. unten) */
+static int ct_find_exact(u32 va); /* W177 (Def. unten) */
+static int g_ct_full; /* W177 (s. unten) */
+static unsigned ct_phys_to_virt(unsigned pm); /* W177 (Def. unten) */
 static void low_alloc_note_free(u32 base); /* W122 contig_fast (Def. unten) */
 u32 __stdcall hle_NtFreeVirtualMemory(u32 pBase, u32 pSize, u32 type)
 {
     u32 base = *(u32 *)(uintptr_t)pBase;
     u32 size = *(u32 *)(uintptr_t)pSize;
     int ok;
-    if (loc_rb_spec()) { /* W390: spekulativer Vorlauf gibt nichts frei (die echte Zeitlinie nutzt den Speicher noch) */
-        loc_rb_spec_note(5);
-        return X_STATUS_SUCCESS;
-    }
     if (in_game_region(base, 1)) {
         /* Loader-Region: nur nullen, nie freigeben */
         if (size && size < 0x1000000u) {
@@ -192,7 +154,7 @@ u32 __stdcall hle_NtFreeVirtualMemory(u32 pBase, u32 pSize, u32 type)
      * freigeben (sonst Zyklen bei Re-Parses, z.B. Font-Liste 0x18E695).
      * M2d: >=4KB BEHALTEN (Tabellen-Arenen, 0x2627B-UAF!), nur kleine
      * Bloecke (Font-Nodes) freigeben. */
-    if (exreg_find(base) == 1 || (g_cfg.contig_noalias && ct_find_exact(base))) { /* W177: auch nach Ring-Ueberlauf behalten */
+    if (exreg_find(base) == 1 || ct_find_exact(base)) { /* W177: auch nach Ring-Ueberlauf behalten */
         static unsigned nexk;
         if (nexk < 8) { nexk++; HLOG_I("EX-FREE via NtFreeVirtualMemory: va=0x%X (behalten)", base); }
         *(u32 *)(uintptr_t)pSize = 0;
@@ -207,14 +169,11 @@ u32 __stdcall hle_NtFreeVirtualMemory(u32 pBase, u32 pSize, u32 type)
         static unsigned nfr;
         if (nfr < 64) { nfr++; HLOG_I("NtFreeVirt: base=0x%X size=0x%X type=0x%X", base, size, type); }
     }
-    if (g_loc_rb_alloc) { unsigned io = base; (void)g_loc_rb_alloc(5, size, type, 0, &io); } /* W359 DIAG memlog */
     ok = VirtualFree((LPVOID)(uintptr_t)base, size, type);
     if (!ok) {
         HLOG_W("NtFreeVirtualMemory(0x%X) FEHLER %lu", base, GetLastError());
     } else {
         *(u32 *)(uintptr_t)pSize = size;
-        if (g_loc_rb_prewrite) { InterlockedIncrement(&g_loc_rb_memev); } /* W330: Bereich weg -> Rollback-Bereiche neu */
-        if (type & MEM_RELEASE) { exreg_mark_released(base); } /* W338 */
         if (type & MEM_RELEASE) { low_alloc_note_free(base); } /* W122: Suchwissen von low_alloc verwerfen (nur RELEASE macht Adressraum frei) */
     }
     return ok ? X_STATUS_SUCCESS : X_STATUS_INVALID_PARAMETER;
@@ -237,32 +196,6 @@ u32 __stdcall hle_NtQueryVirtualMemory(u32 base, u32 pInfo)
  * NtFreeVirtualMemory gibt diese Bloecke NIE frei (stale Reads!). Ring, 512. */
 #define EXREG_MAX 8192
 static struct { u32 vaddr, len; u32 kind; } g_exreg[EXREG_MAX];
-/* W338: Belegungsbasis beim Eintragen (nur mit Rollback-Ring, sonst 0 = unbekannt). Das Register loescht nie; ein
- * freigegebener Block kann spaeter z. B. als Thread-Stack wiederverwendet werden - der Ring darf ihn dann nicht
- * schuetzen (A10-A15: harter Abbruch nach dem Neuaufbau beim ersten Schuss). */
-static u32 g_exreg_ab[EXREG_MAX];
-/* W338: Freigabe (MEM_RELEASE bzw. Pool) -> Eintrag ungueltig markieren (Basis 1). Gleiche Basis kann spaeter z. B. ein
- * Thread-Stack belegen (A18/A19: Absturz in WaitForSingleObjectEx, Stack schreibgeschuetzt). Nur mit Ring. */
-static void exreg_mark_released(u32 va)
-{
-    unsigned k, cnt;
-    if (!(g_loc_rb_ww || g_loc_rb_prewrite) || !va) return;
-    cnt = (g_exreg_n < EXREG_MAX) ? g_exreg_n : EXREG_MAX;
-    for (k = 0; k < cnt; k++) {
-        if (g_exreg[k].vaddr == va && (g_exreg[k].kind == 2 || g_exreg[k].kind == 5)) g_exreg_ab[k] = 1u;
-        /* W362: auch Teil-Zusagen derselben Belegung (NtAlloc mit Basis innerhalb der Reservierung, Eintrag beginnt
-         * nicht an va). Sie behielten sonst die alte Belegungsbasis, die ein neuer Thread-Stack an genau dieser
-         * Adresse wieder traegt -> Ring schuetzte den Stack (Render-Thread beim Missionsstart, stilles Ende). */
-        else if (g_exreg[k].kind == 2 && g_exreg_ab[k] == va) g_exreg_ab[k] = 1u;
-    }
-}
-static u32 exreg_ab_of(u32 va)
-{
-    MEMORY_BASIC_INFORMATION mi;
-    if (!(g_loc_rb_ww || g_loc_rb_prewrite) || !va) return 0;
-    if (!VirtualQuery((LPCVOID)(uintptr_t)va, &mi, sizeof mi) || mi.State == MEM_FREE) return 0;
-    return (u32)(uintptr_t)mi.AllocationBase;
-}
 /* kind: 1=Ex, 2=NtAlloc, 3=Ex(freed/leak), 4=NtAlloc(freed) */
 unsigned g_exreg_n;
 /* DIAG(FILM-WHITE,W177, contig_diag=1): Ring-Ueberlauf (Contig-Eintrag
@@ -357,14 +290,14 @@ void krnl_memreg_diag_miss(unsigned va, const char *who)
         }
     }
 }
-/* FIX(SB-BRIEF-BLACK,W417, #66) memreg_keep=1: Der Register-Ring ueberschreibt nach EXREG_MAX Eintraegen den
+/* FIX(SB-BRIEF-BLACK,W417, #66): Der Register-Ring ueberschreibt nach EXREG_MAX Eintraegen den
  * aeltesten - auch wenn dessen Speicher noch belegt ist (Heap-Bereiche vom Spielstart). Nach einigen Missionen
  * im selben Lauf fand krnl_memreg_find die Texturkoepfe darin nicht mehr; tex_upload hielt sie fuer "stale"
  * (Grund 1, STALLFIX boot500), der Briefing-Film blieb schwarz. Verdraengte Eintraege landen hier als sortierte,
  * disjunkte Bereiche [lo,hi) (Nachbarn bis MK_GAP verschmolzen, Heap-Bloecke liegen dicht). Abgefragt nur, wenn
  * der Ring nichts findet; ein Treffer zaehlt nur, wenn die Seite zugesagt und lesbar ist (VirtualQuery, kein
  * Probe-Fault). Vor dem ersten Ueberlauf leer -> Antworten wie vorher. Der Ring selbst bleibt unveraendert
- * (LoC-Rollback liest ihn per Index). */
+ */
 #define MK_MAX 16384u
 #define MK_GAP 0x40u
 #define MK_KIND 6u /* Rueckgabe von krnl_memreg_find fuer einen behaltenen Bereich */
@@ -430,12 +363,12 @@ static unsigned mk_find(u32 va, unsigned *pbase, unsigned *plen)
 static void mk_note_evict(void)
 {
     unsigned slot = g_exreg_n % EXREG_MAX;
-    if (g_exreg_n >= EXREG_MAX && g_cfg.memreg_keep) { mk_insert(g_exreg[slot].vaddr, g_exreg[slot].len); }
+    if (g_exreg_n >= EXREG_MAX) { mk_insert(g_exreg[slot].vaddr, g_exreg[slot].len); }
 }
 void krnl_memreg_keep_stats(void)
 {
-    HLOG_I("MEMREG Register: %u Eintraege (Ring %u), behalten %u Bereiche aus %u Verdraengungen, Treffer %u, nicht mehr zugesagt %u, Tabelle voll %u (memreg_keep=%d)",
-           g_exreg_n, (unsigned)EXREG_MAX, g_mk_n, g_mk_ins, g_mk_hit, g_mk_nocommit, g_mk_full, g_cfg.memreg_keep);
+    HLOG_I("MEMREG Register: %u Eintraege (Ring %u), behalten %u Bereiche aus %u Verdraengungen, Treffer %u, nicht mehr zugesagt %u, Tabelle voll %u",
+           g_exreg_n, (unsigned)EXREG_MAX, g_mk_n, g_mk_ins, g_mk_hit, g_mk_nocommit, g_mk_full);
 }
 static void exreg_add(u32 va, u32 size)
 {
@@ -445,7 +378,6 @@ static void exreg_add(u32 va, u32 size)
     g_exreg[g_exreg_n % EXREG_MAX].vaddr = va;
     g_exreg[g_exreg_n % EXREG_MAX].len = size;
     g_exreg[g_exreg_n % EXREG_MAX].kind = 1;
-    g_exreg_ab[g_exreg_n % EXREG_MAX] = exreg_ab_of(va); /* W338 */
     g_exreg_n++;
 }
 static void memreg_add(u32 va, u32 size, u32 kind)
@@ -456,21 +388,7 @@ static void memreg_add(u32 va, u32 size, u32 kind)
     g_exreg[g_exreg_n % EXREG_MAX].vaddr = va;
     g_exreg[g_exreg_n % EXREG_MAX].len = size;
     g_exreg[g_exreg_n % EXREG_MAX].kind = kind;
-    g_exreg_ab[g_exreg_n % EXREG_MAX] = exreg_ab_of(va); /* W338 */
     g_exreg_n++;
-}
-/* W325 LOC-ROLLBACK-SPIKE: Registereintrag i lesen (nur Diagnose, loc_rollback.c). */
-int krnl_memreg_get(unsigned i, unsigned *va, unsigned *len, unsigned *kind)
-{
-    if (i >= EXREG_MAX || i >= g_exreg_n) { return 0; }
-    *va = g_exreg[i].vaddr; *len = g_exreg[i].len; *kind = g_exreg[i].kind;
-    return 1;
-}
-/* W338: Belegungsbasis von Eintrag i beim Eintragen (0 = unbekannt). */
-unsigned krnl_memreg_ab(unsigned i)
-{
-    if (i >= EXREG_MAX || i >= g_exreg_n) { return 0; }
-    return g_exreg_ab[i];
 }
 /* PERF(PERF-M2,W174) krnl_reg_cache=1: krnl_phys_to_virt/krnl_memreg_find durchsuchen das
  * Register (bis 8192 Eintraege) linear - je Textur-/RT-Zugriff (M2-Kampf: 12 % bzw. 3 % der
@@ -511,7 +429,7 @@ static unsigned krnl_memreg_find_scan(unsigned va, unsigned *pbase, unsigned *pl
             return g_exreg[k].kind;
         }
     }
-    if (g_mk_n && g_cfg.memreg_keep) { return mk_find(va, pbase, plen); } /* W417: vom Ring verdraengt */
+    if (g_mk_n) { return mk_find(va, pbase, plen); } /* W417: vom Ring verdraengt */
     return 0;
 }
 /* M2c: PHYS (lower28) -> VIRT (ExBloecke). 0 = kein Treffer. */
@@ -534,7 +452,7 @@ static unsigned krnl_phys_to_virt_scan(unsigned phys, int *alias)
     unsigned k, cnt = (g_exreg_n < EXREG_MAX) ? g_exreg_n : EXREG_MAX;
     unsigned pm = phys & 0x0FFFFFFFu;
     unsigned ex = 0, fm = 0;
-    if (g_cfg.contig_noalias && !g_ct_full) { return ct_phys_to_virt(pm); } /* FIX(FILM-WHITE,W177) */
+    if (!g_ct_full) { return ct_phys_to_virt(pm); } /* FIX(FILM-WHITE,W177) */
     /* FIX(PHYSALIAS,W73): Low28 ist mehrdeutig, sobald Contig-Bloecke oberhalb
      * 256 MB liegen (HIGH-Fallback 0x1xxxxxxx/0x2xxxxxxx); der erste Treffer
      * kann das Ende eines fremden Blocks sein. Hypothese zum Absturz 0x24E1D3
@@ -699,7 +617,7 @@ static void *low_alloc(u32 size)
     return r;
 }
 
-/* FIX(FILM-WHITE,W177) [kernel] contig_noalias=1: Contig-Bloecke ohne
+/* FIX(FILM-WHITE,W177) [kernel]: Contig-Bloecke ohne
  * Low28-Ueberlappung. Das Spiel speichert Textur-/Pufferadressen als
  * "Phys" = VA & 0x0FFFFFFF; krnl_phys_to_virt muss daraus den Block
  * zurueckgewinnen. Ist der Bereich < 256 MB voll, liefert der HIGH-Fallback
@@ -724,7 +642,7 @@ static LONGLONG g_qpc_freq_ct(void)
     return f;
 }
 static u32 g_ct_va[CT_MAX], g_ct_len[CT_MAX];
-/* FIX(SEQ-RENDER,W214) contig_free: 1 = Block per MmFreeContiguousMemory freigegeben -> sein Low28-Bild
+/* FIX(SEQ-RENDER,W214): Block per MmFreeContiguousMemory freigegeben -> sein Low28-Bild
  * ist wieder frei (neue Bloecke duerfen es belegen), der Host-Speicher bleibt (stale Reads per VA). */
 static volatile unsigned char g_ct_dead[CT_MAX];
 static unsigned g_ct_nfree, g_ct_nfree_miss;
@@ -864,7 +782,7 @@ static void ct_diag_note(LONG n)
            g_ct_alias, g_ct_nfree, (double)g_ct_free_bytes / 1048576.0, g_ct_nfree_miss, g_ct_nreuse,
            (double)g_ct_reuse_bytes / 1048576.0, g_present_no);
 }
-/* FIX(ISSUE-TEX) [kernel] contig_img0_guard=1: Das Low28-Bild 0..0xFFFF gilt als belegt. Ein Contig-Block an
+/* FIX(ISSUE-TEX) [kernel]: Das Low28-Bild 0..0xFFFF gilt als belegt. Ein Contig-Block an
  * einem 256-MB-Fensteranfang (0x10000000, 0x20000000, ..., 0x80000000) haette Phys = VA & 0x0FFFFFFF = 0 fuer
  * sein erstes Byte; das Spiel und der Client lesen Data = 0 als "keine Daten" (Render-Ziel/Textur ohne Speicher:
  * RTT unlesbar, TEX dauer-ohne-srv mit data=0x0, Flaeche ohne Textur). Auf der Xbox liegt dort der Kernel, eine
@@ -873,15 +791,15 @@ static int g_img0_done;
 static unsigned g_img0_hits;
 static void ct_img0_guard(void)
 {
-    if (g_cfg.contig_img0_guard && !g_img0_done) { g_img0_done = 1; im_insert(0u, 0x10000u); }
+    if (!g_img0_done) { g_img0_done = 1; im_insert(0u, 0x10000u); }
 }
 static void ct_register(u32 va, u32 size)
 {
     LONG n = g_ct_n;
     u32 len = CT_PAGE(size ? size : 0x1000u);
     if ((va & 0x0FFFFFFFu) < 0x10000u && g_img0_hits++ < 8u) { /* DIAG(ISSUE-TEX): Block mit Phys 0..0xFFFF */
-        HLOG_W("CONTIG bild0 #%u: va=0x%X len=0x%X -> Phys 0x%X (Data 0 = keine Daten; contig_img0_guard=%d)",
-               g_img0_hits, va, len, va & 0x0FFFFFFFu, g_cfg.contig_img0_guard);
+        HLOG_W("CONTIG bild0 #%u: va=0x%X len=0x%X -> Phys 0x%X (Data 0 = keine Daten)",
+               g_img0_hits, va, len, va & 0x0FFFFFFFu);
     }
     ct_img0_guard();
     g_ct_bytes += len;
@@ -949,7 +867,7 @@ static unsigned ct_phys_to_virt(unsigned pm)
     }
     return ex ? ex : fm ? fm : dm;
 }
-/* FIX(SEQ-RENDER,W214) [kernel] contig_free=1: MmFreeContiguousMemory gibt das Low28-Bild des Blocks frei
+/* FIX(SEQ-RENDER,W214) [kernel]: MmFreeContiguousMemory gibt das Low28-Bild des Blocks frei
  * (Host-Speicher bleibt, s. M2c). Ohne das blieb jedes Bild fuer immer belegt: je Missions-Load ~40-80 MB,
  * nach einigen Missionen war das 256-MB-Bild voll, neue Bloecke ueberlappten wieder (Fallback) und
  * Phys->Virt traf fremde Bloecke -> Texturen weiss/fremd (Alpha-Befund: mehrere Missionen hintereinander).
@@ -1002,7 +920,7 @@ static void *ct_reuse(u32 size, u32 *plen)
     unsigned i, best = 0xFFFFFFFFu;
     LONG k;
     ct_img0_guard(); /* ISSUE-TEX: wiederverwendeter Block am Fensteranfang zaehlt als ueberlappend */
-    if (!g_cfg.contig_free || !g_cfg.contig_reuse || !g_dl_n) { return NULL; }
+    if (!g_cfg.contig_reuse || !g_dl_n) { return NULL; }
     for (i = 0; i < g_dl_n; i++) {
         u32 len;
         k = g_dl[i];
@@ -1067,9 +985,9 @@ static u32 g_ct_cursor = 0x10000000u;
 static unsigned long long g_ct_qtot, g_ct_qimg;
 static unsigned g_ct_curfail;
 static void *ct_high_alloc_from(u32 size, DWORD prot, unsigned *pq, unsigned long long p, unsigned long long lim);
-/* FIX(ISSUE-TEX, Steelbound#37/#42/#43) [kernel] contig_hi_place=1: Findet die gezielte Suche unter 2 GB keine
+/* FIX(ISSUE-TEX, Steelbound#37/#42/#43) [kernel]: Findet die gezielte Suche unter 2 GB keine
  * Stelle mit freiem Low28-Bild, wird oberhalb 2 GB gezielt gesucht (Prozess /LARGEADDRESSAWARE, Fenster
- * 0x8..0xF; braucht host_hi_addr=1, sonst wuerden Texturen dort verworfen). Alt fiel ct_high_alloc auf
+ * 0x8..0xF; Host-Adressen bis 0xFFFE0000 gelten als gueltig, W315). Alt fiel ct_high_alloc auf
  * VirtualAlloc(NULL) zurueck: Bei AMD-Testern belegt der Treiber den Adressraum unter 2 GB so, dass die Suche
  * oft scheitert (Tester-Log alpha.9: 343 HIGH-Anforderungen, 52 gezielt), der Block landet irgendwo und sein
  * Bild ueberlappt lebende Bloecke ("CONTIG noalias: ... ueberlappt trotzdem", 13x je Sitzung). Phys->Virt
@@ -1090,7 +1008,7 @@ static void *ct_high_alloc_q(u32 size, DWORD prot, unsigned *pq)
     } else {
         g_ct_lowq_skip++; /* TEST: wie eine gescheiterte Suche unter 2 GB */
     }
-    if (!r && g_cfg.contig_hi_place && g_cfg.host_hi_addr) { /* FIX(ISSUE-TEX) */
+    if (!r) { /* FIX(ISSUE-TEX) */
         r = ct_high_alloc_from(size, prot, pq, g_ct_cursor_hi, 0xFFFE0000ull);
         if (!r && g_ct_cursor_hi > 0x80000000u) { r = ct_high_alloc_from(size, prot, pq, 0x80000000ull, g_ct_cursor_hi); }
         if (r) {
@@ -1154,7 +1072,7 @@ static void *ct_high_alloc_from(u32 size, DWORD prot, unsigned *pq, unsigned lon
 }
 /* HIGH-Platzierung beider Modi mit Kostenmessung (Wandzeit + CPU-Zyklen des
  * Threads, damit Fremdlast/Verdraengung die CPU-Kosten nicht verfaelscht):
- * na=1 gezielt (Bild frei), sonst/als Rueckfall VirtualAlloc(NULL) wie alt. */
+ * gezielt (Bild frei), als Rueckfall VirtualAlloc(NULL). */
 static ULONG64 g_ct_cysum, g_ct_cymax;
 static void *ct_high_alloc(u32 size, DWORD prot)
 {
@@ -1164,7 +1082,7 @@ static void *ct_high_alloc(u32 size, DWORD prot)
     void *r = NULL;
     QueryPerformanceCounter(&q0);
     QueryThreadCycleTime(GetCurrentThread(), &c0);
-    if (g_cfg.contig_noalias) { r = ct_high_alloc_q(size, prot, &nq); }
+    r = ct_high_alloc_q(size, prot, &nq);
     if (!r) { r = VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, prot); }
     QueryThreadCycleTime(GetCurrentThread(), &c1);
     QueryPerformanceCounter(&q1);
@@ -1196,9 +1114,9 @@ static void *ct_hi_test_alloc(u32 size, DWORD prot)
  * Spiel einen Contig-Block genau dieser Groesse an (Filmtextur), entsteht
  * VOR ihm ein 12-KB-"HIGH"-Block mit gleichem Low28-Anfang (wie ein frueher
  * angelegter HIGH-Fallback-Block). Alt: phys_exact findet den Koeder zuerst
- * -> Lock/Upload scheitern (weisser Film). contig_noalias=1: der Koeder ist
+ * -> Lock/Upload scheitern (weisser Film). Jetzt ist der Koeder
  * registriert, der Filmblock wird neu platziert (Bild frei). 0 = aus. */
-static void *ct_alias_test(void *r, u32 size, DWORD prot, int na)
+static void *ct_alias_test(void *r, u32 size, DWORD prot)
 {
     static unsigned nt;
     u32 va = (u32)(uintptr_t)r, dv;
@@ -1217,36 +1135,32 @@ static void *ct_alias_test(void *r, u32 size, DWORD prot, int na)
     HLOG_W("CONTIG alias-test #%u: Block va=0x%X size=0x%X -> Koeder 0x%X %s", nt, va, size, dv, d ? "angelegt" : "FEHLER");
     if (!d) { return r; }
     exreg_add(dv, 0x3000);
-    if (na) {
-        ct_register(dv, 0x3000);
-        VirtualFree(r, 0, MEM_RELEASE);
-        r = ct_low_alloc(size);
-        if (r && prot != PAGE_READWRITE) { DWORD oo; VirtualProtect(r, size, prot, &oo); }
-        if (!r) { r = ct_high_alloc(size, prot); }
-        HLOG_W("CONTIG alias-test #%u: noalias -> Block neu bei 0x%X", nt, (u32)(uintptr_t)r);
-    }
+    ct_register(dv, 0x3000);
+    VirtualFree(r, 0, MEM_RELEASE);
+    r = ct_low_alloc(size);
+    if (r && prot != PAGE_READWRITE) { DWORD oo; VirtualProtect(r, size, prot, &oo); }
+    if (!r) { r = ct_high_alloc(size, prot); }
+    HLOG_W("CONTIG alias-test #%u: noalias -> Block neu bei 0x%X", nt, (u32)(uintptr_t)r);
     return r;
 }
 void krnl_contig_stats(void)
 {
-    if (g_cfg.contig_noalias) {
-        HLOG_I("KRNL CONTIG noalias: %ld Bloecke, %u Bild-Intervalle, %u HIGH gezielt, %u stillgelegt, %u trotzdem ueberlappend%s",
-               (long)g_ct_n, g_im_n, g_ct_high, g_ct_quar, g_ct_alias, g_ct_full ? ", Tabelle voll" : "");
-        if (g_cfg.contig_diag) { /* DIAG(W214) */
-            HLOG_I("KRNL CONTIG bild: %.1f MB belegt, %.1f MB registriert, %u Freigaben (%.1f MB, %u unbekannt), %u wiederverwendet (%.1f MB)",
-                   (double)im_sum() / 1048576.0, (double)g_ct_bytes / 1048576.0, g_ct_nfree,
-                   (double)g_ct_free_bytes / 1048576.0, g_ct_nfree_miss, g_ct_nreuse, (double)g_ct_reuse_bytes / 1048576.0);
-        }
+    HLOG_I("KRNL CONTIG noalias: %ld Bloecke, %u Bild-Intervalle, %u HIGH gezielt, %u stillgelegt, %u trotzdem ueberlappend%s",
+           (long)g_ct_n, g_im_n, g_ct_high, g_ct_quar, g_ct_alias, g_ct_full ? ", Tabelle voll" : "");
+    if (g_cfg.contig_diag) { /* DIAG(W214) */
+        HLOG_I("KRNL CONTIG bild: %.1f MB belegt, %.1f MB registriert, %u Freigaben (%.1f MB, %u unbekannt), %u wiederverwendet (%.1f MB)",
+               (double)im_sum() / 1048576.0, (double)g_ct_bytes / 1048576.0, g_ct_nfree,
+               (double)g_ct_free_bytes / 1048576.0, g_ct_nfree_miss, g_ct_nreuse, (double)g_ct_reuse_bytes / 1048576.0);
     }
-    HLOG_I("KRNL CONTIG HIGH (noalias=%d): %u x, Mittel %.3f ms / %.0f kZyklen, Max %.3f ms / %.0f kZyklen, >1 ms %u x",
-           g_cfg.contig_noalias, g_ct_qn,
+    HLOG_I("KRNL CONTIG HIGH: %u x, Mittel %.3f ms / %.0f kZyklen, Max %.3f ms / %.0f kZyklen, >1 ms %u x",
+           g_ct_qn,
            g_ct_qn ? (double)g_ct_qsum * 1000.0 / (double)g_qpc_freq_ct() / (double)g_ct_qn : 0.0,
            g_ct_qn ? (double)g_ct_cysum / 1000.0 / (double)g_ct_qn : 0.0,
            (double)g_ct_qmax * 1000.0 / (double)g_qpc_freq_ct(), (double)g_ct_cymax / 1000.0, g_ct_qslow);
     HLOG_I("KRNL CONTIG HIGH-Suche (W308): %llu Abfragen, %llu Bild-Spruenge ohne Abfrage, %u Cursor-Fehlschlaege",
            g_ct_qtot, g_ct_qimg, g_ct_curfail);
-    HLOG_I("KRNL CONTIG ueber 2 GB (ISSUE-TEX): %u gezielt (contig_hi_place=%d host_hi_addr=%d), %u trotzdem ueberlappend, Test-Auslassungen %u, Bloecke mit Phys < 0x10000: %u (contig_img0_guard=%d)",
-           g_ct_hiplace, g_cfg.contig_hi_place, g_cfg.host_hi_addr, g_ct_alias, g_ct_lowq_skip, g_img0_hits, g_cfg.contig_img0_guard);
+    HLOG_I("KRNL CONTIG ueber 2 GB (ISSUE-TEX): %u gezielt, %u trotzdem ueberlappend, Test-Auslassungen %u, Bloecke mit Phys < 0x10000: %u",
+           g_ct_hiplace, g_ct_alias, g_ct_lowq_skip, g_img0_hits);
 }
 
 u32 __stdcall hle_MmAllocateContiguousMemory(u32 size)
@@ -1257,27 +1171,25 @@ u32 __stdcall hle_MmAllocateContiguousMemory(u32 size)
         if (lr) { exreg_add(lr, size ? size : 0x1000); }
         return lr;
     }
-    int na = g_cfg.contig_noalias; /* FIX(FILM-WHITE,W177) */
     void *r = NULL;
     u32 rlen = 0; /* W214 contig_reuse: Laenge des wiederverwendeten Blocks (0 = neu) */
-    if (na) { hlock_enter(&g_ct_lock); r = ct_reuse(size, &rlen); }
+    hlock_enter(&g_ct_lock); /* FIX(FILM-WHITE,W177): eigene Contig-Tabelle */
+    r = ct_reuse(size, &rlen);
     if (r) { DWORD oo; VirtualProtect(r, rlen, PAGE_READWRITE, &oo); } /* Block war evtl. WC (W123) */
-    if (!r && g_cfg.contig_hi_test && na) { r = ct_hi_test_alloc(size ? size : 0x1000, PAGE_READWRITE); } /* TEST(W315) */
-    if (!r) { r = na ? ct_low_alloc(size ? size : 0x1000) : low_alloc(size ? size : 0x1000); }
+    if (!r && g_cfg.contig_hi_test) { r = ct_hi_test_alloc(size ? size : 0x1000, PAGE_READWRITE); } /* TEST(W315) */
+    if (!r) { r = ct_low_alloc(size ? size : 0x1000); }
     {
         static unsigned nhifall;
         if (!r) {
-            r = ct_high_alloc(size ? size : 0x1000, PAGE_READWRITE); /* W177: na=1 gezielt, sonst VirtualAlloc(NULL) wie alt */
+            r = ct_high_alloc(size ? size : 0x1000, PAGE_READWRITE); /* W177: gezielt, Rueckfall VirtualAlloc(NULL) */
             if (nhifall < 8) { nhifall++; HLOG_W("MmContig HIGH-Fallback (0x%X)", size); }
         }
     }
     (void)nreu;
-    if (g_cfg.contig_alias_test && !rlen && size == (u32)g_cfg.contig_alias_test) { r = ct_alias_test(r, size, PAGE_READWRITE, na); } /* TEST(W177) */
+    if (g_cfg.contig_alias_test && !rlen && size == (u32)g_cfg.contig_alias_test) { r = ct_alias_test(r, size, PAGE_READWRITE); } /* TEST(W177) */
     if (r) { exreg_add((u32)(uintptr_t)r, size ? size : 0x1000); }
-    if (na) {
-        if (r && !rlen) { ct_register((u32)(uintptr_t)r, size ? size : 0x1000); }
-        hlock_leave(&g_ct_lock);
-    }
+    if (r && !rlen) { ct_register((u32)(uintptr_t)r, size ? size : 0x1000); }
+    hlock_leave(&g_ct_lock);
     {
         static unsigned nhia; /* DIAG(W73): Lage aller Contig-Bloecke (nicht-Ex) */
         if (g_cfg.contig_diag) { /* W86-Rueckbau: nur mit DIAG-Schalter (Standard 0 = aus) */
@@ -1294,7 +1206,6 @@ u32 __stdcall hle_MmAllocateContiguousMemoryEx(u32 size, u32 low, u32 high,
 {
     void *r = NULL;
     u32 rlen = 0; /* W214 contig_reuse */
-    int na = g_cfg.contig_noalias; /* FIX(FILM-WHITE,W177) */
     (void)low;
     (void)high;
     if (loc_mem_active()) { /* W277: LoC - Contig mit Xbox-Spiegel (SB nie), Schutz bleibt RW */
@@ -1305,9 +1216,10 @@ u32 __stdcall hle_MmAllocateContiguousMemoryEx(u32 size, u32 low, u32 high,
         return lr;
     }
     (void)align;
-    if (na) { hlock_enter(&g_ct_lock); r = ct_reuse(size, &rlen); }
-    if (!r && g_cfg.contig_hi_test && na) { r = ct_hi_test_alloc(size ? size : 0x1000, PAGE_READWRITE); } /* TEST(W315) */
-    if (!r) { r = na ? ct_low_alloc(size ? size : 0x1000) : low_alloc(size ? size : 0x1000); }
+    hlock_enter(&g_ct_lock); /* FIX(FILM-WHITE,W177): eigene Contig-Tabelle */
+    r = ct_reuse(size, &rlen);
+    if (!r && g_cfg.contig_hi_test) { r = ct_hi_test_alloc(size ? size : 0x1000, PAGE_READWRITE); } /* TEST(W315) */
+    if (!r) { r = ct_low_alloc(size ? size : 0x1000); }
     if (prot) { prot = host_prot("MmContigEx", (u32)(uintptr_t)r, size, prot); } /* W123 */
     if (r && rlen) { /* W214: wiederverwendeter Block - Schutz immer neu setzen (vorher evtl. WC) */
         DWORD oo;
@@ -1318,15 +1230,13 @@ u32 __stdcall hle_MmAllocateContiguousMemoryEx(u32 size, u32 low, u32 high,
     }
     if (!r) {
         static unsigned nhifx;
-        r = ct_high_alloc(size ? size : 0x1000, prot ? prot : PAGE_READWRITE); /* W177: na=1 gezielt, sonst VirtualAlloc(NULL) wie alt */
+        r = ct_high_alloc(size ? size : 0x1000, prot ? prot : PAGE_READWRITE); /* W177: gezielt, Rueckfall VirtualAlloc(NULL) */
         if (nhifx < 8) { nhifx++; HLOG_W("MmContigEx HIGH-Fallback (0x%X)", size); }
     }
-    if (g_cfg.contig_alias_test && !rlen && size == (u32)g_cfg.contig_alias_test) { r = ct_alias_test(r, size, prot ? prot : PAGE_READWRITE, na); } /* TEST(W177) */
+    if (g_cfg.contig_alias_test && !rlen && size == (u32)g_cfg.contig_alias_test) { r = ct_alias_test(r, size, prot ? prot : PAGE_READWRITE); } /* TEST(W177) */
     if (r) { exreg_add((u32)(uintptr_t)r, size ? size : 0x1000); }
-    if (na) {
-        if (r && !rlen) { ct_register((u32)(uintptr_t)r, size ? size : 0x1000); }
-        hlock_leave(&g_ct_lock);
-    }
+    if (r && !rlen) { ct_register((u32)(uintptr_t)r, size ? size : 0x1000); }
+    hlock_leave(&g_ct_lock);
     {
         /* DIAG(W73): Lage der High-Bloecke (Absturz 0x24E1D3 schrieb bis an
          * die DLL-Basis 0x30000000, W69_i60/W73_d2) - Adresse + Groesse. */
@@ -1343,13 +1253,12 @@ u32 __stdcall hle_MmAllocateContiguousMemoryEx(u32 size, u32 low, u32 high,
 
 u32 __stdcall hle_MmFreeContiguousMemory(u32 va)
 {
-    if (loc_rb_spec()) { loc_rb_spec_note(5); return 0; } /* W390: Vorlauf gibt nichts frei */
     /* M2c: pures Leak (Xbox: freier Contig-Speicher behaelt Inhalt; das
      * Spiel sampelt stale Structs!). Session-begrenzt, kein LRU (PoC). */
     static unsigned nfree;
     if (loc_mem_active() && loc_mem_free(va)) { return 0; } /* W277: LoC - Block in die Wiederverwendung */
     if (nfree < 8) { nfree++; HLOG_I("MmContig free: va=0x%X (behalten)", va); }
-    if (g_cfg.contig_noalias && g_cfg.contig_free) { (void)ct_free(va); } /* FIX(SEQ-RENDER,W214): Bild frei, Speicher bleibt */
+    (void)ct_free(va); /* FIX(SEQ-RENDER,W214): Bild frei, Speicher bleibt */
     return 0;
 }
 
@@ -1367,23 +1276,10 @@ u32 __stdcall hle_MmAllocateSystemMemory(u32 size, u32 flags)
     return (u32)(uintptr_t)r;
 }
 
-/* W338: Pool-Freigabe ab 64 KB kann Heap-Seiten zurueckgeben -> Rollback-Bereiche neu (nur mit Ring; kleinere
- * Faelle faengt der Ring selbst ab). Ohne loc_rb ist g_loc_rb_prewrite Null: SB unveraendert. */
-static void pool_free_note(u32 va)
-{
-    if (g_loc_rb_prewrite && g_pool_heap && va) {
-        SIZE_T sz = HeapSize(g_pool_heap, 0, (void *)(uintptr_t)va);
-        if (sz != (SIZE_T)-1 && sz >= 0x10000u) InterlockedIncrement(&g_loc_rb_memev);
-    }
-    exreg_mark_released(va); /* W338: Eintrag gilt nicht mehr */
-}
-
 u32 __stdcall hle_MmFreeSystemMemory(u32 va, u32 flags)
 {
-    if (loc_rb_spec()) { loc_rb_spec_note(5); return 0; } /* W390 */
     (void)flags;
     if (g_pool_heap && va) {
-        pool_free_note(va);
         HeapFree(g_pool_heap, 0, (void *)(uintptr_t)va);
     }
     return 0;
@@ -1409,9 +1305,7 @@ u32 __stdcall hle_ExAllocatePoolWithTag(u32 size, u32 tag)
 
 u32 __stdcall hle_ExFreePool(u32 va)
 {
-    if (loc_rb_spec()) { loc_rb_spec_note(5); return 0; } /* W390 */
     if (g_pool_heap && va) {
-        pool_free_note(va);
         HeapFree(g_pool_heap, 0, (void *)(uintptr_t)va);
     }
     return 0;
@@ -1475,7 +1369,7 @@ u32 __stdcall hle_MmQueryAddressProtect(u32 va)
     if (!VirtualQuery((LPCVOID)(uintptr_t)va, &mbi, sizeof mbi)) {
         return 0;
     }
-    { /* W123 DIAG: fragt das Spiel den (bei mem_wc_strip=1 ohne WC gemeldeten) Schutz ab? */
+    { /* W123 DIAG: fragt das Spiel den (ohne WC gemeldeten) Schutz ab? */
         static unsigned nq;
         if (nq < 8u) { nq++; HLOG_I("MEM query-prot #%u: va=0x%X -> 0x%X", nq, va, (unsigned)mbi.Protect); }
     }
@@ -1486,7 +1380,6 @@ u32 __stdcall hle_MmSetAddressProtect(u32 va, u32 size, u32 prot)
 {
     DWORD old;
     prot = host_prot("MmSetProt", va, size, prot); /* W123 */
-    if (g_loc_rb_prewrite) { InterlockedIncrement(&g_loc_rb_memev); } /* W330: Schutzwechsel -> Rollback-Bereiche neu */
     if (!VirtualProtect((LPVOID)(uintptr_t)va, size, prot, &old)) {
         HLOG_W("MmSetAddressProtect(0x%X) FEHLER", va);
         return 0xC0000045u; /* INVALID_PAGE_PROTECTION */

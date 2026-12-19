@@ -19,7 +19,7 @@ int loc_render_mon_kind(unsigned xp);
 /* W678 MONFX-GRAIN: 1 = xp ist die Korn-Textur des Spiels ([0x308F5C], Stufe 3 der Monitor-Kompositionen). */
 int loc_render_is_grain_tex(unsigned xp);
 
-/* W285: Backbuffer als Textur (GetBackBuffer2-Surface als Textur gesetzt, nur LoC, loc_bbtex=1).
+/* W285: Backbuffer als Textur (GetBackBuffer2-Surface als Textur gesetzt, nur LoC).
  * 1 = Treffer; srv = Kopie der 4:3-Box (kann NULL sein), w/h = Texel-Groesse des Xbox-Puffers. */
 struct ID3D11ShaderResourceView;
 int loc_render_is_bbtex(unsigned xptr);

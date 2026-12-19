@@ -61,7 +61,6 @@ typedef struct {
 
 extern sb_dsc_t g_dsc;
 extern ID3D11DeviceContext *g_ctx;
-void sb_dsc_reset(void); /* alles unbekannt (Device neu, Diagnose) */
 
 #define DSC_ON() (g_cfg.draw_state_cache != 0)
 #define DSC_ME(c) ((void *)(c) == (void *)g_ctx && g_ctx)

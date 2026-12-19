@@ -280,7 +280,7 @@ only), monitor effect, free camera, size (window, 4K, 8K, ×2–×8) and format;
 **F12** or **Take photo** saves the picture. "Without cockpit" is the game's own
 full-screen view: same picture as the cockpit monitor, with the monitor effect
 and the HUD. The settings are shared with the quick screenshot and are also on
-the launcher page **Audio** (card *Photos & screenshots*), which shows
+the launcher page **Photos** (card *Photos & screenshots*), which shows
 the default folder. Not available in VR yet.
 
 ## Pause and in-game menu

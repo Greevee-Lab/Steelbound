@@ -114,7 +114,7 @@ void au3d_voice_allparams(audio_voice_t *v, const au32 *d)
 void au3d_update(audio_voice_t *v)
 {
     float dx, dy, dz, d, mn, mx, g, az = 0.0f;
-    if (!g_cfg.audio_3d || !v->is3d || v->mode3d == 2) {
+    if (!v->is3d || v->mode3d == 2) {
         v->g3d = 1.0f;
         v->pan3l = v->pan3r = 1.0f;
         return;
@@ -237,7 +237,7 @@ void au3d_doppler(audio_voice_t *v)
 {
     float dx, dy, dz, d, x, f;
     v->dop = 1.0f;
-    if (!g_cfg.audio_doppler || !g_cfg.audio_3d || !v->is3d || v->mode3d == 2)
+    if (!g_cfg.audio_doppler || !v->is3d || v->mode3d == 2)
         return;
     if (v->dopf == 0.0f)
         return; /* Doppler-Faktor der Stimme 0 (SB-Effektpool setzt 0 per SetAllParameters) */
@@ -299,8 +299,8 @@ void au3d_log_stats(void)
 
                g_dop_upd, g_dop_active, g_dop_min, g_dop_max, g_l_vel[0], g_l_vel[1], g_l_vel[2], g_dist_factor);
 
-    HLOG_I("AUDIO stats3d (W89): audio_3d=%d updates=%ld listener=(%.1f,%.1f,%.1f) "
+    HLOG_I("AUDIO stats3d (W89): updates=%ld listener=(%.1f,%.1f,%.1f) "
            "front=(%.2f,%.2f,%.2f) rolloff=%.2f",
-           g_cfg.audio_3d, g_3d_stat_upd, g_l_pos[0], g_l_pos[1], g_l_pos[2],
+           g_3d_stat_upd, g_l_pos[0], g_l_pos[1], g_l_pos[2],
            g_l_front[0], g_l_front[1], g_l_front[2], g_rolloff);
 }

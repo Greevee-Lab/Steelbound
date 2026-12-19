@@ -29,6 +29,9 @@ static void s44_godlike_lobby(void)
               P(3)->lead >= P(2)->lead && P(3)->arm_track >= P(2)->arm_track && P(3)->w_team >= P(2)->w_team &&
               P(3)->dodge_margin <= P(2)->dodge_margin && P(3)->jitter == 0.0 && P(3)->model >= 2,
           "S44 Godlike: Reaktion, Zielen, Vorhalt, Arm, Team, Dodge-Reserve mindestens wie das Ass");
+    /* W918 Block 12: Godlike weicht knapper vor dem Einschlag aus (Timing 0,90, Ass 0,73) - im Spiel Godlike-Ass 11:13 -> 16:8 (LOC_BOT_AI §52.16) */
+    CHECK(P(3)->evade_timing >= 0.9 && P(3)->evade_timing > P(2)->evade_timing && P(2)->evade_timing == 0.73,
+          "S44 Godlike: Ausweich-Timing 0,90 ueber dem Ass (0,73)");
 }
 
 /* ------------------------------------------------------------------ S45: Liga 1 gegen 1 mit Godlike */
@@ -36,6 +39,10 @@ static void s45_godlike_league(void)
 {
     static const int TY[3] = { ST_MEDIUM, ST_LIGHT, ST_HEAVY };
     static const int PA[2] = { 3, 3 }, PB[2] = { 2, 1 };
+    /* W918 Block 12: Standardstand (w_armface und W921 wie im Spiel) und 60 statt 12 Gefechte je Paarung (~5 s). Mit 12 schwankte die Liga um
+     * mehrere Siege: Block 11 sah Godlike-Veteran 6:6 und schaltete w_armface hier ab; mit 60 Seeds 42:18 (armface aus 42:18, nur Godlike 44:16,
+     * nur Veteran 40:20), gegen das Ass 35:25 (aus 31:29) - die Stichprobe war zu klein. Wie im Spiel lag Godlike damit kaum vor dem Ass (300 Duelle
+     * 158:142, Spiel 11:13); mit Godlike-Ausweich-Timing 0,90 (Block 12) 40:20 / 46:14 (300 Duelle 177:123), Spiel 16:8 */
     int k, seed, wins[2][2];
     bot_map *m = new_map();
     sim_map_hill(m, -300, 200, 50, 200);
@@ -43,7 +50,7 @@ static void s45_godlike_league(void)
     bot_mission_init(m, 45);
     memset(wins, 0, sizeof wins);
     for (k = 0; k < 2; k++)
-        for (seed = 0; seed < 12; seed++) {
+        for (seed = 0; seed < 60; seed++) {
             sim_world *w = new_world(m, 4500u + k * 100 + seed, 600.0);
             int ty = TY[seed % 3], swap = seed & 1, A = swap ? 5 : 0, B = swap ? 0 : 5;
             sim_add(w, A, A ? 1 : 0, ty, SIM_CTL_BOT, P(PA[k]), A ? 700.0 : -700.0, A ? 400.0 : -400.0, A ? -2.1 : 1.0);
@@ -57,11 +64,11 @@ static void s45_godlike_league(void)
             else wins[k][1]++;
             free(w);
         }
-    printf("  S45 Liga Godlike: gegen Ass %d:%d, gegen Veteran %d:%d (12 Gefechte, 3 VT-Typen, Seiten getauscht)\n", wins[0][0], wins[0][1],
+    printf("  S45 Liga Godlike: gegen Ass %d:%d, gegen Veteran %d:%d (60 Gefechte je Paarung, 3 VT-Typen, Seiten getauscht)\n", wins[0][0], wins[0][1],
            wins[1][0], wins[1][1]);
     /* W738: Stufenabstaende misst das Spiel-Turnier (LOC_BOT_AI §30). Die Ersatzwelt belohnte die alten Godlike-Ausweichwerte (hier 9:3 gegen das
      * Ass), im Spiel verlor dieses Godlike 3:9; im Einzelduell der Ersatzwelt hier nur: nicht klar schwaecher als das Ass, staerker als der Veteran */
-    CHECK(wins[0][0] * 3 >= wins[0][0] + wins[0][1] && wins[1][0] > wins[1][1], "S45 Godlike nicht klar unter Ass (%d:%d) und > Veteran (%d:%d)",
+    CHECK(wins[0][0] > wins[0][1] && wins[1][0] > wins[1][1], "S45 Godlike vor dem Ass (%d:%d) und vor dem Veteran (%d:%d)",
           wins[0][0], wins[0][1], wins[1][0], wins[1][1]);
     free(m);
 }
@@ -128,6 +135,10 @@ static void squad_run(sim_world *w, int team0, int team1, int prof, const int *t
         if (!team1) w->bot[5 + i].prof.feat &= ~BOT_F_TEAM;
         w->bot[i].prof.feat &= ~clear_feat;
         w->bot[5 + i].prof.feat &= ~clear_feat;
+        /* W918 Block 11: Rumpf zum Ziel (w_armface) beidseitig aus - S47 misst die Teamtaktik allein; beide Seiten richten sonst den Rumpf aufs Ziel
+         * und die Kreuzfeuer-Verteilung gleicht sich an (58:48 Siege, Kreuzfeuer 18 % / 16 %) */
+        w->bot[i].prof.w_armface = 0.0;
+        w->bot[5 + i].prof.w_armface = 0.0;
     }
     for (t = 0; t < maxt; t++) {
         int a0 = 0, a1 = 0;

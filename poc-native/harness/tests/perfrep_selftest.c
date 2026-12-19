@@ -192,6 +192,31 @@ static void t_line(void)
           "unbekannter Schluessel -> verworfen");
     CHECK(sbpr_preview("{\"t\":\"perf_report\",\"r\":{\"v\":1,\"id\":\"0a1b2c3d\",\"game\":\"sb\" ,\"dur\":1}}", pv, sizeof pv) < 0,
           "nicht bitgleich -> keine Vorschau");
+    { /* W858: Spieltakt je Abschnitt (Soll + gemessen) - LoC-Mission 20 Hz statt game_tick 30 */
+        sbpr_acc a;
+        int i;
+        mk_report(&r);
+        for (i = 0; i < SBPR_PH_N; i++) r.tk[i] = sbpr_tick_nominal(1, i, 30u, 20u);
+        CHECK(r.tk[0] == 30 && r.tk[1] == 20 && r.tk[2] == 20 && sbpr_tick_nominal(0, SBPR_PH_MISSION, 30u, 20u) == 30 &&
+                  sbpr_tick_nominal(0, SBPR_PH_MISSION, 25u, 0u) == 25,
+              "W858: Soll-Takt LoC Menue 30 / Mission 20 / Kampf 20, SB 30 bzw. PAL 25");
+        memset(&a, 0, sizeof a);
+        for (i = 0; i < 1190; i++) sbpr_acc_tick(&a, 50.4, 10.0, 8.0, 1.0, 0.0, 0.2);
+        a.secs = 60.0;
+        r.tkm[1] = sbpr_tick_measured(&a);
+        CHECK(r.tkm[1] == 198 && sbpr_tick_measured(NULL) == 0, "W858: gemessen 19.8 Ticks/s (x10 = %u)", r.tkm[1]);
+        n = sbpr_line(line, sizeof line, &r);
+        CHECK(n > 0 && strstr(line, "\"tick\":30,") && strstr(line, "\"tk\":[30,20,20],\"tkm\":[0,198,0]") &&
+                  sbpr_parse(line, &q) == 1 && q.tk[1] == 20 && q.tkm[1] == 198,
+              "W858: Zeile traegt tk/tkm, tick bleibt Grundtakt, Rueckrichtung");
+        k = sbpr_line(again, sizeof again, &q);
+        CHECK(k == n && !strcmp(again, line), "W858: bitgleich nach Rueckrichtung (mit tk)");
+        CHECK(sbpr_preview(line, pv, sizeof pv) > 0 && strstr(pv, "game tick: 20 Hz expected, 19.8 ticks/s measured"),
+              "W858: Vorschau zeigt den Takt je Abschnitt");
+        mk_report(&r);
+        n = sbpr_line(line, sizeof line, &r);
+        CHECK(n > 0 && !strstr(line, "\"tk\""), "W858: ohne Takt-Angabe kein Feld (alte Zeilen bleiben bitgleich)");
+    }
     {
         char id1[9], id2[9];
         sbpr_rand_id(id1);

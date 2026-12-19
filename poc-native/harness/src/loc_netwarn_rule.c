@@ -332,7 +332,7 @@ int lnw_step(lnw_state *st, const lnw_in *in, lnw_msg *out, int max)
     me = &st->p[LNW_MAXP];
     me->used = 1;
     lnw_feed(me, in->self_slow_ms, 0, in->in_match);
-    if (!st->t_have || in->stall_ms < st->t_last || !in->in_match) { /* Gesamt-Wartezeit (Lockstep/Rollback) */
+    if (!st->t_have || in->stall_ms < st->t_last || !in->in_match) { /* Gesamt-Wartezeit (Lockstep) */
         st->t_have = 1;
         st->t_last = in->stall_ms;
         if (!in->in_match) {

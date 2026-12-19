@@ -52,7 +52,7 @@ typedef struct {
     int reuse;  /* FIX(WASH-TEX,W244): Block wiederverwendet -> neu laden, bleibt bis zum Erfolg */
     int thr;    /* FIX(TEX-WHITE-UI,W307): noch nie hochgeladen, letzter Versuch an der Drossel gescheitert */
     unsigned nnull; /* DIAG(TEX-WHITE-UI,W307): Gets ohne SRV in Folge (Log ab 90) */
-    unsigned long long txh; /* PERF(W377) loc_text_cache: 64-Bit-Hash des zuletzt hochgeladenen Inhalts (0 = unbekannt) */
+    unsigned long long txh; /* PERF(W377) Textebenen-Cache: 64-Bit-Hash des zuletzt hochgeladenen Inhalts (0 = unbekannt) */
 } tex_entry_t;
 unsigned krnl_phys_to_virt(unsigned phys);
 void krnl_phys_diag(unsigned xptr, unsigned phys, unsigned need); /* DIAG(FILM-WHITE,W177) */
@@ -139,7 +139,7 @@ static unsigned sb_tex_hostaddr_x(unsigned xptr, unsigned data)
         MEMORY_BASIC_INFORMATION ma, mb;
         /* PERF(PERF-TICK,W168) tex_hash_fast: liegt der Kopf in derselben VirtualQuery-Region wie die
          * Daten (einheitlicher Zustand, eine Allokation), ist die zweite Abfrage gleichwertig entbehrlich. */
-        if (g_cfg.tex_hash_fast && tex_vq((LPCVOID)(uintptr_t)cand, &mb) && mb.State == MEM_COMMIT &&
+        if (tex_vq((LPCVOID)(uintptr_t)cand, &mb) && mb.State == MEM_COMMIT &&
             (uintptr_t)xptr >= (uintptr_t)mb.BaseAddress && (uintptr_t)xptr - (uintptr_t)mb.BaseAddress < mb.RegionSize) {
             res = cand;
             g_vqm = mb; g_vqm_addr = cand;
@@ -149,7 +149,7 @@ static unsigned sb_tex_hostaddr_x(unsigned xptr, unsigned data)
             ma.State == MEM_COMMIT && mb.State == MEM_COMMIT &&
             ma.AllocationBase == mb.AllocationBase) {
             res = cand;
-            if (g_cfg.tex_hash_fast) { g_vqm = mb; g_vqm_addr = cand; } /* PERF(PERF-TICK,W168) */
+            g_vqm = mb; g_vqm_addr = cand; /* PERF(PERF-TICK,W168) */
         }
     }
     old = sb_tex_hostaddr(data);
@@ -381,7 +381,7 @@ static int tex_range_writable(unsigned data, unsigned size)
     if (!data || !size || end < q || size > 0x1000000u) {
         return 0;
     }
-    if (data < 0x10000u || data >= SB_HOST_LIM()) return 0; /* W315 host_hi_addr */
+    if (data < 0x10000u || data >= SB_HOST_LIM()) return 0; /* W315 LAA */
     while (q < end) {
         if (!VirtualQuery(q, &mbi, sizeof mbi)) {
             return 0;
@@ -486,7 +486,7 @@ static int tex_range_ok(unsigned data, unsigned size)
     if (!data || !size || end < q || size > 0x1000000u) {
         return 0;
     }
-    if (data < 0x10000u || data >= SB_HOST_LIM()) return 0; /* kernel/low raus (W315 host_hi_addr: LAA bis 4 GB) */
+    if (data < 0x10000u || data >= SB_HOST_LIM()) return 0; /* kernel/low raus (W315 LAA: LAA bis 4 GB) */
     /* TEXLIFE (tex_upload_guard=1): Quelle VOLLSTAENDIG per VirtualQuery
      * pruefen. Stichproben (unten) uebersehen entfernte Seiten mitten im
      * Puffer -> Treiber-AV beim Upload aus freigegebenem Speicher. */
@@ -670,7 +670,7 @@ static ID3D11ShaderResourceView *tex_upload(unsigned xptr,
      * kostet us * Millionen!). last_ok=Fastpath, sonst Range+memreg. */
     if (xptr != last_ok) {
         int ok = 0;
-        if (xptr >= 0x10000u && xptr < SB_HOST_LIM()) { /* W315 host_hi_addr: Kopf in Contig-HIGH-Block >= 2 GB */
+        if (xptr >= 0x10000u && xptr < SB_HOST_LIM()) { /* W315 LAA: Kopf in Contig-HIGH-Block >= 2 GB */
             if (xptr < 0x10000000u) { ok = 1; } /* Xbox-Mask (Heap!) */
             else if (krnl_memreg_find(xptr, NULL, NULL)) { ok = 1; }
         }
@@ -1109,11 +1109,9 @@ static unsigned tex_data_hash_fast(unsigned data, unsigned size, const MEMORY_BA
 static unsigned tex_data_hash(unsigned data, unsigned size)
 {
     extern unsigned krnl_memreg_find(unsigned, unsigned *, unsigned *);
-    unsigned h = 2166136261u, i, n;
-    const unsigned char *p;
     const MEMORY_BASIC_INFORMATION *vm = NULL;
     MEMORY_BASIC_INFORMATION vm2;
-    if (g_cfg.tex_hash_fast) { /* PERF(PERF-TICK,W168): Region aus sb_tex_hostaddr_x bzw. eine eigene Abfrage */
+    { /* PERF(PERF-TICK,W168): Region aus sb_tex_hostaddr_x bzw. eine eigene Abfrage */
         if (g_vqm_addr && data == g_vqm_addr) { vm = &g_vqm; }
         else if (data >= 0x10000u && data < SB_HOST_LIM() && g_cfg.tex_upload_guard && /* W315 */
                  tex_vq((LPCVOID)(uintptr_t)data, &vm2)) { vm = &vm2; }
@@ -1134,46 +1132,7 @@ static unsigned tex_data_hash(unsigned data, unsigned size)
           if (nbad < 256) bad[nbad++] = data; else { unsigned q; for (q = 1; q < 256; q++) bad[q-1] = bad[q]; bad[255] = data; }
           return 0;
       } }
-    if (g_cfg.tex_hash_fast) { return tex_data_hash_fast(data, size, g_cfg.tex_upload_guard ? vm : NULL); } /* PERF(PERF-TICK,W168) */
-    /* M2c: nie faulten (VEH-Spam!) - Lesbarkeit zuerst pruefen. */
-    if (!tex_range_ok(data, (size < 4096u) ? size : 4096u)) {
-        return 0;
-    }
-    if (size > 4096u &&
-        !tex_range_ok(data + size - 4096u, 4096u)) {
-        return 0;
-    }
-    __try {
-        p = (const unsigned char *)(uintptr_t)data;
-        n = (size < 4096u) ? size : 4096u;
-        for (i = 0; i < n; i++) {
-            h ^= p[i];
-            h *= 16777619u;
-        }
-        if (size > 4096u) {
-            p = (const unsigned char *)(uintptr_t)(data + size - 4096u);
-            for (i = 0; i < 4096u; i++) {
-                h ^= p[i];
-                h *= 16777619u;
-            }
-        }
-        /* TEXDIRTY: 32 Stichproben a 64 B ueber den ganzen Puffer (Movie mit
-         * schwarzen Balken aendert Kopf/Schwanz nie). Seiten sind per
-         * tex_range_ok-Walk bei Upload geprueft; SEH faengt den Rest. */
-        if (size > 16384u) {
-            unsigned k, step = (size - 64u) / 32u;
-            for (k = 1; k < 32u; k++) {
-                p = (const unsigned char *)(uintptr_t)(data + k * step);
-                for (i = 0; i < 64u; i++) {
-                    h ^= p[i];
-                    h *= 16777619u;
-                }
-            }
-        }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return 0;
-    }
-    return h ? h : 1u;
+    return tex_data_hash_fast(data, size, g_cfg.tex_upload_guard ? vm : NULL); /* PERF(PERF-TICK,W168) */
 }
 
 /* DIAG(MOVIE): beim 120. Refresh einer Textur deren Quelldaten als JPG
@@ -1493,7 +1452,7 @@ static void tex_reuse_drain(void)
 long long g_lm_rttq, g_lm_upq, g_lm_hashq, g_lm_txq;
 unsigned g_lm_rttn, g_lm_upn, g_lm_txskip, g_lm_txupd, g_lm_hashn;
 extern long long rq_qpc(void);
-/* PERF(W377 LOC-MENU-FPS) loc_text_cache (nur LoC-Profil): Die Textebene der Menues (XFONT, 640x480
+/* PERF(W377 LOC-MENU-FPS) Textebenen-Cache (nur LoC-Profil): Die Textebene der Menues (XFONT, 640x480
  * LIN_A8R8G8B8, z. B. 0x7264E4) schreibt das Spiel per CPU (Clear + TextOut, LockRect -> dirty), mehrmals je Bild
  * mit wechselndem Inhalt (Lobby: 6 Zustaende je Bild, die sich jedes Bild wiederholen). Bisher legte jeder Get
  * danach eine neue Textur an (CreateTexture2D mit Anfangsdaten + SRV + Logzeile), bis 180-mal je Sekunde.
@@ -1515,7 +1474,7 @@ static unsigned long long tex_hash64(unsigned data, unsigned size)
 }
 static int tex_txc_on(const tex_entry_t *e)
 {
-    return g_sba_loc && g_cfg.loc_text_cache > 0 && e->linear == 1 && !sb_rem_active() && !sb_rpf_wanted() && !g_cfg.tex_dump;
+    return g_sba_loc && e->linear == 1 && !sb_rem_active() && !sb_rpf_wanted() && !g_cfg.tex_dump;
 }
 static int tex_txc_fast(tex_entry_t *e, unsigned data)
 {
@@ -1586,7 +1545,7 @@ static unsigned g_txm_kind, g_txm_sz;
  * Daten des Spiel-Threads (Cache-Eintrag, Gast-Speicher) ohne Context-Aufruf -> ctx_lock waehrenddessen abgeben, wie
  * beim Upload (W138, gleiche Aufrufstellen). Messung: Refresh-/Lockwatch-Hash 1-8 ms unter der Sperre (LoC Lockstep),
  * der Present-Takt wartete bis 600-750 Mal je Minute > 1 ms. Ohne Present-Takt (Testtakt, Golden) wirkungslos. */
-#define TEX_UNL(stmt) do { int cr_ = g_cfg.im_lock_split > 0 ? sb_ctx_release_all() : 0; stmt; sb_ctx_reacquire(cr_); } while (0)
+#define TEX_UNL(stmt) do { int cr_ = sb_ctx_release_all(); stmt; sb_ctx_reacquire(cr_); } while (0)
 static double txm_ms(long long d) { static LARGE_INTEGER f; if (!f.QuadPart) { QueryPerformanceFrequency(&f); } return (double)d * 1000.0 / (double)f.QuadPart; }
 void sb_tex_iml_log(double secs)
 {
@@ -1655,7 +1614,6 @@ static ID3D11ShaderResourceView *sb_tex_get_body(void)
 {
     int i;
     ID3D11ShaderResourceView *srv;
-    static unsigned nget;
     int was_reuse = 0; /* W244 */
     g_get_ent = -1; /* DIAG(W307) */
     if (!g_stage0_xptr || !g_tdev) {
@@ -1679,7 +1637,6 @@ static ID3D11ShaderResourceView *sb_tex_get_body(void)
             return rsrv;
         }
     }
-    nget++;
     g_tex_tick++;
     if (g_cfg.loc_menu_diag) { long long q0 = rq_qpc(); i = tex_find(g_stage0_xptr); g_lt_find += rq_qpc() - q0; } /* DIAG(W391) */
     else
@@ -1690,7 +1647,7 @@ static ID3D11ShaderResourceView *sb_tex_get_body(void)
             tex_entry_t *e = &g_cache[i];
             unsigned data = 0;
             e->lastuse = g_tex_tick;
-            if (g_stage0_xptr < 0x10000u || g_stage0_xptr >= SB_HOST_LIM()) { /* W315 host_hi_addr: sonst Kopf >= 2 GB nie neu geladen */
+            if (g_stage0_xptr < 0x10000u || g_stage0_xptr >= SB_HOST_LIM()) { /* W315 LAA: sonst Kopf >= 2 GB nie neu geladen */
                 g_get_why = e->srv ? 0u : 1u; /* W315 DIAG: Grund fuer Textur-Gesundheit/tex_missing_mark */
                 return e->srv; /* stale xptr (kein Fault!) */
             }
@@ -1704,7 +1661,7 @@ static ID3D11ShaderResourceView *sb_tex_get_body(void)
              * Movie blieb weiss). */
             if (e->dirty && data) {
                 e->dirty = 0;
-                { long long tq0 = g_cfg.loc_menu_diag ? rq_qpc() : 0; int hit; TXM(TXM_TXC, TEX_UNL(hit = tex_txc_fast(e, data))); /* PERF(W377) loc_text_cache */
+                { long long tq0 = g_cfg.loc_menu_diag ? rq_qpc() : 0; int hit; TXM(TXM_TXC, TEX_UNL(hit = tex_txc_fast(e, data))); /* PERF(W377) Textebenen-Cache */
                   if (tq0) { g_lm_txq += rq_qpc() - tq0; }
                   if (hit) { g_get_why = 0; return e->srv; } }
                 goto reupload;
@@ -1744,7 +1701,7 @@ static ID3D11ShaderResourceView *sb_tex_get_body(void)
                 }
                 if (h) { e->lw_hash = h; }
             }
-            if (g_cfg.tex_hdr_check && data) {
+            if (data) {
                 /* W63 tex_hdr_check: (a) Refresh-Takt je Eintrag statt global
                  * - der globale Zaehler nget&15 traf bei festem Draw-Muster
                  * manche Texturen nie, deren Inhalt an derselben xptr nach
@@ -1768,7 +1725,7 @@ static ID3D11ShaderResourceView *sb_tex_get_body(void)
                     goto reupload;
                 }
             }
-            if (!data || ((g_cfg.tex_hdr_check ? ++e->gets : nget) & 15u) != 0) {
+            if (!data || (++e->gets & 15u) != 0) {
                 g_get_why = e->srv ? 0u : 12u;
                 return e->srv; /* Fast path (kann NULL sein) */
             }
@@ -1819,7 +1776,7 @@ reupload:
                     e->relive = 0; /* W118 */
                     e->reuse = 0;  /* W244 */
                     e->txh = 0ull;
-                    if (tex_txc_on(e)) { /* PERF(W377) loc_text_cache: Stand dieses Uploads, in den Ring */
+                    if (tex_txc_on(e)) { /* PERF(W377) Textebenen-Cache: Stand dieses Uploads, in den Ring */
                         e->txh = tex_hash64(sb_tex_hostaddr_x(e->xptr, data), ts);
                         lm_txr_put(g_txr, TXR_N, &g_txr_tick, e->xptr, e->w, e->h, e->txh, e->hash, g_tdev, e->srv);
                     }
@@ -1842,7 +1799,7 @@ reupload:
         }
     }
     if (g_ncache >= tex_cache_max() &&
-        !(g_cfg.tex_cache_lru && tex_evict_lru())) {
+        !(tex_evict_lru())) {
         static unsigned nfull;
         if (nfull < 8 || (nfull & 0xFFFFu) == 0) {
             HLOG_W("TEX cache voll! (%d Eintraege, #%u)", g_ncache, nfull + 1);
@@ -2134,25 +2091,6 @@ int sb_tex_hdr_linear(unsigned xptr)
     __try { fmt = *(unsigned *)(uintptr_t)(xptr + 0xC); }
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
     return tex_decode_fmt(fmt, &df, &blk, &w, &h) == 2 ? 1 : 0;
-}
-
-/* Texturkopf + Quellbytes-Sonde (MONITORVIEW). */
-void sb_tex_hdr_info(unsigned xptr, unsigned *c0, unsigned *data,
-                     unsigned *fmt, unsigned *size)
-{
-    unsigned t0 = 0, td = 0, tf = 0, ts = 0;
-    if (xptr) {
-        __try {
-            t0 = *(unsigned *)(uintptr_t)xptr;
-            td = *(unsigned *)(uintptr_t)(xptr + 4);
-            tf = *(unsigned *)(uintptr_t)(xptr + 12);
-            ts = *(unsigned *)(uintptr_t)(xptr + 16);
-        } __except (EXCEPTION_EXECUTE_HANDLER) {}
-    }
-    if (c0) { *c0 = t0; }
-    if (data) { *data = td; }
-    if (fmt) { *fmt = tf; }
-    if (size) { *size = ts; }
 }
 
 

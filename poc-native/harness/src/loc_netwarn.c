@@ -6,11 +6,11 @@
 #include "overlay_style.h"
 #include "sb_lang.h"
 #include "loc_net.h"
-#include "loc_rollback.h"
 #include "loc_netpanel.h"
 #include "loc_netwarn.h"
 #include "loc_netwarn_rule.h"
 #include "notify.h"
+#include "loc_slowpc.h" /* W859 SLOW-PC */
 #include "hlog.h"
 #include <stdlib.h>
 #include <string.h>
@@ -135,8 +135,10 @@ void loc_netwarn_frame(unsigned f)
         if (!ok) {
             lnw_reset(&st); /* ohne eigenen Transport keine Zuordnung - nichts zeigen */
             loc_net_pilots_slow(NULL, 0, 0);
+            loc_slowpc_sample(now, 0, 0, 0, 0); /* W859: kein Netzspiel */
         } else {
             in.now_ms = now;
+            loc_slowpc_sample(now, in.npeer > 0, in.in_match, in.hold_active, in.stall_ms); /* W859 SLOW-PC (#259) */
             cnt = lnw_step(&st, &in, m, LNW_LINES);
             { /* W788: "bremst" fuer das F3-Panel aus derselben Regel (auch mit Schalter aus, wie die Erkennung) - ohne
                * Namen zuordenbar nur mit genau einem Mitspieler (dann ist es die einzige Verbindung) */

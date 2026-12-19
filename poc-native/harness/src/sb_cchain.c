@@ -120,7 +120,9 @@ void sb_cchain_init(void)
             (unsigned)(g_cfg.campaign_chain_hold > 0 ? g_cfg.campaign_chain_hold : 1), g_cfg.campaign_chain_load);
     g_cc.chapter = g_cfg.campaign_chain_chapter ? 1 : 0;
     g_cfg.alpha_welcome = 0;
-    if (g_cfg.replay_steps[0] || g_cfg.replay[0]) { /* Testketten wuerden mitdruecken */
+    if ((g_cfg.replay_steps[0] || g_cfg.replay[0]) && !g_cfg.mission_autostart_steps) {
+        /* Testketten wuerden mitdruecken. W900: derselbe TEST-Schalter wie beim Teststart (W315) laesst sie an -
+         * z. B. eine Kette, die erst am Ladebeginn der letzten Mission (file:-Anker) startet. */
         g_cfg.replay_steps[0] = 0;
         g_cfg.replay[0] = 0;
         HLOG_I("CCHAIN: replay_steps/replay abgeschaltet");

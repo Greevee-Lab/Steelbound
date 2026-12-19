@@ -1,6 +1,6 @@
-/* loc_lsarb.h - LOC-LOCKSTEP-ARBITER: Pufferregler des Original-Lockstep (Rueckfall ohne Rollback), nur LoC-Profil.
+/* loc_lsarb.h - LOC-LOCKSTEP-ARBITER: Pufferregler des Original-Lockstep, nur LoC-Profil.
  *
- * Reines Modul ohne Spielspeicher, Log oder Konfiguration (Selbsttest tests/loc_rbi_selftest.c). Die Anbindung an
+ * Reines Modul ohne Spielspeicher, Log oder Konfiguration (Selbsttest tests/loc_lsarb_selftest.c + loc_lsarb_cases.c). Die Anbindung an
  * FUN_0001D010 (Thunk @0x1D0BF, Spielvariablen, Log, F3) macht loc_lsarb_game.c.
  *
  * Befund (LoC 1.0, LOC_BOOT §69): FUN_0001D010 baut je Tick den eigenen 0x34-Rahmen. Zwischen 0x1D0BF und 0x1D381
@@ -70,6 +70,11 @@ typedef struct lsarb_cfg {
                                   * pb_base Ticks, jede weitere gescheiterte Probe verdoppelt bis pb_max; eine gehaltene Probe
                                   * halbiert die Sperre wieder (eine schwankende RTT-Untergrenze hebt sie nicht auf). Anheben bleibt
                                   * unveraendert schnell. 0 = aus (alt); loc_ls_calm=1: 600/1200/9600 (30 s / 60 s / 8 min) */
+    int fast_ovh;                /* W868 LOC-LOCKSTEP-PUFFER: schneller Ueberhang-Abbau (fast_*, ohne Sperrzeit) nur, wenn der Vorlauf
+                                  * mehr als fast_ovh Ticks ueber der Untergrenze liegt; darunter laeuft das Absenken ueber die
+                                  * normale Regel (Sperrzeit hold, Hin-und-Her-Verdopplung, W707-Probe). Sonst baute der schnelle
+                                  * Abbau jeden Stau-Zusatzrahmen nach Verlust/Aussetzer ~1 s spaeter wieder ab (Lauf W868: fast
+                                  * alle Rahmen-weg bei 300 ms mit Verlust). 0 = aus (alt); loc_ls_calm=1: 4 (= add_max) */
 } lsarb_cfg;
 
 typedef struct lsarb_in {
@@ -121,10 +126,12 @@ typedef struct lsarb_st {
     uint32_t n_pb_fail, n_pb_held; /* W707: gescheiterte Proben / zurueckgehaltene Absenkungen */
     int last_dec;                /* W707: Entscheidung des letzten Taktgeber-Durchgangs (LSARB_DEC_*, nur Diagnose) */
     uint32_t last_sd;            /* W707: Stau-Bilder seit dem vorigen Durchgang (nur Diagnose) */
+    uint32_t n_fast_held;        /* W868: Zusatzrahmen, deren schnellen Abbau fast_ovh an die normale Regel verwies (einmal je Zusatzrahmen) */
+    uint32_t fh_add;             /* W868: last_add beim letzten Zaehlen von n_fast_held */
 } lsarb_st;
 /* W707: Entscheidungen (Diagnose-Spur loc_ls_opts trace=1) */
 enum { LSARB_DEC_NONE = 0, LSARB_DEC_ADD_STALL, LSARB_DEC_ADD_FLOOR, LSARB_DEC_DROP, LSARB_DEC_FAST, LSARB_DEC_CALM,
-       LSARB_DEC_LOWHELD, LSARB_DEC_SOLO, LSARB_DEC_PBHELD };
+       LSARB_DEC_LOWHELD, LSARB_DEC_SOLO, LSARB_DEC_PBHELD, LSARB_DEC_FASTHELD /* W868 */ };
 
 /* W577 NET-JITTER: Aufholen (Original 0x1D232: [0x306944] = 2, wenn qmax-qmin > 1 und der eigene Ring der knappste ist)
  * mit einstellbarem Tempo. Entscheidung je Bild (Bildzaehler [0x306A74] steigt einmal je Bild nach den Schritten,

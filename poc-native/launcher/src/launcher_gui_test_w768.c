@@ -135,7 +135,7 @@ __declspec(noinline) void w768_gui_selftest(int *pass, int *fail)
         if (w768_has(dir, SBPR_QFILE) || w768_has(dir, SBPR_SFILE) || !w768_has(dir, SBCT_QFILE))
             strcpy_s(why, sizeof why, "3: Abschalten - Leistungsberichte nicht geloescht bzw. Netzbericht mitgeloescht");
         w768_put(dir, SBPR_QFILE, blk);
-        lnrq_test_running(0);
+        g_lnrq_test_running = 0;
         lnrq_forget(dir);
         if (!why[0] && (!w768_has(dir, SBPR_QFILE) || w768_has(dir, SBCT_QFILE)))
             strcpy_s(why, sizeof why, "3: Netzstatistik aus loescht Leistungsberichte (bzw. eigene nicht)");
@@ -144,12 +144,12 @@ __declspec(noinline) void w768_gui_selftest(int *pass, int *fail)
     }
     /* 4. Vorschau = gesendeter Inhalt */
     if (!why[0]) {
-        lnrq_test_running(1); /* Client laeuft: Warteschlange gehoert ihm */
+        g_lnrq_test_running = 1; /* Client laeuft: Warteschlange gehoert ihm */
         _snprintf_s(blk, sizeof blk, _TRUNCATE, "%s\n", l1);
         w768_put(dir, SBPR_QFILE, blk);
         n = lprq_flush(dir, w768_send, f, &o);
         if (!o.busy || f->calls || !w768_has(dir, SBPR_QFILE)) strcpy_s(why, sizeof why, "4: Client laeuft - Warteschlange angefasst");
-        lnrq_test_running(0);
+        g_lnrq_test_running = 0;
         /* Warteschlange: zwei eigene Zeilen, eine fremde (unbekannter Schluessel), eine kaputte */
         _snprintf_s(blk, sizeof blk, _TRUNCATE, "%s\n{\"t\":\"perf_report\",\"r\":{\"v\":1,\"id\":\"deadbeef\",\"game\":\"sb\","
                                                 "\"name\":\"Seeker\"}}\nhello C:\\Users\\x\n%s\n", l1, l2);
@@ -199,7 +199,7 @@ __declspec(noinline) void w768_gui_selftest(int *pass, int *fail)
         g_loc_online = 0;
         if (!why[0] && nrq_flush_kick() != 0) strcpy_s(why, sizeof why, "6: Stufe ohne steelnet angestossen");
     }
-    lnrq_test_running(-1);
+    g_lnrq_test_running = -1;
     /* 7. Fenster + Texte */
     if (!why[0]) {
         char lang0[8];

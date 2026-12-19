@@ -301,6 +301,10 @@ int shfx_bh_pre(ID3D11DeviceContext *c, ID3D11DeviceContext1 *c1, ID3D11Buffer *
                 unsigned cls, float a, float k, const float *pc, unsigned op, unsigned ser, float t,
                 const double *V); /* W781: V = Weltkamera dieses Bilds (Umprojektion der Historie), NULL = keine */
 void shfx_bh_post(ID3D11DeviceContext *c, unsigned n, unsigned ib1);
+/* W904 PRE-REL-KLEIN: eigene Referenzen der R6-Eintraege auf die Schatten-View v (fuer die W361-Zaehlerwache) und
+ * Aenderungszaehler der Eintraege (ungerade = Eintrag wird gerade angelegt/verdraengt, anderer Thread) */
+unsigned shfx_bh_view_refs(const void *v);
+LONG shfx_bh_seq(void);
 /* W783 LOC-HALO-LAG-20: dieselbe Umprojektion im Spielpfad ohne Zwischenbilder (render_shfx.c): Kamera aus den 3D-Draws je Ziel
  * (note, render_im.c) bis zur ersten Kopie eines Ziels mit >= 32 Draws (copy: loc_render.c bbc_copy, render_rtt.c Selbstkopie;
  * Regel la_world_rtv), dort der Schritt; decay merkt das Hauptbild-Bloom-Ziel (Abkling-Quad, render_shade.c) */
@@ -326,7 +330,6 @@ void sb_shfx_present_end(unsigned n); /* W131 SHADER-OPT2: DIAG shfx_ab=4/5 (End
 void rq_ps_prewarm_tick(void);       /* W631 ESC-PRESET-FREEZE (render_shade.c): Render-Thread, Schatten-Variante gewechselt -> Programme vorab uebersetzen */
 int rq_ps_prewarm_busy(void);        /* W631: 1 = Vorab-Uebersetzung laeuft (Overlay haelt die Pause) */
 void rq_ps_prewarm_progress(int *done, int *total); /* W631: Fortschritt fuer den Hinweis */
-void shfx_preset_apply(int which);    /* W131: Shader-Teil; W626: 0 Original, 1 Enhanced, 2 Remastered */
 int shfx_preset_match(void);          /* W131: 0..2, -1 = Benutzerdefiniert */
 const char *shfx_preset_name(int which);
 /* W173 LAUNCHER-P4: einheitliches Grafik-Preset (Werte sb_gfxpreset.h,
@@ -372,7 +375,7 @@ extern int g_ip_recording;
 extern unsigned g_ip_sigparts[3]; /* DIAG(FPS-INTERP-2): VS/Textur/PS des naechsten rec_draw */
 /* DIAG(W237 LINE-FLICKER2): echte Clip-w der Quell-Vertices des naechsten rec_draw (P2 im RT: Strom hat w=1);
  * render_im.c setzt sie nur bei interp_eyediag > 0, render_interp.c verbraucht (NULL danach). */
-int sb_ip_hlerp(void); /* FIX(W429 M3-ROAD-FIX): wirksamer interp_hlerp-Modus (interp_p2hom: 3 in SB) */
+int sb_ip_hlerp(void); /* FIX(W429 M3-ROAD-FIX): wirksamer interp_hlerp-Modus (W429: 3 in SB) */
 extern const float *g_ip_tw;
 extern unsigned g_ip_tw_n, g_ip_tw_prim;
 /* W764 FX-WORLD-INTERP: Projektion des Spiels (Objekt -> Strom, Zeilenvektoren) des naechsten P2-Draws im RT; render_im.c setzt,
@@ -448,6 +451,8 @@ typedef struct {
     int cb_state;                    /* 0 kein Shading, 1 Kopie ok, -1 Kopie fehlgeschlagen (Aufzeichnungswerte) */
 } sb_pl_info_t;
 ID3D11Resource *sb_interp_pause_render(sb_pl_info_t *inf);
+ID3D11Resource *sb_interp_pause_render_ser(unsigned ser, sb_pl_info_t *inf); /* W871: Liste mit Serie ser (in der Historie) */
+int sb_interp_hist_has(unsigned ser, unsigned *left);                         /* W871: 1 = Liste ser in der Historie, *left Swaps sicher */
 /* Ergebnisbild gegen das Spiel-Bild des juengsten Ticks (Sicherung am Swap): 1 = verglichen */
 int sb_interp_pause_cmp(ID3D11Resource *img, unsigned *ndiff, unsigned *maxd);
 /* W209: pause hook receives original P2 vertices and the recorded matrix.
@@ -544,7 +549,6 @@ int sb_cp_pause_begin(const float camera[3]); /* prepare current camera; 1 = ver
 float sb_cp_panini_d(void); /* Panini-d dieses Bildes (0 = aus) */
 float sb_cp_panini_offset(void); /* senkrechte Verschiebung (NDC) nach sb_cp_panini_d */
 float sb_cp_width(void); /* W235 COCKPIT-WIDTH: Breitenfaktor dieses Bildes (1 = aus) */
-float sb_cp_panini_scale(float d); /* render_cpanini.c: Mitte-Vergroesserung */
 void sb_cp_panini_apply(ID3D11RenderTargetView *rtv, ID3D11Resource *res, float d); /* render_cpanini.c, unter ctx_lock */
 /* W240 FX-EXPERIMENTAL (render_xfx.c): Drahtgitter / Vaporwave, Standard aus */
 int sb_xfx_wire_begin(int rhw, ID3D11RasterizerState **saved); /* vor dem Draw: 1 = Gitter-RS gebunden */

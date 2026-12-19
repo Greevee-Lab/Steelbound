@@ -28,6 +28,7 @@ extern "C" {
 #endif
 
 #define SBCT_FILE "net_crash.txt"
+#define SBCT_FILE_TMP "net_crash.txt.tmp" /* W858: Zwischendatei des atomaren Schreibens (sbct_write) */
 #define SBCT_MARK "net_report_run.txt" /* Laufmarke von loc_tun_netrep.c (W496) */
 #define SBCT_RESTART_S 120              /* Neustart-Merker: naechster Start innerhalb von 2 Minuten */
 /* W757 REPORT-FLUSH: Warteschlange des Clients (W496) und Versand-Ablage des Launchers (gehoert nur ihm) */
@@ -135,13 +136,21 @@ int sbct_json(char *out, int cap, const sbct_rec *r, unsigned now); /* ",\"cls\"
  * Client und Launcher. r = Datensatz (NULL = nur der Code "crash"); ver/gpu/comm gelten, wenn der Datensatz sie nicht
  * traegt (ver wird bereinigt). Laenge (ohne '\n'), -1 = passt nicht (dann keine Zeile). */
 int sbct_report_line(char *out, int cap, const sbct_rec *r, const char *ver, unsigned gpu, int comm, unsigned now);
+/* W858: wie sbct_report_line; ohne Datensatz (r = NULL) traegt nd den Grund als Feld "nd": SBCT_ND_MARK = nur die
+ * Laufmarke lag (Lauf endete ohne Handler und ohne Launcher-Eintrag: hart beendet, Strom/Neustart, Launcher zu),
+ * SBCT_ND_BAD = Datensatz lag, war aber unlesbar (leer/abgeschnitten/ungueltig). 0 = kein Feld (wie bisher). */
+enum { SBCT_ND_NONE = 0, SBCT_ND_MARK = 1, SBCT_ND_BAD = 2 };
+int sbct_report_line_nd(char *out, int cap, const sbct_rec *r, const char *ver, unsigned gpu, int comm, unsigned now,
+                        int nd);
 /* W757: Zeile der Warteschlange in eigener Form (nur solche werden geladen bzw. weitergesendet): Laenge 1..SBCT_QLINE-1,
  * Anfang {"t":"net_report","r":{"v":1, , Ende }, kein Backslash, nur druckbares ASCII. 1 = ok. */
 int sbct_qline_ok(const char *line, size_t len);
 
 /* Datei (UTF-16-Pfad; dir in ACP oder UTF-8) */
 int sbct_path(wchar_t *out, int cap, const char *dir, int utf8, const char *name);
-int sbct_write(const wchar_t *path, const sbct_rec *r);        /* 1 = geschrieben (keine Allokation) */
+int sbct_write(const wchar_t *path, const sbct_rec *r);        /* 1 = geschrieben (keine Allokation; W858: atomar ueber
+                                                                * <path>.tmp + Umbenennen, ein Abbruch laesst nie eine
+                                                                * leere/halbe Datei zurueck) */
 int sbct_read(const wchar_t *path, sbct_rec *r);               /* 1 = gueltig, 0 = keine Datei, -1 = verworfen */
 
 /* Launcher nach Prozessende: Exitcode -> Klasse (0 = nichts festzuhalten). marker = Laufmarke liegt noch. */

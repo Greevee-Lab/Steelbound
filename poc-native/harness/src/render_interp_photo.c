@@ -236,10 +236,33 @@ done:
     return ok;
 }
 
-static ID3D11Resource *ip_pl_render(sb_pl_info_t *inf, const sb_ph_rep_t *ph);
+static ID3D11Resource *ip_pl_render(sb_pl_info_t *inf, const sb_ph_rep_t *ph, unsigned ser);
 ID3D11Resource *sb_interp_pause_render(sb_pl_info_t *inf)
 {
-    return ip_pl_render(inf, NULL);
+    return ip_pl_render(inf, NULL, 0u);
+}
+
+/* W871 GRAIN-GIF-OPTS: wie sb_interp_pause_render, aber die Liste mit der Serie ser, solange sie in der Historie liegt
+ * (sonst NULL). Damit verteilt sich die GIF-Aufnahme auf mehrere Presents und zeigt trotzdem immer denselben Tick. */
+ID3D11Resource *sb_interp_pause_render_ser(unsigned ser, sb_pl_info_t *inf)
+{
+    return ser ? ip_pl_render(inf, NULL, ser) : NULL;
+}
+
+/* W871: 1 = die Liste mit der Serie ser liegt (fertig) in der Historie; *left = Swaps, die sie noch sicher bleibt
+ * (0 = sie faellt beim naechsten Swap heraus). Spiel-Thread. */
+int sb_interp_hist_has(unsigned ser, unsigned *left)
+{
+    int j;
+    if (left) { *left = 0; }
+    if (!ser || !ip_init_done || ip_init_fail) { return 0; }
+    for (j = 0; j < ip_nhist; j++) {
+        if (g_ipl[ip_hist[j]].serial == ser && g_ipl[ip_hist[j]].ready) {
+            if (left) { *left = (unsigned)(IP_HIST - ip_nhist + j); }
+            return 1;
+        }
+    }
+    return 0;
 }
 
 /* W756 GRAIN-GIF: Draws des juengsten Ticks mit Korn-Stufen (grs != 0) bzw. Monitor-Wash/Stoerzeilen (nolerp) - Beleg im
@@ -269,7 +292,7 @@ ID3D11Resource *sb_interp_photo_render(const sb_ph_rep_t *ph, sb_pl_info_t *inf,
     ip_ph_nself = ip_ph_ncmfx = ip_ph_ncovl = 0;
     ip_ph_nextra = 0;
     ip_ph_self_L = NULL; /* W445: Merker eigener VT je Wiedergabe neu (Liste/Reichweite koennen wechseln) */
-    r = ip_pl_render(inf, ph);
+    r = ip_pl_render(inf, ph, 0u);
     ip_ph_self_L = NULL;
     if (ph && ph->cine) { /* W428 */
         static unsigned nlog;
@@ -288,16 +311,22 @@ ID3D11Resource *sb_interp_photo_render(const sb_ph_rep_t *ph, sb_pl_info_t *inf,
     return r;
 }
 
-static ID3D11Resource *ip_pl_render(sb_pl_info_t *inf, const sb_ph_rep_t *ph)
+static ID3D11Resource *ip_pl_render(sb_pl_info_t *inf, const sb_ph_rep_t *ph, unsigned ser)
 {
     ip_list_t *A, *B;
     sb_pl_info_t dummy;
     unsigned i;
+    int bj;
     if (!inf) { inf = &dummy; }
     memset(inf, 0, sizeof *inf);
     if (!ip_init_done || ip_init_fail || ip_nhist < 1 || !g_dev || !g_ctx) { return NULL; }
-    B = &g_ipl[ip_hist[ip_nhist - 1]];
-    A = ip_nhist >= 2 ? &g_ipl[ip_hist[ip_nhist - 2]] : NULL;
+    bj = ip_nhist - 1; /* juengster Tick; W871: bzw. der mit der Serie ser */
+    if (ser) {
+        while (bj >= 0 && g_ipl[ip_hist[bj]].serial != ser) { bj--; }
+        if (bj < 0) { return NULL; }
+    }
+    B = &g_ipl[ip_hist[bj]];
+    A = bj >= 1 ? &g_ipl[ip_hist[bj - 1]] : NULL;
     if (!B->ready || B->bbref < 0) { return NULL; }
     if (A && !A->ready) { A = NULL; }
     ip_rt_quiesce(); /* W126: Render-Thread liest Listen/Schatten */

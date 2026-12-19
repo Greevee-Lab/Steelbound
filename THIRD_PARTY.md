@@ -18,6 +18,14 @@ component.
 
 No third-party binaries are shipped with the community release.
 
+### Community content
+
+| Content | Author | Use |
+|---|---|---|
+| Community default loadouts (`data/loc_loadouts_community.txt`, source in `poc-native/data/`) | Zeerust_ | Three weapon sets (TYPE A/B/C) per VT for Line of Contact pilots, from the community loadout sheet (corrected version, received 2026-12-13), converted to the game's weapon IDs by `poc-native/tools/loadouts/csv_to_table.py`. Used in the launcher option "Community default loadouts". |
+
+Community default loadouts by Zeerust_ – used with permission.
+
 ### Compiled into the client
 
 | Component | License | Use |
@@ -72,3 +80,6 @@ Thanks to the authors of XbSymbolDatabase (MIT License) and nv2a_vsh_cpu
 (Public Domain), and to the Cxbx-Reloaded and Xbox preservation community,
 whose public research helped us understand the original hardware. None of
 their code is included in Steelbound.
+
+Thanks to Zeerust_ for the community default loadouts and the permission to
+ship them with Steelbound.

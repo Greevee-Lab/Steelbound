@@ -10,6 +10,7 @@
 #include "loc_tun_int.h"
 
 #include "loc_camp.h" /* W491 CAMP-CLIENT */
+#include "loc_livebots.h" /* W846 KAMP-K51 */
 
 #include <errno.h>
 #include <stdlib.h>
@@ -186,6 +187,7 @@ void lv_reset(loctun *t, const char *why)
     if (t->lv_own || n) tl_logf(t, "LOCLIVE: Live-Sessions zurueckgesetzt (%s, %d Anfragen offen)", why, n);
     if (t->ct_pending) ct_fail(t, "offline", tl_now(t), CT_RETRY_MS); /* W491: Ticket spaeter neu (gueltiges bleibt) */
     t->lv_own = 0;
+    t->lv_own_match = 0;
     SecureZeroMemory(t->lv_own_sid, sizeof t->lv_own_sid);
 }
 
@@ -442,7 +444,7 @@ void lv_on_line(loctun *t, const char *typ, const char *m, const char *e, double
     }
     if (si < 0) return; /* keine offene Anfrage dazu */
     if (strcmp(typ, "live_session") == 0) {
-        char sid[24] = "", key[40] = "";
+        char sid[24] = "", key[40] = "", kind[12] = "";
         v = js_get(m, e, "sid", &ve);
         js_str(v, ve, sid, sizeof sid);
         v = js_get(m, e, "key", &ve);
@@ -455,6 +457,11 @@ void lv_on_line(loctun *t, const char *typ, const char *m, const char *e, double
             memcpy(t->lv_own_sid, t->lv_req[si].sid, 8);
             t->lv_own = 1;
             t->lv_keep_at = now;
+            v = js_get(m, e, "kind", &ve); /* W846: nur Match-Sessions haben Bot-Plaetze */
+            t->lv_own_match = js_str(v, ve, kind, sizeof kind) && strcmp(kind, "match") == 0;
+            t->lvb_sent = LVB_NONE;
+            t->lvb_off = 0;
+            t->lvb_at = now;
             t->pub_host = 1;
             t->pub_started = 0;
             t->lv_req[si].state = 1;
@@ -469,12 +476,34 @@ void lv_on_line(loctun *t, const char *typ, const char *m, const char *e, double
 }
 
 /* error mit ref "lv<n>": 1 = verarbeitet (nicht weiter als Lobby-Fehler deuten). */
+/* W846 KAMP-K51: Fehler auf live_update mit bot_slots (ref "lb<n>"). bad_request = Dienst lehnt den Wert ab (darf
+ * mit lvb_want nicht vorkommen) -> in dieser Session nicht mehr melden; rate_limited -> spaeter erneut; Session weg
+ * (live_not_found/not_owner) -> nichts (die naechste Session meldet neu). 1 = unsere Antwort. */
+static int lvb_on_error(loctun *t, const char *m, const char *e)
+{
+    const char *v, *ve;
+    char ref[24] = "", code[24] = "";
+    v = js_get(m, e, "ref", &ve);
+    if (!js_str(v, ve, ref, sizeof ref) || ref[0] != 'l' || ref[1] != 'b') return 0;
+    v = js_get(m, e, "code", &ve);
+    js_str(v, ve, code, sizeof code);
+    if (strcmp(code, "bad_request") == 0) {
+        t->lvb_off = 1;
+        tl_logf(t, "LOCLIVE: Dienst lehnt die Bot-Plaetze ab (bad_request) - in dieser Session nicht mehr gemeldet");
+    } else if (strcmp(code, "rate_limited") == 0) {
+        t->lvb_sent = LVB_NONE - 1; /* unbekannt: erneut melden, auch 0/0 */
+        t->lvb_at = tl_now(t) + LVB_RETRY_MS - LVB_GAP_MS;
+    }
+    return 1;
+}
+
 int lv_on_error(loctun *t, const char *m, const char *e)
 {
     const char *v, *ve;
     char code[24] = "";
     int si;
     if (ct_on_line(t, "error", m, e, tl_now(t))) return 1; /* W491 CAMP-CLIENT */
+    if (lvb_on_error(t, m, e)) return 1;                    /* W846: Antwort auf die Bot-Plaetze (ref lb<n>) */
     si = lv_slot_of_ref(t, m, e);
     if (si == -1) return 0;
     if (si >= 0) {
@@ -527,6 +556,25 @@ void lv_tick(loctun *t, double now)
         _snprintf_s(b, sizeof b, _TRUNCATE, "{\"t\":\"live_update\",\"lv\":1,\"sid\":\"%s\"}", sid);
         t->lv_keep_at = now;
         lb_send(t, b);
+    }
+    /* W846 KAMP-K51: Bot-Plaetze je Seite der eigenen Match-Session melden (nur Zahlen, bei Aenderung, hoechstens alle
+     * 3 s; zaehlt beim Dienst auch als Keepalive) */
+    if (t->lv_own && t->lv_own_match && !t->lvb_off && t->my_cid && t->n) {
+        long want = lvb_want(t->n->pub_bot_sides);
+        if (lvb_step(want, t->lvb_sent, now - t->lvb_at)) {
+            char b[160], sid[17];
+            tohex(t->lv_own_sid, 8, sid);
+            t->lvb_ref = t->lvb_ref >= 999999 ? 1 : t->lvb_ref + 1;
+            if (lvb_json(sid, want, t->lvb_ref, b, (int)sizeof b)) {
+                if (t->lvb_sent != want)
+                    tl_logf(t, "LOCLIVE: Bot-Plaetze gemeldet (Seite des Hosts %ld, Gegenseite %ld)", want & 0xFF,
+                            (want >> 8) & 0xFF);
+                t->lvb_sent = want;
+                t->lvb_at = now;
+                t->lv_keep_at = now;
+                lb_send(t, b);
+            }
+        }
     }
     if (t->pub_host && t->lb_joined && !t->pub_started) {
         LONG l = t->n->st.last34_ms;

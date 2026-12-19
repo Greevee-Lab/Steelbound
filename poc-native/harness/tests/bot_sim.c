@@ -227,6 +227,24 @@ static bot_vec3 vpos(const sim_world *w, int i)
     return p;
 }
 
+/* W890 Manipulator-Modell: Handziel aus dem Armwinkel (vor dem VT in Richtung des Zielarms) und Container (nicht getragen) <= 3 m daran, sonst -1 */
+static int grab_cont(const sim_world *w, int p)
+{
+    const sim_vt *v = &w->vt[p];
+    double yaw = v->yaw + v->arm_rel, f = w->grab_f0 + w->grab_fk * v->mp_ang, hx, hy, hz;
+    int k;
+    if (!w->ctc_grab || !v->mp_on || v->mp_arm != 2) return -1;
+    hx = v->x + bot_sin(yaw) * f;
+    hz = v->z + bot_cos(yaw) * f;
+    hy = vt_floor(w, p) + w->grab_h0 - w->grab_hk * v->mp_ang;
+    for (k = 0; k < 2; k++) {
+        double cy = sim_ground(w, w->ctc_x[k], w->ctc_z[k]) + w->grab_cy;
+        if (w->ctc_car[k] >= 0) continue;
+        if ((hx - w->ctc_x[k]) * (hx - w->ctc_x[k]) + (hy - cy) * (hy - cy) + (hz - w->ctc_z[k]) * (hz - w->ctc_z[k]) <= 9.0) return k;
+    }
+    return -1;
+}
+
 int sim_los(const sim_world *w, int a, int b)
 {
     /* W719: Augen-/Zielknoten je Typ (ohne BOT_VD_GEO = vm.weapon_height/target_height wie bisher) */
@@ -375,6 +393,33 @@ void sim_fill_world(const sim_world *w, int p, bot_world *bw)
     bw->time_left = w->time_left;
     bw->n_bases = w->n_bases;
     for (i = 0; i < w->n_bases; i++) { bw->base[i] = w->base[i]; bw->base[i].gi = i; } /* W727: Spiel-Basisindex wie lb_world */
+    if (w->cq_on) { /* W893: wie lb_world - Fortschritt eigene Seite (ich eingeschlossen), mein eigener, Gegner; Kassen */
+        for (i = 0; i < w->n_bases; i++) {
+            bot_base *b = &bw->base[i];
+            b->cap_own = b->cap_enemy = 0;
+            b->cap_me = w->cq_prog[i][p];
+            for (k = 0; k < BOT_MAX_VT; k++) {
+                if (!w->vt[k].present) continue;
+                if (k == p || w->vt[k].side == v->side) { if (w->cq_prog[i][k] > b->cap_own) b->cap_own = w->cq_prog[i][k]; }
+                else if (w->cq_prog[i][k] > b->cap_enemy) b->cap_enemy = w->cq_prog[i][k];
+            }
+        }
+        bw->side_pts[0] = w->cq_pts[0];
+        bw->side_pts[1] = w->cq_pts[1];
+    }
+    if (w->ctc_on) { /* W890: wie lb_world (Container je Seite, Traeger, Heimat, Bestand, Wertungsbasen der Gegenseite) */
+        for (k = 0; k < 2; k++) {
+            bot_container *ct = &bw->container[k];
+            ct->side = k;
+            ct->pos.x = w->ctc_x[k]; ct->pos.z = w->ctc_z[k]; ct->pos.y = sim_ground(w, w->ctc_x[k], w->ctc_z[k]) + (w->ctc_grab ? w->grab_cy : 15.0);
+            ct->home.x = w->ctc_hx[k]; ct->home.z = w->ctc_hz[k]; ct->home.y = sim_ground(w, w->ctc_hx[k], w->ctc_hz[k]);
+            ct->carrier = w->ctc_car[k];
+            ct->stock = w->ctc_stock[k];
+            for (i = 0; i < w->n_bases && ct->n_zone < BOT_CTC_ZONES; i++)
+                if (w->base[i].owner == 1 - k) ct->zone[ct->n_zone++] = w->base[i].pos;
+        }
+        bw->n_containers = 2;
+    }
     bw->own.pos = vpos(w, p);
     {
         /* W734 Gang-Rhythmus (Anfahrprobe: Tempo ueber 0,2 s im 1. Gang 3-21 m/s bei Mittel 11, im 2. Gang +-10-50 %, darueber ruhiger) */
@@ -390,6 +435,14 @@ void sim_fill_world(const sim_world *w, int p, bot_world *bw)
     bw->own.shot_pitch[0] = v->brl[0]; /* W801 */
     bw->own.shot_pitch[1] = v->brl[1];
     bw->own.shot_pitch_ok = w->barrel_rate > 0.0 && w->map->vm.aim_rmax;
+    if (w->ctc_grab) { /* W890 Manipulator */
+        bw->own.manip_ok = 1;
+        bw->own.manip_on = v->mp_on;
+        bw->own.arm = v->mp_arm;
+        bw->own.grip = v->mp_grip > 0;
+        bw->own.manip_ang = v->mp_ang;
+        bw->own.manip_lamp = grab_cont(w, p) >= 0 ? 3 : 0;
+    }
     bw->own.hp = v->hp;
     bw->own.hp_max = v->hp_max;
     bw->own.energy = v->energy;
@@ -466,6 +519,7 @@ void sim_fill_world(const sim_world *w, int p, bot_world *bw)
         b->firing = o->firing;
         b->fired_weapon = o->firing ? o->fired_weapon : BOT_NONE;
         b->chaff = o->chaff_t > 0 ? o->chaff_t : (o->chaff_fly > 0 ? o->chaff_fly + 40 : 0); /* W733: Chaff-Schutz (Spielmodell) */
+        if (w->ctc_on) b->carrying = w->ctc_car[0] == i ? 1 : w->ctc_car[1] == i ? 2 : 0; /* W890 */
     }
 }
 
@@ -935,6 +989,19 @@ static void vt_step(sim_world *w, int p)
             v->cooldown[*act] = 20;
         }
     }
+    if (w->ctc_grab) { /* W890 Manipulator (FUN_0008E800/FUN_0008EEE0, vereinfacht) */
+        if (rising(v, BOT_BTN_MANIP) && v->mp_grip == 0) { v->mp_on = !v->mp_on; v->mp_arm = v->mp_on; v->mp_arm_t = (int)w->tick; }
+        if (v->mp_on && v->mp_arm == 1 && w->tick - v->mp_arm_t >= 20) v->mp_arm = 2;
+        v->mp_ang = v->mp_arm == 2 ? toward(v->mp_ang, -v->arm_pitch, 0.01745) : 0.0;
+        if (v->mp_grip > 0 && ++v->mp_grip == 12) { /* Hand am Ziel: Traeger legt ab, sonst Container am Handziel greifen */
+            int k, held = -1;
+            for (k = 0; k < 2; k++) if (w->ctc_car[k] == p) held = k;
+            if (held >= 0) { w->ctc_car[held] = -1; w->ctc_since[held] = w->tick; w->ctc_drops[held]++; }
+            else if ((k = grab_cont(w, p)) >= 0) { w->ctc_car[k] = p; w->ctc_picks[k][v->side != k]++; }
+        }
+        if (v->mp_grip >= 40) v->mp_grip = 0;
+        if (v->mp_on && v->mp_arm == 2 && v->mp_grip == 0 && rising(v, BOT_BTN_FIRE_SUB)) { v->mp_grip = 1; v->mp_grips++; }
+    }
     if (rising(v, BOT_BTN_MAGAZINE)) {
         bot_wslot *s = &v->slot[v->active_main];
         if (s->weapon != BOT_NONE && s->reserve > 0) { s->mag = m->weapon[s->weapon].mag; s->reserve--; v->reload_until = (int)w->tick + 20; }
@@ -1115,6 +1182,7 @@ static void vt_step(sim_world *w, int p)
         const bot_weapon_data *wd;
         if (slot < 0 || s->weapon == BOT_NONE) continue;
         wd = &m->weapon[s->weapon];
+        if (k == 1 && v->mp_on) { v->burst_left[slot] = 0; continue; } /* W890: im Manipulatorbetrieb bedient Fire den Greifer */
         if (!bot_cmd_button(c, bit)) { v->burst_left[slot] = 0; continue; }
         /* W805 Nahkampf (FUN_000B4410): Abzug nur mit voller Energie, startet den Schlag (Trefferpruefung je Tick unten, Energie 1/20 je Tick) */
         if (k == 1 && wd->melee) {
@@ -1179,6 +1247,120 @@ static void squad_step(sim_world *w)
     bot_squad_tick(&w->squad, bp, nb, &bw, w->map, &in, w->tick);
 }
 
+/* W890 CTC-Modell (FUN_00017E00, vereinfacht): Traeger tot -> faellt; liegt 2400 Ticks -> heim; Aufnahme beim Beruehren; Wertung an einer Basis der
+ * Traegerseite (50 m), solange der eigene Container der Traegerseite nicht beim Gegner ist */
+void sim_ctc_setup(sim_world *w, double hx0, double hz0, double hx1, double hz1, int stock)
+{
+    int k;
+    w->mode = BOT_MODE_CTC;
+    w->ctc_on = 1;
+    w->ctc_hx[0] = hx0; w->ctc_hz[0] = hz0; w->ctc_hx[1] = hx1; w->ctc_hz[1] = hz1;
+    if (w->ctc_touch <= 0.0) w->ctc_touch = 12.0;
+    for (k = 0; k < 2; k++) {
+        bot_base *b = &w->base[w->n_bases++];
+        w->ctc_x[k] = w->ctc_hx[k]; w->ctc_z[k] = w->ctc_hz[k];
+        w->ctc_car[k] = -1;
+        w->ctc_stock[k] = stock;
+        memset(b, 0, sizeof *b);
+        b->pos.x = w->ctc_hx[k]; b->pos.z = w->ctc_hz[k];
+        b->radius = 100.0;
+        b->owner = k;
+    }
+}
+
+void sim_cq_setup(sim_world *w, double zone_r, int pts)
+{
+    int i;
+    w->mode = BOT_MODE_CONQUEST;
+    w->cq_on = 1;
+    w->cq_pts[0] = w->cq_pts[1] = pts;
+    w->cq_first[0] = w->cq_first[1] = -1;
+    for (i = 0; i < w->n_bases; i++) {
+        bot_base *b = &w->base[i];
+        b->zone_r = zone_r;
+        b->radius = zone_r;
+        b->holder = b->owner == 0 || b->owner == 1 ? b->owner : -1;
+    }
+}
+
+static void cq_step(sim_world *w)
+{
+    int i, p;
+    for (i = 0; i < w->n_bases; i++) {
+        bot_base *b = &w->base[i];
+        int in[2] = { 0, 0 }, best = -1, bp = 0;
+        for (p = 0; p < BOT_MAX_VT; p++) {
+            const sim_vt *v = &w->vt[p];
+            double dx = v->x - b->pos.x, dz = v->z - b->pos.z;
+            if (!v->present || !v->alive || v->side < 0 || v->side > 1 || b->locked || dx * dx + dz * dz >= b->zone_r * b->zone_r) {
+                w->cq_prog[i][p] = 0;
+                continue;
+            }
+            in[v->side] = 1;
+            w->cq_prog[i][p]++;
+        }
+        if (in[0] && in[1]) { /* umkaempft: neutral, alle Fortschritte 0 */
+            b->owner = -1;
+            for (p = 0; p < BOT_MAX_VT; p++) w->cq_prog[i][p] = 0;
+            continue;
+        }
+        if (!in[0] && !in[1]) continue;
+        for (p = 0; p < BOT_MAX_VT; p++) {
+            if (w->cq_prog[i][p] > 600) w->cq_prog[i][p] = 600;
+            if (w->cq_prog[i][p] > bp) { bp = w->cq_prog[i][p]; best = p; }
+        }
+        if (best < 0 || b->owner == w->vt[best].side) continue;
+        if (bp == 600) {
+            int sd = w->vt[best].side;
+            if (b->holder == 1 - sd) w->cq_pts[1 - sd] = w->cq_pts[1 - sd] - b->value < 0 ? 0 : w->cq_pts[1 - sd] - b->value;
+            if (b->holder != sd) { b->holder = sd; w->cq_pts[sd] = w->cq_pts[sd] + b->value > 999 ? 999 : w->cq_pts[sd] + b->value; }
+            b->owner = sd;
+            w->cq_takes[sd]++;
+            w->cq_btakes[i][sd]++;
+            if (w->cq_first[sd] < 0) w->cq_first[sd] = w->tick;
+        } else {
+            b->owner = -1;
+        }
+    }
+}
+
+static void ctc_step(sim_world *w)
+{
+    int k, j, i;
+    for (k = 0; k < 2; k++) {
+        int c = w->ctc_car[k];
+        if (c >= 0 && !w->vt[c].alive) { w->ctc_car[k] = c = -1; w->ctc_since[k] = w->tick; w->ctc_drops[k]++; }
+        if (c >= 0) { w->ctc_x[k] = w->vt[c].x; w->ctc_z[k] = w->vt[c].z; continue; }
+        if ((w->ctc_x[k] != w->ctc_hx[k] || w->ctc_z[k] != w->ctc_hz[k]) && w->tick - w->ctc_since[k] >= 2400) {
+            w->ctc_x[k] = w->ctc_hx[k]; w->ctc_z[k] = w->ctc_hz[k];
+        }
+        for (j = 0; j < BOT_MAX_VT && !w->ctc_grab; j++) { /* W890: mit ctc_grab nur per Manipulator (vt_step) */
+            const sim_vt *v = &w->vt[j];
+            if (!v->present || !v->alive || w->ctc_car[0] == j || w->ctc_car[1] == j) continue;
+            if (sqrt((v->x - w->ctc_x[k]) * (v->x - w->ctc_x[k]) + (v->z - w->ctc_z[k]) * (v->z - w->ctc_z[k])) > w->ctc_touch) continue;
+            w->ctc_car[k] = j;
+            w->ctc_picks[k][v->side != k]++;
+            break;
+        }
+    }
+    for (k = 0; k < 2; k++) { /* Wertung: Traeger der Gegenseite an einer seiner Basen, eigener Container nicht beim Gegner */
+        int c = w->ctc_car[k], sd, oc;
+        if (c < 0) continue;
+        sd = w->vt[c].side;
+        oc = w->ctc_car[1 - k];
+        if (sd == k || (oc >= 0 && w->vt[oc].side != sd)) continue;
+        for (i = 0; i < w->n_bases; i++) {
+            const bot_base *b = &w->base[i];
+            if (b->owner != sd || sqrt((w->vt[c].x - b->pos.x) * (w->vt[c].x - b->pos.x) + (w->vt[c].z - b->pos.z) * (w->vt[c].z - b->pos.z)) >= 50.0) continue;
+            w->ctc_stock[k]--;
+            w->ctc_caps[sd]++;
+            w->ctc_car[k] = -1;
+            w->ctc_x[k] = w->ctc_hx[k]; w->ctc_z[k] = w->ctc_hz[k];
+            break;
+        }
+    }
+}
+
 void sim_step(sim_world *w)
 {
     int i, k;
@@ -1212,6 +1394,8 @@ void sim_step(sim_world *w)
     }
     for (i = 0; i < BOT_MAX_VT; i++) if (w->vt[i].present && w->vt[i].alive) vt_step(w, i);
     proj_step(w);
+    if (w->ctc_on) ctc_step(w); /* W890 */
+    if (w->cq_on) cq_step(w);   /* W893 */
     if (w->trace) trace_line(w);
     for (i = 0; i < BOT_MAX_VT; i++) { /* Raketenwarnung < 1000 m */
         sim_vt *v = &w->vt[i];

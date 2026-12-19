@@ -6,102 +6,7 @@
 #include "loc_hostmig_rules.h" /* W540 */
 
 /* ====================================================================== Treffpunkt (steelnet) */
-/* --- Mini-JSON (nur fuer die Antworten unseres eigenen Dienstes, mit Grenzpruefung) --- */
-static const char *js_ws(const char *p, const char *e)
-{
-    while (p < e && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
-    return p;
-}
-
-const char *js_skip(const char *p, const char *e, int depth)
-{
-    p = js_ws(p, e);
-    if (p >= e || depth > 16) return NULL;
-    if (*p == '"') {
-        for (p++; p < e; p++) {
-            if (*p == '\\') { p++; continue; }
-            if (*p == '"') return p + 1;
-        }
-        return NULL;
-    }
-    if (*p == '{' || *p == '[') {
-        char close = *p == '{' ? '}' : ']';
-        p = js_ws(p + 1, e);
-        if (p < e && *p == close) return p + 1;
-        for (;;) {
-            if (close == '}') {
-                p = js_skip(p, e, depth + 1); /* Schluessel */
-                if (!p) return NULL;
-                p = js_ws(p, e);
-                if (p >= e || *p != ':') return NULL;
-                p++;
-            }
-            p = js_skip(p, e, depth + 1);
-            if (!p) return NULL;
-            p = js_ws(p, e);
-            if (p >= e) return NULL;
-            if (*p == ',') { p = js_ws(p + 1, e); continue; }
-            if (*p == close) return p + 1;
-            return NULL;
-        }
-    }
-    while (p < e && *p != ',' && *p != '}' && *p != ']' && *p != ' ' && *p != '\r' && *p != '\n') p++;
-    return p;
-}
-
-/* Wert zu key im Objekt ab obj ('{'); *ve = Ende des Wertes. */
-const char *js_get(const char *obj, const char *e, const char *key, const char **ve)
-{
-    const char *p = js_ws(obj, e);
-    size_t kl = strlen(key);
-    if (p >= e || *p != '{') return NULL;
-    p = js_ws(p + 1, e);
-    while (p < e && *p == '"') {
-        const char *ks = p + 1, *kend = js_skip(p, e, 0), *v, *vend;
-        if (!kend) return NULL;
-        p = js_ws(kend, e);
-        if (p >= e || *p != ':') return NULL;
-        v = js_ws(p + 1, e);
-        vend = js_skip(v, e, 0);
-        if (!vend) return NULL;
-        if ((size_t)(kend - 1 - ks) == kl && memcmp(ks, key, kl) == 0) {
-            if (ve) *ve = vend;
-            return v;
-        }
-        p = js_ws(vend, e);
-        if (p < e && *p == ',') p = js_ws(p + 1, e);
-    }
-    return NULL;
-}
-
-int js_num(const char *v, const char *ve, double *out)
-{
-    char b[48];
-    size_t l;
-    if (!v || v >= ve) return 0;
-    l = (size_t)(ve - v);
-    if (l >= sizeof b || *v == '"' || *v == 'n' || *v == '{' || *v == '[') return 0;
-    memcpy(b, v, l);
-    b[l] = 0;
-    *out = atof(b);
-    return 1;
-}
-
-int js_str(const char *v, const char *ve, char *out, int cap)
-{
-    int o = 0;
-    if (!v || v >= ve || *v != '"') return 0;
-    for (v++; v < ve - 1 && o < cap - 1; v++) {
-        if (*v == '\\' && v + 1 < ve - 1) {
-            v++;
-            out[o++] = *v == 'n' ? '\n' : *v;
-            continue;
-        }
-        out[o++] = *v;
-    }
-    out[o] = 0;
-    return 1;
-}
+/* Mini-JSON-Leser js_*: loc_json.c (W907, rein, auch im Notschalter-Bau) */
 
 /* W487 LIVE-GAMERTAG: Gamertag-Regel wie steelcore/loclive_tag_valid (1-15, A-Z a-z 0-9, einzelne Leerzeichen,
  * vorn Buchstabe, hinten kein Leerzeichen); hier eigene Kopie, weil loc_tun ohne loc_live gelinkt wird. */
@@ -115,24 +20,6 @@ static int lb_tag_valid(const char *s)
             return 0;
     }
     return 1;
-}
-
-const char *js_arr_first(const char *v, const char *ve)
-{
-    const char *p;
-    if (!v || v >= ve || *v != '[') return NULL;
-    p = js_ws(v + 1, ve);
-    return (p < ve && *p != ']') ? p : NULL;
-}
-
-const char *js_arr_next(const char *el, const char *ve, const char **elend)
-{
-    const char *p = js_skip(el, ve, 0);
-    if (elend) *elend = p;
-    if (!p) return NULL;
-    p = js_ws(p, ve);
-    if (p < ve && *p == ',') return js_ws(p + 1, ve);
-    return NULL;
 }
 
 /* [ip, port] */
@@ -242,7 +129,7 @@ void lb_send(loctun *t, const char *json)
     lb_cap(t, b, l);
     if (l > 0 && t->rs_susp) { /* W500: Verbindung weg, Fortsetzung laeuft - danach nachsenden */
         if (t->rs_count) lb_rs_keep(t, b, l);
-    } else if (l > 0 && t->lb_state == LB_HELLO && !t->my_cid && t->acct && t->c.resume) {
+    } else if (l > 0 && t->lb_state == LB_HELLO && !t->my_cid && t->acct) {
         /* W500 (Pruefung F4): vor dem welcome halten - der Dienst zaehlt Zeilen erst nach seinem welcome; ginge die
          * Zeile vorher hinaus, kaeme sie dort ggf. nach dem welcome an und beide Zaehler liefen auseinander */
         lb_rs_keep(t, b, l);
@@ -296,7 +183,7 @@ void lb_rs_reset(loctun *t)
 
 static int lb_rs_can(const loctun *t, const char *why)
 {
-    if (!t->c.resume || !t->acct || !t->rs_tok[0] || !t->my_cid || !t->rs_count) return 0;
+    if (!t->acct || !t->rs_tok[0] || !t->my_cid || !t->rs_count) return 0;
     if (!t->rs_susp && t->lb_state != LB_HELLO && t->lb_state != LB_LOBBY) return 0;
     /* nur Transportfehler; Pin, Protokollfehler, Ablehnungen des Dienstes -> lb_close */
     return strcmp(why, "eof") == 0 || strncmp(why, "tls", 3) == 0 || strcmp(why, "connect") == 0 ||
@@ -320,6 +207,7 @@ void lb_lost(loctun *t, const char *why, double now)
         if (f > 150000.0) f = 150000.0;
         if (f < 3000.0) f = 3000.0;
         t->rs_susp = 1;
+        InterlockedIncrement(&t->ctl_breaks); /* W836 K32: auch eine gelungene Fortsetzung war ein Abriss */
         t->rs_try = 0;
         t->rs_since = now;
         t->rs_deadline = now + f;
@@ -412,6 +300,7 @@ static void lb_rs_on_welcome(loctun *t, const char *m, const char *e, int resume
     if (ttl >= 10 && ttl <= 3600) t->rs_ttl_ms = (int)(ttl * 1000.0);
     t->bctr = 0;
     t->bound = 0;
+    loc_ba_session(&t->ba); /* N2/B1: Fenster des alten BIND2 verwerfen, Zuordnung bleibt (derselbe UDP-Socket) */
     t->rs_susp = 0;
     t->rs_n_ok++;
     t->lb_rx_last = now; /* W517 */
@@ -455,6 +344,8 @@ static void lb_close(loctun *t, const char *why, double now)
         tl_logf(t, "LOCLOBBY: Hinweis - Fortsetzung gescheitert, Neuaufbau");
     }
     t->rs_hint = 0;
+    if ((t->lb_state == LB_HELLO || t->lb_state == LB_LOBBY) && !susp) /* W836 K32 (ein Abriss mit Fortsetzung zaehlte schon) */
+        InterlockedIncrement(&t->ctl_breaks);
     if (t->lb_state == LB_HELLO || t->lb_state == LB_LOBBY || susp) /* W496 Stufe 1: Grund fuer das naechste hello ("rc") */
         strcpy_s(t->lb_last_drop, sizeof t->lb_last_drop, tl_drop_code(why));
     lb_rs_reset(t);
@@ -504,6 +395,7 @@ static void lb_close(loctun *t, const char *why, double now)
     t->lb_joined = 0;
     t->lb_listed = 0;
     t->bound = 0;
+    loc_ba_session(&t->ba); /* N2/B1: offenes Fenster und vorgemerkter Neu-Durchstich enden mit der Steuerverbindung */
     t->lb_next_try = now + 5000.0;
 }
 
@@ -612,12 +504,16 @@ static void lb_hello(loctun *t)
     if (t->acct) { /* W328: Konto -> auth_challenge statt welcome */
         bl = strlen(b);
         _snprintf_s(b + bl - 1, sizeof b - bl + 1, _TRUNCATE, ",\"account\":%u,\"exp\":%lld}", t->acct, t->acct_exp);
+        if (t->hw[0]) { /* W826 HW-BIND: PC-Hash vom Launcher (nur der gesalzene Hash, 64 Hex klein) */
+            bl = strlen(b);
+            _snprintf_s(b + bl - 1, sizeof b - bl + 1, _TRUNCATE, ",\"hw\":\"%s\"}", t->hw);
+        }
     }
     if (t->lb_last_drop[0]) { /* W496 Stufe 1 (Betrieb, ohne Zustimmung): Code der letzten Trennung bei der Neuverbindung */
         bl = strlen(b);
         _snprintf_s(b + bl - 1, sizeof b - bl + 1, _TRUNCATE, ",\"rc\":\"%s\"}", t->lb_last_drop);
     }
-    if (t->acct && t->c.resume) { /* W500: fortsetzbare Sitzung erbeten; bei laufender Fortsetzung Token + Zaehler */
+    if (t->acct) { /* W500: fortsetzbare Sitzung erbeten; bei laufender Fortsetzung Token + Zaehler */
         bl = strlen(b);
         if (t->rs_susp && t->rs_tok[0])
             _snprintf_s(b + bl - 1, sizeof b - bl + 1, _TRUNCATE, ",\"rs\":1,\"resume\":{\"cid\":%u,\"tok\":\"%s\",\"rx\":%llu}}",
@@ -664,12 +560,61 @@ void lb_bye(loctun *t)
     tl_logf(t, "LOCLOBBY: Abmeldung beim Treffpunkt (Spiel endet)");
 }
 
-/* W334: BIND2/KEEPALIVE2 (SECURITY.md §5.1): "SBN1" | Typ | client_id u32 | bctr u64 | HMAC(udp_key, 0..16)[:16] */
+/* W334: BIND2/KEEPALIVE2 (SECURITY.md §5.1): "SBN1" | Typ | client_id u32 | bctr u64 | HMAC(udp_key, 0..16)[:16]
+ * W856 ISSUE-254: auch nach dem ersten BIND_ACK immer BIND2 (alle TL_BIND_KA_MS). Vorher ging nur noch KEEPALIVE2,
+ * das der Treffpunkt von einer anderen Absenderadresse verwirft - wechselte die NAT-Zuordnung (Router-Zeitgrenze im
+ * Menue, Provider-NAT), blieb public_ep beim Treffpunkt veraltet, die Mitspieler stanzten an einen toten Port:
+ * beidseitig still, obwohl beide Seiten "cone" sind. BIND2 von der neuen Adresse bindet neu (authentisch, bctr
+ * steigend) und der Treffpunkt schickt den Partnern ein neues peer_info. 15 s wie ICE/STUN (RFC 8445) - unter den
+ * kuerzesten ueblichen UDP-Zeitgrenzen (30 s). */
+#define TL_BIND_KA_MS 15000.0
+#define TL_BIND_KA_LEGACY_MS 25000.0
+
+/* W856: BIND_ACK nennt eine andere Zuordnung als zuvor - unsere NAT hat neu zugeordnet. Der Treffpunkt hat die neue
+ * Adresse schon (BIND2) und schickt sie den Partnern (peer_info, dort startet der Durchstich neu); wir stanzen
+ * gleichzeitig von der neuen Zuordnung, damit port-eingeschraenkte Filter beider Seiten aufgehen. Adressen nie ins Log.
+ * N2/B1 (Sicherheitspruefung 13.12.): BIND_ACK ist nicht authentifiziert - aufgerufen nur ueber die Fensterauswertung
+ * (loc_bindack_rule.h, hoechstens einmal je LOC_BA_REMAP_MS). reset (nur nach einem eindeutigen eigenen Wechsel): neues
+ * Probenbudget je Kandidat - die alten Proben gingen von der alten Zuordnung aus und oeffnen beim Partner nichts mehr;
+ * die Ziele bleiben die aus peer_info (TLS). Die Zeile nennt, was seither verworfen, widerspruechlich bzw. gedrosselt
+ * war. */
+static void lb_remapped(loctun *t, double now, int reset)
+{
+    int i, n = 0;
+    t->remap_n++;
+    for (i = 0; i < TUN_MAX_LINKS; i++) {
+        tlink *L = &t->links[i];
+        if (!L->used || !L->cid || L->direct_ok || L->blocked || !L->e2e.valid || L->ncand <= 0) continue;
+        if (reset) memset(L->probes_tx, 0, sizeof L->probes_tx);
+        if (!L->punching) tl_punch_start(t, L, 1, now);
+        n++;
+    }
+    tl_logf(t, "LOCLOBBY: NAT-Zuordnung beim Treffpunkt geaendert (%d. Mal, %s) - neu gebunden, Durchstich zu %d Mitspieler(n)"
+               " neu (seither %u BIND_ACK verworfen, %u widerspruechliche Fenster, %u Wechsel gedrosselt, %u zurueckgenommen)",
+            t->remap_n, reset ? "eindeutig" : "unklar", n, t->ba.drop_n, t->ba.conflict_n, t->ba.held_n, t->ba.revert_n);
+    t->ba.drop_n = 0;
+    t->ba.conflict_n = 0;
+    t->ba.held_n = 0;
+    t->ba.revert_n = 0;
+}
+
+/* N2/B1: Ergebnis der Fensterauswertung (loc_ba_sent / loc_ba_tick) umsetzen. "gebunden" nur nach einem eindeutigen
+ * Fenster: ein gefaelschtes BIND_ACK kann so den schnellen BIND2-Takt vor der Bindung (300 ms) nicht abschalten. */
+static void lb_ba_apply(loctun *t, int r, double now)
+{
+    if (r & LOC_BA_R_BOUND) {
+        if (!t->bound) tl_logf(t, "LOCLOBBY: UDP beim Treffpunkt gebunden");
+        t->bound = 1;
+    }
+    if ((r & LOC_BA_R_FIRST) && t->c.nat_rebind_ms > 0 && t->us_dead == INVALID_SOCKET)
+        t->rebind_at = now + t->c.nat_rebind_ms; /* TEST W856 */
+    if (r & LOC_BA_R_PUNCH) lb_remapped(t, now, (r & LOC_BA_R_RESET) != 0);
+}
 static void lb_bind(loctun *t, double now)
 {
     uint8_t p[33], mac[32];
     memcpy(p, "SBN1", 4);
-    p[4] = t->bound ? SN_KEEPALIVE2 : SN_BIND2;
+    p[4] = (t->bound && t->c.bind_legacy) ? SN_KEEPALIVE2 : SN_BIND2;
     put32be(p + 5, t->my_cid);
     t->bctr++;
     put32be(p + 9, (uint32_t)(t->bctr >> 32));
@@ -679,6 +624,7 @@ static void lb_bind(loctun *t, double now)
     SecureZeroMemory(mac, sizeof mac);
     sendto(t->us, (const char *)p, 33, 0, (struct sockaddr *)&t->srv_udp, sizeof t->srv_udp); /* nie verzoegert */
     t->lb_bind_last = now;
+    if (p[4] == SN_BIND2) lb_ba_apply(t, loc_ba_sent(&t->ba, now), now); /* N2/B1: altes Fenster auswerten, neues */
 }
 
 static trelay *lb_relay(loctun *t, const char *name, int create)
@@ -972,6 +918,9 @@ static void lb_on_peer_info(loctun *t, const char *m, const char *e)
     if (k != TL_PAIR_OK) return;
     tl_logf(t, "LOCLOBBY: Mitspieler c%u (%s, %s), %d Adressen fuer den Durchstich, Ende-zu-Ende-Schluessel bereit%s",
             L->cid, L->pilot, L->account ? "Konto" : "Gast", L->ncand, t->c.nodirect ? " (direkt aus: TEST)" : "");
+    /* W856: der Partner stanzt jetzt an unsere beim Treffpunkt bekannte Adresse - sofort neu binden, damit eine
+     * inzwischen gewechselte NAT-Zuordnung (lange im Menue) gleich korrigiert wird statt erst beim naechsten Takt */
+    if (t->bound && !t->c.bind_legacy && t->my_cid) lb_bind(t, tl_now(t));
 }
 
 /* ====================================================================== W520 HOSTMIG (LOC_BOOT §96)
@@ -1247,12 +1196,18 @@ static void lb_on_lobby_state(loctun *t, const char *m, const char *e)
             tl_logf(t, "LOCLOBBY: Raumcode der Lobby bereit (im Launcher sichtbar)");
         }
     }
-    { /* W440 LOC-LOBBY-MODES: Modus der Lobby (fehlt = aelterer Dienst = Sim; nur "sim"/"arcade", sonst Sim) */
-        char pm[12] = "";
-        int mode = LAS_SIM;
+    { /* W440 LOC-LOBBY-MODES: Modus der Lobby (fehlt = aelterer Dienst = Sim; nur "sim"/"arcade", sonst Sim).
+       * W870: Xbox-Live-Sessions (mode "live": Kampagne, Quick Match) sind immer normal, auch wenn play_mode anders lautet. */
+        char pm[12] = "", lm[8] = "";
+        int mode, live;
+        const char *lv, *lve;
+        lv = js_get(lb, lbe, "mode", &lve);
+        live = lv && js_str(lv, lve, lm, sizeof lm) && strcmp(lm, "live") == 0;
         v = js_get(lb, lbe, "play_mode", &ve);
-        if (v && js_str(v, ve, pm, sizeof pm) && las_parse(pm)) mode = las_parse(pm);
-        lb_play_mode_set(t, mode, v ? (las_parse(pm) ? "lobby_state" : "lobby_state, unbekannter Wert") : "lobby_state ohne Feld");
+        if (!(v && js_str(v, ve, pm, sizeof pm))) pm[0] = 0;
+        mode = las_lobby_mode(v ? pm : NULL, live);
+        lb_play_mode_set(t, mode, live ? "lobby_state, Live/Kampagne immer normal" :
+                                  v ? (las_parse(pm) ? "lobby_state" : "lobby_state, unbekannter Wert") : "lobby_state ohne Feld");
     }
     hm_on_state(t, lb, lbe); /* W520 HOSTMIG */
     if (!t->lb_joined) {
@@ -1528,7 +1483,7 @@ static void lb_on_line_x(loctun *t, const char *m, const char *e, double now)
                 t->rs_old_s = INVALID_SOCKET;
             }
             v = js_get(m, e, "rtok", &ve);
-            if (t->acct && t->c.resume && v && js_str(v, ve, tok, sizeof tok) && strlen(tok) == 64 && unhex(tok, tk, 32)) {
+            if (t->acct && v && js_str(v, ve, tok, sizeof tok) && strlen(tok) == 64 && unhex(tok, tk, 32)) {
                 strcpy_s(t->rs_tok, sizeof t->rs_tok, tok);
                 v = js_get(m, e, "rttl", &ve);
                 js_num(v, ve, &ttl);
@@ -1646,6 +1601,19 @@ static void lb_on_line_x(loctun *t, const char *m, const char *e, double now)
             t->acct = 0;
             SecureZeroMemory(t->gkey, sizeof t->gkey);
             InterlockedExchange(&t->auth_state, -1);
+        }
+        if (strcmp(code, "pc_bound") == 0 || strcmp(code, "hw_moved") == 0 || strcmp(code, "hw_required") == 0 ||
+            (strcmp(code, "rate_limited") == 0 && t->acct && t->auth_state == 1)) {
+            /* N1: rate_limited vor dem welcome (Anmeldung laeuft) kann nur die Anmeldung selbst betreffen -> wie
+             * eine Ablehnung behandeln statt mit Konto immer wieder neu zu verbinden */
+            /* W826 HW-BIND: ein PC - ein Konto. Konto hier nicht nutzbar -> wie auth_failed als Gast weiter (ohne
+             * Gamertag); den Grund mit Hilfeweg zeigt der Launcher auf der Kontoseite. */
+            tl_logf(t, "LOCLOBBY: Konto auf diesem PC abgelehnt (%s) - weiter als Gast (Launcher: Kontoseite)", code);
+            t->acct = 0;
+            t->hw[0] = 0;
+            SecureZeroMemory(t->gkey, sizeof t->gkey);
+            InterlockedExchange(&t->auth_state, -1);
+            strcpy_s(t->lb_err, sizeof t->lb_err, "pcbind");
         }
         if (strcmp(code, "version_required") == 0) { /* W420: Treffpunkt verlangt eine neuere Client-Version */
             char msg[96] = "", nv[16] = "";
@@ -1848,7 +1816,18 @@ void lb_poll(loctun *t, double now)
         t->lb_ping_last = now;
         if (t->lb_s == INVALID_SOCKET) return;
     }
-    if (t->my_cid && (now - t->lb_bind_last >= (t->bound ? 25000.0 : 300.0))) lb_bind(t, now);
+    if (t->my_cid && (now - t->lb_bind_last >=
+                      (t->bound ? (t->c.bind_legacy ? TL_BIND_KA_LEGACY_MS : TL_BIND_KA_MS) : 300.0)))
+        lb_bind(t, now);
+    /* N2/B1 (Sicherheitspruefung 13.12.): Fensterende auswerten, gedrosselten Neu-Durchstich nachholen; verworfene
+     * BIND_ACK und widerspruechliche Fenster hoechstens einmal je LOC_BA_LOG_MS in einer Sammelzeile */
+    if (t->my_cid) lb_ba_apply(t, loc_ba_tick(&t->ba, now), now);
+    if (loc_ba_drop_log_due(&t->ba, now)) {
+        tl_logf(t, "LOCLOBBY: BIND_ACK: %u ausserhalb eines Fensters verworfen, %u widerspruechliche Fenster (nichts uebernommen)",
+                t->ba.drop_n, t->ba.conflict_n);
+        t->ba.drop_n = 0;
+        t->ba.conflict_n = 0;
+    }
     if (t->live_cap) pub_live_mode_tick(t, now); /* W501 ONLINE-BOTH: System Link <-> Xbox Live */
     if (t->pub && t->my_cid) pub_tick(t, now); /* W373 */
     if (t->my_cid) mi_tick(t, now);            /* W541 MENU-WIDGET */
@@ -1903,8 +1882,13 @@ void lb_rx_sbn(loctun *t, const uint8_t *p, int len, const struct sockaddr_in *f
     switch (p[4]) {
     case SN_BIND_ACK:
         if (len == 11 && sa_eq(from, &t->srv_udp)) {
-            if (!t->bound) tl_logf(t, "LOCLOBBY: UDP beim Treffpunkt gebunden");
-            t->bound = 1;
+            uint32_t mip;
+            uint16_t mport;
+            memcpy(&mip, p + 5, 4);                      /* Netzreihenfolge wie im Paket */
+            mport = (uint16_t)((p[9] << 8) | p[10]);
+            /* N2/B1 (Sicherheitspruefung 13.12.): ohne MAC - nur im Fenster nach dem eigenen BIND2 gesammelt, ausgewertet
+             * erst am Fensterende (lb_ba_apply aus loc_ba_sent/loc_ba_tick) */
+            loc_ba_ack(&t->ba, now, mip, mport);
         }
         break;
     case SN_PONG:
@@ -2028,7 +2012,7 @@ int loctun_test_resume(loctun *t, int op, uint32_t arg, char *out, int cap)
         _snprintf_s(out, (size_t)cap, _TRUNCATE,
                     "susp=%d st=%d cid=%u count=%d rx=%llu base=%llu qn=%d tok=%08x udp=%02x%02x%02x%02x bctr=%llu bound=%d "
                     "links=%d valid=%d sid=%08x ktx=%p pub=%02x%02x%02x%02x lobby=%d joined=%d dl=%d hint=%d relink=%d bye=%d "
-                    "gh=%d ntry=%d err=%s phv=%u pst=%d ph=%d",
+                    "gh=%d ntry=%d err=%s phv=%u pst=%d ph=%d brk=%u",
                     t->rs_susp, t->lb_state, t->my_cid, t->rs_count, (unsigned long long)t->rs_rx,
                     (unsigned long long)t->rs_base, t->rs_qn, w500_fnv(t->rs_tok), t->udp_key[0], t->udp_key[1], t->udp_key[2],
                     t->udp_key[3], (unsigned long long)t->bctr, t->bound, nl, nv, L0 ? L0->e2e.sid : 0,
@@ -2036,7 +2020,8 @@ int loctun_test_resume(loctun *t, int op, uint32_t arg, char *out, int cap)
                     loctun_lobby_state(t), t->lb_joined, t->rs_susp ? (int)(t->rs_deadline - t->rs_since) : 0, t->rs_hint,
                     loctun_relink_state(t), t->lb_bye, L0 ? L0->gone_hint : -1,
                     (int)((t->lb_next_try - now) / 1000.0), t->lb_err[0] ? t->lb_err : "-", /* W545 */
-                    (unsigned)t->pub_host_vip, t->pub_started, t->pub_host); /* W655 */
+                    (unsigned)t->pub_host_vip, t->pub_started, t->pub_host, /* W655 */
+                    loctun_ctl_breaks(t)); /* W836 K32 */
         break;
     case 5:
         t->rs_deadline = now - 1.0;
@@ -2047,9 +2032,6 @@ int loctun_test_resume(loctun *t, int op, uint32_t arg, char *out, int cap)
         break;
     case 7:
         lb_send(t, "{\"t\":\"x7\"}");
-        break;
-    case 8:
-        t->c.resume = (int)arg;
         break;
     case 9: /* W517: Spiel endet geordnet */
         lb_bye(t);

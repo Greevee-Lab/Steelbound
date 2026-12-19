@@ -11,7 +11,7 @@
  *    zurueck = gute Nachricht.
  *  - Anzeige und Platz: W787 NOTIFY (notify.h) - dasselbe Banner wie alle anderen Meldungen, freier Platz gegen alle
  *    aktiven Overlays und Kernbereiche der Ansicht, Einstellung notify_level.
- * Nur Anzeige: kein Einfluss auf Spielzustand, Lockstep, Rollback oder Determinismus. Schalter loc_net_warn (Standard 1,
+ * Nur Anzeige: kein Einfluss auf Spielzustand, Lockstep oder Determinismus. Schalter loc_net_warn (Standard 1,
  * Launcher und ESC-Menue Settings > General); aus = nur noch "Verbindung weg - warte" (W519). F2/F3 bleiben unabhaengig.
  * Log LOCNETWARN nur bei Aenderung, nur Arten/Zahlen (keine Namen). */
 #pragma once

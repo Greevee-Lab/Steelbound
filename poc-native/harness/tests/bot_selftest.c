@@ -212,6 +212,11 @@ static void s8_math(void)
 #include "bot_scen808.h" /* W808 BOT-AIM (S73) */
 #include "bot_scen809.h" /* W809 BOT-POSKEEP (S74) */
 #include "bot_scen815.h" /* W815 BOT-WEAPON (S77) */
+#include "bot_scen890.h" /* W890 BOT-CTC (S78) */
+#include "bot_scen918.h" /* W918 BOT-FIGHT (S84; S81-S83 = W901/W909/W912) */
+#include "bot_scen891.h" /* W891 BOT-KARTEN (S79) */
+#include "bot_scen893.h" /* W893 BOT-CQ-BASES (S80) */
+#include "bot_scen921.h" /* W921 BOT-WEAPONS (S85) */
 #include "bot_lab.h"
 
 /* ------------------------------------------------------------------ main */
@@ -250,7 +255,12 @@ static const scen_t SCEN[] = {
     { "s74", s74_poskeep }, /* W809 */
     { "s75", s75_range }, /* W810 */
     { "s77", s77_wsel }, /* W815 (S76 = W813) */
-    { "duel", sx_duel }, { "orbit", sx_orbit }, { "lab", sx_lab }, { "pos", sx_pos }, /* W723 Labor */ { "x72", x72_scan }, /* W807 Labor */ { "x74", x74_trace }, /* W809 Labor */ { "x74ab", x74_ab },
+    { "s78", s78_ctc }, /* W890 */
+    { "s79", s79_deploy }, /* W891 */
+    { "s80", s80_cq }, /* W893 */
+    { "s84", s84_fight }, /* W918 (S81-S83 = W901/W909/W912) */
+    { "s85", s85_w921 }, /* W921 */
+    { "duel", sx_duel }, { "orbit", sx_orbit }, { "lab", sx_lab }, { "pos", sx_pos }, /* W723 Labor */ { "x72", x72_scan }, /* W807 Labor */ { "x74", x74_trace }, /* W809 Labor */ { "x74ab", x74_ab }, { "x79", x79_trace }, /* W891 Labor */
 };
 
 int main(int argc, char **argv)

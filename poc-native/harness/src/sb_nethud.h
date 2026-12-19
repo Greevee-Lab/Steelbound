@@ -2,15 +2,14 @@
 /* sb_nethud.h - W374 LOC-NET-OVERLAY: Netz-Overlay (F3), parallel zum Leistungs-Overlay F2 (sb_perfhud.c).
  *
  * Kleines Panel im Look des ESC-Overlays: Weg (direkt/Relay), Ping (aktuell, min) und Schwankung, Verlust
- * ein/aus, Modus (Rollback/Lockstep mit Grund), Verzoegerung (Ticks und ms), Rollbacks/s, Tiefe (p95 der
- * letzten 10 s), Vorhersage-Anteil, Vorsprung (Zeitabgleich), Mitspieler-Anzahl, bei mehreren Mitspielern je
+ * ein/aus, Modus (Lockstep, vor der ersten Mission Lobby), Lockstep-Vorlauf, Mitspieler-Anzahl, bei mehreren Mitspielern je
  * Mitspieler eine Zeile (Pilotname gekuerzt, Ping). Keine Adressen, kein Raumcode. Ausserhalb des Netzspiels:
  * "Offline - kein Netzspiel".
  *
  * Taste: Profil-Aktion net_hud (Abschnitt [client], Standard F3) schaltet an/aus, Umschalt + dieselbe Taste
  * wechselt die Ecke; beides wird sofort in user.cfg gemerkt ([overlay] net_hud, net_hud_pos).
  * Kosten: ein eigener Abtast-Thread liest nur bei sichtbarem Panel alle 500 ms die vorhandenen Zaehler
- * (loc_net_hud_read, loc_rb_hud_read) und setzt die Zeilen; gezeichnet wird mit sb_perfhud.c (gleiche Stellen,
+ * (loc_net_hud_read, loc_lsarb_hud) und setzt die Zeilen; gezeichnet wird mit sb_perfhud.c (gleiche Stellen,
  * neu gemalt nur bei neuen Zeilen). Aus: nichts gemessen, nichts gezeichnet, Spiel-Thread unberuehrt. */
 #ifdef __cplusplus
 extern "C" {

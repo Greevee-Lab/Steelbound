@@ -3,6 +3,7 @@
  * in launcher_gui_int.h. */
 #include "launcher_gui_int.h"
 #include "launcher_camp.h" /* W491: LCAMP_R_* (Shot-Zustaende) */
+#include "launcher_hwid.h" /* W826: PC-Referenz im Fehlertext pc_bound */
 /* W328 STEELNET-ACCOUNT: Pilotenkonto im Bereich LoC (Logik + Netz in  */
 /* launcher_account.c). Karte "Pilot" auf LoC > Erweitert (statt des    */
 /* Platzhalters "Online spielen (spaeter)", sobald der Dienst einge-    */
@@ -50,7 +51,6 @@ int g_acc_fix_srv;         /* Fixture: Dienst gilt als eingerichtet */
 static int g_acc_avail = -1;      /* Pruefergebnis des Namens: -1 unbekannt, 0 vergeben, 1 frei */
 static char g_acc_avail_name[40];
 char g_acc_rec[48];        /* angezeigter Wiederherstellungscode ("" = verdeckt) */
-char g_acc_dir_test[1200]; /* Selbsttest: eigener Profilordner */
 static volatile long g_acc_cancel;
 int g_acc_last_op, g_acc_last_rc; /* Selbsttest: letztes Ergebnis */
 int g_acc_try_op;          /* W399 Selbsttest: zuletzt angestossener Auftrag im Testmodus (ohne Netz) */
@@ -179,7 +179,7 @@ void acc_ensure_loaded(void)
 /* W403: Multiplayer-Karte (LoC-Spielen) ohne steelnet: nur der Konto-Stand dieses PCs (kein Netz). */
 void mp_card_acc_line(char *t, size_t cap)
 {
-    if (g_o.shot == 0 && !g_in_gui_selftest) { /* Shots/Selbsttest: nie das echte Konto (nur Fixture/leer) */
+    if (!gui_offscreen()) { /* Shots/Selbsttest: nie das echte Konto (nur Fixture/leer) */
         acc_load();
     }
     if (g_acc.have && g_acc.name[0]) {
@@ -199,7 +199,7 @@ int mp_card_acc_btn(void)
 
 void mp_card_dot(char *t, size_t cap, COLORREF *col)
 {
-    if (g_o.shot == 0 && !g_in_gui_selftest) {
+    if (!gui_offscreen()) {
         acc_load();
     }
     if (!acc_srv_on()) {
@@ -379,8 +379,17 @@ static void acc_err_text(const char *code, char *out, size_t cap)
         { "store", "gui.acc_err_store" },       { "browser", "gui.acc_err_browser" },
         { "gamertag_off", "gui.acc_gt_off" },   { "invalid_gamertag", "gui.acc_gt_rules" }, /* W487 */
         { "gamertag_refused", "gui.acc_gt_refused" },
+        { "hw_moved", "gui.acc_err_hw_moved" }, /* W826 HW-BIND (pc_bound oben, mit PC-Referenz) */
+        { "hw_required", "gui.acc_err_hw_required" },
     };
     int i;
+    if (strcmp(code, "pc_bound") == 0) { /* W826 (M1): mit PC-Referenz fuer den Hilfeweg (auch ohne eigenes Konto) */
+        /* R4: der Sprachtext ist nie Formatstring - Platzhalter {ref} wird als Text ersetzt */
+        char ref[20];
+        lhw_pc_ref(ref);
+        lhw_fill_ref(LT("gui.acc_err_pc_bound"), ref, out, cap);
+        return;
+    }
     for (i = 0; i < (int)(sizeof kErr / sizeof kErr[0]); i++) {
         if (strcmp(code, kErr[i].code) == 0) {
             strncpy_s(out, cap, LT(kErr[i].key), _TRUNCATE);
@@ -624,7 +633,7 @@ static void acc_gt_settext(int id, const char *t)
 /* Ergebnis (UI-Thread) */
 void acc_done(acc_job_t *j)
 {
-    char m[400], e[300];
+    char m[400], e[600]; /* W826: Texte mit Hilfeweg bis ~360 Bytes */
     int op = j->op;
     g_acc_busy = 0;
     g_acc_last_op = op;
@@ -636,6 +645,9 @@ void acc_done(acc_job_t *j)
             strcpy_s(g_acc_st_err, sizeof g_acc_st_err, j->err); /* W418: Kopfzeile (Server nicht erreichbar, Pin) */
             if (strcmp(j->err, "auth_failed") == 0) { /* Konto geloescht/abgemeldet (neue Generation) */
                 set_status_k(LT("gui.acc_err_auth"), 2);
+            } else if (strcmp(j->err, "pc_bound") == 0 || strcmp(j->err, "hw_moved") == 0 ||
+                       strcmp(j->err, "hw_required") == 0) { /* W826 HW-BIND: Grund mit Hilfeweg */
+                set_status_k(e, 2);
             }
             if (g_acc_live_pending == 1) { /* W487/W501: Start wartete auf den Status - trotzdem starten (System Link) */
                 g_acc_live_pending = 2;
@@ -787,7 +799,7 @@ void acc_page_shown(void)
 /* W418: LoC > Spielen gezeigt: Knopftext der Karte Multiplayer zum Konto dieses PCs (Shots/Selbsttest: Fixture) */
 void acc_play_shown(void)
 {
-    if (g_o.shot == 0 && !g_in_gui_selftest) {
+    if (!gui_offscreen()) {
         acc_load();
     }
     if (ctl(ID_LOC_MP_ACC)) {
@@ -850,7 +862,7 @@ int acc_visible(int id, int page)
         return -1;
     }
     if (id == ID_LOC_MP_ACC) { /* W418: Karte Multiplayer auf LoC > Spielen; W629: einziger Knopf, solange kein Konto */
-        return g_game == LGAME_LOC && page == P_PLAY && !g_upd_ask && !dg_card_shown() && mp_card_acc_btn(); /* W720 */
+        return g_game == LGAME_LOC && page == P_PLAY && !dg_card_shown() && mp_card_acc_btn(); /* W720; W896 ohne Karte */
     }
     if (g_game != LGAME_LOC || page != P_LNET) { /* W397: Multiplayer statt Erweitert */
         return 0;
@@ -1081,7 +1093,7 @@ static void acc_copy_code(void)
 static void acc_focus(int id)
 {
     g_acc_focus_id = id;
-    if (g_o.shot == 0 && !g_in_gui_selftest && ctl(id) && IsWindowVisible(ctl(id)) && IsWindowEnabled(ctl(id))) {
+    if (!gui_offscreen() && ctl(id) && IsWindowVisible(ctl(id)) && IsWindowEnabled(ctl(id))) {
         SetFocus(ctl(id));
     }
 }
@@ -1090,7 +1102,7 @@ static void acc_focus(int id)
 static void acc_highlight(int card)
 {
     g_acc_hl = card;
-    if (g_hwnd && g_o.shot == 0 && !g_in_gui_selftest) {
+    if (g_hwnd && !gui_offscreen()) {
         SetTimer(g_hwnd, ACC_HL_TIMER, ACC_HL_MS, NULL);
     }
     redraw_all();
@@ -1241,7 +1253,7 @@ int acc_live_state(void)
     if (!acc_srv_on()) {
         return ACC_LIVE_OFF;
     }
-    if (g_o.shot == 0 && !g_in_gui_selftest) {
+    if (!gui_offscreen()) {
         acc_load();
     }
     if (!g_acc.have) {
@@ -1277,7 +1289,7 @@ int acc_live_prestart(void)
         g_acc_live_pending = 0;
         return 1;
     }
-    if (netm_get() != NETM_STEEL || g_loc_lan || g_acc_fixture || g_o.shot != 0 || g_in_gui_selftest ||
+    if (netm_get() != NETM_STEEL || g_loc_lan || g_acc_fixture || gui_offscreen() ||
         acc_live_state() != ACC_LIVE_UNK) {
         return 1;
     }
@@ -1831,6 +1843,18 @@ const char *acc_unk_text(COLORREF *c)
         *c = C_ERR;
         return LT("gui.acc_err_auth");
     }
+    if (strcmp(g_acc_st_err, "pc_bound") == 0) { /* W826 HW-BIND */
+        *c = C_ERR;
+        return LT("gui.acc_st_pc_bound");
+    }
+    if (strcmp(g_acc_st_err, "hw_required") == 0) {
+        *c = C_ERR;
+        return LT("gui.acc_err_hw_required");
+    }
+    if (strcmp(g_acc_st_err, "hw_moved") == 0) { /* W826: Konto auf anderem PC - hier neu anmelden */
+        *c = C_ERR;
+        return LT("gui.acc_st_hw_moved");
+    }
     if (g_acc_st_err[0]) { /* net, timeout, server_busy, ... */
         *c = C_WARN;
         return LT("gui.acc_st_net");
@@ -2155,6 +2179,9 @@ int loctab_command(int id, int code)
     if (acc_command(id, code)) { /* W328 */
         return 1;
     }
+    if (wpl_command(id, code)) { /* W873: Community default loadouts (LoC > Tools) */
+        return 1;
+    }
 #if defined(SB_HAVE_LOCTP) && SB_HAVE_LOCTP
     if (loctp_command(id, code)) { /* W336 */
         return 1;
@@ -2247,21 +2274,6 @@ int loctab_command(int id, int code)
             onl_vis_pick();
         }
         return 1;
-    case ID_LOC_SMOOTH: /* W387: Gegner glaetten Aus / Auto / Fest */
-        if (code == CBN_SELCHANGE && !g_updating) {
-            loc_smooth_pick();
-            onl_sync_ui(); /* W392: "Standard wiederherstellen" an/aus */
-        }
-        return 1;
-    case ID_LNET_RB: /* W447: Auswahl Netzmodus (BN_CLICKED = Selbsttest W392: Lockstep an/aus) */
-        if (code == CBN_SELCHANGE && !g_updating) {
-            lnet_netmode_pick(ComboBox_GetCurSel(ctl(ID_LNET_RB)));
-        } else if (code == BN_CLICKED) {
-            lnet_toggle(id);
-        }
-        return 1;
-    case ID_LNET_OWN:
-    case ID_LNET_LOWD:
     case ID_LNET_CLIP: /* W420 */
     case ID_LNET_CHAT: /* W437 */
     case ID_LNET_SNCHAT: /* W446 */
@@ -2286,9 +2298,8 @@ int loctab_command(int id, int code)
     case ID_LNET_TAB0: /* W473: Reiter der Netzwerk-Karte */
     case ID_LNET_TAB1:
     case ID_LNET_TAB2: /* W577: Reiter Lockstep */
-    case ID_LNET_TAB3: /* W629: Reiter Rollback */
         if (code == BN_CLICKED) {
-            lnet_tab_pick(id == ID_LNET_TAB3 ? 3 : id == ID_LNET_TAB2 ? 2 : id == ID_LNET_TAB1 ? 1 : 0);
+            lnet_tab_pick(id == ID_LNET_TAB2 ? 2 : id == ID_LNET_TAB1 ? 1 : 0);
         }
         return 1;
     case ID_LNET_MODE: /* W440 */
@@ -2478,9 +2489,6 @@ void loctab_sum_rows(loc_sumrow_t *r)
     } else if (!acc_sum_row(r[4].value, sizeof r[4].value, &r[4].col)) { /* W328: Pilot, sobald der Dienst eingerichtet ist */
         strncpy_s(r[4].value, sizeof r[4].value, LT("gui.loc_server_cue"), _TRUNCATE);
         r[4].col = C_FAINT; /* grauer Punkt: kommt spaeter */
-    } else if (netm_get() != NETM_STEEL) { /* W397: nicht mit steelnet verbunden -> lokales Spiel, keine Konto-Warnung */
-        strncpy_s(r[4].value, sizeof r[4].value, LT("gui.mp_sum_off"), _TRUNCATE);
-        r[4].col = C_FAINT;
     }
 }
 
@@ -2513,10 +2521,11 @@ void paint_loc_play(void)
          * Status). W635: ohne Sprungknoepfe - "Change" der Zeile fuehrt hin */
         char m[700];
         loc_gate_msg(m, sizeof m);
-        label(F_TINY, m, CX0, CY0 + 146, 308, 34, C_WARN); /* W711: wieder wie vor W662 (VR-Knopf weicht dem Grund) */
+        /* W914: der Hangar-Knopf (CY0 + 146) bleibt bei Disc-/steelnet-Grund stehen, der Grund rueckt darunter (wie die
+         * Sperre "soon"); nur bei Versionssperre (Sprungknopf Release-Seite bei CY0 + 184) weicht der Knopf dem Grund */
+        label(F_TINY, m, CX0, loc_ver_gate() ? CY0 + 146 : CY0 + 184, loc_ver_gate() ? 308 : 320, loc_ver_gate() ? 34 : 32, C_WARN);
     } else if (!lnet_is_default()) { /* W392: unter dem Start (frueher Gegner glaetten): Netzwerk-Testeinstellungen */
-        label(F_TINY, LT(g_loc_rb_on || g_lnet_rb_off ? "gui.lnet_play_custom" : "gui.lnet_play_lockstep"), CX0, CY0 + 184, 320, 32,
-              C_WARN); /* W571: unter dem VR-Knopf */
+        label(F_TINY, LT("gui.lnet_play_custom"), CX0, CY0 + 184, 320, 32, C_WARN); /* W571: unter dem VR-Knopf */
     }
     /* rechts: W334 Karte "Online (steelnet)" (frueher "Gemeinsam mit Steel Battalion";
      * der Hinweis steht jetzt dezent im Kopf von "Startbereit") */
@@ -2586,10 +2595,9 @@ void loctab_build(HWND w)
      * 320 breit = Start + Pfeil, 36 hoch, damit die Grundzeile (184) vor der Karte Bereitschaft (216) bleibt */
     /* W711 BOT-UX (Nutzer 3.12.): der W662-Knopf "Singleplayer with bots" ist wieder weg - Bots nur noch in der
      * System-Link-Lobby im Spiel (ESC > Bots bzw. Umschalt+F6) */
-    mk(w, K_BIG, ID_LOC_VR, P_PLAY, CX0, CY0 + 146, 320, 36, LT("gui.btn_vrstart"), 0);
-    if (ctl(ID_LOC_VR)) {
-        EnableWindow(ctl(ID_LOC_VR), FALSE);
-    }
+    /* W914 (Nutzer 15.12.): an der Stelle des grauen VR-Knopfs (VR gibt es bei LoC nie) der Knopf "Hangar"; immer aktiv
+     * wie die Karte unter Tools (dort gibt es keine Sperre) */
+    mk(w, K_BIG, ID_LOC_HANGAR_PLAY, P_PLAY, CX0, CY0 + 146, 320, 36, LT("gui.loc_hangar_btn"), 0);
     for (i = 0; i < LOC_SUM_N; i++) {
         mk(w, K_BTN, ID_LOC_GO0 + i, P_PLAY, CX0 + CW - 18 - 104, LOC_SUM_Y + 36 + i * 36, 104, 28,
            LT("gui.play_change"), 0);
@@ -2601,10 +2609,8 @@ void loctab_build(HWND w)
     mk(w, K_BTN, ID_LOC_CHECK, P_ADV, CX0 + 18, LOC_DISC_Y + 80, 122, 30, LT("gui.btn_check"), 0);
     mk(w, K_BTN, ID_LOC_BROWSE, P_ADV, CX0 + 18 + 130, LOC_DISC_Y + 80, 122, 30, LT("gui.btn_browse"), 0);
     mk(w, K_BTN, ID_LOC_FOLDER, P_ADV, LOC_DATA_X + 18, LOC_DATA_Y + 82, 150, 28, LT("gui.loc_open_folder"), 0);
-    /* W326 LOC-WIDE: Bildformat. W632: Seite Display, erste Zeile der Karte Breitbild (wie "Widescreen sides"),
-     * Kolben (nur mit 720p) links neben dem Kolben der Karte */
+    /* W326 LOC-WIDE: Bildformat. W632: Seite Display, erste Zeile der Karte Breitbild (wie "Widescreen sides") */
     mk(w, K_COMBO, ID_LOC_WIDE, P_DISPLAY, COL2 + 120, CY0 + 44, COLW - 138, 30, "", 0);
-    mk(w, K_ICON, ID_LOC_WIDE_XI, P_DISPLAY, COL2 + COLW - 18 - 2 * XI_W - 6, CY0 + 12, XI_W, 24 /* XI_H */, "", 0);
     loctab_wide_fill();
     loctab_sblook_sync();
     onl_build(w); /* W334: Online (steelnet) auf LoC-Spielen */
@@ -2620,7 +2626,7 @@ void loctab_relabel(void)
     ui_settext(ctl(ID_GAME_SB), LT("gui.loc_game_sb"));
     ui_settext(ctl(ID_GAME_LOC), LT("gui.loc_game_loc"));
     ui_settext(ctl(ID_LOC_START), LT("gui.loc_btn_start"));
-    ui_settext(ctl(ID_LOC_VR), LT("gui.btn_vrstart")); /* W571 */
+    ui_settext(ctl(ID_LOC_HANGAR_PLAY), LT("gui.loc_hangar_btn")); /* W914 */
     ui_settext(ctl(ID_LOC_VER_GO), LT("gui.lnet_verpage")); /* W421 */
     ui_settext(ctl(ID_LOC_CHECK), LT("gui.btn_check"));
     ui_settext(ctl(ID_LOC_BROWSE), LT("gui.btn_browse"));
@@ -2668,10 +2674,7 @@ int loctab_apply_state(const char *name)
     }
     g_game = LGAME_LOC;
     g_loc.game = LGAME_LOC;
-    g_loc_smooth_opp = 1; /* W387: Shots immer mit Standard (Auto), nie die Wahl aus user.cfg */
-    g_loc_rb_on = g_loc_own_pred = g_loc_lowd = 1; /* W392: ebenso Netzwerk-Schalter (loc_net_off: Rollback aus) */
-    g_loc_net_auto = 1; /* W447 */
-    g_loc_clip = 1; /* W420 */
+    g_loc_clip = 1; /* W420: Shots immer mit Standard, nie die Wahl aus user.cfg */
     g_loc_chat = 1; /* W437 */
     g_loc_snchat = 1; /* W446 */
     g_loc_chatbar = 1; /* W508 */
@@ -2693,9 +2696,6 @@ int loctab_apply_state(const char *name)
         g_upd_cfg = -1;
         g_upd_ask = 1;
     }
-    if (strcmp(name, "loc_net_off") == 0) {
-        g_loc_rb_on = 0;
-    }
     /* W473: Reiter der Netzwerk-Karte, LAN, Chat im Spiel (Standard), nie die Datei */
     g_loc_msn = 0;
     g_loc_mlobby = g_loc_mteam = 1;
@@ -2703,7 +2703,6 @@ int loctab_apply_state(const char *name)
     g_lnet_tab = strcmp(name, "loc_net_chat") == 0 || strcmp(name, "loc_net_chatoff") == 0 ||
                  strcmp(name, "loc_net_lanchat") == 0;
     if (strcmp(name, "loc_net_ls") == 0) g_lnet_tab = 2; /* W577: Reiter Lockstep */
-    if (strcmp(name, "loc_net_rb") == 0) g_lnet_tab = 3; /* W629: Reiter Rollback */
     g_loc_ls_cu = g_loc_ls_calm = g_loc_ls_hold = 1;      /* W577: Shots immer mit Standard */
     g_loc_ls_il = 1;                                      /* W613: Standard an */
     if (strcmp(name, "loc_net_lsil") == 0) g_lnet_tab = 2; /* W613: Reiter Lockstep */
@@ -2711,7 +2710,8 @@ int loctab_apply_state(const char *name)
     if (g_loc_lan) {
         strcpy_s(g_loc_lan_room, sizeof g_loc_lan_room, "Party");
     }
-    if (strncmp(name, "loc_net_live", 12) == 0) { /* W487/W501: Online mit Konto-Fixture (mit/ohne Gamertag) */
+    if (strncmp(name, "loc_net_live", 12) == 0 ||
+        strcmp(name, "loc_enh_live") == 0) { /* W487/W501: Online mit Konto-Fixture (mit/ohne Gamertag); W954 */
         g_loc_online = 1; /* Stufe steelnet (Live braucht den Treffpunkt) */
         acc_fixture(1, 1, 1, 1, 0);
         if (strcmp(name, "loc_net_live_nogt") == 0) g_acc_st.gamertag[0] = '\0';

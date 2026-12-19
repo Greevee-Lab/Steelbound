@@ -10,7 +10,7 @@ struct ID3D11Device;
 void sb_th_create_fail(int what, long hr, unsigned dxgi, unsigned w, unsigned h, unsigned xfmt, unsigned xptr);
 /* sb_tex.c: Upload an der Drossel gescheitert (present = Bildnummer). */
 void sb_th_throttle(unsigned present);
-/* sb_tex.c: neuer Cache-Eintrag, Kopf oberhalb 2 GB (Contig-HIGH-Block, W315 host_hi_addr). */
+/* sb_tex.c: neuer Cache-Eintrag, Kopf oberhalb 2 GB (Contig-HIGH-Block, W315 LAA). */
 void sb_th_hi_entry(void);
 /* sb_tex.c: Eintrag ist dauerhaft ohne SRV (TEX dauer-ohne-srv). */
 void sb_th_dauer(void);
@@ -27,6 +27,8 @@ void sb_th_stage_empty(unsigned stage, unsigned ps, unsigned present);
 struct ID3D11ShaderResourceView *sb_th_mark(unsigned why);
 /* render_d3ddbg.c: Geraetefaehigkeiten nach dem Anlegen (einmal). */
 void sb_th_device(struct ID3D11Device *dev, int driver_cmdlists, int warp);
+/* W871: freier VRAM (Budget - Nutzung) in MB, -1 = unbekannt. */
+int sb_th_vram_free_mb(void);
 /* Je Spiel-Present (d3d11_render.c): VRAM-Abfrage alle 1800 Presents (sonst ein Vergleich). */
 void sb_th_present(unsigned present);
 /* Block "texture health" als Text (CRLF-Zeilen, ASCII, ohne Pfade/Eingaben). live=1: VRAM jetzt

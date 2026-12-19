@@ -276,7 +276,7 @@ static int fx_ps_def(const unsigned **pd)
     if (!g_im_pshader) { return 0; }
     __try {
         pdef = *(unsigned *)(uintptr_t)((g_im_pshader & ~1u) + 8u);
-        if (pdef < 0x10000u || pdef >= SB_HOST_LIM()) { return 0; } /* W315 host_hi_addr */
+        if (pdef < 0x10000u || pdef >= SB_HOST_LIM()) { return 0; } /* W315 LAA */
         *pd = (const unsigned *)(uintptr_t)pdef;
         (void)(*pd)[59];
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }

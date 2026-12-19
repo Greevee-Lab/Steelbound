@@ -1100,6 +1100,11 @@ int lctrl_bind_combo_single_use(const lctrl_bind_t *b, const char *combo, char *
         atom_core(p, core, sizeof core);
         fam = key_family(core);
         for (r = 0; r < LCTRL_ELEM_N; r++) {
+            if (lctrl_bind_lrp_row(r) >= 0) { /* W882: Replay-Aktionen (W457 + freie Kamera) wirken nur in der Wiedergabe,
+                                               * waehrend der freien Kamera bekommt das Spiel neutrale Eingaben - wie in
+                                               * conf_pair_ok kein Konflikt mit Spiel-Kombinationen */
+                continue;
+            }
             for (a = 0; a < b->row[r].n_alt; a++) {
                 const char *alt = b->row[r].alt[a];
                 if (lctrl_chord_plus(alt)) {
@@ -1236,6 +1241,30 @@ const lctrl_elem_t kCtrlElems[LCTRL_ELEM_N] = {
     { "replay_camera", "-", "bind.replay_camera", LCTRL_ACT },
     { "replay_speed", "-", "bind.replay_speed", LCTRL_ACT },
     { "replay_help", "-", "bind.replay_help", LCTRL_ACT },
+    /* W882 REPLAY-KAMERA (Experimental, replay_freecam=1): freie Kamera in Spiel-Replays beider Spiele; rcam_* nur bei
+     * laufender freier Kamera (das Spiel bekommt dann neutrale Eingaben) -> Tasten duerfen Spiel-Elemente teilen. */
+    { "replay_freecam", "-", "bind.replay_freecam", LCTRL_ACT },
+    { "rcam_forward", "-", "bind.rcam_forward", LCTRL_ACT },
+    { "rcam_back", "-", "bind.rcam_back", LCTRL_ACT },
+    { "rcam_left", "-", "bind.rcam_left", LCTRL_ACT },
+    { "rcam_right", "-", "bind.rcam_right", LCTRL_ACT },
+    { "rcam_up", "-", "bind.rcam_up", LCTRL_ACT },
+    { "rcam_down", "-", "bind.rcam_down", LCTRL_ACT },
+    { "rcam_turn_left", "-", "bind.rcam_turn_left", LCTRL_ACT },
+    { "rcam_turn_right", "-", "bind.rcam_turn_right", LCTRL_ACT },
+    { "rcam_look_up", "-", "bind.rcam_look_up", LCTRL_ACT },
+    { "rcam_look_down", "-", "bind.rcam_look_down", LCTRL_ACT },
+    { "rcam_zoom_in", "-", "bind.rcam_zoom_in", LCTRL_ACT },
+    { "rcam_zoom_out", "-", "bind.rcam_zoom_out", LCTRL_ACT },
+    { "rcam_roll_left", "-", "bind.rcam_roll_left", LCTRL_ACT },
+    { "rcam_roll_right", "-", "bind.rcam_roll_right", LCTRL_ACT },
+    { "rcam_fast", "-", "bind.rcam_fast", LCTRL_ACT },
+    { "rcam_slow", "-", "bind.rcam_slow", LCTRL_ACT },
+    { "rcam_reset", "-", "bind.rcam_reset", LCTRL_ACT },
+    { "rcam_dof", "-", "bind.rcam_dof", LCTRL_ACT },
+    { "rcam_focus_near", "-", "bind.rcam_focus_near", LCTRL_ACT },
+    { "rcam_focus_far", "-", "bind.rcam_focus_far", LCTRL_ACT },
+    { "rcam_clean", "-", "bind.rcam_clean", LCTRL_ACT },
 };
 
 /* W159: kanonische SBC-Quellnamen bi0..38 (parserstabil, s. kBiAlias). */
@@ -1735,7 +1764,8 @@ int lctrl_elem_group(int idx)
     case LCTRL_AXIS: return 1;
     case LCTRL_NEG:
     case LCTRL_POS: return 2;
-    case LCTRL_ACT: return 5;
+    case LCTRL_ACT: /* W882: freie Replay-Kamera als eigene Gruppe (Replay camera) */
+        return (strcmp(k, "replay_freecam") == 0 || strncmp(k, "rcam_", 5) == 0) ? 6 : 5;
     default: break;
     }
     if (strncmp(k, "gear.", 5) == 0) { return 3; }
@@ -3457,7 +3487,8 @@ int lcx_read_file(const char *path, lcx_data_t *d, char *err, size_t cap)
     return lcx_parse(buf, n, d, err, cap);
 }
 
-int lcx_import_name(const char *client_dir, const char *raw, char *out, size_t cap)
+int lcx_import_name(const char *client_dir, const char *raw, char *out, size_t cap,
+                    int (*reserved)(const char *name))
 {
     char rest[48], cand[72], path[1200];
     size_t i, n = 0;
@@ -3484,7 +3515,7 @@ int lcx_import_name(const char *client_dir, const char *raw, char *out, size_t c
         if (keep + strlen(sfx) > 40) { keep = 40 - strlen(sfx); }
         _snprintf_s(cand, sizeof cand, _TRUNCATE, "user_%.*s%s", (int)keep, rest, sfx);
         if (lctrl_input_profile_path(client_dir, cand, path, sizeof path) != 0) { return 1; }
-        if (u8_GetFileAttributes(path) == INVALID_FILE_ATTRIBUTES) {
+        if (u8_GetFileAttributes(path) == INVALID_FILE_ATTRIBUTES && !(reserved && reserved(cand))) {
             strcpy_s(out, cap, cand);
             return 0;
         }

@@ -4,6 +4,7 @@
 #include "launcher_gui_int.h"
 #include "sb_gfxpreset.h" /* W465: SB_GP_LOC_REV */
 #include "launcher_camp.h" /* W491: LCAMP_* */
+#include "launcher_hwid.h" /* W826: PC-Hash im Kindblock SB_LOC_AUTH */
 
 /* W635 LAUNCHER-CLEAN2: Die Sprungknoepfe "Choose steelnet ..." (W400) und "Choose disc image ..." (W403) sind entfernt.
  * Die Faelle pruefen weiter, welcher Grund unter dem grauen Start steht (gleiche Bedingung wie die fruehere
@@ -153,19 +154,25 @@ void loctab_gui_selftest(int *pass, int *fail)
         ui_gettext(ctl(ID_NAV0 + P_PACKS), nt, sizeof nt);
         ui_gettext(ctl(ID_NAV0 + P_LNET), nm, sizeof nm);
         int dsub = g_page == P_DISPLAY ? DISP_NTAB * GFXSUB_PITCH : 0; /* W632: Display-Unterpunkte offen (Seite Anzeige) */
-        if (!c || !a || !mp || !ad || !pk || !ifc || !tl || pk->y != TITLE_H + 16 + 3 * 44 + dsub ||
-            ifc->y != TITLE_H + 16 + 4 * 44 + dsub || c->y != TITLE_H + 16 + 5 * 44 + dsub ||
-            a->y != TITLE_H + 16 + 6 * 44 + dsub || mp->y != TITLE_H + 16 + 8 * 44 + dsub ||
-            tl->y != TITLE_H + 16 + 9 * 44 + dsub || ad->y != TITLE_H + 16 + 10 * 44 + dsub || /* W601: + Music */
+        uictl_t *md = ui_find(ID_NAV0 + P_MODS); /* W894: Mods direkt nach Packs */
+        uictl_t *ph = ui_find(ID_NAV0 + P_PHOTOS); /* W929: Photos nach Music */
+        if (!c || !a || !mp || !ad || !pk || !ifc || !tl || !md || !ph || pk->y != TITLE_H + 16 + 3 * 44 + dsub ||
+            md->y != TITLE_H + 16 + 4 * 44 + dsub ||
+            ifc->y != TITLE_H + 16 + 5 * 44 + dsub || c->y != TITLE_H + 16 + 6 * 44 + dsub ||
+            a->y != TITLE_H + 16 + 7 * 44 + dsub || ph->y != TITLE_H + 16 + 9 * 44 + dsub ||
+            mp->y != TITLE_H + 16 + 10 * 44 + dsub || /* W929: + Photos */
+            tl->y != TITLE_H + 16 + 11 * 44 + dsub || ad->y != TITLE_H + 16 + 12 * 44 + dsub || /* W601: + Music */
             ad->y - dsub + ad->h_ > WIN_H - 2 * (NAVSUB_H + 2) - 6 || /* passt auch mit aufgeklappten Unterpunkten */
             ad->y + ad->h_ > WIN_H - 6) {
             strcpy_s(why, sizeof why, "Navigation LoC: Reihenfolge/Luecke");
         } else if (strncmp(nt, LT("gui.page_packs"), strlen(LT("gui.page_packs"))) != 0 ||
                    strncmp(nm, LT("gui.page_mp"), strlen(LT("gui.page_mp"))) != 0) {
             _snprintf_s(why, sizeof why, _TRUNCATE, "Navigation LoC: Packs '%s', Multiplayer '%s'", nt, nm);
-        } else if (nav_next(P_AUDIO, 1) != P_MUSIC || nav_next(P_MUSIC, 1) != P_LNET || nav_next(P_LNET, 1) != P_TOOLS ||
+        } else if (nav_next(P_AUDIO, 1) != P_MUSIC || nav_next(P_MUSIC, 1) != P_PHOTOS || nav_next(P_PHOTOS, 1) != P_LNET ||
+                   nav_next(P_LNET, 1) != P_TOOLS || /* W929 */
                    nav_next(P_TOOLS, 1) != P_ADV ||
-                   nav_next(P_GFX, 1) != P_PACKS || nav_next(P_PACKS, 1) != P_IFACE || nav_next(P_IFACE, 1) != P_CTRL ||
+                   nav_next(P_GFX, 1) != P_PACKS || nav_next(P_PACKS, 1) != P_MODS || nav_next(P_MODS, 1) != P_IFACE ||
+                   nav_next(P_IFACE, 1) != P_CTRL ||
                    nav_next(P_ADV, 1) != P_PLAY || nav_next(P_PLAY, -1) != P_ADV) {
             strcpy_s(why, sizeof why, "Navigation LoC: Strg+Tab-Reihenfolge");
         }
@@ -182,10 +189,10 @@ void loctab_gui_selftest(int *pass, int *fail)
         if (g_page != P_LNET) {
             strcpy_s(why, sizeof why, "LoC: Seite Netzwerk nicht erreichbar");
         }
-        lnet_tab_pick(0); /* W629: Netzmodus auf der Unterseite Network */
+        lnet_tab_pick(0); /* W629: Unterseite Network */
         pump();
     }
-    loctab_vis(ID_LNET_RB, 1, "LoC-Netzwerk", why, sizeof why);
+    loctab_vis(ID_LNET_LSCU, 1, "LoC-Netzwerk", why, sizeof why);
     loctab_vis(ID_PK_LIST, 0, "LoC-Netzwerk (Pack-Liste)", why, sizeof why);
     loctab_vis(ID_PK_ADD, 0, "LoC-Netzwerk (Pack hinzufuegen)", why, sizeof why);
     if (!why[0]) { /* W572: Seite Packs bei LoC = Pack-Elemente, nichts von Multiplayer */
@@ -196,7 +203,7 @@ void loctab_gui_selftest(int *pass, int *fail)
         }
     }
     loctab_vis(ID_PK_ADD, 1, "LoC-Packs (Pack hinzufuegen)", why, sizeof why);
-    loctab_vis(ID_LNET_RB, 0, "LoC-Packs (Netzwerk-Element)", why, sizeof why);
+    loctab_vis(ID_LNET_LSCU, 0, "LoC-Packs (Netzwerk-Element)", why, sizeof why);
     loctab_vis(ID_PK_CREATOR, 0, "LoC-Packs (Pack Creator)", why, sizeof why);
     if (!why[0]) {
         show_page(P_PLAY);
@@ -208,20 +215,33 @@ void loctab_gui_selftest(int *pass, int *fail)
     loctab_vis(ID_LOC_FOLDER, 0, "LoC-Spielen (Ordner liegt auf Erweitert)", why, sizeof why);
     loctab_vis(ID_START_BIG, 0, "LoC-Spielen (SB-Start)", why, sizeof why);
     loctab_vis(ID_START_VR, 0, "LoC-Spielen (SB-VR)", why, sizeof why);
-    if (!why[0]) { /* W571: eigener VR-Knopf unter dem Start, immer grau, Tooltip EN/DE, gleiche Breite wie Start + Pfeil.
+    if (!why[0]) { /* W914: Knopf "Hangar" (ersetzt den grauen VR-Knopf W571) unter dem Start: aktiv, Tooltip EN/DE, gleiche
+                    * Breite wie Start + Pfeil, Klick oeffnet den Hangar (Test: Fenster ausserhalb, nie aktiv).
                     * W711: der W662-Knopf "Singleplayer with bots" (2924, Symbol 2925) ist wieder weg - Bots nur in der Lobby */
         RECT rs, rv, ra;
-        char t1[200] = "", t2[200] = "";
-        int gated = lgame_loc_client_ready() && (loc_ver_gate() || loc_img_gate(NULL, 0) || loc_gate_shown());
+        char t1[200] = "", t2[200] = "", bt[64] = "";
+        int gated = lgame_loc_client_ready() && loc_ver_gate(); /* nur die Versionssperre verdraengt den Knopf */
         GetWindowRect(ctl(ID_LOC_START), &rs);
-        GetWindowRect(ctl(ID_LOC_VR), &rv);
+        GetWindowRect(ctl(ID_LOC_HANGAR_PLAY), &rv);
         GetWindowRect(ctl(ID_LOC_START_MENU), &ra);
-        xtip_text(ID_LOC_VR, t1, sizeof t1);
-        if (!ctl(ID_LOC_VR) || IsWindowVisible(ctl(ID_LOC_VR)) == gated || IsWindowEnabled(ctl(ID_LOC_VR)) ||
-            rv.top < rs.bottom || rv.left != rs.left || rv.right != ra.right || !loc_tip_id(ID_LOC_VR) ||
-            strcmp(t1, "VR is not available for Line of Contact yet") != 0)
-            _snprintf_s(why, sizeof why, _TRUNCATE, "W571 VR-Knopf: sichtbar %d gesperrt %d aktiv %d Tip '%.60s'",
-                        IsWindowVisible(ctl(ID_LOC_VR)), gated, IsWindowEnabled(ctl(ID_LOC_VR)), t1);
+        xtip_text(ID_LOC_HANGAR_PLAY, t1, sizeof t1);
+        if (ctl(ID_LOC_HANGAR_PLAY)) GetWindowTextA(ctl(ID_LOC_HANGAR_PLAY), bt, sizeof bt);
+        if (!ctl(ID_LOC_HANGAR_PLAY) || IsWindowVisible(ctl(ID_LOC_HANGAR_PLAY)) == gated ||
+            !IsWindowEnabled(ctl(ID_LOC_HANGAR_PLAY)) || rv.top < rs.bottom || rv.left != rs.left || rv.right != ra.right ||
+            !loc_tip_id(ID_LOC_HANGAR_PLAY) || strcmp(bt, "Hangar") != 0 ||
+            strcmp(t1, "Weapon sets, colors and liveries for your pilots") != 0)
+            _snprintf_s(why, sizeof why, _TRUNCATE, "W914 Hangar-Knopf: sichtbar %d gesperrt %d aktiv %d Text '%s' Tip '%.60s'",
+                        IsWindowVisible(ctl(ID_LOC_HANGAR_PLAY)), gated, IsWindowEnabled(ctl(ID_LOC_HANGAR_PLAY)), bt, t1);
+        if (!why[0] && ctl(2923))
+            strcpy_s(why, sizeof why, "W914: alter VR-Knopf (2923) noch angelegt");
+        if (!why[0] && !gated) { /* Klick: Hangar geht auf (Tab Pilots), Karte unter Tools bleibt */
+            hangar_close();
+            SendMessageA(g_hwnd, WM_COMMAND, MAKEWPARAM(ID_LOC_HANGAR_PLAY, BN_CLICKED), (LPARAM)ctl(ID_LOC_HANGAR_PLAY));
+            pump();
+            if (!hangar_is_open()) strcpy_s(why, sizeof why, "W914: Klick auf Hangar oeffnet den Hangar nicht");
+            hangar_close();
+            if (!why[0] && !ui_find(ID_LOC_HANGAR)) strcpy_s(why, sizeof why, "W914: Karte Hangar unter Tools fehlt");
+        }
         if (!why[0] && (ctl(2924) || ctl(2925)))
             _snprintf_s(why, sizeof why, _TRUNCATE, "W711: Bot-Knopf im Launcher noch angelegt (%p/%p)", (void *)ctl(2924),
                         (void *)ctl(2925));
@@ -229,10 +249,10 @@ void loctab_gui_selftest(int *pass, int *fail)
             char keep[16];
             strcpy_s(keep, sizeof keep, sb_lang_code());
             sb_lang_set("de");
-            xtip_text(ID_LOC_VR, t2, sizeof t2);
+            xtip_text(ID_LOC_HANGAR_PLAY, t2, sizeof t2);
             sb_lang_set(keep);
-            if (strcmp(t2, "VR gibt es für Line of Contact noch nicht") != 0)
-                _snprintf_s(why, sizeof why, _TRUNCATE, "W571 VR-Tooltip DE '%.80s'", t2);
+            if (strcmp(t2, "Bewaffnung, Farben und Lackierungen für deine Piloten") != 0)
+                _snprintf_s(why, sizeof why, _TRUNCATE, "W914 Hangar-Tooltip DE '%.80s'", t2);
         }
     }
     loctab_vis(ID_IMAGE, 0, "LoC-Spielen (SB-Abbild)", why, sizeof why);
@@ -326,11 +346,16 @@ void loctab_gui_selftest(int *pass, int *fail)
         ui_apply_language();
         SetEnvironmentVariableA("SB_TEST_LOC_READY", NULL);
     }
-    /* spaeterer Weg: Client bereit -> Startweg mit LoC-Abbild + eigenem Datenordner */
+    /* spaeterer Weg: Client bereit, Stufe steelnet (W400) -> Startweg mit LoC-Abbild + eigenem Datenordner */
     if (!why[0]) {
+        const int on0 = g_loc_online, fs0 = g_onl_fix_srv;
+        g_onl_fix_srv = 1;
+        g_loc_online = 1;
         gt_setenv("SB_TEST_LOC_READY", "1");
         on_command(ID_LOC_START, BN_CLICKED);
         SetEnvironmentVariableA("SB_TEST_LOC_READY", NULL);
+        g_loc_online = on0;
+        g_onl_fix_srv = fs0;
         if (!strstr(g_loc_last_cmd, LOC_ISO) || !strstr(g_loc_last_cmd, "\\loc\\hdd") ||
             !strstr(g_loc_last_cmd, "loc_boot=1;game_image=")) { /* W353: Kette wie Testpartner */
             _snprintf_s(why, sizeof why, _TRUNCATE, "bereit: Startweg '%.160s'", g_loc_last_cmd);
@@ -355,8 +380,8 @@ void loctab_gui_selftest(int *pass, int *fail)
     }
     if (!why[0]) {
         uictl_t *c = ui_find(ID_NAV0 + P_CTRL);
-        if (!c || c->y != TITLE_H + 16 + 5 * 44 + (g_page == P_DISPLAY ? DISP_NTAB * GFXSUB_PITCH : 0)) { /* W573: SB Play,
-                                     * Display, Graphics, Packs, Interface, Controls; W632: + offene Display-Unterpunkte */
+        if (!c || c->y != TITLE_H + 16 + 6 * 44 + (g_page == P_DISPLAY ? DISP_NTAB * GFXSUB_PITCH : 0)) { /* W573: SB Play,
+                                     * Display, Graphics, Packs, (W894) Mods, Interface, Controls; W632: + offene Display-Unterpunkte */
             strcpy_s(why, sizeof why, "Navigation SB verschoben");
         }
     }
@@ -626,7 +651,6 @@ void loc_gate_gui_selftest(int *pass, int *fail)
     write_file(cfg, "[display]\nwidth=1280\n");
     strcpy_s(g_ucfg_test, sizeof g_ucfg_test, cfg);
     strcpy_s(keep, sizeof keep, sb_lang_code());
-    g_locgate_skip = 0;
     g_onl_fix_srv = 1; /* Dienst eingerichtet (steelnet waehlbar) */
     g_upd_cfg = 1;     /* kein Update-Abruf beim Waehlen */
     g_upd_ask = 0;
@@ -876,7 +900,6 @@ void loc_gate_gui_selftest(int *pass, int *fail)
     }
     /* aufraeumen */
     SetEnvironmentVariableA("SB_TEST_LOC_READY", NULL);
-    g_locgate_skip = 1;
     g_loc_online = on0;
     g_onl_fix_srv = fs0;
     g_upd_cfg = uc0;
@@ -1064,7 +1087,6 @@ void loc_lan_gui_selftest(int *pass, int *fail)
     _snprintf_s(cfg, sizeof cfg, _TRUNCATE, "%sw454_gui_user_%lu.cfg", tmp, GetCurrentProcessId());
     write_file(cfg, "[display]\nwidth=1280\n");
     strcpy_s(g_ucfg_test, sizeof g_ucfg_test, cfg);
-    g_locgate_skip = 0;
     g_onl_fix_srv = 1;
     g_upd_cfg = 1;
     g_upd_ask = 0;
@@ -1162,7 +1184,6 @@ void loc_lan_gui_selftest(int *pass, int *fail)
     SetEnvironmentVariableA("SB_TEST_LOC_READY", NULL);
     lan_kind_set(lan0);
     g_loc_lan_room[0] = 0;
-    g_locgate_skip = 1;
     g_loc_online = on0;
     g_onl_fix_srv = fs0;
     g_upd_cfg = uc0;
@@ -1203,7 +1224,6 @@ void loc_live_gui_selftest(int *pass, int *fail)
     _snprintf_s(cfg, sizeof cfg, _TRUNCATE, "%sw487_gui_user_%lu.cfg", tmp, GetCurrentProcessId());
     write_file(cfg, "[display]\nwidth=1280\n");
     strcpy_s(g_ucfg_test, sizeof g_ucfg_test, cfg);
-    g_locgate_skip = 0;
     g_onl_fix_srv = 1;
     g_upd_cfg = 1;
     g_upd_ask = 0;
@@ -1366,7 +1386,6 @@ void loc_live_gui_selftest(int *pass, int *fail)
     g_acc_live_pending = 0;
     g_loc_lan = lan0;
     g_loc_lan_room[0] = 0;
-    g_locgate_skip = 1;
     g_loc_online = on0;
     g_onl_fix_srv = fs0;
     g_upd_cfg = uc0;
@@ -1443,7 +1462,6 @@ void camp_gui_selftest(int *pass, int *fail)
         lcamp_selftest_tcp(tw, sizeof tw);
         if (tw[0]) _snprintf_s(why, sizeof why, _TRUNCATE, "lcamp_probe TCP: %s", tw);
     }
-    g_locgate_skip = 0;
     g_onl_fix_srv = 1;
     g_upd_cfg = 1;
     g_upd_ask = 0;
@@ -1659,7 +1677,6 @@ void camp_gui_selftest(int *pass, int *fail)
     g_camp_test = ct0;
     g_loc_lan = lan0;
     g_loc_lan_room[0] = 0;
-    g_locgate_skip = 1;
     g_loc_online = on0;
     g_onl_fix_srv = fs0;
     g_upd_cfg = uc0;
@@ -1708,7 +1725,6 @@ void r1_polish_gui_selftest(int *pass, int *fail)
     write_file(cfg, "[display]\nwidth=1280\n");
     strcpy_s(g_ucfg_test, sizeof g_ucfg_test, cfg);
     strcpy_s(keep, sizeof keep, sb_lang_code());
-    g_locgate_skip = 0;
     g_onl_fix_srv = 1;
     g_upd_cfg = 1;
     g_upd_ask = 0;
@@ -1969,7 +1985,6 @@ void r1_polish_gui_selftest(int *pass, int *fail)
     SetEnvironmentVariableA("SB_TEST_LOC_READY", NULL);
     g_snp_dry = 0;
     g_snp_state = -1;
-    g_locgate_skip = 1;
     g_loc_online = on0;
     g_onl_fix_srv = fs0;
     g_upd_cfg = uc0;
@@ -2013,7 +2028,6 @@ __declspec(noinline) void locver_gui_selftest(int *pass, int *fail)
     write_file(cfg, "[display]\nwidth=1280\n");
     strcpy_s(g_ucfg_test, sizeof g_ucfg_test, cfg);
     strcpy_s(keep, sizeof keep, sb_lang_code());
-    g_locgate_skip = 0;
     g_onl_fix_srv = 1;
     g_upd_cfg = 1;
     g_upd_ask = 0;
@@ -2173,7 +2187,6 @@ __declspec(noinline) void locver_gui_selftest(int *pass, int *fail)
     g_snp_state = -1;
     g_locver_min[0] = '\0';
     g_locver_own_fix = NULL;
-    g_locgate_skip = 1;
     g_loc_online = on0;
     g_onl_fix_srv = fs0;
     g_upd_cfg = uc0;
@@ -2211,7 +2224,7 @@ void pergame_gui_selftest(int *pass, int *fail)
 {
     char why[300] = "", tmp[1024], cfg[1200], lcf[1200], t[800];
     launcher_settings_t a, keep_s = g_s, keep_base = g_disk_base;
-    int keep_ok = g_disk_base_ok, keep_game = g_game, keep_page = g_page, keep_skip = g_locgate_skip;
+    int keep_ok = g_disk_base_ok, keep_game = g_game, keep_page = g_page, on0 = g_loc_online, fs0 = g_onl_fix_srv;
     unsigned keep_mw = g_mon_w, keep_mh = g_mon_h; /* W745: g/g2 mit festem Breitbild-Monitor, g3 mit 4:3 */
     lgame_state_t keep_loc = g_loc;
     loc_sumrow_t r[LOC_SUM_N];
@@ -2336,17 +2349,22 @@ void pergame_gui_selftest(int *pass, int *fail)
     }
     /* f: Startweg: LoC startet mit user_loc.cfg (SB_USER_CFG), nie PAL; die SB-Kette kennt keine LoC-Werte */
     if (!why[0]) {
-        g_locgate_skip = 1;
         strcpy_s(g_locfix_path, sizeof g_locfix_path, LOC_ISO);
         memset(&g_locfix, 0, sizeof g_locfix);
         g_locfix.kind = LGAME_IMG_LOC;
         g_locfix.title_id = LGAME_TID_LOC;
         ui_settext(ctl(ID_LOC_IMAGE), LOC_ISO);
         loctab_check();
-        g_loc_online = 0;
+        g_onl_fix_srv = 1; /* gueltiger Startzustand: Dienst eingerichtet, Stufe steelnet (W400-Sperre offen) */
+        g_loc_online = 1;
         g_loc_last_cmd[0] = g_loc_last_cfg[0] = '\0';
         on_command(ID_LOC_START, BN_CLICKED);
-        if (!strstr(g_loc_last_cmd, "loc_boot=1") || !strstr(g_loc_last_cmd, "game_tick=30") ||
+        g_loc_online = on0;
+        g_onl_fix_srv = fs0;
+        if (!lgame_loc_client_ready()) { /* W904: Notschalter -DSB_LOC_PLAY=OFF - Start gesperrt, keine Kette */
+            if (g_loc_last_cmd[0])
+                _snprintf_s(why, sizeof why, _TRUNCATE, "f: LoC-Start trotz Notschalter '%.160s'", g_loc_last_cmd);
+        } else if (!strstr(g_loc_last_cmd, "loc_boot=1") || !strstr(g_loc_last_cmd, "game_tick=30") ||
             strstr(g_loc_last_cmd, "game_tick=25") || strstr(g_loc_last_cmd, "user.cfg"))
             _snprintf_s(why, sizeof why, _TRUNCATE, "f: LoC-Kette '%.160s'", g_loc_last_cmd);
         else if (_stricmp(g_loc_last_cfg, lcf) != 0)
@@ -2463,7 +2481,6 @@ void pergame_gui_selftest(int *pass, int *fail)
     u8_DeleteFile(cfg);
     u8_DeleteFile(lcf);
     g_ucfg_test[0] = '\0';
-    g_locgate_skip = keep_skip;
     g_loc = keep_loc;
     memset(g_pg_ok, 0, sizeof g_pg_ok);
     g_game = keep_game;
@@ -2745,19 +2762,14 @@ void orig_gui_selftest(int *pass, int *fail)
     /* 2: Einmal-Start (Trockenlauf): Kette mit Original-Werten, user.cfg behaelt Breitbild */
     if (!why[0] && !launch_blocked()) {
         g_start_args[0] = '\0';
-        g_loc_rb_on = g_loc_own_pred = g_loc_lowd = 0; /* W392: Nicht-Standard darf nie in den SB-Start */
-        g_loc_smooth_opp = 2;
         rc = orig_once_start(1);
-        g_loc_rb_on = g_loc_own_pred = g_loc_lowd = 1;
-        g_loc_smooth_opp = 1;
         if (rc != 0) {
             strcpy_s(why, sizeof why, "Einmal-Start (Trockenlauf) gescheitert");
         } else if (!strstr(g_start_args, "edge_mode=1;") || !strstr(g_start_args, "cockpit_hide=0;") ||
                    !strstr(g_start_args, "world_sharpen=0;") || !strstr(g_start_args, "pack_list=;") ||
                    !strstr(g_start_args, "orig_once=1") || strstr(g_start_args, "interp_fps") ||
-                   strstr(g_start_args, "loc_smooth_opp") || /* W387: nie im SB-Start */
-                   strstr(g_start_args, "loc_rb_input") || strstr(g_start_args, "loc_own_predict") ||
-                   strstr(g_start_args, "loc_rb_opts")) { /* W392 */
+                   strstr(g_start_args, "loc_smooth_opp") || strstr(g_start_args, "loc_rb_input") || /* W387/W392/W887: nie */
+                   strstr(g_start_args, "loc_own_predict") || strstr(g_start_args, "loc_rb_opts")) {
             _snprintf_s(why, sizeof why, _TRUNCATE, "Kette falsch: %.180s", g_start_args);
         } else if (!orig_file_has(cfg, "edge_mode=2") || orig_file_has(cfg, "edge_mode=1") ||
                    !orig_file_has(cfg, "cockpit_hide=1") || orig_file_has(cfg, "orig_once=1") ||
@@ -3452,7 +3464,7 @@ __declspec(noinline) void locip_gui_selftest(int *pass, int *fail)
 }
 
 /* --- 74 (W326 LOC-WIDE): Bildformat im LoC-Profil (LoC > Erweitert):
- * Eintraege = angebotene Modi (3, ohne LOC_WIDE_720P 2), Texte EN/DE, Wahl
+ * Eintraege = angebotene Modi (2: 4:3, 16:9), Texte EN/DE, Wahl
  * bleibt beim Sprachwechsel; Rundweg 0/1/2 ueber die Auswahl in die user.cfg-
  * Testdatei (loc_widescreen, fremde Zeilen bleiben, keine Doppelten); fehlt
  * = 0, ungueltig = 0; Kolben (experimentell) mit Tooltip, keine Textplakette;
@@ -3515,7 +3527,7 @@ __declspec(noinline) void acc_gui_selftest(int *pass, int *fail)
         strcpy_s(why, sizeof why, "ohne Dienst: Konto-Elemente sichtbar");
     lnet_tab_pick(0); /* W629: Netzmodus auf der Unterseite Network */
     pump();
-    if (!why[0] && !acc_gt_vis(ID_LNET_RB))
+    if (!why[0] && !acc_gt_vis(ID_LNET_LSCU))
         strcpy_s(why, sizeof why, "ohne Dienst: Netzmodus unsichtbar");
     lnet_tab_pick(4); /* zurueck auf Match (folgende Pruefungen der Karte) */
     pump();
@@ -3560,7 +3572,7 @@ __declspec(noinline) void acc_gui_selftest(int *pass, int *fail)
     pump();
     /* W418/W502: ungesichert = Karte Sichern (Discord, Login als Knopf, Code anzeigen) und Kontoeinstellungen
      * (Code einloesen, Abmelden, Loeschen) gleichzeitig sichtbar; Formulare ersetzen den Inhalt ihrer Karte */
-    if (!why[0] && (!g_acc_view || acc_gt_vis(ID_LNET_RB) || acc_gt_vis(ID_LOC_VIS) || acc_gt_vis(ID_VSYNC) ||
+    if (!why[0] && (!g_acc_view || acc_gt_vis(ID_LNET_LSCU) || acc_gt_vis(ID_LOC_VIS) || acc_gt_vis(ID_VSYNC) ||
                     acc_gt_vis(ID_ACC_DISCORD) || acc_gt_vis(ID_ACC_V_LOGIN) || !acc_gt_vis(ID_ACC_X_LOGIN) ||
                     !acc_gt_vis(ID_ACC_V_DELETE) || !acc_gt_vis(ID_ACC_V_RECSHOW) || !acc_gt_vis(ID_ACC_X_CODE) ||
                     !acc_gt_vis(ID_NAVSUB_ACC) || !acc_sub_active() || acc_gt_vis(ID_ACC_V_CODE) ||
@@ -3633,11 +3645,15 @@ __declspec(noinline) void acc_gui_selftest(int *pass, int *fail)
     if (!why[0]) {
         wchar_t *p;
         int n = 0;
-        char u8[600], kh[65];
+        char u8[600], kh[65], hw[65];
+        size_t want = 17 + 10 + 1 + 64;
         lacc_hex(g_acc.key, 32, kh);
+        if (lhw_pc_hash(hw, NULL)) want += 1 + 64; /* W826: ":<PC-Hash>" dahinter, wenn dieser PC einen hat */
         for (p = env; *p; p += wcslen(p) + 1) {
             w_to_u8(p, u8, sizeof u8);
-            if (strncmp(u8, "SB_LOC_AUTH=4711:", 17) == 0 && strlen(u8) == 17 + 10 + 1 + 64) n++;
+            if (strncmp(u8, "SB_LOC_AUTH=4711:", 17) == 0 && strlen(u8) == want &&
+                (want == 17 + 10 + 1 + 64 || strcmp(u8 + want - 64, hw) == 0))
+                n++;
             if (strstr(u8, kh)) n = 100;
         }
         if (n != 1) _snprintf_s(why, sizeof why, _TRUNCATE, "Kindblock SB_LOC_AUTH (%d)", n);
@@ -3835,7 +3851,7 @@ __declspec(noinline) void accpage_gui_selftest(int *pass, int *fail)
     /* c: "Account verwalten" -> Unterpunkt Account; Elternpunkt -> Match & network */
     on_command(ID_ACC_MANAGE, BN_CLICKED);
     pump();
-    if (!why[0] && (!acc_sub_active() || g_page != P_LNET || acc_gt_vis(ID_LNET_RB) || !acc_gt_vis(ID_ACC_V_RECSHOW) ||
+    if (!why[0] && (!acc_sub_active() || g_page != P_LNET || acc_gt_vis(ID_LNET_LSCU) || !acc_gt_vis(ID_ACC_V_RECSHOW) ||
                     !acc_gt_vis(ID_NAVSUB_ACC)))
         strcpy_s(why, sizeof why, "Account verwalten springt nicht auf Account");
     on_command(ID_NAV0 + P_LNET, BN_CLICKED);
@@ -3844,13 +3860,14 @@ __declspec(noinline) void accpage_gui_selftest(int *pass, int *fail)
         strcpy_s(why, sizeof why, "Elternpunkt nicht Match (W629)");
     on_command(ID_NAVSUB_ACC, BN_CLICKED);
     pump();
-    if (!why[0] && (!acc_sub_active() || acc_gt_vis(ID_LNET_RB)))
+    if (!why[0] && (!acc_sub_active() || acc_gt_vis(ID_LNET_LSCU)))
         strcpy_s(why, sizeof why, "Unterpunkt Account");
-    /* d: andere Seite -> zugeklappt, Advanced wieder an alter Stelle; SB nie */
-    show_page(P_CTRL);
+    /* d: andere Seite -> zugeklappt, Advanced wieder an alter Stelle; SB nie (W882: Audio statt Controls - Controls hat
+     * seitdem eigene Unterpunkte) */
+    show_page(P_AUDIO);
     pump();
     if (!why[0] && (acc_gt_vis(ID_NAVSUB_MATCH) || acc_gt_vis(ID_NAVSUB_ACC) || accpage_gt_y(ID_NAV0 + P_ADV) != ya0))
-        strcpy_s(why, sizeof why, "Controls: Leiste nicht zugeklappt");
+        strcpy_s(why, sizeof why, "Audio: Leiste nicht zugeklappt");
     g_game = LGAME_SB;
     loctab_nav_layout();
     show_page(P_PACKS);
@@ -3960,7 +3977,7 @@ __declspec(noinline) void accpage_gui_selftest(int *pass, int *fail)
     acc_refresh();
     pump();
     if (!why[0] && (acc_gt_vis(ID_ACC_NAME) || acc_gt_vis(ID_ACC_V_DISCORD) || acc_gt_vis(ID_ACC_V_LOGIN) ||
-                    acc_gt_vis(ID_LNET_RB) || !acc_gt_vis(ID_NAVSUB_ACC)))
+                    acc_gt_vis(ID_LNET_LSCU) || !acc_gt_vis(ID_NAVSUB_ACC)))
         strcpy_s(why, sizeof why, "ohne Dienst: Account-Seite");
     /* i: DE-Texte */
     sb_lang_set("de");
@@ -4913,6 +4930,39 @@ __declspec(noinline) void onl_gui_selftest(int *pass, int *fail)
         g_onl_err[0] = g_onl_sec[0] = g_onl_code[0] = '\0';
         g_onl_fix_srv = -1;
     }
+    /* W856 ISSUE-254: direct=blocked gelesen und als Hinweis (de/en, Warnfarbe) vor dem Raumcode gezeigt; ein
+     * Fehlergrund (err=path) geht vor; ohne Feld bzw. mit fremdem Wert kein Hinweis */
+    for (i = 0; i < 4 && !why[0]; i++) {
+        static const char *kDb[] = { "direct=blocked\nerr=\n", "direct=blocked\nerr=path\n", "err=\n",
+                                     "direct=blockedX\n" };
+        char txt[200], info[400], ks[8];
+        COLORREF ic = 0;
+        _snprintf_s(txt, sizeof txt, _TRUNCATE, "lobby=lobby\nsec=ok\nlobby_code=7K3M-Q9TX\n%s", kDb[i]);
+        onl_gt_status(stp, txt);
+        g_onl_dblk = onl_status_dblk(stp);
+        if (g_onl_dblk != (i < 2)) {
+            _snprintf_s(why, sizeof why, _TRUNCATE, "W856 direct=blocked Fall %d gelesen als %d", i, g_onl_dblk);
+            break;
+        }
+        strcpy_s(ks, sizeof ks, sb_lang_code());
+        sb_lang_set(i & 1 ? "de" : "en");
+        strcpy_s(g_onl_err, sizeof g_onl_err, i == 1 ? "path" : "");
+        strcpy_s(g_onl_sec, sizeof g_onl_sec, "ok");
+        strcpy_s(g_onl_code, sizeof g_onl_code, "7K3M-Q9TX");
+        g_onl_fix_srv = 1;
+        g_loc_online = 0;
+        onl_info(info, sizeof info, &ic);
+        if (i == 0 && (strcmp(info, LT("gui.loc_onl_dblk")) != 0 || strncmp(info, "gui.", 4) == 0 || ic != C_WARN))
+            _snprintf_s(why, sizeof why, _TRUNCATE, "W856 Hinweis fehlt: '%.80s'", info);
+        if (i == 1 && strcmp(info, LT("gui.loc_onl_err_path")) != 0)
+            _snprintf_s(why, sizeof why, _TRUNCATE, "W856 err=path muss vorgehen: '%.80s'", info);
+        if (i >= 2 && !strstr(info, "7K3M-Q9TX"))
+            _snprintf_s(why, sizeof why, _TRUNCATE, "W856 ohne Feld: Anzeige '%.80s'", info);
+        sb_lang_set(ks);
+        g_onl_err[0] = g_onl_sec[0] = g_onl_code[0] = '\0';
+        g_onl_dblk = 0;
+        g_onl_fix_srv = -1;
+    }
     /* d: Karte im Fenster (Temp-user.cfg, Testdatei, kein Netz, kein echtes Konto) */
     write_file(cfg, "[display]\nwidth=1280\n# fremde Zeile\nlauncher_loc_online=0\nlauncher_loc_online=0\n");
     strcpy_s(g_ucfg_test, sizeof g_ucfg_test, cfg);
@@ -5052,7 +5102,7 @@ __declspec(noinline) void onl_gui_selftest(int *pass, int *fail)
             on_command(ID_LOC_START, BN_CLICKED);
             q = strstr(g_loc_last_cmd, "loc_lobby_code=");
             if (!strstr(g_loc_last_cmd, "loc_transport=udp") || !q || (q[15] != ';' && q[15] != '"') ||
-                !strstr(g_loc_last_cmd, "loc_rb_input=1") || !strstr(g_loc_last_cmd, "loc_boot=1")) /* W353 */
+                strstr(g_loc_last_cmd, "loc_rb_input") || !strstr(g_loc_last_cmd, "loc_boot=1")) /* W353; W887: kein Rollback-Schluessel */
                 _snprintf_s(why, sizeof why, _TRUNCATE, "Start eigene Lobby '%.200s'", g_loc_last_cmd);
         }
         if (!why[0]) {
@@ -5065,9 +5115,11 @@ __declspec(noinline) void onl_gui_selftest(int *pass, int *fail)
         if (!why[0]) {
             g_loc_online = 0;
             onl_sync_ui();
-            on_command(ID_LOC_START, BN_CLICKED); /* aus: Code im Feld egal, kein Online */
-            if (!g_loc_last_cmd[0] || strstr(g_loc_last_cmd, "loc_transport") || strstr(g_loc_last_cmd, "loc_lobby"))
-                _snprintf_s(why, sizeof why, _TRUNCATE, "Start ohne Online '%.200s'", g_loc_last_cmd);
+            set_status_k("x", 0);
+            on_command(ID_LOC_START, BN_CLICKED); /* aus: W400-Sperre, kein Start (Code im Feld egal) */
+            if (g_loc_last_cmd[0] || strcmp(g_status, LT("gui.loc_gate_why")) != 0)
+                _snprintf_s(why, sizeof why, _TRUNCATE, "Start ohne steelnet '%.200s' Status '%.80s'", g_loc_last_cmd,
+                            g_status);
         }
         SetEnvironmentVariableA("SB_TEST_LOC_READY", NULL);
         g_loc_last_cmd[0] = '\0';
@@ -5114,216 +5166,20 @@ __declspec(noinline) void onl_gui_selftest(int *pass, int *fail)
     }
 }
 
-/* --- 77b (W387 LOC-SMOOTH-OPP): Auswahl "Gegner glaetten" auf LoC-Spielen: Standard Auto (Index 1, Schluessel
- * fehlt/ungueltig = 1), Wahl 0/2 gemerkt in einer Temp-user.cfg und gelesen, loc_smooth_opp=N in jedem LoC-Start
- * (Trockenlauf ohne/mit Online, intern auch Testpartner-Nutzer-Spiel), Tooltip, Relabel DE. SB-Start ohne den
- * Schluessel prueft Fall 66 (Einmal-Start-Kette). --- */
-__declspec(noinline) void smooth_gui_selftest(int *pass, int *fail)
+/* --- 77c (W392 LAUNCHER-NETTAB; W887 ohne Rollback): Seite Netzwerk im LoC-Bereich. a Lesen (fehlt/ungueltig = an),
+ * c Standard im Fenster (Karte Lockstep, keine Rollback-Elemente mehr), d fruehere Rollback-Schluessel in user.cfg
+ * (launcher_loc_rollback/_net_auto/_own_predict/_low_delay/_smooth_opp) wirken nicht und kein Rollback-Schluessel geht in
+ * einen LoC-Start (lokal, online, Testpartner beide Seiten), e Standard wiederherstellen schreibt sie nicht, g nie an Steel
+ * Battalion, j SB-Bereich zeigt auf dem Platz weiter Packs; danach Host-Regel und Chat (W420 ...). */
+static int lnet_old_key_in(const char *cmd)
 {
-    static const struct {
-        const char *in;
-        int out;
-    } kP[] = { { "0", 0 }, { "1", 1 }, { "2", 2 }, { "2\n", 2 }, { "0\r\n", 0 }, { "3", 1 },
-               { "-1", 1 }, { "abc", 1 }, { "", 1 }, { "1x", 1 }, { "99", 1 } };
-    char why[300] = "", tmp[1024], cfg[1200], buf[4096], t[400], keep[16], want[300];
-    int i, g0 = g_game, p0 = g_page, on0 = g_loc_online;
-    lgame_state_t loc0 = g_loc;
-    lacc_store_t a0 = g_acc;
-    HWND c = ctl(ID_LOC_SMOOTH);
-    if (!c) {
-        GT_FAIL("77b W387 LOC-SMOOTH-OPP", "%s", "ID_LOC_SMOOTH fehlt");
-        return;
-    }
-    /* a: Wert aus user.cfg */
-    for (i = 0; i < (int)(sizeof kP / sizeof kP[0]) && !why[0]; i++) {
-        if (loc_smooth_parse(kP[i].in) != kP[i].out)
-            _snprintf_s(why, sizeof why, _TRUNCATE, "parse '%s' -> %d (soll %d)", kP[i].in, loc_smooth_parse(kP[i].in),
-                        kP[i].out);
-    }
-    /* b: --set-Baustein */
-    if (!why[0]) {
-        char s[64] = "";
-        loc_smooth_set_append(s, sizeof s, 1);
-        if (strcmp(s, "loc_smooth_opp=1") != 0) _snprintf_s(why, sizeof why, _TRUNCATE, "set leer '%s'", s);
-        strcpy_s(s, sizeof s, "vr_enable=0");
-        loc_smooth_set_append(s, sizeof s, 2);
-        if (!why[0] && strcmp(s, "vr_enable=0;loc_smooth_opp=2") != 0) _snprintf_s(why, sizeof why, _TRUNCATE, "set 2 '%s'", s);
-        strcpy_s(s, sizeof s, "a=1");
-        loc_smooth_set_append(s, sizeof s, 7);
-        if (!why[0] && strcmp(s, "a=1;loc_smooth_opp=1") != 0) _snprintf_s(why, sizeof why, _TRUNCATE, "set ungueltig '%s'", s);
-    }
-    /* c: Fenster (Temp-user.cfg ohne Schluessel -> Auto) */
-    u8_GetTempPath(tmp, sizeof tmp);
-    _snprintf_s(cfg, sizeof cfg, _TRUNCATE, "%sw387_gui_user_%lu.cfg", tmp, GetCurrentProcessId());
-    write_file(cfg, "[display]\nwidth=1280\n# fremde Zeile\nlauncher_loc_online=0\n");
-    strcpy_s(g_ucfg_test, sizeof g_ucfg_test, cfg);
-    strcpy_s(keep, sizeof keep, sb_lang_code());
-    sb_lang_set("en");
-    ui_apply_language();
-    acc_fixture(0, 0, 0, 0, 0);
-    gt_setenv("SB_TEST_LOC_READY", "1");
-    g_game = LGAME_LOC;
-    loctab_nav_layout();
-    g_onl_fix_srv = 0;
-    g_onl_fixture = 0;
-    g_loc_smooth_opp = 0; /* onl_load muss auf 1 setzen */
-    onl_load();
-    onl_sync_ui();
-    show_page(P_LNET); /* W392: Gegner glaetten liegt jetzt auf der Seite Netzwerk */
-    lnet_tab_pick(3);  /* W629: im Reiter Rollback */
-    pump();
-    if (!why[0] && (g_loc_smooth_opp != 1 || ComboBox_GetCount(c) != LOC_SMOOTH_N || ComboBox_GetCurSel(c) != 1 ||
-                    !IsWindowEnabled(c)))
-        _snprintf_s(why, sizeof why, _TRUNCATE, "Standard: Wert %d, %d Eintraege, Auswahl %d", g_loc_smooth_opp,
-                    ComboBox_GetCount(c), ComboBox_GetCurSel(c));
-    loctab_vis(ID_LOC_SMOOTH, 1, "Gegner glaetten (LoC Netzwerk)", why, sizeof why);
-    if (!why[0]) {
-        wchar_t wt[120] = L"";
-        SendMessageW(c, CB_GETLBTEXT, 1, (LPARAM)wt);
-        WideCharToMultiByte(CP_UTF8, 0, wt, -1, t, (int)sizeof t, NULL, NULL);
-        if (strcmp(t, LT("gui.loc_smooth_auto")) != 0 || strcmp(t, "Auto (recommended)") != 0) /* W473: nur der Wert */
-            _snprintf_s(why, sizeof why, _TRUNCATE, "Eintrag Auto '%s'", t);
-    }
-    if (!why[0]) {
-        xtip_text(ID_LOC_SMOOTH, t, sizeof t);
-        if (strcmp(t, LT("gui.loc_smooth_tip")) != 0 || !strstr(t, "network corrections"))
-            _snprintf_s(why, sizeof why, _TRUNCATE, "Tooltip '%s'", t);
-    }
-    if (!why[0]) { /* ungueltiger Wert = Auto */
-        write_file(cfg, "launcher_loc_smooth_opp=7\n");
-        g_loc_smooth_opp = 0;
-        onl_load();
-        if (g_loc_smooth_opp != 1) _snprintf_s(why, sizeof why, _TRUNCATE, "ungueltig gelesen als %d", g_loc_smooth_opp);
-        write_file(cfg, "[display]\nwidth=1280\n# fremde Zeile\nlauncher_loc_smooth_opp=1\nlauncher_loc_smooth_opp=1\n");
-    }
-    /* d: Wahl 0 und 2 gemerkt (Doppelte weg, fremde Zeilen bleiben) und gelesen */
-    for (i = 0; i < 2 && !why[0]; i++) {
-        int v = i ? 2 : 0;
-        const char *p;
-        ComboBox_SetCurSel(c, v);
-        on_command(ID_LOC_SMOOTH, CBN_SELCHANGE);
-        gt_read(cfg, buf, sizeof buf);
-        _snprintf_s(want, sizeof want, _TRUNCATE, "launcher_loc_smooth_opp=%d\n", v);
-        p = strstr(buf, want);
-        if (g_loc_smooth_opp != v || !p || strstr(p + 1, "launcher_loc_smooth_opp=") || !strstr(buf, "# fremde Zeile\n") ||
-            !strstr(buf, "width=1280\n"))
-            _snprintf_s(why, sizeof why, _TRUNCATE, "Wahl %d nicht gemerkt: %.120s", v, buf);
-        if (!why[0]) {
-            _snprintf_s(want, sizeof want, _TRUNCATE, LT("gui.loc_smooth_set"), LT(kLocSmooth[v]));
-            if (strcmp(g_status, want) != 0) _snprintf_s(why, sizeof why, _TRUNCATE, "Status '%.120s'", g_status);
-        }
-        if (!why[0]) {
-            g_loc_smooth_opp = 1;
-            onl_load();
-            onl_sync_ui();
-            if (g_loc_smooth_opp != v || ComboBox_GetCurSel(c) != v)
-                _snprintf_s(why, sizeof why, _TRUNCATE, "Wahl %d nach Laden: %d / Auswahl %d", v, g_loc_smooth_opp,
-                            ComboBox_GetCurSel(c));
-        }
-    }
-    /* e: Startweg (Trockenlauf): jeder LoC-Start traegt loc_smooth_opp=N (Standard 1, Wahl 2, auch online) */
-    if (!why[0]) {
-        strcpy_s(g_locfix_path, sizeof g_locfix_path, LOC_ISO);
-        memset(&g_locfix, 0, sizeof g_locfix);
-        g_locfix.kind = LGAME_IMG_LOC;
-        g_locfix.title_id = LGAME_TID_LOC;
-        ui_settext(ctl(ID_LOC_IMAGE), LOC_ISO);
-        loctab_check();
-        g_loc_online = 0;
-        g_loc_smooth_opp = 1;
-        onl_sync_ui();
-        ui_settext(ctl(ID_LOC_CODE), "");
-        on_command(ID_LOC_START, BN_CLICKED);
-        if (!strstr(g_loc_last_cmd, "loc_smooth_opp=1") || !strstr(g_loc_last_cmd, "loc_boot=1") ||
-            strstr(g_loc_last_cmd, "loc_transport"))
-            _snprintf_s(why, sizeof why, _TRUNCATE, "Start Standard '%.200s'", g_loc_last_cmd);
-        if (!why[0]) {
-            ComboBox_SetCurSel(c, 2);
-            on_command(ID_LOC_SMOOTH, CBN_SELCHANGE);
-            on_command(ID_LOC_START, BN_CLICKED);
-            if (!strstr(g_loc_last_cmd, "loc_smooth_opp=2") || strstr(g_loc_last_cmd, "loc_smooth_opp=1"))
-                _snprintf_s(why, sizeof why, _TRUNCATE, "Start Wahl 2 '%.200s'", g_loc_last_cmd);
-        }
-        if (!why[0]) { /* online (Dienst als eingerichtet vorgegeben, eigene Lobby) */
-            g_onl_fix_srv = 1;
-            g_loc_online = 1;
-            onl_sync_ui();
-            on_command(ID_LOC_START, BN_CLICKED);
-            if (!strstr(g_loc_last_cmd, "loc_smooth_opp=2") || !strstr(g_loc_last_cmd, "loc_transport=udp"))
-                _snprintf_s(why, sizeof why, _TRUNCATE, "Start online '%.200s'", g_loc_last_cmd);
-            g_loc_online = 0;
-            g_onl_fix_srv = 0;
-        }
-#if defined(SB_HAVE_LOCTP) && SB_HAVE_LOCTP
-        if (!why[0]) { /* Testpartner: Nutzer-Spiel mit der Wahl, Partner ohne */
-            static loctp_cfg_t tc;
-            static char ts[4096];
-            loctp_link_t lk;
-            char err[300] = "";
-            memset(&lk, 0, sizeof lk);
-            lk.port_partner = 47100;
-            lk.port_user = 47101;
-            if (loctp_cfg_from_ui(&tc, err, sizeof err) != 0) {
-                _snprintf_s(why, sizeof why, _TRUNCATE, "Testpartner-Konfiguration: %s", err);
-            } else if (loctp_build_set(&tc, 1, 0, &lk, "", ts, sizeof ts) != 0 || !strstr(ts, ";loc_smooth_opp=2")) {
-                _snprintf_s(why, sizeof why, _TRUNCATE, "Testpartner Nutzer-Spiel '%.200s'", ts);
-            } else if (loctp_build_set(&tc, 0, 0, &lk, "", ts, sizeof ts) != 0 || strstr(ts, "loc_smooth_opp")) {
-                _snprintf_s(why, sizeof why, _TRUNCATE, "Testpartner Partner '%.200s'", ts);
-            }
-        }
-#endif
-        g_loc_last_cmd[0] = '\0';
-    }
-    /* f: Relabel DE (Auswahl bleibt) */
-    if (!why[0]) {
-        wchar_t wt[120] = L"";
-        sb_lang_set("de");
-        ui_apply_language();
-        SendMessageW(c, CB_GETLBTEXT, 1, (LPARAM)wt);
-        WideCharToMultiByte(CP_UTF8, 0, wt, -1, t, (int)sizeof t, NULL, NULL);
-        if (strcmp(t, "Auto (empfohlen)") != 0 || ComboBox_GetCurSel(c) != 2) /* W473: nur der Wert */
-            _snprintf_s(why, sizeof why, _TRUNCATE, "de Eintrag '%s' / Auswahl %d", t, ComboBox_GetCurSel(c));
-    }
-    /* g: W392: auf der Seite Netzwerk auch ohne startbaren Client sichtbar (Einstellung, frueher unter dem
-     * gesperrten Start ausgeblendet) */
-    if (!why[0]) {
-        gt_setenv("SB_TEST_LOC_READY", "0");
-        ui_refresh_visibility();
-        loctab_vis(ID_LOC_SMOOTH, 1, "Gegner glaetten ohne startbaren Client (Netzwerk)", why, sizeof why);
-    }
-    /* Aufraeumen */
-    SetEnvironmentVariableA("SB_TEST_LOC_READY", NULL);
-    u8_DeleteFile(cfg);
-    g_ucfg_test[0] = '\0';
-    g_onl_fix_srv = -1;
-    g_loc_online = on0;
-    g_loc_smooth_opp = 1; /* echte Wahl liest onl_load */
-    g_loc = loc0;
-    g_locfix_path[0] = '\0';
-    g_loc_checked = 0;
-    g_acc_fixture = 0;
-    g_acc_loaded = 0;
-    g_acc = a0;
-    g_game = g0;
-    onl_sync_ui();
-    loctab_nav_layout();
-    show_page(p0);
-    sb_lang_set(keep);
-    ui_apply_language();
-    if (!why[0]) {
-        GT_OK("77b W387 LOC-SMOOTH-OPP smooth opponents (default Auto, key missing/invalid = 1, 0/2 saved + read, "
-              "loc_smooth_opp=N in every LoC start incl. online (internal: test partner user game), tooltip, relabel, "
-              "W392: on the Network page, also without a startable client)");
-    } else {
-        GT_FAIL("77b W387 LOC-SMOOTH-OPP", "%s", why);
-    }
+    static const char *const kOld[] = { "loc_rb_input", "loc_own_predict", "loc_smooth_opp", "loc_rb_opts", "loc_net_auto",
+                                        "loc_net_mode", "loc_rb_test" };
+    int k;
+    for (k = 0; k < (int)(sizeof kOld / sizeof kOld[0]); k++)
+        if (strstr(cmd, kOld[k])) return 1;
+    return 0;
 }
-
-/* --- 77c (W392 LAUNCHER-NETTAB): Seite Netzwerk im LoC-Bereich. a Lesen (fehlt/ungueltig = an), b loc_rb_opts-
- * Zusammenfuehrung (vorhandene Optionen bleiben, lowd ersetzt, 127-Zeichen-Grenze), c Standard im Fenster, d Schalter
- * speichern/laden (Temp-user.cfg), e Ausgrauen ohne Rollback, f Uebergabe an jeden LoC-Start (lokal, online, Nutzer-Spiel
- * des Testpartners; Partner nie), g nie an Steel Battalion (Trockenlauf), h Standard wiederherstellen, i Sprache,
- * j SB-Bereich zeigt auf dem Platz weiter Packs. */
 __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
 {
     static const struct {
@@ -5331,23 +5187,14 @@ __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
         int out;
     } kP[] = { { "0", 0 }, { "1", 1 }, { "0\r\n", 0 }, { "1\n", 1 }, { "2", 1 }, { "-1", 1 }, { "abc", 1 }, { "", 1 },
                { "0x", 1 } };
-    static const struct {
-        const char *base;
-        int lowd, ret;
-        const char *out;
-    } kM[] = {
-        { "", 1, 0, "" },
-        { "lowd=0;hot=1", 1, 0, "" }, /* an: nichts anhaengen, der Client behaelt seinen Wert */
-        { "", 0, 1, "lowd=0" },
-        { "k=1,2;render=0", 0, 1, "k=1,2\\;render=0\\;lowd=0" },
-        { "lowd=1;hot=1", 0, 1, "hot=1\\;lowd=0" },
-        { " ;hot=1; ;lowd=1;cool=2;", 0, 1, "hot=1\\;cool=2\\;lowd=0" },
-    };
-    char why[300] = "", tmp[1024], cfg[1200], buf[4096], out[300], s[1024], keep[16];
+    static const char kOldCfg[] = "[display]\nwidth=1280\n# fremde Zeile\nlauncher_loc_online=0\nlauncher_loc_rollback=0\n"
+                                  "launcher_loc_net_auto=0\nlauncher_loc_own_predict=0\nlauncher_loc_low_delay=0\n"
+                                  "launcher_loc_smooth_opp=2\n";
+    char why[300] = "", tmp[1024], cfg[1200], buf[4096], keep[16];
     int i, g0 = g_game, p0 = g_page, on0 = g_loc_online;
     lgame_state_t loc0 = g_loc;
     lacc_store_t a0 = g_acc;
-    if (!ctl(ID_LNET_RB) || !ctl(ID_LNET_OWN) || !ctl(ID_LNET_LOWD) || !ctl(ID_LNET_RESET) || !ctl(ID_LOC_SMOOTH)) {
+    if (!ctl(ID_LNET_LSCU) || !ctl(ID_LNET_RESET)) {
         GT_FAIL("77c W392 LAUNCHER-NETTAB", "%s", "Elemente fehlen");
         return;
     }
@@ -5356,35 +5203,10 @@ __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
         if (lnet_bool_parse(kP[i].in) != kP[i].out)
             _snprintf_s(why, sizeof why, _TRUNCATE, "parse '%s' -> %d", kP[i].in, lnet_bool_parse(kP[i].in));
     }
-    /* b */
-    for (i = 0; i < (int)(sizeof kM / sizeof kM[0]) && !why[0]; i++) {
-        int r = lnet_rbopts_merge(kM[i].base, kM[i].lowd, out, sizeof out);
-        if (r != kM[i].ret || strcmp(out, kM[i].out) != 0)
-            _snprintf_s(why, sizeof why, _TRUNCATE, "merge '%s' lowd=%d -> %d '%s'", kM[i].base, kM[i].lowd, r, out);
-    }
-    if (!why[0]) { /* zu lang: Restoptionen fallen von hinten weg, unmaskiert <= 127, lowd=0 am Ende */
-        char big[400] = "", one[16], *q;
-        size_t raw = 0;
-        for (i = 0; i < 30; i++) {
-            _snprintf_s(one, sizeof one, _TRUNCATE, "%sopt%02d=1", i ? ";" : "", i);
-            strcat_s(big, sizeof big, one);
-        }
-        lnet_rbopts_merge(big, 0, out, sizeof out);
-        for (q = out; *q; q++) {
-            raw += !(q[0] == '\\' && q[1] == ';');
-        }
-        q = strstr(out, "lowd=0");
-        if (raw > LNET_RBOPTS_MAX || raw < LNET_RBOPTS_MAX - 12 || !q || q[6] || strncmp(out, "opt00=1\\;", 9) != 0)
-            _snprintf_s(why, sizeof why, _TRUNCATE, "merge lang: %u Zeichen '%.80s'", (unsigned)raw, out);
-    }
-    if (!why[0] && (!lnet_set_last("a=1;loc_rb_opts=x=1\\;y=2;b=3;loc_rb_opts=z=4\\;w=5;c=1", "loc_rb_opts", out,
-                                   sizeof out) || strcmp(out, "z=4;w=5") != 0 ||
-                    lnet_set_last("a=1;xloc_rb_opts=1", "loc_rb_opts", out, sizeof out)))
-        _snprintf_s(why, sizeof why, _TRUNCATE, "set_last '%s'", out);
-    /* c: Fenster mit Temp-user.cfg ohne Schluessel */
+    /* c: Fenster mit Temp-user.cfg mit den frueheren Rollback-Schluesseln */
     u8_GetTempPath(tmp, sizeof tmp);
     _snprintf_s(cfg, sizeof cfg, _TRUNCATE, "%sw392_gui_user_%lu.cfg", tmp, GetCurrentProcessId());
-    write_file(cfg, "[display]\nwidth=1280\n# fremde Zeile\nlauncher_loc_online=0\n");
+    write_file(cfg, kOldCfg);
     strcpy_s(g_ucfg_test, sizeof g_ucfg_test, cfg);
     strcpy_s(keep, sizeof keep, sb_lang_code());
     sb_lang_set("en");
@@ -5396,114 +5218,19 @@ __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
     g_onl_fix_srv = 0;
     g_onl_fixture = 0;
     g_loc_online = 0;
-    g_loc_rb_on = g_loc_own_pred = g_loc_lowd = 0; /* onl_load muss auf 1 setzen */
-    g_loc_smooth_opp = 0;
     onl_load();
-    lnet_tab_pick(0); /* W629: Netzmodus im Reiter Network */
+    lnet_tab_pick(0);
     show_page(P_LNET);
     pump();
-    if (!why[0] && (g_page != P_LNET || !g_loc_rb_on || !g_loc_own_pred || !g_loc_lowd || g_loc_smooth_opp != 1 ||
-                    !lnet_rb_ui() || !ui_checked(ID_LNET_OWN) || !ui_checked(ID_LNET_LOWD) ||
-                    !IsWindowEnabled(ctl(ID_LNET_OWN)) || !IsWindowEnabled(ctl(ID_LNET_LOWD)) ||
-                    !IsWindowEnabled(ctl(ID_LOC_SMOOTH)) || IsWindowEnabled(ctl(ID_LNET_RESET))))
-        _snprintf_s(why, sizeof why, _TRUNCATE, "Standard: Seite %d rb %d own %d lowd %d smooth %d", g_page, g_loc_rb_on,
-                    g_loc_own_pred, g_loc_lowd, g_loc_smooth_opp);
-    loctab_vis(ID_LNET_RB, 1, "Netzwerk Rollback", why, sizeof why);
-    lnet_tab_pick(3); /* W629: eigene Bewegung, Gegner glaetten, Verzoegerung im Reiter Rollback */
-    pump();
-    loctab_vis(ID_LNET_OWN, 1, "Netzwerk eigene Bewegung", why, sizeof why);
-    loctab_vis(ID_LNET_LOWD, 1, "Netzwerk niedrige Verzoegerung", why, sizeof why);
+    if (!why[0] && (g_page != P_LNET || !lnet_is_default() || IsWindowEnabled(ctl(ID_LNET_RESET))))
+        _snprintf_s(why, sizeof why, _TRUNCATE, "Standard trotz alter Rollback-Schluessel: Seite %d", g_page);
+    loctab_vis(ID_LNET_LSCU, 1, "Netzwerk Lockstep", why, sizeof why);
     loctab_vis(ID_LNET_RESET, 1, "Netzwerk Standard", why, sizeof why);
-    loctab_vis(ID_LOC_SMOOTH, 1, "Netzwerk Gegner glaetten", why, sizeof why);
-    lnet_tab_pick(0);
-    pump();
     loctab_vis(ID_PK_LIST, 0, "Netzwerk ohne Pack-Liste", why, sizeof why);
-    if (!why[0]) { /* Standard-Kette (lowd an: kein loc_rb_opts) */
-        strcpy_s(s, sizeof s, "vr_enable=0");
-        loc_net_set_append(s, sizeof s);
-        if (strcmp(s, "vr_enable=0;loc_rb_input=1;loc_own_predict=1;loc_smooth_opp=1") != 0)
-            _snprintf_s(why, sizeof why, _TRUNCATE, "Kette Standard '%s'", s);
-    }
-    /* d/e: Rollback aus -> gemerkt, Rest grau, Klick auf grauen Schalter aendert nichts */
+    if (!why[0] && (ctl(2778) || ctl(2793) || ctl(2794) || ctl(2795) || ctl(2826)))
+        strcpy_s(why, sizeof why, "Rollback-Elemente (Netzmodus, eigene Bewegung, Verzoegerung, Gegner glaetten) noch da");
+    /* d: Startweg (Trockenlauf): ohne steelnet gesperrt (W400), online, Testpartner */
     if (!why[0]) {
-        on_command(ID_LNET_RB, BN_CLICKED);
-        pump();
-        gt_read(cfg, buf, sizeof buf);
-        if (g_loc_rb_on || lnet_rb_ui() || !strstr(buf, "launcher_loc_rollback=0\n") ||
-            !strstr(buf, "# fremde Zeile\n"))
-            _snprintf_s(why, sizeof why, _TRUNCATE, "Rollback aus nicht gemerkt: %.120s", buf);
-        else if (IsWindowEnabled(ctl(ID_LNET_OWN)) || IsWindowEnabled(ctl(ID_LNET_LOWD)) ||
-                 IsWindowEnabled(ctl(ID_LOC_SMOOTH)) || !IsWindowEnabled(ctl(ID_LNET_RESET)) ||
-                 !IsWindowEnabled(ctl(ID_LNET_RB)))
-            strcpy_s(why, sizeof why, "Rollback aus: Ausgrauen falsch");
-        if (!why[0]) {
-            on_command(ID_LNET_OWN, BN_CLICKED);
-            if (!g_loc_own_pred || !ui_checked(ID_LNET_OWN))
-                strcpy_s(why, sizeof why, "grauer Schalter liess sich umlegen");
-        }
-        if (!why[0]) {
-            g_loc_rb_on = 1;
-            onl_load();
-            onl_sync_ui();
-            if (g_loc_rb_on || lnet_rb_ui() || IsWindowEnabled(ctl(ID_LNET_OWN)))
-                strcpy_s(why, sizeof why, "Rollback aus nach Laden");
-        }
-        if (!why[0]) {
-            s[0] = '\0';
-            loc_net_set_append(s, sizeof s);
-            if (strcmp(s, "loc_rb_input=0;loc_own_predict=1;loc_smooth_opp=1") != 0)
-                _snprintf_s(why, sizeof why, _TRUNCATE, "Kette Rollback aus '%s'", s);
-        }
-        if (!why[0]) { /* wieder an, dann eigene Bewegung + niedrige Verzoegerung aus */
-            on_command(ID_LNET_RB, BN_CLICKED);
-            on_command(ID_LNET_OWN, BN_CLICKED);
-            on_command(ID_LNET_LOWD, BN_CLICKED);
-            gt_read(cfg, buf, sizeof buf);
-            if (!g_loc_rb_on || g_loc_own_pred || g_loc_lowd || !strstr(buf, "launcher_loc_rollback=1\n") ||
-                !strstr(buf, "launcher_loc_own_predict=0\n") || !strstr(buf, "launcher_loc_low_delay=0\n") ||
-                strstr(strstr(buf, "launcher_loc_rollback=") + 1, "launcher_loc_rollback="))
-                _snprintf_s(why, sizeof why, _TRUNCATE, "Schalter gemerkt: %.160s", buf);
-        }
-        if (!why[0]) {
-            g_loc_own_pred = g_loc_lowd = 1;
-            onl_load();
-            onl_sync_ui();
-            if (g_loc_own_pred || g_loc_lowd || ui_checked(ID_LNET_OWN) || ui_checked(ID_LNET_LOWD))
-                strcpy_s(why, sizeof why, "eigene Bewegung/niedrige Verzoegerung nach Laden");
-        }
-        if (!why[0]) { /* ungueltig = an */
-            write_file(cfg, "launcher_loc_rollback=5\nlauncher_loc_own_predict=x\nlauncher_loc_low_delay=\n");
-            onl_load();
-            if (!g_loc_rb_on || !g_loc_own_pred || !g_loc_lowd)
-                strcpy_s(why, sizeof why, "ungueltige Werte nicht als an gelesen");
-        }
-    }
-    /* b2: lowd aus mit vorhandenem loc_rb_opts (W402: user_loc.cfg bzw. Kette) */
-    if (!why[0]) {
-        char lcf2[1200];
-        lgame_cfg_path(cfg, LGAME_LOC, lcf2, sizeof lcf2);
-        write_file(cfg, "loc_rb_opts=k=9\nlauncher_loc_low_delay=0\n"); /* SB-Datei zaehlt fuer LoC nicht */
-        write_file(lcf2, "loc_rb_opts=k=1,2;hot=1\n");
-        onl_load();
-        strcpy_s(s, sizeof s, "vr_enable=0");
-        loc_net_set_append(s, sizeof s);
-        u8_DeleteFile(lcf2);
-        if (strcmp(s, "vr_enable=0;loc_rb_input=1;loc_own_predict=1;loc_smooth_opp=1;loc_rb_opts=k=1,2\\;hot=1\\;lowd=0") != 0)
-            _snprintf_s(why, sizeof why, _TRUNCATE, "Kette lowd aus (user_loc.cfg) '%s'", s);
-        strcpy_s(s, sizeof s, "loc_rb_opts=cool=3\\;lowd=1");
-        loc_net_set_append(s, sizeof s);
-        if (!why[0] && !strstr(s, ";loc_rb_opts=cool=3\\;lowd=0"))
-            _snprintf_s(why, sizeof why, _TRUNCATE, "Kette lowd aus (Kette) '%s'", s);
-    }
-    /* f: Startweg (Trockenlauf) mit Rollback aus, eigene Bewegung aus, lowd aus, Gegner glaetten Fest */
-    if (!why[0]) {
-        write_file(cfg, "# fremde Zeile\n");
-        onl_load();
-        on_command(ID_LNET_OWN, BN_CLICKED);
-        on_command(ID_LNET_LOWD, BN_CLICKED);
-        ComboBox_SetCurSel(ctl(ID_LOC_SMOOTH), 2);
-        on_command(ID_LOC_SMOOTH, CBN_SELCHANGE);
-        on_command(ID_LNET_RB, BN_CLICKED);
         strcpy_s(g_locfix_path, sizeof g_locfix_path, LOC_ISO);
         memset(&g_locfix, 0, sizeof g_locfix);
         g_locfix.kind = LGAME_IMG_LOC;
@@ -5511,23 +5238,24 @@ __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
         ui_settext(ctl(ID_LOC_IMAGE), LOC_ISO);
         loctab_check();
         ui_settext(ctl(ID_LOC_CODE), "");
+        g_loc_last_cmd[0] = '\0';
         on_command(ID_LOC_START, BN_CLICKED);
-        if (!strstr(g_loc_last_cmd, "loc_rb_input=0;loc_own_predict=0;loc_smooth_opp=2;loc_rb_opts=lowd=0") ||
-            strstr(g_loc_last_cmd, "loc_rb_input=1") || !strstr(g_loc_last_cmd, "loc_boot=1"))
-            _snprintf_s(why, sizeof why, _TRUNCATE, "Start lokal '%.240s'", g_loc_last_cmd);
-        if (!why[0]) { /* online: kein festes loc_rb_input=1 mehr */
+        if (g_loc_last_cmd[0])
+            _snprintf_s(why, sizeof why, _TRUNCATE, "Start ohne steelnet '%.240s'", g_loc_last_cmd);
+        if (!why[0]) {
             g_onl_fix_srv = 1;
             g_loc_online = 1;
             onl_sync_ui();
+            g_loc_last_cmd[0] = '\0';
             on_command(ID_LOC_START, BN_CLICKED);
-            if (!strstr(g_loc_last_cmd, "loc_rb_input=0") || strstr(g_loc_last_cmd, "loc_rb_input=1") ||
-                !strstr(g_loc_last_cmd, "loc_transport=udp") || !strstr(g_loc_last_cmd, "loc_own_predict=0"))
+            if (!strstr(g_loc_last_cmd, "loc_transport=udp") || !strstr(g_loc_last_cmd, "loc_boot=1") ||
+                lnet_old_key_in(g_loc_last_cmd))
                 _snprintf_s(why, sizeof why, _TRUNCATE, "Start online '%.240s'", g_loc_last_cmd);
             g_loc_online = 0;
             g_onl_fix_srv = 0;
         }
 #if defined(SB_HAVE_LOCTP) && SB_HAVE_LOCTP
-        if (!why[0]) { /* Testpartner: Nutzer-Spiel mit den Schaltern, Partner ohne */
+        if (!why[0]) { /* Testpartner: beide Seiten ohne Rollback-Schluessel */
             static loctp_cfg_t tc;
             static char ts[4096];
             loctp_link_t lk;
@@ -5537,25 +5265,32 @@ __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
             lk.port_user = 47101;
             if (loctp_cfg_from_ui(&tc, err, sizeof err) != 0) {
                 _snprintf_s(why, sizeof why, _TRUNCATE, "Testpartner-Konfiguration: %s", err);
-            } else if (loctp_build_set(&tc, 1, 0, &lk, "", ts, sizeof ts) != 0 ||
-                       !strstr(ts, ";loc_rb_input=0;loc_own_predict=0;loc_smooth_opp=2;loc_rb_opts=lowd=0")) {
+            } else if (loctp_build_set(&tc, 1, 0, &lk, "", ts, sizeof ts) != 0 || lnet_old_key_in(ts)) {
                 _snprintf_s(why, sizeof why, _TRUNCATE, "Testpartner Nutzer-Spiel '%.240s'", ts);
-            } else if (loctp_build_set(&tc, 0, 0, &lk, "", ts, sizeof ts) != 0 || strstr(ts, "loc_rb_input=0") ||
-                       strstr(ts, "loc_own_predict") || strstr(ts, "loc_rb_opts")) {
+            } else if (loctp_build_set(&tc, 0, 0, &lk, "", ts, sizeof ts) != 0 || lnet_old_key_in(ts)) {
                 _snprintf_s(why, sizeof why, _TRUNCATE, "Testpartner Partner '%.240s'", ts);
             }
         }
 #endif
         g_loc_last_cmd[0] = '\0';
     }
-    /* g: Steel Battalion (Trockenlauf) traegt keinen LoC-Netzschluessel, auch mit Nicht-Standard */
+    /* e: Standard wiederherstellen schreibt keinen frueheren Rollback-Schluessel (alte Zeilen bleiben unberuehrt) */
+    if (!why[0]) {
+        lnet_reset();
+        gt_read(cfg, buf, sizeof buf);
+        if (!strstr(buf, "launcher_loc_rollback=0\n") || strstr(buf, "launcher_loc_rollback=1") ||
+            strstr(buf, "launcher_loc_net_auto=1") || strstr(buf, "launcher_loc_own_predict=1") ||
+            strstr(buf, "launcher_loc_low_delay=1") || strstr(buf, "launcher_loc_smooth_opp=1") || !strstr(buf, "# fremde Zeile\n"))
+            _snprintf_s(why, sizeof why, _TRUNCATE, "Standard schreibt Rollback-Schluessel: %.200s", buf);
+        write_file(cfg, "# fremde Zeile\n");
+        onl_load();
+    }
+    /* g: Steel Battalion (Trockenlauf) traegt keinen LoC-Netzschluessel */
     if (!why[0]) {
         g_game = LGAME_SB;
         loctab_nav_layout();
         g_start_args[0] = '\0';
-        if (do_start_ex(1, 0, "") == 0 &&
-            (strstr(g_start_args, "loc_rb_input") || strstr(g_start_args, "loc_own_predict") ||
-             strstr(g_start_args, "loc_smooth_opp") || strstr(g_start_args, "loc_rb_opts")))
+        if (do_start_ex(1, 0, "") == 0 && lnet_old_key_in(g_start_args))
             _snprintf_s(why, sizeof why, _TRUNCATE, "SB-Start mit LoC-Netz: %.200s", g_start_args);
         /* j: SB-Bereich: Packs-Platz zeigt Packs, keine Netzwerk-Elemente */
         if (!why[0]) {
@@ -5566,16 +5301,15 @@ __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
             if (g_page != P_PACKS || strncmp(nt, LT("gui.page_packs"), strlen(LT("gui.page_packs"))) != 0)
                 _snprintf_s(why, sizeof why, _TRUNCATE, "SB Packs-Platz '%s' Seite %d", nt, g_page);
         }
-        loctab_vis(ID_LNET_RB, 0, "SB Packs ohne Netzwerk-Schalter", why, sizeof why);
+        loctab_vis(ID_LNET_LSCU, 0, "SB Packs ohne Netzwerk-Schalter", why, sizeof why);
         loctab_vis(ID_LNET_RESET, 0, "SB Packs ohne Netzwerk-Knopf", why, sizeof why);
-        loctab_vis(ID_LOC_SMOOTH, 0, "SB Packs ohne Gegner glaetten", why, sizeof why);
         loctab_vis(ID_PK_ADD, 1, "SB Pack hinzufuegen", why, sizeof why);
         g_game = LGAME_LOC;
         loctab_nav_layout();
         show_page(P_LNET);
         pump();
     }
-    /* W420: Host-Regel Clip dumping - Standard an, unabhaengig vom Rollback, gemerkt, an den Start */
+    /* W420: Host-Regel Clip dumping - Standard an, gemerkt, an den Start */
     lnet_tab_pick(4); /* W473: Host-Regeln (W629: Unterseite Match, Karte "Lobbies you host") */
     if (!why[0]) {
         char s4[200] = "vr_enable=0";
@@ -5595,7 +5329,7 @@ __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
                 _snprintf_s(why, sizeof why, _TRUNCATE, "W420 aus: '%s' / %.120s", s4, buf);
         }
     }
-    /* W437: Chat - Standard an, unabhaengig vom Rollback, gemerkt, als loc_chat an den Start */
+    /* W437: Chat - Standard an, gemerkt, als loc_chat an den Start */
     if (!why[0]) {
         char s4[200] = "vr_enable=0";
         lnet_tab_pick(1); /* W629: Chat auf der Unterseite Lobby & chat */
@@ -5617,7 +5351,7 @@ __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
             if (g_loc_chat) _snprintf_s(why, sizeof why, _TRUNCATE, "W437 Chat aus nicht gemerkt");
         }
     }
-    /* W446 STEELNET-CHAT: steelnet-Chat - Standard an, getrennt vom Chat-Schalter, unabhaengig vom Rollback, gemerkt,
+    /* W446 STEELNET-CHAT: steelnet-Chat - Standard an, getrennt vom Chat-Schalter, gemerkt,
      * als loc_snchat an den Start */
     if (!why[0]) {
         char s4[200] = "vr_enable=0";
@@ -5811,7 +5545,7 @@ __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
                      { ID_LNET_LSCALM, "launcher_loc_ls_calm", ";loc_ls_calm=0" },
                      { ID_LNET_LSHOLD, "launcher_loc_stall_hold", ";loc_stall_hold=0" } };
         char s4[400] = "vr_enable=0", kk[80];
-        int tabw = g_lnet_tab, rb0 = g_loc_rb_on, q;
+        int tabw = g_lnet_tab, q;
         lnet_tab_pick(2);
         onl_sync_ui();
         if (!ui_checked(ID_LNET_TAB2) || ui_checked(ID_LNET_TAB0) || ui_checked(ID_LNET_TAB1) || g_lnet_tab != 2)
@@ -5824,7 +5558,6 @@ __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
                         !ui_checked(ID_LNET_LSCALM) || !ui_checked(ID_LNET_LSHOLD) || strstr(s4, "loc_ls_") ||
                         strstr(s4, "loc_stall_hold")))
             _snprintf_s(why, sizeof why, _TRUNCATE, "W577 Standard falsch bzw. Startzeile '%s'", s4);
-        g_loc_rb_on = 0; /* Netzmodus Lockstep: die Schalter bleiben schaltbar */
         onl_sync_ui();
         for (q = 0; q < 3 && !why[0]; q++) {
             on_command(kLs[q].id, BN_CLICKED);
@@ -5835,7 +5568,6 @@ __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
             if (ui_checked(kLs[q].id) || !strstr(buf, kk) || !strstr(s4, kLs[q].set) || lnet_is_default())
                 _snprintf_s(why, sizeof why, _TRUNCATE, "W577 %s aus: '%s' / %.120s", kLs[q].key, s4, buf);
         }
-        g_loc_rb_on = rb0;
         if (!why[0]) { /* neu laden: gemerkt */
             g_loc_ls_cu = g_loc_ls_calm = g_loc_ls_hold = 1;
             onl_load();
@@ -5862,7 +5594,7 @@ __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
      * user.cfg = an, Standard wiederherstellen = an */
     if (!why[0]) {
         char s4[400] = "vr_enable=0";
-        int tabw = g_lnet_tab, rb0 = g_loc_rb_on;
+        int tabw = g_lnet_tab;
         lnet_tab_pick(2);
         onl_sync_ui();
         loctab_vis(ID_LNET_LSIL, 1, "W613 Schalter Instant look", why, sizeof why);
@@ -5870,7 +5602,6 @@ __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
         loc_rule_set_append(s4, sizeof s4);
         if (!why[0] && (!g_loc_ls_il || !ui_checked(ID_LNET_LSIL) || strstr(s4, "loc_ls_instant_look") || !lnet_is_default()))
             _snprintf_s(why, sizeof why, _TRUNCATE, "W613 Standard nicht an bzw. Startzeile '%s'", s4);
-        g_loc_rb_on = 0; /* Netzmodus Lockstep: schaltbar */
         onl_sync_ui();
         if (!why[0]) {
             on_command(ID_LNET_LSIL, BN_CLICKED);
@@ -5881,7 +5612,6 @@ __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
                 !strstr(s4, ";loc_ls_instant_look=0") || lnet_is_default())
                 _snprintf_s(why, sizeof why, _TRUNCATE, "W613 aus: '%s' / %.120s", s4, buf);
         }
-        g_loc_rb_on = rb0;
         if (!why[0]) { /* neu laden: gemerkt */
             g_loc_ls_il = 1;
             onl_load();
@@ -5899,7 +5629,7 @@ __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
         lnet_tab_pick(tabw);
         onl_sync_ui();
     }
-    /* W440 LOC-LOBBY-MODES: Lobby-Modus - Standard Sim, unabhaengig vom Rollback, gemerkt, als loc_play_mode an den
+    /* W440 LOC-LOBBY-MODES: Lobby-Modus - Standard Sim, gemerkt, als loc_play_mode an den
      * Start; ungueltige Werte = Sim; "Standard wiederherstellen" setzt Sim (unten h) */
     if (!why[0]) {
         char s4[200] = "vr_enable=0";
@@ -5953,83 +5683,13 @@ __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
             onl_sync_ui();
         }
     }
-    /* W447 LOC-NET-AUTO: Auswahl Netzmodus Auto (Standard) / Rollback / Lockstep, gemerkt, Kette */
-    lnet_tab_pick(0); /* W473: Netzmodus im Reiter "Network" */
-    if (!why[0]) {
-        char w4[300] = "", s7[1024];
-        write_file(cfg, "# fremde Zeile\n");
-        onl_load();
-        onl_sync_ui();
-        strcpy_s(s7, sizeof s7, "vr_enable=0");
-        loc_net_set_append(s7, sizeof s7);
-        if (!g_loc_net_auto || !g_loc_rb_on || ComboBox_GetCount(ctl(ID_LNET_RB)) != 3 ||
-            ComboBox_GetCurSel(ctl(ID_LNET_RB)) != 0 || strstr(s7, "loc_net_auto") || !lnet_is_default())
-            _snprintf_s(w4, sizeof w4, _TRUNCATE, "Standard Auto: auto %d rb %d sel %d '%s'", g_loc_net_auto, g_loc_rb_on,
-                        ComboBox_GetCurSel(ctl(ID_LNET_RB)), s7);
-        if (!w4[0]) { /* W643: Rollback-Eintrag als experimentell markiert (Zusatz in Klammern, nicht nur "Rollback") */
-            wchar_t it[160] = L"", *want = u8_wdup(LT("gui.lnet_nm_rb"));
-            if (SendMessageW(ctl(ID_LNET_RB), CB_GETLBTEXTLEN, 1, 0) < (LRESULT)(sizeof it / sizeof it[0]))
-                SendMessageW(ctl(ID_LNET_RB), CB_GETLBTEXT, 1, (LPARAM)it);
-            if (!want || wcscmp(it, want) != 0 || !wcschr(it, L'(') || !LT("gui.lnet_rb_tag")[0]) /* W658: Kopf der Karte Rollback */
-                _snprintf_s(w4, sizeof w4, _TRUNCATE, "W643 Rollback nicht als experimentell markiert: '%ls'", it);
-            free(want);
-        }
-        if (!w4[0]) { /* Rollback manuell */
-            ComboBox_SetCurSel(ctl(ID_LNET_RB), 1);
-            on_command(ID_LNET_RB, CBN_SELCHANGE);
-            gt_read(cfg, buf, sizeof buf);
-            s7[0] = '\0';
-            loc_net_set_append(s7, sizeof s7);
-            if (g_loc_net_auto || !g_loc_rb_on || !strstr(buf, "launcher_loc_net_auto=0\n") ||
-                !strstr(buf, "launcher_loc_rollback=1\n") || !strstr(buf, "# fremde Zeile\n") ||
-                strcmp(s7, "loc_rb_input=1;loc_own_predict=1;loc_smooth_opp=1;loc_net_auto=0") != 0 || lnet_is_default() ||
-                !IsWindowEnabled(ctl(ID_LNET_OWN)) || !IsWindowEnabled(ctl(ID_LNET_RESET)))
-                _snprintf_s(w4, sizeof w4, _TRUNCATE, "Rollback manuell: '%s' / %.120s", s7, buf);
-        }
-        if (!w4[0]) { /* Laden: Rollback bleibt */
-            g_loc_net_auto = 1;
-            onl_load();
-            onl_sync_ui();
-            if (g_loc_net_auto || ComboBox_GetCurSel(ctl(ID_LNET_RB)) != 1)
-                strcpy_s(w4, sizeof w4, "Rollback manuell nach Laden");
-        }
-        if (!w4[0]) { /* Lockstep: loc_rb_input=0, abhaengige Schalter grau, kein loc_net_auto in der Kette */
-            ComboBox_SetCurSel(ctl(ID_LNET_RB), 2);
-            on_command(ID_LNET_RB, CBN_SELCHANGE);
-            gt_read(cfg, buf, sizeof buf);
-            s7[0] = '\0';
-            loc_net_set_append(s7, sizeof s7);
-            if (g_loc_rb_on || lnet_rb_ui() || !strstr(buf, "launcher_loc_rollback=0\n") ||
-                strcmp(s7, "loc_rb_input=0;loc_own_predict=1;loc_smooth_opp=1") != 0 || IsWindowEnabled(ctl(ID_LNET_OWN)))
-                _snprintf_s(w4, sizeof w4, _TRUNCATE, "Lockstep: '%s' / %.120s", s7, buf);
-        }
-        if (!w4[0]) { /* zurueck auf Auto */
-            ComboBox_SetCurSel(ctl(ID_LNET_RB), 0);
-            on_command(ID_LNET_RB, CBN_SELCHANGE);
-            gt_read(cfg, buf, sizeof buf);
-            s7[0] = '\0';
-            loc_net_set_append(s7, sizeof s7);
-            if (!g_loc_rb_on || !g_loc_net_auto || !strstr(buf, "launcher_loc_net_auto=1\n") ||
-                !strstr(buf, "launcher_loc_rollback=1\n") || strstr(s7, "loc_net_auto") || !lnet_is_default())
-                _snprintf_s(w4, sizeof w4, _TRUNCATE, "Auto: '%s' / %.120s", s7, buf);
-        }
-        if (!w4[0] && (strcmp(LT("gui.lnet_nm_auto"), "Auto (recommended)") != 0 || strcmp(LT("gui.lnet_nm_ls"), "Lockstep") != 0)) /* W473: nur der Wert */
-            _snprintf_s(w4, sizeof w4, _TRUNCATE, "Texte '%s'", LT("gui.lnet_nm_auto"));
-        if (!w4[0])
-            GT_OK("77d W447 LOC-NET-AUTO network mode Auto (default) / Rollback / Lockstep: saved, read back, chain "
-                  "(Auto = nothing extra, Rollback = loc_net_auto=0, Lockstep = loc_rb_input=0), dependent switches greyed in Lockstep");
-        else
-            GT_FAIL("77d W447 LOC-NET-AUTO", "%s", w4);
-    }
     /* h: Standard wiederherstellen */
     if (!why[0]) {
         on_command(ID_LNET_RESET, BN_CLICKED);
         gt_read(cfg, buf, sizeof buf);
-        if (!lnet_is_default() || !lnet_rb_ui() || !ui_checked(ID_LNET_OWN) || !ui_checked(ID_LNET_LOWD) ||
-            ComboBox_GetCurSel(ctl(ID_LOC_SMOOTH)) != 1 || IsWindowEnabled(ctl(ID_LNET_RESET)) ||
-            !IsWindowEnabled(ctl(ID_LNET_OWN)) || !strstr(buf, "launcher_loc_rollback=1\n") ||
-            !strstr(buf, "launcher_loc_own_predict=1\n") || !strstr(buf, "launcher_loc_low_delay=1\n") ||
-            !strstr(buf, "launcher_loc_smooth_opp=1\n") || !strstr(buf, "# fremde Zeile\n") ||
+        if (!lnet_is_default() || IsWindowEnabled(ctl(ID_LNET_RESET)) || !strstr(buf, "# fremde Zeile\n") ||
+            strstr(buf, "launcher_loc_rollback") || strstr(buf, "launcher_loc_own_predict") || /* W887: nie geschrieben */
+            strstr(buf, "launcher_loc_low_delay") || strstr(buf, "launcher_loc_smooth_opp") || strstr(buf, "launcher_loc_net_auto") ||
             g_loc_arcade || ComboBox_GetCurSel(ctl(ID_LNET_MODE)) != 0 || !strstr(buf, "launcher_loc_play_mode=0\n")) /* W440 */
             _snprintf_s(why, sizeof why, _TRUNCATE, "Standard wiederherstellen: %.160s", buf);
     }
@@ -6039,8 +5699,8 @@ __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
         sb_lang_set("de");
         ui_apply_language();
         ui_gettext(ctl(ID_NAV0 + P_LNET), nt, sizeof nt); /* W572: eigene Seite Multiplayer */
-        ui_gettext(ctl(ID_LNET_RB), tt, sizeof tt);
-        if (strncmp(nt, "Multiplayer", 11) != 0 || strcmp(tt, "Auto (empfohlen)") != 0) /* W397; W447: Netzmodus; W473: nur der Wert */
+        ui_gettext(ctl(ID_LNET_LSCU), tt, sizeof tt);
+        if (strncmp(nt, "Multiplayer", 11) != 0 || !tt[0] || strcmp(tt, LT("gui.lnet_lscu")) != 0) /* W397; W887: Lockstep-Schalter */
             _snprintf_s(why, sizeof why, _TRUNCATE, "de '%s' / '%s'", nt, tt);
         /* W397: im Launcher "Account" statt "Pilot" (Piloten sind Spielobjekte), DE und EN;
          * W418: Name "steelnet account" / "steelnet-Konto" (Nutzerentscheid) */
@@ -6062,8 +5722,6 @@ __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
     g_ucfg_test[0] = '\0';
     g_onl_fix_srv = -1;
     g_loc_online = on0;
-    g_loc_smooth_opp = 1; /* echte Werte liest onl_load */
-    g_loc_rb_on = g_loc_own_pred = g_loc_lowd = 1;
     g_loc = loc0;
     g_locfix_path[0] = '\0';
     g_loc_checked = 0;
@@ -6077,9 +5735,9 @@ __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail)
     sb_lang_set(keep);
     ui_apply_language();
     if (!why[0]) {
-        GT_OK("77c W392 LAUNCHER-NETTAB Network page (defaults on, missing/invalid = on, saved + read, greyed without "
-              "rollback, loc_rb_input/loc_own_predict/loc_smooth_opp/loc_rb_opts lowd=0 merge in every LoC start incl. "
-              "online (internal: test partner user game only), never in SB start, restore defaults, relabel, SB keeps Packs)");
+        GT_OK("77c W392 LAUNCHER-NETTAB Network page (W887 lockstep only: no rollback controls, old rollback keys in user.cfg "
+              "ignored and never written, no rollback key in any LoC start incl. online/test partner or SB start; host rule, "
+              "chat, lobby mode, lockstep switches saved + read, restore defaults, relabel, SB keeps Packs)");
     } else {
         GT_FAIL("77c W392 LAUNCHER-NETTAB", "%s", why);
     }
@@ -6150,8 +5808,8 @@ __declspec(noinline) void locwide_gui_selftest(int *pass, int *fail)
     int g0 = g_game, i, n, li;
     lgame_state_t loc0 = g_loc, rd;
     HWND c = ctl(ID_LOC_WIDE);
-    if (!c || !ctl(ID_LOC_WIDE_XI)) {
-        GT_FAIL("74 W326 LOC-WIDE", "%s", "ID_LOC_WIDE/ID_LOC_WIDE_XI fehlt");
+    if (!c) {
+        GT_FAIL("74 W326 LOC-WIDE", "%s", "ID_LOC_WIDE fehlt");
         return;
     }
     u8_GetTempPath(tmp, sizeof tmp);
@@ -6174,14 +5832,14 @@ __declspec(noinline) void locwide_gui_selftest(int *pass, int *fail)
     }
     /* 2: Eintraege = angebotene Modi, Texte EN/DE, Wahl bleibt beim Sprachwechsel */
     n = ComboBox_GetCount(c);
-    if (!why[0] && (n != lgame_wide_count() || n != (LOC_WIDE_720P ? 3 : 2))) {
-        _snprintf_s(why, sizeof why, _TRUNCATE, "%d Eintraege (erwartet %d)", n, LOC_WIDE_720P ? 3 : 2);
+    if (!why[0] && (n != lgame_wide_count() || n != 2)) {
+        _snprintf_s(why, sizeof why, _TRUNCATE, "%d Eintraege (erwartet 2)", n);
     }
     ComboBox_SetCurSel(c, 1);
     on_command(ID_LOC_WIDE, CBN_SELCHANGE);
     for (li = 0; li < 2 && !why[0]; li++) {
-        static const char *const kWant[2][3] = { { "4:3 (Original)", "16:9 (game mode)", "720p (16:9)" },
-                                                 { "4:3 (Original)", "16:9 (Spielmodus)", "720p (16:9)" } };
+        static const char *const kWant[2][2] = { { "4:3 (Original)", "16:9 (game mode)" },
+                                                 { "4:3 (Original)", "16:9 (Spielmodus)" } };
         sb_lang_set(li ? "de" : "en");
         ui_apply_language();
         for (i = 0; i < n && !why[0]; i++) {
@@ -6235,9 +5893,9 @@ __declspec(noinline) void locwide_gui_selftest(int *pass, int *fail)
             }
         }
     }
-    /* 4: ungueltige Werte -> 0 (auch 2, wenn 720p nicht angeboten wird) */
+    /* 4: ungueltige Werte -> 0 (auch 2 = 720p, nicht angeboten) */
     {
-        static const char *const kBad[] = { "7", "-1", "abc", "", "3", LOC_WIDE_720P ? "99" : "2" };
+        static const char *const kBad[] = { "7", "-1", "abc", "", "3", "2" };
         for (i = 0; i < (int)(sizeof kBad / sizeof kBad[0]) && !why[0]; i++) {
             char body[200];
             _snprintf_s(body, sizeof body, _TRUNCATE,
@@ -6250,10 +5908,8 @@ __declspec(noinline) void locwide_gui_selftest(int *pass, int *fail)
                 _snprintf_s(why, sizeof why, _TRUNCATE, "ungueltig '%s' -> %d", kBad[i], g_loc.loc_widescreen);
             }
         }
-        if (!why[0] && (lgame_wide_clamp(1) != 1 || lgame_wide_clamp(2) != (LOC_WIDE_720P ? 2 : 0) ||
-                        lgame_wide_experimental(0) || lgame_wide_experimental(1) || /* W414: 16:9 nicht experimentell */
-                        lgame_wide_experimental(2) != LOC_WIDE_720P)) {
-            strcpy_s(why, sizeof why, "lgame_wide_clamp/experimental");
+        if (!why[0] && (lgame_wide_clamp(1) != 1 || lgame_wide_clamp(2) != 0)) {
+            strcpy_s(why, sizeof why, "lgame_wide_clamp");
         }
     }
     /* 5: Sichtbarkeit (W632: nur LoC > Display, Teil Display; vorher LoC > Erweitert), Kolben mit Tooltip, keine
@@ -6264,17 +5920,7 @@ __declspec(noinline) void locwide_gui_selftest(int *pass, int *fail)
         disp_tab_open(0);
         pump();
         loctab_vis(ID_LOC_WIDE, 1, "Bildformat (LoC Display)", why, sizeof why);
-        /* W414: Kolben nur mit experimentellem Bildformat in der Auswahl (720p), 16:9 ist nicht experimentell */
-        loctab_vis(ID_LOC_WIDE_XI, LOC_WIDE_720P ? 1 : 0, "Kolben Bildformat (LoC Display)", why, sizeof why);
         xicon_gt_noplaque("LoC Display 16:9", why, sizeof why);
-        if (!why[0] && LOC_WIDE_720P) {
-            char tt[800];
-            GetWindowTextA(ctl(ID_LOC_WIDE_XI), tt, sizeof tt); /* zugaenglicher Name (ASCII-Teil reicht) */
-            xtip_text(ID_LOC_WIDE_XI, t, sizeof t);
-            if (!strstr(t, LT("gui.exp_tip")) || !strstr(t, LT("gui.exp_tip_locwide")) || !tt[0]) {
-                _snprintf_s(why, sizeof why, _TRUNCATE, "Kolben-Tooltip '%.80s'", t);
-            }
-        }
         if (!why[0]) {
             lay_gt_page_check(why, sizeof why, "LoC W326");
         }
@@ -6309,7 +5955,6 @@ __declspec(noinline) void locwide_gui_selftest(int *pass, int *fail)
         show_page(P_DISPLAY);
         pump();
         loctab_vis(ID_LOC_WIDE, 0, "Bildformat im SB-Bereich", why, sizeof why);
-        loctab_vis(ID_LOC_WIDE_XI, 0, "Kolben Bildformat im SB-Bereich", why, sizeof why);
     }
     /* aufraeumen (nur die Temp-Datei wurde geschrieben) */
     u8_DeleteFile(cfg);
@@ -6326,7 +5971,7 @@ __declspec(noinline) void locwide_gui_selftest(int *pass, int *fail)
     if (!why[0]) {
         _snprintf_s(t, sizeof t, _TRUNCATE,
                     "74 W326 LOC-WIDE (Bildformat %d Eintraege EN/DE, Rundweg ueber user_loc.cfg (W402), W414: fehlt = 16:9, "
-                    "ungueltig = 4:3, 16:9 ohne Kolben/Experimental-Hinweis, nur LoC > Erweitert, keine Ueberlappung)", n);
+                    "ungueltig = 4:3, 16:9 ohne Experimental-Hinweis, nur LoC > Erweitert, keine Ueberlappung)", n);
         GT_OK(t);
     } else {
         GT_FAIL("74 W326 LOC-WIDE", "%s", why);
@@ -7622,7 +7267,7 @@ __declspec(noinline) void loc169_gui_selftest(int *pass, int *fail)
         edge_ui_set(2, 8, 100);
         ui_apply_rules();
         m169 = g_orig_mask;
-        if (ui_visible_on(ui_find(ID_XEXP_DISP), P_DISPLAY) || ui_visible_on(ui_find(ID_LOC_WIDE_XI), P_DISPLAY) != LOC_WIDE_720P)
+        if (ui_visible_on(ui_find(ID_XEXP_DISP), P_DISPLAY))
             strcpy_s(why, sizeof why, "f: Kolben an Breitbild/Bildformat bei LoC 16:9");
         g_loc.loc_widescreen = LGAME_WIDE_43;
         ui_apply_rules();
@@ -7942,9 +7587,11 @@ void locl_gui_selftest(int *pass, int *fail)
     launcher_settings_t s;
     loc_sumrow_t r[LOC_SUM_N];
     int k, li, id0 = g_lay.id, sz0 = g_lay.size, shot0 = g_o.shot;
-    int af0 = g_acc_fixture, as0 = g_acc_fix_srv;
+    int af0 = g_acc_fixture, as0 = g_acc_fix_srv, on0 = g_loc_online, fs0 = g_onl_fix_srv;
     g_acc_fixture = 1; /* W328: Online-Zeile wie vor dem Konto (Dienst gilt als nicht eingerichtet, auch mit SB_STEELNET_API) */
     g_acc_fix_srv = 0;
+    g_onl_fix_srv = 1; /* Stufe steelnet gewaehlt (W400-Sperre offen), Kontodienst nicht eingerichtet -> "kommt spaeter" */
+    g_loc_online = 1;
     u8_GetTempPath(tmp, sizeof tmp);
     _snprintf_s(cfg, sizeof cfg, _TRUNCATE, "%sw293_gui_user.cfg", tmp);
     {
@@ -8153,6 +7800,8 @@ void locl_gui_selftest(int *pass, int *fail)
     show_page(P_PLAY);
     g_acc_fixture = af0;
     g_acc_fix_srv = as0;
+    g_loc_online = on0;
+    g_onl_fix_srv = fs0;
     if (!why[0]) {
         GT_OK("70 W293 LOC-LAYOUT (LoC-Bereitschaft Spiel/Grafik/Anzeige/Steuerung/Online mit Change, Band unten ohne "
               "Einmal-Start, Erweitert bei LoC mit Disc/Ordner + gemeinsamen Teilen ohne SB-Teile, Start grau, EN/DE, "
@@ -8464,6 +8113,36 @@ __declspec(noinline) void hub_gui_selftest(int *pass, int *fail)
                             lb.nlive != 0))
                 strcpy_s(why, sizeof why, "W485: kaputte Live-Gruppe darf die Liste nicht kippen");
         }
+        if (!why[0]) { /* W846 KAMP-K51/K42: "bot_slots" nur Live-Matches, streng 0..5, gekappt auf freie Plaetze */
+            static const char kBs[] =
+                "{\"ok\":true,\"lobbies\":[{\"host\":\"S\",\"players\":1,\"max_players\":4,\"bot_slots\":[1,2]}],"
+                "\"more\":0,\"live\":[{\"host\":\"A\",\"kind\":\"match\",\"players\":2,\"max_players\":10,"
+                "\"state\":\"open\",\"bot_slots\":[1,3]},{\"host\":\"B\",\"kind\":\"match\",\"players\":8,"
+                "\"max_players\":10,\"state\":\"open\",\"bot_slots\":[2,3]},{\"host\":\"C\",\"kind\":\"chat\","
+                "\"players\":1,\"max_players\":10,\"state\":\"open\",\"bot_slots\":[1,1]},{\"host\":\"D\","
+                "\"kind\":\"match\",\"players\":1,\"max_players\":10,\"state\":\"started\",\"bot_slots\":[1,1]},"
+                "{\"host\":\"E\",\"kind\":\"match\",\"players\":1,\"max_players\":10,\"state\":\"open\","
+                "\"bot_slots\":[6,1]},{\"host\":\"F\",\"kind\":\"match\",\"players\":1,\"max_players\":10,"
+                "\"state\":\"open\",\"bot_slots\":[1,2,3]}],\"live_more\":0}";
+            static const char *const kBad[] = { "[1]", "[-1,2]", "[1,\"2\"]", "[1.5,2]", "[true,1]", "{}", "3", "[1,2" };
+            int j;
+            memset(&lb, 0, sizeof lb);
+            if (lacc_lobbies_parse(kBs, &lb) != 0 || lb.n != 1 || lb.l[0].bot_side[0] || lb.l[0].bot_side[1] ||
+                lb.nlive != 6 || lb.lv[0].bot_side[0] != 1 || lb.lv[0].bot_side[1] != 3 || lb.lv[1].bot_side[0] != 1 ||
+                lb.lv[1].bot_side[1] != 1 || lb.lv[2].bot_side[0] || lb.lv[3].bot_side[1] || lb.lv[4].bot_side[0] ||
+                lb.lv[4].bot_side[1] || lb.lv[5].bot_side[0] || lb.lv[5].bot_side[1])
+                _snprintf_s(why, sizeof why, _TRUNCATE, "W846 bot_slots: n %d nlive %d A %d/%d B %d/%d", lb.n, lb.nlive,
+                            lb.lv[0].bot_side[0], lb.lv[0].bot_side[1], lb.lv[1].bot_side[0], lb.lv[1].bot_side[1]);
+            for (j = 0; j < (int)(sizeof kBad / sizeof kBad[0]) && !why[0]; j++) {
+                char body[300];
+                _snprintf_s(body, sizeof body, _TRUNCATE,
+                            "{\"lobbies\":[],\"more\":0,\"live\":[{\"host\":\"A\",\"kind\":\"match\",\"players\":1,"
+                            "\"max_players\":10,\"state\":\"open\",\"bot_slots\":%s}]}", kBad[j]);
+                memset(&lb, 0, sizeof lb);
+                if (lacc_lobbies_parse(body, &lb) != 0 || lb.nlive != 1 || lb.lv[0].bot_side[0] || lb.lv[0].bot_side[1])
+                    _snprintf_s(why, sizeof why, _TRUNCATE, "W846 bot_slots kaputt %d angenommen", j);
+            }
+        }
     }
     /* 6: Seite mit 0/1/6 Lobbys (und ohne Liste/Fehler) ohne Ueberlappung in Layout A Normal/Gross */
     for (k = 0; k < 9 && !why[0]; k++) {
@@ -8623,7 +8302,7 @@ static void mp_gt_texts(const char *tag, char *why, size_t cap)
 
 __declspec(noinline) void mppolish_gui_selftest(int *pass, int *fail)
 {
-    static const int kTab0[] = { ID_LNET_RB, ID_LNET_NETREP }; /* W629: Rollback-Teile im eigenen Reiter (Fall 74o) */
+    static const int kTab0[] = { ID_LNET_LSCU, ID_LNET_NETREP }; /* W629/W887: Network = Lockstep + Online & Lobby */
     static const int kTab1[] = { ID_LNET_CHAT, ID_LNET_SNCHAT, /* W629: Lobby-Modus/Clip auf Match */
                                  ID_LNET_MSN,  ID_LNET_MLOBBY, ID_LNET_PRIV }; /* Team-Schalter ohne Team-Reiter verborgen (24.11.) */
     static const char kUser[] =
@@ -8677,8 +8356,7 @@ __declspec(noinline) void mppolish_gui_selftest(int *pass, int *fail)
     for (i = 0; i < (int)(sizeof kTab1 / sizeof kTab1[0]); i++) loctab_vis(kTab1[i], 1, "Reiter Lobby & chat", why, sizeof why);
     loctab_vis(ID_LNET_RESET, 1, "Reiter Lobby & chat: Standard", why, sizeof why);
     /* 2: Werte aus beiden Dateien in der Oberflaeche */
-    if (!why[0] && (ComboBox_GetCurSel(ctl(ID_LNET_RB)) != 1 || ui_checked(ID_LNET_OWN) || ui_checked(ID_LNET_LOWD) ||
-                    ComboBox_GetCurSel(ctl(ID_LOC_SMOOTH)) != 2 || ui_checked(ID_LNET_CLIP) || !ui_checked(ID_LNET_CHAT) ||
+    if (!why[0] && (ui_checked(ID_LNET_CLIP) || !ui_checked(ID_LNET_CHAT) ||
                     !ui_checked(ID_LNET_SNCHAT) || ComboBox_GetCurSel(ctl(ID_LNET_MODE)) != 1 || !ui_checked(ID_LNET_MSN) ||
                     ui_checked(ID_LNET_MLOBBY) || ui_checked(ID_LNET_MTEAM) || !IsWindowEnabled(ctl(ID_LNET_MSN)) ||
                     !IsWindowEnabled(ctl(ID_LNET_MLOBBY)) || IsWindowEnabled(ctl(ID_LNET_MTEAM)) || lnet_is_default()))
@@ -8686,11 +8364,10 @@ __declspec(noinline) void mppolish_gui_selftest(int *pass, int *fail)
     /* 3: Rundweg - jede Einstellung hin und zurueck, beide Dateien danach byte-gleich (Schluessel, Werte, Reihenfolge,
      * fremde Zeilen); Team-Schalter grau (Team-Reiter im Spiel noch nicht da) -> Klick aendert nichts */
     if (!why[0]) {
-        static const int kTg[] = { ID_LNET_OWN, ID_LNET_LOWD, ID_LNET_CLIP, ID_LNET_CHAT, ID_LNET_SNCHAT,
-                                   ID_LNET_MSN, ID_LNET_MLOBBY, ID_LNET_MTEAM };
+        static const int kTg[] = { ID_LNET_CLIP, ID_LNET_CHAT, ID_LNET_SNCHAT, ID_LNET_MSN, ID_LNET_MLOBBY, ID_LNET_MTEAM };
         static const struct {
             int id, other, back;
-        } kCb[] = { { ID_LNET_RB, 0, 1 }, { ID_LOC_SMOOTH, 1, 2 }, { ID_LNET_MODE, 0, 1 } };
+        } kCb[] = { { ID_LNET_MODE, 0, 1 } };
         for (i = 0; i < (int)(sizeof kTg / sizeof kTg[0]); i++) {
             on_command(kTg[i], BN_CLICKED);
             on_command(kTg[i], BN_CLICKED);
@@ -8716,7 +8393,6 @@ __declspec(noinline) void mppolish_gui_selftest(int *pass, int *fail)
     if (!why[0]) { /* nie im --set (der Client liest user_loc.cfg selbst) */
         s[0] = '\0';
         loc_rule_set_append(s, sizeof s);
-        loc_net_set_append(s, sizeof s);
         if (strstr(s, "mission")) _snprintf_s(why, sizeof why, _TRUNCATE, "Chat im Spiel im --set: '%s'", s);
         if (!why[0] && strstr(s, "net_warn")) _snprintf_s(why, sizeof why, _TRUNCATE, "W726 Netz-Hinweis im --set: '%s'", s);
     }
@@ -8837,8 +8513,6 @@ __declspec(noinline) void mppolish_gui_selftest(int *pass, int *fail)
                 pump();
                 mp_gt_combo(ID_LNET_KIND, NULL, tag, why, sizeof why);
                 mp_gt_combo(ID_LOC_VIS, NULL, tag, why, sizeof why);
-                mp_gt_combo(ID_LNET_RB, "gui.lnet_rb", tag, why, sizeof why);
-                mp_gt_combo(ID_LOC_SMOOTH, "gui.lnet_smooth", tag, why, sizeof why);
                 mp_gt_combo(ID_LNET_MODE, "gui.lnet_mode", tag, why, sizeof why);
                 mp_gt_texts(tag, why, sizeof why);
             }
@@ -8950,8 +8624,7 @@ __declspec(noinline) void mppolish_gui_selftest(int *pass, int *fail)
     g_onl_fix_srv = -1;
     g_loc_online = on0;
     g_loc_lan = lan0;
-    g_loc_smooth_opp = 1; /* Standard (echte Werte liest onl_load beim naechsten Start) */
-    g_loc_rb_on = g_loc_own_pred = g_loc_lowd = g_loc_net_auto = g_loc_clip = g_loc_chat = g_loc_snchat = 1;
+    g_loc_clip = g_loc_chat = g_loc_snchat = 1; /* Standard (echte Werte liest onl_load beim naechsten Start) */
     g_loc_arcade = 0;
     g_loc_msn = 0;
     g_loc_mlobby = g_loc_mteam = 1;

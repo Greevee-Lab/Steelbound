@@ -138,5 +138,4 @@ void sb_gpudiag_upload(unsigned bytes)
 {
     if (bytes >= SB_GPD_BIG_UPLOAD) sb_gpd_upload_at(&s_g, bytes, gpd_now());
 }
-int sb_gpudiag_pattern(double *since_ms, double *max_ms) { return sb_gpd_pattern(&s_g, gpd_now(), since_ms, max_ms); }
 int sb_gpudiag_format(int lost, char *o, int cap) { return sb_gpd_format(&s_g, gpd_now(), lost, o, cap); }

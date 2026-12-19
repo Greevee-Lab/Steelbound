@@ -63,8 +63,6 @@ static void lw_probe_once(const u8 *buf)
     }
 }
 
-uint32_t loc_wsel_miss_count(void) { return (uint32_t)s_miss; }
-
 void loc_wsel_init(void)
 {
     s_diag = g_cfg.loc_wsel_diag;

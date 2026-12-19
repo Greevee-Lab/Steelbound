@@ -17,7 +17,6 @@
 #include "loc_dodge.h"
 #include "hcfg.h"
 #include "hlog.h"
-#include "loc_rollback.h"
 
 #include <windows.h>
 #include <stdint.h>
@@ -80,7 +79,6 @@ static void ld_frame(void)
     unsigned char s4, s5;
     u32 f94;
     float en, enmax, x = 0.f, z = 0.f, yaw = 0.f;
-    if (loc_rb_resim()) return;
     s_frame++;
     __try {
         pl = *(volatile const u32 *)(uintptr_t)LD_PLAYER;

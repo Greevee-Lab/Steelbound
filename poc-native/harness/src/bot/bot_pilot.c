@@ -538,7 +538,7 @@ void bot_eject_wreck(bot_ctx *c, bot_cmd *out)
         s->eject_until = (int)c->tick + (delay < 1 ? 1 : delay);
         if (delay >= 100) s->ctr.eject_kia++; /* zu spaet: das Spiel sperrt den Ausstieg (KIA) */
     }
-    if (c->tick >= s->eject_until && c->tick < s->eject_until + 4) { /* 4 Ticks halten (ein Tick reicht, Rollback-sicher) */
+    if (c->tick >= s->eject_until && c->tick < s->eject_until + 4) { /* 4 Ticks halten (ein Tick reicht, auch bei Stau) */
         if (!bot_cmd_button(&s->last_cmd, BOT_BTN_EJECT)) s->ctr.eject_wreck++;
         bot_cmd_set_button(out, BOT_BTN_EJECT, 1);
     }

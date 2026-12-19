@@ -8,7 +8,7 @@
 
 int loc_botui_avail(void)
 {
-    return g_cfg.loc_boot && (loc_bot_syslink() || loc_rule_syslink());
+    return g_cfg.loc_boot && (loc_bot_session() || loc_rule_botnet());
 }
 
 int loc_botui_status(void)
@@ -16,12 +16,12 @@ int loc_botui_status(void)
     lbr_roster r;
     int role = LBR_ROLE_OFFLINE, mis;
     if (!g_cfg.loc_boot) return LBU_NOLOC;
-    if (!loc_bot_syslink()) return loc_rule_syslink() ? LBU_NOCORE : LBU_NOSYSLINK; /* W689: Grund nennen */
     mis = loc_rule_bots_get(&r, NULL, &role);
-    if (role == LBR_ROLE_JOIN) return LBU_JOIN;
-    if (mis) return LBU_MISSION;
-    return LBU_EDIT;
+    /* W689: Grund nennen; W836: Kampagne nur Anzeige; W864: Regel rein (loc_botui_rule), Kampagne auch ohne Auffuellen */
+    return loc_botui_rule(loc_bot_session(), loc_rule_botnet(), role, mis, loc_rule_bots_kind(), loc_rule_bots_fill());
 }
+
+const char *loc_botui_tag_key(void) { return loc_botui_tag_key_for(loc_rule_bots_kind()); }
 
 const char *loc_botui_status_key(int st)
 {
@@ -30,15 +30,9 @@ const char *loc_botui_status_key(int st)
     case LBU_JOIN: return "ovl.bt_st_join";
     case LBU_MISSION: return "ovl.bt_st_mission";
     case LBU_NOCORE: return "ovl.bt_st_nocore";
+    case LBU_CAMP: return "ovl.bt_st_camp";
     default: return "ovl.bt_st_nosl";
     }
-}
-
-int loc_botui_view_side(int side)
-{
-    int flip = 0, br = 0;
-    if (!loc_rule_bots_view(&flip, &br)) flip = br = 0;
-    return loc_rule_bots_view_side(side, flip, br);
 }
 
 void loc_botui_view(int *flip, int *br)

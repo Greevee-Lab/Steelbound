@@ -36,21 +36,28 @@
 #include "loc_pad.h"
 #include "loc_audio.h"
 #include "loc_sync.h"
-#include "loc_rollback.h" /* W325 */
+#include "loc_lshook.h" /* W887: Lockstep-Haken (frueher Rollback-Anbindung) */
 #include "loc_lsarb_game.h" /* LOC-LOCKSTEP-ARBITER */
 #include "loc_rulenet.h" /* W420 LOC-CLIPDUMP */
 #include "loc_solo.h" /* W555 SOLO-MODE */
 #include "loc_bot.h" /* W662 BOT-SOLO */
 #include "loc_botlobby.h" /* W710 BOT-LOBBYLIST */
+#include "loc_items.h" /* W924 CAMP-ITEM-DROPS */
+#include "loc_trade.h" /* W935 CAMP-TRADE-REJECT */
 #include "loc_chatnet.h" /* W437 LOC-CHAT */
 #include "loc_camp.h" /* W492 CAMP-E2E: Reinforcements-Schutz */
 #include "loc_ray.h" /* W724 LOC-GUARDPAGE: Kollisionsstrahl */
 #include "loc_vis.h" /* W740 LOC-RASTER-GUARD: Leser der Sichtkarte */
 #include "loc_wsel.h" /* W752 LOC-CRASH-67C55: Waffenwahl der Ausruestung */
+#include "loc_wpreset.h" /* W873 LOADOUT-DEFAULTS: Waffensaetze neuer Piloten */
+#include "loc_gnd.h" /* W854 ISSUE-252: Einsink-Wirkung 0x14640 */
+#include "loc_netmenu.h" /* W860 ISSUE-260: CONNECTION TYPE nur mit passendem Netzweg */
 #include "sb_tex.h" /* W297: Texttextur nach Lock neu hochladen */
 #include "loc_render.h" /* W297: Textebene */
 #include "d3d11_render.h" /* W342: sb_render_im_vdata (SetVertexData2s/4s) */
 #include "sb_mstone.h" /* W713 PROTON-DIAG: Meilenstein input (virtuelles Pad) */
+#include "sb_sha256.h" /* W885 LOC-XBE-CLEAN: Patchstellen per Pruefsumme statt Originalbytes */
+#include "loc_menuinfo.h" /* W885: Vergabe-Tabellen der Kampagnenkarte aus dem Spiel */
 
 #include <stdio.h>
 #include <string.h>
@@ -147,7 +154,7 @@ void loc_boot_select(void)
         hlog_close();
         ExitProcess(8);
     }
-    loc_mem_config(g_cfg.loc_mem_reclaim, (uint32_t)g_cfg.loc_mem_quar, loc_mem_clock); /* W493 LOC-MEMLEAK */
+    loc_mem_config(1, (uint32_t)g_cfg.loc_mem_quar, loc_mem_clock); /* W493 LOC-MEMLEAK (0 nur im Selbsttest) */
     HLOG_I("LOCBOOT: Profil %s aktiv, Spielstaende getrennt: hdd_root=%s (save_check/save_lock/SB-Replay aus)",
            sb_profile_name(), g_cfg.hdd_root);
 }
@@ -485,11 +492,41 @@ static void loc_patch_bytes(u32 va, const uint8_t *expect, const uint8_t *data, 
     HLOG_I("LOCBYTES %s @0x%X len=%u", name, va, len);
 }
 
-/* W277: Stub mit Bytevergleich (Adresse ohne Generator-Eintrag). */
-static unsigned s_nextra; /* W277: Stubs/Patches ohne Generator-Eintrag */
-static void loc_patch_checked(u32 va, const uint8_t *expect, u32 len, void *handler, const char *name)
+/* W860 ISSUE-260: CONNECTION TYPE (FUN_000EDA90) aus eigener Tabelle ohne die ausgeblendete Zeile bauen (loc_netmenu.h).
+ * Die Tabelle liest FUN_000E2870 nur beim Aufbau (kopiert die Ids), sie bleibt trotzdem fest im Modul. */
+static uint16_t s_lnm_tab[2 * LNM_ROWS];
+static volatile LONG s_lnm_mode; /* LNM_* nach dem Patch */
+int loc_netmenu_mode(void) { return (int)s_lnm_mode; }
+static void loc_netmenu_install(void)
 {
-    if (memcmp((const void *)(uintptr_t)va, expect, len) != 0) {
+    int mode = lnm_mode(g_cfg.loc_menu_net_filter, g_cfg.loc_boot, g_cfg.loc_live, g_cfg.loc_lan, g_cfg.loc_solo_start);
+    int n;
+    uint8_t d[7];
+    if (mode == LNM_ALL) {
+        HLOG_I("LOCNETMENU: CONNECTION TYPE unveraendert (Filter %d, live %d, lan %d, solo %d)", g_cfg.loc_menu_net_filter,
+               g_cfg.loc_live, g_cfg.loc_lan, g_cfg.loc_solo_start);
+        return;
+    }
+    if (memcmp((const void *)(uintptr_t)LNM_TAB_VA, k_lnm_tab_orig, sizeof k_lnm_tab_orig) != 0) {
+        HLOG_E("LOCNETMENU: Tabelle 0x%X weicht ab - ABBRUCH (exit 7)", LNM_TAB_VA);
+        hlog_close();
+        ExitProcess(7);
+    }
+    n = lnm_build(mode, k_lnm_tab_orig, s_lnm_tab);
+    lnm_patch_bytes(n, (uint32_t)(uintptr_t)s_lnm_tab, d);
+    loc_patch_bytes(LNM_PATCH_VA, k_lnm_orig, d, 7, mode == LNM_ONLINE ? "CONNECTION TYPE ohne System Link (0xEDACA, W860)"
+                                                                       : "CONNECTION TYPE ohne Xbox Live (0xEDACA, W860)");
+    InterlockedExchange(&s_lnm_mode, mode);
+    HLOG_I("LOCNETMENU: CONNECTION TYPE mit %d Zeilen (%s ausgeblendet)", n, mode == LNM_ONLINE ? "System Link Play" : "Xbox Live");
+}
+
+/* W277: Stub mit Bytevergleich (Adresse ohne Generator-Eintrag).
+ * W885 LOC-XBE-CLEAN: verglichen wird die SHA-256 der len Originalbytes ab va (sha = 64 Hex), damit keine Spielbytes
+ * im Quelltext stehen; Abweichung (andere XBE-Fassung) wie bisher Abbruch. */
+static unsigned s_nextra; /* W277: Stubs/Patches ohne Generator-Eintrag */
+static void loc_patch_checked(u32 va, u32 len, const char *sha, void *handler, const char *name)
+{
+    if (!sb_sha256_eq_hex((const void *)(uintptr_t)va, len, sha)) {
         HLOG_E("LOCBYTES %s @0x%X: Byte-Mismatch - ABBRUCH (exit 7)", name, va);
         hlog_close();
         ExitProcess(7);
@@ -961,58 +998,59 @@ static void loc_xdk_internals(void)
     static const uint8_t k_gdt_exp[6] = { 0x55, 0x8B, 0xEC, 0x51, 0x51, 0xA1 };
     static const uint8_t k_ret[1] = { 0xC3 };
     loc_patch_bytes(0x12EBE2u, k_gdt_exp, k_ret, 1, "XAPI-KernelInitGdt(ret)");
+    /* W885 LOC-XBE-CLEAN: erwartete Originalbytes der Patchstellen nur als Laenge + SHA-256 (loc_patch_checked) */
     { /* W277: IDirectSound_Release @0x1A0ACA (mov eax,[esp+4]; lea ecx,[eax-8]; ...) */
-        static const uint8_t k_dsrel[8] = { 0x8B, 0x44, 0x24, 0x04, 0x8D, 0x48, 0xF8, 0xF7 };
-        loc_patch_checked(0x1A0ACAu, k_dsrel, 8, (void *)ls_IDirectSound_Release, "IDirectSound_Release");
+        loc_patch_checked(0x1A0ACAu, 8, "a32e29175dd1e804c9319490c7721d9acf503de397b46553f7318db7349ec092",
+                          (void *)ls_IDirectSound_Release, "IDirectSound_Release");
     }
     { /* W277: Bodenmaterial-Abfrage 0xB6919 (28 Bytes bis 0xB6935, siehe loc_ground_check) */
-        static const uint8_t k_ground[28] = { 0x0F, 0xBF, 0x8E, 0x40, 0x07, 0x00, 0x00, 0x8B, 0x15, 0xAC, 0x70, 0x2F,
-                                              0x00, 0x8D, 0x0C, 0x49, 0xC1, 0xE1, 0x05, 0x66, 0x81, 0x7C, 0x11, 0x02,
-                                              0x58, 0x04, 0x74, 0x24 };
-        loc_patch_checked(0xB6919u, k_ground, 28, (void *)loc_ground_check, "Bodenmaterial-Index(0x7FFF)");
+        loc_patch_checked(0xB6919u, 28, "c20563efbf336b935c27781331a57fc59ef9b2dc01dbaee6376f0a9e620acb5b",
+                          (void *)loc_ground_check, "Bodenmaterial-Index(0x7FFF)");
     }
     { /* W724: Kollisionsstrahl 0x94B90, Ausblenden des ignorierten Objekts (24 Bytes bis 0x94CB7, loc_ray.c) */
-        static const uint8_t k_rayign[24] = { 0x8B, 0x0D, 0xAC, 0x70, 0x2F, 0x00, 0x66, 0x8B, 0x6C, 0x08, 0x08, 0x2B,
-                                              0xF3, 0x89, 0x44, 0x24, 0x48, 0x66, 0xC7, 0x44, 0x08, 0x08, 0xFF, 0xFF };
-        loc_patch_checked(LOC_RAY_IGN_SITE, k_rayign, 24, (void *)loc_ray_ign_guard, "Strahl-Ignorierindex(0x94B90)");
+        loc_patch_checked(LOC_RAY_IGN_SITE, 24, "3912ecca43a76321f37cf400885b1ac03b89164fc1ecc81841fd0b317cf360a1",
+                          (void *)loc_ray_ign_guard, "Strahl-Ignorierindex(0x94B90)");
     }
     { /* W740: Leser der Sichtkarte (256x256-Tabelle [0x300D70]), Zelle ausserhalb der Tabelle nicht lesen (loc_vis.c) */
-        static const uint8_t k_vis0[15] = { 0xA1, 0x70, 0x0D, 0x30, 0x00, 0x03, 0xD7, 0x80, 0xBC, 0x90, 0x00, 0x02, 0x02,
-                                            0x00, 0x00 };
-        static const uint8_t k_vis1[16] = { 0x8B, 0x15, 0x70, 0x0D, 0x30, 0x00, 0x03, 0xC7, 0x80, 0xBC, 0x82, 0x01, 0x02,
-                                            0x02, 0x00, 0x00 };
-        static const uint8_t k_vis2[16] = { 0x8B, 0x15, 0x70, 0x0D, 0x30, 0x00, 0x03, 0xC7, 0x80, 0xBC, 0x82, 0x02, 0x02,
-                                            0x02, 0x00, 0x00 };
-        static const uint8_t k_vis3[16] = { 0x8B, 0x15, 0x70, 0x0D, 0x30, 0x00, 0x03, 0xC7, 0x80, 0xBC, 0x82, 0x03, 0x02,
-                                            0x02, 0x00, 0x00 };
         loc_vis_init();
         if (g_cfg.loc_vis_guard) { /* 0 = Originalcode (nur Labor/Gegenprobe) */
-            loc_patch_checked(LOC_VIS_SITE0, k_vis0, 15, (void *)loc_vis_guard0, "Sichtkarte Byte 0 (0x46840)");
-            loc_patch_checked(LOC_VIS_SITE1, k_vis1, 16, (void *)loc_vis_guard1, "Sichtkarte Byte 1 (0x46A00)");
-            loc_patch_checked(LOC_VIS_SITE2, k_vis2, 16, (void *)loc_vis_guard2, "Sichtkarte Byte 2 (0x3CEA0)");
-            loc_patch_checked(LOC_VIS_SITE3, k_vis3, 16, (void *)loc_vis_guard3, "Sichtkarte Byte 3 (0x3D050)");
+            loc_patch_checked(LOC_VIS_SITE0, 15, "8a6c891dec45adca0f7a1e9c30c761bd38871701f00006bce21216caba4b1f1e",
+                              (void *)loc_vis_guard0, "Sichtkarte Byte 0 (0x46840)");
+            loc_patch_checked(LOC_VIS_SITE1, 16, "647909ea6cf2761dc793035dfeec104e4515b9d3f369ce347d1d2e0c77b2ffc2",
+                              (void *)loc_vis_guard1, "Sichtkarte Byte 1 (0x46A00)");
+            loc_patch_checked(LOC_VIS_SITE2, 16, "da6b416a768694349800a98301177dac0ee9e1ebffb6a46a775ff662c30ff39b",
+                              (void *)loc_vis_guard2, "Sichtkarte Byte 2 (0x3CEA0)");
+            loc_patch_checked(LOC_VIS_SITE3, 16, "043578880ba49d45a7e619fcbe8e2cb08908baa886b791b2790c91150898178d",
+                              (void *)loc_vis_guard3, "Sichtkarte Byte 3 (0x3D050)");
         }
         if (g_cfg.loc_vis_diag) { /* DIAG: Eintritt FUN_00048F40 (Render-Thread), Aufruf FUN_00045AC0 (Spiel-Thread) */
-            static const uint8_t k_frame[7] = { 0x33, 0xC0, 0xA3, 0xF4, 0x6F, 0x30, 0x00 };
-            static const uint8_t k_tick[5] = { 0xE8, 0xAB, 0x68, 0x01, 0x00 };
-            loc_patch_checked(LOC_VIS_FRAME_SITE, k_frame, 7, (void *)loc_vis_frame_hook, "Sichtkarte DIAG Bild (0x48F40)");
-            loc_patch_checked(LOC_VIS_TICK_SITE, k_tick, 5, (void *)loc_vis_tick_hook, "Sichtkarte DIAG Tick (0x2F210)");
+            loc_patch_checked(LOC_VIS_FRAME_SITE, 7, "684865688f64aaba85caffca0f54637991cd4f401a2275df7ea5da313bbfb42a",
+                              (void *)loc_vis_frame_hook, "Sichtkarte DIAG Bild (0x48F40)");
+            loc_patch_checked(LOC_VIS_TICK_SITE, 5, "08b1c50911f22d43d3985f9b1b5511875e20ff42fe38b95c91a87d1a87d59b0b",
+                              (void *)loc_vis_tick_hook, "Sichtkarte DIAG Tick (0x2F210)");
         }
     }
     { /* W752: Waffenwahl der Ausruestung FUN_00067B70, Suche der Slot-Waffe nur in der 20-Byte-Liste (loc_wsel.c) */
-        static const uint8_t k_wsel[27] = { 0x8A, 0x44, 0x24, 0x12, 0x33, 0xFF, 0x3C, 0xFF, 0x74, 0x39, 0x8A, 0x54, 0x24,
-                                            0x20, 0x3A, 0xD0, 0x74, 0x09, 0x8A, 0x4C, 0x3C, 0x21, 0x47, 0x3A, 0xC8, 0x75,
-                                            0xF7 };
-        static const uint8_t k_winit[5] = { 0xE8, 0xCC, 0xEA, 0xFF, 0xFF }; /* call 0x67860 */
         loc_wsel_init();
         if (g_cfg.loc_wsel_guard) /* 0 = Originalcode (nur Labor/Gegenprobe) */
-            loc_patch_checked(LOC_WSEL_SITE, k_wsel, 27, (void *)loc_wsel_guard, "Waffenwahl-Suche (0x67B70)");
-        if (g_cfg.loc_wsel_diag)
-            loc_patch_checked(LOC_WSEL_INIT_SITE, k_winit, 5, (void *)loc_wsel_init_hook, "Ausruestung DIAG (0x68D8F)");
+            loc_patch_checked(LOC_WSEL_SITE, 27, "9d839fab9f004caf194dd05ef1f051a8f618f400f2580c90342d5e1844ed7fdf",
+                              (void *)loc_wsel_guard, "Waffenwahl-Suche (0x67B70)");
+        if (g_cfg.loc_wsel_diag) /* call 0x67860 */
+            loc_patch_checked(LOC_WSEL_INIT_SITE, 5, "f00468bde9c28d2f5097c0a9387dde7eebae4238661628476612de1001321530",
+                              (void *)loc_wsel_init_hook, "Ausruestung DIAG (0x68D8F)");
+    }
+    { /* W873 (#263, Prototyp): Standard-Waffensaetze TYPE A/B/C fuer neue Piloten (loc_wpreset.c), Standard aus */
+        static const uint8_t k_wpre[5] = { 0xE8, 0xBF, 0x95, 0x01, 0x00 }; /* call 0x127890 in FUN_0010E290 */
+        if (loc_wpreset_init())
+            locu_patch(LOC_WPRESET_SITE, k_wpre, 5, 0xE8, loc_wpreset_hook(), "W873 Waffensaetze neuer Pilot (FUN_0010E290)");
+    }
+    { /* W854: Einsink-Wirkung FUN_00014640, Bodenpolygon des Spielers nur in der Objekttabelle pruefen (loc_gnd.c) */
+        if (loc_gnd_init()) /* Schutz oder DIAG; loc_gnd_guard=0 ohne DIAG = Originalcode (nur Labor/Gegenprobe) */
+            loc_patch_checked(LOC_GND_SITE, 24, LOC_GND_SITE_SHA, (void *)loc_gnd_guard, "Einsink-Bodenpolygon (0x14640)");
     }
     { /* W277: D3DSurface_LockRect @0x188750 (Wrapper, ruft Lock2DSurface 0x18B940) */
-        static const uint8_t k_slock[8] = { 0x8B, 0x44, 0x24, 0x10, 0x8B, 0x4C, 0x24, 0x0C };
-        loc_patch_checked(0x188750u, k_slock, 8, (void *)ls_D3DSurface_LockRect, "D3DSurface_LockRect(diag)");
+        loc_patch_checked(0x188750u, 8, "3f6ea177e27bebab004470416f4c86f46e6e3e3d8a975be206afd679f3d51307",
+                          (void *)ls_D3DSurface_LockRect, "D3DSurface_LockRect(diag)");
     }
 }
 
@@ -1169,17 +1207,15 @@ void loc_boot_install(void)
     LOC_STUB(D3DDevice_SetRenderState_MultiSampleRenderTargetMode);
     LOC_STUB(D3DDevice_SetRenderState_MultiSampleAntiAlias);
     LOC_STUB(XSetProcessQuantumLength);
-    if (g_cfg.loc_vdata_s) { /* W342 LOC-DISPLAY: UI-Grundformen (Standard 1) */
-        LOC_STUB(D3DDevice_SetVertexData2s);
-        LOC_STUB(D3DDevice_SetVertexData4s);
-    }
+    LOC_STUB(D3DDevice_SetVertexData2s); /* W342 LOC-DISPLAY: UI-Grundformen */
+    LOC_STUB(D3DDevice_SetVertexData4s);
     loc_audio_install(); /* W298: XACT-HLE ueberschreibt die stummen Audio-Stubs (loc_audio.c) */
     if (loc_net_install()) { /* W286: System-Link-Netz-HLE (loc_net.c) + Menue-Gamepad (loc_pad.c) */
         loc_pad_install();
         loc_sync_install(); /* W297: Lockstep-Zustandshash (loc_sync=1) */
         loc_pace_install(); /* W320: Missionstakt (loc_pace_diag/loc_fields, Standard aus) */
-        loc_rb_install(); /* W325: Rollback-Spike (loc_rb_spike, Standard aus) */
-        loc_lsarb_install(); /* LOC-LOCKSTEP-ARBITER: Pufferregler im Lockstep (nach loc_rb_install) */
+        loc_ls_install(); /* W887: Lockstep-Haken (Feld-Warten, Entnahme/Bots, eigener Rahmen, Regelung) */
+        loc_lsarb_install(); /* LOC-LOCKSTEP-ARBITER: Pufferregler im Lockstep (nach loc_ls_install) */
         loc_commteam_install(); /* W760 (#239): COMM/Live-Cam nur im eigenen Team */
         loc_hostmig_install(); /* W540 HOSTMIG-MEM: Host-Wechsel im Spielspeicher (nur online, Experimental) */
         loc_solo_install(); /* W555 SOLO-MODE (#144): System Link allein (nur offline, loc_solo_start) */
@@ -1190,15 +1226,25 @@ void loc_boot_install(void)
         LOC_STUB(WSAStartup);
     }
     loc_xdk_internals();
+    /* W885 LOC-XBE-CLEAN: Vergabe-Tabellen der Kampagnenkarte (Menue-Widget) aus dem frisch geladenen Abbild kopieren,
+     * Pruefung per SHA-256; nie im Quelltext. Weicht der Block ab, zeigt die Karte nur die Basisfelder. */
+    if (lmi_tabs_set((const uint8_t *)(uintptr_t)LMI_TAB_VA, LMI_TAB_LEN))
+        HLOG_I("LOCMENU: Vergabe-Tabellen der Kampagnenkarte aus dem Spiel (0x%X, %u Byte)", LMI_TAB_VA, LMI_TAB_LEN);
+    else
+        HLOG_W("LOCMENU: Vergabe-Tabellen @0x%X weichen ab - Kampagnenkarte nur mit Basisfeldern", LMI_TAB_VA);
     loc_render_sblook_apply(); /* W459: SB look (Experimental, Standard aus) */
     loc_unlock_install(); /* W408: alle VTs/Missionen/Items frei (immer, nur LoC) */
+    loc_items_install(); /* W924 CAMP-ITEM-DROPS (#269): Item-Drop-Wurf/Gutschrift protokollieren, TEST loc_test_item_drop */
+    loc_trade_install(); /* W935 CAMP-TRADE-REJECT: abgelehnter Handel (Status 1) ohne Sitzungsende */
     if (g_cfg.loc_hatch_lights) { /* W495 HATCH-LIGHTS (#102) */
         static const uint8_t k_lights[5] = { 0xE8, 0x0D, 0x98, 0xFF, 0xFF }; /* call 0x75200 */
         locu_patch(0x7B9EEu, k_lights, 5, 0xE8, (void *)loc_hatch_draw, "Cockpit-Lichtgruppe (FUN_00075200, W495)");
     }
+    loc_netmenu_install(); /* W860 ISSUE-260: CONNECTION TYPE ohne System Link (online) bzw. Xbox Live (LAN) */
     if (g_cfg.loc_live) { /* W492: Reinforcements-Auswahl mit leerer Maske (nur Xbox-Live-Kampagne) */
-        static const uint8_t k_reinf[5] = { 0x33, 0xC0, 0x66, 0x8B, 0x03 }; /* xor eax,eax; mov ax,[ebx] */
-        loc_patch_checked(0x118E50u, k_reinf, 5, (void *)loc_reinf_guard, "Reinforcements-Auswahl (0x118E50, Live)");
+        /* xor eax,eax; mov ax,[ebx] */
+        loc_patch_checked(0x118E50u, 5, "91c703733cbfc175e6dd6c6a42e7687b88d546297a0e3127579d1c04699f905f",
+                          (void *)loc_reinf_guard, "Reinforcements-Auswahl (0x118E50, Live)");
     }
     if (g_cfg.loc_live && g_cfg.loc_camp && g_cfg.loc_camp_faction_swap) {
         /* W515 FACTIONSWAP (#110): HQ-Menue der Kampagne (FUN_000EF6B0, Zustand 0): fuer einen Piloten mit Seite
@@ -1215,13 +1261,19 @@ void loc_boot_install(void)
     if (g_cfg.loc_live && !g_cfg.loc_camp_min_side) {
         g_cfg.loc_camp_min_side = LOC_CAMP_BETA_MIN_SIDE; /* Nutzer 25.11.: Beta 0.6.0 - 1 Pilot je Seite reicht (Schluessel 0 = Original) */
     }
-    if (g_cfg.loc_live && g_cfg.loc_camp_min_side > 0) {
-        /* W492 TEST: BEGIN verlangt im Original je Seite min = Kampagne ? 3 : 1 (FUN_000FC4B0 @0xFC538:
-         * mov esi,eax; neg esi; sbb esi,esi; and esi,2; push 1; inc esi) -> mov esi,N; push 1; 5x nop */
+    if (g_cfg.loc_live) {
+        /* W492 -> W851 KAMP-LOBBY: BEGIN verlangt im Original je Seite min = Kampagne ? 3 : 1 (FUN_000FC4B0 @0xFC538, eax =
+         * FUN_000DE2F0() = Kampagne: mov esi,eax; neg esi; sbb esi,esi; and esi,2; push 1; inc esi). Jetzt bestimmt
+         * loc_solo_begin_min die Zahl (Regel lsolo_begin_min: Auffuellen der Lobby -> dessen Mindestzahl, Bots zaehlen mit;
+         * sonst loc_camp_min_side bzw. Original): push eax; call loc_solo_begin_min; pop ecx; mov esi,eax; push 1; nop.
+         * ecx/edx sind danach frei (es folgt call FUN_000F3DF0), edi/ebx erhaelt die C-Funktion. */
         static const uint8_t k_min[12] = { 0x8B, 0xF0, 0xF7, 0xDE, 0x1B, 0xF6, 0x83, 0xE6, 0x02, 0x6A, 0x01, 0x46 };
-        uint8_t d[12] = { 0xBE, 0, 0, 0, 0, 0x6A, 0x01, 0x90, 0x90, 0x90, 0x90, 0x90 };
-        d[1] = (uint8_t)g_cfg.loc_camp_min_side;
-        loc_patch_bytes(0xFC538u, k_min, d, 12, "TEST BEGIN-Mindestzahl je Seite (0xFC538, loc_camp_min_side)");
+        uint8_t d[12] = { 0x50, 0xE8, 0, 0, 0, 0, 0x59, 0x8B, 0xF0, 0x6A, 0x01, 0x90 };
+        int32_t rel = (int32_t)((uintptr_t)loc_solo_begin_min - (uintptr_t)(0xFC539u + 5u));
+        memcpy(d + 2, &rel, 4);
+        loc_patch_bytes(0xFC538u, k_min, d, 12, "BEGIN-Mindestzahl je Seite (0xFC538, loc_solo_begin_min, W851)");
+    }
+    if (g_cfg.loc_live && g_cfg.loc_camp_min_side > 0) {
         { /* FUN_00052BA0 (Lobby-Zustaende 0x49..0x4C, Kampagnenzweig [G+4]==0): eigene + andere Seite <= 2 -> Zustand
            * 0x51 "session was canceled" (cmp eax,2 @0x52BC9). TEST: Schwelle min(Original, 2*N-1) */
             static const uint8_t k_tot[3] = { 0x83, 0xF8, 0x02 };
@@ -1236,8 +1288,8 @@ void loc_boot_install(void)
             loc_patch_bytes(0x2C18Du, k_1v1, d_1v1, 4, "TEST Einsatzende 1 gegen 1 aus (0x2C18F, loc_camp_min_side=1)");
         }
         { /* DIAG Missionsende (mov eax,[0x3068E0]) */
-            static const uint8_t k_end[5] = { 0xA1, 0xE0, 0x68, 0x30, 0x00 };
-            loc_patch_checked(0x29C60u, k_end, 5, (void *)loc_end_hook, "TEST DIAG Missionsende (0x29C60)");
+            loc_patch_checked(0x29C60u, 5, "54837f6b43c5680682774b299146a9feace7185911cf9b4af81d64f207577ab2",
+                              (void *)loc_end_hook, "TEST DIAG Missionsende (0x29C60)");
         }
         HLOG_W("LOCCAMP: loc_camp_min_side=%d - BEGIN ab %d Pilot(en) je Seite (Original Kampagne 3, Beta-Standard 1)",
                g_cfg.loc_camp_min_side, g_cfg.loc_camp_min_side);
@@ -1286,7 +1338,7 @@ void loc_boot_tick(int waited_s)
         loc_net_tick(waited_s); /* W286 */
         loc_audio_tick(waited_s); /* W298 */
         loc_sync_tick(waited_s); /* W297 */
-        loc_rb_tick(waited_s); /* W325 */
+        loc_ls_tick(waited_s); /* W887: LOCHITCH-SUM */
         loc_mem_tick(); /* W493: abgelaufene Quarantaene freigeben */
         if (waited_s % 30 == 0) {
             loc_mem_stats();

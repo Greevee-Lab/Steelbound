@@ -204,7 +204,7 @@ static u32 __stdcall hook_DSa_BufSetAllParams(u32 v, u32 p, u32 apply)
         q[3] = q[0]; /* Groesse statt Position z */
         dsapi_vals("AllParameters(size,vel,cone,min,max,mode,distf,rollf,dopf)", v, dsa_ret(), q + 3, 16);
     }
-    if (g_cfg.audio_3d && v && p)
+    if (v && p)
         audio_3d_voice_allparams(v, p);
     return hook_DSa_A4(v);
 }
@@ -213,7 +213,7 @@ static u32 __stdcall hook_DSa_BufSetPosition3D(u32 v, u32 x, u32 y, u32 z,
 {
     SFXD(v, "SetPosition", x, y, z);
     (void)apply;
-    if (g_cfg.audio_3d && v)
+    if (v)
         audio_3d_voice_pos(v, x, y, z);
     return hook_DSa_A4(v);
 }
@@ -221,14 +221,14 @@ static u32 __stdcall hook_DSa_BufSetPosition3D(u32 v, u32 x, u32 y, u32 z,
 static u32 __stdcall hook_DSa_StrSetMaxDist(u32 v, u32 f, u32 apply)
 {
     (void)apply;
-    if (g_cfg.audio_3d && v)
+    if (v)
         audio_3d_voice_dist(v, 1, f);
     return hook_DSa_A4(v);
 }
 static u32 __stdcall hook_DSa_StrSetMinDist(u32 v, u32 f, u32 apply)
 {
     (void)apply;
-    if (g_cfg.audio_3d && v)
+    if (v)
         audio_3d_voice_dist(v, 0, f);
     return hook_DSa_A4(v);
 }
@@ -250,8 +250,7 @@ static u32 __stdcall hook_DSa_DSSetPosition(u32 o, u32 x, u32 y, u32 z, u32 appl
         }
     }
     (void)apply;
-    if (g_cfg.audio_3d)
-        audio_3d_listener_pos(x, y, z);
+    audio_3d_listener_pos(x, y, z);
     return hook_DSa_A4(o);
 }
 static u32 __stdcall hook_DSa_DSSetOrientation(u32 o, u32 fx, u32 fy, u32 fz,
@@ -259,15 +258,13 @@ static u32 __stdcall hook_DSa_DSSetOrientation(u32 o, u32 fx, u32 fy, u32 fz,
                                                u32 apply)
 {
     (void)apply;
-    if (g_cfg.audio_3d)
-        audio_3d_listener_orient(fx, fy, fz, tx, ty, tz);
+    audio_3d_listener_orient(fx, fy, fz, tx, ty, tz);
     return hook_DSa_A4(o);
 }
 static u32 __stdcall hook_DSa_DSSetRolloff(u32 o, u32 f, u32 apply)
 {
     (void)apply;
-    if (g_cfg.audio_3d)
-        audio_3d_rolloff(f);
+    audio_3d_rolloff(f);
     return hook_DSa_A4(o);
 }
 static u32 __stdcall hook_DSa_BufSetEG(u32 v, u32 p)

@@ -63,7 +63,7 @@ static void rq_dump_ps(unsigned ps)
     __try {
         unsigned base = ps & ~1u;
         unsigned pdef = *(unsigned *)(uintptr_t)(base + 8u);
-        if (pdef >= 0x10000u && pdef < SB_HOST_LIM()) { /* W315 host_hi_addr */
+        if (pdef >= 0x10000u && pdef < SB_HOST_LIM()) { /* W315 LAA */
             const unsigned *d = (const unsigned *)(uintptr_t)pdef;
             unsigned r;
             for (r = 0; r < 60u; r += 12u) {

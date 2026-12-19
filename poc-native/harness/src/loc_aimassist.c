@@ -1,7 +1,7 @@
 /* loc_aimassist.c - W442 LOC-AIMASSIST: Zielhilfe (aim_assist 1/2, Standard 0) in Line of Contact (siehe loc_aimassist.h).
  *
  * Stelle wie W236 in SB und W441 (Gang-Automatik): im eigenen SBC-Block nach der Abbildung (Legacy/Profil/Pad), bevor
- * das Spiel daraus den Eingabesatz bildet, den Lockstep bzw. die Rollback-Eingabeschicht an alle Mitspieler verteilt.
+ * das Spiel daraus den Eingabesatz bildet, den Lockstep an alle Mitspieler verteilt.
  * Gelesen wird nur der von loc_aim.c je Live-Tick veroeffentlichte eigene Zustand (Simulation + ausstehende eigene
  * Saetze); geschrieben nur die eigenen Sichthebel im Block. Beim Neurechnen bedient rb_xin die Abfrage aus der
  * Aufzeichnung (Hook laeuft nicht) - ein Schritt je Spieltick, wie W441.
@@ -63,7 +63,7 @@ static int laa_gate_ok(void)
         int sst = sbc_wire_status();
         if (sst == SBC_WIRE_USB_OK || sst == SBC_WIRE_FIXTURE) return 0;
     }
-    if ((g_cfg.overlay && sb_ovl_open()) || (loc_chat_typing() && !g_cfg.chat_kbd_only)) return 0; /* W558: Chat pausiert nur die Tastatur */
+    if (g_cfg.overlay && sb_ovl_open()) return 0; /* W558: Chat pausiert nur die Tastatur */
     return 1;
 }
 

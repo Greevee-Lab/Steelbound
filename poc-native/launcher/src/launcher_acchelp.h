@@ -38,6 +38,8 @@ typedef struct {
     lacc_lobbies_t lob;   /* lobbies */
     lacc_probe_t probe;   /* info */
     lnrq_res_t nrq;       /* W757: netrep (Versand der Berichts-Warteschlange) */
+    lcp_res_t camp;       /* W839: camp-pilot (eigene Kampagnendaten) bzw. camp-carry (Uebertrag-Auswahl) */
+    ltr_res_t trade;      /* W850: camp-trade (Handelsbrett) bzw. camp-trade-offer/-withdraw/-accept */
     /* Schluesseldatei nach dem Auftrag (alle Auftraege mit dir): nur oeffentliche Felder, key immer 0 */
     int filled;           /* 1 = vom Hilfsprogramm geschrieben (0 = kein Ergebnis, z. B. Hilfsprogramm fehlt) */
     int st_load;          /* wie lacc_store_load: 1 Konto, 0 keins, -1 unlesbar (Auftraege ohne dir: 0) */
@@ -71,6 +73,8 @@ typedef struct {
  * delete lobbies info camp ping load recovery-show game-auth (die letzten drei: lokal, ohne Netz - der Launcher selbst
  * hat seit W537 kein DPAPI mehr). a/b/c je nach Auftrag (z. B. login: a = Login, b = Passwort; create: a = Name,
  * c = Gamertag; gtcheck: a = Name, c = Vorschlagsbasis; camp: k = Test-Kampagne). dir = Ordner der Schluesseldatei.
+ * W839: camp-pilot (eigene Kampagnendaten, Ergebnis res.camp) und camp-carry (k = Round, b = Auswahl "t:s,t:s",
+ * c = "none" fuer die ausdruecklich bestaetigte leere Auswahl; leeres b ohne "none" wird abgelehnt).
  *
  * lach_run: startet sb_account.exe (Ordner des Launchers) unsichtbar (CREATE_NO_WINDOW). Blockiert (Hintergrund-
  * Thread). cancel (darf NULL sein): != 0 -> Abbruch-Ereignis, nach 5 s Nachfrist nur dieses Kind (eigener Handle)

@@ -206,15 +206,6 @@ static void rs_apply_ds(int rhw)
      * nach der Insel); NV2A testet und schreibt dann keine Tiefe. Bisher galt fuer jeden 3D-Draw der Tiefentest ->
      * die Ebene verschwand hinter der Insel. Nur LoC (SB unveraendert, Golden bitgleich). */
     if (!rhw && g_sba_loc && !m3d_zenable) { rhw = 1; }
-    if (!g_cfg.rs_stencil) { /* exakt alter Pfad */
-        sb_ctx_enter();
-        ID3D11DeviceContext_OMSetDepthStencilState(g_ctx,
-                                                  rhw ? g_im_ds_off
-                                                      : g_im_ds_on,
-                                                  0);
-        sb_ctx_leave();
-        return;
-    }
     sten = rs_st_enable ? 1u : 0u;
     dwr = rs_dmask ? 1u : 0u;
     if (g_rtt_dummy && rs_cmask == 0u) {
@@ -225,8 +216,8 @@ static void rs_apply_ds(int rhw)
     rmask = rs_st_rmask & 0xFFu; wmask = rs_st_wmask & 0xFFu;
     ref = rs_st_ref & 0xFFu;
     /* FIX(FX-ORIG,W90): DEPTH_FUNC (NV 0x354, GL-Enum; Spiel: LEQUAL 0x203,
-     * ALWAYS 0x207). 0x201 LESS = alter fester Wert. */
-    { unsigned zf = g_cfg.fx_zfunc ? (fx_nv(0x354u, 0x201u) & 0xFFFFu) : 0x201u;
+     * ALWAYS 0x207); 0x201 LESS als Rueckfall. */
+    { unsigned zf = fx_nv(0x354u, 0x201u) & 0xFFFFu;
       if (zf < 0x200u || zf > 0x207u) { zf = 0x201u; }
       rs_zf_cur = zf; }
     /* Key: rhw + dwr + sten + ops/func/masken (ref separat, OM-Parameter). */
@@ -374,7 +365,7 @@ void sb_render_blend(unsigned state, unsigned value)
     }
     rs_blend_cmask = effmask; /* W33 */
     tbq = TB_BEGIN(); /* DIAG(TICK-PERF,W125) */
-    if (g_cfg.blend_obj_cache) {
+    {
         /* W253 DRAW-OPT: eigene Objekt-Tabelle je Blend-Beschreibung statt
          * CreateBlendState je Wechsel (die Laufzeit liefert fuer gleiche
          * Beschreibungen ohnehin dasselbe Objekt; hier ohne Geraete-Aufruf).
@@ -393,11 +384,6 @@ void sb_render_blend(unsigned state, unsigned value)
             if (bc_obj[q]) { ID3D11BlendState_Release(bc_obj[q]); }
             bc_desc[q] = bd; bc_obj[q] = bs; ID3D11BlendState_AddRef(bs);
         }
-    } else {
-    hr = ID3D11Device_CreateBlendState(g_dev, &bd, &bs);
-    if (FAILED(hr)) {
-        return;
-    }
     }
     sb_ctx_enter(); /* A6 ctx_lock */
     {

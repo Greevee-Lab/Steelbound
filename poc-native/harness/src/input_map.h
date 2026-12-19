@@ -73,15 +73,11 @@ typedef struct {
     int replay_active; /* 1 = Replay/Slots aktiv (echte Maus tot) */
     int mouse_live;    /* W341 TEST: 1 = Maus trotz replay_active ueber den echten Pfad (LoC-Testmodus) */
     unsigned frame;    /* Present-Frame (Maus-Einmal-Guard) */
-    /* cfg-Gatter (Mausschalter + Taster/Toggle, aus g_cfg): */
+    /* cfg-Gatter (Mausschalter, aus g_cfg): */
     int mouse_aim, mouse_sight, mouse_sens;
     int mouse_invert_x, mouse_invert_y, mouse_buttons;
-    int sbc_momentary;
-    /* W132 PAD-ARB (cfg-Gatter aus g_cfg): pad_axis_arb = 1 (Default):
-     * Pad gegen Maus "zuletzt aktives Geraet gewinnt" je Achse (nur wenn
-     * die Achse Pad-Quellen hat, ein Pad da ist und die Maus liefert),
-     * 0 = alt (betragsgroesste Auslenkung gewinnt). 0 = bitgenau alt. */
-    int pad_axis_arb;
+    /* W132 PAD-ARB: Pad gegen Maus "zuletzt aktives Geraet gewinnt" je Achse (nur wenn
+     * die Achse Pad-Quellen hat, ein Pad da ist und die Maus liefert). */
     int pad_arb_dead;   /* Pad-Bewegung > N Spiel-Einheiten holt die Achse */
     int pad_mouse_wake; /* Mausbewegung >= N Hebelstufen holt sie zurueck */
     /* W143: globale Totzonen (0..0.9, aus pad_dz_stick/_trig %); wirken als
@@ -208,8 +204,7 @@ typedef struct {
 /* Zustand eines Pfades (Gang/Tuner/Toggles/Flanken/Maus-Akku). */
 typedef struct {
     uint8_t gear, tuner;
-    uint16_t toggle; /* sbc_momentary=0: bi4/bi5-Rastzustand */
-    int prev_ign, prev_hatch, prev_qup, prev_qdn, prev_tup, prev_tdn;
+    int prev_qup, prev_qdn, prev_tup, prev_tdn;
     int m_ax, m_ay;     /* Maus-Aiming-Akku (uint8, Mitte 0x7F) */
     int m_sx, m_sy;     /* Maus-Sight-Akku (int8, Mitte 0) */
     unsigned m_step_frame;
@@ -403,10 +398,44 @@ typedef enum {
     IMAP_LRP_CAMERA,    /* "replay_camera" Kamera wechseln        (SBC FSS = bi13) */
     IMAP_LRP_SPEED,     /* "replay_speed"  Zeitlupe stufen        (SBC Tank Detach = bi19) */
     IMAP_LRP_HELP,      /* "replay_help"   Bedienhilfe ein/aus    (nur Overlay) */
+    /* W882 REPLAY-KAMERA (sb_rcam.h): freie Live-Kamera in Spiel-Replays (SB + LoC, replay_freecam=1). replay_freecam
+     * wirkt waehrend jeder Wiedergabe, rcam_* nur bei laufender freier Kamera (dann bekommt das Spiel neutrale
+     * Eingaben). Wie die Aktionen oben duerfen sie Tasten mit Spiel-Elementen teilen. */
+    IMAP_LRP_FREECAM,   /* "replay_freecam"   freie Kamera an/aus (zurueck zur Spielkamera) */
+    IMAP_LRP_CAM_FWD,   /* "rcam_forward" .. "rcam_down": fahren (vor/zurueck/links/rechts/hoch/runter) */
+    IMAP_LRP_CAM_BACK,
+    IMAP_LRP_CAM_LEFT,
+    IMAP_LRP_CAM_RIGHT,
+    IMAP_LRP_CAM_UP,
+    IMAP_LRP_CAM_DOWN,
+    IMAP_LRP_CAM_TURN_L, /* "rcam_turn_left/right", "rcam_look_up/down": schwenken/neigen */
+    IMAP_LRP_CAM_TURN_R,
+    IMAP_LRP_CAM_LOOK_UP,
+    IMAP_LRP_CAM_LOOK_DN,
+    IMAP_LRP_CAM_ZOOM_IN, /* "rcam_zoom_in/out": Sichtfeld */
+    IMAP_LRP_CAM_ZOOM_OUT,
+    IMAP_LRP_CAM_ROLL_L, /* "rcam_roll_left/right": rollen */
+    IMAP_LRP_CAM_ROLL_R,
+    IMAP_LRP_CAM_FAST,   /* "rcam_fast"/"rcam_slow": Tempo x4 / x0,25 (gehalten) */
+    IMAP_LRP_CAM_SLOW,
+    IMAP_LRP_CAM_RESET,  /* "rcam_reset": zurueck zur Startpose */
+    IMAP_LRP_CAM_DOF,    /* "rcam_dof": Tiefenschaerfe aus -> fest -> Auto-Fokus */
+    IMAP_LRP_CAM_FOCUS_N,/* "rcam_focus_near/far": Schaerfeebene naeher/weiter (gehalten) */
+    IMAP_LRP_CAM_FOCUS_F,
+    IMAP_LRP_CAM_CLEAN,  /* "rcam_clean": saubere Aufnahme (Bedienhilfe, REPLAY-Schriftzug, Logo aus) */
     IMAP_LRP_N
 } imap_lrp_t;
-#define IMAP_LRP_DEFAULTS { "KEY:P", "KEY:T", "KEY:G", "KEY:PAGEUP", "KEY:PAGEDOWN", "KEY:F1" }
-#define IMAP_LRP_NAMES { "replay_pause", "replay_next", "replay_prev", "replay_camera", "replay_speed", "replay_help" }
+#define IMAP_LRP_DEFAULTS { "KEY:P", "KEY:T", "KEY:G", "KEY:PAGEUP", "KEY:PAGEDOWN", "KEY:F1", \
+    "KEY:F7, PAD:R3", "KEY:W", "KEY:S", "KEY:A", "KEY:D", "KEY:E", "KEY:Q", "KEY:LEFT", "KEY:RIGHT", "KEY:UP", \
+    "KEY:DOWN", "KEY:R, MOUSE:WHEEL_UP, PAD:RB", "KEY:F, MOUSE:WHEEL_DOWN, PAD:LB", "KEY:Z", "KEY:C", "KEY:SHIFT, PAD:A", \
+    "KEY:CTRL, PAD:X", "KEY:HOME, PAD:L3", "KEY:B, PAD:Y", "KEY:N, PAD:DL", "KEY:M, PAD:DR", "KEY:H, PAD:B" }
+#define IMAP_LRP_NAMES { "replay_pause", "replay_next", "replay_prev", "replay_camera", "replay_speed", "replay_help", \
+    "replay_freecam", "rcam_forward", "rcam_back", "rcam_left", "rcam_right", "rcam_up", "rcam_down", "rcam_turn_left", \
+    "rcam_turn_right", "rcam_look_up", "rcam_look_down", "rcam_zoom_in", "rcam_zoom_out", "rcam_roll_left", \
+    "rcam_roll_right", "rcam_fast", "rcam_slow", "rcam_reset", "rcam_dof", "rcam_focus_near", "rcam_focus_far", \
+    "rcam_clean" }
+/* W882: erste Aktion der freien Kamera (rcam_*); davor die W457-Aktionen des LoC-Viewers. */
+#define IMAP_LRP_RCAM0 IMAP_LRP_FREECAM
 
 typedef struct imap_profile_s { /* W552: Tag fuer die Vorab-Deklaration (imap_toggle_dev_eval) */
     char name[64];

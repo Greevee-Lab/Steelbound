@@ -9,7 +9,11 @@
  *   28..36 je Bot ein Byte: Einzel-VT b0-4 Typ (spielbar), b5-6 Preset (< Presets des Typs), b7 0; sonst und ungenutzt 0.
  * W738 v3 (Laenge exakt 46, nur wenn ein Eintrag eine Feinstaerke != 0 hat; sonst v1/v2 wie bisher - aeltere Clients verwerfen v3,
  * haben dann keine Liste des Hosts und werden ueber die Gegenprobe in der Mission getrennt): ver = 3, Bytes 0..36 wie v2,
- *   37..45 je Bot ein Byte Feinstaerke 0..99 (Staerke = Stufe x 100 + fein, Godlike nur 0); ungenutzt 0. */
+ *   37..45 je Bot ein Byte Feinstaerke 0..99 (Staerke = Stufe x 100 + fein, Godlike nur 0); ungenutzt 0.
+ * W863 (alle Versionen): Byte 25 = Fraktion je Seite (nur Kampagnen-Plan v2): b0-1 Seite des Hosts, b2-3 Gegenseite
+ *   (1 HSD, 2 PRF, 3 RB), b4 Labor-Kennung (DIAG loc_bots_fac_lab: gilt auch in Live Free Mission; nur mit Fraktion),
+ *   b5-7 0; beide 0 (ohne Fraktion, wie vor W863) oder beide gesetzt und verschieden, nur mit
+ *   Bots. Aeltere Clients verlangen hier 0 und verwerfen das Paket (wie v3: keine Liste des Hosts, Gegenprobe trennt). */
 #include "loc_botroster.h"
 #include "loc_botload.h"
 
@@ -50,6 +54,18 @@ static int has_single(const lbr_roster *r)
     for (i = 0; i < r->n; i++)
         if (r->b[i].vt == LBR_VT_SINGLE) return 1;
     return 0;
+}
+/* W863: Fraktionspaar gueltig? beide 0 oder beide 1..LBR_FAC_MAX und verschieden */
+#define LBR_FAC_LAB_BIT 0x10u /* W863: Byte 25 b4 = Labor-Kennung (Live Free Mission), nur mit Fraktion */
+static int fac_ok(unsigned ally, unsigned enemy)
+{
+    if (!ally && !enemy) return 1;
+    return ally >= 1 && ally <= LBR_FAC_MAX && enemy >= 1 && enemy <= LBR_FAC_MAX && ally != enemy;
+}
+static uint8_t fac_byte(const lbr_roster *r)
+{
+    if (r->n <= 0 || !r->fac[LBR_SIDE_ALLY]) return 0u;
+    return (uint8_t)(r->fac[LBR_SIDE_ALLY] | (r->fac[LBR_SIDE_ENEMY] << 2) | (r->fac_lab ? LBR_FAC_LAB_BIT : 0u));
 }
 static int has_fine(const lbr_roster *r)
 {
@@ -114,10 +130,34 @@ int lbr_remove(lbr_roster *r, int i)
     return 1;
 }
 
+int lbr_set_factions(lbr_roster *r, int ally, int enemy)
+{
+    if (!r || ally < 0 || enemy < 0 || !fac_ok((unsigned)ally, (unsigned)enemy)) return 0;
+    r->fac[LBR_SIDE_ALLY] = (uint8_t)ally;
+    r->fac[LBR_SIDE_ENEMY] = (uint8_t)enemy;
+    r->fac_lab = 0;
+    return 1;
+}
+
+int lbr_set_factions_lab(lbr_roster *r, int ally, int enemy)
+{
+    if (ally <= 0 || !lbr_set_factions(r, ally, enemy)) return 0;
+    r->fac_lab = 1;
+    return 1;
+}
+
+int lbr_game_faction(const lbr_roster *r, int side, int sess)
+{
+    if (!r || side < 0 || side > 1 || !fac_ok(r->fac[LBR_SIDE_ALLY], r->fac[LBR_SIDE_ENEMY]) || !r->fac[side]) return -1;
+    if (sess != LBR_FS_CAMPAIGN && !(sess == LBR_FS_LIVEFREE && r->fac_lab)) return -1;
+    return r->fac[side] - 1; /* Spiel intern 0 HSD, 1 PRF, 2 RB (FUN_0011FC60 rechnet +1 fuer den Server) */
+}
+
 int lbr_valid(const lbr_roster *r)
 {
     int i;
-    if (!r || r->n < 0 || r->n > LBR_MAX) return 0;
+    if (!r || r->n < 0 || r->n > LBR_MAX || !fac_ok(r->fac[0], r->fac[1]) || r->fac_lab > 1 || (r->fac_lab && !r->fac[0]))
+        return 0;
     for (i = 0; i < r->n; i++)
         if (!bot_ok(&r->b[i])) return 0;
     return 1;
@@ -137,6 +177,7 @@ uint32_t lbr_hash(const lbr_roster *r)
         if (r->b[i].vt == LBR_VT_SINGLE) h = (h ^ bot_ext(&r->b[i])) * 16777619u; /* W705 */
         if (r->b[i].fine) h = (h ^ (0x80u | r->b[i].fine)) * 16777619u;           /* W738: ohne Feinstaerke wie vorher */
     }
+    if (fac_byte(r)) h = (h ^ (0x100u | fac_byte(r))) * 16777619u; /* W863: ohne Fraktion wie vorher */
     return h ? h : 1u;
 }
 
@@ -145,7 +186,7 @@ int lbr_equal(const lbr_roster *a, const lbr_roster *b)
     int i;
     if (a->n != b->n) return 0;
     if (a->n == 0) return 1; /* ohne Bots spielt der Seed keine Rolle */
-    if (a->seed != b->seed) return 0;
+    if (a->seed != b->seed || fac_byte(a) != fac_byte(b)) return 0; /* W863 */
     for (i = 0; i < a->n; i++)
         if (bot_byte(&a->b[i]) != bot_byte(&b->b[i]) || bot_ext(&a->b[i]) != bot_ext(&b->b[i]) || a->b[i].fine != b->b[i].fine)
             return 0;
@@ -183,6 +224,86 @@ int lbr_count_side(const lbr_roster *r, int side)
     int i, c = 0;
     for (i = 0; r && i < r->n; i++) c += r->b[i].side == side;
     return c;
+}
+
+/* ---------------------------------------------------------------- W836 KAMP-K30: Bot-Sitzungen, Auffuellen (rein) */
+int lbr_session_ok(int mode_byte, int live)
+{
+    if (mode_byte == LBR_MODE_SYSLINK) return 1;
+    return live && (mode_byte == LBR_MODE_CAMPAIGN || mode_byte == LBR_MODE_LIVEFREE);
+}
+
+int lbr_fac_session(int mode_byte, int live)
+{
+    if (!live) return LBR_FS_OFF;
+    return mode_byte == LBR_MODE_CAMPAIGN ? LBR_FS_CAMPAIGN : mode_byte == LBR_MODE_LIVEFREE ? LBR_FS_LIVEFREE : LBR_FS_OFF;
+}
+
+int lbr_fac_text(const char *s, int *ally, int *enemy)
+{
+    int a, e;
+    if (!s || !s[0] || !s[1] || s[2]) return 0;
+    a = s[0] - '0';
+    e = s[1] - '0';
+    if (a < 1 || a > LBR_FAC_MAX || e < 1 || e > LBR_FAC_MAX || a == e) return 0;
+    if (ally) *ally = a;
+    if (enemy) *enemy = e;
+    return 1;
+}
+
+/* W864 LOC-ONLINE-BOTS */
+int lbr_session_kind(int mode_byte, int live)
+{
+    if (!lbr_session_ok(mode_byte, live)) return LBR_SESS_NONE;
+    if (mode_byte == LBR_MODE_SYSLINK) return LBR_SESS_SYSLINK;
+    return mode_byte == LBR_MODE_LIVEFREE ? LBR_SESS_LIVEFREE : LBR_SESS_CAMPAIGN;
+}
+
+int lbr_manual_ok(int kind, int fill_min)
+{
+    return (kind == LBR_SESS_SYSLINK || kind == LBR_SESS_LIVEFREE) && fill_min <= 0;
+}
+
+int lbr_hostmig_take(int live, int kind)
+{
+    return !live || kind == LBR_SESS_LIVEFREE;
+}
+
+int lbr_fill_min(int cfg, int mode_byte, int live)
+{
+    if (!lbr_session_ok(mode_byte, live) || cfg == 0 || cfg < -1 || cfg > LBR_SIDE_CAP) return 0;
+    if (cfg > 0) return cfg; /* Labor: in jeder Bot-Sitzung */
+    return mode_byte == LBR_MODE_CAMPAIGN ? LBR_CAMP_MIN_SIDE : 0;
+}
+
+int lbr_fill_target(int hum_ally, int hum_enemy, int min_side)
+{
+    int t = min_side;
+    if (min_side < 1 || min_side > LBR_SIDE_CAP || hum_ally < 0 || hum_enemy < 0 || hum_ally > 10 || hum_enemy > 10) return -1;
+    if (hum_ally > t) t = hum_ally;
+    if (hum_enemy > t) t = hum_enemy;
+    return t > LBR_SIDE_CAP ? LBR_SIDE_CAP : t;
+}
+
+int lbr_camp_fill(lbr_roster *r, int hum_ally, int hum_enemy, int min_side)
+{
+    int t = lbr_fill_target(hum_ally, hum_enemy, min_side), s, changes = 0;
+    if (!r || t < 0 || !lbr_valid(r)) return -1;
+    for (s = 0; s < 2; s++) {
+        int side = s ? LBR_SIDE_ALLY : LBR_SIDE_ENEMY, hum = s ? hum_ally : hum_enemy;
+        int want = t - hum, i;
+        if (want < 0) want = 0;
+        /* zu viele: die letzten Bots dieser Seite gehen (ein beitretender Mensch ersetzt einen Bot seiner Seite) */
+        for (i = r->n - 1; i >= 0 && lbr_count_side(r, side) > want; i--)
+            if (r->b[i].side == side && lbr_remove(r, i)) changes++;
+    }
+    for (s = 0; s < 2; s++) {
+        int side = s ? LBR_SIDE_ALLY : LBR_SIDE_ENEMY, hum = s ? hum_ally : hum_enemy;
+        int want = t - hum;
+        /* zu wenige: Rueckfall "Veteran, Gen 1" anhaengen (der Bot-Plan K31 ersetzt die Eintraege danach) */
+        while (lbr_count_side(r, side) < want && lbr_add(r, side, LBR_VT_GEN1, LBR_SK_VETERAN)) changes++;
+    }
+    return changes;
 }
 
 void lbr_from_counts(lbr_roster *r, int enemies, int allies, int skill, uint32_t seed)
@@ -290,6 +411,7 @@ int lbr_build(uint8_t *b, int cap, uint32_t nonce, unsigned flags, const lbr_ros
     b[6] = (uint8_t)(flags & (LBR_FL_MISSION | LBR_FL_READY));
     wr32(b + 8, nonce);
     wr32(b + 12, r->n ? r->seed : 0u);
+    b[25] = fac_byte(r); /* W863 */
     for (i = 0; i < r->n; i++) {
         b[16 + i] = bot_byte(&r->b[i]);
         if (v2) b[LBR_PKT_LEN + i] = bot_ext(&r->b[i]);
@@ -308,9 +430,16 @@ int lbr_parse(const uint8_t *b, int len, lbr_pkt *o)
     else if (len == LBR_PKT_LEN3 && b[4] == 3) v2 = v3 = 1; /* W738 */
     else return 0;
     n = b[5];
-    if (n > LBR_MAX || (b[6] & ~(LBR_FL_MISSION | LBR_FL_READY)) || b[7] || !rd32(b + 8) || b[25] || b[26] || b[27]) return 0;
+    if (n > LBR_MAX || (b[6] & ~(LBR_FL_MISSION | LBR_FL_READY)) || b[7] || !rd32(b + 8) || b[26] || b[27]) return 0;
     if (!n && rd32(b + 12)) return 0; /* ohne Bots kein Seed */
+    /* W863: Fraktion je Seite - nur mit Bots, Bits 5-7 0, Paar gueltig (beide 0 oder beide 1..3 und verschieden),
+     * Labor-Kennung b4 nur mit Fraktion */
+    if ((b[25] & 0xE0u) || (!n && b[25]) || !fac_ok(b[25] & 3u, (b[25] >> 2) & 3u) || ((b[25] & LBR_FAC_LAB_BIT) && !(b[25] & 3u)))
+        return 0;
     memset(&k, 0, sizeof k);
+    k.r.fac[LBR_SIDE_ALLY] = (uint8_t)(b[25] & 3u);
+    k.r.fac[LBR_SIDE_ENEMY] = (uint8_t)((b[25] >> 2) & 3u);
+    k.r.fac_lab = (uint8_t)((b[25] & LBR_FAC_LAB_BIT) ? 1u : 0u);
     for (i = 0; i < LBR_MAX; i++) {
         uint8_t v = b[16 + i], e = v2 ? b[LBR_PKT_LEN + i] : 0u, fn = v3 ? b[LBR_PKT_LEN2 + i] : 0u;
         if (i >= n) {
@@ -447,10 +576,10 @@ int lbr_mission_absent(const lbr_peer *P, const lbr_roster *applied, uint32_t no
     return lbr_fresh(P, now) && !P->mis_seen && applied && applied->n > 0 && (u32)(now - applied_ms) >= LBR_MISSION_MS;
 }
 
-void lbr_decide_mode(const lbr_t *t, int role, uint32_t host_ip, const lbr_roster *local, int syslink, lbr_roster *out,
+void lbr_decide_mode(const lbr_t *t, int role, uint32_t host_ip, const lbr_roster *local, int session, lbr_roster *out,
                      int *src)
 {
-    if (syslink) {
+    if (session) {
         lbr_decide(t, role, host_ip, local, out, src);
         return;
     }
@@ -460,8 +589,14 @@ void lbr_decide_mode(const lbr_t *t, int role, uint32_t host_ip, const lbr_roste
 
 const char *lbr_src_name(int src)
 {
-    static const char *const k[LBR_SRC_N] = {"lokal", "host", "host", "host-ohne", "kein-systemlink"};
+    static const char *const k[LBR_SRC_N] = {"lokal", "host", "host", "host-ohne", "keine-bot-sitzung"};
     return (src >= 0 && src < LBR_SRC_N) ? k[src] : "?";
+}
+
+const char *lbr_kind_name(int kind) /* W864 */
+{
+    static const char *const k[4] = {"keine", "system-link", "live-free-play", "kampagne"};
+    return (kind >= 0 && kind < 4) ? k[kind] : "?";
 }
 
 /* ---------------------------------------------------------------- W668 Bot-Overlay: Bearbeitung (rein) */

@@ -21,7 +21,9 @@
 #include "loc_lan.h"    /* W454: LAN-Modus (Raumschluessel im Transkript) */
 #include "loc_chat.h"   /* W446: lch_json_str_u8 (steelnet-Chat), LCH_SN_LINE_MAX */
 #include "loc_menuinfo.h" /* W541 MENU-WIDGET */
+#include "loc_json.h"     /* W907: Mini-JSON-Leser js_* (rein, loc_json.c) */
 #include "loc_netpilots.h" /* W788 NET-PANEL-PILOTS: Paar-Info (Format, Grund des Wegs) */
+#include "loc_bindack_rule.h" /* Sicherheitspruefung 13.12. (N2): BIND_ACK-Fenster, Drossel Neu-Durchstich */
 #include <ws2tcpip.h>
 #include <mmsystem.h>
 #include <math.h>
@@ -52,7 +54,7 @@
 #define T_BYE 6
 #define T_PROBE 7     /* W334: Durchstich als SBT2 (u64 probe_id) */
 #define T_PROBE_ACK 8 /* W334: Antwort an die Absenderadresse des PROBE */
-/* W788 NET-PANEL-PILOTS: Paar-Info als Transport-Datagramm auf eigenem Spielport (wie R2 1260, Regeln 1261, Chat 1262 -
+/* W788 NET-PANEL-PILOTS: Paar-Info als Transport-Datagramm auf eigenem Spielport (wie frueher R2 1260 - W887 entfernt -, Regeln 1261, Chat 1262 -
  * kein neuer innerer Typ, kein neuer Port nach aussen; aeltere Clients haben den Port nicht gebunden und verwerfen es).
  * Rumpf "SBPI" + lnp_wire (loc_netpilots.h), nie an das Spiel, nie an den Gast. */
 #define TL_PI_GP 1263u
@@ -169,8 +171,7 @@ typedef struct tlink {
     int drop_pending;     /* Paketgrenze erreicht: Verbindung abbauen */
     uint64_t probe_id;    /* offene Durchstich-Kennung (CSPRNG) */
     lguard_bucket b_dec, b_ack, b_dg[2];
-    lguard_bucket b_app; /* W338: R2-Eingabekanal */
-    lguard_bucket b_app2; /* W420: Regelkanal (eigene Bremse, stoert den R2-Kanal nicht) */
+    lguard_bucket b_app2; /* W420: Regelkanal (eigene Bremse) */
     lguard_bucket b_app3; /* W437: Chatkanal (eigene Bremse) */
     lguard_bucket b_rp;  /* W395: Antworten auf Wegproben */
     struct sockaddr_in cand[TUN_MAX_CAND];
@@ -191,6 +192,7 @@ typedef struct tlink {
     int punch_failed_once;    /* Durchstich einmal gescheitert (Relay noetig) -> spaeterer Erfolg = Wechsel Relay -> direkt */
     int late_direct;          /* direkter Weg erst nach dem ersten Fehlschlag (link_report "late") */
     int seen_any;             /* ein PROBE des Partners kam an (Fehlschlagart oneway statt silent) */
+    int dblk;                 /* W856: Durchstich still gescheitert (keine Antwort nach 15 s), noch nicht direkt */
     int refl_n;               /* Rueck-Stanzen an gesehene Adressen (Obergrenze je Paarung) */
     double punch_hold_until;  /* TEST punch_delay_ms */
     int relay_idx, want, path, reported, rep_dirty, rep_link; /* W395: relay_idx = aktives Relay */
@@ -290,6 +292,7 @@ struct loctun {
     uint32_t acct;
     long long acct_exp;
     uint8_t gkey[32];
+    char hw[65]; /* W826 HW-BIND: PC-Hash des Launchers (64 Hex klein, "" = keiner) fuer das Hello-Feld "hw" */
     volatile LONG auth_state; /* loctun_auth_state */
     locnet *n;
     locnetsim *sim;
@@ -298,14 +301,14 @@ struct loctun {
     HANDLE ev_net, ev_app, th, timer;
     volatile LONG stop;
     SOCKET us; /* Transport-UDP */
+    SOCKET us_dead; /* W856 TEST nat_rebind_ms: alter Socket (abgelaufene Zuordnung), wird nur geleert */
+    double rebind_at; /* W856 TEST: Zeitpunkt des Zuordnungswechsels (0 = keiner geplant bzw. erledigt) */
     uint16_t uport;
     uint32_t bind_ip;
     double qpf_ms, t0;
     tlink links[TUN_MAX_LINKS];
     tstream streams[TUN_MAX_STREAMS];
     loctun_stats st;
-    volatile uint16_t app_gp;      /* W338: Kanal-Spielport (0 = aus) */
-    loctun_app_fn volatile app_fn; /* W338: Empfaenger im Client */
     volatile uint16_t app2_gp;      /* W420: zweiter Kanal (Match-Regel, loc_rule.c), 0 = aus */
     loctun_app_fn volatile app2_fn;
     volatile uint16_t chat_gp;       /* W437: Chatkanal (loc_chat.c), 0 = aus */
@@ -331,6 +334,12 @@ struct loctun {
     double lb_next_try, lb_ping_last, lb_bind_last, lb_list_last, lb_ka_last;
     uint32_t my_cid;
     int bound, ref;
+    /* W856: NAT-Zuordnung beim Treffpunkt (aus BIND_ACK; nie ins Log, nur Vergleich), seit N2/B1 (Sicherheitspruefung
+     * 13.12.) in ba: BIND_ACK je Fenster nach BIND2 gesammelt und erst am Fensterende ausgewertet, Neu-Durchstich
+     * gedrosselt (loc_bindack_rule.h) */
+    int remap_n;
+    loc_bindack ba;
+    int dblk_n;               /* W856: Verbindungen mit stillem Durchstich-Fehlschlag (Launcher-Hinweis), bleibt bis Ende */
     /* W334: Protokoll v2 */
     sbtls *tls;
     uint8_t pins[2][32];
@@ -384,6 +393,8 @@ struct loctun {
     trelay relays[TUN_MAX_RELAYS];
     int nrelays, relays_done;
     double relays_start;
+    int rl_retry_n;                  /* W856: Nachmessungen fuer Relays ohne Antwort in dieser Runde */
+    double rl_retry_at, rl_retry_start; /* W856: naechste Nachmessung bzw. Beginn der laufenden (0 = keine) */
     volatile LONG nat_class; /* W751: LOCNAT_* (loc_natclass.c), gemessen je Relay-Runde */
     int nat_done, nat_logged;
     char route_mode[16];
@@ -436,6 +447,10 @@ struct loctun {
     int lv_next, lv_own;
     uint8_t lv_own_sid[8];      /* eigene Session (Keepalive) */
     double lv_keep_at;
+    int lv_own_match;           /* W846: eigene Session ist ein Match (Chatraeume haben keine Bot-Plaetze) */
+    long lvb_sent;              /* W846: zuletzt gemeldete Bot-Plaetze (loc_livebots.h, LVB_NONE = nichts in dieser Session) */
+    double lvb_at;              /* W846: Zeit der letzten Meldung bzw. fruehester naechster Versuch */
+    int lvb_ref, lvb_off;       /* W846: ref-Zaehler "lb<n>"; off = Dienst lehnte den Wert ab (diese Session nicht mehr) */
     /* W491 CAMP-CLIENT (loc_tun_live.c): Kampagnen-Ticket (nur hier, nie im Spielspeicher) */
     char ct_camp[33];           /* Kampagnen-ID, "" = nie angefordert */
     int ct_want, ct_pending, ct_id, ct_state, ct_len; /* ct_state: 0 offen, 1 Ticket da, -1 Fehler */
@@ -447,7 +462,8 @@ struct loctun {
     int pub_t3_len;
     uint16_t pub_t3_src;
     /* W395 TEST loc_route_sim: je Weg eigene Verzoegerungsstufe bzw. Ausfallfenster */
-    struct { char name[24]; locnetsim *sim; double cut_a, cut_b; int cut_logged; int nodirect; } rsim[TUN_ROUTE_SIMS]; /* W548: nodirect */
+    struct { char name[24]; locnetsim *sim; double cut_a, cut_b; int cut_logged; int nodirect;
+             double blip_p, blip_d, blip_o; int nblip; } rsim[TUN_ROUTE_SIMS]; /* W548: nodirect; W855: blip (periodische Aussetzer) */
     int nrsim;
     int qos_capped; /* W494: QoS-Begrenzung online schon gemeldet */
     unsigned relay_usable;      /* W395: Bit i = Relay i darf gewaehlt werden (route "relays"; ohne Feld alle) */
@@ -486,6 +502,7 @@ struct loctun {
     int lb_bye;                 /* 1 = "bye" gesendet (Spiel endet): keine Neuverbindung mehr */
     int rs_hint;                /* 1 = Hinweis "verbinde neu" angezeigt (nach RS_HINT_MS ohne Fortsetzung) */
     volatile LONG rs_hint_pub;  /* fuer das Spiel (loctun_relink_state): 0 nichts, 1 verbinde neu, 2 wieder da, 3 gescheitert */
+    volatile LONG ctl_breaks;   /* W836 K32: Abrisse/Trennungen einer stehenden Anmeldung (loctun_ctl_breaks), nur steigend */
     uint64_t rs_rx;             /* Zeilen vom Dienst nach dem welcome (Bestaetigung "rx" an den Dienst) */
     uint64_t rs_base;           /* Folgenummer des aeltesten Eintrags in rs_q */
     int rs_qn, rs_qh;           /* Eintraege, Ringanfang (voll: aelteste verdraengt -> ggf. keine Fortsetzung) */
@@ -572,12 +589,6 @@ void tl_probe_seen(loctun *t, tlink *L, const struct sockaddr_in *from, double n
 void tl_probe_ack(loctun *t, tlink *L, const struct sockaddr_in *from, double now);
 
 /* ---- loc_tun_lobby.c ---- */
-const char *js_skip(const char *p, const char *e, int depth);
-const char *js_get(const char *obj, const char *e, const char *key, const char **ve);
-int js_num(const char *v, const char *ve, double *out);
-int js_str(const char *v, const char *ve, char *out, int cap);
-const char *js_arr_first(const char *v, const char *ve);
-const char *js_arr_next(const char *el, const char *ve, const char **elend);
 const char *lb_my_play_mode(const loctun *t);
 void mi_tick(loctun *t, double now);                  /* W541 MENU-WIDGET (loc_tun_menu.c) */
 void mi_on_line(loctun *t, const char *m, const char *e, double now);

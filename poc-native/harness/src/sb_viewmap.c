@@ -25,6 +25,7 @@
 #include "sb_view.h"
 #include "sb_view_calc.h"
 #include <string.h>
+#include <math.h>
 
 unsigned rtt_cur_surf(void); /* render_rtt.c */
 
@@ -42,6 +43,14 @@ static volatile LONG g_vm_shift[2];      /* aktueller Versatz (vom Stub addiert)
 static int g_vm_imdx, g_vm_imdy;         /* Versatz der laufenden Kartensitzung fuer die Ecken */
 static unsigned g_vm_surf;               /* Karten-Oberflaeche der laufenden Sitzung */
 static unsigned char *g_vm_stub;
+/* W882 REPLAY-KAMERA: Karte aus der freien Kamera (sb_viewmap_freecam). Mitte = Zelle der freien Kamera (ueber den
+ * Stub, Ecken unverschoben), Faecher um (Gier frei - Gier Spiel [0x356FAC]) gedreht und auf das eigene Sichtfeld
+ * aufgeweitet (sb_viewmap_freecam_xform, vor CPU- und GPU-Raster). Die Karte ist reine Darstellungs-Hilfsgroesse. */
+static volatile LONG g_vm_fc, g_vm_fc_cell[2];
+static volatile float g_vm_fc_yaw, g_vm_fc_hh;
+static int g_vm_fc_sess;
+static float g_vm_fc_gyaw, g_vm_fc_k;
+static unsigned g_vm_fc_n;
 /* DIAG: Sitzungen mit Versatz, passt nicht, groesster Versatz */
 static unsigned g_vm_n, g_vm_nofit, g_vm_maxd, g_vm_last_log;
 
@@ -146,13 +155,29 @@ void sb_viewmap_session(unsigned surf)
     int want, dx = 0, dy = 0;
     g_vm_imdx = g_vm_imdy = 0;
     g_vm_surf = 0;
+    g_vm_fc_sess = 0;
     if (g_sba_loc || g_vm_state < 0 || !surf) { return; }
     want = g_vm_want ? 1 : 0;
-    if (!want && g_vm_state == 0) { return; } /* Standard: keine Zugriffe */
+    if (!want && !g_vm_fc && g_vm_state == 0) { return; } /* Standard: keine Zugriffe */
     if (!vm_rdu(SBA(VM_SURF), &ms) || ms != surf) { return; }
     if (g_vm_state == 0) {
         g_vm_state = vm_install() ? 1 : -1;
         if (g_vm_state < 0) { return; }
+    }
+    if (g_vm_fc) { /* W882: freie Replay-Kamera - Mitte auf ihre Zelle, Faecher werden gedreht statt verschoben */
+        float h = vm_rdf(SBA(0x346F34u)), k;
+        dx = (int)(g_vm_fc_cell[0] - g_vm_base[0]);
+        dy = (int)(g_vm_fc_cell[1] - g_vm_base[1]);
+        g_vm_fc_gyaw = vm_rdf(SBA(0x356FACu));
+        k = (h > 0.05f && h < 1.6f) ? g_vm_fc_hh / h : 1.0f;
+        g_vm_fc_k = k < 1.0f ? 1.0f : (k > 3.0f ? 3.0f : k);
+        if (dx != g_vm_shift[0] || dy != g_vm_shift[1] || dx || dy) { vm_set_shift(dx, dy); }
+        g_vm_surf = surf;
+        g_vm_fc_sess = 1;
+        if ((g_vm_fc_n++ % 600u) == 0u)
+            HLOG_I("VIEWMAP: freie Kamera f=%u Mitte %ld/%ld (Basis %ld/%ld), Drehung %.3f rad, Aufweitung %.2f", g_present_no,
+                   g_vm_fc_cell[0], g_vm_fc_cell[1], g_vm_base[0], g_vm_base[1], g_vm_fc_yaw - g_vm_fc_gyaw, g_vm_fc_k);
+        return;
     }
     if (want && vm_rdu(SBA(VM_MODE), &mode) && (mode & 0xFFFFu) != 0x80u) {
         sbv_fans_t f;
@@ -186,6 +211,39 @@ void sb_viewmap_session(unsigned surf)
         g_vm_last_log = g_present_no;
         HLOG_I("VIEWMAP f=%u: %u Kartensitzungen mit Versatz, groesster Versatz %u Zellen, passt nicht %u, jetzt %d/%d "
                "(Basis %ld/%ld)", g_present_no, g_vm_n, g_vm_maxd, g_vm_nofit, dx, dy, g_vm_base[0], g_vm_base[1]);
+    }
+}
+
+void sb_viewmap_freecam(int on, double x, double z, double yaw, double half_hfov)
+{
+    if (g_sba_loc) return;
+    if (on) {
+        g_vm_fc_cell[0] = (LONG)(x * 0.2); /* wie das Spiel: ftol(Kamera x/z * 0,2) */
+        g_vm_fc_cell[1] = (LONG)(z * 0.2);
+        g_vm_fc_yaw = (float)yaw;
+        g_vm_fc_hh = (float)half_hfov;
+    }
+    InterlockedExchange(&g_vm_fc, on ? 1 : 0);
+}
+
+/* W882: Faecher-Ecken um die Kartenmitte 64/64 drehen (Gier frei - Gier Spiel) und den Bereich vor der Kamera
+ * (|Winkel zur Spielgier| < 100 Grad) auf das eigene Sichtfeld aufweiten. Ecke = (sin a * r + 64, cos a * r + 64). */
+void sb_viewmap_freecam_xform(float *verts, unsigned n, unsigned slots)
+{
+    unsigned i;
+    if (!g_vm_fc_sess || !g_vm_surf || rtt_cur_surf() != g_vm_surf) { return; }
+    for (i = 0; i < n; i++) {
+        float *p = verts + (size_t)i * slots * 4u;
+        double px = (double)p[0] - 64.0, py = (double)p[1] - 64.0, r = sqrt(px * px + py * py), a, rel;
+        if (r < 1e-6) continue;
+        a = atan2(px, py);
+        rel = a - (double)g_vm_fc_gyaw;
+        while (rel > 3.14159265358979) rel -= 6.28318530717959;
+        while (rel < -3.14159265358979) rel += 6.28318530717959;
+        if (fabs(rel) < 1.745) rel *= (double)g_vm_fc_k;
+        a = (double)g_vm_fc_yaw + rel;
+        p[0] = (float)(64.0 + sin(a) * r);
+        p[1] = (float)(64.0 + cos(a) * r);
     }
 }
 

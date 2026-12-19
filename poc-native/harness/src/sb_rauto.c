@@ -15,6 +15,7 @@
 #include "sb_state.h"
 #include "sb_overlay.h"
 #include "sb_lang.h"
+#include "sb_rcam.h" /* W882 */
 
 #define RA_REPLAY_ON  0x3B8CC0u /* u32 1 = Wiedergabe (Replay/Titel-Demo), SPIELZUSTAENDE §24.2 */
 #define RA_REPLAY_CAM 0x3B8CF4u /* u32 Ansicht der Wiedergabe (FUN_00037290 switch) */
@@ -240,7 +241,7 @@ void sb_rauto_tick(void)
         }
         if (g_ra.phase != RA_FAIL) g_ra_last_phase = g_ra.phase;
     }
-    if (g_ra.phase == RA_PLAY && g_cfg.replay_camera >= 0 && ra_rd(RA_REPLAY_ON) == 1u) {
+    if (g_ra.phase == RA_PLAY && g_cfg.replay_camera >= 0 && ra_rd(RA_REPLAY_ON) == 1u && !sb_rcam_active()) { /* W882: freie Kamera haelt ihre Ansicht selbst */
         __try {
             *(volatile unsigned *)(uintptr_t)SBA(RA_REPLAY_CAM) = (unsigned)g_cfg.replay_camera;
         } __except (EXCEPTION_EXECUTE_HANDLER) { }

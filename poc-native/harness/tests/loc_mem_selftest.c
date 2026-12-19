@@ -62,7 +62,7 @@ static uint32_t used(void)
 static uint32_t rel(uint32_t res)
 {
     uint32_t rc = 0xFFFFFFFFu;
-    int r = loc_mem_res2_release(res, 0, &rc);
+    int r = loc_mem_res2_release(res, &rc);
     if (r != 1) { /* nur Fehler zaehlen (Zyklen rufen das 180 000 Mal) */
         g_fail++;
         printf("FEHLER: Release 0x%X nicht als eigener Kopf erkannt\n", res);
@@ -164,14 +164,6 @@ int main(void)
     CHECK(rel(r1) == 1, "Release nach AddRef -> 1");
     loc_mem_info(&in);
     CHECK(in.q_n == 0 && in.h_rel == 0, "noch nicht frei");
-    /* Vorlauf: nichts veraendern */
-    {
-        uint32_t rc = 99;
-        CHECK(loc_mem_res2_release(r1, 1, &rc) == 1 && rc == 0, "Vorlauf: Rueckgabe 0 (%u)", rc);
-        CHECK(h[0] == 0x01000001u, "Vorlauf: Kopf unveraendert (0x%X)", h[0]);
-        loc_mem_info(&in);
-        CHECK(in.q_n == 0 && in.h_spec == 1, "Vorlauf: nichts freigegeben");
-    }
     CHECK(rel(r1) == 0, "Release -> 0");
     loc_mem_info(&in);
     CHECK(in.q_n == 1 && in.h_rel == 1 && in.t_live_n[LOCMEM_T_VB] == 0, "VB in Quarantaene (q=%u)", in.q_n);

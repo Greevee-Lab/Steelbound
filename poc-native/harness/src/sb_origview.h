@@ -31,8 +31,6 @@ int sb_ov_key_state(const char *key);
 int sb_ov_group_state(unsigned groups);
 /* W291 ESC-REWORK: Feld in g_cfg zu einem Tabellen-Schluessel (NULL = unbekannt). */
 int *sb_ov_field(const char *key);
-/* 1 = gerade Original-Vergleich aktiv (Taste) */
-int sb_ov_compare_on(void);
 /* UI-Thread (WM_KEYDOWN): 1 = Taste gehoert der Umschaltung (verschluckt,
  * auch Autowiederholung; nur der erste Druck schaltet). */
 int sb_ov_key(unsigned vk, int repeat);
@@ -48,10 +46,6 @@ const char *sb_ov_key_name(void);
 void sb_ov_set_keys(const int *vks, const int *mods, int n, int pad);
 /* W283: Umschalten anfordern aus Pad/Controller/Joystick (Hook, Flanke). */
 void sb_ov_request(void);
-
-/* W290: Einblendung mit eigenem Text (Titel, Zeile 2), ms Dauer. W787: Info ueber das Benachrichtigungssystem (notify.h);
- * neue Stellen nehmen notify_post mit Prioritaet und Schluessel. Gezeichnet wird nur noch dort. */
-void sb_ov_toast_msg(const wchar_t *t1, const wchar_t *t2, unsigned ms);
 
 #ifdef __cplusplus
 }

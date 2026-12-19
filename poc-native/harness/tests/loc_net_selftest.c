@@ -20,6 +20,10 @@
 #include "loc_ray_rule.h" /* W724 LOC-GUARDPAGE */
 #include "loc_vis_rule.h" /* W740 LOC-RASTER-GUARD */
 #include "loc_wsel_rule.h" /* W752 LOC-CRASH-67C55 */
+#include "loc_wpreset_file.h" /* W873 LOADOUT-DEFAULTS (Regeln, Datei-Kern, eingebaute VT-Tabellen) */
+#include "loc_gnd_rule.h" /* W854 ISSUE-252 */
+#include "loc_gnd.h" /* W885: LOC_GND_SITE + SHA-256 der Patchstelle */
+#include "loc_bindack_rule.h" /* Sicherheitspruefung 13.12. N2 (W856): BIND_ACK-Fenster, Drossel */
 #include "loc_commteam_rule.h" /* W760 LOC-VTSEL-DROP */
 #include "loc_rule.h"     /* W420 LOC-CLIPDUMP */
 #include "loc_botroster.h" /* W668 BOT-NEXT */
@@ -28,9 +32,9 @@
 #include "loc_lobbylist.h" /* W443 LOC-LOBBY-LIST */
 #include "loc_lobbywidget.h" /* W460 LOC-LOBBY-WIDGET */
 #include "loc_menuinfo.h"    /* W541 MENU-WIDGET */
+#include "loc_json.h"        /* W907 OFF-SELFTEST: Mini-JSON-Leser (rein) */
 #include "loc_theatre_geo.h" /* W541 */
 #include "loc_lan.h"       /* W454 LOC-LAN-MODE */
-#include "loc_rbn.h"       /* W475 LOC-RB-PREAGREE (Vektoren SBRP) */
 #include "sb_sha256.h"
 #include "loc_camp.h" /* W491 CAMP-CLIENT */
 #include "loc_hostmig_prog.h" /* W520 HOSTMIG: Neuaufbau-Ablaeufe */
@@ -41,6 +45,7 @@
 #include "loc_netpilots.h"    /* W788 NET-PANEL-PILOTS */
 
 static int s_ok, s_n;
+static int s_skip; /* W907: uebersprungene Transport-Gruppen (nur Notschalter-Bau ohne loc_tun) */
 #define CHECK(c, msg)                                                   \
     do {                                                                \
         s_n++;                                                          \
@@ -62,18 +67,35 @@ static int s_ok, s_n;
             printf(" (Zeile %d)\n", __LINE__);                          \
         }                                                               \
     } while (0)
+#include "w824_campext_tests.h" /* W824 KAMP-K04: Erweiterungskanal (rein) */
+#include "w845_campnote_tests.h" /* W845 KAMP-K34: Kaufablehnung/Beute (rein) */
+#include "w911_lobbykey_tests.h" /* W911 CAMP-LOBBYKEY: Lobby-Schluessel (rein) */
+#include "w924_itemroll_tests.h" /* W924 CAMP-ITEM-DROPS: item_roll (rein) */
 
 static int s_verbose;
 static volatile LONG s_lg_selfvip; /* W332: Logzeilen "dieselbe virtuelle Adresse" (Log-Flut durch Mitspieler) */
 static volatile LONG s_lg_n; /* W332: alle Logzeilen (Log-Obergrenze) */
 static volatile LONG s_lg_pibad, s_lg_piok; /* W788: Logzeilen "LOCPAIRS: ... ungueltig" / "... meldet seine Verbindungen" */
+static volatile LONG s_lg_lanloop, s_lg_lanbc;  /* W831: "LOCLAN: LAN-Modus aktiv" nur Loopback / mit Broadcast */
+static volatile LONG s_lg_lansolo;              /* W834: davon nur Loopback als Solo */
+static volatile LONG s_lg_rebind, s_lg_remap;    /* W856: TEST-Zuordnungswechsel bzw. vom Client erkannt (BIND_ACK) */
+static volatile LONG s_lg_rlretry;               /* W856: Relay erst bei einer Nachmessung erreicht */
+static volatile LONG s_lg_tunloop, s_lg_tunany; /* W831: "LOCTUN: aktiv, UDP 127.0.0.1:..." / andere Bindung */
+static int s_w869_verbose; /* W869: --w869 zeigt die Strom-Zeilen (LOCTUN: Strom ...) */
 static void lg(const char *m)
 {
     InterlockedIncrement(&s_lg_n);
+    if (s_w869_verbose && strstr(m, "LOCTUN: Strom")) printf("  log: %s\n", m);
     if (strstr(m, "dieselbe virtuelle Adresse")) {
         InterlockedIncrement(&s_lg_selfvip);
     }
+    if (strstr(m, "LOCTUN: TEST NAT-Zuordnung gewechselt")) InterlockedIncrement(&s_lg_rebind);   /* W856 */
+    if (strstr(m, "LOCROUTE: Ping Relay") && strstr(m, "Nachmessung")) InterlockedIncrement(&s_lg_rlretry); /* W856 */
+    if (strstr(m, "LOCLOBBY: NAT-Zuordnung beim Treffpunkt geaendert")) InterlockedIncrement(&s_lg_remap); /* W856 */
     if (strstr(m, "LOCPAIRS: ")) InterlockedIncrement(strstr(m, "ungueltig") ? &s_lg_pibad : &s_lg_piok); /* W788 */
+    if (strstr(m, "LOCLAN: LAN-Modus aktiv")) InterlockedIncrement(strstr(m, "nur Loopback (") ? &s_lg_lanloop : &s_lg_lanbc); /* W831 */
+    if (strstr(m, "LOCLAN: LAN-Modus aktiv") && strstr(m, "nur Loopback (Solo)")) InterlockedIncrement(&s_lg_lansolo); /* W834 */
+    if (strstr(m, "LOCTUN: aktiv, UDP ")) InterlockedIncrement(strstr(m, "LOCTUN: aktiv, UDP 127.0.0.1:") ? &s_lg_tunloop : &s_lg_tunany); /* W831 */
     if (s_verbose) {
         printf("  [log] %s\n", m);
     }
@@ -465,21 +487,88 @@ static void netsim_tests(void)
 }
 
 
+/* ---------- W878 TEST-PORTS: feste Testports ausserhalb der Windows-Portreservierungen ----------
+ * Windows reserviert Portbloecke je Protokoll (Hyper-V/WSL/Docker; "netsh int ipv4 show excludedportrange
+ * protocol=tcp|udp", nach jedem Neustart anders), und zwar aus dem dynamischen Bereich 49152..65535; dort vergibt es
+ * auch die Port-0-Nummern fortlaufend fuer alle Prozesse. Ein fester Testport dort scheitert zufaellig (10013 gesperrt,
+ * 10048 belegt). Regel: feste Testports (Basis + 0..999, Transport, LAN, Stellvertreter + 0..999) liegen unter
+ * ST_DYN_LO. Wer Instanzen mit vorab bekannten Ports startet (tun_pair_start, W454-LAN, W788), holt die Basis ueber
+ * st_base(): Bind-Probe der genutzten Ports, bei 10013/10048 naechster Kandidat (feste Einzelreservierung,
+ * zweiter Selbsttest in einem anderen Worktree). Einzelinstanzen ohne Gegenueber nutzen feste Werte unter ST_DYN_LO. */
+#define ST_DYN_LO 49152
+#define ST_TRIES 8
+
+/* 1 = UDP und TCP auf 127.0.0.1:port bindbar (exklusiv, d. h. auch kein Platzhalter-Bind fremd), 0 = 10013/10048
+ * (ausweichen), -1 = anderer Fehler */
+static int st_port_free(int port)
+{
+    static int wsa;
+    int k, r = 1;
+    if (!wsa) { /* Laborpfade (--lobby, --punch) rufen st_base vor dem ersten locnet_init */
+        WSADATA wd;
+        wsa = WSAStartup(MAKEWORD(2, 2), &wd) == 0 ? 1 : -1;
+    }
+    for (k = 0; k < 2 && r == 1; k++) {
+        SOCKET s = socket(AF_INET, k ? SOCK_STREAM : SOCK_DGRAM, k ? IPPROTO_TCP : IPPROTO_UDP);
+        struct sockaddr_in a = sa(htonl(INADDR_LOOPBACK), (uint16_t)port);
+        BOOL on = TRUE;
+        if (s == INVALID_SOCKET) return -1;
+        setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&on, sizeof on);
+        if (bind(s, (struct sockaddr *)&a, sizeof a) != 0) {
+            int e = WSAGetLastError();
+            r = (e == WSAEACCES || e == WSAEADDRINUSE) ? 0 : -1;
+        }
+        closesocket(s);
+    }
+    return r;
+}
+
+/* Basis fuer Instanzen mit vorab bekannten Ports: want, sonst want + k * step (k < ST_TRIES). offs = genutzte Ports
+ * relativ zur Basis (UDP und TCP geprueft). Reicht ein Kandidat in den dynamischen Bereich, rutscht er 20000 tiefer.
+ * Ohne freien Kandidaten bleibt want (der Fall meldet dann den echten Fehler). */
+static int st_base(int want, int step, const int *offs, int n)
+{
+    int k, i, top = 0;
+    for (i = 0; i < n; i++) if (offs[i] > top) top = offs[i];
+    for (k = 0; k < ST_TRIES; k++) {
+        int b = want + k * step, ok = 1;
+        while (b + top >= ST_DYN_LO) b -= 20000;
+        for (i = 0; i < n && ok; i++) ok = st_port_free(b + offs[i]) == 1;
+        if (ok) {
+            if (k) printf("W878: Testports ab Basis %d belegt/gesperrt -> Basis %d\n", want, b);
+            else if (b != want) printf("W878: Basis %d reicht in den dynamischen Bereich -> Basis %d\n", want, b);
+            return b;
+        }
+    }
+    printf("W878: keine freie Basis ab %d (%d Kandidaten)\n", want, ST_TRIES);
+    return want;
+}
+
+/* tun_pair_start: Spielports (Basis + 0/201/202/262/263), Transport (Basis + 900/901), Stellvertreter (Basis + 3000 ff.) */
+static const int k_st_pair_offs[] = {0, 201, 202, 262, 263, 900, 901, 3000, 3201, 3202, 3262, 3263};
+#define ST_PAIR_NOFFS ((int)(sizeof k_st_pair_offs / sizeof k_st_pair_offs[0]))
+
 /* ---------- W324 LOC-NETPLAY: eigener UDP-Transport ---------- */
 typedef struct tun_pair {
     locnet A, B;
     int ok;
+    int base; /* W878: tatsaechlich genutzte Basis (st_base) */
 } tun_pair;
 
-static char s_auth_a[100], s_auth_b[100]; /* W328: --auth-a/--auth-b "account:exp:G-hex" */
+static char s_auth_a[180], s_auth_b[180]; /* W328: --auth-a/--auth-b "account:exp:G-hex[:PC-Hash]" (W826) */
 static char s_spki[80];                     /* W334: --spki <hex64> = Pin des (Loopback-)Testtreffpunkts */
 static char s_rsim_a[256], s_rsim_b[256];   /* W395: --rsim/--rsim-a/--rsim-b (loc_route_sim je Seite) */
 static int s_open_hold = -1;                /* W409: >= 0 = open_hold_ms beider Seiten in tun_pair_start */
+static int s_hold_start = -1;              /* W869: >= 0 = open_hold_start_ms beider Seiten */
+static int s_w869_sim;                      /* W869 TEST: 1 = B startet (Spielschleife lebt, Zustand 0x30), 2 = nur 500 ms,
+                                             * 3 = lebt, Zustand 0x0A (nicht Startablauf) */
+static int s_w869_lim = -1;                 /* W869: erwartete Halte-Grenze (>= 0 statt hold) */
 static int s_refuse_b;                      /* W409 TEST: test_refuse_ms nur bei B (connect wie unter Linux sofort abgelehnt) */
 static int s_ver_check;                     /* W420 TEST: Versionspruefung im HELLO ohne Treffpunkt */
 static char s_ver_a[16], s_ver_b[16];       /* W420 TEST: Versionen je Seite ("-" = ohne Feld) */
 /* W521 NETPATHS: NAT-Nachbildung je Seite fuer das Durchstich-Labor (--punch) */
 static int s_natf_a, s_natf_b, s_skew_a, s_skew_b, s_legacy, s_v6loop, s_pdelay_b;
+static int s_rebind_a, s_bind_legacy; /* W856: A wechselt die NAT-Zuordnung nach dem Binden; Bindung wie vor W856 */
 
 /* Zwei Instanzen mit Transport (feste Mitspieler oder Treffpunkt). simspec: Stufe auf beiden (NULL = aus). */
 static int tun_pair_start(tun_pair *P, int base, const char *simspec, const char *lobby, int nodirect, int red)
@@ -488,6 +577,7 @@ static int tun_pair_start(tun_pair *P, int base, const char *simspec, const char
     char ipa[16], ipb2[16];
     int i;
     memset(P, 0, sizeof *P);
+    P->base = base = st_base(base, 100, k_st_pair_offs, ST_PAIR_NOFFS); /* W878 */
     _snprintf_s(ipa, sizeof ipa, _TRUNCATE, "127.0.0.%d", 31 + (base / 100) % 40);
     _snprintf_s(ipb2, sizeof ipb2, _TRUNCATE, "127.0.0.%d", 71 + (base / 100) % 40);
     if (!locnet_init(&P->A, lobby ? "random" : ipa, base, "none", 10, lg)) return 0;
@@ -502,6 +592,7 @@ static int tun_pair_start(tun_pair *P, int base, const char *simspec, const char
     ca.red_fixed = cb.red_fixed = red;
     ca.nodirect = cb.nodirect = nodirect;
     if (s_open_hold >= 0) ca.open_hold_ms = cb.open_hold_ms = s_open_hold; /* W409 */
+    if (s_hold_start >= 0) ca.open_hold_start_ms = cb.open_hold_start_ms = s_hold_start; /* W869 */
     cb.test_refuse_ms = s_refuse_b;
     ca.ver_check = cb.ver_check = s_ver_check; /* W420 */
     strcpy_s(ca.ver_test, sizeof ca.ver_test, s_ver_a);
@@ -534,6 +625,8 @@ static int tun_pair_start(tun_pair *P, int base, const char *simspec, const char
         ca.v6_loop = cb.v6_loop = s_v6loop == 1; /* 1 = ::1 (TEST), 2 = echte globale Adresse dieses Rechners */
         ca.ipv6 = cb.ipv6 = s_v6loop != 0;
         cb.punch_delay_ms = s_pdelay_b;
+        ca.nat_rebind_ms = s_rebind_a; /* W856 TEST */
+        ca.bind_legacy = cb.bind_legacy = s_bind_legacy;
     } else {
         ca.port = (uint16_t)(base + 900);
         cb.port = (uint16_t)(base + 901);
@@ -545,6 +638,7 @@ static int tun_pair_start(tun_pair *P, int base, const char *simspec, const char
         /* W334: Host legt eine Lobby mit Raumcode an (Standard); B tritt mit dem Code bei */
         for (i = 0; i < 1000 && !loctun_lobby_code(P->A.tun, cb.code, sizeof cb.code); i++) Sleep(10);
         printf("Treffpunkt: Raumcode %s\n", cb.code[0] ? "erhalten" : "FEHLT");
+        if (s_rebind_a) Sleep(s_rebind_a + 400); /* W856: Zuordnung von A wechselt, bevor B beitritt (lange im Menue) */
     }
     P->B.tun = loctun_start(&cb, &P->B, P->B.sim, lg);
     if (!P->A.tun || !P->B.tun) return 0;
@@ -1075,7 +1169,7 @@ static void w494_far_tun_tests(void)
               loctun_qos_game(484, 1) == 484 && loctun_qos_game(713, 0) == 713,
           "W494: QoS ans Spiel online hoechstens 598 ms (Ping < 300, Klasse 2), LAN unveraendert");
     for (j = 0; j < 2; j++) {
-        const int up = tun_pair_start(&P, 52000 + 100 * j, k_far[j].spec, NULL, 0, 0);
+        const int up = tun_pair_start(&P, 26000 + 100 * j, /* W878: unter 49152 */ k_far[j].spec, NULL, 0, 0);
         CHECKF(up, "W494: Verbindung ueber %s steht", k_far[j].spec);
         if (up && tun_tcp(&P, &acon, &bacc, &blis)) {
             t0 = now_ms();
@@ -1999,33 +2093,6 @@ static void vector_tests(const char *path, int required)
             CHECK(lguard_udp_ok((uint16_t)jm_num(jm_get(e, "port")), c, dl) == jm_true(jm_get(e, "ok")), msg);
         }
     }
-    /* W475 LOC-RB-PREAGREE: Paket SBRP (Format, Pruefsumme) gegen die Python-Referenz */
-    arr = jm_get(js, "rbn_pre");
-    if (required) CHECK(arr && jm_len(arr) >= 30, "W475: Vektoren rbn_pre vorhanden");
-    for (i = 0; arr && i < jm_len(arr); i++) {
-        const char *e = jm_idx(arr, i), *dv = jm_get(e, "digest");
-        int pl = jm_hex(jm_get(e, "pkt"), c, sizeof c), okexp = jm_true(jm_get(e, "ok"));
-        char msg[160];
-        jm_str(jm_get(e, "name"), name, sizeof name);
-        _snprintf_s(msg, sizeof msg, _TRUNCATE, "Vektor: SBRP \"%s\" %s", name, okexp ? "gueltig" : "verworfen");
-        CHECK(rbn_pre_check(c, pl) == okexp, msg);
-        if (dv && okexp && pl >= RBN_PRE_HEAD) {
-            uint32_t part[RBN_PRE_MAXPART], want = 0, k2;
-            int np = c[7];
-            char dh[16];
-            jm_str(dv, dh, sizeof dh);
-            want = (uint32_t)strtoul(dh, NULL, 16);
-            for (k2 = 0; k2 < (uint32_t)np && k2 < RBN_PRE_MAXPART; k2++)
-                part[k2] = (uint32_t)c[32 + 4 * k2] | ((uint32_t)c[33 + 4 * k2] << 8) | ((uint32_t)c[34 + 4 * k2] << 16) |
-                           ((uint32_t)c[35 + 4 * k2] << 24);
-            _snprintf_s(msg, sizeof msg, _TRUNCATE, "Vektor: SBRP-Pruefsumme \"%s\"", name);
-            CHECK(rbn_pre_digest((uint32_t)c[12] | ((uint32_t)c[13] << 8) | ((uint32_t)c[14] << 16) | ((uint32_t)c[15] << 24),
-                                 (uint32_t)c[16] | ((uint32_t)c[17] << 8) | ((uint32_t)c[18] << 16) | ((uint32_t)c[19] << 24),
-                                 c[24], c[25], c[26],
-                                 (uint32_t)c[28] | ((uint32_t)c[29] << 8) | ((uint32_t)c[30] << 16) | ((uint32_t)c[31] << 24),
-                                 part, np) == want, msg);
-        }
-    }
     free(js);
 }
 
@@ -2160,6 +2227,26 @@ static void w350_tun_tests(void)
  * Rahmen kommen in beiden Richtungen an, kein Reset bei A). Fall 2: wie unter Linux sofort abgelehnt (TEST
  * test_refuse_ms, Windows wiederholt das SYN auf Loopback sonst ~2 s), mit Halten. Fall 3: open_hold=0 (altes
  * Verhalten) -> sofort Reset. Fall 4: abgelehnt ueber das Halten hinaus -> Reset nach etwa open_hold_ms (begrenzt). */
+/* W869: Spiel-Thread von B nachbilden (loc_net.c schreibt pub_w/pub_ms alle 8 Bilder) - eigener Thread, weil recv bei A
+ * (W519 Stillstand halten) den Testfaden blockieren kann. ms = Zeit seit dem OPEN. */
+static volatile LONG s_w869_run;
+static locnet *s_w869_n;
+static double s_w869_t0;
+static DWORD WINAPI w869_game_thread(LPVOID p)
+{
+    (void)p;
+    while (s_w869_run) {
+        double ms = now_ms() - s_w869_t0;
+        if (!(s_w869_sim == 2 && ms > 500.0)) {
+            InterlockedExchange(&s_w869_n->pub_w[2], 0x1000000 | (s_w869_sim == 3 ? 0x0A : 0x30));
+            DWORD tk = GetTickCount();
+            InterlockedExchange(&s_w869_n->pub_ms, (LONG)(tk ? tk : 1u));
+        }
+        Sleep(30);
+    }
+    return 0;
+}
+
 /* expect: 1 = gehalten und angenommen, 0 = sofort Reset, 2 = Reset nach dem Halten */
 static void w409_case(int base, int hold, int refuse_ms, int listen_after_ms, int expect, const char *what)
 {
@@ -2171,7 +2258,9 @@ static void w409_case(int base, int hold, int refuse_ms, int listen_after_ms, in
     int k, e = 0;
     u_long nb = 1;
     double t0, t_reset = -1.0;
-    s_open_hold = hold;
+    HANDLE gth = NULL;
+    if (s_w869_lim >= 0) hold = s_w869_lim; /* W869: erwartete Grenze; open_hold_ms selbst setzt der Aufrufer */
+    else s_open_hold = hold;
     s_refuse_b = refuse_ms;
     if (!tun_pair_start(&P, base, NULL, NULL, 0, 0)) {
         _snprintf_s(msg, sizeof msg, _TRUNCATE, "W409 %s: Verbindung A<->B steht", what);
@@ -2191,6 +2280,12 @@ static void w409_case(int base, int hold, int refuse_ms, int listen_after_ms, in
     k = locnet_connect(&P.A, acon, (struct sockaddr *)&to, sizeof to);
     ioctlsocket(acon, (long)FIONBIO, &nb);
     t0 = now_ms();
+    if (s_w869_sim) { /* W869 */
+        s_w869_n = &P.B;
+        s_w869_t0 = t0;
+        s_w869_run = 1;
+        gth = CreateThread(NULL, 0, w869_game_thread, NULL, 0, NULL);
+    }
     locnet_send(&P.A, acon, ka, 4, 0); /* Spiel sendet sofort nach dem connect (Rahmen wartet beim Empfaenger) */
     while (now_ms() - t0 < (listen_after_ms > 0 ? listen_after_ms : listen_after_ms == 0 ? refuse_ms + 300 : hold + 1500)) {
         k = locnet_recv(&P.A, acon, b, sizeof b, 0);
@@ -2231,11 +2326,62 @@ static void w409_case(int base, int hold, int refuse_ms, int listen_after_ms, in
                     t_reset, hold);
         CHECK(t_reset >= hold - 300 && t_reset < hold + 1500 && e == WSAECONNRESET, msg);
     }
+    if (gth) { /* W869 */
+        InterlockedExchange(&s_w869_run, 0);
+        WaitForSingleObject(gth, 2000);
+        CloseHandle(gth);
+    }
     if (blis != INVALID_SOCKET) closesocket(blis);
     locnet_closesocket(&P.A, acon);
     tun_pair_stop(&P);
     s_open_hold = -1;
     s_refuse_b = 0;
+}
+
+/* W869 ISSUE-251: Matchstart auf langsamen Geraeten (Steam Deck/Proton) - das eigene Spiel lauscht erst nach > 3 s, der
+ * Strom des Mitspielers wurde nach open_hold_ms (3000) geschlossen. Jetzt bis open_hold_start_ms (10000), solange B
+ * nachweislich startet (lauscht nicht, Spielschleife lebt, Lobby-Zustand im Startablauf). */
+static void w869_case(int base, int refuse_ms, int sim, int expect, int lim, const char *what)
+{
+    s_open_hold = 3000;
+    s_hold_start = 10000;
+    s_w869_sim = sim;
+    s_w869_lim = lim;
+    w409_case(base, lim, refuse_ms, 0, expect, what);
+    s_hold_start = -1;
+    s_w869_sim = 0;
+    s_w869_lim = -1;
+}
+
+static void w869_tests(void)
+{
+    const char *why = NULL;
+    const long S = 0x1000000;
+    /* reine Grenze */
+    CHECK(loctun_open_hold_limit(3000, 10000, 0, S | 0x30, 100, &why) == 10000 && why && !why[0],
+          "W869 Grenze: startet (lauscht nicht, lebt, 0x30) -> 10000");
+    CHECK(loctun_open_hold_limit(3000, 10000, 0, S | 0x2E, 1999, NULL) == 10000, "W869 Grenze: 0x2E, Lebenszeichen 1999 ms -> 10000");
+    CHECK(loctun_open_hold_limit(3000, 10000, 1, S | 0x30, 100, &why) == 3000 && strstr(why, "lauscht"),
+          "W869 Grenze: Spiel lauscht (Umgebung lehnt ab) -> 3000");
+    CHECK(loctun_open_hold_limit(3000, 10000, 0, S | 0x30, 2500, &why) == 3000 && strstr(why, "Lebenszeichen"),
+          "W869 Grenze: Spielschleife steht (2500 ms) -> 3000");
+    CHECK(loctun_open_hold_limit(3000, 10000, 0, S | 0x30, -1, NULL) == 3000, "W869 Grenze: nie geschrieben -> 3000");
+    CHECK(loctun_open_hold_limit(3000, 10000, 0, 0x30, 100, NULL) == 3000, "W869 Grenze: Zustand ungueltig -> 3000");
+    CHECK(loctun_open_hold_limit(3000, 10000, 0, S | 0x0A, 100, &why) == 3000 && strstr(why, "Startablauf"),
+          "W869 Grenze: Zustand ausserhalb des Startablaufs -> 3000");
+    CHECK(loctun_open_hold_limit(3000, 60000, 0, S | 0x30, 100, NULL) == 10000, "W869 Grenze: hoechstens 10000");
+    CHECK(loctun_open_hold_limit(0, 10000, 0, S | 0x30, 100, NULL) == 0, "W869 Grenze: open_hold=0 bleibt altes Verhalten");
+    CHECK(loctun_open_hold_limit(3000, 0, 0, S | 0x30, 100, NULL) == 3000, "W869 Grenze: open_hold_start=0 -> aus");
+    CHECK(loctun_open_hold_limit(3000, 2000, 0, S | 0x30, 100, NULL) == 3000, "W869 Grenze: start <= hold -> aus");
+    CHECK(loctun_start_state(0x30) && loctun_start_state(0x2E) && loctun_start_state(0x34) && !loctun_start_state(0x2F) &&
+              !loctun_start_state(0x52) && !loctun_start_state(0),
+          "W869 Startablauf-Zustaende");
+    /* ueber den Transport (B lehnt per TEST ab = lauscht noch nicht) */
+    w869_case(44200, 5000, 1, 1, 10000, "langsamer Start 5 s");
+    w869_case(44500, 12000, 1, 2, 10000, "langsamer Start 12 s (Abbruch bei 10 s)");
+    w869_case(44800, 5000, 0, 2, 3000, "5 s ohne Lebenszeichen (wie bisher 3 s)");
+    w869_case(45100, 5000, 2, 2, 3000, "Spielschleife steht nach 0,5 s (3 s)");
+    w869_case(45400, 5000, 3, 2, 3000, "Zustand ausserhalb Startablauf (3 s)");
 }
 
 static void w409_tun_tests(void)
@@ -2905,6 +3051,7 @@ static int tun_route_test(const char *lobby, int secs, const char *exp_first, co
     if (exp_first) CHECK(strcmp(first, exp_first) == 0, "W395: erste Wahl wie erwartet");
     if (exp_final) CHECK(strcmp(ra, exp_final) == 0 && strcmp(rb, exp_final) == 0, "W395: Endweg wie erwartet (A und B)");
     if (max_switch >= 0) CHECK(nswa <= max_switch && nswb <= max_switch, "W395: hoechstens erwartete Zahl an Wechseln");
+    printf("W856ROUTE: Relays erst per Nachmessung erreicht: %ld\n", s_lg_rlretry);
     loctun_log_stats(P.A.tun, secs);
     closesocket(acon); closesocket(bacc); closesocket(blis);
     tun_pair_stop(&P);
@@ -2920,6 +3067,7 @@ static int tun_route_test(const char *lobby, int secs, const char *exp_first, co
 typedef struct punch_case {
     const char *name;
     int fa, fb, ska, skb, v6, delay_b, secs;
+    int rebind_a; /* W856: A-Zuordnung wechselt N ms nach dem Binden; "vorher" = Bindung wie vor W856 (Durchstich neu) */
 } punch_case;
 
 static int tun_punch_lab(const char *lobby, int reps, const char *only)
@@ -2935,6 +3083,10 @@ static int tun_punch_lab(const char *lobby, int reps, const char *only)
         {"sym-sym+v6", 1, 1, 1000, 1000, 1, 0, 20},
         {"prc-prc+25s", 1, 1, 0, 0, 0, 25000, 50}, /* Relay-Strecke 90 ms (rsim), direkt lokal -> Wechsel lohnt */
         {"sym-sym+v6g", 1, 1, 1000, 1000, 2, 0, 20}, /* globale IPv6-Adresse des Rechners (nur wenn vorhanden) */
+        /* W856 ISSUE-254: cone<->cone (Zuordnung je Ziel gleich, port-eingeschraenkter Filter), aber die Zuordnung von A
+         * wechselt nach dem Binden (Router-Zeitgrenze im Menue). Feld: punch_silent mit nat=cone/pnat=cone. */
+        {"cone-remap-prc", 1, 1, 0, 0, 0, 0, 20, 50},
+        {"cone-remap-offen", 1, 0, 0, 0, 0, 0, 20, 50}, /* Partner ohne Filter: Rueck-Stanzen fing das schon vorher */
     };
     int nc = (int)(sizeof cs / sizeof cs[0]), c, mode, r, both[2] = {0, 0}, tot[2] = {0, 0}, base = 41000;
     for (c = 0; c < nc; c++) {
@@ -2951,11 +3103,15 @@ static int tun_punch_lab(const char *lobby, int reps, const char *only)
                 s_skew_b = cs[c].skb;
                 s_v6loop = cs[c].v6;
                 s_pdelay_b = cs[c].delay_b;
-                s_legacy = mode == 0;
+                s_rebind_a = cs[c].rebind_a;
+                InterlockedExchange(&s_lg_rebind, 0);
+                InterlockedExchange(&s_lg_remap, 0);
+                s_legacy = mode == 0 && !cs[c].rebind_a;      /* W856-Faelle: vorher = heutiger Durchstich, */
+                s_bind_legacy = mode == 0 && cs[c].rebind_a;  /* nur die Bindung wie vor W856 */
                 strcpy_s(s_rsim_a, sizeof s_rsim_a, cs[c].delay_b >= 20000 ? "main:eu-useast" : "");
                 strcpy_s(s_rsim_b, sizeof s_rsim_b, s_rsim_a);
                 base += 100;
-                if (base > 46000) base = 41100;
+                if (base > 45800) base = 41100; /* W878: Stellvertreter (Basis + 3263) unter 49152 */
                 up = tun_pair_start(&P, base, NULL, lobby, 0, 0);
                 t0 = now_ms();
                 while (up && now_ms() - t0 < cs[c].secs * 1000.0) {
@@ -2984,11 +3140,12 @@ static int tun_punch_lab(const char *lobby, int reps, const char *only)
                 n_m[mode]++;
                 ok_m[mode] += up && da && db;
                 printf("W521PUNCH %-12s %-7s lauf=%d paar=%s direkt=%d/%d t=%.1f/%.1f s v6=%d/%d spaet=%d/%d weg=%s/%s "
-                       "gescheitert=%d/%d gesehen=%d/%d v6kand=%d/%d nat=%s/%s\n",
+                       "gescheitert=%d/%d gesehen=%d/%d v6kand=%d/%d nat=%s/%s umzug=%ld/%ld\n",
                        cs[c].name, mode ? "nachher" : "vorher", r + 1, up ? "ok" : "FEHLT", da, db, ta, tb, va, vb, la, lb2,
                        pa == 1 ? "direkt" : pa == 2 ? "relay" : "-", pb == 1 ? "direkt" : pb == 2 ? "relay" : "-", fa, fb, sa,
                        sb, loctun_has_v6(P.A.tun), loctun_has_v6(P.B.tun), loctun_nat_name(loctun_nat_class(P.A.tun)),
-                       loctun_nat_name(loctun_nat_class(P.B.tun))); /* W751 */
+                       loctun_nat_name(loctun_nat_class(P.B.tun)), /* W751 */
+                       s_lg_rebind, s_lg_remap); /* W856: Zuordnungswechsel (TEST) / vom Client erkannt */
                 fflush(stdout);
                 tun_pair_stop(&P);
                 Sleep(300);
@@ -3001,6 +3158,7 @@ static int tun_punch_lab(const char *lobby, int reps, const char *only)
         tot[1] += n_m[1];
     }
     s_natf_a = s_natf_b = s_skew_a = s_skew_b = s_v6loop = s_pdelay_b = s_legacy = 0;
+    s_rebind_a = s_bind_legacy = 0;
     s_rsim_a[0] = s_rsim_b[0] = 0;
     printf("W521PUNCH-GESAMT vorher %d/%d direkt, nachher %d/%d direkt\n", both[0], tot[0], both[1], tot[1]);
     return 0;
@@ -3242,9 +3400,13 @@ static void route_unit_tests(void)
     CHECK(r.active == 0 && r.nfail == 1 && fail_at > 0 && fail_at - t_cut < 1000.0,
           "W395: Ausfall -> sofort auf den naechsten Weg (< 1 s)");
     printf("W395: Ausfall erkannt nach %.0f ms (Verdacht vorher)\n", fail_at - t_cut);
-    /* 6) Wiederkehr: Weg antwortet wieder -> nach Hysterese und Mindestabstand zurueck */
+    /* 6) Wiederkehr: Weg antwortet wieder -> nach Hysterese und Mindestabstand zurueck. W855: Rueckkehr auf den eben
+     *    verlassenen Weg = Hin und Her, Mindestdauer 20 s statt 10 s und das Ziel muss so lange lueckenlos antworten */
     e.dead[1] = 0;
-    ru_run(&r, &e, &now, now + 20000, 1, &sw, NULL, NULL);
+    t_cut = now;
+    ru_run(&r, &e, &now, now + 18000, 1, &sw, NULL, NULL);
+    CHECKF(r.active == 0 && r.flap == 1, "W855: kein Rueckwechsel vor 20 s Mindestdauer (aktiv %d, Stufe %d)", r.active, r.flap);
+    ru_run(&r, &e, &now, t_cut + 30000, 1, &sw, NULL, NULL);
     CHECK(r.active == 1 && r.nswitch >= 3, "W395: wiederkehrender schnellerer Weg wird wieder gewaehlt");
     /* 7) Verlust-Strafe: direkt 80 ms mit 10 % Verlust gegen Relay 100 ms ohne Verlust */
     ru_reset();
@@ -3335,6 +3497,182 @@ static void route_unit_tests(void)
               fail_at - t_cut);
     }
     printf("W395 loc_route: %d/%d OK\n", s_ok - k0, s_n - n0);
+}
+
+/* ---------- W855 ISSUE-255: Wegwechsel-Flattern auf weiten Leitungen (reine Wahl-Logik, stochastische Wege) ----------
+ * Feld (Metriken 11./12.12.): System Link ueber "mixed", 18 Wegwechsel bei einem Spieler in 1006 s, 71 % schlecht.
+ * Nachbildung: je Weg RTT + Schwankung (|N(0,s)|), Burst-Verlust (Gilbert-Elliott je Probe), dazu Aussetzer der EIGENEN
+ * Leitung (alle Wege gleichzeitig still, 0,6-2,2 s alle 25-65 s) bzw. nur des direkten Weges. Gezaehlt werden Wechsel
+ * nach der ersten Wahl (besser/Ausfall), Ausfallwechsel und Rueckwechsel. */
+typedef struct fl_path {
+    double rtt, jit, loss;           /* ms, ms (Sigma), unabhaengiger Verlust 0..1 */
+    double ge_gb, ge_bg, ge_bad;     /* Burst: gut->schlecht, schlecht->gut je Probe, Verlust im schlechten Zustand */
+    int bad;
+} fl_path;
+typedef struct fl_env {
+    fl_path p[LOCROUTE_MAXP];
+    int np;
+    double sh_min, sh_max, sh_dmin, sh_dmax; /* gemeinsame Aussetzer: Abstand s, Dauer ms (0 = keine) */
+    double d0_min, d0_max, d0_dmin, d0_dmax; /* nur direkter Weg */
+    double dead0_at;                         /* ab hier direkter Weg dauerhaft tot (<0 = nie) */
+    uint32_t rng;
+} fl_env;
+static double fl_rand(fl_env *e)
+{
+    e->rng = e->rng * 1664525u + 1013904223u;
+    return (double)(e->rng >> 8) / 16777216.0;
+}
+static double fl_gauss(fl_env *e)
+{
+    double u = fl_rand(e) + 1e-9, v = fl_rand(e);
+    return sqrt(-2.0 * log(u)) * cos(6.283185307 * v);
+}
+/* Aussetzer-Fenster: Liste [a,b) in ms, fest gesaet */
+#define FL_MAXW 256
+typedef struct fl_wins { double a[FL_MAXW], b[FL_MAXW]; int n; } fl_wins;
+static void fl_mkwins(fl_env *e, fl_wins *w, double t0, double t1, double smin, double smax, double dmin, double dmax)
+{
+    double t = t0 + 1000.0 * (smin + (smax - smin) * fl_rand(e));
+    w->n = 0;
+    if (smax <= 0) return;
+    while (t < t1 && w->n < FL_MAXW) {
+        double d = dmin + (dmax - dmin) * fl_rand(e);
+        w->a[w->n] = t;
+        w->b[w->n] = t + d;
+        w->n++;
+        t += d + 1000.0 * (smin + (smax - smin) * fl_rand(e));
+    }
+}
+static int fl_in(const fl_wins *w, double t)
+{
+    int i;
+    for (i = 0; i < w->n; i++)
+        if (t >= w->a[i] && t < w->b[i]) return 1;
+    return 0;
+}
+typedef struct fl_res { int sw, fail, ret, first_fail_ms, on_worse_s; double dead_detect; } fl_res;
+static void fl_run(fl_env *e, double secs, fl_res *res)
+{
+    static struct { int used, slot; unsigned short seq; double due; } q[8192];
+    locroute r;
+    fl_wins sh, d0;
+    double now = 1000.0, end = 1000.0 + secs * 1000.0, dead_t = -1;
+    int s, k, why, prev_left = -1, qn = 0;
+    memset(q, 0, sizeof q);
+    memset(res, 0, sizeof *res);
+    res->dead_detect = -1;
+    fl_mkwins(e, &sh, now + 15000.0, end, e->sh_min, e->sh_max, e->sh_dmin, e->sh_dmax);
+    fl_mkwins(e, &d0, now + 15000.0, end, e->d0_min, e->d0_max, e->d0_dmin, e->d0_dmax);
+    locroute_init(&r);
+    for (s = 0; s < e->np; s++) locroute_set_avail(&r, s, 1, now);
+    while (now < end) {
+        for (s = 0; s < e->np; s++) {
+            unsigned short sq;
+            fl_path *p = &e->p[s];
+            double owd1, owd2, tx;
+            if (!locroute_probe_due(&r, s, now, &sq)) continue;
+            /* Kanal je Probe (hin und zurueck je halbe RTT, je Richtung eigene Schwankung) */
+            p->bad = p->bad ? (fl_rand(e) >= p->ge_bg) : (fl_rand(e) < p->ge_gb);
+            if (p->bad && fl_rand(e) < p->ge_bad) continue;
+            if (fl_rand(e) < p->loss) continue;
+            owd1 = p->rtt / 2 + fabs(fl_gauss(e)) * p->jit;
+            owd2 = p->rtt / 2 + fabs(fl_gauss(e)) * p->jit;
+            tx = now;
+            if (fl_in(&sh, tx) || fl_in(&sh, tx + owd1) || fl_in(&sh, tx + owd1 + owd2)) continue; /* eigene Leitung still */
+            if (s == 0 && (fl_in(&d0, tx) || fl_in(&d0, tx + owd1 + owd2))) continue;
+            if (s == 0 && e->dead0_at >= 0 && tx >= e->dead0_at) continue;
+            k = qn++ % 8192;
+            q[k].used = 1;
+            q[k].slot = s;
+            q[k].seq = sq;
+            q[k].due = tx + owd1 + owd2;
+        }
+        for (k = 0; k < 8192; k++) {
+            if (q[k].used && q[k].due <= now) {
+                q[k].used = 0;
+                locroute_probe_ack(&r, q[k].slot, q[k].seq, now);
+            }
+        }
+        s = r.active;
+        locroute_step(&r, now, 1, &why);
+        if (why == 2 || why == 3) {
+            res->sw++;
+            if (why == 3) res->fail++;
+            if (r.active == prev_left) res->ret++;
+            prev_left = s;
+            if (why == 3 && e->dead0_at >= 0 && now >= e->dead0_at && res->dead_detect < 0) res->dead_detect = now - e->dead0_at;
+        }
+        if (r.decided && r.active != 0 && (e->dead0_at < 0 || now < e->dead0_at) && ((int)now % 1000) == 0) res->on_worse_s++;
+        (void)dead_t;
+        now += 10.0;
+    }
+}
+static void fl_base(fl_env *e, double rtt0, double jit0, double ge_gb, double rtt1, uint32_t seed)
+{
+    memset(e, 0, sizeof *e);
+    e->np = 2;
+    e->p[0].rtt = rtt0; e->p[0].jit = jit0; e->p[0].ge_gb = ge_gb; e->p[0].ge_bg = 0.3; e->p[0].ge_bad = 0.8;
+    e->p[1].rtt = rtt1; e->p[1].jit = 5; e->p[1].loss = 0.002;
+    e->dead0_at = -1;
+    e->rng = seed;
+}
+static void w855_route_flap_tests(void)
+{
+    fl_env e;
+    fl_res a, tot;
+    int n0 = s_n, k0 = s_ok, seed;
+    /* 1) weite Leitung 200 ms (hp-200: 20 ms Schwankung, 1 % Burst-Verlust) + Relay 240 ms, eigene Leitung setzt alle
+     *    25-65 s fuer 0,6-2,2 s aus: kein Weg hilft dann - Wechsel bringen nichts, nur Flattern */
+    memset(&tot, 0, sizeof tot);
+    for (seed = 1; seed <= 3; seed++) {
+        fl_base(&e, 200, 20, 0.003797, 240, 0x855u * seed);
+        e.sh_min = 25; e.sh_max = 65; e.sh_dmin = 600; e.sh_dmax = 2200;
+        fl_run(&e, 1000, &a);
+        printf("W855FLAP hp200-eigene-Leitung seed=%d wechsel=%d ausfall=%d rueck=%d s_auf_relay=%d\n", seed, a.sw, a.fail, a.ret, a.on_worse_s);
+        tot.sw += a.sw; tot.fail += a.fail; tot.ret += a.ret;
+    }
+    CHECKF(tot.sw <= 6, "W855: 200 ms + eigene Aussetzer: kein Wegflattern (Wechsel %d in 3x1000 s)", tot.sw);
+    /* 2) dasselbe bei 300 ms (hp-300: 30 ms, 2 % Burst-Verlust), Relay 330 ms */
+    memset(&tot, 0, sizeof tot);
+    for (seed = 1; seed <= 3; seed++) {
+        fl_base(&e, 300, 30, 0.007692, 330, 0x2550u * seed);
+        e.sh_min = 25; e.sh_max = 65; e.sh_dmin = 600; e.sh_dmax = 2200;
+        fl_run(&e, 1000, &a);
+        printf("W855FLAP hp300-eigene-Leitung seed=%d wechsel=%d ausfall=%d rueck=%d s_auf_relay=%d\n", seed, a.sw, a.fail, a.ret, a.on_worse_s);
+        tot.sw += a.sw; tot.fail += a.fail; tot.ret += a.ret;
+    }
+    CHECKF(tot.sw <= 6, "W855: 300 ms + eigene Aussetzer: kein Wegflattern (Wechsel %d in 3x1000 s)", tot.sw);
+    /* 3) ohne Aussetzer, nur Schwankung/Burst-Verlust: ruhig wie bisher */
+    memset(&tot, 0, sizeof tot);
+    for (seed = 1; seed <= 3; seed++) {
+        fl_base(&e, 300, 30, 0.007692, 330, 0x77u * seed);
+        fl_run(&e, 1000, &a);
+        printf("W855FLAP hp300-ruhig seed=%d wechsel=%d ausfall=%d rueck=%d\n", seed, a.sw, a.fail, a.ret);
+        tot.sw += a.sw;
+    }
+    CHECKF(tot.sw == 0, "W855: 300 ms ohne Aussetzer: kein Wechsel (%d)", tot.sw);
+    /* 4) nur der direkte Weg setzt wiederholt aus (alle 40-90 s fuer 0,8-2 s), Relay gesund: Ausfallwechsel sind richtig,
+     *    das Zurueckspringen nach je 10 s aber Flattern - Mindestdauer waechst bei Hin und Her */
+    memset(&tot, 0, sizeof tot);
+    for (seed = 1; seed <= 3; seed++) {
+        fl_base(&e, 200, 20, 0.003797, 300, 0x3131u * seed); /* Relay deutlich langsamer: Rueckkehr lohnt */
+        e.d0_min = 40; e.d0_max = 90; e.d0_dmin = 800; e.d0_dmax = 2000;
+        fl_run(&e, 1000, &a);
+        printf("W855FLAP hp200-direkt-setzt-aus seed=%d wechsel=%d ausfall=%d rueck=%d s_auf_relay=%d\n", seed, a.sw, a.fail, a.ret, a.on_worse_s);
+        tot.sw += a.sw; tot.fail += a.fail; tot.ret += a.ret;
+    }
+    CHECKF(tot.sw <= 24, "W855: nur direkter Weg setzt aus: Wechsel gedaempft (%d in 3x1000 s, ungedaempft ~2 je Aussetzer)", tot.sw);
+    /* 5) echter Ausfall des direkten Weges (dauerhaft) bei 200 und 300 ms: weiterhin schnell auf das Relay */
+    for (seed = 0; seed < 2; seed++) {
+        double rt = seed ? 300 : 200;
+        fl_base(&e, rt, seed ? 30 : 20, seed ? 0.007692 : 0.003797, rt + 100, 0x999u + seed);
+        e.dead0_at = 1000.0 + 300000.0;
+        fl_run(&e, 400, &a);
+        CHECKF(a.dead_detect > 0 && a.dead_detect < 2000 && a.fail == 1,
+               "W855: echter Ausfall %.0f ms: Wechsel nach %.0f ms (< 2 s, Spiel trennt nach ~3,3 s), Ausfaelle %d", rt,
+               a.dead_detect, a.fail);
+    }
+    printf("W855 Wegflattern: %d/%d OK\n", s_ok - k0, s_n - n0);
 }
 
 /* W751 PUNCH-DIAG: NAT-Klasse aus den Relay-Beobachtungen (reine Regel loc_natclass.c, auch fuer die Anzeige W753).
@@ -3520,6 +3858,151 @@ static void w760_commteam_tests(void)
     printf("W760 loc_commteam: %d/%d OK\n", s_ok - k0, s_n - n0);
 }
 
+/* W873 LOADOUT-DEFAULTS (loc_wpreset_rule.h): Standard-Waffensaetze TYPE A/B/C fuer neue Piloten. Listen wie im Spiel
+ * (VT 0 Vitzh: Haupt 00 0D 0E 0F 10 FF FE, Neben 03 11 FF FE, Tank 01 00 FF FE; VT 11 Prominence M2 mit festen N1/N2). */
+static void w873_wpreset_tests(void)
+{
+    int n0 = s_n, k0 = s_ok;
+    lwp_entry e;
+    lwp_vt v0, v11, v3;
+    uint16_t idx[6], t = 0;
+    uint8_t blk[LWP_VT_BYTES];
+    char why[96];
+    static const uint8_t m0[] = { 0x00, 0x0D, 0x0E, 0x0F, 0x10, 0xFF, 0xFE }, s0[] = { 0x03, 0x11, 0xFF, 0xFE };
+    static const uint8_t t0[] = { 0x01, 0x00, 0xFF, 0xFE }, t3[] = { 0x00, 0xFF, 0xFE };
+    static const uint8_t m11[] = { 0x03, 0x05, 0x07, 0x13, 0xFF, 0xFE }, s11[] = { 0x03, 0x04, 0x18, 0x19, 0xFF, 0xFE };
+    memset(&v0, 0, sizeof v0);
+    memcpy(v0.list[0], m0, sizeof m0), v0.n[0] = (int)sizeof m0;
+    memcpy(v0.list[1], s0, sizeof s0), v0.n[1] = (int)sizeof s0;
+    memcpy(v0.list[2], t0, sizeof t0), v0.n[2] = (int)sizeof t0;
+    v11 = v0;
+    memcpy(v11.list[0], m11, sizeof m11), v11.n[0] = (int)sizeof m11;
+    memcpy(v11.list[1], s11, sizeof s11), v11.n[1] = (int)sizeof s11;
+    v11.fixed[3] = v11.fixed[4] = 1, v11.factory[3] = 0x18, v11.factory[4] = 0x19;
+    v11.filt[1][0x18] = v11.filt[1][0x19] = 1;
+    v3 = v0;
+    memcpy(v3.list[2], t3, sizeof t3), v3.n[2] = (int)sizeof t3;
+
+    CHECK(lwp_parse_line("0 A 00 0E FF 11 03 FF FF\r\n", &e) == 1 && e.vt == 0 && e.type == 0 && e.w[1] == 0x0E &&
+              e.w[3] == 0x11 && e.tank == 0xFF, "W873: Zeile gelesen");
+    CHECK(lwp_parse_line("# Kommentar", &e) == 0 && lwp_parse_line("  \r\n", &e) == 0, "W873: Kommentar/Leerzeile");
+    CHECK(lwp_parse_line("0 D 00 0E FF 11 03 FF FF", &e) == -1 && lwp_parse_line("32 A 00 0E FF 11 03 FF FF", &e) == -1 &&
+              lwp_parse_line("0 A 00 0E", &e) == -1 && lwp_parse_line("0 A 100 0E FF 11 03 FF FF", &e) == -1,
+          "W873: ungueltige Zeilen (Typ, VT, zu kurz, Wert > FF) abgelehnt");
+    /* Werks-Ausruestung VT 0 (00 0F FF / 03 FF FF, Tank 01) -> Indizes wie FUN_00126F20 (Datei LINKUSER: 00 03 05 00 02 02, Tank 0) */
+    CHECK(lwp_index(m0, (int)sizeof m0, 0x0F) == 3 && lwp_index(m0, (int)sizeof m0, 0xFF) == 5 &&
+              lwp_index(s0, (int)sizeof s0, 0xFF) == 2 && lwp_index(t0, (int)sizeof t0, 0x01) == 0 &&
+              lwp_index(m0, (int)sizeof m0, 0x16) == -1, "W873: Index wie das Spiel (FF ist ein Eintrag, Ende FE)");
+    lwp_parse_line("0 A 00 0E FF 11 03 FF FF", &e);
+    CHECK(lwp_build(&e, &v0, idx, &t, why, 96) == 1 && idx[0] == 0 && idx[1] == 2 && idx[2] == 5 && idx[3] == 1 &&
+              idx[4] == 0 && idx[5] == 2 && t == 2, "W873: Vitzh TYPE A gebaut (Indizes, ohne Tank)");
+    memset(blk, 0xAB, sizeof blk);
+    lwp_store(blk, 1, idx, t);
+    CHECK(blk[24] == 0 && blk[26] == 2 && blk[28] == 5 && blk[30] == 1 && blk[34] == 2 && blk[24 + 20] == 2 &&
+              blk[24 + 21] == 0 && blk[24 + 12] == 0xAB && blk[24 + 16] == 0xAB && blk[0] == 0xAB && blk[48] == 0xAB,
+          "W873: nur Felder 0..5 und Tank im Satz B geschrieben (Optionen, andere Saetze unveraendert)");
+    lwp_parse_line("0 C 10 10 FF 11 11 03 00", &e);
+    CHECK(lwp_build(&e, &v0, idx, &t, why, 96) == 1 && idx[0] == 4 && idx[1] == 4 && t == 1,
+          "W873: doppelte Waffe erlaubt (wie die Ausruestung), Tank 0 = Index 1");
+    lwp_parse_line("11 A 05 FF FF 18 19 FF 01", &e);
+    CHECK(lwp_build(&e, &v11, idx, &t, why, 96) == 1 && idx[3] == 2 && idx[4] == 3,
+          "W873: feste Werkswaffen (gefiltert) im festen Slot angenommen");
+    lwp_parse_line("11 A 05 FF FF 03 19 FF 01", &e);
+    CHECK(lwp_build(&e, &v11, idx, &t, why, 96) == 0 && strstr(why, "fest") != NULL, "W873: fester Slot mit anderer Waffe abgelehnt");
+    lwp_parse_line("11 A 05 FF FF 18 19 18 01", &e);
+    CHECK(lwp_build(&e, &v11, idx, &t, why, 96) == 0 && strstr(why, "nicht waehlbar") != NULL,
+          "W873: gefilterte Waffe im freien Slot abgelehnt");
+    lwp_parse_line("0 C 00 FF FF FF 11 03 00", &e);
+    CHECK(lwp_build(&e, &v0, idx, &t, why, 96) == 0 && strstr(why, "N1 leer") != NULL,
+          "W873: Nebenslot 1 leer abgelehnt (Earthshaker C der Tabelle)");
+    lwp_parse_line("0 A 05 FF FF 03 FF FF FF", &e);
+    CHECK(lwp_build(&e, &v0, idx, &t, why, 96) == 0 && strstr(why, "nicht in der Liste") != NULL,
+          "W873: Waffe ausserhalb der VT-Liste abgelehnt");
+    lwp_parse_line("0 A 00 FF FF 03 FF FF 01", &e);
+    CHECK(lwp_build(&e, &v3, idx, &t, why, 96) == 0 && strstr(why, "Tank") != NULL, "W873: 2 Tanks am VT mit Tankliste 00 FF abgelehnt");
+    { /* Nachtrag (Launcher "Jetzt uebernehmen"): eingebaute VT-Tabellen (loc_wpreset_vt.h) und Datei-Kern */
+        static uint8_t f[LWPF_SIZE], g[LWPF_SIZE];
+        lwp_vt r0, r11;
+        lwp_entry ee[2];
+        int st, bd, ch, k, diff = 0;
+        const uint32_t sz = LWPF_SIZE;
+        lwp_vt w0 = v0, w11 = v11;
+        static const uint8_t fac0[6] = { 0x00, 0x0F, 0xFF, 0x03, 0xFF, 0xFF }, fac11[6] = { 0x03, 0xFF, 0xFF, 0x18, 0x19, 0xFF };
+        memcpy(w0.factory, fac0, 6); /* Werks-Ausruestung (vt_listen.txt) */
+        memcpy(w11.factory, fac11, 6);
+        CHECK(lwp_vt_from_rom(0, &r0) && lwp_vt_same(&r0, &w0) && lwp_vt_from_rom(11, &r11) && lwp_vt_same(&r11, &w11) &&
+                  !lwp_vt_from_rom(4, &r0) && !lwp_vt_from_rom(32, &r0) && !lwp_vt_from_rom(35, &r0),
+              "W873: eingebaute VT-Tabellen = Spiel (Vitzh, Prominence M2), VT 4/32 ohne Listen");
+        memset(f, 0x5C, sizeof f);
+        memset(f, 0, LWPF_HDR);
+        memcpy(f, &sz, 4);
+        CHECK(lwpf_check(f, LWPF_SIZE) == LWPF_OK && lwpf_check(f, LWPF_SIZE - 1) == LWPF_E_SIZE,
+              "W873: Dateikopf (Groesse, Null-Signatur)");
+        f[20] = 1;
+        CHECK(lwpf_check(f, LWPF_SIZE) == LWPF_E_SIG, "W873: fremde Signatur nicht angefasst");
+        f[20] = 0;
+        f[0] ^= 1;
+        CHECK(lwpf_check(f, LWPF_SIZE) == LWPF_E_HDR, "W873: falsches Groessenfeld");
+        f[0] ^= 1;
+        memcpy(g, f, sizeof g);
+        lwp_parse_line("0 B 10 FF FF 11 FF FF FF", &ee[0]);
+        lwp_parse_line("0 C 00 FF FF FF 11 03 00", &ee[1]); /* ungueltig: N1 leer */
+        lwpf_apply(f, ee, 2, NULL, &st, &bd, &ch);
+        for (k = 0; k < (int)LWPF_SIZE; k++) diff += f[k] != g[k];
+        CHECKF(st == 1 && bd == 1 && ch == 1 && diff == 14 && f[LWPF_HDR + LWP_OFF + 24] == 4 &&
+                   f[LWPF_HDR + LWP_OFF + 24 + 20] == 2 &&
+                   memcmp(f + LWPF_HDR + LWP_OFF + 48, g + LWPF_HDR + LWP_OFF + 48, 24) == 0,
+               "W873: Datei-Kern schreibt nur TYPE B (7 Felder = 14 Byte), ungueltiger TYPE C bleibt (st %d bd %d ch %d diff %d)",
+               st, bd, ch, diff);
+        lwpf_apply(f, ee, 2, NULL, &st, &bd, &ch);
+        CHECK(st == 1 && ch == 0, "W873: zweites Anwenden aendert nichts");
+        CHECK(lwpf_fnv((const uint8_t *)"a", 1) == 0xAF63DC4C8601EC8CULL, "W873: FNV-1a 64 Vektor");
+    }
+    printf("W873 loc_wpreset: %d/%d OK\n", s_ok - k0, s_n - n0);
+}
+
+/* W879 (#263): die Community-Tabelle aus dem Repo (poc-native/data/, Zeerust_, mit Erlaubnis) mit dem Parser des
+ * Clients lesen und jeden Satz mit der Regel gegen die eingebauten VT-Tabellen bauen: 93 Saetze (W895: v2-Vorlage;
+ * W889 hatte 91 ohne Earthshaker C und Siegeszug C), alle gueltig, kein Satz doppelt, Kommentarkopf mit Nennung, Zeilen
+ * kuerzer als der Puffer (256). */
+static void w879_table_tests(void)
+{
+    int n0 = s_n, k0 = s_ok, ne = 0, bad = 0, valid = 0, dup = 0, longl = 0, es_c = 0, sz_c = 0, first = 1, credit = 0;
+    unsigned char seen[32][3];
+    char line[256];
+    FILE *f = NULL;
+    memset(seen, 0, sizeof seen);
+    if (fopen_s(&f, SB_DATA_DIR "/loc_loadouts_community.txt", "rb") != 0 || !f) {
+        CHECK(0, "W879: Tabelle " SB_DATA_DIR "/loc_loadouts_community.txt lesbar");
+        return;
+    }
+    while (fgets(line, sizeof line, f)) {
+        lwp_entry e;
+        lwp_vt v;
+        uint16_t idx[6], t;
+        const size_t len = strlen(line);
+        const int r = lwp_parse_line(line, &e);
+        if (len + 1 >= sizeof line && line[len - 1] != '\n') longl++;
+        if (first) credit = strncmp(line, "# Community default loadouts by Zeerust_ - used with permission.", 64) == 0;
+        first = 0;
+        if (r < 0) bad++;
+        if (r <= 0) continue;
+        ne++;
+        if (seen[e.vt][e.type]++) dup++;
+        if (e.vt == 29 && e.type == 2) es_c++;
+        if (e.vt == 25 && e.type == 2) sz_c++;
+        if (lwp_vt_from_rom(e.vt, &v) && lwp_build(&e, &v, idx, &t, NULL, 0)) valid++;
+    }
+    fclose(f);
+    /* W895 (v2-Vorlage, 15.12.): 93 Saetze = je VT TYPE A/B/C, Earthshaker C und Siegeszug C jetzt gueltig enthalten */
+    CHECKF(ne == 93 && bad == 0 && valid == 93, "W895: Repo-Tabelle 93 Saetze, alle gueltig (%d, %d Zeilen ungueltig, %d gueltig)",
+           ne, bad, valid);
+    CHECKF(dup == 0 && es_c == 1 && sz_c == 1, "W895: kein Satz doppelt (%d), Earthshaker C (%d) und Siegeszug C (%d) je einmal",
+           dup, es_c, sz_c);
+    CHECK(credit && longl == 0, "W879: Kopfzeile mit Nennung, keine Zeile laenger als der Puffer");
+    printf("W879 Repo-Tabelle: %d/%d OK\n", s_ok - k0, s_n - n0);
+}
+
 /* W752 LOC-CRASH-67C55 (loc_wsel_rule.h): Waffenwahl der Ausruestung FUN_00067B70 - Auswahlliste (20 Byte, gefiltert)
  * und Suche der Slot-Waffe nur im Puffer. Daten synthetisch nach dem Muster der VT-Listen (0xFF leer, Ende 0xFE). */
 static void w752_wsel_tests(void)
@@ -3564,6 +4047,291 @@ static void w752_wsel_tests(void)
     CHECK(loc_wsel_build(longl, 24, filt, buf) == -1, "W752: Liste laenger als der Puffer -> ungueltig");
     CHECK(loc_wsel_build(list, 4, filt, buf) == -1, "W752: Liste ohne Endezeichen -> ungueltig");
     printf("W752 loc_wsel: %d/%d OK\n", s_ok - k0, s_n - n0);
+}
+
+/* Sicherheitspruefung 13.12.2026, N2/B1 (loc_bindack_rule.h, zu W856): BIND_ACK ist ohne MAC. Jedes BIND2 oeffnet ein
+ * Fenster von 3 s; alle BIND_ACK darin werden gesammelt und erst am Fensterende ausgewertet: eindeutig (eine Zuordnung,
+ * hoechstens 8) -> gebunden, uebernommen, bei Wechsel Neu-Durchstich mit neuem Budget; widerspruechlich -> nichts
+ * uebernommen, gezaehlt, nennt es eine andere Zuordnung, Neu-Durchstich ohne neues Budget (keine Dauerunterdrueckung).
+ * Hoechstens ein Neu-Durchstich je 10 s. Synthetische Muster wie im Client: BIND2 alle bind_ms, Treffpunkt antwortet nach
+ * 50 ms mit der echten Zuordnung, Angreifer alle 10 ms mit einer festen oder wechselnden falschen. */
+typedef struct n2_sim {
+    int punch, reset, bound_at, conflicts, gap_ok, first;
+    double last_punch, first_punch_after_change;
+} n2_sim;
+
+/* real(t): echte Zuordnung zur Zeit t (Port), fake: 0 = kein Angreifer, 1 = feste falsche (fake_port), 2 = wechselnde.
+ * change_at: ab hier ist die echte Zuordnung real_port + 1. */
+static n2_sim n2_run(double bind_ms, double secs, int fake, uint16_t fake_port, double fake_from, double fake_to,
+                     double change_at, int real_lost)
+{
+    n2_sim s;
+    loc_bindack b;
+    double t, sent = -1.0;
+    uint32_t ip = 0x0100007Fu;
+    uint16_t real_port = 40000;
+    int bound = 0, r = 0;
+    uint16_t roll = 1;
+    memset(&s, 0, sizeof s);
+    memset(&b, 0, sizeof b);
+    s.gap_ok = 1;
+    s.bound_at = -1;
+    s.last_punch = -1e9;
+    s.first_punch_after_change = -1.0;
+    for (t = 0.0; t <= secs * 1000.0; t += 10.0) {
+        uint16_t now_real = (uint16_t)(t >= change_at ? real_port + 1 : real_port);
+        r = 0;
+        if (fmod(t, bound ? 15000.0 : bind_ms) == 0.0) {
+            r |= loc_ba_sent(&b, t);
+            sent = t;
+        }
+        if (sent >= 0.0 && t == sent + 50.0 && !real_lost) loc_ba_ack(&b, t, ip, now_real);
+        if (fake && t >= fake_from && t < fake_to)
+            loc_ba_ack(&b, t, ip, fake == 1 ? fake_port : (uint16_t)(50000 + roll++));
+        r |= loc_ba_tick(&b, t);
+        if ((r & LOC_BA_R_BOUND) && !bound) {
+            bound = 1;
+            s.bound_at = (int)t;
+        }
+        if (r & LOC_BA_R_FIRST) s.first++;
+        if (r & LOC_BA_R_CONFLICT) s.conflicts++;
+        if (r & LOC_BA_R_PUNCH) {
+            if (t - s.last_punch < LOC_BA_REMAP_MS) s.gap_ok = 0;
+            s.last_punch = t;
+            s.punch++;
+            if (r & LOC_BA_R_RESET) s.reset++;
+            if (t >= change_at && s.first_punch_after_change < 0.0) s.first_punch_after_change = t;
+        }
+    }
+    return s;
+}
+
+static void n2_bindack_tests(void)
+{
+    int n0 = s_n, k0 = s_ok, r, i;
+    double t;
+    n2_sim s;
+    loc_bindack b;
+    memset(&b, 0, sizeof b);
+    /* Ohne eigenes BIND2: verworfen. */
+    CHECK(!loc_ba_ack(&b, 500.0, 1, 1) && b.drop_n == 1, "N2: BIND_ACK ohne BIND2 verworfen");
+    /* Eindeutiges Fenster: gebunden, erste Zuordnung; ausgewertet erst am Fensterende. */
+    loc_ba_sent(&b, 1000.0);
+    CHECK(loc_ba_ack(&b, 1050.0, 7, 4000) && loc_ba_ack(&b, 1060.0, 7, 4000), "N2: BIND_ACK im Fenster gesammelt");
+    CHECK(loc_ba_tick(&b, 3999.0) == 0, "N2: vor dem Fensterende keine Auswertung");
+    r = loc_ba_tick(&b, 4000.5);
+    CHECK(r == (LOC_BA_R_BOUND | LOC_BA_R_FIRST) && b.known, "N2: eindeutiges Fenster -> gebunden, erste Zuordnung");
+    CHECK(!loc_ba_ack(&b, 4001.0, 7, 4000), "N2: nach dem Fensterende verworfen");
+    loc_ba_sent(&b, 10000.0);
+    CHECK(!loc_ba_ack(&b, 13000.5, 7, 4001), "N2: gefaelschtes BIND_ACK nach dem Fenster (3,0005 s) verworfen");
+    CHECK(loc_ba_tick(&b, 13001.0) == 0 && b.map_port == 4000, "N2: leeres Fenster aendert nichts");
+    /* Eindeutiger Wechsel: Neu-Durchstich mit neuem Budget; Auswertung auch beim naechsten BIND2. */
+    loc_ba_sent(&b, 20000.0);
+    loc_ba_ack(&b, 20050.0, 7, 4001);
+    r = loc_ba_sent(&b, 20300.0);
+    CHECK(r == (LOC_BA_R_BOUND | LOC_BA_R_PUNCH | LOC_BA_R_RESET) && b.map_port == 4001,
+          "N2: eindeutiger eigener Wechsel -> Neu-Durchstich mit neuem Probenbudget (Auswertung beim naechsten BIND2)");
+    /* Widerspruch: nichts uebernommen; nennt es eine andere Zuordnung -> Neu-Durchstich ohne Budget, gedrosselt. */
+    loc_ba_ack(&b, 20350.0, 7, 4001);
+    loc_ba_ack(&b, 20360.0, 7, 4999);
+    r = loc_ba_tick(&b, 23400.0);
+    CHECK((r & LOC_BA_R_CONFLICT) && !(r & (LOC_BA_R_BOUND | LOC_BA_R_PUNCH)) && b.map_port == 4001 && b.remap_pending &&
+              b.held_n == 1,
+          "N2: widerspruechliches Fenster -> nichts uebernommen, Neu-Durchstich vorgemerkt (Drossel 10 s)");
+    CHECK(loc_ba_tick(&b, 30299.0) == 0 && loc_ba_tick(&b, 30300.0) == LOC_BA_R_PUNCH && loc_ba_tick(&b, 30400.0) == 0,
+          "N2: vorgemerkter Neu-Durchstich genau einmal nach 10 s, ohne neues Budget");
+    /* Flut mit der richtigen Zuordnung (mehr als 8): widerspruechlich, aber kein Neu-Durchstich. */
+    loc_ba_sent(&b, 40000.0);
+    for (i = 0; i < 9; i++) loc_ba_ack(&b, 40010.0 + i, 7, 4001);
+    r = loc_ba_tick(&b, 43001.0);
+    CHECK(r == LOC_BA_R_CONFLICT, "N2: 9 BIND_ACK mit der richtigen Zuordnung -> Flut, nichts uebernommen, kein Durchstich");
+
+    /* B1: Flut mit immer GLEICHER falscher Zuordnung ab 20 s, echter Wechsel bei 60 s, 180 s lang. */
+    s = n2_run(300.0, 180.0, 1, 40000, 20000.0, 1e12, 60000.0, 0);
+    CHECKF(s.bound_at >= 0 && s.bound_at < 1000 && s.first == 1, "B1: vor der Flut gebunden (%d ms)", s.bound_at);
+    CHECKF(s.first_punch_after_change >= 60000.0 && s.first_punch_after_change <= 60000.0 + 15000.0 + LOC_BA_WIN_MS + 10.0,
+           "B1: Flut mit gleicher falscher Zuordnung - echter Wechsel bei 60 s trotzdem erkannt (Neu-Durchstich bei %.0f ms)",
+           s.first_punch_after_change);
+    CHECKF(s.punch <= 9 && s.gap_ok && s.reset == 0,
+           "B1: unter der Flut hoechstens ein Neu-Durchstich je BIND2/10 s, nie neues Budget (%d, Budget %d)", s.punch,
+           s.reset);
+    CHECKF(s.conflicts >= 10, "B1: Fenster unter der Flut widerspruechlich (%d)", s.conflicts);
+    /* Dieselbe Flut endet bei 100 s: das naechste Fenster ist eindeutig, der Wechsel wird uebernommen (Budget neu). */
+    s = n2_run(300.0, 180.0, 1, 40000, 20000.0, 100000.0, 60000.0, 0);
+    CHECKF(s.reset == 1, "B1: nach der Flut eindeutiges Fenster -> Wechsel uebernommen, einmal neues Budget (%d)", s.reset);
+    /* Flut mit der echten (alten) Zuordnung ohne Wechsel: keine Neu-Durchstiche, keine Dauerwirkung. */
+    s = n2_run(300.0, 120.0, 1, 40000, 20000.0, 1e12, 1e12, 0);
+    CHECKF(s.punch == 0 && s.conflicts >= 6, "B1: Flut mit der richtigen Zuordnung - kein Neu-Durchstich (%d)", s.punch);
+    /* Flut vor der Bindung mit wechselnden Zuordnungen: nie gebunden (300-ms-Takt bleibt), nichts uebernommen. */
+    s = n2_run(300.0, 60.0, 2, 0, 0.0, 1e12, 1e12, 0);
+    CHECKF(s.bound_at < 0 && s.first == 0 && s.punch == 0,
+           "B1: Flut vor der Bindung - nie gebunden, keine Zuordnung, kein Durchstich (gebunden %d)", s.bound_at);
+    /* Gebunden, Flut mit wechselnden Zuordnungen 120 s: Drossel. */
+    s = n2_run(300.0, 140.0, 2, 0, 20000.0, 1e12, 1e12, 0);
+    CHECKF(s.punch <= 9 && s.gap_ok && s.reset == 0, "N2: Flut mit wechselnden Zuordnungen - hoechstens einer je 10 s (%d)",
+           s.punch);
+    /* Echtes BIND_ACK verloren, kein Angreifer: nie gebunden, kein Durchstich. */
+    s = n2_run(300.0, 60.0, 0, 0, 0.0, 0.0, 1e12, 1);
+    CHECK(s.bound_at < 0 && s.punch == 0, "N2: ohne Antwort nie gebunden, kein Durchstich");
+    /* H1 (Gegenpruefung): das Fenster schliesst vor dem echten BIND_ACK (zwei Paar-Ereignisse kurz hintereinander: BIND2
+     * bei T und T+100 ms, echtes BIND_ACK erst nach 150 ms) und enthaelt nur eine Faelschung -> eindeutig falsch. */
+    {
+        loc_bindack h;
+        int resets = 0, gap_ok = 1, k = 0;
+        double last_reset = -1e9;
+        memset(&h, 0, sizeof h);
+        loc_ba_sent(&h, 0.0);
+        loc_ba_ack(&h, 50.0, 7, 4000);
+        CHECK(loc_ba_tick(&h, 3001.0) == (LOC_BA_R_BOUND | LOC_BA_R_FIRST), "H1: gebunden, Zuordnung 4000");
+        loc_ba_sent(&h, 100000.0);
+        loc_ba_ack(&h, 100010.0, 7, 4999);
+        r = loc_ba_sent(&h, 100100.0);
+        CHECK(r == (LOC_BA_R_BOUND | LOC_BA_R_PUNCH | LOC_BA_R_RESET) && h.map_port == 4999,
+              "H1: eindeutig falsches Fenster wirkt wie ein Wechsel: ein Neu-Durchstich, ein neues Budget");
+        loc_ba_ack(&h, 100150.0, 7, 4000);
+        loc_ba_ack(&h, 100250.0, 7, 4000);
+        r = loc_ba_tick(&h, 103101.0);
+        CHECK(r == LOC_BA_R_BOUND && h.map_port == 4000 && h.revert_n == 1 && !h.remap_pending,
+              "H1: Folgefenster korrigiert (Zuordnung zurueck, kein weiterer Durchstich, kein weiteres Budget)");
+        CHECK(loc_ba_tick(&h, 110200.0) == 0, "H1: nach der Drossel nichts nachgeholt");
+        /* Wiederholt alle 2 s, 120 s lang, jedes Mal eine andere Faelschung. */
+        for (t = 200000.0; t <= 320000.0; t += 10.0) {
+            double ph = fmod(t - 200000.0, 2000.0);
+            r = 0;
+            if (ph == 0.0 || ph == 100.0) r |= loc_ba_sent(&h, t);
+            if (ph == 10.0) loc_ba_ack(&h, t, 7, (uint16_t)(5000 + k++));
+            if (ph == 150.0 || ph == 250.0) loc_ba_ack(&h, t, 7, 4000);
+            r |= loc_ba_tick(&h, t);
+            if ((r & LOC_BA_R_RESET) != 0) {
+                if (t - last_reset < LOC_BA_REMAP_MS) gap_ok = 0;
+                last_reset = t;
+                resets++;
+            }
+        }
+        CHECKF(resets >= 1 && resets <= 13 && gap_ok && h.map_port == 4000,
+               "H1: wiederholt 120 s - hoechstens ein neues Budget je 10 s (%d), Zuordnung am Ende korrigiert", resets);
+    }
+    /* Info: eindeutiges Fenster mit der bekannten Zuordnung verwirft einen nur aus Widerspruch vorgemerkten
+     * Neu-Durchstich; neue Steuerverbindung verwirft Fenster und Vormerkung, die Zuordnung bleibt. */
+    {
+        loc_bindack v;
+        memset(&v, 0, sizeof v);
+        loc_ba_sent(&v, 0.0);
+        loc_ba_ack(&v, 50.0, 7, 4000);
+        loc_ba_tick(&v, 3001.0);
+        v.remapped = 1;
+        v.remap_last = 5000.0; /* Drossel laeuft */
+        loc_ba_sent(&v, 6000.0);
+        loc_ba_ack(&v, 6010.0, 7, 4000);
+        loc_ba_ack(&v, 6020.0, 7, 4888);
+        CHECK(loc_ba_tick(&v, 9001.0) == LOC_BA_R_CONFLICT && v.remap_pending, "Info: Widerspruch vorgemerkt");
+        loc_ba_sent(&v, 9100.0);
+        loc_ba_ack(&v, 9150.0, 7, 4000);
+        CHECK(loc_ba_tick(&v, 12101.0) == LOC_BA_R_BOUND && !v.remap_pending && loc_ba_tick(&v, 20000.0) == 0,
+              "Info: bekannte Zuordnung bestaetigt -> Vormerkung verworfen");
+        loc_ba_sent(&v, 30000.0);
+        loc_ba_ack(&v, 30010.0, 7, 4777);
+        loc_ba_session(&v);
+        CHECK(!v.open && v.n == 0 && v.known && v.map_port == 4000 && loc_ba_tick(&v, 40000.0) == 0,
+              "Info: neue Steuerverbindung verwirft das offene Fenster, Zuordnung bleibt");
+    }
+    {
+        loc_bindack c;
+        int lines = 0;
+        memset(&c, 0, sizeof c);
+        for (t = 0.0; t <= 600000.0; t += 10.0) {
+            loc_ba_ack(&c, t, 1, 1); /* nur Flut, kein BIND2 */
+            if (loc_ba_drop_log_due(&c, t)) {
+                lines++;
+                c.drop_n = 0;
+            }
+        }
+        CHECKF(lines <= 10, "N2: Flut 10 min - hoechstens eine Sammelzeile je Minute (%d)", lines);
+    }
+    printf("N2/B1 BIND_ACK-Fenster/Drossel: %d/%d OK\n", s_ok - k0, s_n - n0);
+}
+
+/* W854 ISSUE-252 (loc_gnd_rule.h): Einsink-Wirkung FUN_00014640 - Bodenpolygon des Spielers (VT+0x740) nur in der
+ * Objekttabelle pruefen. Tabelle synthetisch am Ende einer Seite, dahinter eine Seite ohne Zugriff (Speicherlage der
+ * Nutzerabstuerze): Index ausserhalb darf nicht lesen. Mit SB_LOC_XBE gegen den Spielcode (Patch-Bytes, eigene
+ * Pruefung des Spiels an 0xB75CC, Wirkung Typ 15 an Modell 0x458). */
+static void w854_gnd_tests(void)
+{
+    int n0 = s_n, k0 = s_ok, i, bitgleich = 1, outside0 = 1;
+    const uint32_t count = 40;
+    uint8_t *blk, *tab;
+    DWORD old;
+    char path[512];
+    size_t pl = 0;
+    CHECK(loc_gnd_in_table(0, count) && loc_gnd_in_table((int16_t)(count - 1), count) &&
+              !loc_gnd_in_table((int16_t)count, count),
+          "W854: Index 0..Anzahl-1 in der Tabelle, Anzahl nicht");
+    CHECK(!loc_gnd_in_table(LOC_GND_NONE, count) && !loc_gnd_in_table(LOC_GND_NONE, 0x7FFF) &&
+              loc_gnd_in_table(0x7FFE, 0x7FFF),
+          "W854: 0x7FFF (kein Bodenpolygon) nie in der Tabelle (hoechstens 0x7FFF Eintraege per movsx)");
+    CHECK(!loc_gnd_in_table(-1, count) && !loc_gnd_in_table(-32768, count) && !loc_gnd_in_table(0, 0),
+          "W854: negative Indizes und leere Tabelle -> ausserhalb");
+    blk = (uint8_t *)VirtualAlloc(NULL, 0x3000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    CHECK(blk != NULL, "W854: Testspeicher");
+    if (!blk) return;
+    tab = blk + 0x2000 - count * LOC_GND_STRIDE; /* Tabelle endet genau an der Seite ohne Zugriff */
+    for (i = 0; i < (int)count; i++) {
+        uint16_t m = (uint16_t)((i % 7) == 3 ? LOC_GND_MODEL : 0x400 + i);
+        memset(tab + i * LOC_GND_STRIDE, 0xA5, LOC_GND_STRIDE);
+        tab[i * LOC_GND_STRIDE + 2] = (uint8_t)m;
+        tab[i * LOC_GND_STRIDE + 3] = (uint8_t)(m >> 8);
+    }
+    VirtualProtect(blk + 0x2000, 0x1000, PAGE_NOACCESS, &old);
+    for (i = 0; i < (int)count; i++) { /* Original: cmp word [Tabelle + i*0x60 + 2], 0x458 */
+        uint16_t w;
+        memcpy(&w, tab + i * LOC_GND_STRIDE + 2, 2);
+        if (loc_gnd_is_458(tab, count, (int16_t)i) != (w == LOC_GND_MODEL)) bitgleich = 0;
+    }
+    CHECK(bitgleich && loc_gnd_is_458(tab, count, 3) && !loc_gnd_is_458(tab, count, 4),
+          "W854: Index in der Tabelle -> Ergebnis wie das Original (bitgleich, 6 Objekte 0x458 von 40)");
+    {
+        static const int16_t k_out[] = { 40, 41, 42, 170, 0x7FFE, LOC_GND_NONE, -1, -2, -32768 };
+        for (i = 0; i < (int)(sizeof k_out / sizeof k_out[0]); i++)
+            if (loc_gnd_is_458(tab, count, k_out[i])) outside0 = 0;
+    }
+    CHECK(outside0, "W854: Index ausserhalb (Anzahl, 0x7FFF, negativ) -> 'nicht 0x458', ohne Zugriff hinter die Tabelle");
+    VirtualFree(blk, 0, MEM_RELEASE);
+    if (getenv_s(&pl, path, sizeof path, "SB_LOC_XBE") || pl == 0) {
+        printf("  W854 gegen loc.xbe: uebersprungen (SB_LOC_XBE nicht gesetzt)\n");
+    } else {
+        /* W885 LOC-XBE-CLEAN: erwarteter Spielcode nur als SHA-256 (w824_xbe_sha)
+         * 0x146C1 (LOC_GND_SITE_SHA): movsx eax,word [edx]; mov ebp,[0x2F70AC]; lea eax,[eax+eax*2]; shl eax,5;
+         *         cmp word [eax+ebp+2],0x458; je +0xD
+         * 0xB75CC: mov ax,[esi+0x740]; cmp ax,0x7FFF (das Spiel prueft dasselbe Feld selbst)
+         * 0x146A8: mov edx,0x5C5810 (VT-Feld 0x5C50D0 + 0x740) */
+        static const char k_own_sha[] = "2d975f412efa687fb601d393b1684eedeef199bf56f2f01136bacea304b209ad";
+        static const char k_vt_sha[] = "ba7cebb73f0e8f5d3c8cecdeb40b2e75b2ca99fcc7fe3785641e708d99bccf6c";
+        FILE *f = NULL;
+        uint8_t *x = NULL;
+        uint32_t w[5], h = 0;
+        size_t n = 0;
+        if (fopen_s(&f, path, "rb") == 0 && f) {
+            fseek(f, 0, SEEK_END);
+            n = (size_t)ftell(f);
+            fseek(f, 0, SEEK_SET);
+            x = (uint8_t *)malloc(n ? n : 1);
+            if (x && fread(x, 1, n, f) != n) n = 0;
+            fclose(f);
+        }
+        CHECK(x && n >= 0x1000, "W854: loc.xbe lesbar");
+        if (x && n >= 0x1000) {
+            CHECK(w824_xbe_sha(x, n, LOC_GND_SITE, 24, LOC_GND_SITE_SHA),
+                  "W854 loc.xbe: Pruefung 0x146C1 (24 Byte) wie im Patch erwartet");
+            CHECK(w824_xbe_sha(x, n, 0x146A8u, 5, k_vt_sha), "W854 loc.xbe: Schleife liest VT+0x740 (0x5C5810, Schritt 0xAE8)");
+            CHECK(w824_xbe_sha(x, n, 0xB75CCu, 11, k_own_sha),
+                  "W854 loc.xbe: Fahrzeug-Update 0xB75CC prueft VT+0x740 selbst auf 0x7FFF");
+            CHECKF(w824_xbe_read(x, n, 0x22B718u, w, 20) && w[0] == LOC_GND_MODEL && w[4] == 15 &&
+                       w824_xbe_read(x, n, 0x22D5C8u + 15u * 4u, &h, 4) && h == 0x14640u,
+                   "W854 loc.xbe: Modell 0x458 -> Wirkung Typ 15 -> FUN_00014640 (Modell 0x%X, Typ %u, 0x%X)", w[0], w[4], h);
+        }
+        free(x);
+    }
+    printf("W854 loc_gnd: %d/%d OK\n", s_ok - k0, s_n - n0);
 }
 
 /* W724 LOC-GUARDPAGE (loc_ray_rule.h): Ignorier-Index des Kollisionsstrahls, eigene Strahl-Koordinaten, Bericht bei
@@ -3802,14 +4570,19 @@ static void w668_roster_tests(void)
     lbr_rx(&t, 1100, J2, b, LBR_PKT_LEN);
     lbr_decide(&t, LBR_ROLE_JOIN, HOST, &r, &out, &src);
     CHECK(lbr_equal(&out, &r2), "W668: SBBT eines anderen Mitspielers aendert die Liste nicht");
-    /* W689: Xbox Live / Kampagne - auch ein gueltiges SBBT des Hosts ergibt keine Bots, die eigene Liste auch nicht */
-    lbr_decide_mode(&t, LBR_ROLE_JOIN, HOST, &r, 0, &out, &src);
-    CHECK(out.n == 0 && out.seed == 0 && src == LBR_SRC_NOSL, "W689: Beitretender ausserhalb System Link -> keine Bots (Host-SBBT ohne Wirkung)");
+    /* W689/W836: ohne Bot-Sitzung (z. B. Kampagnen-Byte ausserhalb des Live-Flusses) - auch ein gueltiges SBBT des Hosts
+     * ergibt keine Bots, die eigene Liste auch nicht */
+    lbr_decide_mode(&t, LBR_ROLE_JOIN, HOST, &r, lbr_session_ok(LBR_MODE_CAMPAIGN, 0), &out, &src);
+    CHECK(out.n == 0 && out.seed == 0 && src == LBR_SRC_NOSL, "W689: Beitretender ohne Bot-Sitzung -> keine Bots (Host-SBBT ohne Wirkung)");
     lbr_decide_mode(&t, LBR_ROLE_HOST, 0, &r, 0, &out, &src);
-    CHECK(out.n == 0 && src == LBR_SRC_NOSL && strcmp(lbr_src_name(src), "kein-systemlink") == 0,
-          "W689: Host ausserhalb System Link -> eigene Liste ohne Wirkung");
+    CHECK(out.n == 0 && src == LBR_SRC_NOSL && strcmp(lbr_src_name(src), "keine-bot-sitzung") == 0,
+          "W689: Host ohne Bot-Sitzung -> eigene Liste ohne Wirkung");
     lbr_decide_mode(&t, LBR_ROLE_JOIN, HOST, &r, 1, &out, &src);
     CHECK(lbr_equal(&out, &r2) && src == LBR_SRC_HOST, "W689: im System Link wie lbr_decide");
+    lbr_decide_mode(&t, LBR_ROLE_JOIN, HOST, &r, lbr_session_ok(LBR_MODE_CAMPAIGN, 1), &out, &src);
+    CHECK(lbr_equal(&out, &r2) && src == LBR_SRC_HOST, "W836: Kampagnen-Sitzung (Xbox Live) - Beitretender uebernimmt die Liste des Hosts");
+    lbr_decide_mode(&t, LBR_ROLE_JOIN, HOST, &r, lbr_session_ok(LBR_MODE_LIVEFREE, 1), &out, &src);
+    CHECK(lbr_equal(&out, &r2) && src == LBR_SRC_HOST, "W836: Live Free Mission - Beitretender uebernimmt die Liste des Hosts");
     lbr_build(b, sizeof b, 0x2222u, 0, &r2);
     CHECK(lbr_rx(&t, 1200, J3, b, LBR_PKT_LEN) == -1, "W668: fremde Adresse mit frischer Kennung des Hosts verworfen");
     /* Zulassen */
@@ -4115,6 +4888,13 @@ static void w736_clamp_tests(void)
     }
 }
 
+#include "w836_k30_tests.h" /* W836 KAMP-K30: Bots in Xbox-Live-/Kampagnen-Sitzungen (nutzt w736_sim) */
+#include "w864_online_bots_tests.h" /* W864 LOC-ONLINE-BOTS: Host-Bots in Xbox Live Free Play, Kampagne gesperrt */
+#include "w851_lobby_tests.h" /* W851 KAMP-LOBBY: Bots ab Lobby-Oeffnung, 4 gegen 4, BEGIN N je Seite */
+#include "w863_fraktion_tests.h" /* W863 KAMP-FRAKTION-CLIENT: Plan v2, Fraktion je Seite in der Bot-Liste */
+#include "w860_netmenu_tests.h" /* W860 ISSUE-260: CONNECTION TYPE nur mit passendem Netzweg */
+#include "w947_widget_net_tests.h" /* W947 LOBBY-WIDGET-MODE (#273): Widget nur mit Lobbys des Netzwegs */
+
 static void w420_rule_tests(void)
 {
     uint8_t b[LRU_PKT_LEN], c[LRU_PKT_LEN];
@@ -4209,7 +4989,7 @@ static void w420_rule_tests(void)
         int ok = 1, k2;
         ok &= !lru_phase_lobby(&ph, 100, 0, 0) && !ph.frozen;           /* Lobby, Host bietet an */
         ok &= lru_phase_mission(&ph, 1, 100, 0, 0) && ph.frozen;         /* Mission 1 beginnt */
-        for (k2 = 0; k2 < 20; k2++) {                                     /* Luecken (Rollback, Nachbesprechung) */
+        for (k2 = 0; k2 < 20; k2++) {                                     /* Luecken (Stau, Nachbesprechung) */
             ok &= !lru_phase_lobby(&ph, 100, 0, 0);
             ok &= !lru_phase_mission(&ph, k2 & 1, 100, 0, 0) && ph.frozen;
         }
@@ -4225,6 +5005,10 @@ static void w420_rule_tests(void)
         CHECK(ok, "W420: Missionsklammer Beitretender - frei erst mit neuer Beitrittsanfrage");
     }
     w736_clamp_tests();
+    w836_k30_tests(); /* W836 KAMP-K30 */
+    w851_tests();     /* W851 KAMP-LOBBY */
+    w863_tests();     /* W863 KAMP-FRAKTION-CLIENT */
+    w864_tests();     /* W864 LOC-ONLINE-BOTS */
     /* Spielstelle als Modell: Regel aus = Original (Pause 0 nach Nachladen), Regel an = nie schneller als Dauerfeuer */
     {
         int s_off_n = w420_model(0, 100, 60, 3, 3, 0, NULL), s_off = w420_model(0, 100, 60, 3, 3, 4, &h1);
@@ -4376,6 +5160,25 @@ static void w440_las_tests(void)
         CHECK(bad == 0, "W440: Modus-Tabelle (600 Faelle: Sim = 0, sonst eigene Einstellung, Arcade nur aus Lobby/Test)");
     }
     CHECK(strcmp(las_name(LAS_SIM), "sim") == 0 && strcmp(las_name(LAS_ARCADE), "arcade") == 0, "W440: Namen fuer Log/Overlay");
+    /* W870 LOBBY-NAMES: normale Lobby ohne Marke, Hilfen = ASSISTS; Kampagne/Live immer normal */
+    CHECK(!las_tag(LAS_SIM) && !las_tag(LAS_FREE) && !las_tag(3) && las_tag(LAS_ARCADE) && strcmp(las_tag(LAS_ARCADE), "ASSISTS") == 0,
+          "W870: Marke nur fuer Lobbys mit Hilfen (ASSISTS), normale ohne");
+    CHECK(las_lobby_mode("arcade", 0) == LAS_ARCADE && las_lobby_mode("sim", 0) == LAS_SIM && las_lobby_mode(NULL, 0) == LAS_SIM &&
+              las_lobby_mode("ARCADE", 0) == LAS_SIM && las_lobby_mode("", 0) == LAS_SIM,
+          "W870: Lobby-Modus aus play_mode (nur genau arcade, sonst normal)");
+    CHECK(las_lobby_mode("arcade", 1) == LAS_SIM && las_lobby_mode("sim", 1) == LAS_SIM && las_lobby_mode(NULL, 1) == LAS_SIM,
+          "W870: Live/Kampagne immer normal, auch mit play_mode arcade");
+    {
+        int bad = 0, cfgv;
+        for (tst = -1; tst < 4; tst++)
+            for (cfgv = 0; cfgv < 3; cfgv++) { /* Kampagne: Treffpunkt aktiv, Lobby live, Host-Schalter/Testschluessel beliebig */
+                m = las_effective(1, 1, 1, las_lobby_mode("arcade", 1), tst, NULL);
+                if (m != LAS_SIM || las_value(m, cfgv) != 0) bad++;
+                m = las_effective(1, 1, 1, las_lobby_mode(NULL, 1), tst, NULL);
+                if (m != LAS_SIM || las_value(m, cfgv) != 0) bad++;
+            }
+        CHECK(bad == 0, "W870: Kampagne nie mit Hilfen (Testschluessel 5 Werte x Einstellung 3 x play_mode 2)");
+    }
 }
 
 static void w440_mode_tun_tests(void)
@@ -4392,7 +5195,7 @@ static void w440_mode_tun_tests(void)
         }
         loctun_cfg_default(&c);
         c.port = (uint16_t)(47890 + pass);
-        c.proxy_base = (uint16_t)(48100 + pass * 200);
+        c.proxy_base = (uint16_t)(22100 + pass * 200); /* W878: -26000 (dynamischer Bereich ab 49152) */
         c.allow_public = 1;
         strcpy_s(c.lobby, sizeof c.lobby, "127.0.0.1:44998");
         strcpy_s(c.vis, sizeof c.vis, "public");
@@ -4427,6 +5230,13 @@ static void w440_mode_tun_tests(void)
         loctun_test_line(G.tun, 0, "{\"t\":\"lobby_state\",\"lobby\":{\"id\":99,\"play_mode\":\"arcade\",\"members\":[]}}", out, sizeof out);
         loctun_test_line(G.tun, 0, "{\"t\":\"lobby_state\",\"lobby\":{\"id\":99,\"members\":[]}}", out, sizeof out);
         CHECK(loctun_play_mode(G.tun) == LAS_SIM, "W440: Feld fehlt (aelterer Dienst) -> sim");
+        /* W870: Xbox-Live-Session (Kampagne/Quick Match) immer normal, auch wenn der Dienst arcade meldet */
+        loctun_test_line(G.tun, 0, "{\"t\":\"lobby_state\",\"lobby\":{\"id\":99,\"mode\":\"live\",\"play_mode\":\"arcade\",\"members\":[]}}",
+                         out, sizeof out);
+        CHECK(loctun_play_mode(G.tun) == LAS_SIM, "W870: lobby_state mode live + play_mode arcade -> normal (Kampagne)");
+        loctun_test_line(G.tun, 0, "{\"t\":\"lobby_state\",\"lobby\":{\"id\":99,\"mode\":\"syslink\",\"play_mode\":\"arcade\",\"members\":[]}}",
+                         out, sizeof out);
+        CHECK(loctun_play_mode(G.tun) == LAS_ARCADE, "W870: System-Link-Lobby mit Hilfen bleibt ASSISTS");
         {
             static const char *const bad[] = { "\"ARCADE\"", "\"arcade \"", "1", "true", "null", "[\"arcade\"]", "{\"m\":1}",
                                                "\"\"", "\"arcadearcadearcadearcade\"" };
@@ -4465,6 +5275,30 @@ static void w443_entry(uint8_t e[LLV_ENTRY], int lid)
 }
 
 /* W541 MENU-WIDGET: reine Teile (Antwort pruefen, Feldbesitz gegen unabhaengige Python-Uebertragung der Seite, Front, Seiten) */
+/* W885 LOC-XBE-CLEAN: Vergabe-Tabellen der Kampagnenkarte aus loc.xbe (SB_LOC_XBE) wie im Spiel aus LMI_TAB_VA.
+ * 1 = gesetzt, 0 = keine XBE bzw. Block weicht ab. */
+static int w541_tabs_from_xbe(void)
+{
+    char path[512];
+    size_t pl = 0, n = 0;
+    FILE *f = NULL;
+    uint8_t *x = NULL, *b = (uint8_t *)malloc(LMI_TAB_LEN);
+    int ok = 0;
+    if (lmi_tabs_ok()) ok = 1;
+    else if (b && !getenv_s(&pl, path, sizeof path, "SB_LOC_XBE") && pl > 0 && fopen_s(&f, path, "rb") == 0 && f) {
+        fseek(f, 0, SEEK_END);
+        n = (size_t)ftell(f);
+        fseek(f, 0, SEEK_SET);
+        x = (uint8_t *)malloc(n ? n : 1);
+        if (x && fread(x, 1, n, f) != n) n = 0;
+        fclose(f);
+        ok = x && w824_xbe_read(x, n, LMI_TAB_VA, b, LMI_TAB_LEN) && lmi_tabs_set(b, LMI_TAB_LEN);
+    }
+    free(x);
+    free(b);
+    return ok;
+}
+
 static void w541_unit_tests(void)
 {
     static const struct { int inf[3], join[3], turn; const char *own; } kOwn[] = {
@@ -4514,35 +5348,66 @@ static void w541_unit_tests(void)
     for (k = 0, i = 0; ok && mi.b[0].e[0].host[i]; i++) k |= (unsigned char)mi.b[0].e[0].host[i] < 0x20;
     CHECK(ok && !k && strlen(mi.b[0].e[0].host) <= 16 && mi.camp_state == -1,
           "W541: Steuerzeichen im Namen ersetzt, Laenge <= 16, camp null = Dienst ohne Kampagne, Zusatzfelder/v2 ok");
-    for (i = 0; i < (int)(sizeof kOwn / sizeof kOwn[0]); i++) {
+    { /* W870: Xbox-Live-Bloecke (Quick Match, Kampagnenraeume) nie mit Hilfen markiert, System Link schon */
+        static const char lv[] =
+            "{\"t\":\"menu_info\",\"v\":1,\"lobbies\":{\"sl\":{\"n\":2,\"open\":2,\"w\":2,\"e\":[[\"A\",2,1,4,0,0],[\"B\",1,1,4,0,0]]},"
+            "\"qm\":{\"n\":1,\"open\":1,\"w\":1,\"e\":[[\"C\",2,1,4,0,0]]},\"cr\":{\"n\":2,\"open\":2,\"w\":2,\"e\":[[\"D\",2,1,4,0,0],"
+            "[\"E\",0,1,4,0,0]]}}}";
+        ok = lmi_parse(lv, lv + strlen(lv), &mi);
+        CHECK(ok && mi.b[0].e[0].mode == LMI_MODE_ARCADE && mi.b[0].e[1].mode == LMI_MODE_SIM && mi.b[1].e[0].mode == LMI_MODE_SIM &&
+                  mi.b[2].e[0].mode == LMI_MODE_SIM && mi.b[2].e[1].mode == LMI_MODE_NONE,
+              "W870: menu_info - Live/Kampagne immer normal, System Link mit Hilfen bleibt ASSISTS");
+    }
+    { /* W885 LOC-XBE-CLEAN: Vergabe-Tabellen nur aus dem Spiel; ohne sie nur die Basisfelder, fremder Block abgelehnt */
+        static uint8_t z[LMI_TAB_LEN];
         memset(&c, 0, sizeof c);
-        for (k = 0; k < 3; k++) {
-            c.inf[k] = kOwn[i].inf[k];
-            c.join[k] = kOwn[i].join[k];
+        c.turn = 1;
+        c.join[0] = c.join[1] = c.join[2] = 1;
+        c.inf[0] = 34;
+        c.inf[1] = 41;
+        c.inf[2] = 25;
+        if (!lmi_tabs_ok()) {
+            lmi_owners(&c, own);
+            for (ok = 1, k = 0; k < LTG_NCELL; k++)
+                ok &= own[k] == (k == LTG_BASE_HSD ? 0 : k == LTG_BASE_PRF ? 1 : k == LTG_BASE_RB ? 2 : -1);
+            CHECK(ok, "W885: ohne Vergabe-Tabellen des Spiels nur die Basisfelder (keine Spieldaten im Client)");
         }
-        c.turn = kOwn[i].turn;
+        CHECK(!lmi_tabs_set(z, LMI_TAB_LEN) && !lmi_tabs_set(z, 16) && !lmi_tabs_set(NULL, LMI_TAB_LEN),
+              "W885: Tabellenblock mit falscher Pruefsumme/Laenge abgelehnt");
+    }
+    if (!w541_tabs_from_xbe()) {
+        printf("  W541 Feldbesitz/Front: uebersprungen (SB_LOC_XBE nicht gesetzt oder Tabellen weichen ab)\n");
+    } else {
+        for (i = 0; i < (int)(sizeof kOwn / sizeof kOwn[0]); i++) {
+            memset(&c, 0, sizeof c);
+            for (k = 0; k < 3; k++) {
+                c.inf[k] = kOwn[i].inf[k];
+                c.join[k] = kOwn[i].join[k];
+            }
+            c.turn = kOwn[i].turn;
+            lmi_owners(&c, own);
+            for (k = 0; k < LTG_NCELL; k++) txt[k] = own[k] < 0 ? '.' : (char)('0' + own[k]);
+            txt[LTG_NCELL] = 0;
+            CHECKF(strcmp(txt, kOwn[i].own) == 0, "W541: Feldbesitz %d/%d/%d Zug %d wie die Seite (forceOwners)", c.inf[0],
+                   c.inf[1], c.inf[2], c.turn);
+        }
+        memset(&c, 0, sizeof c);
+        c.turn = 1;
+        c.join[0] = c.join[1] = c.join[2] = 1;
+        c.inf[0] = 100;
         lmi_owners(&c, own);
-        for (k = 0; k < LTG_NCELL; k++) txt[k] = own[k] < 0 ? '.' : (char)('0' + own[k]);
-        txt[LTG_NCELL] = 0;
-        CHECKF(strcmp(txt, kOwn[i].own) == 0, "W541: Feldbesitz %d/%d/%d Zug %d wie die Seite (forceOwners)", c.inf[0], c.inf[1],
-              c.inf[2], c.turn);
+        CHECK(lmi_front(own, fr, LTG_NEDGE) > 0, "W541: 100 Prozent HSD -> Basisfelder PRF/RB bilden Fronten");
+        c.inf[0] = 34;
+        c.inf[1] = 41;
+        c.inf[2] = 25;
+        lmi_owners(&c, own);
+        nf = lmi_front(own, fr, LTG_NEDGE);
+        for (ok = 1, i = 0; i < nf; i++) {
+            int a = ltg_edges[fr[i] * 6], b = ltg_edges[fr[i] * 6 + 1];
+            ok &= own[a] >= 0 && own[b] >= 0 && own[a] != own[b];
+        }
+        CHECKF(nf > 10 && nf < LTG_NEDGE && ok, "W541: Frontkanten nur zwischen zwei verschiedenen Seiten (%d)", nf);
     }
-    memset(&c, 0, sizeof c);
-    c.turn = 1;
-    c.join[0] = c.join[1] = c.join[2] = 1;
-    c.inf[0] = 100;
-    lmi_owners(&c, own);
-    CHECK(lmi_front(own, fr, LTG_NEDGE) > 0, "W541: 100 Prozent HSD -> Basisfelder PRF/RB bilden Fronten");
-    c.inf[0] = 34;
-    c.inf[1] = 41;
-    c.inf[2] = 25;
-    lmi_owners(&c, own);
-    nf = lmi_front(own, fr, LTG_NEDGE);
-    for (ok = 1, i = 0; i < nf; i++) {
-        int a = ltg_edges[fr[i] * 6], b = ltg_edges[fr[i] * 6 + 1];
-        ok &= own[a] >= 0 && own[b] >= 0 && own[a] != own[b];
-    }
-    CHECKF(nf > 10 && nf < LTG_NEDGE && ok, "W541: Frontkanten nur zwischen zwei verschiedenen Seiten (%d)", nf);
     CHECK(lmi_mission(4, 1) == 10 && lmi_mission(8, 3) == 24 && lmi_mission(9, 1) == 0 && lmi_mission(1, 4) == 0,
           "W541: Sektor -> Missionsort (Zug, Platz)");
     lmi_countdown(2 * 86400 + 5 * 3600 + 14 * 60 + 9, cd, (int)sizeof cd);
@@ -4659,6 +5524,40 @@ static void w541_unit_tests(void)
         CHECK(loccamp_user_side(uf, 14) == LOCCAMP_SIDE_SKIP && loccamp_user_side(uf, 3) == LOCCAMP_SIDE_SKIP &&
                   loccamp_user_side(NULL, 0) == LOCCAMP_SIDE_SKIP,
               "W790: zu kurz (Status 0 ohne Lager) bzw. unvollstaendig -> uebergangen");
+        {   /* W924 I3: Item-Bestand des Piloten aus GetUserInfo (Pilotdaten 0x718 Byte, Bestand +0x21C) */
+            static uint8_t pf[4 + 20 + 0x718];
+            uint8_t st[LOCCAMP_N_ITEMS];
+            const unsigned L = 20u + 0x718u;
+            memset(pf, 0, sizeof pf);
+            pf[0] = (uint8_t)L;
+            pf[1] = (uint8_t)(L >> 8);
+            pf[2] = 0x21;
+            pf[3] = 0x20;
+            pf[4 + 17] = 1;
+            pf[4 + 18] = 0x18; /* u16 0x718 */
+            pf[4 + 19] = 0x07;
+            pf[4 + 20 + 0x21C + 15] = 1;
+            pf[4 + 20 + 0x21C + 29] = 99;
+            memset(st, 0xEE, sizeof st);
+            CHECK(loccamp_user_items(pf, (int)sizeof pf, st) == 2 && st[15] == 1 && st[29] == 99 && st[0] == 0 && st[14] == 0,
+                  "W924: Item-Bestand aus 0x2021 (Item 15 = 1, Item 29 = 99, sonst 0)");
+            pf[4 + 20 + 0x21C + 15] = 0;
+            pf[4 + 20 + 0x21C + 29] = 0;
+            CHECK(loccamp_user_items(pf, (int)sizeof pf, st) == 0, "W924: gelistet ohne Items -> 0 Arten");
+            pf[4] = 1;
+            CHECK(loccamp_user_items(pf, (int)sizeof pf, st) == -1, "W924: nicht gelistet -> -1");
+            pf[4] = 0;
+            pf[4 + 18] = 0x30; /* Pilotdaten 0x230 < 0x21C + 30 */
+            pf[4 + 19] = 0x02;
+            CHECK(loccamp_user_items(pf, (int)sizeof pf, st) == -1, "W924: Pilotdaten zu kurz -> -1");
+            pf[4 + 18] = 0x18;
+            pf[4 + 19] = 0x08; /* 0x818 > Rahmen */
+            CHECK(loccamp_user_items(pf, (int)sizeof pf, st) == -1, "W924: Pilotlaenge groesser als Rahmen -> -1");
+            pf[4 + 19] = 0x07;
+            CHECK(loccamp_user_items(pf, 100, st) == -1 && loccamp_user_items(NULL, 0, st) == -1 &&
+                      loccamp_user_items(uf, 54, st) == -1,
+                  "W924: unvollstaendiger Rahmen / anderer Rahmen -> -1");
+        }
     }
 #undef W541_EMPTY
 #undef W541_SL0
@@ -4678,13 +5577,13 @@ static void w790_avail_tun_tests(void)
                               "\"qm\":{\"n\":0,\"open\":0,\"w\":0,\"e\":[]},\"cr\":{\"n\":0,\"open\":0,\"w\":0,\"e\":[]}},"
                               "\"avail\":{\"free\":[2,1,1,0],\"lobby\":[0,0,0,0],\"battle\":[1,0,0,1]},\"ref\":\"mi1\"}";
     SetEnvironmentVariableA("SB_STEELNET_SPKI", NULL);
-    if (!locnet_init(&G, "127.0.0.69", 49700, "none", 10, lg)) {
+    if (!locnet_init(&G, "127.0.0.69", 23700, "none", 10, lg)) {
         CHECK(0, "W790: Instanz startet");
         return;
     }
     loctun_cfg_default(&c);
-    c.port = 49790;
-    c.proxy_base = 49800;
+    c.port = 23790;
+    c.proxy_base = 23800; /* W878: -26000 (dynamischer Bereich ab 49152) */
     c.allow_public = 1;
     c.live = 1;
     strcpy_s(c.lobby, sizeof c.lobby, "127.0.0.1:44996");
@@ -4723,6 +5622,8 @@ static void w790_avail_tun_tests(void)
     loctun_avail_watch(G.tun, 0);
     locnet_shutdown(&G);
 }
+
+#include "w846_k51_tests.h" /* W846 KAMP-K51/K42: Bot-Plaetze je Seite (lmi_parse, Transport) */
 
 static void w443_llv_tests(void)
 {
@@ -4774,9 +5675,9 @@ static void w443_llv_tests(void)
          !llv_view_from(2, 1, 10, 3, -1, 0, list, &v) && !llv_view_from(2, 1, 10, 3, 0, 3, list, &v) &&
          !llv_view_from(2, 1, 10, 3, 0, -1, list, &v) && !llv_view_from(2, 1, 10, 3, 0, 0, NULL, &v) && !v.active;
     CHECK(ok, "W443: keine Anzeige ausserhalb der System-Link-Suchliste bzw. bei unplausiblen Werten (10 Faelle)");
-    CHECK(strcmp(llv_mode_label(1), "SIM") == 0 && strcmp(llv_mode_label(2), "ARCADE") == 0 && !llv_mode_label(0) &&
+    CHECK(!llv_mode_label(1) && strcmp(llv_mode_label(2), "ASSISTS") == 0 && !llv_mode_label(0) &&
               !llv_mode_label(3),
-          "W443: Marken SIM/ARCADE, sonst keine");
+          "W443/W870: Marke ASSISTS nur mit Hilfen, normale Lobbys ohne Marke");
     llv_ping_text(120, pt, sizeof pt);
     ok = strcmp(pt, "~120 ms") == 0;
     llv_ping_text(-1, pt, sizeof pt);
@@ -4817,13 +5718,13 @@ static void w443_tun_tests(void)
     int lids[6] = { 31, 32, 33, 34, 99, 0 }, md[6], es[6], k, n = 0, ok;
     llv_view v;
     SetEnvironmentVariableA("SB_STEELNET_SPKI", NULL); /* kein Pin -> nur Einspeisung, keine Verbindung */
-    if (!locnet_init(&G, "127.0.0.61", 48600, "none", 10, lg)) {
+    if (!locnet_init(&G, "127.0.0.61", 22600, "none", 10, lg)) {
         CHECK(0, "W443: Instanz startet");
         return;
     }
     loctun_cfg_default(&c);
-    c.port = 48690;
-    c.proxy_base = 48800;
+    c.port = 22690;
+    c.proxy_base = 22800; /* W878: -26000 (dynamischer Bereich ab 49152) */
     c.allow_public = 1;
     strcpy_s(c.lobby, sizeof c.lobby, "127.0.0.1:44998");
     strcpy_s(c.vis, sizeof c.vis, "public");
@@ -4924,13 +5825,13 @@ static void w514_chat_tun_tests(void)
     CHECK(!lguard_udp_check_live(1202, t4, 4, &why, 1), "W514: 0x3B bleibt auch live gesperrt");
 
     SetEnvironmentVariableA("SB_STEELNET_SPKI", NULL);
-    if (!locnet_init(&G, "127.0.0.65", 48903, "none", 10, lg)) {
+    if (!locnet_init(&G, "127.0.0.65", 22903, "none", 10, lg)) {
         CHECK(0, "W514: Instanz startet");
         return;
     }
     loctun_cfg_default(&c);
-    c.port = 48993;
-    c.proxy_base = 49400;
+    c.port = 22993;
+    c.proxy_base = 23400; /* W878: -26000 (dynamischer Bereich ab 49152) */
     c.allow_public = 1;
     c.live = 1;
     strcpy_s(c.lobby, sizeof c.lobby, "127.0.0.1:44997");
@@ -4982,13 +5883,13 @@ static void w482_live_tun_tests(void)
     uint32_t vA = ip4("127.88.31.1"), vB = ip4("127.88.31.2"), seed = 482;
     int id, r, n = 0, i, k;
     SetEnvironmentVariableA("SB_STEELNET_SPKI", NULL); /* kein Pin -> nur Einspeisung, keine Verbindung */
-    if (!locnet_init(&G, "127.0.0.62", 48900, "none", 10, lg)) {
+    if (!locnet_init(&G, "127.0.0.62", 22900, "none", 10, lg)) {
         CHECK(0, "W482: Instanz startet");
         return;
     }
     loctun_cfg_default(&c);
-    c.port = 48990;
-    c.proxy_base = 49100;
+    c.port = 22990;
+    c.proxy_base = 23100; /* W878: -26000 (dynamischer Bereich ab 49152) */
     c.allow_public = 1;
     c.live = 1;
     strcpy_s(c.lobby, sizeof c.lobby, "127.0.0.1:44998");
@@ -5154,10 +6055,10 @@ static void w482_live_tun_tests(void)
     { /* W501: oeffentliche System-Link-Lobbys mit loc_live=1 wie ohne (pub = 1, aber kein Live-Modus) */
         locnet G2;
         loctun_cfg c2;
-        if (locnet_init(&G2, "127.0.0.63", 48901, "none", 10, lg)) {
+        if (locnet_init(&G2, "127.0.0.63", 22901, "none", 10, lg)) {
             loctun_cfg_default(&c2);
-            c2.port = 48991;
-            c2.proxy_base = 49200;
+            c2.port = 22991;
+            c2.proxy_base = 23200; /* W878: -26000 (dynamischer Bereich ab 49152) */
             c2.allow_public = 1;
             c2.live = 1;
             strcpy_s(c2.vis, sizeof c2.vis, "public");
@@ -5183,10 +6084,10 @@ static void w482_live_tun_tests(void)
     { /* W501: ohne loc_live wirkt loctun_live_mode nicht */
         locnet G3;
         loctun_cfg c3;
-        if (locnet_init(&G3, "127.0.0.64", 48902, "none", 10, lg)) {
+        if (locnet_init(&G3, "127.0.0.64", 22902, "none", 10, lg)) {
             loctun_cfg_default(&c3);
-            c3.port = 48992;
-            c3.proxy_base = 49300;
+            c3.port = 22992;
+            c3.proxy_base = 23300; /* W878: -26000 (dynamischer Bereich ab 49152) */
             c3.allow_public = 1;
             strcpy_s(c3.lobby, sizeof c3.lobby, "127.0.0.1:44998");
             G3.tun = loctun_start(&c3, &G3, NULL, lg);
@@ -5293,11 +6194,10 @@ static void w500_resume_tests(void)
     }
     loctun_cfg_default(&c);
     c.port = 47995;
-    c.proxy_base = 48900;
+    c.proxy_base = 22900; /* W878: -26000 (dynamischer Bereich ab 49152) */
     c.allow_public = 1;
     strcpy_s(c.lobby, sizeof c.lobby, "127.0.0.1:44997");
     strcpy_s(c.pilot, sizeof c.pilot, "Res");
-    CHECK(c.resume == 1, "W500: Fortsetzung ist Standard (loc_lobby_resume=1)");
     G.tun = loctun_start(&c, &G, NULL, lg);
     if (!G.tun) {
         CHECK(0, "W500: Transport startet");
@@ -5338,6 +6238,8 @@ static void w500_resume_tests(void)
     loctun_test_resume(G.tun, 4, 0, b, sizeof b);
     CHECK(w500_num(b, "susp") == 1 && w500_num(b, "links") == 1 && w500_num(b, "valid") == 1 && w500_num(b, "cid") == 9,
           "W500: Abriss -> Fortsetzung laeuft, Mitspieler-Verbindung bleibt (kein lb_close)");
+    CHECK(w500_num(a, "brk") >= 0 && w500_num(b, "brk") == w500_num(a, "brk") + 1,
+          "W836 K32: Abriss mit laufender Fortsetzung zaehlt als Abriss (loctun_ctl_breaks)");
     CHECK(w500_val(a, "sid", v1, sizeof v1) && w500_val(b, "sid", v2, sizeof v2) && strcmp(v1, v2) == 0 &&
               w500_val(a, "ktx", v1, sizeof v1) && w500_val(b, "ktx", v2, sizeof v2) && strcmp(v1, v2) == 0 &&
               w500_val(a, "pub", v1, sizeof v1) && w500_val(b, "pub", v2, sizeof v2) && strcmp(v1, v2) == 0,
@@ -5367,6 +6269,7 @@ static void w500_resume_tests(void)
     CHECK(w500_num(b, "susp") == 0 && w500_num(b, "st") == 3 && w500_tok(b, tok2) && strstr(b, "udp=bbbbbbbb") &&
               w500_num(b, "bctr") <= 1 && w500_num(b, "bound") == 0,
           "W500: Fortsetzung ok -> neues Token, neuer udp_key, BIND2 neu ab Zaehler 1");
+    CHECK(w500_num(b, "brk") == w500_num(a, "brk") + 1, "W836 K32: gelungene Fortsetzung zaehlt den Abriss genau einmal");
     CHECK(strstr(out, "{\"t\":\"x7\"}") != NULL && !strstr(out, "lobby_create"),
           "W500: nur die unbestaetigte Zeile der Luecke wird nachgesendet");
     CHECK(w500_val(a, "sid", v1, sizeof v1) && w500_val(b, "sid", v2, sizeof v2) && strcmp(v1, v2) == 0 &&
@@ -5421,19 +6324,8 @@ static void w500_resume_tests(void)
     loctun_test_resume(G.tun, 4, 0, b, sizeof b);
     CHECK(w500_num(a, "susp") == 1 && w500_num(a, "valid") == 1 && w500_num(b, "susp") == 0 && w500_num(b, "links") == 0,
           "W500: Frist abgelaufen -> lb_close wie bisher (Mitspieler getrennt)");
-    /* 7. Gegenprobe loc_lobby_resume=0: altes Verhalten (Abriss trennt sofort) */
-    loctun_test_resume(G.tun, 8, 0, out, sizeof out);
-    loctun_test_resume(G.tun, 1, 4242, out, sizeof out);
-    loctun_test_line(G.tun, 9, line, out, sizeof out);
-    loctun_test_line(G.tun, 0, state, out, sizeof out);
-    loctun_test_line(G.tun, 0, peer, out, sizeof out);
-    loctun_test_resume(G.tun, 4, 0, a, sizeof a);
-    loctun_test_resume(G.tun, 2, 0, out, sizeof out);
-    loctun_test_resume(G.tun, 4, 0, b, sizeof b);
-    CHECK(w500_num(a, "count") == 0 && w500_num(a, "valid") == 1 && w500_num(b, "links") == 0 && w500_num(b, "susp") == 0,
-          "W500 Gegenprobe: ohne Fortsetzung trennt der Abriss alle Mitspieler (lb_close)");
-    loctun_test_resume(G.tun, 8, 1, out, sizeof out);
-    /* 8. Gast (kein Konto): kein rs, Abriss = lb_close */
+    CHECK(w500_num(b, "brk") == w500_num(a, "brk"), "W836 K32: Frist-Ende nach dem Abriss zaehlt nicht doppelt");
+    /* 7. Gast (kein Konto): kein rs, Abriss = lb_close */
     loctun_test_resume(G.tun, 1, 0, out, sizeof out);
     loctun_test_resume(G.tun, 3, 0, out, sizeof out);
     CHECK(!strstr(out, "\"rs\":1"), "W500: Gast bittet nicht um Fortsetzung");
@@ -5654,7 +6546,7 @@ static void w446_snchat_tun_tests(void)
         }
         loctun_cfg_default(&c);
         c.port = (uint16_t)(47990 + pass);
-        c.proxy_base = (uint16_t)(48500 + pass * 200);
+        c.proxy_base = (uint16_t)(22500 + pass * 200); /* W878: -26000 (dynamischer Bereich ab 49152) */
         c.allow_public = 1;
         strcpy_s(c.lobby, sizeof c.lobby, "127.0.0.1:44997");
         strcpy_s(c.pilot, sizeof c.pilot, "Host");
@@ -5732,6 +6624,64 @@ static void w446_snchat_tun_tests(void)
 }
 
 /* W487 LIVE-GAMERTAG: Gamertag im welcome (nur Konto-Sitzungen, Regel wie steelcore, ungueltig = keiner) */
+/* ---------- W826 HW-BIND: PC-Hash aus SB_LOC_AUTH ins hello, Ablehnung -> Gast (ohne Netz) ---------- */
+static void w826_hw_tests(void)
+{
+    static const char g64[] = "0101010101010101010101010101010101010101010101010101010101010101";
+    static const char hw[] = "f2fa80646045f5a94494b42996e87716962a362a1a84d37378e7d456b2df383f";
+    static const char *const err_codes[] = {"pc_bound", "hw_moved", "hw_required", "rate_limited"}; /* N1: rate_limited vor dem welcome */
+    locnet G;
+    loctun_cfg c;
+    char out[8192], line[256];
+    int pass, n0 = s_n, ok0 = s_ok;
+    SetEnvironmentVariableA("SB_STEELNET_SPKI", NULL);
+    /* 0..3 = mit PC-Hash + Ablehnung (je Code), 4 = ohne PC-Hash (aelterer Launcher), 5..8 = ungueltige Formen */
+    for (pass = 0; pass < 9; pass++) {
+        if (!locnet_init(&G, "127.0.0.62", (uint16_t)(46620 + pass * 40), "none", 10, lg)) {
+            CHECK(0, "W826: Instanz startet");
+            return;
+        }
+        loctun_cfg_default(&c);
+        c.port = (uint16_t)(46400 + pass);
+        c.proxy_base = (uint16_t)(42100 + pass * 200);
+        c.allow_public = 1;
+        strcpy_s(c.lobby, sizeof c.lobby, "127.0.0.1:44995");
+        strcpy_s(c.pilot, sizeof c.pilot, "Host");
+        if (pass < 4) _snprintf_s(c.auth, sizeof c.auth, _TRUNCATE, "5:9999999999:%s:%s", g64, hw);
+        else if (pass == 4) _snprintf_s(c.auth, sizeof c.auth, _TRUNCATE, "5:9999999999:%s", g64);
+        else if (pass == 5) _snprintf_s(c.auth, sizeof c.auth, _TRUNCATE, "5:9999999999:%s:%s", g64, "F2FA80646045F5A94494B42996E87716962A362A1A84D37378E7D456B2DF383F");
+        else if (pass == 6) _snprintf_s(c.auth, sizeof c.auth, _TRUNCATE, "5:9999999999:%s:%.63s", g64, hw);
+        else if (pass == 7) _snprintf_s(c.auth, sizeof c.auth, _TRUNCATE, "5:9999999999:%s;%s", g64, hw);
+        else _snprintf_s(c.auth, sizeof c.auth, _TRUNCATE, "5:9999999999:%s:%s\",\"x\":\"", g64, hw);
+        G.tun = loctun_start(&c, &G, NULL, lg);
+        if (!G.tun) {
+            CHECK(0, "W826: Transport startet");
+            locnet_shutdown(&G);
+            return;
+        }
+        loctun_test_resume(G.tun, 3, 0, out, sizeof out); /* hello senden */
+        if (pass < 4) {
+            CHECK(strstr(out, "\"account\":5,\"exp\":9999999999,\"hw\":\"f2fa80646045") != NULL &&
+                      loctun_auth_state(G.tun) == 1,
+                  "W826: hello traegt den PC-Hash hinter account/exp");
+            _snprintf_s(line, sizeof line, _TRUNCATE, "{\"t\":\"error\",\"code\":\"%s\",\"msg\":\"x\"}", err_codes[pass]);
+            loctun_test_line(G.tun, 0, line, out, sizeof out);
+            CHECK(loctun_auth_state(G.tun) == -1, "W826: pc_bound/hw_moved/hw_required/rate_limited vor dem welcome -> Konto abgelehnt (wie auth_failed)");
+            loctun_test_resume(G.tun, 3, 0, out, sizeof out);
+            CHECK(!strstr(out, "\"account\"") && !strstr(out, "\"hw\""), "W826: danach hello als Gast, ohne PC-Hash");
+        } else if (pass == 4) {
+            CHECK(strstr(out, "\"account\":5") && !strstr(out, "\"hw\""),
+                  "W826: ohne PC-Hash (aelterer Launcher) hello mit Konto, ohne hw");
+        } else {
+            CHECK(!strstr(out, "\"account\"") && !strstr(out, "\"hw\"") && !strstr(out, "\"x\"") &&
+                      loctun_auth_state(G.tun) == 0,
+                  "W826: ungueltiger PC-Hash in SB_LOC_AUTH -> Gast (nichts ins hello eingeschleust)");
+        }
+        locnet_shutdown(&G);
+    }
+    printf("W826 PC-Bindung: %d/%d OK\n", s_ok - ok0, s_n - n0);
+}
+
 static void w487_gamertag_tests(void)
 {
     static const char w1[] = "{\"t\":\"welcome\",\"v\":2,\"client_id\":7,\"udp_key\":\"00000000000000000000000000000000000000"
@@ -5751,7 +6701,7 @@ static void w487_gamertag_tests(void)
         }
         loctun_cfg_default(&c);
         c.port = (uint16_t)(47980 + pass);
-        c.proxy_base = (uint16_t)(48900 + pass * 200);
+        c.proxy_base = (uint16_t)(22900 + pass * 200); /* W878: -26000 (dynamischer Bereich ab 49152) */
         c.allow_public = 1;
         strcpy_s(c.lobby, sizeof c.lobby, "127.0.0.1:44996");
         strcpy_s(c.pilot, sizeof c.pilot, "Host");
@@ -5878,15 +6828,19 @@ static void w555_solo_unit_tests(void)
     }
     CHECK(c == 11, "W555: nicht scharf / Mitspieler in der Maske / nicht System Link / andere Aufrufer -> nie unterdrueckt");
     /* W711 BOT-UX: Bots zaehlen bei BEGIN und im Lobby-Abbruch als Teilnehmer ihrer Seite (nur Bots mit Platz) */
-    CHECK(lsolo_count_bots(2, 0, 3) == 3, "W711: BEGIN Host allein + 3 Gegner-Bots -> Gegenseite 3");
-    CHECK(lsolo_count_bots(2, 1, 2) == 3, "W711: BEGIN 1 Mensch + 2 Bots auf der Gegenseite -> 3");
-    CHECK(lsolo_count_bots(2, 0, 0) == 0, "W711: ohne Bots Originalwert (zu wenige Teilnehmer bleibt)");
-    CHECK(lsolo_count_bots(2, 1, -1) == 1, "W711: ungueltige Bot-Zahl -> Originalwert");
-    CHECK(lsolo_count_bots(0, 0, 3) == 0 && lsolo_count_bots(1, 1, 3) == 1, "W711: Kampagne/Live Free Mission unberuehrt");
-    CHECK(lsolo_cancel_bots_hold(2, 0, 1, 1) && lsolo_cancel_bots_hold(2, 2, 2, 3), "W711: Conquest/CTC Bot auf der Gegenseite haelt die Lobby");
-    CHECK(!lsolo_cancel_bots_hold(2, 0, 0, 2), "W711: nur verbuendete Bots -> Original-Abbruch (Gegenseite leer)");
-    CHECK(lsolo_cancel_bots_hold(2, 1, 0, 1) && !lsolo_cancel_bots_hold(2, 1, 0, 0), "W711: Battle Royal - ein Bot reicht");
-    CHECK(!lsolo_cancel_bots_hold(0, 0, 3, 3), "W711: ausserhalb System Link nie");
+    CHECK(lsolo_count_bots(1, 0, 3) == 3, "W711: BEGIN Host allein + 3 Gegner-Bots -> Gegenseite 3");
+    CHECK(lsolo_count_bots(1, 1, 2) == 3, "W711: BEGIN 1 Mensch + 2 Bots auf der Gegenseite -> 3");
+    CHECK(lsolo_count_bots(1, 0, 0) == 0, "W711: ohne Bots Originalwert (zu wenige Teilnehmer bleibt)");
+    CHECK(lsolo_count_bots(1, 1, -1) == 1, "W711: ungueltige Bot-Zahl -> Originalwert");
+    CHECK(lsolo_count_bots(0, 0, 3) == 0 && lsolo_count_bots(0, 1, 3) == 1, "W711/W836: ohne Bot-Sitzung unberuehrt");
+    CHECK(lsolo_count_bots(lbr_session_ok(LBR_MODE_CAMPAIGN, 1), 1, 2) == 3 &&
+              lsolo_count_bots(lbr_session_ok(LBR_MODE_LIVEFREE, 1), 1, 2) == 3 &&
+              lsolo_count_bots(lbr_session_ok(LBR_MODE_CAMPAIGN, 0), 1, 2) == 1,
+          "W836: Kampagne/Live Free Mission im Live-Fluss zaehlen Bots, ausserhalb nicht");
+    CHECK(lsolo_cancel_bots_hold(1, 0, 1, 1) && lsolo_cancel_bots_hold(1, 2, 2, 3), "W711: Conquest/CTC Bot auf der Gegenseite haelt die Lobby");
+    CHECK(!lsolo_cancel_bots_hold(1, 0, 0, 2), "W711: nur verbuendete Bots -> Original-Abbruch (Gegenseite leer)");
+    CHECK(lsolo_cancel_bots_hold(1, 1, 0, 1) && !lsolo_cancel_bots_hold(1, 1, 0, 0), "W711: Battle Royal - ein Bot reicht");
+    CHECK(!lsolo_cancel_bots_hold(0, 0, 3, 3), "W711/W836: ausserhalb einer Bot-Sitzung nie");
     { /* Kette mit der Belegung des Missionsstarts (lbr_assign, wie loc_bot_seats): Host allein (Platz 0, Seite 0) */
         lbr_roster r;
         int occ[10], sl[LBR_MAX], sd[LBR_MAX], i, o = 0, m = 0;
@@ -5899,12 +6853,12 @@ static void w555_solo_unit_tests(void)
         lbr_assign(&r, occ, lbr_host_side(occ, 0), 0, sl, sd);
         for (i = 0; i < r.n; i++)
             if (sl[i] >= 0) { if (sd[i] == 0) m++; else o++; }
-        CHECK(o == 2 && m == 1 && lsolo_count_bots(2, 0, o) == 2 && lsolo_cancel_bots_hold(2, 0, o, o + m),
+        CHECK(o == 2 && m == 1 && lsolo_count_bots(1, 0, o) == 2 && lsolo_cancel_bots_hold(1, 0, o, o + m),
               "W711: Host allein, Liste e,e,a -> 2 Gegner mit Platz, BEGIN und Lobby gehen");
         for (i = 1; i < 10; i++) occ[i] = 0; /* alle Plaetze von Menschen der eigenen Seite belegt: kein Bot bekommt Platz */
         lbr_assign(&r, occ, lbr_host_side(occ, 0), 0, sl, sd);
         for (o = 0, i = 0; i < r.n; i++) o += sl[i] >= 0;
-        CHECK(o == 0 && lsolo_count_bots(2, 0, o) == 0, "W711: Bots ohne Platz zaehlen nicht");
+        CHECK(o == 0 && lsolo_count_bots(1, 0, o) == 0, "W711: Bots ohne Platz zaehlen nicht");
     }
 }
 
@@ -6353,6 +7307,57 @@ static int w454_wait_links(w454_inst *I, int n, int want, int ms)
     return 0;
 }
 
+/* W878: Basis einer LAN-Gruppe aus n Instanzen (Ports wie w454_start) ueber st_base - einmal je Gruppe */
+static int w454_base(int want, int n)
+{
+    int offs[3 * 9], m = 0, i;
+    for (i = 0; i < n && i < 3; i++) {
+        offs[m++] = i * 10;            /* Spielports der Instanz (Basis + i * 10 + 0/201/202) */
+        offs[m++] = i * 10 + 201;
+        offs[m++] = i * 10 + 202;
+        offs[m++] = 10 + i;            /* LAN-Entdeckung */
+        offs[m++] = 900 + i;           /* Transport */
+        offs[m++] = 3000 + i * 100;    /* Stellvertreter */
+        offs[m++] = 3000 + i * 100 + 201;
+        offs[m++] = 3000 + i * 100 + 202;
+        offs[m++] = 3000 + i * 100 + 262;
+    }
+    return st_base(want, 50, offs, m);
+}
+
+/* W878 TEST-PORTS: st_base weicht gesperrten/belegten Ports aus (UDP wie TCP) und bleibt unter dem dynamischen
+ * Bereich. Die Sperre bildet ein exklusiver Bind nach (10048; eine Windows-Reservierung liefert 10013, gleicher Weg). */
+static void w878_port_tests(void)
+{
+    static const int offs[] = {0, 201, 900};
+    int want, b, k, ok;
+    SOCKET h;
+    struct sockaddr_in a;
+    BOOL on = TRUE;
+    for (want = 27400; want < 28400; want += 10) { /* freie Ausgangsbasis (alle drei Ports frei) */
+        for (k = 0, ok = 1; k < 3 && ok; k++) ok = st_port_free(want + offs[k]) == 1;
+        if (ok) break;
+    }
+    CHECK(want < 28400 && st_base(want, 50, offs, 3) == want, "W878: freie Basis bleibt unveraendert");
+    for (k = 0; k < 2; k++) {
+        h = socket(AF_INET, k ? SOCK_STREAM : SOCK_DGRAM, k ? IPPROTO_TCP : IPPROTO_UDP);
+        setsockopt(h, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&on, sizeof on);
+        a = sa(htonl(INADDR_LOOPBACK), (uint16_t)(want + (k ? 900 : 201)));
+        ok = bind(h, (struct sockaddr *)&a, sizeof a) == 0 && (!k || listen(h, 1) == 0);
+        CHECKF(ok && st_port_free(want + (k ? 900 : 201)) == 0, "W878: %s-Port belegt -> Probe meldet ausweichen",
+               k ? "TCP" : "UDP");
+        b = st_base(want, 50, offs, 3);
+        CHECKF(b != want && b > want && (b - want) % 50 == 0 && st_port_free(b) == 1 && st_port_free(b + 201) == 1 &&
+                   st_port_free(b + 900) == 1,
+               "W878: %s gesperrt -> naechster freier Kandidat (%d -> %d)", k ? "TCP" : "UDP", want, b);
+        closesocket(h);
+    }
+    b = st_base(57000, 500, k_st_pair_offs, ST_PAIR_NOFFS); /* alte W788-Basis: Stellvertreter 60000 ff. */
+    CHECKF(b + k_st_pair_offs[ST_PAIR_NOFFS - 1] < ST_DYN_LO, "W878: Basis 57000 rutscht unter 49152 (%d)", b);
+    b = w454_base(45900, 2); /* alte W454-Basis: Stellvertreter bis 49262 */
+    CHECKF(b + 3362 < ST_DYN_LO, "W878: LAN-Gruppe 45900 rutscht unter 49152 (%d)", b);
+}
+
 static void w454_stop(w454_inst *I, int n)
 {
     int k;
@@ -6371,12 +7376,13 @@ static void w454_chat_cb(uint32_t vip, const char *pilot, const uint8_t *d, int 
 static void w454_lan_tun_tests(void)
 {
     w454_inst I[3];
-    int ok, peers = 0, up = 0, k;
+    int ok, peers = 0, up = 0, k, b;
     char need[16], pv[16], nm[24];
     /* drei Clients im selben Raum mit Passwort: jeder findet jeden (Masche), Pilotnamen aus der Entdeckung */
-    ok = w454_start(&I[0], 0, 45400, 3, "Party", "geheim", NULL, "Alice") &&
-         w454_start(&I[1], 1, 45400, 3, "Party", "geheim", NULL, "Bob") &&
-         w454_start(&I[2], 2, 45400, 3, "Party", "geheim", NULL, "Carol");
+    b = w454_base(45400, 3); /* W878 */
+    ok = w454_start(&I[0], 0, b, 3, "Party", "geheim", NULL, "Alice") &&
+         w454_start(&I[1], 1, b, 3, "Party", "geheim", NULL, "Bob") &&
+         w454_start(&I[2], 2, b, 3, "Party", "geheim", NULL, "Carol");
     CHECK(ok, "W454: drei Transporte im LAN-Modus gestartet (ohne Treffpunkt)");
     ok = ok && w454_wait_links(I, 3, 2, 8000);
     CHECK(ok, "W454: LAN-Entdeckung + Durchstich: drei Clients verbinden sich untereinander (je 2 Verbindungen, SBT2)");
@@ -6428,8 +7434,9 @@ static void w454_lan_tun_tests(void)
     }
     w454_stop(I, 3);
     /* falsches Passwort: Entdeckung ja, Verbindung nie (andere Schluessel) */
-    ok = w454_start(&I[0], 0, 45600, 2, "Party", "geheim", NULL, "Alice") &&
-         w454_start(&I[1], 1, 45600, 2, "Party", "falsch", NULL, "Mallory");
+    b = w454_base(45600, 2); /* W878 */
+    ok = w454_start(&I[0], 0, b, 2, "Party", "geheim", NULL, "Alice") &&
+         w454_start(&I[1], 1, b, 2, "Party", "falsch", NULL, "Mallory");
     CHECK(ok, "W454: zwei Transporte mit verschiedenen Passwoertern gestartet");
     if (ok) {
         Sleep(3000);
@@ -6444,7 +7451,8 @@ static void w454_lan_tun_tests(void)
     }
     w454_stop(I, 2);
     /* andere Version: vor dem Schluesseltausch abgelehnt, Meldung 3 mit der neueren Version */
-    ok = w454_start(&I[0], 0, 45700, 2, "LAN", "", "0.4.1", "Alice") && w454_start(&I[1], 1, 45700, 2, "LAN", "", "0.4.2", "Bob");
+    b = w454_base(45700, 2); /* W878 */
+    ok = w454_start(&I[0], 0, b, 2, "LAN", "", "0.4.1", "Alice") && w454_start(&I[1], 1, b, 2, "LAN", "", "0.4.2", "Bob");
     CHECK(ok, "W454: zwei Transporte mit verschiedenen Versionen gestartet");
     if (ok) {
         Sleep(2500);
@@ -6454,7 +7462,8 @@ static void w454_lan_tun_tests(void)
     }
     w454_stop(I, 2);
     /* anderer Raum: still uebergangen (keine Verbindung, keine Versionsmeldung) */
-    ok = w454_start(&I[0], 0, 45800, 2, "Rot", "", NULL, "Alice") && w454_start(&I[1], 1, 45800, 2, "Blau", "", NULL, "Bob");
+    b = w454_base(24800, 2); /* W878: 45800 + 3362 reichte in den dynamischen Bereich */
+    ok = w454_start(&I[0], 0, b, 2, "Rot", "", NULL, "Alice") && w454_start(&I[1], 1, b, 2, "Blau", "", NULL, "Bob");
     if (ok) {
         Sleep(2500);
         loctun_lan_state(I[0].N.tun, &peers, &up);
@@ -6465,7 +7474,8 @@ static void w454_lan_tun_tests(void)
     }
     w454_stop(I, 2);
     /* ohne Passwort (Standard-Raum LAN) verbinden sich zwei Clients */
-    ok = w454_start(&I[0], 0, 45900, 2, "", "", NULL, "Alice") && w454_start(&I[1], 1, 45900, 2, "LAN", "", NULL, "Bob");
+    b = w454_base(24900, 2); /* W878: dito */
+    ok = w454_start(&I[0], 0, b, 2, "", "", NULL, "Alice") && w454_start(&I[1], 1, b, 2, "LAN", "", NULL, "Bob");
     CHECK(ok && w454_wait_links(I, 2, 1, 6000), "W454: Standard-Raum ohne Passwort: zwei Clients verbunden");
     w454_stop(I, 2);
     /* LAN nie zusammen mit dem festen Testweg bzw. Treffpunkt */
@@ -6479,6 +7489,64 @@ static void w454_lan_tun_tests(void)
             X.tun = loctun_start(&c, &X, NULL, lg);
             CHECK(X.tun && loctun_lan_state(X.tun, NULL, NULL) == 0, "W454: loc_lan neben dem festen Testweg abgelehnt (LAN aus)");
             locnet_shutdown(&X);
+        }
+    }
+    /* W831: Testlauf (SB_NO_USERCFG) im LAN ohne loc_lan_targets bindet nur Loopback, kein Broadcast. Die Gegenprobe
+     * (Spieler-LAN ohne Ziele = alle Schnittstellen) nur als Regel: ein echter 0.0.0.0-Socket loeste hier die
+     * Firewall-Abfrage aus. */
+    CHECK(llan_loopback_only(0, 1, 0, 0) == 0 && llan_loopback_only(0, 1, 1, 0) == 1 && llan_loopback_only(2, 1, 0, 0) == 1 &&
+              llan_loopback_only(2, 1, 1, 0) == 1 && llan_loopback_only(1, 0, 0, 0) == 0 && llan_loopback_only(1, 0, 1, 0) == 0,
+          "W831: Regel Loopback im LAN (Spieler ohne Ziele alle Schnittstellen, Testlauf ohne Ziele Loopback, feste Ziele entscheiden allein)");
+    /* W834: Solo-Session (loc_solo_start offline) ohne Ziele = Loopback wie der Testlauf; feste Ziele entscheiden weiter
+     * allein; Solo nur offline (Treffpunkt bzw. Xbox-Live-HLE -> keine Solo-Session, normale Bindung) */
+    CHECK(llan_loopback_only(0, 1, 0, 1) == 1 && llan_loopback_only(0, 1, 1, 1) == 1 && llan_loopback_only(1, 0, 0, 1) == 0 &&
+              llan_loopback_only(2, 1, 0, 1) == 1,
+          "W834: Regel Loopback im LAN - Solo ohne Ziele nur Loopback, feste Ziele entscheiden allein");
+    CHECK(lsolo_session(1, 0, 0) && !lsolo_session(0, 0, 0) && !lsolo_session(1, 1, 0) && !lsolo_session(1, 0, 1),
+          "W834: Solo-Session nur mit Schalter, ohne Treffpunkt und ohne Xbox-Live-HLE");
+    {
+        locnet X;
+        loctun_cfg c;
+        LONG ll0 = s_lg_lanloop, lb0 = s_lg_lanbc, tl0 = s_lg_tunloop, ta0 = s_lg_tunany;
+        if (locnet_init(&X, "random", 46160, "none", 10, lg)) {
+            loctun_cfg_default(&c);
+            c.proxy_base = 23360; /* W878: -26000 (dynamischer Bereich ab 49152) */
+            c.port = 46180;
+            c.lan = 1;
+            c.lan_port = 46170;
+            c.lan_test = 1;
+            c.lan_targets[0] = 0;
+            strcpy_s(c.lan_room, sizeof c.lan_room, "W831");
+            X.tun = loctun_start(&c, &X, NULL, lg);
+            CHECK(X.tun && loctun_lan_state(X.tun, NULL, NULL) != 0 && s_lg_lanloop == ll0 + 1 && s_lg_lanbc == lb0 &&
+                      s_lg_tunloop == tl0 + 1 && s_lg_tunany == ta0,
+                  "W831: Testlauf im LAN ohne Ziele: Transport und Entdeckung auf 127.0.0.1, kein Broadcast (LAN aktiv)");
+            locnet_shutdown(&X);
+        } else {
+            CHECK(0, "W831: Instanz fuer den Loopback-Test gestartet");
+        }
+    }
+    { /* W834: Solo (Launcher "Solo test", kein Testlauf) ohne Ziele - Transport und Entdeckung auf 127.0.0.1 */
+        locnet X;
+        loctun_cfg c;
+        LONG ll0 = s_lg_lanloop, lb0 = s_lg_lanbc, ls0 = s_lg_lansolo, tl0 = s_lg_tunloop, ta0 = s_lg_tunany;
+        if (locnet_init(&X, "random", 46162, "none", 10, lg)) {
+            loctun_cfg_default(&c);
+            c.proxy_base = 23380; /* W878: -26000 (dynamischer Bereich ab 49152) */
+            c.port = 46182;
+            c.lan = 1;
+            c.lan_port = 46172;
+            c.lan_test = 0;
+            c.lan_solo = 1;
+            c.lan_targets[0] = 0;
+            strcpy_s(c.lan_room, sizeof c.lan_room, "Solo-W834");
+            X.tun = loctun_start(&c, &X, NULL, lg);
+            CHECK(X.tun && loctun_lan_state(X.tun, NULL, NULL) != 0 && s_lg_lanloop == ll0 + 1 && s_lg_lansolo == ls0 + 1 &&
+                      s_lg_lanbc == lb0 && s_lg_tunloop == tl0 + 1 && s_lg_tunany == ta0,
+                  "W834: Solo im LAN ohne Ziele: Transport und Entdeckung auf 127.0.0.1, kein Broadcast (LAN aktiv)");
+            locnet_shutdown(&X);
+        } else {
+            CHECK(0, "W834: Instanz fuer den Solo-Loopback-Test gestartet");
         }
     }
 }
@@ -6582,7 +7650,7 @@ static loctun *nr_tun(locnet *N, int consent, const char *dir)
     if (!locnet_init(N, "127.0.0.59", 48100, "none", 10, lg)) return NULL;
     loctun_cfg_default(&c);
     c.port = 48190;
-    c.proxy_base = 48500;
+    c.proxy_base = 22500; /* W878: -26000 (dynamischer Bereich ab 49152) */
     c.allow_public = 1;
     strcpy_s(c.lobby, sizeof c.lobby, "127.0.0.1:44998");
     strcpy_s(c.pilot, sizeof c.pilot, "Seeker");
@@ -6940,13 +8008,13 @@ static void t_hostmig_live(void)
     }
     CHECK(ok, "W655: Xbox-Live-Wechsel -> Mission laeuft weiter (Hinweis danach), nie Menue-/Speicher-Neuaufbau");
     SetEnvironmentVariableA("SB_STEELNET_SPKI", NULL); /* kein Pin -> keine echte Verbindung (nur Einspeisung) */
-    if (!locnet_init(&G, "127.0.0.66", 49600, "none", 10, lg)) {
+    if (!locnet_init(&G, "127.0.0.66", 23600, "none", 10, lg)) {
         CHECK(0, "W655: Instanz startet");
         return;
     }
     loctun_cfg_default(&c);
-    c.port = 49690;
-    c.proxy_base = 49700;
+    c.port = 23690;
+    c.proxy_base = 23700; /* W878: -26000 (dynamischer Bereich ab 49152) */
     c.live = 1;
     c.host_mig = 1;
     strcpy_s(c.lobby, sizeof c.lobby, "127.0.0.1:44996");
@@ -7022,13 +8090,13 @@ static void t_startdrop(void)
     loctun_hostmig_ev ev;
     char out[16384], a[1024];
     SetEnvironmentVariableA("SB_STEELNET_SPKI", NULL); /* kein Pin -> keine echte Verbindung (nur Einspeisung) */
-    if (!locnet_init(&G, "127.0.0.68", 49500, "none", 10, lg)) {
+    if (!locnet_init(&G, "127.0.0.68", 23500, "none", 10, lg)) {
         CHECK(0, "W728: Instanz startet");
         return;
     }
     loctun_cfg_default(&c);
-    c.port = 49590;
-    c.proxy_base = 50000;
+    c.port = 23590;
+    c.proxy_base = 24000; /* W878: -26000 (dynamischer Bereich ab 49152) */
     c.live = 1;
     c.host_mig = 1;
     strcpy_s(c.lobby, sizeof c.lobby, "127.0.0.1:44997");
@@ -7431,7 +8499,7 @@ static loctun *nr_tun_lan(locnet *N, int consent, const char *dir)
     if (!locnet_init(N, "127.0.0.59", 48100, "none", 10, lg)) return NULL;
     loctun_cfg_default(&c);
     c.port = 48191;
-    c.proxy_base = 48600;
+    c.proxy_base = 22600; /* W878: -26000 (dynamischer Bereich ab 49152) */
     c.lan = 1;
     c.lan_port = 48197;
     strcpy_s(c.lan_room, sizeof c.lan_room, "w757");
@@ -7461,6 +8529,18 @@ static void t_netrep_lan(const char *dir, const char *qp, const char *mp, const 
     CHECK(k > 0 && strcmp(b, "{\"t\":\"net_report\",\"r\":{\"v\":1,\"kind\":\"crash\",\"ver\":\"0.9.1\",\"ed\":\"community\","
                              "\"gpu\":32902}}") == 0 && sbct_qline_ok(b, strlen(b)),
           "W757: crash-Zeile ohne Datensatz (gemeinsamer Bauer Client/Launcher), Form gueltig");
+    k = sbct_report_line_nd(b, (int)sizeof b, NULL, "0.9.1", 0x8086, 0, sbct_now(), SBCT_ND_BAD);
+    CHECK(k > 0 && strcmp(b, "{\"t\":\"net_report\",\"r\":{\"v\":1,\"kind\":\"crash\",\"ver\":\"0.9.1\",\"ed\":\"private\","
+                             "\"gpu\":32902,\"nd\":\"bad\"}}") == 0 && sbct_qline_ok(b, strlen(b)),
+          "W858: crash-Zeile ohne Datensatz mit Grund nd (bad)");
+    {
+        sbct_rec rr;
+        memset(&rr, 0, sizeof rr);
+        rr.ts = 1;
+        rr.cls = SBCT_C_AV;
+        k = sbct_report_line_nd(b, (int)sizeof b, &rr, "0.9.1", 0, 0, sbct_now(), SBCT_ND_MARK);
+        CHECK(k > 0 && strstr(b, "\"cls\":\"av\"") && !strstr(b, "\"nd\""), "W858: mit Datensatz nie nd");
+    }
     k = sbct_report_line(b, (int)sizeof b, NULL, "C:\\Users\\x", 0, 0, sbct_now());
     CHECK(k > 0 && !strstr(b, "ver") && !strstr(b, "Users"), "W757: Pfad statt Version -> Feld weggelassen");
     CHECK(!w757_qok("{\"t\":\"lobby_create\",\"r\":{\"v\":1,}") &&
@@ -7529,7 +8609,7 @@ static loctun *pq_tun(locnet *N, int perf, int net, const char *dir)
     if (!locnet_init(N, "127.0.0.59", 48100, "none", 10, lg)) return NULL;
     loctun_cfg_default(&c);
     c.port = 48191;
-    c.proxy_base = 48600;
+    c.proxy_base = 22600; /* W878: -26000 (dynamischer Bereich ab 49152) */
     c.lan = 1;
     c.lan_port = 48197;
     strcpy_s(c.lan_room, sizeof c.lan_room, "w768");
@@ -7628,6 +8708,8 @@ static void t_netrep(void)
     k = loctun_netrep_test(t, 6, 0, 0, 0, NULL, line, sizeof line);
     CHECK(k == 1 && strstr(line, "\"kind\":\"crash\"") && strstr(line, "\"gpu\":4318") && !strstr(line, "\"peers\"") &&
               !nr_private(line), "W496: Laufmarke vom vorigen Lauf -> Bericht crash (nur Code, Version, GPU-ID)");
+    CHECK(k == 1 && strstr(line, "\"nd\":\"mark\"") && !strstr(line, "\"cls\""),
+          "W858: nur Laufmarke -> Grund nd=mark im Bericht");
     CHECK(nr_exists(mp) && nr_exists(qp), "W496: neue Laufmarke, Warteschlange als Datei");
     loctun_netrep_test(t, 3, 0, 0, 0, NULL, out, sizeof out); /* welcome ohne netlog */
     k = loctun_netrep_test(t, 2, 1500, 0, 0, NULL, out, sizeof out);
@@ -7636,11 +8718,11 @@ static void t_netrep(void)
     k = loctun_netrep_test(t, 2, 1500, 0, 0, NULL, out, sizeof out);
     CHECK(k == 0 && strstr(out, "{\"t\":\"net_report\",\"r\":{\"v\":1,\"kind\":\"crash\"") && !nr_exists(qp),
           "W496: Dienst mit netlog -> gesendet, Warteschlange und Datei geloescht");
-    /* Lobby + Match (Spielzustand per Test): 300 Rollbacks in 30 s, ein Desync */
+    /* Lobby + Match (Spielzustand per Test); W887: ohne Rollback keine Felder rbs/desync/nm, ls in jedem Match */
     loctun_netrep_test(t, 5, 1, 0, 0, NULL, out, sizeof out);
-    loctun_netrep_test(t, 1, 1, 100, 0, NULL, out, sizeof out);
+    loctun_netrep_test(t, 1, 1, 0, 0, NULL, out, sizeof out);
     loctun_netrep_test(t, 2, 1500, 0, 0, NULL, out, sizeof out);
-    loctun_netrep_test(t, 1, 1, 250, 0, NULL, out, sizeof out);
+    loctun_netrep_test(t, 1, 1, 0, 0, NULL, out, sizeof out);
     loctun_netrep_test(t, 8, 0, 2, 0, NULL, out, sizeof out); /* W519: im Match 2 Luecken < 5 s, 1 Luecke 15-30 s */
     loctun_netrep_test(t, 8, 2, 1, 0, NULL, out, sizeof out);
     loctun_netrep_test(t, 9, 1, 1, 0, NULL, out, sizeof out); /* ... davon 1 gehalten und fortgesetzt */
@@ -7649,12 +8731,12 @@ static void t_netrep(void)
     loctun_netrep_test(t, 24, 1, 1, 0, NULL, out, sizeof out); /* ... und eine ueber den Missionsbeginn (Laden) */
     loctun_netrep_test(t, 25, 2, 7, 3, NULL, out, sizeof out); /* W707: Leitung 2 Aussetzer, 7 s schlecht, 3 s unruhig */
     loctun_netrep_test(t, 2, 30000, 0, 0, NULL, out, sizeof out);
-    loctun_netrep_test(t, 1, 0, 400, 1, NULL, out, sizeof out);
+    loctun_netrep_test(t, 1, 0, 0, 0, NULL, out, sizeof out);
     k = loctun_netrep_test(t, 2, 1500, 0, 0, NULL, out, sizeof out);
-    CHECK(k == 0 && strstr(out, "\"kind\":\"match\"") && strstr(out, "\"end\":\"desync\"") && strstr(out, "\"rbs\":9.") &&
-              strstr(out, "\"desync\":1") && strstr(out, "\"recon\":1") && strstr(out, "\"dur\":3") &&
-              strstr(out, "\"path\":\"none\"") && !nr_private(out),
-          "W496: Match-Bericht (Ende desync, Rollbacks/s, Neuverbindungen) ohne Namen/Adressen");
+    CHECK(k == 0 && strstr(out, "\"kind\":\"match\"") && !strstr(out, "\"end\":\"desync\"") && !strstr(out, "\"rbs\"") &&
+              !strstr(out, "\"desync\"") && !strstr(out, "\"nm\"") && strstr(out, "\"ls\":[0,0,0,0,0]") &&
+              strstr(out, "\"recon\":1") && strstr(out, "\"dur\":3") && strstr(out, "\"path\":\"none\"") && !nr_private(out),
+          "W496/W887: Match-Bericht (Neuverbindungen, Lockstep-Feld ls; ohne rbs/desync/nm) ohne Namen/Adressen");
     CHECK(strstr(out, "\"sgh\":[2,0,1,0,0],\"sh\":1,\"sho\":1,\"shc\":0") != NULL,
           "W519: Match-Bericht mit Luecken nach Laenge und gehaltenen Stillstaenden (Differenz seit Matchbeginn)");
     CHECK(strstr(out, "\"sgp\":[2,1,0,0,1,0],\"sgm\":[2,0,0,0,0]") != NULL && strstr(out, "\"lq\":[2,2,7,3]") != NULL &&
@@ -7667,36 +8749,34 @@ static void t_netrep(void)
     loctun_netrep_test(t, 9, 1, 0, 1, NULL, out, sizeof out);
     loctun_netrep_test(t, 24, 2, 1, 0, NULL, out, sizeof out); /* W707: ... ausserhalb der Mission */
     /* W521 (#118): Host schliesst die Lobby im Match -> "host_left" statt "peer_lost" (vorher gewann peer_lost) */
-    loctun_netrep_test(t, 1, 1, 400, 1, NULL, out, sizeof out);
+    loctun_netrep_test(t, 1, 1, 0, 0, NULL, out, sizeof out);
     loctun_netrep_test(t, 2, 1500, 0, 0, NULL, out, sizeof out);
     loctun_netrep_test(t, 22, 0, 0, 0, NULL, out, sizeof out);
     loctun_netrep_test(t, 21, 2, 1, 1, NULL, out, sizeof out);
-    loctun_netrep_test(t, 1, 0, 400, 1, NULL, out, sizeof out);
+    loctun_netrep_test(t, 1, 0, 0, 0, NULL, out, sizeof out);
     loctun_netrep_test(t, 2, 1500, 0, 0, NULL, out, sizeof out);
     CHECK(strstr(out, "\"kind\":\"match\"") && strstr(out, "\"end\":\"host_left\"") && strstr(out, "\"plh\":1"),
           "W521: Lobby-Ende durch den Host im Match -> end host_left, plh 1");
     /* Mitspieler beendet sein Spiel (BYE): bleibt peer_lost (Rueckwaerts-Vergleich), plb zeigt den Grund */
-    loctun_netrep_test(t, 1, 1, 400, 1, NULL, out, sizeof out);
+    loctun_netrep_test(t, 1, 1, 0, 0, NULL, out, sizeof out);
     loctun_netrep_test(t, 2, 1500, 0, 0, NULL, out, sizeof out);
     loctun_netrep_test(t, 21, 1, 1, 1, NULL, out, sizeof out);
-    loctun_netrep_test(t, 1, 0, 400, 1, NULL, out, sizeof out);
+    loctun_netrep_test(t, 1, 0, 0, 0, NULL, out, sizeof out);
     loctun_netrep_test(t, 2, 1500, 0, 0, NULL, out, sizeof out);
     CHECK(strstr(out, "\"end\":\"peer_lost\"") && strstr(out, "\"plb\":1") && strstr(out, "\"plh\":0"),
           "W521: BYE eines Mitspielers -> peer_lost mit plb 1");
-    CHECK(!strstr(out, "\"ls\":"), "W577: ohne Lockstep-Netzmodus kein Feld ls");
     /* W577 NET-JITTER: Lockstep-Match - Aufhol-Phasen, Sekunden im Aufholen, Pufferwechsel, Beinahe-Rauswuerfe als
      * Differenz seit Matchbeginn (Stand vorher zaehlt nicht), nur Zahlen */
-    loctun_netrep_test(t, 23, 1, 4, 100, "up", out, sizeof out);
-    loctun_netrep_test(t, 1, 1, 400, 1, NULL, out, sizeof out);
+    loctun_netrep_test(t, 23, 0, 4, 100, "up", out, sizeof out);
+    loctun_netrep_test(t, 1, 1, 0, 0, NULL, out, sizeof out);
     loctun_netrep_test(t, 2, 1500, 0, 0, NULL, out, sizeof out);
-    loctun_netrep_test(t, 23, 1, 2, 50, "up", out, sizeof out);
-    loctun_netrep_test(t, 23, 1, 0, 0, "dn", out, sizeof out);
-    loctun_netrep_test(t, 23, 1, 0, 0, "near", out, sizeof out);
-    loctun_netrep_test(t, 1, 0, 400, 1, NULL, out, sizeof out);
+    loctun_netrep_test(t, 23, 0, 2, 50, "up", out, sizeof out);
+    loctun_netrep_test(t, 23, 0, 0, 0, "dn", out, sizeof out);
+    loctun_netrep_test(t, 23, 0, 0, 0, "near", out, sizeof out);
+    loctun_netrep_test(t, 1, 0, 0, 0, NULL, out, sizeof out);
     loctun_netrep_test(t, 2, 1500, 0, 0, NULL, out, sizeof out);
-    CHECK(strstr(out, "\"nm\":\"ls_auto\",\"ls\":[2,3,1,1,1]") && !nr_private(out),
+    CHECK(strstr(out, "\"ls\":[2,3,1,1,1]") && !strstr(out, "\"nm\"") && !nr_private(out),
           "W577: Match-Bericht mit Lockstep-Feld ls (Differenz seit Matchbeginn)");
-    loctun_netrep_test(t, 23, 0, 0, 0, NULL, out, sizeof out); /* Netzmodus wieder unbekannt */
     loctun_netrep_test(t, 5, 0, 0, 0, NULL, out, sizeof out);
     loctun_netrep_test(t, 2, 1500, 0, 0, NULL, out, sizeof out);
     CHECK(strstr(out, "\"kind\":\"lobby\"") && strstr(out, "\"end\":\"left\"") && !nr_private(out),
@@ -7759,6 +8839,30 @@ static void t_netrep(void)
         CHECK(k == 1 && strstr(line, "\"kind\":\"crash\"") && !strstr(line, "\"cls\"") && !strstr(line, "C:") && !nr_exists(cpa),
               "W522: kaputter Datensatz verworfen und geloescht, nur der Code crash");
         locnet_shutdown(&N);
+        /* W858: leerer Datensatz (Abbruch zwischen Anlegen und Schreiben, alte sbct_write) -> Grund nd=bad, auch ohne
+         * Laufmarke (vorher: ohne Marke still verworfen, mit Marke Bericht ohne Grund) */
+        DeleteFileA(qp);
+        DeleteFileA(mp);
+        nr_put(cpa, "");
+        t = nr_tun(&N, 1, dir);
+        k = t ? loctun_netrep_test(t, 6, 0, 0, 0, NULL, line, sizeof line) : -9;
+        CHECK(k == 1 && strstr(line, "\"nd\":\"bad\"") && !strstr(line, "\"cls\"") && !nr_exists(cpa),
+              "W858: leerer Datensatz -> Bericht crash mit nd=bad, Datei geloescht");
+        locnet_shutdown(&N);
+        /* W858: atomares Schreiben - Zwischendatei weg, Datensatz gueltig, Ueberschreiben eines liegenden Datensatzes */
+        {
+            sbct_rec q2;
+            char tpa[MAX_PATH];
+            _snprintf_s(tpa, sizeof tpa, _TRUNCATE, "%s.tmp", cpa);
+            CHECK(sbct_write(cpw, &cr) == 1 && sbct_read(cpw, &q2) == 1 && q2.cls == cr.cls && !nr_exists(tpa),
+                  "W858: sbct_write atomar (gueltig, keine Zwischendatei)");
+            int ph0 = cr.ph;
+            cr.ph = SBCT_P_LOBBY;
+            CHECK(sbct_write(cpw, &cr) == 1 && sbct_read(cpw, &q2) == 1 && q2.ph == SBCT_P_LOBBY && !nr_exists(tpa),
+                  "W858: liegender Datensatz wird ersetzt (Umbenennen ueber das Ziel)");
+            cr.ph = ph0;
+            DeleteFileA(cpa);
+        }
         /* ohne Zustimmung -> Datensatz geloescht, nichts gesendet */
         sbct_write(cpw, &cr);
         t = nr_tun(&N, 0, dir);
@@ -8497,7 +9601,7 @@ static void w788_tun_tests(void)
         loctun_cfg c;
         loctun_pair pr[16];
         loctun_peer_hud h;
-        int base = 57000 + pass * 500, up = 0, np0 = 0, np2 = 0, okv = 1;
+        int base = w454_base(25000 + pass * 500, 3), up = 0, np0 = 0, np2 = 0, okv = 1; /* W878: war 57000 (Stellvertreter 60000 ff. in UDP-Reservierung) */
         LONG bad0;
         size_t l;
         memset(N, 0, sizeof N);
@@ -8591,6 +9695,67 @@ static void w788_tun_tests(void)
     printf("W788 Paar-Info (Transport): %d/%d OK\n", s_ok - k0, s_n - n0);
 }
 
+/* W907 OFF-SELFTEST: Gruppe, die den eigenen Transport (loc_tun) braucht. Im Notschalter-Bau (-DSB_LOC_PLAY=OFF,
+ * Platzhalter loc_tun_stub.c, loctun_available() == 0) sichtbar uebersprungen und gezaehlt, nie stumm weggelassen;
+ * alle reinen Gruppen (u. a. lmi_parse, js_*) laufen dort wie sonst. */
+static void tun_group(void (*fn)(void), const char *name)
+{
+    if (loctun_available()) {
+        fn();
+        return;
+    }
+    s_skip++;
+    printf("UEBERSPRUNGEN (Notschalter-Bau, kein Transport): %s\n", name);
+}
+#define TUN_GROUP(fn) tun_group(fn, #fn)
+
+/* W907: Labormodi (--lobby/--punch/--route) brauchen den Transport; im Notschalter-Bau klare Meldung statt Fehlstart. */
+static int tun_lab_off(const char *mode)
+{
+    printf("loc_net_selftest %s: nur mit eigenem Transport (Notschalter-Bau -DSB_LOC_PLAY=OFF hat keinen)\n", mode);
+    return 2;
+}
+
+/* W907: Mini-JSON-Leser als eigenes reines Modul (loc_json.c, vorher loc_tun_lobby.c) - Grenzen wie bisher:
+ * nie hinter e lesen (Puffer exakter Laenge ohne 0), Verschachtelung hoechstens 16, Zahlen/Zeichenketten streng. */
+static void w907_json_tests(void)
+{
+    static const char doc[] = "{ \"a\" : [1, \"x\\\"y\", {\"b\":2}] , \"n\":-12.5,\"s\":\"ab\\ncd\",\"z\":null}";
+    const size_t L = sizeof doc - 1;
+    char *buf = (char *)malloc(L), out[16], sm[3], deep[36];
+    const char *v, *ve, *el, *ee, *e;
+    double d = 0;
+    int i, n = 0;
+    if (!buf) {
+        CHECK(0, "W907: Speicher");
+        return;
+    }
+    memcpy(buf, doc, L); /* ohne abschliessende 0: jedes Lesen hinter e waere ein Fehler */
+    e = buf + L;
+    CHECK(js_skip(buf, e, 0) == e, "W907: js_skip ueber das ganze Objekt bis genau e");
+    CHECK(js_skip(buf, e - 1, 0) == NULL, "W907: abgeschnittenes Objekt -> NULL");
+    v = js_get(buf, e, "a", &ve);
+    CHECK(v && *v == '[' && ve && ve[-1] == ']', "W907: js_get findet das Feld a (Array)");
+    for (el = js_arr_first(v, ve); el; el = js_arr_next(el, ve, &ee)) n++;
+    CHECK(n == 3, "W907: js_arr_first/js_arr_next zaehlen 3 Elemente");
+    v = js_get(buf, e, "n", &ve);
+    CHECK(v && js_num(v, ve, &d) && d == -12.5, "W907: js_num liest -12.5");
+    v = js_get(buf, e, "s", &ve);
+    CHECK(v && js_str(v, ve, out, (int)sizeof out) && strcmp(out, "ab\ncd") == 0, "W907: js_str mit Escape \\n");
+    CHECK(v && js_str(v, ve, sm, (int)sizeof sm) && strcmp(sm, "ab") == 0, "W907: js_str kuerzt auf die Kapazitaet");
+    v = js_get(buf, e, "z", &ve);
+    CHECK(v && !js_num(v, ve, &d), "W907: null ist keine Zahl");
+    CHECK(js_get(buf, e, "b", &ve) == NULL, "W907: js_get sucht nur auf der obersten Ebene");
+    CHECK(js_get(buf, e, "fehlt", &ve) == NULL, "W907: fehlendes Feld -> NULL");
+    for (i = 0; i < 18; i++) {
+        deep[i] = '[';
+        deep[18 + i] = ']';
+    }
+    CHECK(js_skip(deep, deep + 36, 0) == NULL, "W907: Verschachtelung 18 Ebenen -> NULL");
+    CHECK(js_skip(deep + 1, deep + 35, 0) == deep + 35, "W907: Verschachtelung 17 Ebenen (Tiefe 16) gilt noch");
+    free(buf);
+}
+
 int main(int argc, char **argv)
 {
     locnet A, B, C, X1, X2;
@@ -8604,10 +9769,19 @@ int main(int argc, char **argv)
     for (i = 1; i < argc; i++) { /* W324: --lobby host:port [--nodirect] [--sim SPEC] */
         if (strcmp(argv[i], "-v") == 0) s_verbose = 1;
     }
+    for (i = 1; i < argc; i++) { /* W869: --w869 = nur die W409/W869-Faelle (Halten beim langsamen Start), Logzeilen sichtbar */
+        if (strcmp(argv[i], "--w869") == 0) {
+            s_w869_verbose = 1;
+            TUN_GROUP(w869_tests);
+            TUN_GROUP(w409_tun_tests);
+            printf("loc_net_selftest --w869: %d/%d OK\n", s_ok, s_n);
+            return s_ok == s_n ? 0 : 1;
+        }
+    }
     for (i = 1; i < argc; i++) { /* W788: --w788 = nur die W788-Faelle (Modell + Transport) */
         if (strcmp(argv[i], "--w788") == 0) {
             w788_pilots_tests();
-            w788_tun_tests();
+            TUN_GROUP(w788_tun_tests);
             printf("loc_net_selftest --w788: %d/%d OK\n", s_ok, s_n);
             return s_ok == s_n ? 0 : 1;
         }
@@ -8633,11 +9807,20 @@ int main(int argc, char **argv)
             return rc < 0 ? 1 : 0;
         }
     }
+    for (i = 1; i < argc; i++) { /* W855: --flap = nur Wegwahl-Logik (W395 + Wegflattern), ohne Netz */
+        if (strcmp(argv[i], "--flap") == 0) {
+            route_unit_tests();
+            w855_route_flap_tests();
+            printf("loc_net_selftest --flap: %d/%d OK\n", s_ok, s_n);
+            return s_ok == s_n ? 0 : 1;
+        }
+    }
     for (i = 1; i < argc; i++) { /* W334: --tls-check host:port --spki HEX[,HEX2] --expect ok|fail */
         if (strcmp(argv[i], "--tls-check") == 0 && i + 1 < argc) return tls_check(argc, argv, argv[i + 1]);
     }
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--lobby") == 0 && i + 1 < argc) {
+            if (!loctun_available()) return tun_lab_off("--lobby"); /* W907 */
             int nd = 0, j;
             const char *sp = NULL;
             for (j = 1; j < argc; j++) {
@@ -8656,6 +9839,7 @@ int main(int argc, char **argv)
             return tun_lobby_test(argv[i + 1], nd, sp);
         }
         if (strcmp(argv[i], "--punch") == 0 && i + 1 < argc) { /* W521: --punch host:port [--spki HEX] [--reps N] [--only NAME] */
+            if (!loctun_available()) return tun_lab_off("--punch"); /* W907 */
             int j, reps = 2;
             const char *only = NULL;
             for (j = 1; j < argc - 1; j++) {
@@ -8666,6 +9850,7 @@ int main(int argc, char **argv)
             return tun_punch_lab(argv[i + 1], reps < 1 ? 1 : reps, only);
         }
         if (strcmp(argv[i], "--route") == 0 && i + 1 < argc) { /* W395 LOC-ROUTE */
+            if (!loctun_available()) return tun_lab_off("--route"); /* W907 */
             int j, secs = 30, maxsw = -1;
             const char *ef = NULL, *el = NULL;
             for (j = 1; j < argc - 1; j++) {
@@ -8701,10 +9886,10 @@ int main(int argc, char **argv)
     t_camp_redirect(&A); /* W491 CAMP-CLIENT */
     t_crashtel(); /* W522 CRASH-TELEMETRY */
     t_crashtel746(); /* W746 INTEL-GPU-CRASH */
-    t_netrep(); /* W496 NET-TELEMETRY */
-    t_hostmig(); /* W520 HOSTMIG */
-    t_hostmig_live(); /* W655 HOSTMIG-CAMP: Host-Wechsel in Xbox-Live-Lobbys */
-    t_startdrop();    /* W728 LOC-STARTDROP (#225): Host-Abgang kurz nach dem Start trennt kein Mitglied mehr */
+    TUN_GROUP(t_netrep); /* W496 NET-TELEMETRY */
+    TUN_GROUP(t_hostmig); /* W520 HOSTMIG */
+    TUN_GROUP(t_hostmig_live); /* W655 HOSTMIG-CAMP: Host-Wechsel in Xbox-Live-Lobbys */
+    TUN_GROUP(t_startdrop); /* W728 LOC-STARTDROP (#225): Host-Abgang kurz nach dem Start trennt kein Mitglied mehr */
     t_hostmig_prog(); /* W520: Neuaufbau-Ablaeufe */
     t_hostmig_mem(); /* W540 HOSTMIG-MEM: Treiber im Lobby-Verteiler */
 
@@ -8922,38 +10107,51 @@ int main(int argc, char **argv)
         strcat_s(vp, sizeof vp, "\\..\\..\\..\\net\\tools\\sbt2_vectors.json");
         vector_tests(vp, 0);
     }
-    if (loctun_available()) {
-        tun_tests(); /* W324 */
-        tun_guard_tests(); /* W329 */
-        w335_tests();      /* W335 NET-AUDIT */
-        w350_tun_tests();  /* W350 LOC-REJOIN */
-        w409_tun_tests();  /* W409 LOC-MESH-KICK */
-        w494_far_tun_tests(); /* W494 LOC-FARPING: 350 ms + 2 % Burst-Verlust */
-        tun_lobby_guard_tests(); /* W332 */
-        pub_tests();             /* W373 LOC-PUBLIC-LOBBY */
-        route_feed_tests();      /* W395 LOC-ROUTE */
-        w420_ver_tests();        /* W420 LOC-CLIPDUMP: Client-Version im HELLO */
-        w437_chat_tun_tests();   /* W437 LOC-CHAT: Chatkanal */
-        w440_mode_tun_tests();   /* W440 LOC-LOBBY-MODES: play_mode im Transport */
-        w443_tun_tests();        /* W443 LOC-LOBBY-LIST: Modus je Zeile der Suchliste */
-        w446_snchat_tun_tests(); /* W446 STEELNET-CHAT: steelnet-Chat im Steuerkanal */
-        w500_resume_tests();     /* W500 LOBBY-RESUME: Fortsetzung der Steuerverbindung */
-        w487_gamertag_tests(); /* W487 LIVE-GAMERTAG: Gamertag im welcome */
-        w482_live_tun_tests();   /* W482 LIVE-MATCH: Live-Sessions im Transport */
-        w514_chat_tun_tests();   /* W514 ISSUE-112: Chatraum-Beitritt (Typ 4) und Handelstypen */
-        w790_avail_tun_tests();  /* W790 CAMP-AVAILABLE: Pilotenzahlen beim Hosten, camp_presence */
-        w454_lan_tun_tests();    /* W454 LOC-LAN-MODE: LAN ohne steelnet */
-    } else {
-        printf("Hinweis: eigener Transport nur in der privaten Fassung - Transport-Pruefungen uebersprungen\n");
-    }
+    /* W907: Transport-Gruppen einzeln (Notschalter-Bau: gezaehlt uebersprungen, s. tun_group) */
+    TUN_GROUP(tun_tests); /* W324 */
+    TUN_GROUP(tun_guard_tests); /* W329 */
+    TUN_GROUP(w335_tests);      /* W335 NET-AUDIT */
+    TUN_GROUP(w350_tun_tests);  /* W350 LOC-REJOIN */
+    TUN_GROUP(w409_tun_tests);  /* W409 LOC-MESH-KICK */
+    TUN_GROUP(w869_tests);      /* W869 ISSUE-251 */
+    TUN_GROUP(w494_far_tun_tests); /* W494 LOC-FARPING: 350 ms + 2 % Burst-Verlust */
+    TUN_GROUP(tun_lobby_guard_tests); /* W332 */
+    TUN_GROUP(pub_tests);             /* W373 LOC-PUBLIC-LOBBY */
+    TUN_GROUP(route_feed_tests);      /* W395 LOC-ROUTE */
+    TUN_GROUP(w420_ver_tests);        /* W420 LOC-CLIPDUMP: Client-Version im HELLO */
+    TUN_GROUP(w437_chat_tun_tests);   /* W437 LOC-CHAT: Chatkanal */
+    TUN_GROUP(w440_mode_tun_tests);   /* W440 LOC-LOBBY-MODES: play_mode im Transport */
+    TUN_GROUP(w443_tun_tests);        /* W443 LOC-LOBBY-LIST: Modus je Zeile der Suchliste */
+    TUN_GROUP(w446_snchat_tun_tests); /* W446 STEELNET-CHAT: steelnet-Chat im Steuerkanal */
+    TUN_GROUP(w500_resume_tests);     /* W500 LOBBY-RESUME: Fortsetzung der Steuerverbindung */
+    TUN_GROUP(w487_gamertag_tests); /* W487 LIVE-GAMERTAG: Gamertag im welcome */
+    TUN_GROUP(w826_hw_tests);       /* W826 HW-BIND: PC-Hash im hello, Ablehnung -> Gast */
+    TUN_GROUP(w482_live_tun_tests);   /* W482 LIVE-MATCH: Live-Sessions im Transport */
+    TUN_GROUP(w514_chat_tun_tests);   /* W514 ISSUE-112: Chatraum-Beitritt (Typ 4) und Handelstypen */
+    TUN_GROUP(w790_avail_tun_tests);  /* W790 CAMP-AVAILABLE: Pilotenzahlen beim Hosten, camp_presence */
+    w846_rule_tests();                /* W846 KAMP-K51/K42: Bot-Plaetze je Seite - Regeln (rein) */
+    w846_menu_tests();                /* W846: menu_info "b" (lmi_parse, rein) */
+    TUN_GROUP(w846_tun_tests);        /* W846: Transport */
+    TUN_GROUP(w454_lan_tun_tests);    /* W454 LOC-LAN-MODE: LAN ohne steelnet */
 
+    w824_campext_tests(); /* W824 KAMP-K04/K31/K32/K33: Erweiterungskanal (rein) */
+    w824_map_tests();     /* W824 Nachbesserung: Karte wie AddUserPoint (mit SB_LOC_XBE gegen den Spielcode) */
+    w824_frames_tests();  /* W824 N3: Antwortrahmen je Lesen neu gezaehlt */
+    w824_job_tests();     /* W824 N4: Auftragsplatz, Abbruch gibt sofort frei */
+    w824_server_vectors(); /* W824: Layout gegen sbcampaign master 08d9690 */
+    w845_campnote_tests(); /* W845 KAMP-K34: Kaufablehnung und Beute aus VtAdd/VtCapture mitgelesen */
+    w911_lobbykey_tests(); /* W911 CAMP-LOBBYKEY: SBMK im Regelkanal, lobby_key-Rahmen */
+    w924_itemroll_tests(); /* W924 CAMP-ITEM-DROPS: item_roll-Rahmen, Urteil, Buchung */
+    w920_lobbykey_tests(); /* W920 LOBBYKEY-HARDEN: Wiederholung/Aufgeben, Bruecke, verspaetetes SBMK */
     route_unit_tests(); /* W395 */
+    w855_route_flap_tests(); /* W855 ISSUE-255 */
     w420_rule_tests(); /* W420 LOC-CLIPDUMP: Match-Regel */
     w668_roster_tests(); /* W668 BOT-NEXT: Bot-Liste des Hosts */
     w705_roster_tests(); /* W705 BOT-VTPICK: Einzel-VT/Preset, SBBT v2 */
     w440_las_tests();  /* W440 LOC-LOBBY-MODES: Durchsetzungsregel */
     w443_llv_tests();  /* W443 LOC-LOBBY-LIST: Zuordnung Zeile <-> Lobby */
     w541_unit_tests(); /* W541 MENU-WIDGET */
+    w907_json_tests(); /* W907 OFF-SELFTEST: Mini-JSON-Leser als reines Modul */
     w454_lan_unit_tests(); /* W454 LOC-LAN-MODE: LAN-Kern */
     w519_hold_unit_tests(); /* W519 STALLHOLD: Stillstand im Spielstrom halten */
     w784_hitch_unit_tests(); /* W784 LS-HITCH-DESYNC: Haenger ohne Abgang */
@@ -8964,9 +10162,19 @@ int main(int argc, char **argv)
     w740_vis_tests(); /* W740 LOC-RASTER-GUARD */
     w751_natclass_tests(); /* W751 PUNCH-DIAG */
     w752_wsel_tests(); /* W752 LOC-CRASH-67C55 */
+    w873_wpreset_tests(); /* W873 LOADOUT-DEFAULTS */
+    w879_table_tests(); /* W879 Community-Tabelle aus dem Repo */
+    w854_gnd_tests(); /* W854 ISSUE-252 */
+    w860_netmenu_tests(); /* W860 ISSUE-260 */
+    w947_widget_net_tests(); /* W947 LOBBY-WIDGET-MODE (#273) */
+    n2_bindack_tests(); /* Sicherheitspruefung 13.12. N2 (W856) */
     w760_commteam_tests(); /* W760 LOC-VTSEL-DROP */
     w788_pilots_tests(); /* W788 NET-PANEL-PILOTS: Einstufung, Marken, Paar-Info-Format */
-    w788_tun_tests();    /* W788: Paar-Info Ende zu Ende (drei Transporte, Gegenprobe) */
+    TUN_GROUP(w788_tun_tests); /* W788: Paar-Info Ende zu Ende (drei Transporte, Gegenprobe) */
+    w878_port_tests();   /* W878 TEST-PORTS: Testports ausserhalb der Windows-Reservierungen */
+    CHECK(loctun_available() ? s_skip == 0 : s_skip > 0, "W907: Transport-Gruppen nur ohne Transport uebersprungen");
+    if (s_skip) /* W907: eigene Zeile, die Summenzeile bleibt im gewohnten Format */
+        printf("loc_net_selftest: %d Transport-Gruppen uebersprungen (Notschalter-Bau ohne eigenen Transport)\n", s_skip);
     printf("loc_net_selftest: %d/%d OK\n", s_ok, s_n);
     return s_ok == s_n ? 0 : 1;
 }

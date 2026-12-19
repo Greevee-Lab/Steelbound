@@ -41,15 +41,12 @@
 #include <d3d11_1.h>
 #include <stdlib.h> /* W722: Abschnitte (realloc) */
 
-#define VISQ_POOL 256u
 #define VISQ_NIDX 0x4000u               /* Xbox-Report-Indizes 0..0x3FFF */
 /* Index -> Zustand: 0 unbekannt (altes Verhalten), 1 = Test ohne Draw
  * (Ergebnis 0, kein Query-Objekt), 2 = beendete Query. Das Spiel beendet
  * beim Missionsstart alle 16384 Indizes einmal ohne Draw (W117_f). */
 static unsigned char g_vq_st[VISQ_NIDX];
 static ID3D11Query *g_vq_q[VISQ_NIDX];
-static ID3D11Query *g_vq_free[VISQ_POOL];
-static unsigned g_vq_nfree;
 static ID3D11Query *g_vq_cur;           /* zwischen Begin und End */
 static unsigned g_vq_ndraw;             /* Draws seit Begin */
 static unsigned g_vq_ncalls, g_vq_nlog, g_vq_timeouts;
@@ -106,15 +103,15 @@ int sb_visq_active(void)
 #define VISQ_PEND 4096u
 /* W511: GPU-Notausgang (250 ms ohne Ergebnis): bisher "sichtbar" (1) -> unter WARP/haengender GPU Sonnen-Flare bzw.
  * Blendung aus einem Test, der nie gezaehlt wurde (W511_w5: Flare-Test 262 ms, n=1). Gilt nur fuer echte Tests
- * (Sonne, Flares); mit vis_query_fresh jetzt 0 = keine Blendung, kein Flare in diesem Bild. */
-#define VISQ_TIMEOUT_N (g_cfg.vis_query_fresh ? 0u : 1u)
+ * (Sonne, Flares); jetzt 0 = keine Blendung, kein Flare in diesem Bild. */
+#define VISQ_TIMEOUT_N 0u
 static ID3D11Query *g_vq_pend[VISQ_PEND];
 static unsigned g_vq_pend_head, g_vq_pend_n, g_vq_made, g_vq_pend_drop;
 static ID3D11Query *visq_take(void)
 {
     D3D11_QUERY_DESC qd;
     ID3D11Query *q = NULL;
-    if (g_cfg.vis_query_fresh && g_ctx) {
+    if (g_ctx) {
         if (g_vq_pend_n) {
             ID3D11Query *o = g_vq_pend[g_vq_pend_head];
             if (ID3D11DeviceContext_GetData(g_ctx, (ID3D11Asynchronous *)o, NULL, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK) {
@@ -123,7 +120,7 @@ static ID3D11Query *visq_take(void)
                 return o;
             }
         }
-    } else if (g_vq_nfree) { return g_vq_free[--g_vq_nfree]; }
+    }
     if (!g_dev) { return NULL; }
     qd.Query = D3D11_QUERY_OCCLUSION;
     qd.MiscFlags = 0;
@@ -135,7 +132,7 @@ static ID3D11Query *visq_take(void)
 static void visq_give_one(ID3D11Query *q)
 {
     if (!q) { return; }
-    if (g_cfg.vis_query_fresh) {
+    {
         if (g_vq_pend_n == VISQ_PEND) { /* voll: aeltestes freigeben (D3D11 erlaubt Release laufender Queries) */
             ID3D11Query_Release(g_vq_pend[g_vq_pend_head]);
             g_vq_pend_head = (g_vq_pend_head + 1u) % VISQ_PEND;
@@ -144,10 +141,7 @@ static void visq_give_one(ID3D11Query *q)
         }
         g_vq_pend[(g_vq_pend_head + g_vq_pend_n) % VISQ_PEND] = q;
         g_vq_pend_n++;
-        return;
     }
-    if (g_vq_nfree < VISQ_POOL) { g_vq_free[g_vq_nfree++] = q; }
-    else { ID3D11Query_Release(q); }
 }
 
 /* FIX(GFX-TICKETS-B,W722, GitHub #211/#216) Abschnitte eines Sichtbarkeitstests (Regel render_visq_seg.h): nimmt ein
@@ -266,7 +260,7 @@ void sb_visq_draw_note(void) { if (g_vq_cur) { g_vq_ndraw++; } }
 int sb_visq_ztest(void)
 {
     extern unsigned m3d_zenable;
-    return g_vq_cur && g_cfg.vis_ztest && m3d_zenable;
+    return g_vq_cur && m3d_zenable;
 }
 /* W313 P2-ZTEST: Draw liegt zwischen Begin/EndVisibilityTest (Sonne, Flares,
  * Objekt-Occlusion-Vorpass FUN_00025790) -> dort gilt allein vis_ztest. */

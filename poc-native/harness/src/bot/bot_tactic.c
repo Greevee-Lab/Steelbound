@@ -215,7 +215,7 @@ static void select_target(bot_ctx *c)
                             ((c->w->valid & BOT_W_OWN_ATTACKER) && c->own->last_attacker == i)))
             sc *= 1.0 - 0.4 * p->w_target;
         if (p->model == 0 && (c->w->valid & BOT_W_VT_HP) && v->hp_max > 0.0 && v->hp < 0.35 * v->hp_max) sc *= 1.0 - 0.25 * p->w_target;
-        if (v->carrying) sc *= 0.7;
+        sc *= bot_ctc_target_f(c, i); /* W890: Traeger meines Containers (vorher 'traegt' nie gesetzt) */
         /* W663: Gegner, den das Spiel schon als Lock-Kandidaten im Fadenkreuz hat, bevorzugen (sofort aufschaltbar) */
         if ((p->feat & BOT_F_LOCKFIRE) && (c->w->valid & BOT_W_OWN_LOCKCAND) && c->own->lock_cand == i) sc *= 0.7;
         else if ((p->feat & BOT_F_LOCKFIRE) && !(c->w->valid & BOT_W_OWN_LOCKCAND) && (c->w->valid & BOT_W_OWN_AIM) && /* W668: Schaetzung */
@@ -792,42 +792,6 @@ static int ally_at(const bot_ctx *c, bot_vec3 p, double d, double r)
     return 0;
 }
 
-/* W691 CTC: traegt ein Verbuendeter den Container, begleiten (70 m vor ihm Richtung naechster bekannter Gegner bzw. gegnerischer Start);
- * liegt er frei, holen ihn die zwei Naechsten, die anderen sichern 150 m davor Richtung Gegner. 1 = Ziel gesetzt. */
-static int team_ctc(bot_ctx *c, const bot_container *ct)
-{
-    bot_state *s = c->s;
-    const bot_world *w = c->w;
-    bot_vec3 thr = ct->pos;
-    double bd = 1e18;
-    int i, rank = 0, have = 0;
-    for (i = 0; i < BOT_MAX_VT; i++) {
-        double d;
-        if (!bot_enemy(c, i) || !(s->known & (1u << i))) continue;
-        d = dist2d(w->vt[i].pos, ct->pos);
-        if (d < bd) { bd = d; thr = w->vt[i].pos; have = 1; }
-    }
-    if (!have) {
-        for (i = 0; i < c->m->n_goals; i++)
-            if (c->m->goal_kind[i] == BOT_GOAL_SPAWN && c->m->goal_side[i] >= 0 && c->m->goal_side[i] != s->side) { thr = c->m->goal[i]; have = 1; break; }
-    }
-    if (ct->carrier >= 0 && ct->carrier < BOT_MAX_VT && ct->carrier != s->platz && bot_ally(c, ct->carrier)) {
-        bot_vec3 cp = w->vt[ct->carrier].pos;
-        s->intent = BOT_INT_ESCORT;
-        s->goal = have ? polar(cp, bearing(cp, thr), 70.0) : cp;
-        if (!point_ok(c, s->goal)) s->goal = cp;
-        return 1;
-    }
-    if (ct->carrier >= 0) return 0; /* Gegner traegt ihn: wie bisher hinterher (Zielwahl bevorzugt den Traeger) */
-    for (i = 0; i < BOT_MAX_VT; i++)
-        if (bot_ally(c, i) && dist2d(w->vt[i].pos, ct->pos) < dist2d(c->own->pos, ct->pos) - 1e-6) rank++;
-    if (rank < 2 || !have) return 0;
-    s->intent = BOT_INT_ESCORT;
-    s->goal = polar(ct->pos, bearing(ct->pos, thr), 150.0);
-    if (!point_ok(c, s->goal)) s->goal = ct->pos;
-    return 1;
-}
-
 static void no_target_goal(bot_ctx *c)
 {
     bot_state *s = c->s;
@@ -884,22 +848,18 @@ static void no_target_goal(bot_ctx *c)
         }
         if (n > 0) {
             j = (n > 1 && sc[ord[1]] < sc[ord[0]] + 2500.0) ? (s->platz & 1) : 0;
+            /* W891: Wahl halten - die Reihenfolge haengt an der eigenen Lage. Wer (ungerader Platz) zur zweitnaechsten Basis fuhr, machte sie
+             * damit zur naechsten und nahm im naechsten Takt die andere: Pendeln zwischen zwei Basen in entgegengesetzter Richtung
+             * (Mission 9 Seite 0: B7/B9 drehten alle 5-10 s um, > 90 s bis 200 m, B6/B8 32-37 s). Ist das bisherige Basisziel noch einer
+             * der beiden Kandidaten, bleibt es. */
+            if (j && s->intent == BOT_INT_BASE)
+                for (k = 0; k < 2; k++)
+                    if (dist2d(s->goal, w->base[ord[k]].pos) < 1.0) j = k;
             best = ord[j];
             s->intent = BOT_INT_BASE;
             s->goal = w->base[best].pos;
             return;
         }
-    }
-    if ((w->valid & BOT_W_MODE) && w->mode == BOT_MODE_CTC && (w->valid & BOT_W_CONTAINERS) && w->n_containers > 0) {
-        const bot_container *ct = &w->container[0];
-        if (c->team.valid && team_ctc(c, ct)) return; /* W691 */
-        s->intent = BOT_INT_CONTAINER;
-        if (ct->carrier == s->platz) {
-            for (i = 0; i < c->m->n_goals; i++)
-                if (c->m->goal_kind[i] == BOT_GOAL_DROP && c->m->goal_side[i] == s->side) { s->goal = c->m->goal[i]; return; }
-        }
-        s->goal = ct->pos;
-        return;
     }
     /* juengste bekannte Gegnerposition */
     for (i = 0; i < BOT_MAX_VT; i++) {
@@ -964,6 +924,8 @@ void bot_tactic_update(bot_ctx *c)
     s->next_tactic = (int)c->tick + TACTIC_TICKS;
     s->leash = 1.0;
     bot_team_update(c); /* W691 */
+    bot_ctc_plan(c); /* W890 (#264): CTC-Rolle vor der Zielwahl (Abfaenger bevorzugen den Traeger) */
+    bot_cq_plan(c);  /* W893: Conquest-Rolle (Einnehmer, Begleiter, Verteidiger) */
     bot_threat_update(c); /* W804: Bedrohungsbild (nur Wahrgenommenes) */
     select_target(c);
     bot_comm_target(c); /* W731: ATTACK - Ziel des Fuehrers */
@@ -981,7 +943,11 @@ static void tactic_decide(bot_ctx *c)
     const bot_profile *p = &s->prof;
     double rmin = 0.0, rmax = 0.0, reff = 0.0, hpf = hp_frac(c);
     int direct, arty, snipe, n_seen, under_fire, lp, sr;
-    if (!c->has_target) { s->flank_hold = 0; no_target_goal(c); return; }
+    if (!c->has_target) { s->flank_hold = 0; if (!bot_ctc_decide(c, 0) && !bot_cq_decide(c, 0)) no_target_goal(c); return; }
+    /* W890 (#264): im CTC entscheidet das Modusziel vor dem Gefecht (Traeger heim, Holer am Container, Abfaenger, Leine der Verteidiger/Begleiter);
+     * die Waffen feuern weiter auf das Ziel der Zielwahl. Vorher galt das CTC-Ziel nur ohne Ziel - jeder sichtbare Gegner ueberschrieb es */
+    /* W893: im Conquest dasselbe fuer Einnehmer (bleibt im Radius bis zur Einnahme), Verteidiger und Begleiter */
+    if (bot_ctc_decide(c, 1) || bot_cq_decide(c, 1)) { s->flank_hold = 0; return; }
     direct = has_weapon(c, 0, 0, 0, 0, 0);
     arty = has_weapon(c, 1, 0, &rmin, &rmax, &reff);
     snipe = has_weapon(c, 0, 1, 0, 0, 0);
@@ -1025,6 +991,7 @@ static void tactic_decide(bot_ctx *c)
             else s->ctr.ret_ammo++;
         }
     }
+    /* W918 Rueckzug bei wenig LP (w_lowret) in W938 entfernt (Standard 0, verworfen, LOC_BOT_AI §52.3, §54) */
     if (c->tick < s->retreat_until && p->model >= 1) {
         s->intent = BOT_INT_RETREAT;
         /* W804: Lage-Rueckzug zuerst in Deckung vor allen Gegnern im Bild (find_cover mit Sicht der Bedrohung), dann hinter die Gruppe - der Punkt hinter
@@ -1159,6 +1126,9 @@ static int combat_weave(bot_ctx *c)
     return 1;
 }
 
+/* W918 Querversatz im Gefecht (strafe_drive, strafe_cover_side; Profil w_strafe, w_strafe_cov) in W938 entfernt (Standard 0, verworfen, LOC_BOT_AI §52.3,
+ * §52.6, §54) */
+
 /* W719 Ausrichtung im Kontakt: der Waffenarm schwenkt nur +-arm_range (2 rad) um den Rumpf. Fuehrt der Weg zu einem nahen Stellungsziel
  * (<= 300 m) vom sichtbaren Ziel weg (Scharfschuetzen-/Kiting-Stellung, Stellungswechsel, Deckung), faehrt ein Spieler rueckwaerts: der Rumpf
  * bleibt zum Ziel, der Arm erreicht es weiter, und am Stellungsziel muss er nicht erst drehen (VT 13: Rumpf 0,23 rad/s - 14 s fuer eine
@@ -1200,6 +1170,47 @@ static void face_in_contact(bot_ctx *c)
     c->want_face = 99.0; /* W806: nicht mehr im Stand ausrichten */
     c->mv_kind = BOT_MV_REV; /* W806 Kennzahl */
     s->ctr.face_rev++;
+}
+
+/* W918 Block 7 (Profil w_armface, LOC_BOT_AI §52.11): Rumpf zum Ziel im Kontakt. Der Arm schwenkt nur +-arm_range um den Rumpf, der Rumpf folgt in
+ * Fahrt dem Kurs. Liegt das sichtbare Ziel (Direktwaffe bereit, in Reichweite) von der Fahrtrichtung aus ausserhalb des Armbereichs, haelt der Bot
+ * ohne Lock das Feuer ("arm"; W921 §53.1: ohne Lock 17 % der Kontaktzeit, dann nur 10 % Abzug, 83 % davon Ziel ausserhalb des Arms). Ein Spieler
+ * faehrt dann schraeg: der Kurs wird hoechstens BOT_ARMFACE_MAX x w_armface rad zum Ziel hin abgelenkt, gerade so weit, dass das Ziel mit
+ * BOT_ARMFACE_MARGIN Rand im Armbereich liegt - die Fahrt bleibt (Fortschritt cos(Ablenkung)). Seite mit Hysterese (am Ziel genau hinten
+ * kippt das Vorzeichen), freie Bahn wie der Querversatz. Nicht beim Rueckzug, Befehl, Container, im Einnahme-Radius, rueckwaerts, beim
+ * Ausweichen/Befreien/Feinplaner. Kein Zufall, kein Planer: einige Winkel und ein Passierbarkeitstest je Tick, nur im Kontakt. */
+static void arm_face(bot_ctx *c)
+{
+    bot_state *s = c->s;
+    double rmx = 0.0, lim, rh, need, h, px, pz, look = c->me->radius + 14.0;
+    int i, side, free = 1;
+    if (s->prof.w_armface <= 0.0 || s->prof.model < 1 || !c->has_target || !c->t_seen) return;
+    if (s->unstuck_phase || c->fine || c->dodge || c->want_speed < 1.0 || c->want_face < 9.0 || c->mv_kind == BOT_MV_REV) return;
+    if (s->intent == BOT_INT_RETREAT || s->intent == BOT_INT_FOLLOW || s->intent == BOT_INT_CONTAINER || bot_cq_holding(c)) return;
+    if (has_weapon(c, 0, 0, 0, &rmx, 0) < 0 || c->tdist > rmx) return;
+    lim = c->me->arm_range - BOT_ARMFACE_MARGIN;
+    rh = bot_wrap(c->tbear - c->want_heading);
+    if (fabs(rh) <= lim) { s->af_side = 0; return; }
+    need = fabs(rh) - lim;
+    if (need > BOT_ARMFACE_MAX * bclamp(s->prof.w_armface, 0.0, 1.0)) { s->ctr.af_far++; return; }
+    side = rh > 0.0 ? 1 : -1;
+    if (s->af_side && c->tick < s->af_until && side != s->af_side) { /* Hysterese: Ziel nahe hinten - die bisherige Seite halten */
+        side = s->af_side;
+        need = 2.0 * BOT_PI - fabs(rh) - lim; /* Ablenkung ueber die andere Seite (ueber hinten) */
+        if (need > BOT_ARMFACE_MAX * bclamp(s->prof.w_armface, 0.0, 1.0)) { side = rh > 0.0 ? 1 : -1; need = fabs(rh) - lim; }
+    }
+    h = bot_wrap(c->want_heading + side * need);
+    px = c->own->pos.x + bot_sin(h) * look;
+    pz = c->own->pos.z + bot_cos(h) * look;
+    if (bot_building_hit(c->m, px, pz, c->me->radius) || !bot_nav_passable(c->m, c->me->mclass, px, pz) || !bot_ford_ok(c, px, pz)) free = 0;
+    for (i = 0; i < BOT_MAX_VT && free; i++)
+        if (i != s->platz && c->w->vt[i].present && c->w->vt[i].alive &&
+            bot_hypot2(c->w->vt[i].pos.x - px, c->w->vt[i].pos.z - pz) < c->me->radius + c->m->vcaps[c->w->vt[i].type].radius + 4.0)
+            free = 0;
+    if (!free) { s->ctr.af_block++; return; }
+    if (side != s->af_side) { s->af_side = side; s->af_until = (int)c->tick + 100; }
+    c->want_heading = h;
+    s->ctr.af_ticks++;
 }
 
 /* Bewegung je Absicht (jeden Tick) */
@@ -1247,8 +1258,17 @@ void bot_tactic_move(bot_ctx *c)
         bot_nav_steer(c, s->goal, speed, 20.0);
         if (c->has_target && dist2d(c->own->pos, s->goal) < 25.0) c->want_face = c->tbear;
         break;
+    case BOT_INT_CONTAINER: /* W890: volle Fahrt; Holer fahren ueber den Container (Aufnahme beim Beruehren), Traeger bis an die Basismitte */
+        c->nav_exact = s->ctc_role == BOT_CTC_FETCH; /* ueber den Container fahren (Aufnahme beim Beruehren) */
+        bot_nav_steer(c, s->goal, speed, bot_ctc_arrive(c));
+        c->nav_exact = 0;
+        break;
     case BOT_INT_BASE: /* W663: liegt die Mitte in einem Gebaeude, kuerzt bot_nav_steer die Ankunft (Raster) */
-        bot_nav_steer(c, s->goal, speed, 20.0);
+        bot_nav_steer(c, s->goal, speed, bot_cq_arrive(c));
+        if (bot_cq_holding(c)) { /* W893: Einnehmer/Verteidiger im Radius - stehen bleiben (Verlassen setzt den Fortschritt auf 0), zum Ziel drehen */
+            c->want_speed = 0.0;
+            if (c->has_target) c->want_face = c->tbear;
+        }
         break;
     case BOT_INT_FOLLOW: /* W731: Befehl eines Fuehrers */
         bot_comm_move(c);
@@ -1263,6 +1283,7 @@ void bot_tactic_move(bot_ctx *c)
         break;
     }
     face_in_contact(c); /* W719 */
+    arm_face(c); /* W918 Block 7 */
     if (c->want_speed < 0.3 && c->want_face >= 9.0 && c->has_target) {
         double rel = fabs(bot_wrap(c->tbear - c->own->hull_yaw));
         if (rel > c->me->arm_range * 0.8) c->want_face = c->tbear;

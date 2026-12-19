@@ -31,19 +31,41 @@ static const bot_profile PROFILES[BOT_PROFILE_COUNT] = {
     /* W815: w_wsel = Waffenwahl nach gemessener Trefferchance je Entfernung (bot_wsel.c, LOC_BOT_AI §43): Godlike voll, Ass fast voll, Veteran grob (Feuer
      * halten erst ab 0,25, Schwelle x w_wsel), Rekrut kaum (nur die Wahl, kein Halten); Referenz 0 (Labor). A/B Godlike im selben Gefecht 20 Laeufe: 15:5,
      * Schadensanteil 56,5 %, Abschuesse 58:38 gegen 42:56; Turnier je Stufenpaar ohne Rueckschritt (Godlike-Ass 2:6 -> 4:4, Ass-Veteran 1:7 -> 4:4) */
+    /* W918 (LOC_BOT_AI §52, Spiel-A/B Ass gegen Ass im selben Gefecht, gespiegelt, Conquest 5v5/3v3, Sitz-Basis main gegen main): alle drei Gefechtsbausteine
+     * fuer alle Stufen 0 - keiner erfuellt die Behalten-Regel. w_strafe (Querversatz, 1 = 0,6 rad): 24+24 Partien Siege 15:9 (Sitz-Basis 16) / 11:13 (Basis 8),
+     * Schaden genommen je Gefechtsminute -22 %, Verhaeltnis aus/ein 1,12 (Basis 1,21) / 0,97 (Basis 0,75); mit 0,6 x (0,36 rad) neutral. w_lowret (Rueckzug bei
+     * LP < 35 %): 8/12 (Basis 9), 3/12 (Basis 3), aus/ein gepoolt 0,94. w_escfight (Conquest-Begleiter kaempft): 9/12 (9), 3/12 (3), 0,96, greift selten.
+     * Block 2: w_strafe_base (Querversatz nur auf der Basisfahrt) 14:10 (13) / 11:13 (11), 1,08x / 1,06x; w_strafe_cov (Seite nach Deckung) 6:6 (8) / 7:5 (4),
+     * 0,91x / 1,14x - beide 0 (LOC_BOT_AI §52.6). w_strafe, w_lowret, w_escfight, w_strafe_cov blieben bis zuletzt 0 - verworfen, in W938 Block 2
+     * entfernt (§54).
+     * Block 3 (Nutzer-Regel fuer Bewegungsbausteine: genommener Schaden je Gefechtsminute >= 8 % weniger als main in beiden Richtungen, Siege >= Sitz-Basis
+     * - 1, Einnahmen >= main - 1, Einnehmer-Ankunft <= +15 s): w_strafe_base erfuellt sie (-9 % / -15 %, Siege 14 (13) / 11 (11), Einnahmen 20 (21) / 12 (12),
+     * Ankunft +11 s, fest gleich) -> an, gestaffelt Rekrut 0 (Gefechtsmodell 0), Veteran 0,5 (0,3 rad), Ass/Godlike 1. w_strafe im Gefecht allein (Richtung 1
+     * +44 % Schaden) und mit Deckungsseite (Richtung 0 -3 %, Siege 6 (8)) nicht (LOC_BOT_AI §52.7).
+     * w_escort (Begleiter schirmt den Einnehmer ab, Sieg-Regel): A/B --seat M00/M01/M10, 12+12 Partien: 8:4 (Sitz-Basis 4) / 9:3 (Basis 8), aus/ein 1,20 gegen
+     * 0,76 / 1,15 gegen 0,83, Einnahmen 9 (9) / 9 (10), Einnehmer-Ankunft gleich -> an, Veteran 0,5 (Ausloeser 350 m), Ass/Godlike 1 (700 m); Rekrut hat
+     * keine Begleiter (cq_assign ab Veteran).
+     * Block 4 (gemeinsames A/B gegen main, 24+24 Partien, Seeds 4660-4663): w_strafe_base + w_escort zusammen fallen durch - Richtung 1 Einnahmen 10
+     * (Sitz-Basis 17), erste Einnahme +49 s; w_escort allein besteht (LOC_BOT_AI §52.8). Daher w_strafe_base wieder fuer alle Stufen 0 (verworfen, in W938 entfernt; vorher blieb er fuers
+     * Labor), w_escort Veteran 0,5 / Ass, Godlike 1.
+     * Block 7: w_esc_eng (Begleiter kaempft ab eigener Feindsicht) A/B 24+24 (Seeds 4660-4663): Siege 10:14 (Sitz-Basis 9) / 16:8 (15), Einnahmen 14 (16) /
+     * 13 (15) - beide Richtungen 2 unter der Basis, Regel verletzt -> verworfen, in W938 entfernt (Leiter M10 8:0 bleibt Notiz, LOC_BOT_AI §52.10/§52.11)
+     * Block 11 (PO 17.12., Behalten-Regel 17.12.): w_armface (Rumpf zum Ziel) Rekrut 0, Veteran 0,5, Ass/Godlike 1 - Paket mit W921 GMCH+EVNG
+     * (BOT_W921_DEFAULT) gegen main, 120 Halbpartien gepaart: Schaden 1,086x [1,039-1,136], Abschuesse 1,157x [1,084-1,232], Siege 72:47, Einnahmen +17,
+     * fest gleich, Leiter Ass-Vet 16:8, Vet-Rek 19:5 (LOC_BOT_AI §52.14/§52.15); w_af_notake, w_esc_eng, w_esc_near, w_path_thr verworfen, in W938 entfernt (§54) */
     /* W685: max_gear gilt im Gefecht und in Bebauung; auf freier Marschstrecke nutzen Veteran/Ass den 5. Gang (bot_pilot_drive) */
     /* W814: Zugpruefung BOT_F_GEARPULL ab Veteran (Dosierung ueber das Gefechtsmodell, bot_pull_level: Veteran nur 5. Gang, Ass/Godlike ab dem 3.;
      * A/B Godlike 40 Laeufe 24:16, Schadensanteil 54,7 %, LOC_BOT_AI §45); Rekrut und Referenz ohne. Bogen BOT_F_MARCHARC: noch in keiner Stufe */
     { "Recruit",  0.90,  0.050, 0.60, 0.08, 0.10, 0.90, 0.30, 0.10, 0.00, 0.10, 0.00, 0.20, 0.40, 1.00, 0.0, 3, 0, 0.00,
       BOT_F_ALL & ~(BOT_F_AIMGATE | BOT_F_AIMLOOP | BOT_F_LEADFREE | BOT_F_FSS | BOT_F_HUMANDODGE | BOT_F_PATHCUT | BOT_F_EVWARN | BOT_F_GEARPULL | BOT_F_MARCHARC), 0.0, 0.0, 2.5, 1.0, 0.0, BOT_VIEW_RECRUIT, 3, 1.5, 0.90, 0.35, 0.0, 0.0, 0.0, 0.1 }, /* W685: Rekrut ohne FSS, W732 ohne Wegschneiden (Stufenmerkmale) */
-    { "Veteran",  0.45,  0.022, 0.85, 0.15, 0.55, 0.45, 0.80, 0.60, 0.20, 0.22, 0.70, 0.60, 0.80, 0.95, 0.5, 4, 1, 0.25, BOT_F_ALL & ~(BOT_F_LEADFREE | BOT_F_HUMANDODGE | BOT_F_MARCHARC), 0.45, 0.5, 2.5, 1.0, 0.0, BOT_VIEW_VETERAN, 1, 0.8, 0.25, 0.95, 0.5, 0.0, 0.0, 0.4 },
+    { "Veteran",  0.45,  0.022, 0.85, 0.15, 0.55, 0.45, 0.80, 0.60, 0.20, 0.22, 0.70, 0.60, 0.80, 0.95, 0.5, 4, 1, 0.25, BOT_F_ALL & ~(BOT_F_LEADFREE | BOT_F_HUMANDODGE | BOT_F_MARCHARC), 0.45, 0.5, 2.5, 1.0, 0.0, BOT_VIEW_VETERAN, 1, 0.8, 0.25, 0.95, 0.5, 0.0, 0.0, 0.4, 0.5, 0.5 },
     /* W663: Ass = Veteran-Taktik (Rueckzug, Ausstieg, Flanke, Deckung, Munition) mit besseren Fertigkeiten (Reaktion, Streuung,
      * Drehrate, Ausweichen, Vorhalt, Feuerschwelle) - das W661-Laborprofil (Flanke 1, Rueckzug 0,25, Ausstieg 0,20, Munition
      * 0,78) verlor im Spiel gegen Veteranen (L1M2/L2M2: 0-1 Abschuesse / 5-6 Tode gegen 6 / 1-2) */
     /* W738: Ass unveraendert (staerkste Stufe von main, schlug den Veteran im Spiel 10:2, Abschussanteil 57 %). Gemessen und verworfen: Ass in den
      * Fertigkeiten in der Mitte zwischen Veteran und Godlike (Reaktion 0,25, Arm 0,65, Ausweichen 0,33/0,88/0,67, Drehrate 0,93, jitter 0,5) - im
      * Turnier dann 3:7 gegen den Veteran (39:39 Abschuesse), Godlike-Ass nur 52 %. LOC_BOT_AI §30 */
-    { "Ace",      0.20,  0.008, 1.00, 0.12, 0.55, 0.20, 0.95, 0.73, 0.30, 0.22, 0.70, 0.60, 0.90, 0.95, 0.9, 5, 2, 0.30, BOT_F_ALL & ~(BOT_F_LEADFREE | BOT_F_HUMANDODGE | BOT_F_MARCHARC), 0.85, 0.8, 2.5, 1.0, 0.0, BOT_VIEW_ACE, 1, 0.3, 0.20, 0.97, 0.85, 0.0, 0.0, 0.85 },
+    { "Ace",      0.20,  0.008, 1.00, 0.12, 0.55, 0.20, 0.95, 0.73, 0.30, 0.22, 0.70, 0.60, 0.90, 0.95, 0.9, 5, 2, 0.30, BOT_F_ALL & ~(BOT_F_LEADFREE | BOT_F_HUMANDODGE | BOT_F_MARCHARC), 0.85, 0.8, 2.5, 1.0, 0.0, BOT_VIEW_ACE, 1, 0.3, 0.20, 0.97, 0.85, 0.0, 0.0, 0.85, 1.0, 1.0 },
     /* W691 Godlike (bis W738, Werte jetzt unten; Nutzer 2.12.: "instant Reaktionen, nur halb dodgen, Taktik besser"): Reaktion und Ausweich-Reaktion 1 Tick ohne Streuung
      * (Spiellimit, framegenau), kleinste Streuung, Armfuehrung voll, Vorhalt voll, Seitenschritt nur gegen echte Treffer und nur so weit,
      * dass das Geschoss knapp vorbeigeht (1,5 m Reserve statt 2,5 m), volle Team- und Ass-Taktik. Fair:
@@ -57,8 +79,13 @@ static const bot_profile PROFILES[BOT_PROFILE_COUNT] = {
      * 0,10/Munition 0,45 und Flanke 0,85 (Gruppe mit Vorhalt/Arm/Streuung 2:6, Schaden/min -21 %; Flanke allein 3:5), Ausweichgruppe mit 1,5 m
      * Reserve, Timing 0,9, p 1,0, Energie 0,45 (4:4, +32 % erhaltene Treffer). Wahrnehmung W735 (Rundumsicht, Aufmerksamkeit nach 1 Treffer, 0,05 s)
      * bleibt. Fair wie alle Stufen. */
-    { "Godlike",  0.05,  0.008, 1.00, 0.12, 0.55, 0.20, 0.95, 0.73, 0.30, 0.22, 0.70, 0.70, 1.00, 1.00, 0.9, 5, 2, 0.30,
-      BOT_F_ALL & ~(BOT_F_LEADFREE | BOT_F_HUMANDODGE | BOT_F_MARCHARC), 0.85, 1.0, 2.5, 0.0, 0.0, BOT_PI, 1, 0.05, 0.05, 1.00, 1.0, 0.0, 0.0, 1.0 },
+    /* W918 Block 12: Ausweich-Timing 0,90 statt 0,73 (Seitenschritt/Chaff knapper vor dem Einschlag, Fenster 0,45-0,8 s statt 0,45-1,4 s). Godlike lag
+     * im Spiel nicht vor dem Ass (Leiter Paket an, --seat mirror 2, 24 Partien M00/M01/M10 x 5v5/3v3: 11:13, Schaden 0,98x; ohne Paket ebenso 11:13,
+     * 0,94x), die Zaehler waren fast gleich (Treffer 0,99x, genommen 1,04x). Timing allein (Labor loc_bots_ab_evtime=90, gleiche Partien): 16:8,
+     * Schaden 1,11x (gepaart 1,14x [1,00-1,30]), Abschuesse 74:70, Schaden des Asses auf Godlike -10 %, von hinten getroffen -48 %; Ersatzwelt
+     * 300 Duelle 158:142 -> 177:123. Die W738-Ausweichgruppe (+32 % Treffer) hatte zusaetzlich 1,5 m Reserve, p 1,0 und Energie 0,45 */
+    { "Godlike",  0.05,  0.008, 1.00, 0.12, 0.55, 0.20, 0.95, 0.90, 0.30, 0.22, 0.70, 0.70, 1.00, 1.00, 0.9, 5, 2, 0.30,
+      BOT_F_ALL & ~(BOT_F_LEADFREE | BOT_F_HUMANDODGE | BOT_F_MARCHARC), 0.85, 1.0, 2.5, 0.0, 0.0, BOT_PI, 1, 0.05, 0.05, 1.00, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0 },
     /* W690 Referenz-Gegner (nur Labor): geuebter Mensch - Reaktion ~0,3 s, Lock+FSS, wenig Munitionsdisziplin, weicht Raketen meist
      * aus (Timing mittel) und tritt nach Treffern zur Seite, kaum Rueckzug, Gang 5, volles Modell ohne Ass-Merkmale */
     { "Reference", 0.30, 0.018, 1.00, 0.06, 0.20, 0.35, 0.75, 0.45, 0.10, 0.12, 0.40, 0.50, 0.80, 1.00, 0.6, 5, 1, 0.20,
@@ -86,6 +113,8 @@ static const bot_profile_field PFIELDS[] = {
     PF(DOUBLE, w_hold), /* W809 Stellungstreue (linear) */
     PF(DOUBLE, w_range), /* W810 Kampfentfernung nach Waffe (linear) */
     PF(DOUBLE, w_wsel), /* W815 Waffenwahl nach Messtabelle (linear) */
+    PF(DOUBLE, w_escort), /* W918 Block 3: Begleiter schirmt den Einnehmer ab (linear) */
+    PF(DOUBLE, w_armface), /* W918 Block 7: Kurs zum Ziel ablenken, damit es im Armbereich bleibt */
 };
 #undef PF
 #define N_PFIELDS ((int)(sizeof PFIELDS / sizeof PFIELDS[0]))
@@ -372,9 +401,30 @@ static void bot_tempo_count(bot_ctx *c)
     }
 }
 
+int bot_lab_duel_hold; /* W918 Block 9 DIAG (bot_api.h) */
+
+/* W918 Block 9 DIAG Gefechtslabor: Anfahrt ohne Gefecht - volle Fahrt auf den naechsten lebenden Gegner (kein Feuer, kein Zielen, kein Ausweichen) */
+static void lab_duel_approach(bot_ctx *c, bot_cmd *out)
+{
+    const bot_world *w = c->w;
+    bot_vec3 goal = c->own->pos;
+    double best = 1e18;
+    int i;
+    for (i = 0; i < BOT_MAX_VT; i++) {
+        const bot_vt *v = &w->vt[i];
+        double d;
+        if (!v->present || !v->alive || v->side == c->s->side || v->side < 0 || v->side > 1) continue;
+        d = dist2d(c->own->pos, v->pos);
+        if (d < best) { best = d; goal = v->pos; }
+    }
+    if (best < 1e17) bot_nav_steer(c, goal, c->me->v_max, 30.0);
+    bot_pilot_drive(c, out);
+}
+
 int bot_think(bot_state *s, const bot_world *w, const bot_map *map, int64_t tick, bot_cmd *out)
 {
     bot_ctx c;
+    int run;
     if (!out) return -1;
     if (!s || s->magic != BOT_MAGIC || !w || !map || !map->ready) { bot_cmd_clear(out); return -1; }
     if (tick == s->last_tick) { *out = s->last_cmd; return 0; } /* Entnahme wiederholt (Stau) */
@@ -405,13 +455,17 @@ int bot_think(bot_state *s, const bot_world *w, const bot_map *map, int64_t tick
         return 0;
     }
     s->wreck_since = -1;
-    if (bot_pilot_startup(&c, out) && (!(w->valid & BOT_W_OWN_HP) || w->own.hp > 0.0)) {
+    run = bot_pilot_startup(&c, out) && (!(w->valid & BOT_W_OWN_HP) || w->own.hp > 0.0);
+    if (run && bot_lab_duel_hold) /* W918 Block 9 DIAG (nur Labor) */
+        lab_duel_approach(&c, out);
+    else if (run) {
         bot_tactic_update(&c);
         bot_fire_select(&c);
         bot_tactic_move(&c);
         bot_melee_update(&c); /* W805: Nahkampf - Anfahrt/Abstand und Waffenwahl nach der Absicht, vor dem Ausweichen */
         bot_evade_update(&c);
         bot_fire_decide(&c);
+        bot_manip_update(&c); /* W890: Greif-Anfahrt (Holer am Container) */
         bot_wsel_tick(&c); /* W815: Chaff am Gegner wahrnehmen, Zaehler Waffenwahl */
         bot_comm_count(&c); /* W731 */
         bot_nav_stuck_check(&c, c.want_speed > 1.0 && !c.dodge);
@@ -432,6 +486,7 @@ int bot_think(bot_state *s, const bot_world *w, const bot_map *map, int64_t tick
         bot_pilot_aim(&c, out);
         bot_pilot_weapons(&c, out);
         bot_ammo_reload(&c, out);
+        bot_manip_cmd(&c, out); /* W890: Manipulator (nach den Waffen: sperrt die Hauptwaffe im Betrieb) */
         if ((w->valid & BOT_W_OWN_FIRE) && w->own.on_fire) bot_cmd_set_button(out, BOT_BTN_EXTINGUISH, (int)(tick & 1));
         bot_eject_alive(&c, out); /* W691: Ausstieg vor der Zerstoerung nur mit Nutzen */
     }

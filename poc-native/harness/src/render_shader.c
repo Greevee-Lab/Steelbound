@@ -517,7 +517,7 @@ static int vsh_classify(unsigned handle, vsh_prog_t *p)
         /* W563 LOC-LIGHTS (#147): LoC-Effekt-Sprites (..ED11/..EEE1) schreiben den Tail getrennt: 'MUL oPos.xyz,
          * R12.xyzz, c-38.xyzz', RCC erst im naechsten Slot gepaart ('MOV oD0, v1 : RCC R1.x, R12.w'), dazwischen
          * oFog/oT0. Gleiche Rechnung; nur im LoC-Profil (ext) zugelassen, SB-Programme bleiben bitgleich. */
-        ext = g_sba_loc && g_cfg.loc_fx_zadd;
+        ext = g_sba_loc;
         rcc = -1;
         /* Tail T1: MUL R12,c-38 -> oPos.xyz + RCC R12.w -> R1.x. */
         {
@@ -615,13 +615,13 @@ static int vsh_classify(unsigned handle, vsh_prog_t *p)
                 if (tt < 0 || tt > 11 || dp4z[tt] != ex + 2 || dp4zp[tt] < 0 || dp4zp[tt] >= zx) { return 1; }
             } else if (d->mac == 3 && d->amux == 1 && d->aneg == 0 && d->aswz == 0xAA &&
                        d->cmux == 3 && d->cneg == 0 &&
-                       vsh_zadd_comp(d->cswz, g_sba_loc && g_cfg.loc_fx_zadd) >= 0) { /* W563: zzzz, LoC auch xxxx */
+                       vsh_zadd_comp(d->cswz, g_sba_loc) >= 0) { /* W563: zzzz, LoC auch xxxx */
                 int tt = (int)d->ar;
                 unsigned kk = d->craw;
                 if (tt < 0 || tt > 11 || dp4z[tt] != ex + 2 || dp4zp[tt] < 0 || dp4zp[tt] >= zx) { return 1; }
                 if (kk > 191 || kk == 58 || kk == 59) { return 1; }
                 p->zadd = 1; p->zadde = kk;
-                p->zaddc = vsh_zadd_comp(d->cswz, g_sba_loc && g_cfg.loc_fx_zadd); /* W563 */
+                p->zaddc = vsh_zadd_comp(d->cswz, g_sba_loc); /* W563 */
             } else { return 1; }
         }
         p->rowe = (unsigned)ex;

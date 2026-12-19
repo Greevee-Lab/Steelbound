@@ -33,6 +33,7 @@ void lsarb_cfg_default(lsarb_cfg *c)
     c->pb_win = 0; /* W707: aus (alt); loc_ls_calm setzt 600/1200/9600 */
     c->pb_base = 1200;
     c->pb_max = 9600;
+    c->fast_ovh = 0; /* W868: aus (alt); loc_ls_calm setzt 4 */
 }
 
 static int cl(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -52,7 +53,7 @@ int lsarb_cfg_parse(lsarb_cfg *c, const char *s)
         {"ep_gap", offsetof(lsarb_cfg, ep_gap), 1, 200},      {"ep_span", offsetof(lsarb_cfg, ep_span), 0, 600},
         {"lsolo", offsetof(lsarb_cfg, lsolo), 0, 20},         {"trace", offsetof(lsarb_cfg, trace), 0, 1},
         {"pb_win", offsetof(lsarb_cfg, pb_win), 0, 2400},     {"pb_base", offsetof(lsarb_cfg, pb_base), 20, 24000},
-        {"pb_max", offsetof(lsarb_cfg, pb_max), 20, 72000},
+        {"pb_max", offsetof(lsarb_cfg, pb_max), 20, 72000},  {"fast_ovh", offsetof(lsarb_cfg, fast_ovh), 0, 60},
     };
     int bad = 0;
     if (!s) return 0;
@@ -420,7 +421,15 @@ void lsarb_tk_step(const lsarb_cfg *c, lsarb_st *st, lsarb_ovars *ov, const lsar
     if (L <= floor) return;
     if (st->hn >= (uint32_t)c->fast_win) {
         win(st, c->fast_win, &rmin, &stalls);
-        if (stalls == 0 && rmin >= c->fast_rmin) { /* grosser Ueberhang: begrenzt abbauen statt rauswerfen */
+        if (stalls == 0 && rmin >= c->fast_rmin && c->fast_ovh > 0 && L - floor <= c->fast_ovh) {
+            /* W868: kleiner Ueberhang (z. B. Stau-Zusatzrahmen nach Verlust/Aussetzer) - nicht schnell abbauen, sondern
+             * ueber die normale Regel unten (Sperrzeit, Hin und Her, W707-Probe) */
+            if (st->fh_add != st->last_add || !st->n_fast_held) {
+                st->n_fast_held++;
+                st->fh_add = st->last_add;
+            }
+            st->last_dec = LSARB_DEC_FASTHELD;
+        } else if (stalls == 0 && rmin >= c->fast_rmin) { /* grosser Ueberhang: begrenzt abbauen statt rauswerfen */
             o->flags_or |= LSARB_F_DROP;
             st->cd = c->fast_cd;
             st->n_fast++;

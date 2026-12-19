@@ -1,4 +1,4 @@
-/* render_interp_loc.c - FPS-INTERP LoC: lokale Zielvorhersage, Weltverzug-Glaettung, HUD-/Fadenkreuz-Marken (W376..W448).
+/* render_interp_loc.c - FPS-INTERP LoC: lokale Zielvorhersage, HUD-/Fadenkreuz-Marken (W376..W448; W887 ohne Rollback-Glaettung).
  * W463 RCORE: aus render_interp.c ausgegliedert (reines Verschieben); gemeinsamer Zustand in
  * render_interp_int.h, Modulkarte docs/RENDER_ARCH.md. */
 #include "render_interp_int.h"
@@ -110,33 +110,29 @@ void li_aim_diag(const ip_list_t *L)
     }
 }
 
-/* W394 LOC-HUD-VIEW: je anderem VT simulierte Bildlage a = proj_VP(p) und angezeigte Lage c = [q, 1] * VP mit
- * q = K * X_j * p (W387-Versatz X_j, W390-Kamera K; jeweils nur wenn aktiv). VP = simulierte Kamera der Liste. */
-static void li_hud_data(ip_list_t *L, const double VP[16], const loc_smooth_pub_t *pb, const double *K, double X[][16],
-                        unsigned objon)
+/* W394 LOC-HUD-VIEW: je anderem VT simulierte Bildlage a = proj_VP(p) und angezeigte Lage c = [p, 1] * VP (W887: ohne
+ * Rollback-Versatz gleich der simulierten). VP = simulierte Kamera der Liste. */
+static void li_hud_data(ip_list_t *L, const double VP[16], const loc_smooth_pub_t *pb)
 {
     int j, k;
     L->hm_ok = 0;
     L->hm_gok = pb->own >= 0 && pb->own < LS_MAXV && pb->v[pb->own].ok;
     L->hm_gier = L->hm_gok ? pb->v[pb->own].yaw : 0.0f;
-    L->hm_dyaw = (K && L->hm_gok && pb->v[pb->own].on) ? pb->v[pb->own].off[3] : 0.0f;
+    L->hm_dyaw = 0.0f;
     for (j = 0; j < LS_MAXV; j++) {
-        double p[3], q[3], a[4];
+        double p[3], a[4];
         if (j == pb->own || !pb->v[j].ok) { L->hm_c[j][3] = 0.0; continue; }
         for (k = 0; k < 3; k++) { p[k] = pb->v[j].p[k]; }
         for (k = 0; k < 4; k++) { a[k] = p[0] * VP[k] + p[1] * VP[4 + k] + p[2] * VP[8 + k] + VP[12 + k]; }
         if (a[3] < 1e-3) { L->hm_c[j][3] = 0.0; continue; }
         L->hm_a[j][0] = (float)(a[0] / a[3]);
         L->hm_a[j][1] = (float)(a[1] / a[3]);
-        memcpy(q, p, sizeof q);
-        if (objon & (1u << j)) { ls_xform_pt(q, q, X[j]); }
-        if (K) { ls_xform_pt(q, q, K); }
-        for (k = 0; k < 4; k++) { L->hm_c[j][k] = q[0] * VP[k] + q[1] * VP[4 + k] + q[2] * VP[8 + k] + VP[12 + k]; }
+        for (k = 0; k < 4; k++) { L->hm_c[j][k] = p[0] * VP[k] + p[1] * VP[4 + k] + p[2] * VP[8 + k] + VP[12 + k]; }
         L->hm_ok = 1;
     }
 }
 
-/* W394: ohne Versatz (li_smooth_apply ohne Wirkung): Daten aus dem juengsten Stand, simulierte Kamera der Liste. */
+/* W394: Daten aus dem juengsten Stand (Lockstep-Weltanker W643), simulierte Kamera der Liste. */
 void li_hud_plain(ip_list_t *L)
 {
     loc_smooth_pub_t pb;
@@ -145,568 +141,8 @@ void li_hud_plain(ip_list_t *L)
     unsigned cnt = 0, sp = 0, i;
     if (!loc_smooth_peek(&pb) || !la_cam_of(L, cam, &cnt, &sp) || cnt < 8u) { return; }
     for (i = 0; i < 16; i++) { VP[i] = cam[i]; }
-    li_hud_data(L, VP, &pb, NULL, NULL, 0u);
+    li_hud_data(L, VP, &pb);
 }
-static struct {
-    unsigned ok[WL_RING], gt[WL_RING];
-    double ysim[WL_RING], ydisp[WL_RING];
-} wl_r;
-static unsigned wl_lists, wl_cam, wl_turn, wl_agree, wl_oppo, wl_errn[WL_SH];
-static double wl_lead_sum, wl_lead_abs, wl_rate_sum, wl_err[WL_SH], wl_lead_max;
-static unsigned wl_cls_n[7], wl_cls_v[7], wl_cls_ex[7], wl_cls_exv[7]; /* Draws, Vertices, davon exakt */
-static unsigned wl_cls_lists;
-static unsigned wl_why[4][IP_W_N]; /* Welt mit K: Gruppe 0 Netz >= 1000 Vertices, 1 untexturiert <= 32 (Linien/Pfosten), 2 sonst, 3 Himmel (W435) */
-static double wl_cls_lagdeg[7]; /* Summe Versatz der Klasse gegen die gezeigte Kamera (Grad) */
-static LONGLONG wl_tlog;
-static double wl_yaw_of(const double e[3], const double f[3])
-{
-    return atan2(f[0] - e[0], f[2] - e[2]);
-}
-static double wl_wrap(double a)
-{
-    while (a > 3.14159265358979) { a -= 6.28318530717959; }
-    while (a < -3.14159265358979) { a += 6.28318530717959; }
-    return a;
-}
-static double wl_last_lead; /* Gier gezeigt - simuliert der juengsten Liste (rad) */
-static void wl_cam_note(const double VPi[16], const double *K, uint32_t gtick)
-{
-    double e[3], f[3], q4[4], e2[3], f2[3], Ki[16], ys, yd, rate = 0.0;
-    unsigned k, s, slot;
-    int have_prev;
-    wl_lists++;
-    if (!ls_eye_of(e, VPi)) { return; }
-    for (k = 0; k < 4; k++) { q4[k] = 0.5 * VPi[8 + k] + VPi[12 + k]; }
-    if (fabs(q4[3]) < 1e-12) { return; }
-    for (k = 0; k < 3; k++) { f[k] = q4[k] / q4[3]; }
-    ys = wl_yaw_of(e, f);
-    yd = ys;
-    if (K && la_m4inv_d(Ki, K)) { /* gezeigt: Weltpunkt q erscheint, wo die simulierte Kamera q * K sieht -> Auge e * K^-1 */
-        ls_xform_pt(e2, e, Ki);
-        ls_xform_pt(f2, f, Ki);
-        yd = wl_yaw_of(e2, f2);
-        wl_cam++;
-    }
-    wl_last_lead = wl_wrap(yd - ys);
-    slot = gtick % WL_RING;
-    have_prev = wl_r.ok[(gtick - 1u) % WL_RING] && wl_r.gt[(gtick - 1u) % WL_RING] == gtick - 1u;
-    if (have_prev) { rate = wl_wrap(ys - wl_r.ysim[(gtick - 1u) % WL_RING]); }
-    wl_r.ok[slot] = 1; wl_r.gt[slot] = gtick; wl_r.ysim[slot] = ys; wl_r.ydisp[slot] = yd;
-    if (!have_prev || fabs(rate) < 0.1 * 3.14159265358979 / 180.0) { return; } /* nur gleichmaessiges Drehen (>= 0,1 Grad/Tick) */
-    wl_turn++;
-    wl_rate_sum += fabs(rate);
-    wl_lead_sum += wl_last_lead * (rate > 0.0 ? 1.0 : -1.0); /* positiv = in Drehrichtung voraus */
-    wl_lead_abs += fabs(wl_last_lead);
-    if (fabs(wl_last_lead) > wl_lead_max) { wl_lead_max = fabs(wl_last_lead); }
-    if (fabs(wl_last_lead) > 0.02 * 3.14159265358979 / 180.0) {
-        if ((wl_last_lead > 0.0) == (rate > 0.0)) { wl_agree++; } else { wl_oppo++; }
-    }
-    for (s = 0; s < WL_SH; s++) { /* gezeigt bei Tick g gegen simuliert bei g + (s - 3) */
-        int sh = (int)s - 3;
-        uint32_t gd = sh >= 0 ? gtick - (uint32_t)sh : gtick, gs = sh >= 0 ? gtick : gtick + (uint32_t)(-sh);
-        unsigned id = gd % WL_RING, is = gs % WL_RING;
-        if (sh < 0) { /* simuliert spaeter als jetzt: gezeigt von frueher (g + sh) gegen simuliert jetzt */
-            gd = gtick - (uint32_t)(-sh); gs = gtick; id = gd % WL_RING; is = gs % WL_RING;
-            if (!(wl_r.ok[id] && wl_r.gt[id] == gd)) { continue; }
-            wl_err[s] += fabs(wl_wrap(wl_r.ysim[id] - wl_r.ydisp[is])); /* simuliert frueher gegen gezeigt jetzt */
-            wl_errn[s]++;
-            continue;
-        }
-        if (!(wl_r.ok[id] && wl_r.gt[id] == gd && wl_r.ok[is] && wl_r.gt[is] == gs)) { continue; }
-        wl_err[s] += fabs(wl_wrap(wl_r.ydisp[id] - wl_r.ysim[is]));
-        wl_errn[s]++;
-    }
-}
-
-/* Nach der Zuordnung: Klassen im Weltziel, gelerpt oder exakt (nur Listen mit Drehung bzw. Vorhersage) */
-void li_wlag_after(const ip_list_t *L)
-{
-    unsigned i;
-    int any = 0;
-    LONGLONG now = ip_now();
-    for (i = 0; i < L->nops; i++) {
-        const ip_op_t *o = &L->ops[i];
-        unsigned c = o->wlc;
-        if (o->kind != IP_DRAW || !c || c > 6u) { continue; }
-        any = 1;
-        wl_cls_n[c]++;
-        wl_cls_v[c] += o->nv;
-        if (!o->flag) { wl_cls_ex[c]++; wl_cls_exv[c] += o->nv; }
-        if (c == 2u || c == 3u || c == 5u) { wl_cls_lagdeg[c] += fabs(wl_last_lead) * 180.0 / 3.14159265358979; }
-        if (c == 1u || c == 5u) {
-            unsigned g = o->nv >= 1000u ? 0u : ((!o->has_tex && o->nv <= 32u) ? 1u : 2u);
-            wl_why[g][o->why < IP_W_N ? o->why : 0]++;
-        }
-        if (c == 6u || o->lsk) { /* W435: Himmel (mit K oder nur erkannt) */
-            wl_why[3][o->why < IP_W_N ? o->why : 0]++;
-        }
-    }
-    if (any) { wl_cls_lists++; }
-    if (!wl_tlog) { wl_tlog = now; }
-    if (ip_ms(wl_tlog, now) >= 10000.0) {
-        double dg = 180.0 / 3.14159265358979, tn = wl_turn ? (double)wl_turn : 1.0, cl = wl_cls_lists ? (double)wl_cls_lists : 1.0;
-        unsigned s, best = 0;
-        char eb[256];
-        int n = 0;
-        for (s = 0; s < WL_SH; s++) {
-            double m = wl_errn[s] ? wl_err[s] / wl_errn[s] * dg : -1.0;
-            n += _snprintf_s(eb + n, sizeof eb - (size_t)n, _TRUNCATE, "%s%+d:%.3f", s ? " " : "", (int)s - 3, m);
-            if (wl_errn[s] && (!wl_errn[best] || wl_err[s] / wl_errn[s] < wl_err[best] / wl_errn[best])) { best = s; }
-        }
-        HLOG_I("LOCWLAG: %.1fs Listen=%u mit Kamera K=%u Drehung=%u (Rate %.3f Grad/Tick) | gezeigt-simuliert Mittel %+.3f "
-               "(|.| %.3f, max %.3f) Grad, Richtung mit/gegen Drehung=%u/%u | Fehler gezeigt(g) gegen simuliert(g+s) Grad %s -> "
-               "bester s=%+d",
-               ip_ms(wl_tlog, now) / 1000.0, wl_lists, wl_cam, wl_turn, wl_rate_sum / tn * dg, wl_lead_sum / tn * dg,
-               wl_lead_abs / tn * dg, wl_lead_max * dg, wl_agree, wl_oppo, eb, (int)best - 3);
-        HLOG_I("LOCWLAG klassen: Listen=%u je Liste Draws/Vertices/exakt | WeltK %.1f/%.0f/%.1f | eigen %.1f/%.0f/%.1f "
-               "(Versatz %.3f Grad) | nicht-affin %.1f/%.0f/%.1f (Versatz %.3f Grad) | VT %.1f/%.0f/%.1f | Welt-ohne-K %.1f/%.0f/%.1f "
-               "| Himmel-mit-K %.1f/%.0f/%.1f",
-               wl_cls_lists, wl_cls_n[1] / cl, wl_cls_v[1] / cl, wl_cls_ex[1] / cl, wl_cls_n[2] / cl,
-               wl_cls_v[2] / cl, wl_cls_ex[2] / cl, wl_cls_n[2] ? wl_cls_lagdeg[2] / wl_cls_n[2] : 0.0,
-               wl_cls_n[3] / cl, wl_cls_v[3] / cl, wl_cls_ex[3] / cl,
-               wl_cls_n[3] ? wl_cls_lagdeg[3] / wl_cls_n[3] : 0.0, wl_cls_n[4] / cl, wl_cls_v[4] / cl, wl_cls_ex[4] / cl,
-               wl_cls_n[5] / cl, wl_cls_v[5] / cl, wl_cls_ex[5] / cl,
-               wl_cls_n[6] / cl, wl_cls_v[6] / cl, wl_cls_ex[6] / cl);
-        for (s = 0; s < 4u; s++) {
-            const unsigned *w = wl_why[s];
-            HLOG_I("LOCWLAG why: Welt %s je Liste static=%.1f lerp=%.1f rawlerp=%.1f nomatch=%.1f rawchg=%.1f reject=%.1f",
-                   s == 0u ? "Netz>=1000" : (s == 1u ? "Linien/Pfosten" : (s == 2u ? "Objekte" : "Himmel")), w[IP_W_STATIC] / cl, w[IP_W_LERP] / cl,
-                   w[IP_W_RAWLERP] / cl, w[IP_W_NOMATCH] / cl, w[IP_W_RAWCHG] / cl,
-                   w[IP_W_REJECT] / cl);
-        }
-        memset(wl_why, 0, sizeof wl_why);
-        wl_lists = wl_cam = wl_turn = wl_agree = wl_oppo = 0;
-        wl_lead_sum = wl_lead_abs = wl_rate_sum = wl_lead_max = 0.0;
-        memset(wl_err, 0, sizeof wl_err); memset(wl_errn, 0, sizeof wl_errn);
-        memset(wl_cls_n, 0, sizeof wl_cls_n); memset(wl_cls_v, 0, sizeof wl_cls_v); memset(wl_cls_ex, 0, sizeof wl_cls_ex);
-        memset(wl_cls_exv, 0, sizeof wl_cls_exv); memset(wl_cls_lagdeg, 0, sizeof wl_cls_lagdeg);
-        wl_cls_lists = 0;
-        wl_tlog = now;
-    }
-}
-/* W412 LOC-WORLD-LAG: Draw in Weltkoordinaten mit eigener Tiefe (Himmel): Spalten x, y, w der mvp gleich der Kamera VP,
- * nur die Tiefenspalte z weicht ab (Messlauf W412_P6: Himmels-Quad n=6, Tiefe auf die Ferne gelegt). mvp * VP^-1 ist
- * dann nicht affin, die Bildlage aber dieselbe wie bei einem Welt-Draw -> Kamera K davor (K * mvp) ist exakt. */
-/* W645: ortsfeste Draws (ls_w_same) der zuletzt verschobenen Liste und Lage/Gier der VTs dazu (nur Render-Thread am Swap). */
-#define LS_STN 4096u
-typedef struct { unsigned sig, nv; int next, world; float w[12]; } ls_st_t; /* world: als ortsfest belegt */
-static ls_st_t ls_st[2][LS_STN];
-static int ls_st_head[2][256]; /* gueltig erst nach dem Fuellen (ls_st_cur) */
-static unsigned ls_st_n[2];
-static int ls_st_cur = -1;
-static struct { int ok; float p[3], yaw; } ls_st_vt[2][LS_MAXV];
-static unsigned ls_st_lists, ls_st_drop, ls_st_eye, ls_st_geo; /* Zeile LOCSMOOTH ortsfest */
-static void ls_st_pack(float w[12], const double W[16])
-{
-    int r, c;
-    for (r = 0; r < 3; r++) { for (c = 0; c < 3; c++) { w[r * 3 + c] = (float)W[r * 4 + c]; } }
-    for (c = 0; c < 3; c++) { w[9 + c] = (float)W[12 + c]; }
-}
-/* 0 = in der Vorliste nicht unveraendert vorhanden, 1 = unveraendert, 2 = unveraendert und schon als ortsfest belegt */
-static int ls_st_find(int b, unsigned sig, unsigned nv, const float w[12])
-{
-    int k;
-    for (k = ls_st_head[b][sig & 255u]; k >= 0; k = ls_st[b][k].next) {
-        if (ls_st[b][k].sig == sig && ls_st[b][k].nv == nv && ls_w_same(w, ls_st[b][k].w)) { return 1 + ls_st[b][k].world; }
-    }
-    return 0;
-}
-/* W709: in der Vorliste vorhanden (beliebige Weltmatrix)? */
-static int ls_st_has(int b, unsigned sig, unsigned nv)
-{
-    int k;
-    for (k = ls_st_head[b][sig & 255u]; k >= 0; k = ls_st[b][k].next) {
-        if (ls_st[b][k].sig == sig && ls_st[b][k].nv == nv) { return 1; }
-    }
-    return 0;
-}
-/* W709 (#156): Teile eines VT, die schon einmal MIT ihm bewegt wurden (Weltmatrix gegen die Vorliste geaendert, waehrend der VT
- * sich bewegt hat). Sie bleiben Teil des VT, auch wenn ihre Matrix einmal ruht (Fuss im Stand, Teil, das das Spiel in diesem Tick
- * nicht neu gesetzt hat) - sonst fielen sie unter "ortsfest" (W645), bekaemen in dieser Liste keinen Versatz und zitterten gegen
- * den Rumpf. Ortsfeste Welt bewegt sich nie mit einem VT und wird so nie aufgenommen. Je VT bis LS_VPN Signaturen. */
-#define LS_VPN 256u
-static struct { unsigned sig, nv; } ls_vp[LS_MAXV][LS_VPN];
-static unsigned ls_vp_n[LS_MAXV], ls_vp_keep;
-static uint32_t ls_vp_gt;
-static int ls_vp_find(int j, unsigned sig, unsigned nv)
-{
-    unsigned k;
-    for (k = 0; k < ls_vp_n[j]; k++) { if (ls_vp[j][k].sig == sig && ls_vp[j][k].nv == nv) { return 1; } }
-    return 0;
-}
-static void ls_vp_add(int j, unsigned sig, unsigned nv)
-{
-    if (ls_vp_n[j] >= LS_VPN || ls_vp_find(j, sig, nv)) { return; }
-    ls_vp[j][ls_vp_n[j]].sig = sig; ls_vp[j][ls_vp_n[j]].nv = nv; ls_vp_n[j]++;
-}
-static void ls_st_add(int b, unsigned sig, unsigned nv, const float w[12], int world)
-{
-    ls_st_t *e;
-    if (ls_st_n[b] >= LS_STN) { return; }
-    e = &ls_st[b][ls_st_n[b]];
-    e->sig = sig; e->nv = nv; e->world = world; memcpy(e->w, w, sizeof e->w);
-    e->next = ls_st_head[b][sig & 255u];
-    ls_st_head[b][sig & 255u] = (int)ls_st_n[b]++;
-}
-
-/* W385 LOC-SMOOTH: Rollback-Korrektur weich zeigen. Am Swap (vor der Zuordnung) die Welt-Draws dieser Liste mit dem
- * abklingenden Versatz des Spiel-Threads verschieben: Draws, deren Weltursprung (mvp * Kamera^-1, affin) einem anderen
- * VT am naechsten liegt (Radius), um dessen Versatz (W' = W * X); mit eigenem Versatz die ganze Welt ausser den Draws am
- * eigenen VT so, dass die Kamera vom vorhergesagten Stand aus sieht (W' = W * K). Danach Bezugs-NDC neu. Ohne Versatz
- * bleibt die Liste unberuehrt (bitgleich). Die Zwischenbilder interpolieren zwischen den so verschobenen Listen.
- * W645: Zuordnung Draw -> VT nur, wenn auch die Geometrie (Bezugs-Vertices) im Radius liegt und der Draw nicht ortsfest ist
- * (Weltmatrix wie in der Vorliste, waehrend der VT sich bewegt/gedreht hat, bzw. schon so belegt) - sonst bekamen Himmels-
- * kuppel, Startgebaeude oder Gelaende am VT dessen Versatz bzw. keine Vorhersage-Kamera und schwammen gegen den Boden. Draws
- * des eigenen VT ohne K sind im Augen-Rahmen gezeichnet (o->eye): das Kamera-Modell haelt/lerpt sie im Kameraraum. */
-void li_smooth_apply(ip_list_t *L)
-{
-    loc_smooth_pub_t pb;
-    float cam[16];
-    double VP[16], VPi[16], K[16], X[LS_MAXV][16], eye[3], r2;
-    unsigned cnt = 0, sp = 0, i, nobj = 0, ncam = 0, nown = 0, nvt = 0, nwd = 0, nsky = 0;
-    unsigned hist[LS_MAXV][6], scnt[LS_MAXV];
-    double sraw[LS_MAXV][3], sdisp[LS_MAXV][3], sbd[LS_MAXV]; /* Anker-Draw je VT (naechster Weltursprung) */
-    int j, camon = 0, objon = 0, diag = (g_cfg.loc_rb_smooth_diag & 2) != 0, apply, haveye = 0;
-    int stmov[LS_MAXV], stnb = 0; /* W645: VT bewegt seit der Vorliste; Ablage dieser Liste */
-    int meas = (g_cfg.loc_rb_smooth_diag & 8) != 0; /* DIAG(W385): sichtbare Lageaenderung je Liste messen */
-    int wlag = (g_cfg.loc_wlag_diag & 1) != 0; /* DIAG(W412) */
-    static unsigned s_dn, s_dl, s_pser;
-    static double s_pdisp[LS_MAXV][3], s_peye[3], s_pstep[LS_MAXV][3], s_pestep[3];
-    static double s_praw[LS_MAXV][3], s_prstep[LS_MAXV][3], s_peyer[3], s_perstep[3]; /* rohe Folge (ohne Versatz) */
-    static int s_pok[LS_MAXV], s_peok, s_psok[LS_MAXV], s_pesok;
-    ID3D11RenderTargetView *wt;
-    LARGE_INTEGER lsq0, lsq1, lsqf; /* W387: Kosten je Liste mit Versatz (F2-Regel) */
-    QueryPerformanceCounter(&lsq0);
-    apply = loc_smooth_get(&pb);
-    if (!apply && wlag) { /* DIAG(W412): auch ohne Versatz Klassen und Kamera messen (Gegenprobe) */
-        if (!loc_smooth_peek(&pb)) { memset(&pb, 0, sizeof pb); pb.own = -1; }
-    } else if (!apply) {
-        const int rbo = (g_cfg.loc_hud_diag & 256) != 0; /* DIAG(W709): Zuordnung auch ohne Versatz (Messbank rbobj) */
-        if (!(diag || meas || rbo) || !loc_smooth_peek(&pb)) { return; }
-        if (!meas && !rbo && ((++s_dl % 200u) != 0u || s_dn >= 12u)) { return; } /* DIAG-Zensus: jede 200. Liste, hoechstens 12 */
-        if (meas && diag && ((++s_dl % 200u) != 0u || s_dn >= 12u)) { diag = 0; }
-    }
-    memset(scnt, 0, sizeof scnt);
-    memset(sraw, 0, sizeof sraw);
-    memset(sdisp, 0, sizeof sdisp);
-    if (!la_cam_of(L, cam, &cnt, &sp) || cnt < 8u) { return; }
-    wt = la_world_rtv(L, &sp);
-    if (!wt) { return; }
-    for (i = 0; i < 16; i++) { VP[i] = cam[i]; }
-    if (!la_m4inv_d(VPi, VP)) { return; }
-    haveye = ls_eye_of(eye, VPi);
-    if (apply && pb.own >= 0 && pb.own < LS_MAXV && pb.v[pb.own].ok && pb.v[pb.own].on && haveye) {
-        double off[4], oc[4], c3[3];
-        for (j = 0; j < 4; j++) { off[j] = pb.v[pb.own].off[j]; }
-        for (j = 0; j < 3; j++) { c3[j] = pb.v[pb.own].p[j]; }
-        ls_cam_off_pivot(off, eye, c3, oc); /* W390: das Auge dreht mit dem VT um dessen Mittelpunkt */
-        ls_cam_xform(K, eye, oc);
-        camon = 1;
-        if (L->cam_ok) { ls_m4_mul(L->cam_vp, K, VP); } /* W618: Welt-Draws unten mit W * K * VP -> Kamera der Liste K * VP */
-    }
-    if (g_cfg.loc_hifps_diag & 2) { /* DIAG(W583): Listen ohne eigene Kamera K zwischen Listen mit K (Grund, Tick der Daten) */
-        static int s_pcam;
-        static unsigned s_pgt, s_gap, s_lists, s_why[6], s_same, s_tl;
-        int why = camon ? 0 : (!apply ? 1 : (pb.own < 0 || pb.own >= LS_MAXV ? 2 : (!pb.v[pb.own].ok ? 3 : (!pb.v[pb.own].on ? 4 : 5))));
-        s_lists++;
-        if (!camon && s_pcam) { s_gap++; s_why[why]++; }
-        if (pb.gtick && pb.gtick == s_pgt) { s_same++; }
-        s_pcam = camon; s_pgt = pb.gtick;
-        if (++s_tl >= 200u) {
-            HLOG_I("LOCHIFPS kamera: Listen=%u K-Luecken=%u (ohne Versatz-Daten %u, kein eigener VT %u, VT nicht ok %u, Versatz 0 %u, "
-                   "kein Auge %u) gleicher Daten-Tick wie Vorliste=%u", s_lists, s_gap, s_why[1], s_why[2], s_why[3], s_why[4], s_why[5], s_same);
-            s_tl = s_lists = s_gap = s_same = 0; memset(s_why, 0, sizeof s_why);
-        }
-    }
-    for (j = 0; j < LS_MAXV; j++) {
-        double p[3], off[4];
-        int k;
-        if (!apply || j == pb.own || !pb.v[j].ok || !pb.v[j].on) { continue; }
-        for (k = 0; k < 3; k++) { p[k] = pb.v[j].p[k]; }
-        for (k = 0; k < 4; k++) { off[k] = pb.v[j].off[k]; }
-        ls_obj_xform(X[j], p, off);
-        objon |= 1 << j;
-        nvt++;
-    }
-    if (g_cfg.loc_hud_predict && apply) { li_hud_data(L, VP, &pb, camon ? K : NULL, X, (unsigned)objon); } /* W394 */
-    if (wlag) { wl_cam_note(VPi, camon ? K : NULL, pb.gtick ? pb.gtick : L->serial); } /* DIAG(W412) */
-    if (camon || objon) { /* W390: Abweichung einer Zielmarkierung (simulierter Stand, Bildpixel bei 640x480) vom gezeichneten VT */
-        double wmax = 0.0, wown = 0.0;
-        for (j = 0; j < LS_MAXV; j++) {
-            double p4[3], q[3], a[4], b[4], c4[4];
-            int k;
-            if (j == pb.own || !pb.v[j].ok) { continue; }
-            for (k = 0; k < 3; k++) { p4[k] = pb.v[j].p[k]; }
-            for (k = 0; k < 4; k++) { a[k] = p4[0] * VP[k] + p4[1] * VP[4 + k] + p4[2] * VP[8 + k] + VP[12 + k]; }
-            if (a[3] < 1e-3 || fabs(a[0] / a[3]) > 1.2 || fabs(a[1] / a[3]) > 1.2) { continue; }
-            if (camon) { /* nur eigene Kamera */
-                ls_xform_pt(q, p4, K);
-                for (k = 0; k < 4; k++) { c4[k] = q[0] * VP[k] + q[1] * VP[4 + k] + q[2] * VP[8 + k] + VP[12 + k]; }
-                if (c4[3] > 1e-3) {
-                    double dx = (c4[0] / c4[3] - a[0] / a[3]) * 320.0, dy = (c4[1] / c4[3] - a[1] / a[3]) * 240.0;
-                    if (sqrt(dx * dx + dy * dy) > wown) { wown = sqrt(dx * dx + dy * dy); }
-                }
-            }
-            if (objon & (1 << j)) { ls_xform_pt(q, p4, X[j]); } else { memcpy(q, p4, sizeof q); }
-            if (camon) { ls_xform_pt(q, q, K); }
-            for (k = 0; k < 4; k++) { b[k] = q[0] * VP[k] + q[1] * VP[4 + k] + q[2] * VP[8 + k] + VP[12 + k]; }
-            if (b[3] > 1e-3) {
-                double dx = (b[0] / b[3] - a[0] / a[3]) * 320.0, dy = (b[1] / b[3] - a[1] / a[3]) * 240.0;
-                if (sqrt(dx * dx + dy * dy) > wmax) { wmax = sqrt(dx * dx + dy * dy); }
-            }
-        }
-        if (camon) { /* gedachte Ziele geradeaus in 30 m und 100 m (unabhaengig davon, ob ein VT im Bild ist) */
-            double q4[4], fw[3], fl, t30 = 0.0, t100 = 0.0;
-            int k, rr;
-            for (k = 0; k < 4; k++) { q4[k] = 0.5 * VPi[8 + k] + VPi[12 + k]; } /* NDC (0, 0, 0.5) zurueck in die Welt */
-            if (fabs(q4[3]) > 1e-9) {
-                for (k = 0; k < 3; k++) { fw[k] = q4[k] / q4[3] - eye[k]; }
-                fl = sqrt(fw[0] * fw[0] + fw[1] * fw[1] + fw[2] * fw[2]);
-                for (rr = 0; rr < 2 && fl > 1e-6; rr++) {
-                    double R = rr ? 100000.0 : 30000.0, p4[3], q[3], a[4], b[4], dx, dy;
-                    for (k = 0; k < 3; k++) { p4[k] = eye[k] + fw[k] / fl * R; }
-                    ls_xform_pt(q, p4, K);
-                    for (k = 0; k < 4; k++) {
-                        a[k] = p4[0] * VP[k] + p4[1] * VP[4 + k] + p4[2] * VP[8 + k] + VP[12 + k];
-                        b[k] = q[0] * VP[k] + q[1] * VP[4 + k] + q[2] * VP[8 + k] + VP[12 + k];
-                    }
-                    if (a[3] < 1e-3 || b[3] < 1e-3) { continue; }
-                    dx = (b[0] / b[3] - a[0] / a[3]) * 320.0;
-                    dy = (b[1] / b[3] - a[1] / a[3]) * 240.0;
-                    if (rr) { t100 = sqrt(dx * dx + dy * dy); } else { t30 = sqrt(dx * dx + dy * dy); }
-                }
-            }
-            loc_smooth_render_mark_virt(t30, t100);
-        }
-        loc_smooth_render_mark(wmax, wown);
-    }
-    L->vt_own = pb.own;
-    L->vt_ok = 0; /* W709: simulierte Lage und Anzeige-Versatz je VT dieser Liste (Messbank rbobj, Wiedergabe) */
-    for (j = 0; j < LS_MAXV; j++) {
-        int k;
-        if (!pb.v[j].ok) { continue; }
-        L->vt_ok |= 1u << j;
-        for (k = 0; k < 3; k++) { L->vt_p[j][k] = pb.v[j].p[k]; }
-        for (k = 0; k < 4; k++) { L->vt_off[j][k] = pb.v[j].on ? pb.v[j].off[k] : 0.0f; }
-    }
-    if (!camon && !objon && !diag && !meas && !wlag && !(g_cfg.loc_hud_diag & 256)) { return; }
-    memset(hist, 0, sizeof hist);
-    r2 = (double)pb.radius * (double)pb.radius;
-    if (pb.gtick + 100u < ls_vp_gt) { memset(ls_vp_n, 0, sizeof ls_vp_n); } /* W709: neue Mission (Tick wieder klein) */
-    ls_vp_gt = pb.gtick;
-    { /* W645: neue Ablage fuer diese Liste; VT bewegt/gedreht seit der Vorliste? */
-        const int nb = ls_st_cur < 0 ? 0 : ls_st_cur ^ 1;
-        ls_st_n[nb] = 0;
-        memset(ls_st_head[nb], 0xFF, sizeof ls_st_head[nb]);
-        for (j = 0; j < LS_MAXV; j++) {
-            ls_st_vt[nb][j].ok = pb.v[j].ok;
-            memcpy(ls_st_vt[nb][j].p, pb.v[j].p, sizeof ls_st_vt[nb][j].p);
-            ls_st_vt[nb][j].yaw = pb.v[j].yaw;
-            stmov[j] = ls_st_cur >= 0 && pb.v[j].ok && ls_st_vt[ls_st_cur][j].ok &&
-                       ls_vt_moved(ls_st_vt[ls_st_cur][j].p, ls_st_vt[ls_st_cur][j].yaw, pb.v[j].p, pb.v[j].yaw);
-        }
-        stnb = nb;
-    }
-    for (i = 0; i < L->nops && i < sp; i++) {
-        ip_op_t *o = &L->ops[i];
-        double W[16], M[16], bd = -1.0;
-        int r, c, best = -1, q;
-        if (o->kind != IP_DRAW || o->rtv != wt || !o->cls) { continue; }
-        for (r = 0; r < 4; r++)
-            for (c = 0; c < 4; c++)
-                W[r * 4 + c] = (double)o->mvp[r * 4] * VPi[c] + (double)o->mvp[r * 4 + 1] * VPi[4 + c] +
-                               (double)o->mvp[r * 4 + 2] * VPi[8 + c] + (double)o->mvp[r * 4 + 3] * VPi[12 + c];
-        if (fabs(W[3]) + fabs(W[7]) + fabs(W[11]) + fabs(W[15] - 1.0) >= ICM_AFFINE_TOL) { /* kein Weltobjekt (Regel wie icm_cam_rel) */
-            static unsigned s_wn;
-            o->wlc = 3;
-            if ((g_cfg.loc_wlag_diag & 2) && s_wn < 24u && (L->serial % 97u) == 0u) { /* DIAG(W412): Matrix nicht-affiner Draws */
-                s_wn++;
-                HLOG_I("LOCWLAG naff: ser=%u i=%u n=%u tex=%u yawoff=%.5f mvp=%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g "
-                       "VP=%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g",
-                       L->serial, i, o->nv, o->has_tex, camon ? pb.v[pb.own].off[3] : 0.0f, o->mvp[0], o->mvp[1], o->mvp[2], o->mvp[3],
-                       o->mvp[4], o->mvp[5], o->mvp[6], o->mvp[7], o->mvp[8], o->mvp[9], o->mvp[10], o->mvp[11], o->mvp[12],
-                       o->mvp[13], o->mvp[14], o->mvp[15], VP[0], VP[1], VP[2], VP[3], VP[4], VP[5], VP[6], VP[7], VP[8], VP[9],
-                       VP[10], VP[11], VP[12], VP[13], VP[14], VP[15]);
-            }
-            if (camon && wl_same_view(o->mvp, VP)) { /* W412: Himmel mit derselben Kamera wie die Welt */
-                double Md[16];
-                for (q = 0; q < 16; q++) { Md[q] = (double)o->mvp[q]; }
-                ls_m4_mul(Md, K, Md);
-                for (q = 0; q < 16; q++) { o->mvp[q] = (float)Md[q]; }
-                for (q = 0; q < 4; q++) { /* Bezugs-NDC wie bei der Aufzeichnung (Zuordnung/Plausibilitaet) */
-                    float cc[4];
-                    ip_clip(o->pref[q], o->mvp, cc);
-                    o->rn[q][2] = cc[3];
-                    o->rn[q][0] = cc[3] > 1e-6f ? cc[0] / cc[3] : 0.0f;
-                    o->rn[q][1] = cc[3] > 1e-6f ? cc[1] / cc[3] : 0.0f;
-                }
-                o->wlc = 6;
-                nsky++;
-            }
-            continue;
-        }
-        nwd++;
-        {
-            float w12[12];
-            ls_st_pack(w12, W);
-            for (j = 0; j < LS_MAXV; j++) {
-                double dx, dy, dz, d2;
-                if (!pb.v[j].ok) { continue; }
-                dx = W[12] - pb.v[j].p[0]; dy = W[13] - pb.v[j].p[1]; dz = W[14] - pb.v[j].p[2];
-                d2 = dx * dx + dy * dy + dz * dz;
-                if (diag) {
-                    double d = sqrt(d2);
-                    hist[j][d < 2000.0 ? 0 : (d < 4000.0 ? 1 : (d < 7000.0 ? 2 : (d < 10000.0 ? 3 : (d < 20000.0 ? 4 : 5))))]++;
-                }
-                if (d2 <= r2 && (best < 0 || d2 < bd)) { best = j; bd = d2; }
-            }
-            if (best >= 0) { /* W645: auch die Geometrie (Bezugs-Vertices in der Welt) muss im VT-Radius liegen - sonst Himmels-
-                              * kuppel um das Auge, Gebaeude/Gelaende mit Ursprung am VT: Welt */
-                for (q = 0; q < 4 && best >= 0; q++) {
-                    double pw[3], d2 = 0.0;
-                    int k;
-                    for (k = 0; k < 3; k++) {
-                        pw[k] = o->pref[q][0] * W[k] + o->pref[q][1] * W[4 + k] + o->pref[q][2] * W[8 + k] + o->pref[q][3] * W[12 + k];
-                        if (fabs(o->pref[q][3]) > 1e-6f) { pw[k] /= o->pref[q][3]; }
-                        d2 += (pw[k] - pb.v[best].p[k]) * (pw[k] - pb.v[best].p[k]);
-                    }
-                    if (d2 > r2) { best = -1; ls_st_geo++; }
-                }
-            }
-            { /* W645: ortsfest (Weltmatrix wie in der Vorliste), waehrend der VT sich bewegt hat bzw. schon frueher so belegt -> Welt */
-                const int st = ls_st_cur >= 0 ? ls_st_find(ls_st_cur, o->sig, o->nv, w12) : 0; /* Ablage der Vorliste */
-                int world = st == 2, learn = 0;
-                if (best >= 0) { /* W709: VT-Teile, die sich schon mit dem VT bewegt haben, bleiben beim VT */
-                    const int known = ls_vp_find(best, o->sig, o->nv);
-                    const int has = !st && ls_st_cur >= 0 && ls_st_has(ls_st_cur, o->sig, o->nv);
-                    world = ls_part_world(st, has, stmov[best], known, &learn);
-                    if (learn) { ls_vp_add(best, o->sig, o->nv); }
-                    if (known && (st == 2 || (st && stmov[best]))) { ls_vp_keep++; }
-                }
-                if (world && best >= 0) { best = -1; ls_st_drop++; }
-                ls_st_add(stnb, o->sig, o->nv, w12, world);
-            }
-        }
-        o->eye = 0;
-        o->vt1 = (unsigned char)(best >= 0 ? best + 1 : 0); /* W709 */
-        if (best >= 0 && best == pb.own) { /* bewegt sich mit der Kamera */
-            o->wlc = 2; /* W412 */
-            if (camon) { o->eye = 1; ls_st_eye++; } /* W645: ohne K im Augen-Rahmen gezeichnet -> Kamera-Modell im Kameraraum */
-            static unsigned s_own_ln;
-            if ((g_cfg.loc_rb_smooth_diag & 16) && camon && s_own_ln < 600u && (g_cfg.pf_ring <= 0 || sb_pf_active())) { /* DIAG(W410) */
-                s_own_ln++;
-                HLOG_I("LOCSMOOTH own: ser=%u i=%u n=%u tex=%u topo=%u d=%.0f W=%.0f,%.0f,%.0f ndc0=%.2f,%.2f w=%.1f ndc3=%.2f,%.2f w=%.1f",
-                       L->serial, i, o->nv, o->has_tex, o->topo, sqrt(bd), W[12], W[13], W[14], o->rn[0][0], o->rn[0][1],
-                       o->rn[0][2], o->rn[3][0], o->rn[3][1], o->rn[3][2]);
-            }
-            nown++;
-            continue;
-        }
-        memcpy(M, W, sizeof M);
-        if (best >= 0 && (objon & (1 << best))) { ls_m4_mul(M, M, X[best]); nobj++; }
-        if (camon) { ls_m4_mul(M, M, K); ncam++; }
-        if (meas && best >= 0 && (!scnt[best] || bd < sbd[best])) { /* Anker: roh W, angezeigt W * X * K (wie gesehen) */
-            for (q = 0; q < 3; q++) { sraw[best][q] = W[12 + q]; sdisp[best][q] = M[12 + q]; }
-            sbd[best] = bd;
-            scnt[best] = 1;
-        }
-        o->wlc = camon ? 1 : ((best >= 0 && (objon & (1 << best))) ? 4 : 5); /* W412 */
-        if (!(best >= 0 && (objon & (1 << best))) && !camon) { continue; }
-        ls_m4_mul(M, M, VP);
-        for (q = 0; q < 16; q++) { o->mvp[q] = (float)M[q]; }
-        for (q = 0; q < 4; q++) { /* Bezugs-NDC wie bei der Aufzeichnung (Zuordnung/Plausibilitaet) */
-            float cc[4];
-            ip_clip(o->pref[q], o->mvp, cc);
-            o->rn[q][2] = cc[3];
-            o->rn[q][0] = cc[3] > 1e-6f ? cc[0] / cc[3] : 0.0f;
-            o->rn[q][1] = cc[3] > 1e-6f ? cc[1] / cc[3] : 0.0f;
-        }
-    }
-    ls_st_cur = stnb; /* W645 */
-    if (++ls_st_lists >= 1200u) {
-        unsigned vpn = 0;
-        for (j = 0; j < LS_MAXV; j++) { vpn += ls_vp_n[j]; }
-        HLOG_I("LOCSMOOTH ortsfest: listen=%u vt-zuordnung_verworfen/liste ortsfest=%.2f geometrie=%.2f augen-rahmen/liste=%.1f (W645) "
-               "vt-teile_ruhend_behalten/liste=%.2f bekannte_vt-teile=%u (W709)",
-               ls_st_lists, (double)ls_st_drop / ls_st_lists, (double)ls_st_geo / ls_st_lists, (double)ls_st_eye / ls_st_lists,
-               (double)ls_vp_keep / ls_st_lists, vpn);
-        ls_st_lists = ls_st_drop = ls_st_eye = ls_st_geo = ls_vp_keep = 0;
-    }
-    if (apply) {
-        loc_smooth_render_note(nobj, ncam, nown, nvt);
-        QueryPerformanceCounter(&lsq1); /* W387 */
-        QueryPerformanceFrequency(&lsqf);
-        loc_smooth_render_cost((double)(lsq1.QuadPart - lsq0.QuadPart) * 1e6 / (double)lsqf.QuadPart);
-    }
-    if (meas) { /* DIAG(W385): Schritt gegen die zuletzt gezeigte Liste (Mittel der Draws je VT bzw. Auge) */
-        int cont = s_pser && L->serial == s_pser + 1u;
-        for (j = 0; j < LS_MAXV; j++) { /* Ruck (zweite Differenz) des Anker-Draws: roh gegen die zuletzt gezeigte Lage */
-            double sr[3], sd[3], a = 0.0, b = 0.0;
-            int q;
-            if (j == pb.own || !scnt[j]) { s_pok[j] = 0; s_psok[j] = 0; continue; }
-            if (cont && s_pok[j]) {
-                for (q = 0; q < 3; q++) { sr[q] = sraw[j][q] - s_praw[j][q]; sd[q] = sdisp[j][q] - s_pdisp[j][q]; }
-                if (s_psok[j]) {
-                    for (q = 0; q < 3; q++) {
-                        a += (sr[q] - s_prstep[j][q]) * (sr[q] - s_prstep[j][q]);
-                        b += (sd[q] - s_pstep[j][q]) * (sd[q] - s_pstep[j][q]);
-                    }
-                    loc_smooth_render_step(0, sqrt(a), sqrt(b), pb.v[j].on);
-                }
-                memcpy(s_pstep[j], sd, sizeof sd);
-                memcpy(s_prstep[j], sr, sizeof sr);
-                s_psok[j] = 1;
-            } else {
-                s_psok[j] = 0;
-            }
-            memcpy(s_pdisp[j], sdisp[j], sizeof s_pdisp[j]);
-            memcpy(s_praw[j], sraw[j], sizeof s_praw[j]);
-            s_pok[j] = 1;
-        }
-        if (haveye && pb.own >= 0 && pb.own < LS_MAXV) {
-            double ed[3], a = 0.0, b = 0.0;
-            int q;
-            for (q = 0; q < 3; q++) ed[q] = eye[q] + (camon ? pb.v[pb.own].off[q] : 0.0); /* Kamera sieht von e + E */
-            if (cont && s_peok) {
-                double sr[3], sd[3];
-                for (q = 0; q < 3; q++) { sr[q] = eye[q] - s_peyer[q]; sd[q] = ed[q] - s_peye[q]; }
-                if (s_pesok) {
-                    for (q = 0; q < 3; q++) {
-                        a += (sr[q] - s_perstep[q]) * (sr[q] - s_perstep[q]);
-                        b += (sd[q] - s_pestep[q]) * (sd[q] - s_pestep[q]);
-                    }
-                    loc_smooth_render_step(1, sqrt(a), sqrt(b), camon);
-                }
-                memcpy(s_pestep, sd, sizeof sd);
-                memcpy(s_perstep, sr, sizeof sr);
-                s_pesok = 1;
-            } else {
-                s_pesok = 0;
-            }
-            memcpy(s_peye, ed, sizeof ed);
-            memcpy(s_peyer, eye, sizeof s_peyer);
-            s_peok = 1;
-        }
-        s_pser = L->serial;
-    }
-    if (diag && s_dn < 12u) { /* DIAG(W385): Abstand Weltursprung der Draws -> VT (Eichung Radius), keine Eingaben */
-        static FILE *fz;
-        if (!fz) { fz = (FILE *)loc_aim_diag_file("locsmooth_census.txt"); }
-        if (fz) {
-            s_dn++;
-            fprintf(fz, "LIST serial=%u gtick=%u own=%d radius=%.0f welt=%u apply=%d obj=%u cam=%u eigen=%u\n", L->serial,
-                    pb.gtick, pb.own, pb.radius, nwd, apply, nobj, ncam, nown);
-            for (j = 0; j < LS_MAXV; j++) {
-                if (!pb.v[j].ok) { continue; }
-                fprintf(fz, "  VT%d p=%.1f,%.1f,%.1f gier=%.3f off=%.2f,%.2f,%.2f,%.4f  Draws <2000/4000/7000/10000/20000/sonst=%u/%u/%u/%u/%u/%u\n",
-                        j, pb.v[j].p[0], pb.v[j].p[1], pb.v[j].p[2], pb.v[j].yaw, pb.v[j].off[0], pb.v[j].off[1],
-                        pb.v[j].off[2], pb.v[j].off[3], hist[j][0], hist[j][1], hist[j][2], hist[j][3], hist[j][4], hist[j][5]);
-            }
-            fflush(fz);
-        }
-    }
-}
-
 /* W376 LOC-LOCAL-AIM: am Swap Vorhersage-Delta und Weltkamera an die Liste haengen, Welt-Draws markieren (Backbuffer,
  * 3D, vor der ersten BB-Kopie, mvp * Kamera^-1 affin = Objekt in der Welt; Cockpit/HUD liegen hinter der Kopie bzw.
  * haben eine eigene Projektion). */
@@ -834,7 +270,7 @@ static void li_aim_reticle_w444(ip_list_t *L, const ip_list_t *A, unsigned sp, I
         if (!why[k]) { if (c[k].seed) { InterlockedIncrement(&lrm_st_fremd); } continue; }
         o = &L->ops[cop[k]];
         o->law = 2;
-        if (g_cfg.loc_ret_fix && !(o->flag && A && o->match >= 0 && (unsigned)o->match < A->nops)) {
+        if (!(o->flag && A && o->match >= 0 && (unsigned)o->match < A->nops)) {
             o->law = LA_LAW_RETX; /* W439: im Zwischenbild exakt aus Tick N -> Verschiebung gegen die Mitte von B */
             InterlockedIncrement(&lr_retx);
         }
@@ -857,45 +293,13 @@ static void li_aim_reticle_w444(ip_list_t *L, const ip_list_t *A, unsigned sp, I
 
 void li_aim_reticle(ip_list_t *L, const ip_list_t *A)
 {
-    unsigned sp = 0, i, n = 0;
+    unsigned sp = 0;
     ID3D11RenderTargetView *wt = la_world_rtv(L, &sp);
     int moved = A && A->la_ok && (fabs(L->la_rc[0] - A->la_rc[0]) + fabs(L->la_rc[1] - A->la_rc[1]) > 0.01);
     L->la_ret = 0;
     L->la_nret = L->la_rjmv = 0;
     if (!wt || !sp) { return; }
-    if (g_cfg.loc_ret_mark) { li_aim_reticle_w444(L, A, sp, wt, moved); return; } /* W444 LOC-RETICLE-MARK */
-    for (i = sp + 1u; i < L->nops; i++) {
-        ip_op_t *o = &L->ops[i];
-        if (o->kind != IP_DRAW || o->cls || o->has_tex || o->nv > 64u || o->rtv != wt) { continue; }
-        if (fabs(o->rn[0][0] - L->la_rc[0]) > 0.16f || fabs(o->rn[0][1] - L->la_rc[1]) > 0.12f) {
-            /* W394 (nur mit loc_view_perframe): Partner eines Fadenkreuz-Draws der Vorliste bleibt Fadenkreuz (weitere Box),
-             * sonst faellt das Fadenkreuz fuer einen Tick auf den simulierten Stand zurueck (Sprung, Lauf C4) */
-            if (!g_cfg.loc_view_perframe || !A || !A->la_ret || o->match < 0 || (unsigned)o->match >= A->nops ||
-                !LA_IS_RET(A->ops[o->match].law) || fabs(o->rn[0][0] - L->la_rc[0]) > 0.35f || fabs(o->rn[0][1] - L->la_rc[1]) > 0.3f) {
-                continue;
-            }
-        }
-        if (moved && o->match >= 0 && (unsigned)o->match < A->nops) {
-            /* W439: Beim schnellen Zielen/Drehen weicht die Formel-Mitte vom gezeichneten Fadenkreuz ab; diese Pruefung
-             * verwirft dann Teile (Messung V10: 145 Listen mit 1 statt 7 Draws). Mit loc_ret_mark (W444) ist sie nur noch
-             * eine von drei Regeln (li_aim_reticle_w444, loc_ret_mark.h). */
-            const ip_op_t *a = &A->ops[o->match];
-            float ex = (o->rn[0][0] - a->rn[0][0]) - (L->la_rc[0] - A->la_rc[0]);
-            float ey = (o->rn[0][1] - a->rn[0][1]) - (L->la_rc[1] - A->la_rc[1]);
-            if (fabs(ex) > 0.01f || fabs(ey) > 0.01f) { L->la_rjmv++; continue; }
-        }
-        o->law = 2;
-        if (g_cfg.loc_ret_fix && !(o->flag && A && o->match >= 0 && (unsigned)o->match < A->nops)) {
-            o->law = LA_LAW_RETX; /* W439: im Zwischenbild exakt aus Tick N -> Verschiebung gegen die Mitte von B */
-            InterlockedIncrement(&lr_retx);
-        }
-        n++;
-    }
-    L->la_ret = n > 0u;
-    L->la_nret = n;
-    InterlockedExchangeAdd(&li_la_rets, (LONG)n);
-    InterlockedExchangeAdd(&lr_rjmv, (LONG)L->la_rjmv);
-    if ((g_cfg.loc_ret_diag & 4) && (g_cfg.loc_replay_tick[0] || g_cfg.loc_steps[0])) { li_ret_cand_dump(L, A, sp, wt); }
+    li_aim_reticle_w444(L, A, sp, wt, moved); /* W444 LOC-RETICLE-MARK */
 }
 long long isw_q[ISW_N], isw_last;
 static unsigned isw_nc, isw_ns;
@@ -924,7 +328,7 @@ void isw_log(double secs)
     isw_nc = isw_ns = 0; isw_mx = 0.0; memset(isw_sum, 0, sizeof isw_sum); memset(isw_mxp, 0, sizeof isw_mxp);
 }
 
-/* DIAG(W394) loc_hud_diag Bit 1: HUD-Zensus, solange ein anderer VT im Bild ist (vor li_smooth_apply: simulierte Kamera).
+/* DIAG(W394) loc_hud_diag Bit 1: HUD-Zensus, solange ein anderer VT im Bild ist (simulierte Kamera).
  * Je Liste die VT-Lagen in NDC und alle Draws nach der ersten Kopie des Weltziels bzw. in anderen Zielen (2D/HUD) mit
  * ihren 4 Bezugs-Vertices; jede 4. Ausgabe mit Bild beim naechsten Present. Nur Spielzustand, keine Eingaben. */
 void li_hud_census(const ip_list_t *L)
@@ -962,9 +366,8 @@ void li_hud_census(const ip_list_t *L)
         int k;
         if (!pb.v[j].ok) { continue; }
         for (k = 0; k < 4; k++) { a[k] = pb.v[j].p[0] * VP[k] + pb.v[j].p[1] * VP[4 + k] + pb.v[j].p[2] * VP[8 + k] + VP[12 + k]; }
-        fprintf(fz, "  VT%d p=%.0f,%.0f,%.0f gier=%.4f ndc=%.4f,%.4f w=%.1f off=%.1f,%.1f,%.1f,%.4f on=%d\n", j, pb.v[j].p[0],
-                pb.v[j].p[1], pb.v[j].p[2], pb.v[j].yaw, a[3] > 1e-6 ? a[0] / a[3] : 9.0, a[3] > 1e-6 ? a[1] / a[3] : 9.0, a[3],
-                pb.v[j].off[0], pb.v[j].off[1], pb.v[j].off[2], pb.v[j].off[3], pb.v[j].on);
+        fprintf(fz, "  VT%d p=%.0f,%.0f,%.0f gier=%.4f ndc=%.4f,%.4f w=%.1f\n", j, pb.v[j].p[0], pb.v[j].p[1], pb.v[j].p[2],
+                pb.v[j].yaw, a[3] > 1e-6 ? a[0] / a[3] : 9.0, a[3] > 1e-6 ? a[1] / a[3] : 9.0, a[3]);
     }
     for (i = 0; i < L->nops; i++) {
         const ip_op_t *o = &L->ops[i];

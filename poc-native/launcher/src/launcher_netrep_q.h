@@ -43,8 +43,6 @@ int lnrq_flush(const char *dir_u8, const char *ver, int comm, lnrq_send_fn send,
 void lnrq_forget(const char *dir_u8);
 /* Liegt etwas (Ablage, Warteschlange, Datensatz oder Laufmarke)? 1 = ja (Marke eines laufenden Spiels zaehlt mit) */
 int lnrq_pending(const char *dir_u8);
-/* Selbsttest: Client-Erkennung ersetzen (-1 = echt, 0 = keiner, 1 = laeuft) */
-void lnrq_test_running(int v);
 
 /* W768 PERF-REPORT: Leistungsberichte (eigene Zustimmung, eigene Dateien perf_report_q.txt / perf_report_send.txt,
  * sb_perfrep_core.h). Gleiche Regeln wie oben: Uebernahme nur ohne laufenden Client (Warteschlange -> Ablage, hoechstens

@@ -469,6 +469,28 @@ int locnet_is_camp(SOCKET s)
     return 0;
 }
 
+/* W897 2c DIAG: Ausstattungsrahmen 0x0E/0x30 (Rahmen+4 = Pilot+0x2A4, LOC_RE1 §6.6): VT (L+2), Pattern (L+4) und FNV-1a
+ * des Farbblocks des Einsatz-Patterns (L+0x20, 0x84 B = 11 Teile x H/L/S). Nur Werte und Pruefsumme, je Richtung/VT/
+ * Pattern/Pruefsumme einmal; body = Rahmen+2 */
+static void ln_col_note(locnet *n, int out, int typ, const uint8_t *body)
+{
+    static volatile LONG seen[32];
+    static volatile LONG cnt;
+    const uint8_t *L = body + 2;
+    uint32_t h = 2166136261u;
+    LONG key;
+    int i;
+    for (i = 0; i < 0x84; i++) h = (h ^ L[0x20 + i]) * 16777619u;
+    key = (LONG)((h & 0x00FFFFFFu) ^ ((uint32_t)out << 31) ^ ((uint32_t)L[2] << 24) ^ ((uint32_t)L[4] << 28));
+    for (i = 0; i < cnt && i < 32; i++)
+        if (seen[i] == key) return;
+    i = InterlockedIncrement(&cnt) - 1;
+    if (i >= 32) return;
+    seen[i] = key;
+    ln_logf(n, "LOCCOLNET: %s Typ 0x%X VT %u Pattern %u Farbblock FNV %08X (nur Pruefsumme)", out ? "gesendet" : "empfangen", typ,
+            (unsigned)(L[2] | (L[3] << 8)), (unsigned)(L[4] | (L[5] << 8)), h);
+}
+
 static void ln_seen(locnet *n, SOCKET s, int out, const char *buf, int len)
 {
     struct sockaddr_in me;
@@ -523,6 +545,8 @@ static void ln_seen(locnet *n, SOCKET s, int out, const char *buf, int len)
         }
         fl = ln_tcp_frame_len(typ);
         ln_seen_one(n, out, typ, fl ? fl : len - pos + 2, sock_type, ntohs(me.sin_port));
+        if (n->col_diag && (typ == 0x0E || typ == 0x30) && pos + (fl - 2) <= len) /* W897 2c: ganzer Rahmen im Puffer */
+            ln_col_note(n, out, typ, (const uint8_t *)buf + pos);
         if (!fl) { /* unbekannter Typ: Rest dieses Puffers ueberspringen, naechster beginnt neu (wie vor W324) */
             w->rem = 0;
             break;

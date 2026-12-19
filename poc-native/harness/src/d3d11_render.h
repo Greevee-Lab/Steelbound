@@ -33,8 +33,6 @@ typedef struct {
 } sb_eye;
 
 void sb_render_init(void);   /* Fenster + D3D11-Device + Swapchain (einmalig) */
-void sb_render_shutdown(void);
-int sb_render_is_open(void); /* 0 nach Fenster-Schliessen */
 
 /* Spiel-Meldungen (werden von den D3D-Hooks gerufen): */
 void sb_render_on_create_device(unsigned want_w, unsigned want_h);
@@ -96,17 +94,13 @@ int sb_rtt_lookup(unsigned xptr, struct ID3D11ShaderResourceView **srv,
 void sb_rtt_release_surf(unsigned surf); /* Notiz bei Release rc=0 loeschen */
 void sb_rtt_cpu_lock(unsigned xptr); /* W310: CPU-Schreib-Lock -> nicht lebende RT-Eintraege mit gleicher Datenadresse veraltet */
 void sb_rtt_release_data(unsigned res); /* W124: freigegebene Textur -> RT-Eintraege mit gleicher Datenadresse veraltet */
-const sb_eye *sb_render_eye(int idx); /* idx 0..1, mono: nur 0 gueltig */
-unsigned sb_render_backbuffer_w(void);
 /* JPG schreiben (WIC); bgr = 24-bit BGR top-down. 1 = ok. */
 int sb_render_write_jpg(const char *path, const unsigned char *bgr,
                         unsigned w, unsigned h);
-unsigned sb_render_backbuffer_h(void);
 
 /* FPS-INTERP (W69, render_interp.c): Zwischenbilder in der VBlank-Warte-
  * schleife zeigen (Spiel-Thread). Nur bei [render] interp_fps>0 aktiv. */
 int sb_interp_pending(void);          /* 1 = Bilder des laufenden Ticks offen */
-int sb_interp_rb_pause(int on);       /* W330 LOC-ROLLBACK-R1: Present-Takt ruhen lassen (nur LoC), 1 = ruhig */
 void sb_interp_idle(unsigned max_ms); /* faelliges Bild zeigen oder schlafen (<= max_ms) */
 void sb_interp_field(unsigned counter); /* Feld-Poll: Wechsel merken (Anker), faelliges Bild zeigen */
 

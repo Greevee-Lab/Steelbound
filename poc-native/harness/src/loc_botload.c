@@ -181,13 +181,6 @@ static int rule_weight(const lbl_rule *r, const uint8_t w[6])
     return sum;
 }
 
-int lbl_rule_nfixed(const lbl_rule *r)
-{
-    int s, n = 0;
-    for (s = 0; r && s < 6; s++) n += r->fixed[s] != N;
-    return n;
-}
-
 int lbl_rule_check(const lbl_rule *r, const uint8_t w[6], char *why, int cap)
 {
     char dummy[4];

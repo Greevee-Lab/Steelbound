@@ -11,11 +11,33 @@
   address `0x10000`). Current Proton and GE-Proton builds are fine.
 - **Direct3D 11** through **DXVK** (Vulkan). Proton and GE-Proton bring DXVK. Plain Wine without DXVK uses wined3d
   (OpenGL); both games run with it too, but slower.
+- **Wine 9.0 or newer** (or a current Proton / GE-Proton) – or an older Wine with Microsoft's shader compiler
+  installed, see the next point.
 - The shader compiler **`d3dcompiler_47.dll`**. Steelbound compiles its shaders at start. Wine/Proton ship their own
   `d3dcompiler_47`; if the start report says the step `shader` failed, install the native one into the prefix (for
   plain Wine: `winetricks d3dcompiler_47`). With the older built-in compiler of Wine 9 a few Line of Contact vertex
   programs fall back to a slower path automatically (log line `SHADE-PERF: … Roh-Variante nicht uebersetzbar`); the
   game still runs.
+
+### Wine 7 and Wine 8: built-in shader compiler too old
+
+The built-in `d3dcompiler_47` of **Wine 7.0** cannot compile Direct3D 11 shaders at all (it answers
+`0x80004001`, "not implemented"); the one of **Wine 8.0** compiles simple shaders but not Steelbound's (no `?:`
+operator, no `[unroll]`/`[branch]` attributes; `0x80004005`). With either one the game stops at the step `shader`
+a few seconds after launch – **with or without DXVK**: DXVK replaces Direct3D, not the shader compiler. This affects
+both games. Older Wine versions are not better (not tested separately); some distributions still ship them (for
+example Debian 12 with Wine 8.0, Ubuntu 22.04 with Wine 6.0).
+
+The launcher checks the compiler of its prefix before the start (only under Wine/Proton). If it is too old, it says so
+and names the fix instead of letting the game stop; *Start anyway* is still possible. From a terminal,
+`wine Steelbound.exe --shader-check` prints one line, for example
+`SHADER-CHECK wine=7.0 compiler=compile failed hr=0x80004001 start=stops-at-shader …` (exit code 1) or `… start=ok`.
+
+What helps, one of:
+
+- **Wine 9.0 or newer**, or a current Proton / GE-Proton (Steam, umu, Lutris, Heroic, Bottles);
+- **`winetricks d3dcompiler_47`** in the prefix you use (installs Microsoft's compiler; tested with Wine 7.0 + DXVK
+  1.10.3: Line of Contact reaches its menu).
 - Your own game image (`.iso`/`.xiso` or an extracted folder), as on Windows.
 
 ## With Steam (as a non-Steam game)
@@ -29,6 +51,36 @@
 4. Start it. The launcher opens; pick your game image and press *Launch game*.
 
 Steam Deck: the same steps in Desktop Mode, then play in Game Mode. The window runs fullscreen through gamescope.
+
+## Steam Deck
+
+**Use Steam, not a double-click.** SteamOS has no Wine of its own. When you double-click `Steelbound.exe` in Desktop
+Mode, the file manager hands it to whatever app you installed for `.exe` files – usually a Flatpak app such as
+**Bottles** or **Wine from Flathub**. Flatpak apps run in a sandbox: unless they have access to the folder, they get
+only the one file you clicked (through the *document portal*, a path like `/run/user/1000/doc/…`), or a copy of it.
+Steelbound then sees neither its language file `lang/en.lang` nor the game client `sb_ldr.exe` next to it – the
+launcher cannot show its texts and cannot start the game. Changing file permissions does not help; the files are
+simply not visible inside the sandbox.
+
+From version 0.10 the launcher recognises this and says so at the start (*“Steelbound cannot find its own files next
+to Steelbound.exe”*) with the steps below, instead of opening a window that cannot start anything. Under plain Wine or
+a Flatpak app it also adds the Steam advice when the game cannot be started or stops before its menu.
+
+What works on the Steam Deck:
+
+1. Desktop Mode → unpack the whole Steelbound release folder, for example to `~/Games/Steelbound`
+   (internal storage or SD card – not inside a Wine/Bottles prefix).
+2. Steam (desktop window) → *Games* → *Add a Non-Steam Game to My Library…* → *Browse…* → pick `Steelbound.exe`
+   in that folder (set the file type filter to *All Files* if the `.exe` is not listed).
+3. Right-click the new entry → *Properties…* → *Compatibility* → *Force the use of a specific Steam Play
+   compatibility tool* → a current *Proton* (or *Proton Experimental*, or *GE-Proton* from ProtonUp-Qt).
+4. Start it from Steam once in Desktop Mode (the launcher opens; pick your game image, *Launch game*), then play in
+   Game Mode. Steam's *Stop* ends the launcher and the game together.
+
+If you prefer Bottles: give it access to the whole Steelbound folder first (Flatseal → Bottles → *Filesystem* → add the
+folder, or `flatpak override --user --filesystem=~/Games/Steelbound com.usebottles.bottles`), then
+create the program entry from inside Bottles (*Run Executable…*), not by double-click. Use a current runner
+(Wine 9.0 or newer, see above) with DXVK.
 
 ## Without Steam
 
@@ -72,6 +124,11 @@ required”*). Then use a newer Wine, an older DXVK, or leave DXVK out: without 
 |---|---|---|
 | umu-launcher 1.4 + GE-Proton 11 (DXVK) | menu, mission 1 played for several minutes | menu, System Link match (solo) played for several minutes |
 | Wine 9.0 (Ubuntu 24.04 package, wined3d) | menu, mission 1 played for several minutes | menu, System Link match (solo) played for several minutes |
+| Wine 8.0 + DXVK 1.10.3 | – | stops at `shader` (built-in compiler too old); launcher warns before the start |
+| Wine 7.0 + DXVK 1.10.3, also without DXVK | – | stops at `shader` (built-in compiler cannot compile Direct3D 11 shaders); launcher warns before the start |
+| Wine 7.0 + DXVK 1.10.3 + Microsoft `d3dcompiler_47` (as `winetricks d3dcompiler_47`) | – | menu |
+| Wine 9.0, game started by the launcher (*Launch game*), launcher started from the home folder like a double-click | menu | – |
+| Wine 9.0, only `Steelbound.exe` visible (as in a Flatpak document portal) | launcher explains and names the Steam steps (before 0.10: window full of text keys, no start) | same |
 
 These tests ran with a **software** graphics driver (Mesa llvmpipe/lavapipe) and without a sound device. They show
 that both games start, reach their menus, load missions and keep running; they say nothing about speed. Still to be
@@ -112,7 +169,7 @@ The milestone chain is the same on Windows and Linux, so a failing start can be 
 | `loader` | game engine loaded at `0x10000` | 32-bit support missing, address space taken (exit codes 11–15) |
 | `config` | configuration read | – |
 | `d3d11` | window and Direct3D 11 device | no Vulkan driver, DXVK missing, feature level below 10.0 |
-| `shader` | `d3dcompiler_47` loads and compiles a test shader | built-in `d3dcompiler_47` too old or replaced by a DLL override |
+| `shader` | `d3dcompiler_47` loads and compiles test shaders with the language features the game uses | built-in `d3dcompiler_47` too old (Wine 7/8, see above) or replaced by a DLL override |
 | `image` | game image opened, version checked | unsupported image (also on Windows) |
 | `memory` | game mapped, address ranges reserved | address space below 256 MB or above 2 GB occupied |
 | `audio` | sound output | no PulseAudio/PipeWire device (the game continues silently: `warn`) |

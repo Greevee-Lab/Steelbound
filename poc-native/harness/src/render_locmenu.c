@@ -5,7 +5,7 @@
  * Wiederholbilder: W320 hatte gemessen, dass frei laufende Wiederhol-Presents (120/s) den Swap des Spiels um
  * 0-25 ms verschoben (GPU-Warteschlange voll, Present blockiert unter ctx_lock).
  *
- * loc_menu_hz=1: In LoC-Menues (Lockstep aus, [0x306830] == 0; Mission/Einsatzkarte bleiben unberuehrt) zeigt
+ * W377: In LoC-Menues (Lockstep aus, [0x306830] == 0; Mission/Einsatzkarte bleiben unberuehrt) zeigt
  * der Takt-Thread das letzte Spielbild erneut (sb_render_present_hold: nur Present des unveraenderten
  * Swapchain-BB, wie SB-Menues W138), mit der Bildrate interp_fps, gedeckelt durch fps_limit ("Menu frame
  * limit"). Spieltakt, Menuelogik und Bildinhalt bleiben unveraendert (kein Zwischenbild, keine Extrapolation).
@@ -110,7 +110,7 @@ static int lm_gpu_idle(void)
 
 static int lm_active(void)
 {
-    return g_sba_loc && g_cfg.loc_menu_hz > 0;
+    return g_sba_loc;
 }
 
 /* Spiel-Present (d3d11_render.c, nach Present, unter ctx_lock wenn der Takt-Thread laeuft). */

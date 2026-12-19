@@ -43,7 +43,7 @@ typedef struct loctun_cfg {
     char role[8];         /* "auto" (beitreten, sonst anlegen), "host", "join" */
     char relays[256];     /* zusaetzliche Relays "name=host:port,..." (der Treffpunkt nennt seine selbst) */
     char status_path[260];/* Statusdatei fuer den Launcher (leer = keine) */
-    char auth[100];       /* W328: Konto "account:exp:G-hex64" (leer = aus Umgebung SB_LOC_AUTH lesen, dann Gast) */
+    char auth[180];       /* W328: Konto "account:exp:G-hex64[:PC-Hash-hex64]" (W826; leer = aus Umgebung SB_LOC_AUTH, dann Gast) */
     char code[16];        /* W334: Raumcode zum Beitreten (leer = eigene Lobby mit Raumcode anlegen, SECURITY.md §3.5) */
     char spki[65];        /* W334: Pin (SPKI-SHA-256, hex64) fuer einen anderen Treffpunkt als SB_STEELNET_HOST (§3.6) */
     char netcut_file[260];/* W366 TEST: solange diese Datei existiert, gehen alle UDP-Pakete verloren (Netz kurz weg) */
@@ -52,6 +52,8 @@ typedef struct loctun_cfg {
                            * dem Treffpunkt folgen (Standard 1) */
     int open_hold_ms;     /* W409: OPEN eines Mitspielers halten, solange das eigene Spiel TCP 1000 nicht annimmt (wie das
                            * Original, das einen abgelehnten connect wiederholt), 0 = sofort S_FIN (Standard 3000) */
+    int open_hold_start_ms; /* W869: Obergrenze des Haltens, solange das eigene Spiel nachweislich noch startet (lauscht nicht,
+                           * Spielschleife lebt, Lobby-Zustand im Startablauf); <= open_hold_ms = aus (Standard 10000, max 10000) */
     int test_refuse_ms;   /* W409 TEST: eigenes Spiel gilt die ersten N ms nach jedem OPEN als "lauscht nicht" */
     int ver_check;        /* W420 TEST: Versionspruefung im HELLO auch ohne Treffpunkt (Standard 0: nur steelnet) */
     char ver_test[16];    /* W420 TEST: eigene Version statt SB_NET_VERSION ("-" = HELLO ohne Versionsfeld wie aeltere Clients) */
@@ -66,6 +68,8 @@ typedef struct loctun_cfg {
     char lan_room[17];    /* Raumname (leer = "LAN"), nur druckbares ASCII */
     char lan_pass[64];    /* Raumpasswort (leer = aus Umgebung SB_LAN_PASS, sonst ohne); wird nach dem Ableiten geloescht */
     char lan_targets[128];/* TEST/Notweg: zusaetzliche Unicast-Ziele "ip:port,..." (nur privat); nur Loopback = kein Broadcast */
+    int lan_test;         /* W831: Testlauf (SB_NO_USERCFG) - LAN ohne Ziele nur Loopback, kein Broadcast (llan_loopback_only) */
+    int lan_solo;         /* W834: Solo-Session (loc_solo_start offline) - LAN ohne Ziele nur Loopback wie lan_test */
     int live;             /* W482 LIVE-MATCH: Xbox-Live-Modus (loc_live=1, nur mit Treffpunkt): keine Lobby beim Start;
                            * Sessions ueber loctun_live_send, Beitritt zu gefundenen Hosts per live_join */
     char route_sim[256];  /* W395 TEST: je Weg eigene Verzoegerung/Ausfall, "name:SPEC/name:SPEC" mit name = direct oder
@@ -76,8 +80,6 @@ typedef struct loctun_cfg {
     int perf_report;      /* W768 PERF-REPORT: 1 = Zustimmung - Leistungsberichte des vorigen Laufs (perf_report_q.txt in
                            * netrep_dir) beim Anmelden senden (nur im Menue, nie in Lobby/Mission); 0 = nie */
     unsigned gpu_vendor;  /* PCI-Hersteller-ID der GPU (nur die ID, 0 = unbekannt) */
-    /* W500 LOBBY-RESUME: Abriss der Treffpunkt-Verbindung -> Sitzung fortsetzen statt alle Mitspieler zu trennen */
-    int resume;           /* 1 = fortsetzen (Standard), 0 = altes Verhalten (sauberer Neuaufbau; Gegenprobe) */
     int cut_s;            /* TEST: Steuerverbindung N s nach jedem (Wieder-)Aufbau abreissen (0 = aus) */
     int cut_mode;         /* TEST: 0 = harter Reset (RST, Dienst merkt es), 1 = still liegenlassen (Dienst merkt nichts) */
     /* W521 NETPATHS (#119): direkter Weg oefter - IPv6-Kandidaten zuerst, Rueck-Stanzen an die gesehene Adresse,
@@ -92,6 +94,9 @@ typedef struct loctun_cfg {
     int punch_delay_ms;   /* TEST: Durchstich erst N ms nach dem peer_info beginnen (spaet ankommendes peer_info) */
     int map_skew;         /* TEST NAT-Nachbildung (W751): wir selbst hinter symmetrischem NAT - die von Relay i gemeldete
                            * Zuordnung (PONG2) bekommt i * map_skew Port-Versatz, 0 = aus. Nur Selbsttest. */
+    int nat_rebind_ms;    /* TEST NAT-Nachbildung (W856): N ms nach dem ersten BIND_ACK wechselt unsere NAT-Zuordnung (neuer
+                           * UDP-Socket, der alte wird nur noch geleert = abgelaufene Zuordnung des Routers), 0 = aus */
+    int bind_legacy;      /* TEST/Gegenprobe (W856): Bindung wie vor W856 (nach dem ersten BIND_ACK nur KEEPALIVE2 alle 25 s) */
     int pair_info;        /* W788 NET-PANEL-PILOTS: 1 = eigene Verbindungen den Mitspielern alle 2 s mitteilen und deren
                            * Meldungen annehmen (T_LINKS, nur Anzeige im F3-Panel; Standard 1), 0 = aus (Gegenprobe) */
 } loctun_cfg;
@@ -130,14 +135,12 @@ int loctun_pending(loctun *t, int max_age_ms);
  * loc_net_core.h): 0 keine Verbindung (beendet/blockiert/unbekannt), 1 Transport hoert ihn (< 3 s), 2 still ohne
  * Abgangsmeldung, 3 Abgang gemeldet (gone_hint). rx_age_ms (optional): ms seit dem letzten Paket. */
 int loctun_peer_stall(loctun *t, uint32_t vip, int *rx_age_ms);
-/* W338 LOC-ROLLBACK-R2: Datagramme mit Quell- UND Zielspielport gp gehen an den Client (fn) statt an das Spiel -
- * eigener Eingabekanal ueber SBT2 (Senden mit loctun_dgram(t, vip, gp, gp, ...)). Nie an den Gast; fn laeuft im
- * Transport-Thread (kurz halten), vip = Mitspieler; Inhaltspruefung beim Empfaenger (net/SECURITY.md §18 Ae1).
- * Ratenbremse je Mitspieler wie fuer Spiel-Datagramme. fn = NULL schaltet ab. */
+/* W420 LOC-CLIPDUMP: Datagramme mit Quell- UND Zielspielport gp gehen an den Client (fn) statt an das Spiel (Match-Regel
+ * "SBRU", loc_rule.c, eigener Spielport; Senden mit loctun_dgram(t, vip, gp, gp, ...)). Nie an den Gast; fn laeuft im
+ * Transport-Thread (kurz halten), vip = Mitspieler; Inhaltspruefung beim Empfaenger. Eigene Ratenbremse (20/s). Aeltere
+ * Clients kennen den Port nicht und verwerfen das Datagramm (nicht gebunden). fn = NULL schaltet ab. W887: der fruehere
+ * erste Kanal (Rollback-Eingabeschicht, Spielport 1260) ist entfernt; solche Datagramme gelten als nicht gebunden. */
 typedef void (*loctun_app_fn)(uint32_t vip, const uint8_t *d, int len);
-void loctun_set_app(loctun *t, uint16_t gp, loctun_app_fn fn);
-/* W420 LOC-CLIPDUMP: zweiter Kanal gleicher Art (Match-Regel "SBRU", loc_rule.c) auf eigenem Spielport, eigene
- * Ratenbremse (20/s). Aeltere Clients kennen den Port nicht und verwerfen das Datagramm (nicht gebunden). */
 void loctun_set_app2(loctun *t, uint16_t gp, loctun_app_fn fn);
 /* W437 LOC-CHAT: dritter Kanal gleicher Art (Textchat "SBCH", loc_chat.c) auf eigenem Spielport, eigene Ratenbremse
  * (4/s, Burst 8; die Nachrichtengrenze 3 je 5 s prueft der Chat). fn bekommt zusaetzlich den Pilotnamen des
@@ -203,6 +206,9 @@ int loctun_lobby_state(loctun *t);
 /* W517 HOSTRESUME: Fortsetzung fuer den Hinweis im Spiel: 0 nichts, 1 verbinde neu (seit >= 3 s), 2 wieder verbunden,
  * 3 Fortsetzung gescheitert (Neuaufbau). Bleibt bis zum naechsten Wechsel stehen. */
 int loctun_relink_state(loctun *t);
+/* W836 KAMP-K32: Zahl der Abrisse der Treffpunkt-Verbindung einer stehenden Anmeldung (Fortsetzung W500 oder Trennung),
+ * nur steigend. Der Host meldet ein Bot-Ergebnis nur, wenn sie sich seit dem Missionsstart nicht geaendert hat. */
+uint32_t loctun_ctl_breaks(loctun *t);
 /* W520 HOSTMIG: Host-Wechsel der steelnet-Lobby (host_changed). Liefert ein Ereignis genau einmal (1), sonst 0.
  * me_new = 1: dieser Client ist der neue Host; me_old = 1: dieser Client war der Host (Auto-Host). reason 1 = Host
  * gegangen, 2 = Host verloren, 3 = Auto-Host. Namen druckbares ASCII (Anzeige), nie ins Log. live = 1: Lobby einer
@@ -299,6 +305,11 @@ typedef struct loctun_pub_entry {
     char pilot[24];      /* Host-Pilot (UTF-8) */
 } loctun_pub_entry;
 void loctun_pub_watch(loctun *t, int on);
+
+/* W869 ISSUE-251: Halten eines Mitspieler-Stroms, solange das eigene Spiel noch startet (loc_tun_link.c, Selbsttest) */
+#define LOCTUN_START_ALIVE_MS 2000 /* Spielschleife gilt als lebendig, wenn pub_w so frisch ist */
+int loctun_start_state(int s);
+int loctun_open_hold_limit(int hold, int hold_start, int listening, long pub_w2, long pub_age_ms, const char **why);
 int loctun_pub_list(loctun *t, loctun_pub_entry *out, int cap, int *total);
 /* W541 MENU-WIDGET: Uebersicht fuer das Hauptmenue-Widget (steelnet "menu_info", loc_menuinfo.h).
  * loctun_menu_watch(t, 1): solange das Widget sichtbar ist, fragt der Transport hoechstens alle 5 s; mit 2 (W557:
@@ -352,17 +363,14 @@ typedef struct loctun_pair {
 } loctun_pair;
 int loctun_pairs_get(loctun *t, loctun_pair *o, int cap);
 /* W496 NET-TELEMETRY: Spielzustand fuer den Netzbericht (aus dem Transport-Thread hoechstens 1x/s gelesen, nur Zahlen):
- * Mission laeuft, Rollbacks gesamt, Desync-Enden gesamt, Mitspieler der Mission (-1 = unbekannt). 0 = nicht lieferbar. */
+ * Mission laeuft, Mitspieler der Mission (-1 = unbekannt). 0 = nicht lieferbar. */
 typedef struct loctun_game_info {
     int in_mission;
-    unsigned rb_total, desyncs;
     int npeers;
     unsigned gpu_vendor;  /* PCI-Hersteller-ID der benutzten GPU (0 = unbekannt) */
     /* W519 STALLHOLD (Zaehler seit Prozessstart, der Bericht bildet die Differenz je Match): Luecken im Spielstrom nach
      * Laenge (< 5, < 15, < 30, < 60, >= 60 s), gehaltene Stillstaende, davon fortgesetzt bzw. bis zur Obergrenze */
     unsigned st_gh[5], st_holds, st_ok, st_cap;
-    int nm; /* W562: Netzmodus der letzten Mission: 0 unbekannt, 1 Lockstep (Auto), 2 Lockstep (Spieler aus), 3 Lockstep
-             * (Rueckfall: Aushandlung gescheitert), 4 Rollback, 5 Rollback beendet (Freilauf) */
     /* W577 NET-JITTER (Zaehler seit Prozessstart, Bericht bildet die Differenz je Match; nur Lockstep-Netzwerte):
      * Aufhol-Phasen, Bilder im Aufholen, Pufferwechsel rauf/runter, Beinahe-Rauswuerfe */
     unsigned ls_cu_n, ls_cu_f, ls_up, ls_dn, ls_near;
@@ -382,9 +390,8 @@ typedef struct loctun_lq {
 int loctun_lq_get(loctun *t, loctun_lq *o);
 typedef int (*loctun_game_fn)(loctun_game_info *o);
 void loctun_set_game_fn(loctun *t, loctun_game_fn fn);
-/* W496 TEST (loc_net_selftest): Netzbericht ohne Netz pruefen. op: 1 Spielzustand setzen (a = in_mission, b = Rollbacks,
- * c = Desyncs), 2 Zeitschritt um a ms + Takt (out = gesendete Steuerzeilen), 3 angemeldet (a = welcome.netlog), 4 getrennt
- * (s = Grund), 5 Lobby (a = beigetreten), 6 Warteschlange (Rueckgabe Zahl, out = erste Zeile), 7 Prozessende.
+/* W496 TEST (loc_net_selftest): Netzbericht ohne Netz pruefen. op: 1 Spielzustand setzen (a = in_mission), 2 Zeitschritt
+ * um a ms + Takt (out = gesendete Steuerzeilen), 3 angemeldet (a = welcome.netlog), 4 getrennt (s = Grund), 5 Lobby (a = beigetreten), 6 Warteschlange (Rueckgabe Zahl, out = erste Zeile), 7 Prozessende.
  * Rueckgabe -1 = Netzbericht aus (keine Zustimmung bzw. kein Treffpunkt). */
 int loctun_netrep_test(loctun *t, int op, int a, int b, int c, const char *s, char *out, int cap);
 /* W768 PERF-REPORT TEST: Leistungsberichte am Treffpunkt (loc_tun_netrep.c, op siehe dort) */

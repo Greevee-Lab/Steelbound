@@ -11,9 +11,6 @@ struct ID3D11RenderTargetView;
 void loc_chat_install(void);
 /* 1 = Chatzeile offen (alle Tasten gehen an den Chat, Spiel bekommt keine Eingabe). Billig, jeder Thread. */
 int loc_chat_typing(void);
-/* 1 = Chat verfuegbar: Lobby-Tab (loc_chat=1, Treffpunkt + Ende-zu-Ende ok, verbundener Mitspieler) oder W446
- * steelnet-Tab (loc_snchat=1, beim Dienst abonniert). Tab-Taste wechselt bei offener Zeile. */
-int loc_chat_avail(void);
 /* Fenster-Nachricht (UI-Thread, aus sb_ovl_wndproc vor dem Menue). 1 = verbraucht. */
 int loc_chat_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp);
 /* W452: IME-Kontext an den Chat-Zustand angleichen (UI-Thread, vor jeder Fenster-Nachricht, auch bei offenem Menue):

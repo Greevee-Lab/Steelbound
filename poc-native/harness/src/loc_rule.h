@@ -25,7 +25,7 @@
 #define LRU_MAXPEER 12
 #define LRU_FRESH_MS 3000u   /* SBRU gilt so lange als aktuell */
 #define LRU_ADMIT_MS 4000u   /* Frist fuer das erste SBRU eines verbundenen Mitspielers (Host) */
-#define LRU_PORT_GP 1261u    /* Spielport-Abbild des Regelkanals (Basis + 261; R2-Kanal 1260) */
+#define LRU_PORT_GP 1261u    /* Spielport-Abbild des Regelkanals (Basis + 261; frueherer R2-Kanal 1260, W887 entfernt) */
 
 /* Rolle fuer die Entscheidung */
 enum { LRU_ROLE_OFFLINE = 0, LRU_ROLE_HOST = 1, LRU_ROLE_JOIN = 2 };
@@ -77,7 +77,7 @@ const char *lru_src_name(int src); /* "lokal", "host", ... (Log) */
 /* Missionsklammer (W420, Bestaetigungslauf): Die Regel wird mit dem ersten Missionshinweis eingefroren und erst wieder
  * frei, wenn eine Lobby-Handlung nach dem Einfrieren erkennbar ist: eigenes Spiel bietet ein Match an (Marke des
  * Host-Lobby-Zustands aendert sich) oder schickt eine neue Beitrittsanfrage (Marke aendert sich). Luecken der
- * Missionshinweise (Rollback-Rahmen, Nachbesprechung, Spieltick) aendern also nichts; eine neue Runde (Host erstellt
+ * Missionshinweise (Rahmen, Nachbesprechung, Spieltick) aendern also nichts; eine neue Runde (Host erstellt
  * neu bzw. Beitritt) gibt die Regel frei, bevor die naechste Mission sie wieder einfriert.
  * W736 (GitHub #233): dritte Marke = Match verlassen. Das Spiel verlaesst die Match-Zustaende (Lobby-Zustand G+0x15
  * 0x4C Missionsstart, 0x4E Match, 0x4F/0x50 Ergebnis/Nachbesprechung) Richtung Menue/Lobby (SIGN OUT, Host weg,
@@ -125,3 +125,48 @@ int lru_clamp_lobby(lru_clamp *c, int ls, uint32_t now, uint32_t host_mark, uint
 int lru_clamp_mission(lru_clamp *c, const uint32_t *hint, int nh, uint32_t now, int offer, uint32_t host_mark,
                       uint32_t join_mark);
 const char *lru_free_name(int why); /* Log */
+
+/* W911 CAMP-LOBBYKEY: Lobby-Schluessel der Mission (Kampagne). Der Kampagnenserver kann zwei Lobbys auf derselben Karte im
+ * selben Zeitfenster sonst nicht unterscheiden (das Original-Protokoll meldet keine Lobby). Ablauf:
+ *  - Host: zieht beim Missionsstart 16 Byte Zufall (BCryptGenRandom) und sendet sie in der Mission alle 200 ms als "SBMK" im
+ *    Regelkanal (Kampagne = eigener Transport: SBT2-Datagramm, authentisch und verschluesselt - nur Lobby-Mitglieder sehen
+ *    ihn; im LAN-System-Link ohne Kampagne ist er wertlos, gemeldet wird nur mit Kampagnenkanal).
+ *  - Beitretender: uebernimmt in der Mission genau einmal den Schluessel aus dem frischen SBMK der Host-Adresse, nie den
+ *    Schluessel seiner vorigen Mission (verspaetetes Paket). Andere Absender zaehlen nicht.
+ *  - Jeder meldet den Schluessel ueber seinen eigenen Erweiterungskanal (lobby_key, loc_campbots.c).
+ * Paket "SBMK" (Laenge exakt 24): 0 "SBMK"  4 ver = 1  5 u8 0  6 u16 0  8 Schluessel[16] (nie ganz 0).
+ * Sicherheit: feste Laenge, Reserve 0, Schluessel != 0, sonst verworfen und gezaehlt. Keine Namen, keine Eingaben. */
+#define LMK_PKT_LEN 24
+#define LMK_KEY_LEN 16
+#define LMK_FRESH_MS LRU_FRESH_MS
+
+typedef struct {
+    int used;
+    uint32_t ip, last_ms;
+    uint8_t key[LMK_KEY_LEN];
+} lmk_peer;
+typedef struct {
+    lmk_peer p[LRU_MAXPEER];
+    uint32_t rx_ok, rx_bad, rx_full;
+} lmk_t;
+/* Mission: key = Schluessel dieser Mission (have), prev = der vorigen Mission (nie erneut uebernehmen) */
+typedef struct {
+    int have, prev_ok;
+    uint8_t key[LMK_KEY_LEN], prev[LMK_KEY_LEN];
+} lmk_mission;
+
+int lmk_key_ok(const uint8_t key[LMK_KEY_LEN]); /* 1 = nicht ganz 0 */
+/* Paket bauen: LMK_PKT_LEN bzw. 0 (Schluessel 0). */
+int lmk_build(uint8_t *b, int cap, const uint8_t key[LMK_KEY_LEN]);
+/* Strenge Pruefung: 1 = gueltig (key gefuellt). */
+int lmk_parse(const uint8_t *b, int len, uint8_t key[LMK_KEY_LEN]);
+/* Empfang: 1 = uebernommen, -1 = ungueltig/Tabelle voll (gezaehlt). Ein Eintrag je Adresse (neuester Schluessel). */
+int lmk_rx(lmk_t *t, uint32_t now, uint32_t ip, const uint8_t *b, int len);
+/* Host beim Missionsstart: rnd = 16 Byte Zufall. Ganz 0 bzw. gleich dem vorigen (praktisch nie) -> 1 Bit gekippt. */
+void lmk_mission_host(lmk_mission *m, const uint8_t rnd[LMK_KEY_LEN]);
+/* Beitretender in der Mission: einmal den frischen Schluessel der Host-Adresse uebernehmen (nicht den vorigen).
+ * 1 = gerade uebernommen (m->key), 0 = schon da bzw. (noch) keiner. */
+int lmk_mission_join(lmk_mission *m, const lmk_t *t, uint32_t now, uint32_t host_ip);
+/* Missionsende: Schluessel wird "vorig", have = 0. W920: ohne uebernommenen Schluessel (Beitretender) wird der zuletzt
+ * gesehene Schluessel der Host-Adresse aus t "vorig" (verspaetetes SBMK nie in der naechsten Mission). */
+void lmk_mission_end(lmk_mission *m, const lmk_t *t, uint32_t host_ip);

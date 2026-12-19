@@ -27,11 +27,11 @@
 #include "sb_edition.h"
 #include "sb_texhash.h" /* W288 PACK-ZERO-TEX */
 #include "sb_atlas.h" /* W556 LOC-TEXPACK-2 */
+#include "sb_rpf_atlas.h" /* W833 ISSUE-250 */
 #include "render_interp_tree.h" /* W506 ISSUE-105 */
 #include "render_interp_cam.h" /* W618 Kamera-Modell */
 #include "render_interp_proj.h" /* W762 PROJ-INTERP */
 #include "loc_aim_law.h" /* W376 LOC-LOCAL-AIM */
-#include "loc_smooth_math.h" /* W385 LOC-SMOOTH */
 #include "render_pace.h" /* W393 LOC-PACING */
 #include "loc_hud_math.h" /* W394 LOC-HUD-VIEW */
 #include "loc_ls_il.h" /* W613 LS-INSTANT-LOOK */
@@ -930,6 +930,73 @@ static void test_texzero(void)
     n++; if (tex_hd_gate(1, 1, 0) || tex_hd_gate(0, 1, 0) || !tex_hd_gate(1, 0, 0) || !tex_hd_gate(0, 0, 1)) { fail++; }
     n++; if (tex_mip0_zero(2, 0x12u, 0, 0, buf, 0) || tex_mip0_zero(2, 0x12u, 4, 4, NULL, 16)) { fail++; }
     printf("TEXZERO (W288): %d Faelle (Null-Hash W262, Schein-Pack, Polster, DXT1/swz, Tor): %d Fehler\n", n, fail);
+    g_fail += fail;
+}
+
+/* W833 ISSUE-250: Schrift-/UI-Atlas mit REPLAY-Schriftzug und Logo je VT-Generation (sb_rpf_atlas.h).
+ * Nachbildung der drei Atlanten: gleicher REPLAY-/Logo-Bereich (Texel 176..256 x 160..256), HUD-Schrift
+ * davor je Generation anders. Geprueft: (a) Bereichs-Hash C == Python-Referenz (sbpack.sbt1_hash, Muster
+ * wie tools/pack/tests/test_rpf_atlas.py), (b) alle drei "Generationen" gleicher Bereichs-Hash, aber
+ * verschiedene Hashes der ganzen Textur (genau das alte W290-Verhalten: nur eine erkannt), (c) ein Byte im
+ * Bereich (erster/letzter Block) aendert ihn, Bytes direkt daneben nicht, (d) Pitch-Polster zaehlt nicht,
+ * (e) Form: nur DXT3 256x256, (f) rpf_atlas_match nur bei RPF_REGION_HASH (Spieldaten-Wert, Offline-Test
+ * test_rpf_atlas.py prueft ihn an TEXOBJ 218/219/220). */
+static void rpf_fill(unsigned char *b, unsigned pitch, unsigned gen)
+{
+    unsigned y, x;
+    for (y = 0; y < 64u; y++) {
+        for (x = 0; x < 1024u; x++) {
+            unsigned i = y * 1024u + x;
+            b[(size_t)y * pitch + x] = (unsigned char)(((i * 2654435761u) >> 13) & 0xFFu);
+        }
+        for (x = 1024u; x < pitch; x++) { b[(size_t)y * pitch + x] = 0xEEu; }
+    }
+    /* HUD-Schrift je Generation: linke Haelfte (Texel x < 112, Blockspalten 0..27) anders */
+    for (y = 0; y < 64u && gen; y++) {
+        for (x = 0; x < 28u * 16u; x += 7u) { b[(size_t)y * pitch + x] ^= (unsigned char)(0x5Au * gen); }
+    }
+}
+
+static void test_rpf_atlas(void)
+{
+    static unsigned char buf[3][64 * 1088];
+    unsigned long long rh[3], fh[3], r;
+    int ok = 0, fail = 0, n = 0;
+    unsigned g, matched_full = 0;
+    for (g = 0; g < 3u; g++) {
+        rpf_fill(buf[g], 1024u, g);
+        rh[g] = rpf_region_hash(1, 14u, 256u, 256u, buf[g], 1024u);
+        fh[g] = tex_content_hash(1, 14u, 256u, 256u, buf[g], 1024u, &ok);
+        if (fh[g] == fh[0]) { matched_full++; }
+    }
+    n++; if (rh[0] != 0xe0c53e16befc8460ull) { fail++; }                               /* (a) C == Python */
+    n++; if (rh[1] != rh[0] || rh[2] != rh[0]) { fail++; }                             /* (b) alle Generationen */
+    n++; if (matched_full != 1u || fh[1] == fh[2]) { fail++; }                         /* (b) alter Ganz-Hash: nur eine */
+    /* (c) Bereichsgrenzen: erster Block (Blockzeile 40, Spalte 44) und letztes Byte (Zeile 63, Spalte 63) */
+    buf[0][40u * 1024u + 44u * 16u] ^= 1u;
+    n++; if (rpf_region_hash(1, 14u, 256u, 256u, buf[0], 1024u) == rh[0]) { fail++; }
+    buf[0][40u * 1024u + 44u * 16u] ^= 1u;
+    buf[0][63u * 1024u + 1023u] ^= 1u;
+    n++; if (rpf_region_hash(1, 14u, 256u, 256u, buf[0], 1024u) == rh[0]) { fail++; }
+    buf[0][63u * 1024u + 1023u] ^= 1u;
+    buf[0][40u * 1024u + 44u * 16u - 1u] ^= 1u; /* letzter Block links daneben */
+    buf[0][39u * 1024u + 1023u] ^= 1u;          /* Blockzeile darueber */
+    n++; if (rpf_region_hash(1, 14u, 256u, 256u, buf[0], 1024u) != rh[0]) { fail++; }
+    rpf_fill(buf[0], 1024u, 0);
+    /* (d) Pitch-Polster (1088 B je Blockzeile, Polster 0xEE) */
+    rpf_fill(buf[1], 1088u, 1);
+    n++; if (rpf_region_hash(1, 14u, 256u, 256u, buf[1], 1088u) != rh[0]) { fail++; }
+    /* (e) Form */
+    n++; if (rpf_region_hash(1, 0x0Fu, 256u, 256u, buf[0], 1024u) || rpf_region_hash(1, 14u, 512u, 256u, buf[0], 1024u) ||
+             rpf_region_hash(1, 14u, 256u, 128u, buf[0], 1024u) || rpf_region_hash(2, 14u, 256u, 256u, buf[0], 1024u) ||
+             rpf_region_hash(1, 14u, 256u, 256u, NULL, 1024u) || rpf_region_hash(1, 14u, 256u, 256u, buf[0], 512u)) { fail++; }
+    /* (f) Erkennung nur mit dem Spieldaten-Bereichs-Hash; rh wird immer gemeldet */
+    r = 1;
+    n++; if (rpf_atlas_match(1, 14u, 256u, 256u, buf[0], 1024u, &r) || r != rh[0]) { fail++; }
+    n++; if (rpf_atlas_match(1, 0x0Fu, 256u, 256u, buf[0], 1024u, &r) || r != 0) { fail++; }
+    n++; if (RPF_REG_X0 % 4u || RPF_REG_Y0 % 4u || RPF_REG_X0 + RPF_REG_W != 256u || RPF_REG_Y0 + RPF_REG_H != 256u) { fail++; }
+    printf("RPF-ATLAS (W833): %d Faelle (Bereichs-Hash C == Python, 3 Generationen, Grenzen, Polster, Form): %d Fehler\n", n,
+           fail);
     g_fail += fail;
 }
 
@@ -1986,6 +2053,38 @@ static void test_camrules(void)
         for (k = 0; k < 16; k++) { Di[k] = (k % 5 == 0) ? 1.0 : 0.0; }
         CR(!icm_hold_reveals((const float (*)[4])c1, NULL, Di), "AUGE Kamera steht: aufgedeckt");
     }
+    /* W861 (#256/#258) Regel W675 ueber alle Vertices (icm_hold_reveals_all): eigener VT-Teil mit neuen Eingangsdaten (W744 haelt
+     * ihn), faehrt mit der Kamera (Partner gleiche Sichtlage). Bezuege (Vertex 0..3) bei Sichttiefe 1,0, vier weitere Vertices um
+     * das Auge bei -0,5 (hinter dem Auge, im Tick-Bild unsichtbar). Fahrt 1,3 je Tick. Objekt = Sichtraum, mvp = Testprojektion. */
+    {
+        static const float Pm[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, -0.1f, 0 };
+        float V[8][4], Va[8][4], rf[4][4];
+        double E1h[16], Di8[16], z;
+        int v, ok;
+        for (v = 0; v < 8; v++) {
+            V[v][0] = (float)(-0.3 + 0.1 * v); V[v][1] = 0.0f; V[v][2] = v < 4 ? 1.0f : -0.5f; V[v][3] = 1.0f;
+            memcpy(Va[v], V[v], sizeof V[v]);
+        }
+        e721_cam(E1h, 0.0, 1.3); icm_inv(Di8, E1h);
+        for (v = 0; v < 4; v++) { int j; for (j = 0; j < 4; j++) { rf[v][j] = V[v][0] * Pm[j] + V[v][1] * Pm[4 + j] + V[v][2] * Pm[8 + j] + V[v][3] * Pm[12 + j]; } }
+        /* vorher: die 4 Bezuege bleiben vor dem Auge -> W675 haelt in der Welt; Vertex 4 (Tick-Bild z = -0,6) laege mit der Kamera
+         * des Vorticks vor der Nahebene (Bahnende t -> 0): aufgedeckt (grosses Viereck um das Auge) */
+        CR(!icm_hold_reveals((const float (*)[4])rf, (const float (*)[4])rf, Di8), "EYE861 Bezuege vor dem Auge als aufgedeckt");
+        z = V[4][0] * Di8[2] + (V[4][2] - 0.1) * Di8[10] + V[4][2] * Di8[14]; /* Clip (x, 0, d - 0,1, d) * Di, Spalte z */
+        CR(z > 1e-6, "EYE861 Fall falsch aufgebaut: Vertex 4 bleibt mit der Kamera des Vorticks hinter der Nahebene");
+        ok = icm_hold_reveals_all((const float (*)[4])V, Pm, (const float (*)[4])Va, Pm, 8u, Di8);
+        CR(ok, "EYE861 Vertex hinter dem Auge (nicht Bezug) nicht aufgedeckt");
+        CR(icm_hold_reveals_all((const float (*)[4])V, Pm, NULL, NULL, 8u, Di8), "EYE861 ohne Partner nicht aufgedeckt");
+        Va[4][2] = 0.8f; Va[5][2] = 0.8f; Va[6][2] = 0.8f; Va[7][2] = 0.8f;
+        CR(!icm_hold_reveals_all((const float (*)[4])V, Pm, (const float (*)[4])Va, Pm, 8u, Di8), "EYE861 Partner vor dem Auge: aufgedeckt");
+        for (v = 4; v < 8; v++) { V[v][2] = -2.0f; }
+        CR(!icm_hold_reveals_all((const float (*)[4])V, Pm, NULL, NULL, 8u, Di8), "EYE861 weit hinter dem Auge (2,0) als aufgedeckt");
+        for (v = 4; v < 8; v++) { V[v][2] = 3.0f; }
+        CR(!icm_hold_reveals_all((const float (*)[4])V, Pm, NULL, NULL, 8u, Di8), "EYE861 alle vor dem Auge als aufgedeckt");
+        for (v = 4; v < 8; v++) { V[v][2] = -0.5f; }
+        for (v = 0; v < 16; v++) { Di8[v] = (v % 5 == 0) ? 1.0 : 0.0; }
+        CR(!icm_hold_reveals_all((const float (*)[4])V, Pm, NULL, NULL, 8u, Di8), "EYE861 Kamera steht: aufgedeckt");
+    }
     /* Schnitt-Erkennung (W91): > 4 unplausible Spruenge und > 1/4 der zuordenbaren */
     CR(!icm_cut(4u, 0u) && icm_cut(5u, 0u), "Schnitt: Mindestzahl 5");
     CR(icm_cut(5u, 14u) && !icm_cut(5u, 15u), "Schnitt: Anteil 1/4");
@@ -2179,6 +2278,96 @@ static void test_p2w764(void)
 #undef PW
     printf("P2W764 (W764): %d Faelle (P2-Effekte mit der Projektion des Spiels: Welt-Draw, R2 am Weltpunkt, Sprite/Himmel/andere Kamera "
            "nicht; Halten am Bild vorher %.3f NDC daneben): %d Fehler\n", n, err_old, fail);
+    g_fail += fail;
+}
+
+/* W867 (#258, Hypothese H1): P2-Effekte direkt am Auge (Rauch-/Staub-Sprite um die Kamera) im Zwischenbild. Tester-Zaehler
+ * "p2welt764 bild <3m hinter_auge=724/724": jeder dieser Draws hat im Zwischenbild einen Bezug hinter dem Auge (Clip-w <= 0).
+ * Frage: geraet dabei Inhalt hinter dem Auge ins Bild? Aufbau wie render_im.c: Draw mit einer Ecke w <= 0 bleibt homogen
+ * (W708/W742, p2eye_tail homog), sonst vorzeitig geteilt (w = 1, Faktor 1/w > 0); Bildabbildung mvp, R2 = Strom * mvp * D,
+ * R1 = lerp(Strom_N-1 * mvp * E, Strom_N * mvp * D, t) mit W224-Regel (icm_ip_hlerp, LoC: echte w nicht im Strom, hw = 1).
+ * Soll je Vertex: gleiches Vorzeichen von w und z (Nahebene) wie der Weltpunkt unter K - beide Darstellungen sind derselbe
+ * homogene Punkt mit positivem Faktor, der Rasterizer schneidet an der Nahebene wie im Tick-Bild; vor der Nahebene liegt der
+ * Vertex am Weltpunkt unter K. Szenen: Fahrt 2 m je Tick (139 km/h), Drehung 25 Grad, Rueckwaertsfahrt (Zwischenbild-Kamera vor
+ * Tick N, Teile rutschen hinter das Auge). Dazu: der Zaehler hinter_auge schlaegt hier an, obwohl nichts Falsches sichtbar ist. */
+static void test_p2eye867(void)
+{
+    static const double quads[2][4][4] = {
+        { { -1.5, -1.0, 0.8, 1 }, { 1.5, -1.0, 0.8, 1 }, { 1.5, 1.0, 0.8, 1 }, { -1.5, 1.0, 0.8, 1 } },     /* vor dem Auge (geteilt) */
+        { { -1.5, -1.0, -0.6, 1 }, { 1.5, -1.0, -0.6, 1 }, { 1.5, 1.0, 1.6, 1 }, { -1.5, 1.0, 1.6, 1 } }, /* kreuzt das Auge (homogen) */
+    };
+    static const double cams[3][3] = { { 0.0, -2.0, 0.0 }, { 0.0, 0.0, -25.0 }, { 0.0, 2.0, 0.0 } }; /* Tick N-1: x, z, Grad */
+    const double vw = 720.0, vh = 480.0, ts[2] = { 1.0 / 3.0, 2.0 / 3.0 };
+    double VPn[16], VPa[16], Ni[16], Ai[16], Kt[16], D[16], E[16], o2[16];
+    float mvp[16];
+    int n = 0, fail = 0, sc, qd, ti, q, k, behind = 0, nvis = 0;
+    double emax = 0.0;
+#define PE(cond, msg) do { n++; if (!(cond)) { fail++; printf("P2EYE867 %s (Szene %d Quad %d t=%.2f Vertex %d)\n", msg, sc, qd, ts[ti], q); } } while (0)
+    memset(mvp, 0, sizeof mvp); /* Bildabbildung wie render_im.c: Pixel -> NDC */
+    mvp[0] = (float)(2.0 / vw); mvp[5] = (float)(-2.0 / vh); mvp[10] = 1.0f; mvp[12] = -1.0f; mvp[13] = 1.0f; mvp[15] = 1.0f;
+    for (k = 0; k < 16; k++) { o2[k] = (double)mvp[k]; }
+    ch_cam(VPn, 0.0, 0.0, 0.0);
+    icm_inv(Ni, VPn);
+    for (sc = 0; sc < 3; sc++) {
+        ch_cam(VPa, cams[sc][0], cams[sc][1], cams[sc][2]);
+        icm_inv(Ai, VPa);
+        for (qd = 0; qd < 2; qd++) {
+            double sn[4][4], sa[4][4];
+            int cr_n = 0, cr_a = 0;
+            for (q = 0; q < 4; q++) { /* Strom je Tick wie render_im.c: homogen, wenn eine Ecke w <= 0 hat (W742), sonst geteilt */
+                double c[4];
+                ch_clip(quads[qd][q], VPn, c); if (c[3] <= 0.0) { cr_n = 1; }
+                ch_clip(quads[qd][q], VPa, c); if (c[3] <= 0.0) { cr_a = 1; }
+            }
+            for (q = 0; q < 4; q++) {
+                double c[4];
+                float cf[4], of[4];
+                ch_clip(quads[qd][q], VPn, c);
+                for (k = 0; k < 4; k++) { cf[k] = (float)c[k]; }
+                p2eye_tail(cf, cr_n, cr_n ? 1.0f : (float)(1.0 / c[3]), (float)(vw * 0.5), (float)(-vh * 0.5), (float)(vw * 0.5),
+                           (float)(vh * 0.5), 1, of);
+                for (k = 0; k < 4; k++) { sn[q][k] = of[k]; }
+                ch_clip(quads[qd][q], VPa, c);
+                for (k = 0; k < 4; k++) { cf[k] = (float)c[k]; }
+                p2eye_tail(cf, cr_a, cr_a ? 1.0f : (float)(1.0 / c[3]), (float)(vw * 0.5), (float)(-vh * 0.5), (float)(vw * 0.5),
+                           (float)(vh * 0.5), 1, of);
+                for (k = 0; k < 4; k++) { sa[q][k] = of[k]; }
+            }
+            PE(qd == 0 ? !cr_n : cr_n, "Quad-Aufbau: Tick N geteilt bzw. homogen wie erwartet");
+            for (ti = 0; ti < 2; ti++) {
+                for (k = 0; k < 16; k++) { Kt[k] = VPa[k] + ts[ti] * (VPn[k] - VPa[k]); }
+                icm_mul(D, Ni, Kt);
+                icm_mul(E, Ai, Kt);
+                for (q = 0; q < 4; q++) {
+                    double cw[4], m1[4], c1[4], m0[4], c0[4];
+                    float f0[4], f1[4], r1[4];
+                    ch_clip(quads[qd][q], Kt, cw); /* Soll: Weltpunkt unter der Kamera des Zwischenbilds */
+                    ch_clip(sn[q], o2, m1); ch_clip(m1, D, c1); /* R2 */
+                    ch_clip(sa[q], o2, m0); ch_clip(m0, E, c0);
+                    for (k = 0; k < 4; k++) { f0[k] = (float)c0[k]; f1[k] = (float)c1[k]; }
+                    icm_ip_hlerp(f0, f1, 1.0f, 1.0f, (float)ts[ti], 0, 1, r1); /* R1 wie der Zwischenbild-VS (LoC: hw = 1) */
+                    if (cw[3] <= 0.0) { behind++; }
+                    PE((c1[3] > 0.0) == (cw[3] > 0.0), "R2: Vorzeichen w anders als der Weltpunkt (hinter dem Auge sichtbar)");
+                    PE((r1[3] > 0.0f) == (cw[3] > 0.0), "R1: Vorzeichen w anders als der Weltpunkt (hinter dem Auge sichtbar)");
+                    PE((c1[2] >= 0.0) == (cw[2] >= 0.0), "R2: Nahebene (Clip-z) anders als der Weltpunkt");
+                    PE((r1[2] >= 0.0f) == (cw[2] >= 0.0), "R1: Nahebene (Clip-z) anders als der Weltpunkt");
+                    if (cw[2] > 1e-3 && cw[3] > 1e-3) { /* vor der Nahebene: Bildlage = Weltpunkt unter K */
+                        double r1d[4], e;
+                        for (k = 0; k < 4; k++) { r1d[k] = r1[k]; }
+                        nvis++;
+                        e = fmax(ch_ndc_err(c1, cw), ch_ndc_err(r1d, cw));
+                        if (e > emax) { emax = e; }
+                        PE(e < 1e-4, "Vertex vor der Nahebene nicht am Weltpunkt unter K");
+                    }
+                }
+            }
+        }
+    }
+    PE(behind > 0 && nvis > 0, "Szenen ohne Vertex hinter dem Auge bzw. ohne sichtbaren Vertex (Test wirkungslos)");
+#undef PE
+    printf("P2EYE867 (W867 #258 H1): %d Faelle (P2-Sprite am Auge, Fahrt/Drehung/rueckwaerts, R1/R2: w- und Nahebenen-Vorzeichen wie "
+           "der Weltpunkt, sichtbare Vertices am Weltpunkt max %.2g NDC; %d Vertex-Bilder hinter dem Auge = Zaehler hinter_auge, "
+           "korrekt geschnitten): %d Fehler\n", n, emax, behind, fail);
     g_fail += fail;
 }
 
@@ -3308,7 +3497,7 @@ static void laa_mkin(uint8_t in[14], int hx, int hy)
     in[12] = 0;
     in[13] = 0xFF; /* Sicht-Nick Ruhewert -1 (~0) */
 }
-/* Schleife: D Ticks Verzoegerung; base = Simulation + ausstehende eigene Saetze (wie loc_aim.c im Rollback).
+/* Schleife: D Ticks Verzoegerung; base = Simulation + ausstehende eigene Saetze (Modell der Zielhilfe W442).
  * Rueckgabe: Endzustand; *flips = Richtungswechsel der sichtbaren Sicht (Pendeln im Bild), *over = groesster Stand
  * des Fadenkreuzes auf der Gegenseite (Sicht laeuft am Arm vorbei), s_laa_exc = Ueberschreitung des Rands, out_in =
  * letzter Satz. */
@@ -3495,356 +3684,6 @@ static void test_sky435(void)
     }
     printf("SKY435 (W435): %d Faelle (Himmel mit Sicht-Korrektur, Aspect 4:3/16:9/2,39, links/rechtshaendig, Gier/Nick, Gegenprobe): %d Fehler%s\n",
            n, fail, neg ? " (Gegenprobe zu klein)" : "");
-    g_fail += fail;
-}
-
-/* ---------- W385 LOC-SMOOTH: weiche Rollback-Korrektur (loc_smooth_math.h) ----------
- * (a) Abklingen: Gewichte 1, 2/3, 1/3, 0 (150 ms = 3 Listen), danach zurueckgesetzt; zweite Korrektur waehrend des
- * Abklingens = Rest + neue (Anzeige stetig); Gier-Wrap. (b) Objekt: korrigierte Lage -> vorhergesagte, Vorwaertsrichtung
- * dreht um dGier, Null-Versatz = Einheit. (c) Kamera: K * VP(korrigiert) zeigt jeden Punkt wie VP(vorhergesagt), Auge
- * aus VP^-1. (d) beides zusammen (anderer VT gesehen von der vorhergesagten eigenen Kamera). */
-static void ls_img(double out[3], const double p[3], const double M[16])
-{
-    double c[4];
-    int k;
-    for (k = 0; k < 4; k++) c[k] = p[0] * M[k] + p[1] * M[4 + k] + p[2] * M[8 + k] + M[12 + k];
-    out[0] = c[0] / c[3];
-    out[1] = c[1] / c[3];
-    out[2] = c[3];
-}
-static double ls_d3(const double a[3], const double b[3])
-{
-    return fabs(a[0] - b[0]) + fabs(a[1] - b[1]) + fabs(a[2] - b[2]);
-}
-/* W645 RB-GFX: (a) Sicht-Korrektur C um die Kamera des Bilds K(t) = lerp(VP_N-1, VP_N, t): angezeigt = gedrehte K(t) - vorher um
- * die Kamera der Liste N gebildet (Fehler ~ Vorgriff x Kameraschritt, Sprung am Tickwechsel); (b) ortsfest-Regel der VT-Zuordnung
- * (ls_vt_moved, ls_w_same). */
-/* Rest von C um K(t) = Matrix-Lerp K gegen exakte Zwischenkamera (Gier/Nick gelerpt), ~0,004 NDC bei 4 Grad je Tick. */
-static void test_rbgfx(void)
-{
-    static const double up[3] = {0.0, 1.0, 0.0}, e[3] = {3.0, 1.8, -7.0};
-    double VPa[16], VPb[16], K[16], C[16], Want[16], enew = 0.0, eold = 0.0;
-    const double ya = 0.40, yb = 0.40 + 0.07, pa = 0.05, pb = 0.05 + 0.06, dy = 0.17, dp = 0.15; /* ~4 Grad je Tick, ~10 Grad Vorgriff */
-    int n = 0, fail = 0, k, q;
-    la_camera(VPa, e, ya, pa); la_camera(VPb, e, yb, pb);
-    for (q = 1; q < 6; q++) {
-        const double t = q / 6.0;
-        for (k = 0; k < 16; k++) { K[k] = VPa[k] + t * (VPb[k] - VPa[k]); }
-        la_camera(Want, e, ya + t * (yb - ya) + dy, pa + t * (pb - pa) + dp);
-        n++; if (!la_cam_corr(C, K, up, dy, dp)) { fail++; continue; }
-        { const double er = la_img_err(K, C, Want); if (er > enew) { enew = er; } }
-        if (la_cam_corr(C, VPb, up, dy, dp)) { const double er = la_img_err(K, C, Want); if (er > eold) { eold = er; } }
-    }
-    n++; if (enew > 6e-3) { fail++; printf("RBGFX C um K(t): Fehler %.4f NDC\n", enew); }
-    n++; if (eold < 4.0 * enew || eold < 2e-3) { fail++; printf("RBGFX Gegenprobe (C um Liste N) zu klein: %.4f NDC\n", eold); }
-    {
-        const float p0[3] = {1000.0f, 50.0f, -2000.0f}, p1[3] = {1000.5f, 50.0f, -2000.0f}, p2[3] = {1003.0f, 50.0f, -2000.0f};
-        float w0[12], w1[12];
-        for (k = 0; k < 12; k++) { w0[k] = (k < 9) ? ((k % 4 == 0) ? 1.0f : 0.0f) : 1000.0f * (float)k; w1[k] = w0[k]; }
-        n++; if (ls_vt_moved(p0, 0.3f, p0, 0.3f)) { fail++; }
-        n++; if (ls_vt_moved(p0, 0.3f, p1, 0.3f)) { fail++; }          /* 0,5 Einheiten: Rauschen */
-        n++; if (!ls_vt_moved(p0, 0.3f, p2, 0.3f)) { fail++; }         /* 3 Einheiten gefahren */
-        n++; if (!ls_vt_moved(p0, 0.3f, p0, 0.3015f)) { fail++; }      /* gedreht */
-        n++; if (!ls_w_same(w0, w1)) { fail++; }
-        w1[10] += 1.5f; n++; if (!ls_w_same(w0, w1)) { fail++; }      /* Lage im Rauschen */
-        w1[10] += 2.0f; n++; if (ls_w_same(w0, w1)) { fail++; }       /* bewegt */
-        w1[10] = w0[10]; w1[2] += 0.01f; n++; if (ls_w_same(w0, w1)) { fail++; } /* gedreht */
-    }
-    printf("RBGFX (W645): %d Faelle (C um K(t) %.5f NDC, Gegenprobe um Liste N %.4f NDC; ortsfest-Regel): %d Fehler\n", n, enew, eold, fail);
-    g_fail += fail;
-}
-
-/* W709 RB-STABLE: Korrektur-Versatz fremder VTs - je Korrektur eine Dreiecks-Rampe, ueberlagert (loc_smooth_math.h ls_ramps_t).
- * Mass: zweite Differenz je Liste der Abweichung "angezeigt - vorhergesagte Bahn" (davor 0) = Geschwindigkeitssprung gegen den
- * Boden an der Listengrenze, als Anteil der Korrektur. */
-static double rbs_jmax(const double *d, int n)
-{
-    double m = 0.0;
-    int k;
-    for (k = 0; k < n; k++) {
-        double a1 = k >= 1 ? d[k - 1] : 0.0, a2 = k >= 2 ? d[k - 2] : 0.0, j = fabs(d[k] - 2.0 * a1 + a2);
-        if (j > m) { m = j; }
-    }
-    return m;
-}
-/* Folge mit Korrekturen ev[k] (nur x) durch W709-Rampen (ramp = 1) bzw. W385 linear (ramp = 0), Dauer n Listen */
-static double rbs_run(int ramp, const double *ev, int nl, int n, double *dev)
-{
-    ls_ramps_t r;
-    ls_track_t t;
-    double o[4], cum = 0.0;
-    int k;
-    ls_ramps_reset(&r);
-    memset(&t, 0, sizeof t);
-    for (k = 0; k < nl; k++) {
-        if (ev[k] != 0.0) {
-            double e[4] = {ev[k], 0.0, 0.0, 0.0};
-            if (ramp) { ls_ramps_add(&r, e, n, LS_YAW_ARM); } else { ls_track_add(&t, e, n); }
-            cum += ev[k];
-        }
-        if (ramp) { (void)ls_ramps_step(&r, o); } else { (void)ls_track_step(&t, o); }
-        dev[k] = o[0] - cum;
-    }
-    return rbs_jmax(dev, nl);
-}
-static void test_rbramp(void)
-{
-    int n = 0, fail = 0, k, i;
-    ls_ramps_t r;
-    double o[4], e[4] = {400.0, 0.0, -300.0, 0.0}, prev = 1e30, dev[24], j1r, j1l, j2r, j2l;
-    static const double w3[4] = {1.0, 0.75, 0.25, 0.0};
-    static const double w6[7] = {1.0, 11.0 / 12.0, 9.0 / 12.0, 6.0 / 12.0, 3.0 / 12.0, 1.0 / 12.0, 0.0};
-    double ev1[24], ev2[24];
-    /* (a) Profil: N = 3 -> 1, 3/4, 1/4, 0; N = 6 -> 1, 11/12, 9/12, 1/2, 1/4, 1/12, 0 */
-    for (k = 0; k < 4; k++) { n++; if (fabs(ls_ramp_w(k, 3) - w3[k]) > 1e-12) { fail++; } }
-    for (k = 0; k < 7; k++) { n++; if (fabs(ls_ramp_w(k, 6) - w6[k]) > 1e-12) { fail++; } }
-    /* (b) Dauer nach Groesse (cm): klein 2 x Grunddauer, gross Grunddauer, dazwischen fallend */
-    n++; if (ls_ramp_len(10.0, 3) != 6 || ls_ramp_len(LS_SP_SMALL, 3) != 6 || ls_ramp_len(5000.0, 3) != 3 || ls_ramp_len(100.0, 3) != 4) { fail++; }
-    /* (c) erste Liste genau E, dann monoton ohne Ueberschwingen, danach aus (Rueckgabe 0, Versatz 0) */
-    ls_ramps_reset(&r);
-    n++; if (ls_ramps_step(&r, o) != 0 || o[0] != 0.0) { fail++; }
-    ls_ramps_add(&r, e, 3, LS_YAW_ARM); /* |E| = 500 cm -> 3 Listen */
-    for (k = 0; k < 5; k++) {
-        int nz = ls_ramps_step(&r, o);
-        if (k == 0) { n++; if (!nz || fabs(o[0] - e[0]) > 1e-12 || fabs(o[2] - e[2]) > 1e-12) { fail++; } }
-        else { n++; if (o[0] > prev + 1e-9 || o[0] < -1e-9 || fabs(o[0] * e[2] / e[0] - o[2]) > 1e-9) { fail++; } }
-        prev = o[0];
-    }
-    n++; if (o[0] != 0.0 || ls_ramps_step(&r, o) != 0) { fail++; }
-    for (i = 0; i < LS_RAMP_MAX; i++) { n++; if (r.n[i] != 0) { fail++; } }
-    /* (d) zweite Korrektur waehrend des Abklingens: laufende Rampe unberuehrt (Summe = Rampe 1 + Rampe 2) */
-    {
-        double e2[4] = {-80.0, 0.0, 0.0, 0.0};
-        ls_ramps_reset(&r);
-        ls_ramps_add(&r, e, 3, LS_YAW_ARM);
-        (void)ls_ramps_step(&r, o);
-        ls_ramps_add(&r, e2, 3, LS_YAW_ARM); /* 80 cm -> 5 Listen */
-        (void)ls_ramps_step(&r, o);
-        n++; if (fabs(o[0] - (e[0] * 0.75 + e2[0])) > 1e-9) { fail++; }
-        (void)ls_ramps_step(&r, o);
-        n++; if (fabs(o[0] - (e[0] * 0.25 + e2[0] * ls_ramp_w(1, ls_ramp_len(80.0, 3)))) > 1e-9) { fail++; }
-    }
-    /* (e) Geschwindigkeitssprung je Liste: einzeln und zwei Korrekturen im Abstand 2 Listen, Rampe < linear W385 */
-    memset(ev1, 0, sizeof ev1); memset(ev2, 0, sizeof ev2);
-    ev1[3] = 500.0; ev2[3] = 500.0; ev2[5] = 500.0;
-    j1r = rbs_run(1, ev1, 24, 3, dev) / 500.0; j1l = rbs_run(0, ev1, 24, 3, dev) / 500.0;
-    j2r = rbs_run(1, ev2, 24, 3, dev) / 500.0; j2l = rbs_run(0, ev2, 24, 3, dev) / 500.0;
-    n++; if (!(fabs(j1r - 0.25) < 1e-9 && fabs(j1l - 1.0 / 3.0) < 1e-9)) { fail++; }
-    n++; if (!(j2r < 0.26 && j2l > 0.5)) { fail++; }
-    /* (f) Gier gewickelt, voller Speicher faltet die aelteste ein (Summe bleibt) */
-    {
-        double ey[4] = {0.0, 0.0, 0.0, 3.0}, ex[4] = {10.0, 0.0, 0.0, 0.0}, sum = 0.0;
-        ls_ramps_reset(&r);
-        ls_ramps_add(&r, ey, 3, LS_YAW_ARM); ls_ramps_add(&r, ey, 3, LS_YAW_ARM);
-        (void)ls_ramps_step(&r, o);
-        n++; if (!(o[3] > -LS_PI && o[3] <= LS_PI) || fabs(o[3] - (6.0 - 2.0 * LS_PI)) > 1e-12) { fail++; }
-        ls_ramps_reset(&r);
-        for (k = 0; k < LS_RAMP_MAX + 3; k++) { ls_ramps_add(&r, ex, 3, LS_YAW_ARM); sum += ex[0]; }
-        (void)ls_ramps_step(&r, o);
-        n++; if (fabs(o[0] - sum) > 1e-9) { fail++; }
-    }
-    /* (g) #156 Zuordnung mit Gedaechtnis der VT-Teile (ls_part_world) */
-    {
-        int learn, w;
-        w = ls_part_world(1, 0, 1, 0, &learn); n++; if (!w || learn) { fail++; }       /* Gebaeude: unveraendert, VT bewegt -> Welt */
-        w = ls_part_world(2, 0, 0, 0, &learn); n++; if (!w || learn) { fail++; }       /* einmal ortsfest belegt -> bleibt Welt */
-        w = ls_part_world(0, 1, 1, 0, &learn); n++; if (w || !learn) { fail++; }       /* Teil bewegt sich mit dem VT -> lernen */
-        w = ls_part_world(0, 0, 1, 0, &learn); n++; if (w || learn) { fail++; }        /* neu in dieser Liste: nicht lernen */
-        w = ls_part_world(0, 1, 0, 0, &learn); n++; if (w || learn) { fail++; }        /* VT steht: nicht lernen */
-        w = ls_part_world(1, 0, 1, 1, &learn); n++; if (w || learn) { fail++; }        /* Fuss im Stand (bekannter Teil) -> beim VT */
-        w = ls_part_world(2, 0, 1, 1, &learn); n++; if (w || learn) { fail++; }        /* auch nach W645-Belegung als ortsfest */
-    }
-    printf("RBRAMP (W709): %d Faelle (Dreiecks-Profil N=3/6, Dauer nach Groesse, erste Liste E, monoton, aus, Ueberlagerung, "
-           "Geschwindigkeitssprung je Liste einzeln %.3f (linear %.3f), doppelt %.3f (linear %.3f), Gier-Wrap, voller Speicher, #156 VT-Teile-Gedaechtnis): %d Fehler\n",
-           n, j1r, j1l, j2r, j2l, fail);
-    g_fail += fail;
-}
-
-static void test_locsmooth(void)
-{
-    int n = 0, fail = 0, k, i;
-    ls_track_t t;
-    double o[4], e1[4] = {30.0, 2.0, -12.0, 0.05}, e2[4] = {-6.0, 0.0, 4.0, -0.02};
-    static const double w3[4] = {1.0, 2.0 / 3.0, 1.0 / 3.0, 0.0};
-    /* (a) */
-    memset(&t, 0, sizeof t);
-    n++; if (ls_track_step(&t, o) != 0 || o[0] != 0.0) { fail++; }
-    ls_track_add(&t, e1, 3);
-    for (k = 0; k < 4; k++) {
-        int nz = ls_track_step(&t, o);
-        n++; if (nz != (k < 3) || fabs(o[0] - e1[0] * w3[k]) > 1e-12 || fabs(o[3] - e1[3] * w3[k]) > 1e-12) { fail++; }
-    }
-    n++; if (t.n != 0 || t.k != 0 || t.off0[0] != 0.0) { fail++; } /* zurueckgesetzt */
-    ls_track_add(&t, e1, 3);
-    (void)ls_track_step(&t, o);                 /* Liste 1: e1 */
-    (void)ls_track_step(&t, o);                 /* Liste 2: 2/3 e1 */
-    ls_track_add(&t, e2, 3);                    /* neue Korrektur vor Liste 3 */
-    (void)ls_track_step(&t, o);
-    for (i = 0; i < 4; i++) { n++; if (fabs(o[i] - (e1[i] * 2.0 / 3.0 + e2[i])) > 1e-12) { fail++; } }
-    (void)ls_track_step(&t, o);
-    n++; if (fabs(o[2] - (e1[2] * 2.0 / 3.0 + e2[2]) * 2.0 / 3.0) > 1e-12) { fail++; }
-    ls_track_add(&t, e1, 3); /* mitten im Abklingen: Rest der zuletzt gezeigten Liste + e1 */
-    (void)ls_track_step(&t, o);
-    n++; if (fabs(o[0] - ((e1[0] * 2.0 / 3.0 + e2[0]) * 2.0 / 3.0 + e1[0])) > 1e-12) { fail++; }
-    ls_track_reset(&t);
-    {
-        double ey[4] = {0.0, 0.0, 0.0, 3.0};
-        ls_track_add(&t, ey, 2);
-        (void)ls_track_step(&t, o); /* Rest 3.0 */
-        ls_track_add(&t, ey, 2);    /* 6.0 -> gewickelt */
-        n++; if (!(t.off0[3] > -LS_PI && t.off0[3] <= LS_PI) || fabs(t.off0[3] - (6.0 - 2.0 * LS_PI)) > 1e-12) { fail++; }
-    }
-    n++; if (ls_weight(0, 2) != 1.0 || ls_weight(1, 2) != 0.5 || ls_weight(2, 2) != 0.0 || ls_weight(0, 0) != 0.0) { fail++; }
-    /* (b) Objekt */
-    {
-        double p[3] = {1200.0, 40.0, -800.0}, X[16], q[3], r[3], f[3], a = 0.7, L = 50.0;
-        double off[4] = {35.0, -3.0, 18.0, 0.12}, z[4] = {0, 0, 0, 0};
-        ls_obj_xform(X, p, off);
-        ls_xform_pt(q, p, X);
-        r[0] = p[0] + off[0]; r[1] = p[1] + off[1]; r[2] = p[2] + off[2];
-        n++; if (ls_d3(q, r) > 1e-9) { fail++; }
-        f[0] = p[0] + sin(a) * L; f[1] = p[1]; f[2] = p[2] + cos(a) * L; /* Vorwaerts bei Gier a */
-        ls_xform_pt(q, f, X);
-        r[0] = p[0] + off[0] + sin(a + off[3]) * L; r[1] = p[1] + off[1]; r[2] = p[2] + off[2] + cos(a + off[3]) * L;
-        n++; if (ls_d3(q, r) > 1e-9) { fail++; }
-        ls_obj_xform(X, p, z);
-        for (k = 0; k < 16; k++) { n++; if (fabs(X[k] - ((k % 5) == 0 ? 1.0 : 0.0)) > 1e-12) { fail++; } }
-    }
-    /* (c) Kamera, (d) zusammen */
-    {
-        double e[3] = {500.0, 120.0, 300.0}, offc[4] = {-22.0, 1.5, 14.0, -0.09}, ep[3], VPc[16], VPp[16], VPi[16], K[16],
-               M[16], eye[3], ia[3], ib[3], z[4] = {0, 0, 0, 0}, X[16], MX[16];
-        static const double pts[6][3] = {{520, 120, 900}, {300, 60, 700}, {900, 300, 1500}, {480, 100, 340},
-                                         {1500, 0, 600}, {-200, 50, 1200}};
-        double po[3] = {700.0, 110.0, 820.0}, offo[4] = {40.0, 0.0, -25.0, 0.2};
-        double a = 0.25;
-        ep[0] = e[0] + offc[0]; ep[1] = e[1] + offc[1]; ep[2] = e[2] + offc[2];
-        la_camera(VPc, e, a, 0.05);
-        la_camera(VPp, ep, a + offc[3], 0.05);
-        n++; if (!la_m4inv_d(VPi, VPc) || !ls_eye_of(eye, VPi) || ls_d3(eye, e) > 1e-6) { fail++; }
-        ls_cam_xform(K, eye, offc);
-        ls_m4_mul(M, K, VPc);
-        for (k = 0; k < 6; k++) {
-            ls_img(ia, pts[k], M);
-            ls_img(ib, pts[k], VPp);
-            n++; if (ls_d3(ia, ib) > 1e-6 * (1.0 + fabs(ib[2]))) { fail++; }
-        }
-        ls_obj_xform(X, po, offo); /* anderer VT: seine Draws (Weltursprung po) erst X, dann K */
-        ls_m4_mul(MX, X, K);
-        ls_m4_mul(MX, MX, VPc);
-        for (k = 0; k < 6; k++) {
-            double q[3];
-            ls_xform_pt(q, pts[k], X);
-            ls_img(ia, pts[k], MX);
-            ls_img(ib, q, VPp);
-            n++; if (ls_d3(ia, ib) > 1e-6 * (1.0 + fabs(ib[2]))) { fail++; }
-        }
-        ls_cam_xform(K, eye, z);
-        for (k = 0; k < 16; k++) { n++; if (fabs(K[k] - ((k % 5) == 0 ? 1.0 : 0.0)) > 1e-9) { fail++; } }
-    }
-    printf("LOCSMOOTH (W385): %d Faelle (Abklingen 1/2/3-Listen, Rest + neue Korrektur, Gier-Wrap, Objekt Lage/Drehung/null, "
-           "Kamera Auge/Bild/null, Objekt von vorhergesagter Kamera): %d Fehler\n", n, fail);
-    g_fail += fail;
-}
-
-/* ---------- W387 LOC-SMOOTH-OPP: andere VTs verzoegert zeigen (loc_smooth_math.h) ----------
- * (a) Historie: T - d mit Bruchteil linear, Gier-Wrap, fehlender/fremder Tick -> verkuerzt bzw. 0. (b) Versatz
- * Lage(T - d) - Lage(T), Objekt-Matrix bringt den Mittelpunkt dorthin. (c) Bedarf einer Korrektur (0..3) aus Ringen
- * vorher/nachher, Gier zaehlt mit Hebel. (d) Auto-Regelung: aus = 0, fest = 1 (Rampe), auto ohne Korrekturen 0, nach
- * 2 sichtbaren 1, nach 3 mit Bedarf 2 -> 2 (bzw. Obergrenze 1), Absenken erst nach Fenster + Ruhezeit, nie schneller als
- * 1/20 Tick je Tick, Zufallsfolge beschraenkt. */
-static void lso_put(ls_hist_t *h, unsigned t, unsigned obj, double x, double yaw)
-{
-    double p[4];
-    p[0] = x; p[1] = 5.0; p[2] = -2.0 * x; p[3] = yaw;
-    ls_hist_put(h, t, obj, p);
-}
-/* W390 LOC-OWN-PREDICT: Korrektur zwischen zwei Vorlaeufen, Anzeige-Versatz, stetige Anzeige bei Korrektur. */
-static void test_locownpred(void)
-{
-    int n = 0, fail = 0, k, i, ok[4] = {1, 1, 1, 1};
-    unsigned gt[4] = {102, 103, 104, 105};
-    float p[4][4], pp[4] = {1000.f, 5.f, 2000.f, 3.10f}, pred[4];
-    double c[4], sim[4], res[4] = {0, 0, 0, 0}, o[4];
-    for (k = 0; k < 4; k++) {
-        p[k][0] = 900.f + (float)k * 30.f; p[k][1] = 5.f; p[k][2] = 2000.f; p[k][3] = -3.10f;
-    }
-    /* (a) Korrektur am gemeinsamen Tick, Gier ueber +-pi */
-    n++; if (!ls_own_corr(105, pp, 4, gt, (const float(*)[4])p, ok, c) || fabs(c[0] - (1000.0 - 990.0)) > 1e-4 ||
-             fabs(c[3] - ls_wrap(3.10 - (-3.10))) > 1e-5 || fabs(c[3]) > 0.1) { fail++; }
-    n++; if (ls_own_corr(106, pp, 4, gt, (const float(*)[4])p, ok, c)) { fail++; } /* nicht enthalten */
-    ok[3] = 0;
-    n++; if (ls_own_corr(105, pp, 4, gt, (const float(*)[4])p, ok, c)) { fail++; } /* Lage ungueltig */
-    ok[3] = 1;
-    /* (b) Versatz und Grenzen */
-    pred[0] = 1500.f; pred[1] = 0.f; pred[2] = -200.f; pred[3] = 0.3f;
-    sim[0] = 1000.0; sim[1] = 0.0; sim[2] = 0.0; sim[3] = 0.1;
-    n++; if (!ls_own_offset(pred, sim, res, 20000.0, o) || fabs(o[0] - 500.0) > 1e-4 || fabs(o[2] + 200.0) > 1e-4 || fabs(o[3] - 0.2) > 1e-6) { fail++; }
-    res[0] = -100.0; res[3] = 0.05;
-    n++; if (!ls_own_offset(pred, sim, res, 20000.0, o) || fabs(o[0] - 400.0) > 1e-4 || fabs(o[3] - 0.25) > 1e-6) { fail++; }
-    res[0] = 0.0; res[3] = 0.0;
-    pred[0] = 30000.f;
-    n++; if (ls_own_offset(pred, sim, res, 20000.0, o) || o[0] != 0.0 || o[3] != 0.0) { fail++; } /* Teleport */
-    pred[0] = 1500.f; pred[3] = 2.0f;
-    n++; if (ls_own_offset(pred, sim, res, 20000.0, o)) { fail++; } /* Gier-Sprung */
-    /* (c) gleichfoermige Fahrt (v je Tick), Vorlauf 2 Ticks; bei Tick 10 korrigiert ein neuer Vorlauf die Vorhersage um
-     * delta. Angezeigt = Vorhersage + abklingende Korrektur: Schritt je Tick weicht hoechstens delta/3 von v ab. */
-    {
-        ls_track_t t;
-        double v = 120.0, delta = -90.0, prevd = 0.0, worst = 0.0, shift = 0.0, last_final = 0.0;
-        unsigned lastgt = 0;
-        memset(&t, 0, sizeof t);
-        for (k = 0; k < 30; k++) {
-            unsigned g[3];
-            float q[3][4];
-            int qo[3] = {1, 1, 1};
-            double r4[4], s4[4], d;
-            if (k == 10) shift = delta; /* ab hier sagt jeder Vorlauf delta weniger voraus */
-            for (i = 0; i < 3; i++) {
-                g[i] = (unsigned)(k + i + 1);
-                q[i][0] = (float)(v * (double)(k + i + 1) + shift); q[i][1] = 0.f; q[i][2] = 0.f; q[i][3] = 0.f;
-            }
-            if (lastgt) {
-                float lp[4];
-                lp[0] = (float)last_final; lp[1] = lp[2] = lp[3] = 0.f;
-                if (ls_own_corr(lastgt, lp, 3, g, (const float(*)[4])q, qo, c) && (fabs(c[0]) > 1e-6)) ls_track_add(&t, c, 3);
-            }
-            (void)ls_track_step(&t, r4);
-            s4[0] = v * (double)(k + 1); s4[1] = s4[2] = s4[3] = 0.0; /* simuliert (Tick k + 1) */
-            if (!ls_own_offset(q[2], s4, r4, 20000.0, o)) { fail++; break; }
-            d = s4[0] + o[0];
-            if (k > 0 && fabs((d - prevd) - v) > worst) worst = fabs((d - prevd) - v);
-            prevd = d;
-            lastgt = g[2];
-            last_final = q[2][0];
-        }
-        n++; if (worst > fabs(delta) / 3.0 + 1e-3 || worst < fabs(delta) / 3.0 - 1e-3) { fail++; }
-    }
-    { /* (d) Drehung um den VT-Mittelpunkt: das vorhergesagte Auge erscheint nach K am echten Auge, Blickrichtung um dG */
-        double e[3] = {100.0, 2500.0, 1800.0}, cc[3] = {100.0, 0.0, 0.0}, off4[4] = {300.0, 0.0, 900.0, 0.2}, oc[4], K[16];
-        double ep[3], m[16], r[16], d[3], t[3], u[3];
-        ls_cam_off_pivot(off4, e, cc, oc);
-        ls_m4_yaw(r, off4[3]);
-        for (i = 0; i < 3; i++) d[i] = e[i] - cc[i];
-        ls_xform_pt(u, d, r);
-        for (i = 0; i < 3; i++) ep[i] = cc[i] + off4[i] + u[i]; /* vorhergesagtes Auge */
-        ls_cam_xform(K, e, oc);
-        ls_xform_pt(t, ep, K);
-        n++; if (fabs(t[0] - e[0]) + fabs(t[1] - e[1]) + fabs(t[2] - e[2]) > 1e-6) { fail++; }
-        oc[3] = 0.0; off4[3] = 0.0;
-        ls_cam_off_pivot(off4, e, cc, oc);
-        n++; if (fabs(oc[0] - 300.0) + fabs(oc[2] - 900.0) > 1e-9) { fail++; } /* ohne Drehung = reiner Versatz */
-        (void)m;
-    }
-    { /* (e) Vorsprung 3 -> 2 Ticks bei gleichfoermiger Fahrt: mit Ausgleich laeuft die Anzeige ohne Stillstand weiter */
-        float a[4] = {1000.f, 0.f, 500.f, 0.3f}, b[4] = {880.f, 0.f, 500.f, 0.28f};
-        double c[4];
-        ls_own_leadchg(a, b, -1, c);
-        n++; if (fabs(c[0] - 120.0) > 1e-4 || fabs(c[2]) > 1e-9 || fabs(c[3] - 0.02) > 1e-6) { fail++; }
-        ls_own_leadchg(a, b, 1, c);
-        n++; if (fabs(c[0] + 120.0) > 1e-4) { fail++; }
-    }
-    printf("LOCOWNPRED (W390): %d Faelle (Korrektur am gemeinsamen Tick, Gier-Wrap, Versatz, Teleport/Gier-Grenze, stetige Anzeige): %d Fehler\n", n, fail);
     g_fail += fail;
 }
 
@@ -4055,140 +3894,6 @@ static void test_pacing(void)
     g_fail += fail;
 }
 
-static void test_locsmoothopp(void)
-{
-    int n = 0, fail = 0, i, r;
-    unsigned t;
-    ls_hist_t h, pre, post;
-    ls_auto_t a;
-    double o[4], off[4], X[16], c[3], q[3];
-    /* (a) */
-    ls_hist_reset(&h);
-    for (t = 100; t <= 105; t++) lso_put(&h, t, 7u, 10.0 * t, 0.1 * (t - 100));
-    r = ls_hist_at(&h, 105, 7u, 0.0, o); n++; if (r != 2 || o[0] != 1050.0) { fail++; }
-    r = ls_hist_at(&h, 105, 7u, 1.0, o); n++; if (r != 2 || o[0] != 1040.0 || fabs(o[2] + 2080.0) > 1e-9) { fail++; }
-    r = ls_hist_at(&h, 105, 7u, 0.5, o); n++; if (r != 2 || fabs(o[0] - 1045.0) > 1e-9 || fabs(o[3] - 0.45) > 1e-9) { fail++; }
-    r = ls_hist_at(&h, 105, 7u, 1.25, o); n++; if (r != 2 || fabs(o[0] - 1037.5) > 1e-9) { fail++; }
-    r = ls_hist_at(&h, 105, 8u, 0.0, o); n++; if (r != 0) { fail++; } /* anderes Objekt (Neustart) */
-    r = ls_hist_at(&h, 106, 7u, 0.0, o); n++; if (r != 0) { fail++; } /* Tick fehlt */
-    lso_put(&h, 104, 7u, 1040.0, 3.1);
-    lso_put(&h, 105, 7u, 1050.0, -3.1);
-    r = ls_hist_at(&h, 105, 7u, 0.5, o); n++; if (r != 2 || fabs(fabs(o[3]) - LS_PI) > 1e-9) { fail++; } /* Wrap */
-    ls_hist_reset(&h);
-    lso_put(&h, 105, 7u, 1050.0, 0.0);
-    lso_put(&h, 104, 7u, 1040.0, 0.0);
-    lso_put(&h, 102, 7u, 1020.0, 0.0); /* 103 fehlt */
-    r = ls_hist_at(&h, 105, 7u, 1.5, o); n++; if (r != 1 || o[0] != 1040.0) { fail++; }
-    r = ls_hist_at(&h, 105, 7u, 2.5, o); n++; if (r != 1 || o[0] != 1040.0) { fail++; }
-    lso_put(&h, 97, 7u, 970.0, 0.0); /* ueberschreibt Platz 105 & 7 = 1 -> Tick 105 fehlt */
-    r = ls_hist_at(&h, 105, 7u, 0.0, o); n++; if (r != 0) { fail++; }
-    /* (b) */
-    ls_hist_reset(&h);
-    for (t = 200; t <= 204; t++) lso_put(&h, t, 3u, 100.0 * t, 0.01 * t);
-    r = ls_delay_off(&h, 204, 3u, 0.0, off); n++; if (r != 2 || off[0] != 0.0 || off[3] != 0.0) { fail++; }
-    r = ls_delay_off(&h, 204, 3u, 0.6, off);
-    n++; if (r != 2 || fabs(off[0] + 60.0) > 1e-9 || fabs(off[2] - 120.0) > 1e-9 || fabs(off[3] + 0.006) > 1e-9) { fail++; }
-    {
-        double p[3] = {20400.0, 5.0, -40800.0}, want[3] = {20340.0, 5.0, -40680.0};
-        ls_obj_xform(X, p, off);
-        ls_xform_pt(q, p, X);
-        n++; if (ls_d3(q, want) > 1e-6) { fail++; }
-        c[0] = p[0] + 1000.0; c[1] = p[1]; c[2] = p[2]; /* Punkt 1 m daneben dreht um dGier mit */
-        ls_xform_pt(q, c, X);
-        n++; if (fabs(sqrt((q[0] - want[0]) * (q[0] - want[0]) + (q[2] - want[2]) * (q[2] - want[2])) - 1000.0) > 1e-6) { fail++; }
-    }
-    r = ls_delay_off(&h, 204, 9u, 1.0, off); n++; if (r != 0 || off[0] != 0.0) { fail++; }
-    /* (c) */
-    ls_hist_reset(&pre);
-    for (t = 300; t <= 305; t++) lso_put(&pre, t, 1u, 10.0 * t, 0.0);
-    post = pre;
-    n++; if (ls_need(&pre, &post, 305, 1u, 20.0, 2) != 0) { fail++; }
-    lso_put(&post, 305, 1u, 3050.0 + 50.0, 0.0);
-    n++; if (ls_need(&pre, &post, 305, 1u, 20.0, 2) != 1) { fail++; }
-    n++; if (ls_need(&pre, &post, 305, 1u, 200.0, 2) != 0) { fail++; } /* weiter weg: Schwelle hoeher */
-    lso_put(&post, 304, 1u, 3040.0 + 30.0, 0.0);
-    n++; if (ls_need(&pre, &post, 305, 1u, 20.0, 2) != 2) { fail++; }
-    lso_put(&post, 303, 1u, 3030.0, 0.02); /* Gier 0,02 rad * 2000 = 40 */
-    n++; if (ls_need(&pre, &post, 305, 1u, 20.0, 2) != 3) { fail++; }
-    lso_put(&post, 303, 1u, 3030.0 + 5.0, 0.0);
-    n++; if (ls_need(&pre, &post, 305, 1u, 20.0, 2) != 2) { fail++; }
-    /* (d) aus / fest */
-    ls_auto_reset(&a);
-    ls_auto_event(&a, 2); ls_auto_event(&a, 2); ls_auto_event(&a, 2);
-    for (i = 0; i < 50; i++) { n++; if (ls_auto_step(&a, 0, 2) != 0.0) { fail++; break; } }
-    ls_auto_reset(&a);
-    for (i = 1; i <= 40; i++) {
-        double d = ls_auto_step(&a, 2, 2);
-        if (i == 10) { n++; if (fabs(d - 0.5) > 1e-9) { fail++; } }
-        if (i >= 20) { n++; if (fabs(d - 1.0) > 1e-9) { fail++; break; } }
-    }
-    /* auto: ohne Korrekturen 0; eine sichtbare reicht nicht; zwei -> 1 */
-    ls_auto_reset(&a);
-    for (i = 0; i < 1000; i++) ls_auto_step(&a, 1, 2);
-    n++; if (a.d != 0.0 || a.target != 0) { fail++; }
-    ls_auto_event(&a, 0); ls_auto_event(&a, 1);
-    for (i = 0; i < 100; i++) ls_auto_step(&a, 1, 2);
-    n++; if (a.d != 0.0 || a.target != 0) { fail++; }
-    ls_auto_event(&a, 1);
-    ls_auto_step(&a, 1, 2);
-    n++; if (a.target != 1 || fabs(a.d - LS_AUP) > 1e-12) { fail++; }
-    for (i = 0; i < 19; i++) ls_auto_step(&a, 1, 2);
-    n++; if (fabs(a.d - 1.0) > 1e-9) { fail++; }
-    /* Absenken: Ziel 1 bis Fenster + Ruhezeit nach der letzten Korrektur, dann Rampe ab */
-    {
-        unsigned last = a.ev_t[(a.ev_n - 1u) % LS_AEV];
-        int ok480 = 0, ok520 = 0, ok570 = 0;
-        double prev = a.d, dmax = 0.0;
-        while (a.now < last + 600u) {
-            double d = ls_auto_step(&a, 1, 2);
-            if (fabs(d - prev) > dmax) dmax = fabs(d - prev);
-            prev = d;
-            if (a.now == last + 480u) ok480 = a.target == 1 && fabs(a.d - 1.0) < 1e-9;
-            if (a.now == last + 520u) ok520 = a.target == 0 && a.d < 1.0;
-            if (a.now == last + 570u) ok570 = a.d == 0.0;
-        }
-        n++; if (!ok480) { fail++; }
-        n++; if (!ok520) { fail++; }
-        n++; if (!ok570) { fail++; }
-        n++; if (dmax > LS_ADN + 1e-12) { fail++; }
-    }
-    /* starker Jitter: 3 x Bedarf 2 -> 2 (Obergrenze 1 -> 1) */
-    ls_auto_reset(&a);
-    ls_auto_event(&a, 2); ls_auto_event(&a, 3); ls_auto_event(&a, 2);
-    for (i = 0; i < 60; i++) ls_auto_step(&a, 1, 2);
-    n++; if (a.target != 2 || fabs(a.d - 2.0) > 1e-9) { fail++; }
-    ls_auto_reset(&a);
-    ls_auto_event(&a, 2); ls_auto_event(&a, 3); ls_auto_event(&a, 2);
-    for (i = 0; i < 60; i++) ls_auto_step(&a, 1, 1);
-    n++; if (a.target != 1 || fabs(a.d - 1.0) > 1e-9) { fail++; }
-    /* 2 -> 1 nach Fenster + Ruhe, 1 -> 0 nach weiterer Ruhe */
-    ls_auto_reset(&a);
-    ls_auto_event(&a, 2); ls_auto_event(&a, 2); ls_auto_event(&a, 2);
-    for (i = 0; i < 520; i++) ls_auto_step(&a, 1, 2);
-    n++; if (a.target != 1) { fail++; }
-    for (i = 0; i < 260; i++) ls_auto_step(&a, 1, 2);
-    n++; if (a.target != 0 || a.d != 0.0) { fail++; }
-    /* Zufallsfolge: beschraenkt, nie sprunghaft */
-    {
-        unsigned s = 12345u;
-        double prev = 0.0, worst = 0.0, lo = 0.0, hi = 0.0;
-        ls_auto_reset(&a);
-        for (i = 0; i < 20000; i++) {
-            double d;
-            s = s * 1103515245u + 12345u;
-            if (((s >> 16) & 63u) == 0u) ls_auto_event(&a, (int)((s >> 8) & 3u));
-            d = ls_auto_step(&a, 1, 2);
-            if (fabs(d - prev) > worst) worst = fabs(d - prev);
-            if (d < lo) lo = d;
-            if (d > hi) hi = d;
-            prev = d;
-        }
-        n++; if (worst > LS_AUP + 1e-12 || lo < 0.0 || hi > 2.0 || hi <= 0.0) { fail++; }
-    }
-    printf("LOCSMOOTHOPP (W387): %d Faelle (Historie T-d, Wrap, Luecken, Versatz/Objekt, Bedarf, Auto aus/fest/auto, Hysterese, Jitter, Zufallsfolge): %d Fehler\n", n, fail);
-    g_fail += fail;
-}
-
 /* ---------- W361 LOC-INTERP-CRASH: Liste haelt Schatten-Views ueber die Lebensdauer des Eintrags hinaus ----------
  * Nachbau des Absturzpfads: Eintrag gibt Textur/Views frei, die Liste bindet die SRV danach per Deferred-Context
  * (dort lag der Absturz: AllocateDependentCLS<CResource> mit Ressource NULL). */
@@ -4274,10 +3979,10 @@ static void test_cull747(void)
     n++; if (sb_cull_mode_d3d11(0x900u) != 2 || sb_cull_mode_d3d11(0x901u) != 3) { fail++; printf("  CULL747 CW/CCW falsch\n"); }
     n++; if (sb_cull_mode_d3d11(0u) != 1 || sb_cull_mode_d3d11(0x404u) != 1) { fail++; printf("  CULL747 NONE/fremd falsch\n"); }
     /* 2. Geltung: nur LoC, Schalter an, 3D, Dreiecksarten ausser Viereck-Strip */
-    n++; if (!sb_cull_applies(1, 1, 5u, 1) || !sb_cull_applies(1, 1, 6u, 1) || !sb_cull_applies(1, 1, 7u, 1) ||
-             !sb_cull_applies(1, 1, 8u, 1) || !sb_cull_applies(1, 1, 10u, 1)) { fail++; printf("  CULL747 Dreiecksarten\n"); }
-    n++; if (sb_cull_applies(1, 1, 9u, 1) || sb_cull_applies(1, 1, 2u, 1) || sb_cull_applies(1, 1, 4u, 1) ||
-             sb_cull_applies(1, 1, 6u, 0) || sb_cull_applies(0, 1, 6u, 1) || sb_cull_applies(1, 0, 6u, 1)) { fail++; printf("  CULL747 Ausnahmen\n"); }
+    n++; if (!sb_cull_applies(1, 5u, 1) || !sb_cull_applies(1, 6u, 1) || !sb_cull_applies(1, 7u, 1) ||
+             !sb_cull_applies(1, 8u, 1) || !sb_cull_applies(1, 10u, 1)) { fail++; printf("  CULL747 Dreiecksarten\n"); }
+    n++; if (sb_cull_applies(1, 9u, 1) || sb_cull_applies(1, 2u, 1) || sb_cull_applies(1, 4u, 1) ||
+             sb_cull_applies(1, 6u, 0) || sb_cull_applies(0, 6u, 1)) { fail++; printf("  CULL747 Ausnahmen\n"); }
     /* 3. Strip im Zickzack (eben): mit Umlaufrichtung haben alle Dreiecke dasselbe Vorzeichen, ohne wechselt es */
     for (j = 0; j < 12u; j++) { pts[j][0] = (float)(j / 2u); pts[j][1] = (float)(j & 1u); }
     for (w = 0; w < 2; w++) {
@@ -5405,12 +5110,11 @@ static void test_loclook(void)
 {
     int fail = 0, n = 0;
     /* oD0-Quelle: kind 0 immer, kind 2 nur LoC + Schalter, kind 1 nie, shade_mask Bit 1 Pflicht */
-    n++; if (!rq_loc_od0_from_prog(0, 0, 0, 31u)) { fail++; }
-    n++; if (rq_loc_od0_from_prog(2, 0, 1, 31u)) { fail++; }     /* SB: unveraendert (Eingangsfarbe) */
-    n++; if (rq_loc_od0_from_prog(2, 1, 0, 31u)) { fail++; }     /* LoC, Schalter aus */
-    n++; if (!rq_loc_od0_from_prog(2, 1, 1, 31u)) { fail++; }    /* LoC, Schalter an */
-    n++; if (rq_loc_od0_from_prog(1, 1, 1, 31u)) { fail++; }     /* P1 (2D) nie */
-    n++; if (rq_loc_od0_from_prog(0, 1, 1, 0u)) { fail++; }      /* shade_mask ohne Bit 1 */
+    n++; if (!rq_loc_od0_from_prog(0, 0, 31u)) { fail++; }
+    n++; if (rq_loc_od0_from_prog(2, 0, 31u)) { fail++; }     /* SB: unveraendert (Eingangsfarbe) */
+    n++; if (!rq_loc_od0_from_prog(2, 1, 31u)) { fail++; }    /* LoC */
+    n++; if (rq_loc_od0_from_prog(1, 1, 31u)) { fail++; }     /* P1 (2D) nie */
+    n++; if (rq_loc_od0_from_prog(0, 1, 0u)) { fail++; }      /* shade_mask ohne Bit 1 */
     /* Bias: Spiel -2,0 bei 480 Zeilen (s = 1) bleibt -2,0; bei 1440 Zeilen (s = 3) -2 + log2(3) = -0,415 */
     n++; if (rq_loc_bias16(-2.0f, 1.0f, 1) != -32) { fail++; }
     n++; if (rq_loc_bias16(-2.0f, 3.0f, 1) != -7) { fail++; }    /* -0,415 * 16 = -6,64 -> -7 */
@@ -5424,25 +5128,23 @@ static void test_loclook(void)
     n++; if (rq_loc_mipfilter(1u, 1) != 2u || rq_loc_mipfilter(0u, 1) != 2u) { fail++; }
     n++; if (rq_loc_mipfilter(0u, 3) != 0u || rq_loc_mipfilter(1u, 3) != 1u || rq_loc_mipfilter(7u, 3) != 2u) { fail++; }
     /* W363 loc_swznorm: swizzled normiert (LoC), linear/RT unveraendert, SB unveraendert */
-    n++; if (rq_loc_texel_scale(1, 1, 0, 0, 1, 0, 0, 11.25f)) { fail++; }   /* LoC: Korn-Textur 128^2, UV 11 -> normiert */
-    n++; if (!rq_loc_texel_scale(0, 1, 0, 0, 1, 0, 0, 11.25f)) { fail++; }  /* SB: alte Regel (Golden) */
-    n++; if (!rq_loc_texel_scale(1, 0, 0, 0, 1, 0, 0, 11.25f)) { fail++; }  /* LoC, Schalter aus: alt */
-    n++; if (!rq_loc_texel_scale(1, 1, 0, 1, 0, 0, 0, 640.0f)) { fail++; }  /* LoC linear (LIN_*): Texel */
-    n++; if (!rq_loc_texel_scale(1, 1, 1, 0, 1, 1, 0, 512.0f)) { fail++; }  /* RT mit Texel-UV (loc_rtuv) */
-    n++; if (rq_loc_texel_scale(1, 1, 1, 0, 1, 0, 0, 1.0f)) { fail++; }     /* RT normiert */
-    n++; if (rq_loc_texel_scale(0, 0, 0, 0, 0, 0, 0, 11.25f)) { fail++; }   /* 3D-Draw swizzled: nie */
-    n++; if (rq_loc_texel_scale(0, 0, 0, 0, 1, 0, 1, 11.25f)) { fail++; }   /* SB-Monitor-Wash (W121) */
+    n++; if (rq_loc_texel_scale(1, 0, 0, 1, 0, 0, 11.25f)) { fail++; }   /* LoC: Korn-Textur 128^2, UV 11 -> normiert */
+    n++; if (!rq_loc_texel_scale(0, 0, 0, 1, 0, 0, 11.25f)) { fail++; }  /* SB: alte Regel (Golden) */
+    n++; if (!rq_loc_texel_scale(1, 0, 1, 0, 0, 0, 640.0f)) { fail++; }  /* LoC linear (LIN_*): Texel */
+    n++; if (!rq_loc_texel_scale(1, 1, 0, 1, 1, 0, 512.0f)) { fail++; }  /* RT mit Texel-UV (loc_rtuv) */
+    n++; if (rq_loc_texel_scale(1, 1, 0, 1, 0, 0, 1.0f)) { fail++; }     /* RT normiert */
+    n++; if (rq_loc_texel_scale(0, 0, 0, 0, 0, 0, 11.25f)) { fail++; }   /* 3D-Draw swizzled: nie */
+    n++; if (rq_loc_texel_scale(0, 0, 0, 1, 0, 1, 11.25f)) { fail++; }   /* SB-Monitor-Wash (W121) */
     /* W368 LOC-COCKPIT: Linear-Atlas der Cockpit-Anzeigen, oT0 vom Programm gerechnet -> Texel (NV2A) */
-    n++; if (!rq_loc_lin_progscale(1, 1, 0, 1, 0, 0, 1)) { fail++; }  /* LoC, linear, VS-Programm rechnet oT0 */
-    n++; if (rq_loc_lin_progscale(0, 1, 0, 1, 0, 0, 1)) { fail++; }   /* SB: nie (Golden) */
-    n++; if (rq_loc_lin_progscale(1, 0, 0, 1, 0, 0, 1)) { fail++; }   /* Schalter aus: alt */
-    n++; if (rq_loc_lin_progscale(1, 1, 0, 0, 0, 0, 1)) { fail++; }   /* swizzled: immer normiert */
-    n++; if (rq_loc_lin_progscale(1, 1, 1, 1, 0, 0, 1)) { fail++; }   /* RT: eigene Regel (loc_rtuv) */
-    n++; if (rq_loc_lin_progscale(1, 1, 0, 1, 1, 0, 1)) { fail++; }   /* vortransformiert: tmax-Regel */
-    n++; if (rq_loc_lin_progscale(1, 1, 0, 1, 0, 1, 1)) { fail++; }   /* kind 1 (P1): CPU normiert schon */
-    n++; if (rq_loc_lin_progscale(1, 1, 0, 1, 0, 0, 0)) { fail++; }   /* mov oT0, vN: tmax-Regel */
+    n++; if (!rq_loc_lin_progscale(1, 0, 1, 0, 0, 1)) { fail++; }  /* LoC, linear, VS-Programm rechnet oT0 */
+    n++; if (rq_loc_lin_progscale(0, 0, 1, 0, 0, 1)) { fail++; }   /* SB: nie (Golden) */
+    n++; if (rq_loc_lin_progscale(1, 0, 0, 0, 0, 1)) { fail++; }   /* swizzled: immer normiert */
+    n++; if (rq_loc_lin_progscale(1, 1, 1, 0, 0, 1)) { fail++; }   /* RT: eigene Regel (loc_rtuv) */
+    n++; if (rq_loc_lin_progscale(1, 0, 1, 1, 0, 1)) { fail++; }   /* vortransformiert: tmax-Regel */
+    n++; if (rq_loc_lin_progscale(1, 0, 1, 0, 1, 1)) { fail++; }   /* kind 1 (P1): CPU normiert schon */
+    n++; if (rq_loc_lin_progscale(1, 0, 1, 0, 0, 0)) { fail++; }   /* mov oT0, vN: tmax-Regel */
     /* Kette wie render_shade.c: Atlas 512x256, tmax 0 (Programm-UV) -> alte Regel nein, neue ja */
-    n++; if (rq_loc_texel_scale(1, 1, 0, 1, 0, 0, 0, 0.0f) || !rq_loc_lin_progscale(1, 1, 0, 1, 0, 0, 1)) { fail++; }
+    n++; if (rq_loc_texel_scale(1, 0, 1, 0, 0, 0, 0.0f) || !rq_loc_lin_progscale(1, 0, 1, 0, 0, 1)) { fail++; }
     printf("LOCLOOK (W358/W363/W368): %d Faelle (oD0-Quelle, LOD-Bias-Kompensation, Mip-Filter, swizzled normiert, Linear mit Programm-UV): %d Fehler\n", n, fail);
     g_fail += fail;
 }
@@ -8028,7 +7730,7 @@ static void test_vabudget746(void)
 typedef struct {
     unsigned w, h, nfr, delay_sum, loop_ok, loop_cnt, gce_bad;
     unsigned char pal[256][3];
-    unsigned char *comp[24]; /* zusammengesetzte Indexbilder je Bild */
+    unsigned char *comp[64]; /* zusammengesetzte Indexbilder je Bild (W871: bis 60 Bilder) */
 } gg_dec_t;
 
 static int gg_dec_lzw(const unsigned char *d, size_t n, size_t *pos, unsigned char *out, size_t npx)
@@ -8099,7 +7801,7 @@ end:
 static void gg_dec_free(gg_dec_t *g)
 {
     unsigned k;
-    for (k = 0; k < 24u; k++) { free(g->comp[k]); g->comp[k] = NULL; }
+    for (k = 0; k < 64u; k++) { free(g->comp[k]); g->comp[k] = NULL; }
 }
 
 static int gg_dec(const unsigned char *d, size_t n, gg_dec_t *g)
@@ -8148,7 +7850,7 @@ static int gg_dec(const unsigned char *d, size_t n, gg_dec_t *g)
             unsigned iw = d[pos + 4] | (d[pos + 5] << 8), ih = d[pos + 6] | (d[pos + 7] << 8), x, y;
             if (d[pos + 8] & 0x80) { break; } /* keine lokale Palette erwartet */
             pos += 9;
-            if (x0 + iw > g->w || y0 + ih > g->h || g->nfr >= 24u) { break; }
+            if (x0 + iw > g->w || y0 + ih > g->h || g->nfr >= 64u) { break; }
             if (!gg_dec_lzw(d, n, &pos, sub, (size_t)iw * ih)) { break; }
             for (y = 0; y < ih; y++) {
                 for (x = 0; x < iw; x++) {
@@ -8330,6 +8032,229 @@ static void test_ggif756(void)
     g_fail += fail;
 }
 
+/* W871 GRAIN-GIF-OPTS: Groessenstufen (16:9-Box nach Hoehe, Full), nie gestreckt, nie hochskaliert, 1:1 bei Full,
+ * Speichergrenze, Bildzahl je Dauer (20/40/60 Bilder = 1/2/3 s) ueber den Datei-Weg (sb_gif_encode_file) mit eigenem
+ * Decoder und WIC, bytegleich zum Speicher-Weg; Kodierzeit 1080p x 60 Bilder. */
+static void gg871_img(unsigned char *f, unsigned w, unsigned h, unsigned *s)
+{
+    unsigned x, y;
+    for (y = 0; y < h; y++) {
+        for (x = 0; x < w; x++) {
+            unsigned char *p = f + ((size_t)y * w + x) * 3u;
+            int mon = x >= w / 4u && x < w * 3u / 4u && y >= h / 4u && y < h * 3u / 4u;
+            p[0] = (unsigned char)(x * 255u / w); p[1] = (unsigned char)(y * 255u / h); p[2] = 90;
+            if (mon) {
+                int v = 60 + (int)((x - w / 4u) * 120u / (w / 2u)) + (int)(gg_rnd(s) % 81u) - 40;
+                p[0] = p[1] = p[2] = (unsigned char)(v < 0 ? 0 : v > 255 ? 255 : v);
+            }
+        }
+    }
+}
+
+static void test_ggif871(void)
+{
+    static const int kSize[5] = { 360, 540, 720, 1080, 0 };
+    static const unsigned kBoxW[5] = { 640, 960, 1280, 1920, 65535 }, kBoxH[5] = { 360, 540, 720, 1080, 65535 };
+    static const unsigned kSrc[7][2] = { { 2560, 1080 }, { 1440, 1080 }, { 1920, 1080 }, { 3440, 1440 }, { 640, 480 },
+                                         { 1024, 768 }, { 3840, 2160 } };
+    unsigned i, j, k, dw, dh, mw, mh, s = 4711u;
+    int fail = 0, n = 0;
+    /* (a) Stufen */
+    for (i = 0; i < 5u; i++) {
+        n++; sb_gif_stage_box(kSize[i], &mw, &mh);
+        if (mw != kBoxW[i] || mh != kBoxH[i]) { printf("GGIF871 FAIL Stufe %d -> Box %ux%u\n", kSize[i], mw, mh); fail++; }
+    }
+    n++; sb_gif_stage_box(50, &mw, &mh); if (mh != 120u) { printf("GGIF871 FAIL Stufe 50 -> %u (Mindesthoehe 120)\n", mh); fail++; }
+    n++; sb_gif_stage_box(-3, &mw, &mh); if (mh != 65535u) { printf("GGIF871 FAIL Stufe -3 nicht Full\n"); fail++; }
+    n++; sb_gif_stage_box(540, &mw, &mh); if (mw != SB_GG_MAXW || mh != SB_GG_MAXH) { printf("GGIF871 FAIL Standardstufe != W756 (%ux%u)\n", mw, mh); fail++; }
+    /* (b) jede Stufe x Quelle: in der Box, nie hochskaliert, nie gestreckt; passt die Quelle -> genau die Quelle */
+    for (i = 0; i < 5u; i++) {
+        for (j = 0; j < 7u; j++) {
+            unsigned sw = kSrc[j][0], sh = kSrc[j][1];
+            double ea;
+            sb_gif_stage_box(kSize[i], &mw, &mh);
+            sb_gif_fit(sw, sh, mw, mh, &dw, &dh);
+            ea = fabs((double)dw / (double)dh - (double)sw / (double)sh) / ((double)sw / (double)sh);
+            n++;
+            if (dw > mw || dh > mh || dw > sw || dh > sh || ea > 2.5 / (double)dh) {
+                printf("GGIF871 FAIL Stufe %d Quelle %ux%u -> %ux%u (Box %ux%u, Seitenfehler %.4f)\n", kSize[i], sw, sh, dw, dh, mw, mh, ea);
+                fail++;
+            }
+            n++;
+            if ((sw <= mw && sh <= mh) != (dw == sw && dh == sh)) {
+                printf("GGIF871 FAIL Stufe %d Quelle %ux%u -> %ux%u (passt, aber nicht 1:1 bzw. umgekehrt)\n", kSize[i], sw, sh, dw, dh);
+                fail++;
+            }
+        }
+    }
+    n++; sb_gif_fit(1441, 1081, 65535u, 65535u, &dw, &dh); if (dw != 1441u || dh != 1081u) { printf("GGIF871 FAIL Full ungerade %ux%u\n", dw, dh); fail++; }
+    {   /* (c) Full: Ausschnitt 1:1 (BGRA und RGBA) */
+        unsigned char src[6 * 4 * 4], dst[3 * 2 * 3];
+        for (i = 0; i < sizeof src; i++) { src[i] = (unsigned char)(i * 7u + 3u); }
+        sb_gif_downscale32(src, 6 * 4, 1, 2, 1, 3, 2, dst, 3, 2);
+        n++;
+        for (j = 0; j < 6u; j++) {
+            const unsigned char *p = src + (size_t)(1u + j / 3u) * 24u + (size_t)(2u + j % 3u) * 4u;
+            if (dst[j * 3] != p[2] || dst[j * 3 + 1] != p[1] || dst[j * 3 + 2] != p[0]) { printf("GGIF871 FAIL 1:1 BGRA Pixel %u\n", j); fail++; break; }
+        }
+        sb_gif_downscale32(src, 6 * 4, 0, 0, 0, 3, 2, dst, 3, 2);
+        n++; if (dst[0] != src[0] || dst[2] != src[2] || dst[3] != src[4]) { printf("GGIF871 FAIL 1:1 RGBA\n"); fail++; }
+    }
+    /* (d) Speichergrenze */
+    dw = 1920; dh = 1080;
+    n++; if (sb_gif_mem_fit(&dw, &dh, 40, SB_GG_MEM_MAX) || dw != 1920u || dh != 1080u) { printf("GGIF871 FAIL Speichergrenze greift ohne Not (%ux%u)\n", dw, dh); fail++; }
+    for (i = 0; i < 3u; i++) {
+        static const unsigned kM[3][3] = { { 2880, 2160, 60 }, { 3840, 2160, 60 }, { 3840, 2160, 40 } };
+        unsigned long long need;
+        double ea;
+        dw = kM[i][0]; dh = kM[i][1];
+        n++;
+        if (!sb_gif_mem_fit(&dw, &dh, kM[i][2], SB_GG_MEM_MAX)) { printf("GGIF871 FAIL Speichergrenze %ux%u x %u greift nicht\n", kM[i][0], kM[i][1], kM[i][2]); fail++; continue; }
+        need = (unsigned long long)dw * dh * 3u * kM[i][2];
+        ea = fabs((double)dw / dh - (double)kM[i][0] / kM[i][1]) / ((double)kM[i][0] / kM[i][1]);
+        n++;
+        if (need > SB_GG_MEM_MAX || need * 10ull < (unsigned long long)SB_GG_MEM_MAX * 8ull || ea > 2.5 / dh) {
+            printf("GGIF871 FAIL Speichergrenze %ux%u x %u -> %ux%u (%llu MB, Seitenfehler %.4f)\n", kM[i][0], kM[i][1], kM[i][2], dw, dh, need >> 20, ea);
+            fail++;
+        }
+        printf("GGIF871 Speichergrenze: %ux%u x %u Bilder -> %ux%u (%llu MB)\n", kM[i][0], kM[i][1], kM[i][2], dw, dh, need >> 20);
+    }
+    /* (e) Bildzahl je Dauer ueber den Datei-Weg */
+    for (k = 1; k <= SB_GG_SECS_MAX; k++) {
+        enum { W = 96, H = 72 };
+        unsigned nf = SB_GG_FRAMES * k, nwic = 0, x, y;
+        unsigned char *fr[SB_GG_FRAMES_MAX];
+        char tmp[MAX_PATH], path[MAX_PATH];
+        FILE *f = NULL;
+        size_t bytes = 0, flen = 0;
+        unsigned char *fd = NULL;
+        sb_gif_buf_t b;
+        gg_dec_t g;
+        unsigned long long sdiff = 0;
+        for (i = 0; i < nf; i++) { fr[i] = (unsigned char *)malloc(W * H * 3); if (fr[i]) { gg871_img(fr[i], W, H, &s); } }
+        GetTempPathA(MAX_PATH, tmp);
+        sprintf_s(path, sizeof path, "%sggif871_%lu_%u.gif", tmp, GetCurrentProcessId(), k);
+        n++;
+        if (fopen_s(&f, path, "wb") != 0 || !f || !sb_gif_encode_file((const unsigned char *const *)fr, nf, W, H, SB_GG_DELAY_CS, f, &bytes)) {
+            printf("GGIF871 FAIL Datei-Kodierung %u s\n", k); fail++;
+            if (f) { fclose(f); }
+        } else {
+            fclose(f);
+            f = NULL;
+            if (fopen_s(&f, path, "rb") == 0 && f) {
+                fseek(f, 0, SEEK_END); flen = (size_t)ftell(f); fseek(f, 0, SEEK_SET);
+                fd = (unsigned char *)malloc(flen ? flen : 1);
+                if (fd && fread(fd, 1, flen, f) != flen) { free(fd); fd = NULL; }
+                fclose(f);
+            }
+            n++; if (!fd || flen != bytes) { printf("GGIF871 FAIL Datei %u s: %u Byte gemeldet, %u gelesen\n", k, (unsigned)bytes, (unsigned)flen); fail++; }
+            n++;
+            if (!sb_gif_encode((const unsigned char *const *)fr, nf, W, H, SB_GG_DELAY_CS, &b) || !fd || b.len != flen || memcmp(b.data, fd, flen) != 0) {
+                printf("GGIF871 FAIL Datei-Weg != Speicher-Weg (%u s)\n", k); fail++;
+            }
+            sb_gif_free(&b);
+            if (fd) {
+                nwic = gg_wic_frames(fd, flen);
+                n++;
+                if (!gg_dec(fd, flen, &g) || g.nfr != nf || g.delay_sum != 100u * k || !g.loop_ok || g.loop_cnt != 0 || nwic != nf) {
+                    printf("GGIF871 FAIL %u s: %u Bilder (WIC %u), Dauer %u/100 s, Schleife %u/%u\n", k, g.nfr, nwic, g.delay_sum, g.loop_ok, g.loop_cnt);
+                    fail++;
+                } else {
+                    for (i = 1; i < nf; i++) {
+                        for (y = 0; y < H; y++) {
+                            for (x = 0; x < W; x++) {
+                                int mon = x >= W / 4 && x < W * 3 / 4 && y >= H / 4 && y < H * 3 / 4;
+                                if (!mon && g.comp[i][y * W + x] != g.comp[0][y * W + x]) { sdiff++; }
+                            }
+                        }
+                    }
+                    n++; if (sdiff) { printf("GGIF871 FAIL %u s: Stehendes aendert sich (%llu Pixel)\n", k, sdiff); fail++; }
+                }
+                printf("GGIF871 %u s: %u Bilder, %u/100 s, WIC %u, %u Byte\n", k, g.nfr, g.delay_sum, nwic, (unsigned)flen);
+                gg_dec_free(&g);
+            }
+            free(fd);
+        }
+        DeleteFileA(path);
+        for (i = 0; i < nf; i++) { free(fr[i]); }
+    }
+    {   /* (f) Last: 1440x1080 (4:3-Ausschnitt in 1080p) x 60 Bilder, Datei-Weg - Speicher und Zeit des Kodier-Threads */
+        enum { W = 1440, H = 1080 };
+        unsigned nf = SB_GG_FRAMES_MAX, ok = 1;
+        unsigned char **fr = (unsigned char **)calloc(nf, sizeof *fr);
+        char tmp[MAX_PATH], path[MAX_PATH];
+        FILE *f = NULL;
+        size_t bytes = 0;
+        LARGE_INTEGER q0, q1, qf;
+        for (i = 0; fr && i < nf; i++) { fr[i] = (unsigned char *)malloc((size_t)W * H * 3u); if (!fr[i]) { ok = 0; break; } gg871_img(fr[i], W, H, &s); }
+        GetTempPathA(MAX_PATH, tmp);
+        sprintf_s(path, sizeof path, "%sggif871_%lu_big.gif", tmp, GetCurrentProcessId());
+        n++;
+        if (!fr || !ok) { printf("GGIF871 FAIL Last: kein Speicher fuer %u Bilder\n", nf); fail++; }
+        else if (fopen_s(&f, path, "wb") != 0 || !f) { printf("GGIF871 FAIL Last: Datei\n"); fail++; }
+        else {
+            QueryPerformanceFrequency(&qf);
+            QueryPerformanceCounter(&q0);
+            ok = (unsigned)sb_gif_encode_file((const unsigned char *const *)fr, nf, W, H, SB_GG_DELAY_CS, f, &bytes);
+            QueryPerformanceCounter(&q1);
+            fclose(f);
+            if (!ok) { printf("GGIF871 FAIL Last: Kodierung\n"); fail++; }
+            else {
+                unsigned nwic;
+                FILE *r = NULL;
+                unsigned char *fd = (unsigned char *)malloc(bytes);
+                if (fd && fopen_s(&r, path, "rb") == 0 && r) { if (fread(fd, 1, bytes, r) != bytes) { free(fd); fd = NULL; } fclose(r); }
+                nwic = fd ? gg_wic_frames(fd, bytes) : 0u;
+                n++; if (nwic != nf) { printf("GGIF871 FAIL Last: WIC liest %u/%u Bilder\n", nwic, nf); fail++; }
+                printf("GGIF871 Last %ux%u x %u Bilder (Korn auf 25 %% der Flaeche): %.1f MB, Kodierung %.0f ms, WIC %u Bilder\n", W, H, nf,
+                       (double)bytes / 1048576.0, (double)(q1.QuadPart - q0.QuadPart) * 1000.0 / (double)qf.QuadPart, nwic);
+                free(fd);
+            }
+        }
+        DeleteFileA(path);
+        for (i = 0; fr && i < nf; i++) { free(fr[i]); }
+        free(fr);
+    }
+    {   /* (h) schnelle Verkleinerung bitgleich zur Bezugsfassung (Kehrwert statt Division), Zeitvergleich 2560x1080 -> 1920x810 */
+        static const unsigned kD[6][6] = { { 2560, 1080, 1920, 810, 0, 0 }, { 2560, 1080, 960, 404, 0, 0 }, { 1440, 1080, 720, 540, 3, 5 },
+                                           { 1001, 777, 333, 259, 7, 2 }, { 640, 480, 639, 479, 0, 0 }, { 3840, 2160, 640, 360, 0, 0 } };
+        unsigned char *src = (unsigned char *)malloc((size_t)3840 * 2160 * 4), *d1 = (unsigned char *)malloc((size_t)1920 * 1080 * 3),
+                      *d2 = (unsigned char *)malloc((size_t)1920 * 1080 * 3);
+        if (!src || !d1 || !d2) { printf("GGIF871 FAIL Speicher (h)\n"); fail++; }
+        else {
+            LARGE_INTEGER qf, q0, q1, q2;
+            for (i = 0; i < 3840u * 2160u * 4u; i++) { src[i] = (unsigned char)(gg_rnd(&s) >> 7); }
+            QueryPerformanceFrequency(&qf);
+            for (i = 0; i < 6u; i++) {
+                for (j = 0; j < 2u; j++) {
+                    unsigned sw = kD[i][0], sh = kD[i][1], dw2 = kD[i][2], dh2 = kD[i][3];
+                    size_t pitch = (size_t)(sw + kD[i][4] + kD[i][5]) * 4u;
+                    QueryPerformanceCounter(&q0);
+                    sb_gif_downscale32_ref(src, pitch, (int)j, kD[i][4], kD[i][5], sw, sh, d1, dw2, dh2);
+                    QueryPerformanceCounter(&q1);
+                    sb_gif_downscale32(src, pitch, (int)j, kD[i][4], kD[i][5], sw, sh, d2, dw2, dh2);
+                    QueryPerformanceCounter(&q2);
+                    n++;
+                    if (memcmp(d1, d2, (size_t)dw2 * dh2 * 3u) != 0) { printf("GGIF871 FAIL Verkleinerung schnell != Bezug (%ux%u -> %ux%u)\n", sw, sh, dw2, dh2); fail++; }
+                    if (i == 0 && j == 1) {
+                        printf("GGIF871 Verkleinerung 2560x1080 -> 1920x810: Bezug %.1f ms, schnell %.1f ms (bitgleich)\n",
+                               (double)(q1.QuadPart - q0.QuadPart) * 1000.0 / (double)qf.QuadPart, (double)(q2.QuadPart - q1.QuadPart) * 1000.0 / (double)qf.QuadPart);
+                    }
+                }
+            }
+        }
+        free(src); free(d1); free(d2);
+    }
+    {   /* (g) Grenzen: ungueltige Eingaben -> 0, kein Absturz */
+        unsigned char px[12] = { 0 };
+        const unsigned char *one[1] = { px };
+        size_t bytes = 1;
+        n++; if (sb_gif_encode_file(one, 1, 2, 2, 5, NULL, &bytes) || bytes != 0) { printf("GGIF871 FAIL ohne Datei\n"); fail++; }
+    }
+    printf("GGIF871: %d/%d ok (Stufen, nie gestreckt/hochskaliert, Full 1:1, Speichergrenze, 20/40/60 Bilder ueber Datei, WIC)\n", n - fail, n);
+    g_fail += fail;
+}
+
 int main(int argc, char **argv)
 {
     HMODULE dc;
@@ -8370,6 +8295,7 @@ int main(int argc, char **argv)
     test_ps();
     test_cpersp();
     test_texzero();
+    test_rpf_atlas(); /* W833 */
     test_atlas();
     test_camhold(); /* W618 Kamera-Modell */
     test_shtg(); /* W623 eine Schattenzeit je Zwischenbild */
@@ -8383,6 +8309,7 @@ int main(int argc, char **argv)
     test_cut718(); /* W718 Schnitt nur aus Draws ohne Kamera (Dauerfeuer) */
     test_proj762(); /* W762 Geschoss-Baender ueber die Geschossliste (#241) */
     test_p2w764(); /* W764 P2-Effekte mit der Projektion des Spiels in der Welt */
+    test_p2eye867(); /* W867 #258 H1: P2-Sprite am Auge im Zwischenbild */
     test_sbfx769(); /* W769 Merkmal Strom geteilt im SB-Zwischenbild-VS */
     test_eye721(); /* W721 R1-Bahn nur, was vor dem Auge bleibt */
     test_raw744(); /* W744 Vertex-Lerp neuer Eingangsdaten: alle Vertices derselbe Weltpunkt (#219) */
@@ -8392,15 +8319,10 @@ int main(int argc, char **argv)
     test_sigscale(); /* W653 Sicht-Leiste: Eichung und Lage aus der gezeigten Sicht */
     test_sigaxis741(); /* W741 (#193): Leisten der Sicht je Draw und Achse (Nick-Leiter nicht mit der Gier verschoben) */
     test_viewel743(); /* W743 (#220/#193): Sicht-Elemente je Draw und Bewegungsart (Kegel der Karte, Eichungen je Kennung) */
-    test_rbgfx(); /* W645 Rollback-Darstellung: C um K(t), ortsfest-Regel */
-    test_rbramp(); /* W709 Rampen fuer fremde VTs */
     test_tree506(); /* W506 ISSUE-105 */
     test_locaim();
     test_locaa(); /* W442 */
     test_sky435(); /* W435 */
-    test_locsmooth(); /* W385 */
-    test_locsmoothopp(); /* W387 */
-    test_locownpred(); /* W390 */
     test_pacing(); /* W393 */
     test_lochud(); /* W394 */
     test_w505(); /* W505 ISSUE-106 */
@@ -8444,6 +8366,7 @@ int main(int argc, char **argv)
     test_retro666(); /* W666 */
     test_grain678(); /* W678 MONFX-GRAIN */
     test_ggif756(); /* W756 GRAIN-GIF */
+    test_ggif871(); /* W871 GRAIN-GIF-OPTS */
     test_vabudget746(); /* W746 INTEL-VA */
     test_cfgline(); /* W664 */
     test_monq_sharp(); /* W676 */

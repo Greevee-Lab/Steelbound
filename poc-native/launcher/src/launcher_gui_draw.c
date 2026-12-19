@@ -170,40 +170,6 @@ int cv_make(canvas_t *c, int w, int h)
     return 1;
 }
 
-static float rr_cov(float px, float py, float x, float y, float w, float h,
-                    float r)
-{
-    float hw = w * 0.5f, hh = h * 0.5f, qx, qy, ox, oy, d, m;
-    if (w <= 0 || h <= 0) {
-        return 0.f;
-    }
-    if (r > hw) {
-        r = hw;
-    }
-    if (r > hh) {
-        r = hh;
-    }
-    qx = fabsf(px - (x + hw)) - (hw - r);
-    qy = fabsf(py - (y + hh)) - (hh - r);
-    ox = qx > 0 ? qx : 0;
-    oy = qy > 0 ? qy : 0;
-    m = qx > qy ? qx : qy;
-    d = sqrtf(ox * ox + oy * oy) + (m < 0 ? m : 0) - r;
-    d = 0.5f - d;
-    return d < 0 ? 0.f : d > 1 ? 1.f : d;
-}
-
-static void px_blend(uint32_t *p, int r, int g, int b, int a256)
-{
-    uint32_t d = *p;
-    int dr = (int)((d >> 16) & 255), dg = (int)((d >> 8) & 255),
-        db = (int)(d & 255);
-    dr += ((r - dr) * a256) >> 8;
-    dg += ((g - dg) * a256) >> 8;
-    db += ((b - db) * a256) >> 8;
-    *p = ((uint32_t)dr << 16) | ((uint32_t)dg << 8) | (uint32_t)db;
-}
-
 /* Gefuelltes (abgerundetes) Rechteck, alpha 0..255, Pixel-Koordinaten. */
 void cv_fill(canvas_t *c, int x, int y, int w, int h, COLORREF col,
                     int alpha, int rad)
@@ -1340,13 +1306,17 @@ void ui_place(uictl_t *u)
         SelectObject(dc, o);
         ReleaseDC(u->h, dc);
         th = tm.tmHeight + 2;
-        ui_setpos(u->h, x + SX(9), y + (h - th) / 2, w - SX(18), th);
+        if (mods_search_id(u->id)) { /* W894 N2: Suchfeld - links Lupe, rechts "x" im Rahmen */
+            ui_setpos(u->h, x + SX(32), y + (h - th) / 2, w - SX(32) - SX(34), th);
+        } else {
+            ui_setpos(u->h, x + SX(9), y + (h - th) / 2, w - SX(18), th);
+        }
     } else {
         RECT q;
         ui_place_rect_simple(u, &q);
         ui_setpos(u->h, q.left, q.top, q.right - q.left, q.bottom - q.top);
         if (u->kind == K_PKLIST) { /* W172: Zeilenhoehe folgt der DPI; W650: Community-Liste hoeher (Vorschaubild) */
-            int rh = SX(u->id == ID_GB_LIST ? GB_ROW_H : PK_ROW_H);
+            int rh = SX(u->id == ID_GB_LIST || u->id == ID_ML_LIST ? GB_ROW_H : PK_ROW_H); /* W894: + Library */
             if ((int)SendMessageW(u->h, LB_GETITEMHEIGHT, 0, 0) != rh) {
                 SendMessageW(u->h, LB_SETITEMHEIGHT, 0, rh);
             }
@@ -1575,13 +1545,23 @@ int ui_visible_on(const uictl_t *u, int page)
             return pv;
         }
     }
-    { /* W650 PACK-MGR: Reiter der Seite Packs (Installed / Community) */
+    { /* W650 PACK-MGR / W894 MODS: Unterseiten der Seite Mods (Browse = GameBanana, Library) */
         int gv = gbc_visible(u, page);
         if (gv >= 0) {
             return gv;
         }
-        if (u->page == P_PACKS && page == P_PACKS && g_pk_tab != 0) {
-            return 0; /* Elemente von Installed (inkl. Band-Knopf) */
+        gv = mlib_visible(u->id, page);
+        if (gv >= 0) {
+            return gv;
+        }
+    }
+    { /* W882 REPLAY-KAMERA: Unterpunkte der Seite Steuerung (Controller / Replay camera) */
+        int rv = rcam_visible(u->id, page);
+        if (rv >= 0) {
+            return rv;
+        }
+        if (u->page == P_CTRL && page == P_CTRL && g_ctl_tab != 0) {
+            return 0; /* Elemente von Controller */
         }
     }
     { /* W470 LAUNCHER-HUB: Spiel-Navigation nur im Spielbereich, Reiter je Bereich */
@@ -1680,11 +1660,8 @@ int ui_visible_on(const uictl_t *u, int page)
     if (!dg_ctl_visible(u->id)) { /* W279: Absturz-Karte (Knoepfe nur mit Karte, Update-Karte weicht) */
         return 0;
     }
-    /* W250: Erstabfrage nur unbeantwortet, Hinweis nur bei neuerer Version,
-     * Einstellung nur mit Release-Version (sonst Hinweistext). */
-    if ((u->id == ID_UPD_YES || u->id == ID_UPD_NO) && !g_upd_ask) {
-        return 0;
-    }
+    /* W250: Hinweis nur bei neuerer Version, Einstellung nur mit Release-Version (sonst Hinweistext).
+     * Die Erstabfrage ist seit W896 eine Frage des Abfragesystems (launcher_questions.c). */
     if (u->id == ID_UPD_OPEN && (g_upd_ask || g_upd_res.result != LUPD_R_NEWER)) {
         return 0;
     }
@@ -2108,8 +2085,8 @@ void play_setup_rows(psrow_t *rw)
 }
 
 /* W250 UPDATE-CHECK: Karte rechts neben den Startknoepfen (frei auf jeder
- * Spielen-Ansicht): Erstabfrage (bis beantwortet) oder Hinweis auf eine
- * neuere Version. Knoepfe ID_UPD_YES/NO/OPEN (build_controls). */
+ * Spielen-Ansicht): Hinweis auf eine
+ * neuere Version. Knopf ID_UPD_OPEN (build_controls); die Erstabfrage ist seit W896 eine Frage. */
 void upd_tag_disp(const char *tag, char *out, size_t cap)
 {
     strcpy_s(out, cap, (tag[0] == 'v' || tag[0] == 'V') ? tag + 1 : tag);
@@ -2121,9 +2098,7 @@ static void upd_paint_play(void)
     if (dg_paint_play()) { /* W279: "The last session crashed" hat Vorrang */
         return;
     }
-    if (g_upd_ask) { /* W397: Erstabfrage "Online & Updates" (drei Stufen) statt Update-Frage */
-        netq_paint(UPD_X, UPD_Y, UPD_W);
-    } else if (g_upd_res.result == LUPD_R_NEWER) {
+    if (g_upd_res.result == LUPD_R_NEWER) { /* W896: Erstabfrage ist eine Frage des Abfragesystems (keine Karte) */
         card(UPD_X, UPD_Y, UPD_W, 96, LT("gui.upd_new_title"));
         upd_tag_disp(g_upd_res.rel.tag, v, sizeof v);
         _snprintf_s(t, sizeof t, _TRUNCATE, LT("gui.upd_new"), v);
@@ -2160,7 +2135,7 @@ static void paint_play_b(void)
             label1(F_TINY, g_vr_hint, hn[0], hn[1], hn[2], hn[3], C_DIM);
         }
     }
-    if (!g_upd_ask && g_upd_res.result != LUPD_R_NEWER) { /* Platz der Update-Karte */
+    if (g_upd_res.result != LUPD_R_NEWER) { /* Platz der Update-Karte */
         int x = sa[0] + 372, w = sa[0] + sa[2] - 18 - x;
         dot(x, sa[1] + 27, g_sum[0].col);
         label1(F_CARD, LT(launch_blocked() ? "gui.play_setup" : "gui.sum_title"), x + 18,
@@ -2366,8 +2341,8 @@ static void paint_display(void)
     if (g_game == LGAME_LOC) { /* W632: Bildformat (vorher LoC > Erweitert) als erste Zeile, Kurztext je Modus */
         int v = loctab_wide_val();
         label1(F_SMALL, LT("gui.loc_wide_title"), COL2 + 18, CY0 + 44, 100, 30, C_DIM);
-        label(F_TINY, LT(v == LGAME_WIDE_720P ? "gui.loc_pf_720" : v == LGAME_WIDE_169 ? "gui.loc_pf_169" : "gui.loc_pf_43"),
-              COL2 + 18, CY0 + 80, COLW - 36, 48, lgame_wide_experimental(v) ? C_WARN : C_DIM);
+        label(F_TINY, LT(v == LGAME_WIDE_169 ? "gui.loc_pf_169" : "gui.loc_pf_43"), COL2 + 18, CY0 + 80, COLW - 36, 48,
+              C_DIM);
     } else {
         label(F_SMALL, g_rr[13].text, COL2 + 18, CY0 + 42, COLW - 36, 52, C_DIM); /* W402 */
     }
@@ -2548,9 +2523,15 @@ void extras_dir(char *out, size_t cap)
     }
 }
 
+/* W871 GRAIN-GIF-OPTS: Satz zur Dateigroesse (Auswahl size_idx 0..4, secs 1..3); W886: gleiche Regel wie das Foto-Panel */
+static void ggif_estimate(int size_idx, int secs, char *out, size_t cap)
+{
+    sb_ggif_estimate_text(size_idx, secs, LT("gui.gg_est"), LT("gui.gg_est_full"), LT("gui.gg_est_mem"), LT("gui.gg_dec")[0], out, cap);
+}
+
 static void paint_audio(void)
 {
-    /* W290: Ton und Spieltempo nebeneinander, darunter die groessere Karte "Fotos & Screenshots" */
+    /* W290: Ton und Spieltempo nebeneinander (W929: Karte "Fotos & Screenshots" jetzt auf der Seite Photos) */
     /* W303 AUDIO-VOLUME: Karte "Ton & Lautstaerke" (158 hoch): Schalter + Ausgabe, darunter 2x2 Regler */
     /* W629: ohne Karte Extras (50-Hz-Tempo ausgeblendet) ueber die volle Breite, die vier Regler in einer Reihe */
     card(CX0, CY0, PAL50_UI ? COLW : CW, 140 + EXY, LT("gui.audio_card"));
@@ -2573,24 +2554,36 @@ static void paint_audio(void)
         label(F_TINY, LT(g_game == LGAME_LOC ? "gui.loc_lock_tick" : "gui.pal50_txt"), COL2 + 18, CY0 + 84, COLW - 36,
               60, C_DIM); /* W402 */
     }
+}
+
+/* W929 LAUNCHER-PHOTOS-PAGE: eigene Seite Photos (beide Spiele; vorher die untere Karte auf Audio) */
+static void paint_photos(void)
+{
     /* W195 PHOTO-MODE / W290 QUICK-SHOT: Karte "Fotos & Screenshots" (eine Konfiguration fuer Fotomodus und
      * Schnell-Screenshot: Ordner, Ansicht, Groesse, Format, Bildformat der Aussenwelt; Replays & Video-Export) */
-    card(CX0, CY0 + 152 + EXY, CW, 344 - EXY, LT("gui.extras_card"));
-    label1(F_TINY, LT("gui.extras_dir"), CX0 + 18, CY0 + 190 + EXY, CW - 36, 16, C_DIM);
-    label1(F_SMALL, LT("gui.extras_view"), CX0 + 18, CY0 + 250 + EXY, 110, 30, C_DIM);
-    label1(F_SMALL, LT("gui.extras_res"), CX0 + 372, CY0 + 250 + EXY, 66, 30, C_DIM);
-    label1(F_SMALL, LT("gui.extras_fmt"), CX0 + 18, CY0 + PHY_FMT + EXY, 110, 30, C_DIM);
-    label1(F_SMALL, LT("gui.extras_asp"), CX0 + 250, CY0 + PHY_FMT + EXY, 188, 30, C_DIM);
+    card(CX0, PHY_TOP, CW, PHY_CARD_H, LT("gui.extras_card"));
+    label1(F_TINY, LT("gui.extras_dir"), CX0 + 18, PHY_TOP + PHY_DIRL, CW - 36, 16, C_DIM);
+    label1(F_SMALL, LT("gui.extras_view"), CX0 + 18, PHY_TOP + PHY_VIEW, 110, 30, C_DIM);
+    label1(F_SMALL, LT("gui.extras_res"), CX0 + 372, PHY_TOP + PHY_VIEW, 66, 30, C_DIM);
+    label1(F_SMALL, LT("gui.extras_fmt"), CX0 + 18, PHY_TOP + PHY_FMT, 110, 30, C_DIM);
+    label1(F_SMALL, LT("gui.extras_asp"), CX0 + 250, PHY_TOP + PHY_FMT, 188, 30, C_DIM);
     /* W445: Cinematic-Reichweite eigene VT-Teile (Liste) mit kurzem Hinweis rechts daneben */
-    label1(F_SMALL, LT("gui.extras_cself"), CX0 + 18, CY0 + PHY_CS + EXY, 226, 30, C_DIM);
-    label(F_TINY, LT("gui.extras_cself_txt"), CX0 + 362, CY0 + PHY_CS + EXY - 2, CW - 18 - 362, 34, C_DIM);
-    label1(F_TINY, LT("gui.extras_rp"), CX0 + 18, CY0 + PHY_RP + EXY, CW - 36, 16, C_DIM);
+    label1(F_SMALL, LT("gui.extras_cself"), CX0 + 18, PHY_TOP + PHY_CS, 226, 30, C_DIM);
+    label(F_TINY, LT("gui.extras_cself_txt"), PHY_HINT_X, PHY_TOP + PHY_CS - 2, PHY_HINT_W, PHY_HINT_H, C_DIM);
+    { /* W871 GRAIN-GIF-OPTS: Korn-GIF - Groesse, Dauer, zu erwartende Dateigroesse */
+        char t[400];
+        int si = ctl(ID_GG_SIZE) ? ComboBox_GetCurSel(ctl(ID_GG_SIZE)) : 1, sc = ctl(ID_GG_SECS) ? ComboBox_GetCurSel(ctl(ID_GG_SECS)) : 0;
+        label1(F_SMALL, LT("gui.gg_label"), CX0 + 18, PHY_TOP + PHY_GG, 108, 30, C_DIM);
+        ggif_estimate(si, sc + 1, t, sizeof t);
+        label(F_TINY, t, PHY_HINT_X, PHY_TOP + PHY_GG - 2, PHY_HINT_W, PHY_HINT_H, C_DIM);
+    }
+    label1(F_TINY, LT("gui.extras_rp"), CX0 + 18, PHY_TOP + PHY_RP, CW - 36, 16, C_DIM);
     {
         char d[600], t[900];
         extras_default_dir(d, sizeof d);
         _snprintf_s(t, sizeof t, _TRUNCATE, LT("gui.extras_txt"), d);
-        if (!paint_reason(33, CX0 + 18, CY0 + PHY_TXT + EXY, CW - 36, PHY_TXTH)) { /* W195 R33: Ordner nicht nutzbar */
-            label(F_TINY, t, CX0 + 18, CY0 + PHY_TXT + EXY, CW - 36, PHY_TXTH, C_DIM);
+        if (!paint_reason(33, CX0 + 18, PHY_TOP + PHY_TXT, CW - 36, PHY_TXTH)) { /* W195 R33: Ordner nicht nutzbar */
+            label(F_TINY, t, CX0 + 18, PHY_TOP + PHY_TXT, CW - 36, PHY_TXTH, C_DIM);
         }
     }
 }
@@ -2688,7 +2681,6 @@ void saves_edition_hint(const char *src_u8, int edition, char *out, size_t cap)
 }
 
 /* W187 KIA-LOAD: laeuft ein Spiel-Client (sb_ldr.exe)? */
-int g_save_test_busy = -1; /* only set by the offscreen selftest */
 int g_app_active; /* W575: Launcher ist die aktive Anwendung (WM_ACTIVATEAPP im Hauptfenster; Menue-Abbruch bei Wechsel) */
 /* W575 AV-070: "Spiel laeuft" ueber den benannten Mutex des Clients (sb_client_mutex.h) statt Prozessliste und
  * Pfadabfrage fremder Prozesse (W573: CreateToolhelp32Snapshot + OpenProcess + QueryFullProcessImageNameW).
@@ -3013,9 +3005,10 @@ static void compose_body(void)
     case P_PLAY: if (g_game == LGAME_LOC) { paint_loc_play(); } else { paint_play(); } break; /* W276 */
     case P_DISPLAY: paint_display(); break;
     case P_GFX: paint_gfx(); break;
-    case P_PACKS: if (g_pk_tab == 1) { paint_gbc(); } else { paint_packs(); } break; /* W572: beide Spiele; W650: Community */
+    case P_PACKS: paint_packs(); break; /* W572: beide Spiele */
+    case P_MODS: if (g_mod_tab == 0) { paint_gbc(); } else { paint_mlib(); } break; /* W894: Browse / Library */
     case P_LMP: paint_lnet(); break; /* W392: LoC Netzwerk (W397 Multiplayer, W572 eigene Seite) */
-    case P_CTRL: paint_ctrl(); break;
+    case P_CTRL: if (g_ctl_tab == 1) { rcam_paint(); } else { paint_ctrl(); } break; /* W882: Replay camera */
     case P_AUDIO: paint_audio(); break;
     case P_ADV: paint_adv(); break;
     case P_ALPHA: paint_alpha(); break; /* W272 */
@@ -3023,8 +3016,13 @@ static void compose_body(void)
     case P_TOOLS: paint_tools(); break; /* W573: Werkzeug-Karten (nur LoC) */
     case P_MUSIC: paint_music(); break; /* W601: eigene Musik auf der BOOM BOX */
     case P_EXTRAS: paint_extras(); break; /* W666: Looks (nur SB) */
+    case P_PHOTOS: paint_photos(); break; /* W929: Fotos & Screenshots, Replays & Video-Export */
     case P_LSET: paint_lset(); break; /* W397 */
     case P_NETI: paint_neti(); break; /* W470: steelnet > Info */
+    case P_CWAR: paint_camp_war(); break; /* W827: steelnet > Campaign > Situation */
+    case P_CPILOT: paint_camp_pilot(); break; /* W827: My pilot */
+    case P_CTRADE: paint_camp_trade(); break; /* W850: Trade (Handel der eigenen Seite) */
+    case P_CXFER: paint_camp_xfer(); break; /* W839: Transfer (Uebertrag, eigene Daten) */
     }
     hub_paint_nav(); /* W470: Bereichstitel ueber den Reitern (Optionen/steelnet) */
     hdr_paint_status(); /* W397: Kopf rechts (steelnet / neue Version) */
@@ -3045,12 +3043,19 @@ static void compose_body(void)
                         255, SX(6));
                 cv_ring(&g_bb, q.left, q.top, q.right - q.left, q.bottom - q.top,
                         g_focus_id == u->id ? C_ACCENT : C_INPUT_BRD, en ? 255 : 120, SX(6), t);
-                continue;
+            } else {
+                L_fill(u->x, u->y, u->w, u->h_, C_INPUT, 255, 6);
+                L_ring(u->x, u->y, u->w, u->h_,
+                       g_focus_id == u->id ? C_ACCENT : C_INPUT_BRD,
+                       en ? 255 : 120, 6);
             }
-            L_fill(u->x, u->y, u->w, u->h_, C_INPUT, 255, 6);
-            L_ring(u->x, u->y, u->w, u->h_,
-                   g_focus_id == u->id ? C_ACCENT : C_INPUT_BRD,
-                   en ? 255 : 120, 6);
+            if (mods_search_id(u->id) && g_has_icons) { /* W894 N2: Lupe links im Suchfeld */
+                RECT q;
+                wchar_t ic = 0xE721;
+                ui_px_rect(u, &q);
+                cv_textw(&g_bb, g_f[F_ICONSM], &ic, 1, q.left + SX(10), q.top, SX(16), q.bottom - q.top, C_DIM,
+                         DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
         }
     }
     /* W171: Startsperre (Muster E) in der Fussleiste der Unterseiten:
@@ -3325,6 +3330,10 @@ void draw_item(const DRAWITEMSTRUCT *d)
             gbc_draw_row(d);
             return;
         }
+        if (u && u->id == ID_ML_LIST) { /* W894: Mods > Library */
+            mlib_draw_row(d);
+            return;
+        }
         packs_draw_row(d);
         return;
     }
@@ -3366,11 +3375,13 @@ void draw_item(const DRAWITEMSTRUCT *d)
         if (u->id == ID_NAVSUB_MATCH || u->id == ID_NAVSUB_ACC || u->id == ID_NAVSUB_NET || u->id == ID_NAVSUB_LOBBY ||
             (u->id >= ID_NAVSUB_GFX0 && u->id < ID_NAVSUB_GFX0 + GFX_NTAB) ||
             (u->id >= ID_NAVSUB_DISP0 && u->id < ID_NAVSUB_DISP0 + DISP_NTAB) ||
-            (u->id >= ID_NAVSUB_PK0 && u->id < ID_NAVSUB_PK0 + PK_NTAB)) { /* W399: Unterpunkt von Multiplayer;
+            (u->id >= ID_NAVSUB_MOD0 && u->id < ID_NAVSUB_MOD0 + MOD_NTAB) ||
+            (u->id >= ID_NAVSUB_CTL0 && u->id < ID_NAVSUB_CTL0 + CTL_NTAB)) { /* W399: Unterpunkt von Multiplayer;
                                                                                 * W627: von Graphics, W632: von Display,
                                                                                 * W650: von Packs */
             int ms = mp_sub_cur(); /* W629 */
-            int ssel = u->id >= ID_NAVSUB_PK0 ? u->id - ID_NAVSUB_PK0 == g_pk_tab
+            int ssel = u->id >= ID_NAVSUB_CTL0 ? u->id - ID_NAVSUB_CTL0 == g_ctl_tab /* W882 */
+                       : u->id >= ID_NAVSUB_MOD0 ? u->id - ID_NAVSUB_MOD0 == g_mod_tab
                        : u->id >= ID_NAVSUB_DISP0 ? u->id - ID_NAVSUB_DISP0 == g_disp_tab
                        : u->id >= ID_NAVSUB_GFX0 ? u->id - ID_NAVSUB_GFX0 == g_gfx_tab
                        : u->id == ID_NAVSUB_ACC ? ms == MPS_ACC : u->id == ID_NAVSUB_NET ? ms == MPS_NET
@@ -3415,6 +3426,10 @@ void draw_item(const DRAWITEMSTRUCT *d)
                      sel ? C_TEXT : C_DIM, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             if (warn) {
                 xicon_paint(&c, w - SX(14) - SX(24), 0, SX(24), h, 1, 0); /* W403: Rand rechts 14 = Symbol links */
+            }
+            if (hp >= 0 && camp_tab_badge(hp)) { /* W839: Hinweis-Symbol (neuer Schein / Uebertrag offen) */
+                int d = SX(8) < 6 ? 6 : SX(8);
+                cv_fill(&c, w - SX(14) - d, (h - d) / 2, d, d, C_ACCENT, 255, d / 2);
             }
         }
         break;
@@ -3532,6 +3547,19 @@ void draw_item(const DRAWITEMSTRUCT *d)
             gametab_paint(&c, u, w, h, txt, n, focus);
             break;
         }
+        if (mods_seg_id(u->id) >= 0) { /* W894 N2: ruhige Segment-Leiste der Arten (Mods > Browse/Library) */
+            mods_paint_seg(&c, u, w, h, txt, n);
+            if (focus) cv_ring(&c, 0, 0, w, h, C_ACCENT, 255, SX(6), SX(2) < 2 ? 2 : SX(2));
+            break;
+        }
+        if (u->id == ID_GB_CLEAR || u->id == ID_ML_CLEAR) { /* W894 N2: "x" im Suchfeld (flach, Grund des Felds) */
+            wchar_t ic = g_has_icons ? 0xE711 : L'x';
+            cv_fill(&c, 0, 0, w, h, C_INPUT, 255, 0);
+            if (u->hover || focus) cv_fill(&c, SX(2), SX(2), w - SX(4), h - SX(4), RGB(255, 255, 255), 20, SX(4));
+            cv_textw(&c, g_has_icons ? g_f[F_ICONSM] : g_f[F_SMALL], &ic, 1, 0, 0, w, h, u->hover ? C_TEXT : C_DIM,
+                     DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            break;
+        }
         acc = u->kind == K_ACCENT || u->kind == K_BIG || (u->kind == K_SEG && u->checked);
         bg = acc ? C_ACCENT : C_BTN;
         fg = acc ? C_ON_ACCENT : C_TEXT;
@@ -3563,6 +3591,11 @@ void draw_item(const DRAWITEMSTRUCT *d)
         }
         if (u->kind == K_BIG) {
             SetTextCharacterExtra(c.dc, SX(2));
+        }
+        if (u->id == ID_GB_REFRESH && g_has_icons) { /* W894 N2: Refresh als Symbol (Fenstertext = Name) */
+            wchar_t ic = 0xE72C;
+            cv_textw(&c, g_f[F_ICONSM], &ic, 1, 0, 0, w, h, fg, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            break;
         }
         if (u->id == ID_LSET_OPEN) { /* W397: Zahnrad (Fenstertext = zugaenglicher Name) */
             wchar_t ic = g_has_icons ? 0xE713 : L'*';
@@ -3600,27 +3633,28 @@ void draw_item(const DRAWITEMSTRUCT *d)
     cv_free(&c);
 }
 
-/* Farben der System-Elemente (Edits, Listen, Combos) */
-HBRUSH g_br_input, g_br_dialog;
+/* Farben der System-Elemente (Edits, Listen, Combos); Pinsel einmal angelegt, leben bis zum Prozessende */
+static HBRUSH s_br_input, s_br_dialog;
 
-LRESULT ctlcolor(HDC dc, HWND child, int is_static_bg)
+/* Hintergrund der eigenen Dialoge (WM_ERASEBKGND/WM_PAINT der Dialogfenster, statische Texte) */
+HBRUSH dialog_brush(void)
+{
+    if (!s_br_dialog) s_br_dialog = CreateSolidBrush(C_DIALOG);
+    return s_br_dialog;
+}
+
+LRESULT ctlcolor(HDC dc, HWND child)
 {
     uictl_t *u = ui_by_hwnd(child);
-    if (!g_br_input) {
-        g_br_input = CreateSolidBrush(C_INPUT);
-    }
-    if (!g_br_dialog) {
-        g_br_dialog = CreateSolidBrush(C_DIALOG);
-    }
+    if (!s_br_input) s_br_input = CreateSolidBrush(C_INPUT);
     if (u && u->kind == K_STATIC) {
         SetTextColor(dc, C_TEXT);
         SetBkColor(dc, C_DIALOG);
-        return (LRESULT)g_br_dialog;
+        return (LRESULT)dialog_brush();
     }
-    (void)is_static_bg;
     SetTextColor(dc, (u && !IsWindowEnabled(child)) ? C_FAINT : C_TEXT);
     SetBkColor(dc, C_INPUT);
-    return (LRESULT)g_br_input;
+    return (LRESULT)s_br_input;
 }
 
 /* ------------------------------------------------------------------ */
@@ -3950,7 +3984,7 @@ int lmenu_track(const lmenu_item_t *it, int n, HWND anchor, int below)
     GetWindowRect(anchor, &a);
     lmenu_place(&a, below, s.w, s.h, &r);
     lm_clamp(&a, below, &r);
-    if (g_in_gui_selftest || g_o.shot) {
+    if (gui_offscreen()) {
         RECT v, x;
         v.left = GetSystemMetrics(SM_XVIRTUALSCREEN);
         v.top = GetSystemMetrics(SM_YVIRTUALSCREEN);

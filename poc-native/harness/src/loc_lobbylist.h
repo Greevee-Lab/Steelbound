@@ -19,6 +19,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <stdio.h>
+#include "loc_assist.h" /* W870: las_tag */
 
 #define LLV_G_PTR 0x361708u
 #define LLV_G_COUNT 0x55E4u
@@ -81,10 +82,11 @@ static __inline int llv_view_from(int listkind, int sub, int alpha, int count, i
     return 1;
 }
 
-/* Anzeige des Modus (LAS_SIM = 1, LAS_ARCADE = 2), sonst NULL (keine Marke). */
+/* Marke des Modus: W870 nur Lobbys mit Hilfen (LAS_ARCADE = 2) "ASSISTS", normale Lobbys (LAS_SIM) und unbekannt
+ * NULL (keine Marke). */
 static __inline const char *llv_mode_label(int mode)
 {
-    return mode == 2 ? "ARCADE" : mode == 1 ? "SIM" : NULL;
+    return las_tag(mode);
 }
 
 /* Ping-Schaetzung (ms, ueber das Relay, W373): "~120 ms", unbekannt "--". */

@@ -9,6 +9,7 @@
 #include "sb_perfrep.h"
 #include "sb_perfrep_core.h"
 #include "sb_crashtel.h"
+#include "loc_render.h" /* W858: loc_render_tick_hz */
 #include "sb_mstone.h"
 #include "sb_compat.h"
 #include "sb_watermark.h" /* sb_version_str */
@@ -18,7 +19,7 @@
 #include "loc_proj.h"   /* Geschossliste (nur lesen) */
 #include "loc_bot.h"    /* loc_bot_hud (nur lesen) */
 #include "loc_smooth.h" /* VT-Lagen der Mission (nur lesen): Einheiten */
-#include "loc_rollback.h" /* loc_rb_in_mission, loc_rb_hud_read (nur lesen) */
+#include "loc_lshook.h" /* loc_ls_in_mission, loc_ls_npeers (nur lesen) */
 #include "loc_sync.h"   /* loc_sync_frames */
 
 extern unsigned g_bb_w, g_bb_h;
@@ -102,7 +103,7 @@ static int pr_loc_lstate(void)
 }
 static int pr_in_mission(void)
 {
-    if (g_sba_loc) return loc_rb_in_mission();
+    if (g_sba_loc) return loc_ls_in_mission();
     return sb_in_mission();
 }
 
@@ -114,14 +115,14 @@ static void pr_sample(LONGLONG now)
     if (g_sba_loc) {
         int nb = 0, stuck = 0, j;
         double p95 = 0.0;
-        loc_rb_hud h;
+        int np = loc_ls_npeers();
         if (loc_bot_hud(&nb, &p95, &stuck) && nb > 0) {
             bots = (unsigned)nb;
             bot_us = p95;
         }
-        /* Menschen: Plaetze der Mission (Eingabeschicht zaehlt Bot-Plaetze als Mitspieler) ohne die Bots */
-        if (in_m && loc_rb_hud_read(&h) && h.npeers > 0 && (unsigned)h.npeers + 1u > bots)
-            players = (unsigned)h.npeers + 1u - bots;
+        /* Menschen: Plaetze der Mission (Lockstep-Haken zaehlt Bot-Plaetze als Mitspieler) ohne die Bots */
+        if (in_m && np > 0 && (unsigned)np + 1u > bots)
+            players = (unsigned)np + 1u - bots;
         if (in_m && loc_smooth_peek(&s_smooth)) {
             for (j = 0; j < (int)(sizeof s_smooth.v / sizeof s_smooth.v[0]); j++)
                 if (s_smooth.v[j].ok) units++;
@@ -376,7 +377,12 @@ void sb_perfrep_exit(void *hwnd)
     r.lw[0] = s_lw_n;
     r.lw[1] = s_lw_n ? (unsigned)(s_lw_sum / s_lw_n + 0.5) : 0u;
     r.lw[2] = (unsigned)(s_lw_max + 0.5);
-    for (i = 0; i < SBPR_PH_N; i++) sbpr_stats_of(&s_ph[i], r.vs != 0, &r.ph[i]);
+    for (i = 0; i < SBPR_PH_N; i++) {
+        sbpr_stats_of(&s_ph[i], r.vs != 0, &r.ph[i]);
+        /* W858: Spieltakt je Abschnitt - Soll (LoC-Mission 20 Hz, sonst game_tick) und gemessen (Ticks je s) */
+        r.tk[i] = sbpr_tick_nominal(g_sba_loc, i, (unsigned)g_cfg.game_tick, g_sba_loc ? (unsigned)loc_render_tick_hz() : 0u);
+        r.tkm[i] = sbpr_tick_measured(&s_ph[i]);
+    }
     r.npw = s_pw.n;
     memcpy(r.pw, s_pw.w, sizeof r.pw);
     ReleaseSRWLockExclusive(&s_lk);

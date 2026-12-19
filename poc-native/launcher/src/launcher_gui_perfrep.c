@@ -37,9 +37,6 @@ int g_prq_seen = 0;      /* 1 = Vorschau eines echten Berichts gesehen (erst dan
 int g_prq_open = 0;      /* Frage sichtbar */
 int g_prq_asked_now = 0;
 unsigned g_prq_boot_ms;  /* Launcher-Start bis Fenster (ms), fuer den Bericht */
-int g_prq_test_dir;      /* Selbsttest: prq_logs liefert g_prq_test_logs */
-int g_prq_test;          /* Selbsttest W768: Frage auch im Selbsttest zulassen */
-char g_prq_test_logs[1200];
 
 int prq_should_ask(int cfg, int dismiss, int steel, int upd_ask, int nrq_open)
 {
@@ -153,7 +150,7 @@ static void prq_show(int on)
 void prq_eval(void)
 {
     if (g_prq_open || g_nrq_open) return;
-    if (!g_prq_test && (g_o.shot != 0 || g_in_gui_selftest)) { /* Shots/andere Selbsttests unberuehrt */
+    if (!g_prq_test && gui_offscreen()) { /* Shots/andere Selbsttests unberuehrt */
         sbcq_eval();
         return;
     }
@@ -295,13 +292,11 @@ static LRESULT CALLBACK prv_proc(HWND hd, UINT msg, WPARAM wp, LPARAM lp)
         draw_item((const DRAWITEMSTRUCT *)lp);
         return TRUE;
     case WM_CTLCOLORSTATIC:
-        return ctlcolor((HDC)wp, (HWND)lp, 1);
+        return ctlcolor((HDC)wp, (HWND)lp);
     case WM_ERASEBKGND: {
         RECT r;
-        HBRUSH b = CreateSolidBrush(C_DIALOG);
         GetClientRect(hd, &r);
-        FillRect((HDC)wp, &r, b);
-        DeleteObject(b);
+        FillRect((HDC)wp, &r, dialog_brush());
         return 1;
     }
     case WM_TIMER:
@@ -417,7 +412,7 @@ int prq_preview_modal(int mode, int gate)
 /* Knopf "Preview" bzw. Start: Vorschau zeigen und Wahl umsetzen */
 void prq_preview_run(int gate)
 {
-    int r = prq_preview_modal(g_o.shot != 0 || g_in_gui_selftest ? 2 : 0, gate);
+    int r = prq_preview_modal(gui_offscreen() ? 2 : 0, gate);
     if (r < 0) {
         prq_set(0);
         set_status_k(LT("gui.prq_done_no"), 1);
@@ -432,7 +427,7 @@ void prq_gate_eval(void)
 {
     char logs[1200];
     if (!prq_consent() || g_prq_seen || g_prq_open || g_nrq_open || !g_hwnd) return;
-    if (g_o.shot != 0 || g_in_gui_selftest || !prq_logs(logs, sizeof logs) || !lprq_pending(logs)) return;
+    if (gui_offscreen() || !prq_logs(logs, sizeof logs) || !lprq_pending(logs)) return;
     PostMessageW(g_hwnd, WM_APP_PRQ, 0, 0);
 }
 

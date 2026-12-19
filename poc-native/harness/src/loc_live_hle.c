@@ -999,11 +999,6 @@ void loc_live_count(int which)
     if (s_on && which >= 0 && which < LLC_N) InterlockedIncrement(&s_cnt[which]);
 }
 
-long loc_live_count_get(int which)
-{
-    return which >= 0 && which < LLC_N ? (long)s_cnt[which] : -1;
-}
-
 void loc_live_log_counts(int final)
 {
     char b[900];

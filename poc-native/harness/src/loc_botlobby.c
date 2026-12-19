@@ -1,4 +1,5 @@
-/* loc_botlobby.c - W710 BOT-LOBBYLIST: Bots als Zeilen in der Spielerliste der System-Link-Lobby (LoC 1.0).
+/* loc_botlobby.c - W710 BOT-LOBBYLIST: Bots als Zeilen in der Spielerliste der System-Link-Lobby (LoC 1.0); W836 KAMP-K30:
+ * ebenso in der Session-Lobby von Xbox-Live-Sitzungen (gleiche Zeichenfunktionen).
  * Siehe loc_botlobby.h, Regeln loc_botlobby_rule.h, Doku docs/loc/LOC_BOT.md §15.
  *
  * Nutzer 3.12.: "die Bots mit in der Liste der Spieler anzeigen, wenn sie geadded sind" - "Ja, einreihen."
@@ -34,6 +35,7 @@
 #include "loc_bot.h"
 #include "loc_botui.h"
 #include "sb_lang.h"
+#include "sb_sha256.h" /* W885 LOC-XBE-CLEAN */
 #include "sb_overlay.h"
 #include "hcfg.h"
 #include "hlog.h"
@@ -53,7 +55,6 @@ typedef uint32_t u32;
 #define LBL_FN_SND 0xDFE40u    /* Menueton */
 #define LBL_FN_BRMODE 0xF2220u /* char (0): 1 = Battle Royal (Zeilen ohne Seiten, wie FUN_000F83F0) */
 #define LBL_FN_ROWPL 0xF83F0u  /* int (Zeile): Platz der Zeile, -1 = leer */
-#define LBL_MODE_PTR 0x72799Cu /* u8: 2 = System Link */
 #define LBL_PEERS 0x3116B0u    /* *: 0x300 B je Platz; +0x4C Pilot (0x2A4 B), +0x2F0/+0x2F4 Status */
 #define LBL_READY 0x37A4D8u    /* *: 0x14 B je Platz; +0 bereit (Zustand 3), +1 STANDBY (Zustand 4) */
 #define LBL_UI 0x278F58u       /* *: Lobby-Oberflaeche; +0x24 Menuepunkt, +0x2DA Zeile der Spielerauswahl */
@@ -85,13 +86,13 @@ static char s_sig[160]; /* zuletzt geloggte Zeilen (Log nur bei Aenderung) */
 static u32 rd32(u32 va) { return *(volatile const u32 *)(uintptr_t)va; }
 static unsigned rd8(u32 va) { return *(volatile const uint8_t *)(uintptr_t)va; }
 
-/* Bot-Zeilen jetzt (nur System Link, nur Lobby: loc_bot_seat_list liefert in der Mission nichts). 0 = keine. */
+/* Bot-Zeilen jetzt (nur Bot-Sitzung - System Link bzw. W836 Xbox-Live-Sitzung -, nur Lobby: loc_bot_seat_list prueft beides
+ * und liefert in der Mission nichts). 0 = keine. */
 static int lbl_compute(lbl_rows *o)
 {
     int nh = 0, hside[10], hidx[10], i, k;
     u32 P;
     memset(o, 0, sizeof *o);
-    if (rd8(LBL_MODE_PTR) != 2u) return 0;
     o->n = loc_bot_seat_list(o->st, LBR_MAX, &o->own);
     if (o->n <= 0) return o->n = 0;
     P = rd32(LBL_PEERS);
@@ -161,6 +162,7 @@ static int lbl_view_on(void)
             memset(row + 0x2F0, 0, 0x10u);
             row[0x4C + 0x24] = (uint8_t)r.st[k].side;
             row[0x4C + 0x25] = (uint8_t)r.ridx[k];
+            loc_bot_pilot_faction(row + 0x4C, r.st[k].fac); /* W863: Fraktion der Seite (nur Kampagne, sonst -1) */
             lbl_name(nm, LT(lbr_skill_key(r.st[k].skill)));
             memcpy(row + 0x4C + 0x28, nm, LBL_NAME_LEN);
             rdy[0] = 1;
@@ -250,43 +252,45 @@ static int __cdecl lbl_sel_btn(int dev, int key)
     return v;
 }
 
-static int lbl_put(u32 va, const uint8_t *expect, int len, uint8_t op, void *target)
+/* Sprung/Aufruf auf target schreiben (len Bytes, Rest NOP). Die Originalbytes prueft loc_botlobby_install vorher. */
+static void lbl_put(u32 va, int len, uint8_t op, void *target)
 {
     uint8_t *p = (uint8_t *)(uintptr_t)va;
     intptr_t rel = (uint8_t *)target - (p + 5);
     DWORD old;
-    if (memcmp(p, expect, (size_t)len) != 0) return 0;
     VirtualProtect(p, (SIZE_T)len, PAGE_EXECUTE_READWRITE, &old);
     p[0] = op;
     memcpy(p + 1, &rel, 4);
     if (len > 5) memset(p + 5, 0x90, (size_t)len - 5u);
     VirtualProtect(p, (SIZE_T)len, old, &old);
     FlushInstructionCache(GetCurrentProcess(), p, (SIZE_T)len);
-    return 1;
+}
+
+static int lbl_site_ok(u32 va, u32 len, const char *sha)
+{
+    return sb_sha256_eq_hex((const void *)(uintptr_t)va, len, sha);
 }
 
 void loc_botlobby_install(void)
 {
-    static const uint8_t k_occ[25] = { 0x8B, 0x44, 0x24, 0x04, 0x85, 0xC0, 0x7C, 0x0E, 0x83, 0xF8, 0x0A, 0x7D, 0x09,
-                                       0x89, 0x44, 0x24, 0x04, 0xE9, 0x7A, 0xD7, 0xF5, 0xFF, 0x33, 0xC0, 0xC3 };
-    static const uint8_t k_d3[5] = { 0xE8, 0x10, 0xFF, 0xFF, 0xFF };  /* call 0xFCFE0 */
-    static const uint8_t k_d4a[5] = { 0xE8, 0x9C, 0xFD, 0xFF, 0xFF }; /* call 0xFA7D0 */
-    static const uint8_t k_d4b[5] = { 0xE8, 0x55, 0xFB, 0xFF, 0xFF }; /* call 0xFA590 */
-    static const uint8_t k_sel[5] = { 0xE8, 0xF0, 0x91, 0x02, 0x00 }; /* call 0x125970 */
-    if (s_ok || g_cfg.loc_rb_input <= 0) return; /* ohne Eingabeschicht keine Bots (loc_bot_install) */
-    if (memcmp((const void *)(uintptr_t)LBL_VA_OCCF, k_occ, sizeof k_occ) ||
-        memcmp((const void *)(uintptr_t)LBL_VA_DRAW3, k_d3, 5) || memcmp((const void *)(uintptr_t)LBL_VA_DRAW4A, k_d4a, 5) ||
-        memcmp((const void *)(uintptr_t)LBL_VA_DRAW4B, k_d4b, 5) || memcmp((const void *)(uintptr_t)LBL_VA_SELA, k_sel, 5)) {
+    /* W885 LOC-XBE-CLEAN: Originalbytes nur als Laenge + SHA-256. OCCF = FUN_000F1E10 (25 Byte, ganz ersetzt), DRAW3 =
+     * call 0xFCFE0, DRAW4A = call 0xFA7D0, DRAW4B = call 0xFA590, SELA = call 0x125970 (je 5 Byte). */
+    if (s_ok) return;
+    if (!lbl_site_ok(LBL_VA_OCCF, 25, "d7d9da191fdb89b0c1954e3c39c01c94f71b5f14d04d00cc4423191834b2ceb4") ||
+        !lbl_site_ok(LBL_VA_DRAW3, 5, "dc1b18fcf40862ae344c90448a7ffa7dbf9c372df0df6bf204390ea8f49b759c") ||
+        !lbl_site_ok(LBL_VA_DRAW4A, 5, "acb6850b0b19a551526e0d7173cfe83b4fb2529406789ff8691afc7d5bd8625f") ||
+        !lbl_site_ok(LBL_VA_DRAW4B, 5, "c546d6b5cdfd3b08034097215aba44f42efcb533302030c0024476fa445b3166") ||
+        !lbl_site_ok(LBL_VA_SELA, 5, "9805813496356e3cccc82d8c3e7ae4751adcdb1f2a1cada1618bd2d855bc2192")) {
         HLOG_W("LOCBYTES LOCBOTLIST @0x%X/0x%X/0x%X/0x%X/0x%X: Byte-Mismatch - Bot-Zeilen in der Lobby aus", LBL_VA_OCCF,
                LBL_VA_DRAW3, LBL_VA_DRAW4A, LBL_VA_DRAW4B, LBL_VA_SELA);
         return;
     }
     /* Reihenfolge: erst die Ersatzfunktion (ohne Ansicht = Original), dann die Zeichen-Thunks */
-    lbl_put(LBL_VA_OCCF, k_occ, 6, 0xE9, (void *)lbl_occ);
-    lbl_put(LBL_VA_DRAW3, k_d3, 5, 0xE8, (void *)lbl_draw3);
-    lbl_put(LBL_VA_DRAW4A, k_d4a, 5, 0xE8, (void *)lbl_draw4a);
-    lbl_put(LBL_VA_DRAW4B, k_d4b, 5, 0xE8, (void *)lbl_draw4b);
-    lbl_put(LBL_VA_SELA, k_sel, 5, 0xE8, (void *)lbl_sel_btn);
+    lbl_put(LBL_VA_OCCF, 6, 0xE9, (void *)lbl_occ);
+    lbl_put(LBL_VA_DRAW3, 5, 0xE8, (void *)lbl_draw3);
+    lbl_put(LBL_VA_DRAW4A, 5, 0xE8, (void *)lbl_draw4a);
+    lbl_put(LBL_VA_DRAW4B, 5, 0xE8, (void *)lbl_draw4b);
+    lbl_put(LBL_VA_SELA, 5, 0xE8, (void *)lbl_sel_btn);
     InterlockedExchange(&s_ok, 1);
     HLOG_I("LOCBOTLIST: Bots in der Lobby-Liste bereit (Platz belegt @0x%X nur beim Zeichnen, Listen @0x%X/@0x%X/@0x%X, "
            "Auswahl @0x%X; PEERS-Adresse der Bot-Plaetze bleibt leer)",

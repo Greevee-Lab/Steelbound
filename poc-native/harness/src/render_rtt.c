@@ -3,6 +3,7 @@
  * SetRenderTarget-Umleitung, Lookup fuer das Sampling (sb_tex.c).
  * W68 SPLIT: 1:1 aus d3d11_render.c verschoben. */
 #include "render_int.h"
+#include "render_post.h" /* W882: sb_dof_world */
 #include "render_aa.h" /* W592 EDGE-AA */
 #include "loc_render.h" /* W285 */
 #include "sb_profile.h" /* W229 SBA() */
@@ -1462,7 +1463,7 @@ static unsigned rtt_shadow_dedupe(int idx, unsigned data)
 {
     unsigned n = 0;
     int j;
-    if (!g_cfg.loc_shadow_dedupe || !data) { return 0; } /* W638: auch SB (US: Kopf mit neuer Adresse, s. unten) */
+    if (!data) { return 0; } /* W638: auch SB (US: Kopf mit neuer Adresse, s. unten) */
     for (j = 0; j < g_rtt_n; j++) {
         if (j == idx || !g_rtt[j].isdepth || g_rtt[j].data != data) { continue; }
         {
@@ -1516,7 +1517,7 @@ void sb_rtt_on_set_target(unsigned surf, unsigned depth, unsigned caller)
                g_present_no, m3d_ndraw, surf, depth, caller, (!surf || rtt_is_bb(surf)) ? 1 : 0, hd1, hd3,
                surf ? rtt_find(surf) : -1);
     }
-    if (g_sba_loc && g_cfg.loc_vpreset) {
+    if (g_sba_loc) {
         /* W297 LOC-MISSION: D3D setzt beim SetRenderTarget den Viewport auf die volle Zielgroesse.
          * Unser Hook ersetzt die XDK-Funktion ganz; LoC verlaesst sich darauf (Weltpass nach dem
          * 1800x1800-Tiefenpass ohne eigenes SetViewport -> Szene 2,5-fach vergroessert, Zensus A9).
@@ -1559,7 +1560,7 @@ void sb_rtt_on_set_target(unsigned surf, unsigned depth, unsigned caller)
         idx = rtt_find(depth);
         if (idx >= 0 && !g_rtt[idx].isdepth) { idx = -1; }
         if (idx >= 0 && rtt_shadow_duptest(idx)) { idx = -1; } /* TEST(W553) */
-        if (idx >= 0 && g_cfg.loc_shadow_dedupe && /* W638: auch SB - US legt den Schattenpuffer je Szene im selben Kopf neu an */
+        if (idx >= 0 && /* W638: auch SB - US legt den Schattenpuffer je Szene im selben Kopf neu an */
             (g_rtt[idx].data != data || g_rtt[idx].w != w || g_rtt[idx].h != h)) {
             /* FIX(W553): gleicher Kopf, neue Datenadresse bzw. Groesse (Spiel hat den Puffer neu angelegt, Kopf-Speicher
              * wiederverwendet) - wie W124 beim Farbziel neu anlegen. Vorher blieb die alte Adresse im Eintrag: die
@@ -1817,7 +1818,7 @@ int g_rtt_selfread = -1; /* W106 rtt_selfcopy: Slot, dessen Kopie der laufende D
 extern unsigned g_rd_dump_at; /* W669 loc_raindiag.c */
 unsigned g_rtt_scopy_n; /* W642: angelegte Selbst-Sampling-Kopien inkl. Nachkopien (DIAG loc_raindiag) */
 static unsigned g_rtt_spart_n; /* W642: Nachkopien eines Rechtecks (Log) */
-/* W642 rtt_selfcopy_seq: Hinweise des laufenden IM-Draws (render_im.c rtt_self_hint): Abtastbereich der Stufe 0
+/* W642: Hinweise des laufenden IM-Draws (render_im.c rtt_self_hint): Abtastbereich der Stufe 0
  * (UV) und gezeichnetes Rechteck (logische RT-Pixel). Gilt genau fuer einen Draw (rtt_note_draw loescht). */
 static float g_rtt_hint_uv[4], g_rtt_hint_px[4];
 static int g_rtt_hint_uv_ok, g_rtt_hint_px_ok;
@@ -1849,15 +1850,50 @@ static int rtt_hint_box(const rtt_entry_t *e, int uv, scopy_box_t *b)
     return 1;
 }
 
+/* W882 REPLAY-KAMERA: Tiefenschaerfe im Live-Bild (ohne Zwischenbild-Wiedergabe; mit Zwischenbildern laeuft sie in
+ * render_interp_replay.c). Weltziel = RT mit den meisten 3D-Draws des vorigen Bildes (>= 32, kein Tiefenpuffer);
+ * angewendet vor dem ersten Draw eines anderen Ziels, der es liest (sb_rtt_lookup, Komposition in den Monitor). */
+static unsigned s_dof_n3d[RTT_MAX], s_dof_frame, s_dof_done;
+static int s_dof_wslot = -1;
+static void rtt_dof_count(int c, int rhw)
+{
+    if (g_present_no != s_dof_frame) {
+        int k, best = -1;
+        unsigned bn = 31u;
+        for (k = 0; k < RTT_MAX; k++) {
+            if (s_dof_n3d[k] > bn) { bn = s_dof_n3d[k]; best = k; }
+            s_dof_n3d[k] = 0;
+        }
+        s_dof_wslot = best;
+        s_dof_frame = g_present_no;
+    }
+    if (!rhw && c >= 0 && c < RTT_MAX && !g_rtt[c].isdepth) s_dof_n3d[c]++;
+}
+static void rtt_dof_live(int i)
+{
+    ID3D11Resource *dep = NULL;
+    if (s_dof_done == g_present_no + 1u || !g_rtt[i].rtv || !g_rtt[i].tex || !g_rtt[i].dsv) return;
+    if (g_cfg.interp_fps > 0 && sb_render_offscreen()) return; /* Zwischenbilder: in der Wiedergabe */
+    if (!sb_dof_on()) return;
+    s_dof_done = g_present_no + 1u;
+    ID3D11DepthStencilView_GetResource(g_rtt[i].dsv, &dep);
+    if (!dep) return;
+    sb_ctx_enter();
+    sb_dof_world(g_ctx, g_rtt[i].rtv, (ID3D11Resource *)g_rtt[i].tex, dep);
+    sb_ctx_leave();
+    ID3D11Resource_Release(dep);
+}
+
 void rtt_note_draw(unsigned prim, unsigned n, int rhw, unsigned xptr)
 {
     int c = g_rtt_cur;
+    if (g_cfg.replay_freecam) rtt_dof_count(c, rhw); /* W882 */
     if (c >= 0 && c < g_rtt_n) {
         /* W106: fremder Schreibzugriff -> Kopie veraltet; W642: Rechteck eines Kopie-Lesers sammeln */
         scopy_box_t fb;
         const int fok = rtt_hint_box(&g_rtt[c], 0, &fb);
         scopy_on_write(&g_rtt[c].wgen, &g_rtt[c].dbox, g_rtt_selfread == c, fok ? &fb : NULL, (int)g_rtt[c].pw,
-                       (int)g_rtt[c].ph, g_cfg.rtt_selfcopy_seq);
+                       (int)g_rtt[c].ph, 1);
         g_rtt_selfread = -1;
         g_rtt_hint_uv_ok = g_rtt_hint_px_ok = 0; /* W642: Hinweise gelten fuer genau diesen Draw */
         if (!g_rtt[c].draws) {
@@ -1908,7 +1944,7 @@ ID3D11ShaderResourceView *sb_rtt_depth_srv(unsigned xptr, unsigned *w, unsigned 
      * Farbtextur-Zugriff (Glow in der Komposition) bekam sonst die Tiefe -> Bild weiss. SB: Schattenpuffer
      * ist LIN_F16 0x31, Bedingung dort immer erfuellt. */
     if (g_sba_loc && (tf < 0x2Au || tf > 0x31u)) { g_rtt_dsrv_n[2]++; return NULL; }
-    if (g_cfg.loc_shadow_dedupe) { /* W638: auch SB */
+    { /* W638: auch SB */
         /* FIX(W553): bei mehreren Treffern den zuletzt gerenderten (vorher: kleinster Slot = ggf. Puffer einer
          * frueheren Szene, eingefroren). Nach rtt_shadow_dedupe gibt es normal nur einen. */
         int best = -1;
@@ -2056,9 +2092,9 @@ void sb_rtt_shadow_stat(unsigned f)
     if (fr >= 200u) {
         HLOG_I("LOCSHADOW stat: f=%u Bilder mit Schattenpuffer=%u davon ohne Puffer=%u Puffer alt=%u ohne Tiefenpass=%u | "
                "Abfragen ok=%u ohne-Daten=%u Farbziel=%u kein-Eintrag=%u alt=%u | Puffer angelegt=%u (W542) | "
-               "alte Doppel freigegeben=%u Kopf neu belegt=%u dedupe=%d (W553)",
+               "alte Doppel freigegeben=%u Kopf neu belegt=%u (W553)",
                f, fr, fr_miss, fr_old, fr_nopass, g_rtt_dsrv_n[0], g_rtt_dsrv_n[1], g_rtt_dsrv_n[2], g_rtt_dsrv_n[3],
-               g_rtt_dsrv_n[4], g_rtt_shadow_new, g_rtt_shadow_dup, g_rtt_shadow_relabel, g_cfg.loc_shadow_dedupe);
+               g_rtt_dsrv_n[4], g_rtt_shadow_new, g_rtt_shadow_dup, g_rtt_shadow_relabel);
         fr = fr_miss = fr_old = fr_nopass = 0;
     }
 }
@@ -2078,53 +2114,11 @@ void rtt_note_clear(unsigned flags, unsigned color)
     }
 }
 
-/* MONITOR-FX (W105): Selbst-Sampling ueber eine Kopie (nur mfx-Zeilen-Draw).
- * Kopie hat die Beschreibung des RT (inkl. RENDER_TARGET), damit die
- * 120-FPS-Aufzeichnung sie wie ein RT am Tick-Ende sichert. */
-int g_rtt_selfcopy;
-static ID3D11Texture2D *g_rtt_sc_tex[RTT_MAX];
-static ID3D11ShaderResourceView *g_rtt_sc_srv[RTT_MAX];
-static unsigned g_rtt_sc_w[RTT_MAX], g_rtt_sc_h[RTT_MAX];
-static ID3D11ShaderResourceView *rtt_self_copy(int i)
-{
-    ID3D11Resource *res = NULL;
-    if (!g_dev || !g_rtt[i].tex || !g_rtt[i].srv) { return NULL; }
-    if (g_rtt_sc_tex[i] && (g_rtt_sc_w[i] != g_rtt[i].pw || g_rtt_sc_h[i] != g_rtt[i].ph)) {
-        if (g_rtt_sc_srv[i]) { ID3D11ShaderResourceView_Release(g_rtt_sc_srv[i]); g_rtt_sc_srv[i] = NULL; }
-        ID3D11Texture2D_Release(g_rtt_sc_tex[i]); g_rtt_sc_tex[i] = NULL;
-    }
-    if (!g_rtt_sc_tex[i]) {
-        D3D11_TEXTURE2D_DESC td;
-        D3D11_SHADER_RESOURCE_VIEW_DESC vd;
-        ID3D11Texture2D_GetDesc(g_rtt[i].tex, &td);
-        td.BindFlags &= (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
-        td.MiscFlags = 0;
-        if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &td, NULL, &g_rtt_sc_tex[i])) || !g_rtt_sc_tex[i]) {
-            g_rtt_sc_tex[i] = NULL; return NULL;
-        }
-        ID3D11ShaderResourceView_GetDesc(g_rtt[i].srv, &vd);
-        if (FAILED(ID3D11Device_CreateShaderResourceView(g_dev, (ID3D11Resource *)g_rtt_sc_tex[i], &vd, &g_rtt_sc_srv[i]))) {
-            ID3D11Texture2D_Release(g_rtt_sc_tex[i]); g_rtt_sc_tex[i] = NULL; g_rtt_sc_srv[i] = NULL; return NULL;
-        }
-        g_rtt_sc_w[i] = g_rtt[i].pw; g_rtt_sc_h[i] = g_rtt[i].ph;
-        HLOG_I("RTT selfcopy: slot %d %ux%u fmt=%u", i, td.Width, td.Height, (unsigned)td.Format);
-    }
-    if (g_rtt_selfcopy == 1) { /* einmal je Draw kopieren */
-        ID3D11View_GetResource((ID3D11View *)g_rtt[i].srv, &res);
-        if (!res) { return NULL; }
-        sb_ctx_enter();
-        ID3D11DeviceContext_CopyResource(g_ctx, (ID3D11Resource *)g_rtt_sc_tex[i], res);
-        sb_ctx_leave();
-        ID3D11Resource_Release(res);
-        g_rtt_selfcopy = 2;
-    }
-    return g_rtt_sc_srv[i];
-}
 /* FIX(FX-HOLE,W106): Kopie des RT i fuer Selbst-Sampling (NULL = Fehler ->
  * alter Pfad). Neue Kopie nur, wenn seit der letzten Kopie fremd geschrieben
  * wurde (wgen); jede neue Kopie in die naechste Ring-Textur, damit
  * aufgezeichnete Draws (Interp) ihren Stand behalten. */
-/* FIX(RAIN-DROPS,W642) rtt_selfcopy_seq: nur das Rechteck nachkopieren, in das Kopie-Leser seit der letzten Kopie
+/* FIX(RAIN-DROPS,W642): nur das Rechteck nachkopieren, in das Kopie-Leser seit der letzten Kopie
  * gezeichnet haben (an Ort und Stelle in die aktuelle Ring-Textur, alle Mip-Stufen). Zwischenbilder: dieselbe
  * Nachkopie als Op (mit Mip-Kette als volle Kopie, die Wiedergabe kopiert nur Stufe 0). */
 static void rtt_selfcopy_part(int i)
@@ -2312,29 +2306,15 @@ filter_fallback:
                g_rtt[i].surf);
     }
     if (!g_cfg.rtt || !g_rtt[i].srv) { return 0; }
-    if (g_rtt_bound == i && g_rtt_selfcopy && !g_cfg.rtt_selfcopy) {
-        /* MONITOR-FX (W105): Spiel sampelt das gebundene RT (Zeilen-Stoerung
-         * FUN_00016d70) -> Kopie je Draw als Quelle, RT bleibt gebunden.
-         * Nur noch ohne W106 (rtt_selfcopy=0): Die Einzelkopie hielt fuer die
-         * 120-FPS-Wiedergabe keinen Stand (V_C6ikill 2/281 Abweichungen); der
-         * W106-Ring tut das, und jede Stoerzeile liest nur ihre eigene Zeile. */
-        ID3D11ShaderResourceView *cs = rtt_self_copy(i);
-        if (cs) {
-            if (srv) { *srv = cs; }
-            if (w) { *w = g_rtt[i].w; }
-            if (h) { *h = g_rtt[i].h; }
-            return 1;
-        }
-    }
     /* FIX(FX-HOLE,W106): Selbst-Sampling (Stufe-0-Textur = gebundenes RT,
      * z. B. Hitzeflimmer-Sprites des Rauchs in RT31, Linien-Blits in RT40).
      * Xbox: der Draw liest und schreibt dieselbe Flaeche. D3D11 kann RTV+SRV
      * nicht gleichzeitig -> bisher Umbinden auf den Backbuffer (Draw und alle
      * Folge-Draws bis zum naechsten SetRenderTarget landeten mit RT-Koordinaten
-     * ohne Tiefentest auf dem Cockpit = "Loecher"). rtt_selfcopy=1: Ziel bleibt
+     * ohne Tiefentest auf dem Cockpit = "Loecher"). Jetzt: Ziel bleibt
      * das RT, gelesen wird eine Kopie (Stand vor dem Draw; neue Kopie nur nach
      * fremden Schreibzugriffen, Ring fuer die 120-FPS-Aufzeichnung). */
-    if (g_rtt_bound == i && g_cfg.rtt_selfcopy) {
+    if (g_rtt_bound == i) {
         if (srv) {
             ID3D11ShaderResourceView *cs = rtt_selfcopy_srv(i);
             if (cs) {
@@ -2482,6 +2462,7 @@ filter_fallback:
             }
         }
     }
+    if (g_cfg.replay_freecam && i == s_dof_wslot && g_rtt_bound != i && srv) { rtt_dof_live(i); } /* W882: Tiefenschaerfe vor der Komposition */
     if (srv) { *srv = g_rtt[i].srv; }
     if (w) { *w = g_rtt[i].w; }
     if (h) { *h = g_rtt[i].h; }

@@ -303,7 +303,7 @@ int sb_interp_swap(void)
     if (g_cfg.interp_fps <= 0) { return 0; }
     if (!ip_init()) { return 0; }
     t0 = ip_now();
-    if (g_cfg.im_lock_split > 0 && ip_rec >= 0 && ip_rec < IP_LISTS) { ip_snap_classify(&g_ipl[ip_rec]); } /* LOC-IM-LOCK: ohne ctx_lock */
+    if (ip_rec >= 0 && ip_rec < IP_LISTS) { ip_snap_classify(&g_ipl[ip_rec]); } /* LOC-IM-LOCK: ohne ctx_lock */
     sb_ctx_enter();
     if (g_cfg.imlock_diag) { memset(isw_q, 0, sizeof isw_q); isw_last = ip_now(); } /* DIAG(LOC-IM-LOCK) */
     ip_swapno++; /* W361: Takt der verzoegerten Freigabe */
@@ -353,10 +353,8 @@ int sb_interp_swap(void)
         if (g_sba_loc && (g_cfg.loc_hud_diag & 1)) { li_hud_census(L); } /* DIAG(W394) */
         L->hm_ok = 0; L->hm_vt = 0; L->hm_n = 0; L->hm_ncmp = 0; L->hm_nrad = 0; L->hm_gok = 0; L->hm_dyaw = 0.0f; /* W394 */
         L->hm_nsig = 0; L->hm_nsigp = 0; L->hm_nsigr = 0; L->hm_nw2d = 0; /* W653, W741, W743 */
-        L->vt_ok = 0; /* W709 */
-        if (g_sba_loc && (g_cfg.loc_rb_smooth || g_cfg.loc_own_predict || (g_cfg.loc_rb_smooth_diag & 10))) { li_smooth_apply(L); } /* W385 LOC-SMOOTH, W390 */
         if (g_sba_loc && g_cfg.loc_hud_predict && !L->hm_ok) { li_hud_plain(L); } /* W394 LOC-HUD-VIEW */
-        li_proj_attach(L); /* W762 PROJ-INTERP: Geschoss-Draws ueber die Geschossliste des Spiels (nach li_smooth_apply: Weltkamera der Liste) */
+        li_proj_attach(L); /* W762 PROJ-INTERP: Geschoss-Draws ueber die Geschossliste des Spiels (Weltkamera der Liste) */
         ISW(5);
         A = ip_nhist ? &g_ipl[ip_hist[ip_nhist - 1]] : NULL;
         /* 2. Zuordnung gegen den Vortick. */
@@ -395,7 +393,6 @@ int sb_interp_swap(void)
         }
         if (g_sba_loc && L->la_ok) { li_aim_reticle(L, A); } /* W376 LOC-LOCAL-AIM: braucht die Zuordnung */
         if (g_sba_loc && g_cfg.loc_hud_predict) { li_hud_mark(L, A); } /* W394 LOC-HUD-VIEW: nach dem Fadenkreuz */
-        if (g_sba_loc && (g_cfg.loc_wlag_diag & 1)) { li_wlag_after(L); } /* DIAG(W412 LOC-WORLD-LAG) */
         /* 3. Zustandszeit: Fensteranfang (Feldwechsel) + mittlere Rechenzeit r
          *    (regelmaessiger als die Swap-Zeit selbst); Testtakt: Swap-Zeit. */
         L->tstate = t0;

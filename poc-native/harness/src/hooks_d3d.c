@@ -3,7 +3,6 @@
  * Transform, Release, GPU-Register, Shader-Konstanten, Streams/Draws,
  * LockRect, KickOff). W68 SPLIT: 1:1 aus xdk_hooks.c verschoben. */
 #include "loc_mem.h" /* W277 LOC-DISC */
-#include "loc_rollback.h" /* W493: loc_rb_spec (Release im Vorlauf) */
 #include "loc_render.h" /* W326 LOC-WIDE */
 #include "hooks_int.h"
 #include <intrin.h>
@@ -16,6 +15,8 @@
 #include "music_box.h" /* W601 BOOMBOX-OWN */
 #include "sb_cchain.h" /* W303 CAMPAIGN-CHAIN */
 #include "render_vexp.h" /* W255 VIDEO-EXPORT */
+#include "sb_rcam.h" /* W882 REPLAY-KAMERA */
+#include "loc_replayctl.h" /* W882: Bedienhilfe-Panel (auch SB) */
 
 /* ---------- D3D-Hooks ---------- */
 u32 __stdcall hook_Direct3D_CreateDevice(u32 adapter, u32 devType, u32 hwnd,
@@ -597,6 +598,10 @@ u32 __stdcall hook_D3DDevice_Swap(u32 flags)
     music_box_tick(); /* W601 BOOMBOX-OWN: DIAG boombox_test (Kassette vorwaehlen, sonst ohne Wirkung) */
     sb_cchain_tick(); /* W303 CAMPAIGN-CHAIN: Kampagnen-Kette (nur mit campaign_chain) */
     sb_vexp_swap(); /* W255 VIDEO-EXPORT: Aufnahme/Ende (nur mit video_export) */
+    if (g_cfg.replay_freecam && !g_sba_loc) { /* W882 REPLAY-KAMERA: Ansicht halten, TEST-Folge, Bedienhilfe */
+        sb_rcam_frame(g_frames);
+        loc_rpc_frame(g_frames);
+    }
     ign_gate_tick(); /* W52 IGNFIX: Gate Bit 2 (nur bei ign_toggle_fix=1) */
     heli_call_tick(); /* DIAG(ISSUE-GEO): Hubschrauber rufen (nur bei heli_call>0) */
     cockpit_hide_tick(); /* W268 COCKPIT-HIDE: Vollbild-Flag (nur bei cockpit_hide=1) */
@@ -1130,9 +1135,9 @@ u32 __stdcall hook_D3DResource_Release(u32 res)
 {
     static u32 calls;
     u32 rc = 1;
-    /* W493 LOC-MEMLEAK: VB/IB-Kopf aus loc_mem_res2_create (nur LoC, loc_mem_reclaim=1): Refcount wie XDK 0x1883D0,
-     * bei 0 Daten zurueck an LOCMEM (Quarantaene); im spekulativen Vorlauf nichts veraendern. */
-    if (g_cfg.res_refcount && res && loc_mem_active() && loc_mem_res2_release(res, loc_rb_spec(), &rc)) {
+    /* W493 LOC-MEMLEAK: VB/IB-Kopf aus loc_mem_res2_create (nur LoC): Refcount wie XDK 0x1883D0,
+     * bei 0 Daten zurueck an LOCMEM (Quarantaene). */
+    if (g_cfg.res_refcount && res && loc_mem_active() && loc_mem_res2_release(res, &rc)) {
         if (hlog_throttle(&calls)) {
             HLOG_T("D3D D3DResource_Release(0x%X) -> %u (LOCMEM-VB/IB)", res, rc);
         }
@@ -1625,7 +1630,7 @@ u32 __stdcall hook_D3D_PSConst(u32 reg, u32 pData,
     }
     if (g_cfg.specmat_diag && (unsigned)(uintptr_t)_ReturnAddress() == SBA(0x241C7u)) {
         /* DIAG(ISSUE36, specmat_diag=1): C0-Wiederherstellung nach einem Sonder-Material-Draw
-         * (FUN_00023D70 @0x241C2) - die Stelle, an der ohne psconst_store das Umgebungslicht des
+         * (FUN_00023D70 @0x241C2) - die Stelle, an der ohne Ablage das Umgebungslicht des
          * restlichen Hauptpasses auf 0 fiel. Je Bild zaehlen, erstes Bild mit Treffer als Beleg. */
         extern unsigned g_present_no, g_shot_census;
         static unsigned last_f, n_f, n_all, nshot, nlog;
@@ -1636,7 +1641,7 @@ u32 __stdcall hook_D3D_PSConst(u32 reg, u32 pData,
         n_f++; n_all++;
         if (nshot < 6u && (n_all == 1u || (n_all % 2000u) == 0u)) { g_shot_census = 1; nshot++; }
     }
-    /* FIX(ISSUE-LIGHT, psconst_store=1): Das XDK-Original klemmt jede Komponente auf [0,1], rundet auf 8 Bit
+    /* FIX(ISSUE-LIGHT): Das XDK-Original klemmt jede Komponente auf [0,1], rundet auf 8 Bit
      * (x*255+0,5) und legt den Wert als ARGB (A = w) im Geraet ab: [[0x21A8A0] + 0x4AC + 4*reg] (0x2103B5).
      * D3DDevice_GetPixelShaderConstant (0x20FCD0, ungehookt) liest genau dort. Das Sonder-Material
      * (FUN_00023D70 @0x23F70/0x24029, FUN_00024410) sichert so C0 = Umgebungslicht nach 0x35225C und stellt es
@@ -1644,7 +1649,7 @@ u32 __stdcall hook_D3D_PSConst(u32 reg, u32 pData,
      * Welt-Draws danach ohne Umgebungslicht, bis das naechste Material-Setup (0x22C42) C0 neu setzt
      * (Steelbound#36/#39/#41/#44: Hauptmonitor dunkler als der zweite Pass, Helligkeit haengt am Manipulator).
      * Nur SB (LoC hat eigene Adressen). */
-    if (g_cfg.psconst_store && !g_sba_loc && pData) {
+    if (!g_sba_loc && pData) {
         __try {
             u32 dev = *(volatile u32 *)(uintptr_t)SBA(0x21A8A0u), k;
             if (dev >= 0x10000u) {
@@ -1739,7 +1744,7 @@ static u32 create_res2(u32 len, int ib, u32 site)
     if (!len) {
         len = 4;
     }
-    if (loc_mem_active() && g_cfg.loc_mem_reclaim) { /* W493: Kopf wie XDK (Refcount 1), Release gibt frei */
+    if (loc_mem_active()) { /* W493: Kopf wie XDK (Refcount 1), Release gibt frei */
         return loc_mem_res2_create(len, ib, site);
     }
     if (loc_mem_active()) { /* W277: LoC liest [res+4]|0x80000000 -> Daten im gespiegelten Bereich */

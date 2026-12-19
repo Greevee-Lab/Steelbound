@@ -1851,14 +1851,12 @@ static void assist_paint(HWND hd)
             }
         }
         if (md && bm) {
-            HBRUSH bg = CreateSolidBrush(C_DIALOG);
             RECT fr;
             fr.left = 0;
             fr.top = 0;
             fr.right = r.right - r.left;
             fr.bottom = r.bottom - r.top;
-            FillRect(md, &fr, bg);
-            DeleteObject(bg);
+            FillRect(md, &fr, dialog_brush());
             /* Canvas-Koordinaten sind canvas-lokal (kein Viewport-Versatz). */
             if (g_ad.mode == AM_LIVE) {
                 assist_paint_live(md, r.right - r.left,
@@ -1892,14 +1890,11 @@ static LRESULT CALLBACK assist_proc(HWND hd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX:
     case WM_CTLCOLORSTATIC:
-        return ctlcolor((HDC)wp, (HWND)lp, msg == WM_CTLCOLORSTATIC);
+        return ctlcolor((HDC)wp, (HWND)lp);
     case WM_ERASEBKGND: {
         RECT r;
         GetClientRect(hd, &r);
-        if (!g_br_dialog) {
-            g_br_dialog = CreateSolidBrush(C_DIALOG);
-        }
-        FillRect((HDC)wp, &r, g_br_dialog);
+        FillRect((HDC)wp, &r, dialog_brush());
         return 1;
     }
     case WM_PAINT:
@@ -2827,7 +2822,7 @@ static LRESULT CALLBACK joy_proc(HWND hd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX:
     case WM_CTLCOLORSTATIC:
-        return ctlcolor((HDC)wp, (HWND)lp, msg == WM_CTLCOLORSTATIC);
+        return ctlcolor((HDC)wp, (HWND)lp);
     case WM_ERASEBKGND:
         return 1; /* WM_PAINT fuellt (doppelt gepuffert) */
     case WM_PAINT: {
@@ -2839,10 +2834,7 @@ static LRESULT CALLBACK joy_proc(HWND hd, UINT msg, WPARAM wp, LPARAM lp)
         mem = CreateCompatibleDC(dc);
         bm = CreateCompatibleBitmap(dc, r.right, r.bottom);
         old = (HBITMAP)SelectObject(mem, bm);
-        if (!g_br_dialog) {
-            g_br_dialog = CreateSolidBrush(C_DIALOG);
-        }
-        FillRect(mem, &r, g_br_dialog);
+        FillRect(mem, &r, dialog_brush());
         joy_paint_live(mem);
         BitBlt(dc, 0, 0, r.right, r.bottom, mem, 0, 0, SRCCOPY);
         SelectObject(mem, old);

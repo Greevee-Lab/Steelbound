@@ -54,17 +54,6 @@ static const char kPN_PS[] =
 /* W463 RCORE: Vollbild-Kopierpass gemeinsam mit Vaporwave (render_post.c) */
 static sb_post_fs_t pn = { kPN_VS, kPN_PS, 32, "CPANINI: Ressourcen gescheitert -> cockpit_panini wirkungslos" };
 
-/* Mitte-Vergroesserung S der Panini-Abbildung bei d (Raender fest). */
-float sb_cp_panini_scale(float d)
-{
-    float b = g_proj_game.m[5], T, th;
-    if (!(d > 0.0f) || !g_bb_w || !g_bb_h) { return 1.0f; }
-    if (!(b > 0.3f && b < 20.0f)) { b = 2.41421356f; }
-    T = ((float)g_bb_w / (float)g_bb_h) / b;
-    th = atanf(T);
-    return T * (d + cosf(th)) / ((d + 1.0f) * sinf(th));
-}
-
 /* Panini-Abbildung (d > 0) und/oder W235-Breite (sb_cp_width() > 1) auf rtv/res
  * (Groesse g_bb_w x g_bb_h). Unter ctx_lock. */
 void sb_cp_panini_apply(ID3D11RenderTargetView *rtv, ID3D11Resource *res, float d)

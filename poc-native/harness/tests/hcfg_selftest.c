@@ -164,17 +164,57 @@ int main(void)
     set_key("gibt_es_nicht", "1");
     CHECK(strstr(g_log, "unbekannter Key 'gibt_es_nicht'") != NULL, "Warnung fuer unbekannten Schluessel fehlt");
 
-    /* W729 RB-OFF: interner Test-Schluessel loc_rb_test nur ueber Start-Parameter (--set/SB_CFG_SET), nie aus einer Datei */
-    g_cfg.loc_rb_test = 0;
-    g_logn = 0;
-    set_key("loc_rb_test", "1"); /* Weg einer cfg-Datei (hcfg_parse_file -> set_key) */
-    CHECK(g_cfg.loc_rb_test == 0 && strstr(g_log, "loc_rb_test nur ueber --set") != NULL, "W729 loc_rb_test aus Datei ignoriert");
-    hcfg_apply_set("loc_rb_test=1", "selftest");
-    CHECK(g_cfg.loc_rb_test == 1, "W729 loc_rb_test ueber --set wirksam");
-    hcfg_apply_set("loc_rb_test=0", "selftest");
-    CHECK(g_cfg.loc_rb_test == 0, "W729 loc_rb_test=0 ueber --set");
-    hcfg_defaults();
-    CHECK(g_cfg.loc_rb_test == 0, "W729 Standard: Rollback gesperrt (loc_rb_test 0)");
+    /* W887 ROLLBACK-AUSBAU: alte Rollback-Schluessel aus Datei bzw. --set still ohne Wirkung (keine Warnung, kein Feld) */
+    {
+        static const char *const k_old[][2] = {
+            {"loc_rb_input", "1"}, {"loc_rb_input", "0"}, {"loc_net_mode", "lockstep"}, {"loc_net_mode", "rollback"},
+            {"loc_net_mode", "auto"}, {"loc_net_auto", "0"}, {"loc_auto_ls_rtt", "-1"}, {"loc_rb_test", "1"},
+            {"loc_rb_opts", "lowd=0"}, {"loc_rb_delay", "2"}, {"loc_own_predict", "0"}, {"loc_smooth_opp", "2"},
+            {"loc_rb_smooth", "0"}, {"loc_sndloop_fix", "0"}, {"loc_pd_spec", "0"}, {"loc_rb", "1"}, {"loc_rb_spike", "2"}};
+        char line[96];
+        for (i = 0; i < sizeof k_old / sizeof k_old[0]; i++) {
+            g_cfg = def;
+            before = g_cfg;
+            g_logn = 0;
+            set_key(k_old[i][0], k_old[i][1]); /* Weg einer cfg-Datei (hcfg_parse_file -> set_key) */
+            CHECK(memcmp(&before, &g_cfg, sizeof g_cfg) == 0 && g_logn == 0, "W887: %s=%s aus Datei nicht still ignoriert",
+                  k_old[i][0], k_old[i][1]);
+            g_logn = 0;
+            g_log[0] = 0;
+            sprintf_s(line, sizeof line, "%s=%s", k_old[i][0], k_old[i][1]);
+            hcfg_apply_set(line, "selftest"); /* Start-Parameter: nur die uebliche Zeile "cfg: Override" */
+            CHECK(memcmp(&before, &g_cfg, sizeof g_cfg) == 0 && !strstr(g_log, "unbekannter Key"),
+                  "W887: %s=%s ueber --set nicht still ignoriert", k_old[i][0], k_old[i][1]);
+        }
+        g_cfg = def;
+    }
+
+    /* W886 KORN-GIF-INGAME: grain_gif_size/_secs mit derselben Regel wie Launcher und Foto-Panel (sb_ggif_opts.h) */
+    {
+        static const struct { const char *v; int size; } kSz[] = { { "360", 360 }, { "540", 540 }, { "720", 720 },
+            { "1080", 1080 }, { "0", 0 }, { "900", 540 }, { "4320", 540 }, { "-1", 540 }, { "x", 0 }, { "120", 540 } };
+        static const struct { const char *v; int secs; } kSe[] = { { "1", 1 }, { "2", 2 }, { "3", 3 }, { "0", 1 },
+            { "4", 1 }, { "-2", 1 } };
+        int i;
+        hcfg_defaults();
+        CHECK(g_cfg.grain_gif_size == 540 && g_cfg.grain_gif_secs == 1, "W886 Standard Korn-GIF 540 / 1 s");
+        for (i = 0; i < (int)(sizeof kSz / sizeof kSz[0]); i++) {
+            set_key("grain_gif_size", kSz[i].v);
+            CHECK(g_cfg.grain_gif_size == kSz[i].size && g_cfg.grain_gif_size == sb_ggif_size_clamp(atoi(kSz[i].v)),
+                  "W886 grain_gif_size %s -> %d (ist %d)", kSz[i].v, kSz[i].size, g_cfg.grain_gif_size);
+        }
+        for (i = 0; i < (int)(sizeof kSe / sizeof kSe[0]); i++) {
+            set_key("grain_gif_secs", kSe[i].v);
+            CHECK(g_cfg.grain_gif_secs == kSe[i].secs, "W886 grain_gif_secs %s -> %d (ist %d)", kSe[i].v, kSe[i].secs,
+                  g_cfg.grain_gif_secs);
+        }
+        /* Panel-Schritte im Kreis in Launcher-Reihenfolge 360 -> 540 -> 720 -> 1080 -> Full -> 360 */
+        CHECK(sb_ggif_size_step(1080, 1) == 0 && sb_ggif_size_step(0, 1) == 360 && sb_ggif_size_step(360, -1) == 0 &&
+              sb_ggif_size_step(900, 1) == 720, "W886 Stufen-Schritte im Kreis");
+        CHECK(sb_ggif_secs_step(3, 1) == 1 && sb_ggif_secs_step(1, -1) == 3 && sb_ggif_secs_step(2, 1) == 3,
+              "W886 Dauer-Schritte im Kreis");
+        hcfg_defaults();
+    }
 
     /* 5. mitgelieferte cfg-Dateien nur mit bekannten Schluesseln */
     check_cfg_file(HCFG_SELFTEST_DIR "/sb_native.cfg", 0);

@@ -261,7 +261,7 @@ static int real_banks(const char *dir)
 
 
 /* ---- W367 LOC-WMA: Playlist-Modell, Media-Foundation-Dekoder, Fehlerfaelle (keine Spieldaten) ---- */
-/* W375 (GitHub #51): Missions-Cues beim Missionsende still; Rollback-Waisen (Schleife) gestoppt. Spielmodell:
+/* W375 (GitHub #51): Missions-Cues beim Missionsende still. Spielmodell:
  * Mission 1 beginnt (Maske 0 -> 3), Eject-Alarm (Schleife), Motor (Schleife, vom Spiel gestoppt), Einschlag (einmal),
  * Musik (WMA-Playlist, Spiel stoppt selbst), Menue-Schleife von vorher; Ende (3 -> 0): nur der Alarm wird gestoppt,
  * danach 0 aktive Schleifen der Mission. Mission 2: Menue-Cue nach dem Ende bleibt unberuehrt. */
@@ -273,14 +273,14 @@ static void scope_tests(void)
     memset(c, 0, sizeof c);
     CHECK(las_mission_edge(0, 0) == LAS_EDGE_NONE && las_mission_edge(0, 3) == LAS_EDGE_BEGIN &&
           las_mission_edge(3, 1) == LAS_EDGE_NONE && las_mission_edge(1, 0) == LAS_EDGE_END, "Missionsgrenzen");
-    c[0].state = 2; c[0].loops = 1; c[0].serial = 1; c[0].mgen = 0; /* Menue-Schleife vor der Mission */
+    c[0].state = 2; c[0].loops = 1; c[0].mgen = 0; /* Menue-Schleife vor der Mission */
     if (las_mission_edge(mask, 3) == LAS_EDGE_BEGIN) gen++;
     mask = 3;
-    c[1].state = 2; c[1].loops = 1; c[1].serial = 2; c[1].mgen = gen; /* Eject-Alarm */
-    c[2].state = 2; c[2].loops = 1; c[2].serial = 3; c[2].mgen = gen; /* Motor ... */
-    c[3].state = 2; c[3].loops = 0; c[3].serial = 4; c[3].mgen = gen; /* Einschlag (einmal) */
-    c[4].state = 2; c[4].loops = 1; c[4].wma = 1; c[4].serial = 5; c[4].mgen = gen; /* Musik */
-    c[5].state = 1; c[5].loops = 1; c[5].serial = 6; c[5].mgen = gen; /* vorbereitet, nie gestartet */
+    c[1].state = 2; c[1].loops = 1; c[1].mgen = gen; /* Eject-Alarm */
+    c[2].state = 2; c[2].loops = 1; c[2].mgen = gen; /* Motor ... */
+    c[3].state = 2; c[3].loops = 0; c[3].mgen = gen; /* Einschlag (einmal) */
+    c[4].state = 2; c[4].loops = 1; c[4].wma = 1; c[4].mgen = gen; /* Musik */
+    c[5].state = 1; c[5].loops = 1; c[5].mgen = gen; /* vorbereitet, nie gestartet */
     c[2].state = 0; /* ... vom Spiel gestoppt */
     c[4].state = 0; /* Musik: FUN_0008D8D0 Stop(ST_CUE) */
     CHECK(las_mission_edge(mask, 0) == LAS_EDGE_END, "Ende erkannt");
@@ -292,34 +292,10 @@ static void scope_tests(void)
     CHECK(act == 0, "nach dem Missionsende %d aktive Schleifen der Mission", act);
     CHECK(c[0].state == 2 && c[3].state == 2, "Menue-Schleife/Einmal-Cue unberuehrt");
     CHECK(las_mission_end_pick(c, 8, 0, idx, 8) == 0, "keine Mission -> nichts");
-    c[6].state = 2; c[6].loops = 1; c[6].serial = 7; c[6].mgen = 0; /* Menue nach dem Ende */
+    c[6].state = 2; c[6].loops = 1; c[6].mgen = 0; /* Menue nach dem Ende */
     if (las_mission_edge(mask, 1) == LAS_EDGE_BEGIN) gen++;
     CHECK(gen == 2 && las_mission_end_pick(c, 8, gen, idx, 8) == 0, "Mission 2: alte Cues nicht ihre");
-    /* Rollback-Waise: Nummer passt + spielt + Schleife -> stoppen; Einmal-Cue, Musik, unbekannte Nummer -> nicht */
-    c[1].state = 2; c[1].mgen = gen;
-    CHECK(las_orphan_pick(c, 8, 2) == 1, "Waise Schleife");
-    CHECK(las_orphan_pick(c, 8, 4) == -1, "Waise einmal: laeuft aus");
-    c[4].state = 2;
-    CHECK(las_orphan_pick(c, 8, 5) == -1, "Waise Musik");
-    CHECK(las_orphan_pick(c, 8, 99) == -1 && las_orphan_pick(c, 8, 0) == -1, "unbekannte Nummer");
-    c[1].state = 0; c[1].serial = 8; /* Slot wiederverwendet: alte Nummer trifft ihn nicht */
-    c[1].state = 2;
-    CHECK(las_orphan_pick(c, 8, 2) == -1, "wiederverwendeter Slot");
-    printf("Missionsende/Waisen (W375): Grenzen, Auswahl, Musik/Menue/Einmal unberuehrt, Slot-Nummer geprueft\n");
-    { /* W390 LOC-OWN-PREDICT: im spekulativen Vorlauf kein Ton, kein Stopp, keine Freigabe, kein Setter */
-        static const int play[] = {4, 23, 24, 25, 38, 32, 10}; /* DoWork, PrepareEx, PlayEx, Stop, StopSoundCues, SourceRelease, UnRegister */
-        static const int set[] = {11, 12, 13, 14, 15, 16, 17, 20, 21, 33, 34, 35, 36, 37, 27, 28, 29, 31};
-        static const int ro[] = {22, 30, 39, 5, 6, 7, 8, 9, 26};
-        int i2, bad = 0, nskip = 0;
-        for (i2 = 0; i2 < (int)(sizeof play / sizeof play[0]); i2++) bad += las_spec_action(play[i2]) != LAS_SPEC_SKIP;
-        for (i2 = 0; i2 < (int)(sizeof set / sizeof set[0]); i2++) bad += las_spec_action(set[i2]) != LAS_SPEC_SKIP;
-        for (i2 = 0; i2 < (int)(sizeof ro / sizeof ro[0]); i2++) bad += las_spec_action(ro[i2]) != LAS_SPEC_ALLOW;
-        CHECK(bad == 0, "W390: Vorlauf-Tabelle XACT (%d falsch)", bad);
-        CHECK(las_spec_action(18) == LAS_SPEC_FAIL, "W390: GetNotification im Vorlauf = keine Meldung");
-        for (i2 = 0; i2 < 64; i2++) nskip += las_spec_action(i2) == LAS_SPEC_SKIP;
-        CHECK(nskip >= 64 - 10, "W390: unbekannte Einstiege muessen ohne Wirkung bleiben (%d von 64)", nskip);
-        printf("Vorlauf (W390): Start/Vorbereiten/Stopp/Freigabe/Setter/DoWork ohne Wirkung, Lesen erlaubt\n");
-    }
+    printf("Missionsende (W375): Grenzen, Auswahl, Musik/Menue/Einmal unberuehrt\n");
 }
 
 /* W379 (GitHub #54): Titelmusik nach der Titel-Demo. Spielmodell (Lauf W379_T4): Titel startet B01 (Streaming-Bank

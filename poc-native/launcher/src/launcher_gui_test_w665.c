@@ -27,8 +27,8 @@ static int w665_states(int st[][2], int cap)
     const int *o = nav_order();
     int k, n = 0, i;
     for (k = 0; k < nav_order_n() && n < cap; k++) {
-        int p = o[k], subs = p == P_GFX ? GFX_NTAB : p == P_DISPLAY ? DISP_NTAB : p == P_PACKS ? PK_NTAB
-                           : (p == P_LNET && g_game == LGAME_LOC) ? 4 : 0;
+        int p = o[k], subs = p == P_GFX ? GFX_NTAB : p == P_DISPLAY ? DISP_NTAB : p == P_MODS ? MOD_NTAB /* W894 */
+                           : p == P_CTRL ? CTL_NTAB /* W882 */ : (p == P_LNET && g_game == LGAME_LOC) ? 4 : 0;
         if (!subs) {
             st[n][0] = p;
             st[n++][1] = -1;
@@ -47,8 +47,10 @@ static void w665_open(int p, int sub)
         gfx_tab_open(sub);
     } else if (p == P_DISPLAY && sub >= 0) {
         disp_tab_open(sub);
-    } else if (p == P_PACKS && sub >= 0) {
-        pk_tab_open(sub);
+    } else if (p == P_MODS && sub >= 0) {
+        mod_tab_open(sub);
+    } else if (p == P_CTRL && sub >= 0) {
+        ctl_tab_open(sub); /* W882 */
     } else if (p == P_LNET && sub >= 0) {
         mp_nav_sub(sub == 0 ? MPS_MATCH : sub == 1 ? MPS_NET : sub == 2 ? MPS_LOBBY : MPS_ACC);
     } else {
@@ -112,7 +114,8 @@ static void w665_nav_check(char *why, size_t cap, const char *tag, const RECT *c
         }
         prev_y = u->y;
         open_between = (o[k] == P_GFX && g_page == P_GFX) || (o[k] == P_DISPLAY && g_page == P_DISPLAY) ||
-                       (o[k] == P_PACKS && g_page == P_PACKS) || (o[k] == P_LNET && g_page == P_LNET);
+                       (o[k] == P_MODS && g_page == P_MODS) || (o[k] == P_CTRL && g_page == P_CTRL) || /* W882 */
+                       (o[k] == P_LNET && g_page == P_LNET);
     }
     for (i = 0; i < g_ui_n && n < 32; i++) { /* sichtbare Leistenpunkte: echte Fensterrechtecke */
         uictl_t *u = &g_ui[i];
@@ -462,7 +465,7 @@ __declspec(noinline) void w665_gui_selftest(int *pass, int *fail)
     loctab_set_game(keep_game);
     show_page(keep_page);
     if (!why[0]) {
-        GT_OK("74z W665 LAUNCHER-MOTION (Fenster 696 hoch, gleich fuer SB/LoC und jede offene Unterseite, Leiste nie "
+        GT_OK("74z W665 LAUNCHER-MOTION (Fenster 784 hoch (W894/W929), gleich fuer SB/LoC und jede offene Unterseite, Leiste nie "
               "gequetscht/abgeschnitten a/b/gross EN/DE; Unterpunkte fahren aus/ein, Wechsel wischt, endet nach der Dauer "
               "in der Endlage, Eingabe waehrend der Animation wirkt, ohne Fokuswechsel; aus mit Windows/Schalter/Shots)");
     } else {

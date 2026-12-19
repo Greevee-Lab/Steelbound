@@ -8,6 +8,8 @@
  * Bedienung wie MessageBox: Enter/Leertaste = Knopf mit Fokus (anfangs der Standardknopf, MB_DEFBUTTON2/3),
  * Esc/Alt+F4 = Abbrechen (bei Ja/Nein: Nein, bei OK: OK), Tab/Pfeile wechseln den Knopf, Anfangsbuchstabe des
  * Knopfs (Y/N bzw. J/N) waehlt ihn direkt, Strg+C kopiert Titel und Text. Ziehen am Dialog verschiebt ihn.
+ * Ausnahme Fragen des Abfragesystems (W896 R1, sbdlg_set_choices): keine Buchstaben-Kuerzel, SBDLG_GUARD_MS nach dem
+ * Erscheinen zaehlen weder Tasten noch Klicks, gehaltene Tasten (Auto-Wiederholung) nie.
  *
  * Test-/Shot-Betrieb (g_o.shot != 0): nie ein Fenster. ui_msgbox schreibt den Text auf die Konsole und antwortet
  * wie bisher (bzw. mit g_dlg_auto, falls gesetzt); der Selbsttest prueft Aufbau, Tasten und Zeichnung ueber
@@ -26,13 +28,44 @@
 #define DLG_MINW 400
 #define DLG_MAXW 560
 
-int g_dlg_auto;            /* Selbsttest: Antwort (IDYES/IDNO/IDOK/IDCANCEL) statt der Test-Voreinstellung, 0 = aus */
 int g_dlg_count;           /* Selbsttest: Anzahl Dialoge seit Start (auch im Testbetrieb gezaehlt) */
 UINT g_dlg_last_flags;     /* Selbsttest: Flags des letzten Dialogs */
 char g_dlg_last_title[160]; /* Selbsttest: Titel des letzten Dialogs */
 
+/* W894 MODS: eigene Knopftexte fuer genau einen Dialog (ui_choice3: zwei Wege + Abbrechen), NULL = Standard.
+ * W896 R1: gelten nur fuer den naechsten sbdlg_layout (dort uebernommen und geloescht), damit kein anderer Dialog -
+ * auch kein verschachtelter aus einem Takt waehrend der Modal-Schleife - sie erbt. */
+static const char *s_lbl_yes, *s_lbl_no;
+
+void sbdlg_set_labels(const char *first, const char *second)
+{
+    s_lbl_yes = first;
+    s_lbl_no = second;
+}
+
+/* W896 QUESTIONS: eigene Antwortknoepfe (Fragen des Abfragesystems, launcher_questions.c); einmalig wie oben */
+static const char *s_ch_lbl[SBDLG_MAXB];
+static int s_ch_n, s_ch_def;
+
+void sbdlg_set_choices(const char *const *lbl, int n, int def)
+{
+    int i;
+    s_ch_n = lbl && n > 0 ? (n > SBDLG_MAXB ? SBDLG_MAXB : n) : 0;
+    for (i = 0; i < SBDLG_MAXB; i++) s_ch_lbl[i] = i < s_ch_n ? lbl[i] : NULL;
+    s_ch_def = def >= 0 && def < s_ch_n ? def : 0;
+}
+
+/* W896 R1: vorgemerkte Knopftexte verwerfen (nach der Uebernahme bzw. wenn kein Dialog entsteht) */
+static void dlg_drop_pending(void)
+{
+    s_lbl_yes = s_lbl_no = NULL;
+    sbdlg_set_choices(NULL, 0, 0);
+}
+
 static const char *dlg_lbl(int id)
 {
+    if (id == IDYES && s_lbl_yes) return s_lbl_yes;
+    if (id == IDNO && s_lbl_no) return s_lbl_no;
     switch (id) {
     case IDYES: return LT("gui.dlg_yes");
     case IDNO: return LT("gui.dlg_no");
@@ -80,6 +113,21 @@ int sbdlg_layout(sbdlg_t *d, const char *text, const char *title, UINT flags, in
         d->lbl[i] = dlg_lbl(d->id[i]);
     }
     d->def = def == MB_DEFBUTTON2 ? 1 : def == MB_DEFBUTTON3 ? 2 : 0;
+    if (s_ch_n > 0) { /* W896: eigene Antworten, der letzte Knopf ist Esc ("Ask me later") */
+        d->n = s_ch_n;
+        for (i = 0; i < d->n; i++) {
+            d->id[i] = SBDLG_CHOICE0 + i;
+            d->lbl[i] = s_ch_lbl[i] ? s_ch_lbl[i] : "";
+        }
+        d->esc = d->id[d->n - 1];
+        d->def = s_ch_def;
+        /* R1: Frage-Dialoge oeffnen per Takt, waehrend der Nutzer evtl. tippt (die Modal-Schleife leitet jede Taste
+         * hierher): keine Buchstaben-Kuerzel (DE "N" waere sonst "Nur Version", "S" "steelnet") und eine kurze
+         * Sperrzeit fuer Tasten und Klicks. Enter/Leertaste danach = Standardknopf (aendert nichts), Esc = spaeter. */
+        d->noaccel = 1;
+        d->guard_ms = SBDLG_GUARD_MS;
+    }
+    dlg_drop_pending(); /* R1: Knopftexte gelten nur fuer diesen einen Dialog */
     if (d->def >= d->n) {
         d->def = 0;
     }
@@ -171,7 +219,7 @@ int sbdlg_key(sbdlg_t *d, int vk, int shift)
         d->focus = d->focus < d->n - 1 ? d->focus + 1 : d->n - 1;
         return 0;
     }
-    if (vk >= 'A' && vk <= 'Z') { /* Anfangsbuchstabe des Knopfs (Y/N, J/N, O/C ...) */
+    if (vk >= 'A' && vk <= 'Z' && !d->noaccel) { /* Anfangsbuchstabe des Knopfs (Y/N, J/N, O/C ...); nie bei Fragen */
         for (i = 0; i < d->n; i++) {
             const char *l = d->lbl[i];
             if (l && l[0] && (l[0] & 0x80) == 0 && toupper((unsigned char)l[0]) == vk) {
@@ -180,6 +228,13 @@ int sbdlg_key(sbdlg_t *d, int vk, int shift)
         }
     }
     return 0;
+}
+
+int sbdlg_guarded(const sbdlg_t *d, DWORD shown, DWORD now, int repeat)
+{
+    if (!d || d->guard_ms <= 0) return 0;
+    if (repeat) return 1;                           /* Taste schon vor dem Dialog gehalten (Auto-Wiederholung) */
+    return (DWORD)(now - shown) < (DWORD)d->guard_ms; /* Ueberlauf von GetTickCount (49 Tage) ist so harmlos */
 }
 
 /* Zeichnen an (ox, oy) in c (Fenster: 0/0; Shot: ueber dem Seitenbild). */
@@ -224,6 +279,7 @@ typedef struct {
     sbdlg_t d;
     int result;
     int tracking;
+    DWORD shown; /* W896 R1: GetTickCount beim Zeigen (Sperrzeit sbdlg_guarded) */
 } dlgrun_t;
 
 static void dlg_copy(HWND hd, const sbdlg_t *d)
@@ -314,6 +370,9 @@ static LRESULT CALLBACK dlg_proc(HWND hd, UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
     case WM_LBUTTONDOWN:
+        if (r && sbdlg_guarded(&r->d, r->shown, GetTickCount(), 0)) {
+            return 0; /* R1: Klick kurz nach dem Erscheinen galt nicht dieser Frage */
+        }
         if (r) {
             r->d.down = sbdlg_hit(&r->d, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
             if (r->d.down >= 0) {
@@ -336,6 +395,9 @@ static LRESULT CALLBACK dlg_proc(HWND hd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
+        if (r && sbdlg_guarded(&r->d, r->shown, GetTickCount(), (lp & 0x40000000) != 0)) {
+            return 0; /* R1: Tippen, das vor bzw. beim Erscheinen der Frage begann, beantwortet sie nicht */
+        }
         if (r) {
             int res;
             if (wp == 'C' && (GetKeyState(VK_CONTROL) & 0x8000)) {
@@ -380,6 +442,7 @@ int sbdlg_modal(HWND owner, const char *text, const char *title, UINT flags)
         owner = g_hwnd;
     }
     if (g_o.shot != 0 || !owner || !IsWindowVisible(owner) || IsIconic(owner)) {
+        dlg_drop_pending(); /* R1: kein Dialog -> vorgemerkte Knopftexte nicht an den naechsten weitergeben */
         return -1;
     }
     while (GetWindowLongW(owner, GWL_STYLE) & WS_CHILD) {
@@ -442,6 +505,7 @@ int sbdlg_modal(HWND owner, const char *text, const char *title, UINT flags)
     ShowWindow(hd, SW_SHOW);
     UpdateWindow(hd);
     SetFocus(hd);
+    r.shown = GetTickCount();
     while (!r.result) {
         int got = GetMessageW(&msg, NULL, 0, 0);
         if (got <= 0) {
@@ -466,4 +530,24 @@ int sbdlg_modal(HWND owner, const char *text, const char *title, UINT flags)
         PostQuitMessage((int)msg.wParam);
     }
     return r.result;
+}
+
+/* W894 MODS: Rueckfrage mit zwei benannten Wegen und Abbrechen (z. B. Remove einer Steuerung: "Keep layout" /
+ * "Delete layout"). Rueckgabe IDYES (erster Weg), IDNO (zweiter Weg), IDCANCEL. Test-/Shot-Betrieb: nie ein Fenster,
+ * Text + Knoepfe auf die Konsole, Antwort g_dlg_auto (0 = Abbrechen). */
+int ui_choice3(const char *text, const char *title, const char *first, const char *second)
+{
+    int r;
+    if (g_o.shot != 0) {
+        printf("[%s] %s [%s | %s | %s]\n", title, text, first, second, LT("gui.dlg_cancel"));
+        g_dlg_count++;
+        g_dlg_last_flags = MB_YESNOCANCEL;
+        strncpy_s(g_dlg_last_title, sizeof g_dlg_last_title, title ? title : "", _TRUNCATE);
+        return g_dlg_auto ? g_dlg_auto : IDCANCEL;
+    }
+    s_lbl_yes = first;
+    s_lbl_no = second;
+    r = ui_msgbox(g_hwnd, text, title, MB_ICONQUESTION | MB_YESNOCANCEL | MB_DEFBUTTON3);
+    s_lbl_yes = s_lbl_no = NULL;
+    return r == IDYES || r == IDNO ? r : IDCANCEL;
 }

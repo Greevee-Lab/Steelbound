@@ -46,24 +46,13 @@
 /* ------------------------------------------------------------------ */
 /* Test-Haken                                                           */
 /* ------------------------------------------------------------------ */
-const wchar_t *g_lxs_sim_root;     /* Ordner, der "/" vertritt (NULL = echte Wine-Abbildung) */
-int g_lxs_sim_proton = -1;         /* -1 echte Erkennung, 0 reines Wine, 1 Proton/Container */
-const wchar_t *g_lxs_sim_bridge;   /* DOS-Pfad der Bridge-Datei (NULL = linux\sbc-bridge.py neben der Exe) */
-const char *g_lxs_sim_bridge_unix; /* Unix-Pfad dazu */
 const char *g_lxs_expect_sha;      /* erwarteter Hash (NULL = eingebauter) */
 long g_lxs_expect_size = -1;       /* erwartete Groesse (-1 = eingebaute) */
-int g_lxs_sim_br_rc = 99;          /* 99 = echt pruefen, sonst SBC_OK/Fehler */
-int g_lxs_sim_br_state;            /* SBC_BST_* zu g_lxs_sim_br_rc */
 char g_lxs_last_exec[2400];        /* Test/Shot: letzter Befehl (nie gestartet) */
 int g_lxs_exec_count;
 char g_lxs_last_url[300];
 int g_lx_autostart;                /* launcher_ui.cfg lx_bridge_start */
 char g_lxs_dlg_text[1600];         /* Test: Text der letzten Rueckfrage */
-
-static int lxs_test_mode(void)
-{
-    return g_o.shot != 0 || g_in_gui_selftest;
-}
 
 /* ------------------------------------------------------------------ */
 /* Dateisystem (Unix-Pfade ueber Wine)                                   */
@@ -579,7 +568,7 @@ static int lxs_exec(const char *prog, const char *const *argv, int argc)
     if (lxs_build_cmd(prog, argv, argc, win, sizeof win, sh, sizeof sh) != 0) {
         return 0;
     }
-    if (lxs_test_mode()) {
+    if (gui_offscreen()) {
         strncpy_s(g_lxs_last_exec, sizeof g_lxs_last_exec, sh, _TRUNCATE);
         g_lxs_exec_count++;
         return 1;
@@ -634,7 +623,7 @@ int lxs_start_bridge(void)
 void lxs_autostart(void)
 {
     int rc;
-    if (!g_lx_autostart || !lx_under_wine() || lxs_test_mode()) {
+    if (!g_lx_autostart || !lx_under_wine() || gui_offscreen()) {
         return;
     }
     rc = lxs_start_bridge();
@@ -934,7 +923,7 @@ static void lxw_open_url(const char *anchor)
     char url[300];
     _snprintf_s(url, sizeof url, _TRUNCATE, "%s%s", LX_README_URL, anchor ? anchor : ""); /* fixed address */
     strncpy_s(g_lxs_last_url, sizeof g_lxs_last_url, url, _TRUNCATE);
-    if (lxs_test_mode()) {
+    if (gui_offscreen()) {
         return;
     }
     {
@@ -1217,7 +1206,7 @@ void lxw_open(void)
         linux_setup_open(); /* no launcher fonts: fall back to the guide */
         return;
     }
-    if (lxs_test_mode() || !owner || !IsWindowVisible(owner) || IsIconic(owner)) {
+    if (gui_offscreen() || !owner || !IsWindowVisible(owner) || IsIconic(owner)) {
         char s[600];
         lxs_summary(&r.d.s, s, sizeof s);
         printf("[lxsetup] %s\n", s);

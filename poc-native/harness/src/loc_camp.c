@@ -49,6 +49,23 @@ int loccamp_user_side(const uint8_t *f, int n)
     return f[4 + 17] >= 1 && f[4 + 17] <= 3 ? (int)f[4 + 17] : 0;
 }
 
+int loccamp_user_items(const uint8_t *f, int n, uint8_t out[LOCCAMP_N_ITEMS])
+{
+    unsigned len, cmd, plen;
+    int i, kinds = 0;
+    if (!f || n < 5) return -1;
+    len = (unsigned)f[0] | ((unsigned)f[1] << 8);
+    cmd = (unsigned)f[2] | ((unsigned)f[3] << 8);
+    if (cmd != LOCCAMP_CMD_USERINFO || (unsigned)n < 4u + len || len < 20u || f[4] != 0) return -1;
+    plen = (unsigned)f[4 + 18] | ((unsigned)f[4 + 19] << 8);
+    if (plen > len - 20u || plen < LOCCAMP_PILOT_ITEMS + LOCCAMP_N_ITEMS) return -1;
+    for (i = 0; i < LOCCAMP_N_ITEMS; i++) {
+        out[i] = f[4 + 20 + LOCCAMP_PILOT_ITEMS + i];
+        kinds += out[i] != 0;
+    }
+    return kinds;
+}
+
 static int b64v(char c)
 {
     if (c >= 'A' && c <= 'Z') return c - 'A';
@@ -198,4 +215,169 @@ int loccamp_reinf_next(uint16_t cur, uint32_t mask, int step, uint16_t *out)
         }
     }
     return -1;
+}
+
+/* ---- W845 KAMP-K34: Kaufablehnung und Beute (siehe loc_camp.h) ---- */
+
+int loccamp_vt_class(unsigned t)
+{
+    /* sbcampaign sql/fork/k06_economy.sql (Spalte shop.class), Konzept §3.2; Typ 4 ("Dammy") gibt es nicht */
+    static const uint8_t k[32] = {
+        LOCCAMP_CL_GEN1,     LOCCAMP_CL_GEN1,     LOCCAMP_CL_GEN1,     LOCCAMP_CL_PRIZE,    /*  0 Vitzh .. 3 Juggernaut */
+        LOCCAMP_CL_UNKNOWN,  LOCCAMP_CL_GEN1,     LOCCAMP_CL_GEN2W,    LOCCAMP_CL_GEN1,     /*  4 -, Falchion, Blade, Decider */
+        LOCCAMP_CL_GEN1,     LOCCAMP_CL_GEN1,     LOCCAMP_CL_GEN2W,    LOCCAMP_CL_GEN2S,    /*  8 Scare Face, A1, M1, M2 */
+        LOCCAMP_CL_GEN2S,    LOCCAMP_CL_GEN2W,    LOCCAMP_CL_GEN2W,    LOCCAMP_CL_GEN3,     /* 12 M3, SF II, Rapier, Quasar */
+        LOCCAMP_CL_JARCLAIM, LOCCAMP_CL_JARCLAIM, LOCCAMP_CL_JARN,     LOCCAMP_CL_GEN3,     /* 16 Jar C, NS-R, N, Regal N */
+        LOCCAMP_CL_GEN3,     LOCCAMP_CL_GEN2S,    LOCCAMP_CL_GEN2W,    LOCCAMP_CL_GEN2W,    /* 20 Regal A, Behemoth, Maelstrom, Sheepdog */
+        LOCCAMP_CL_GEN2S,    LOCCAMP_CL_GEN2S,    LOCCAMP_CL_GEN1,     LOCCAMP_CL_GEN1,     /* 24 Garpike, Siegeszug, Colt Ex, Colt */
+        LOCCAMP_CL_JARCLAIM, LOCCAMP_CL_PRIZE,    LOCCAMP_CL_GEN2W,    LOCCAMP_CL_GEN1,     /* 28 Macabre, Earth Shaker, YJ, Volcanic */
+    };
+    return t < 32u ? k[t] : LOCCAMP_CL_UNKNOWN;
+}
+
+void loccamp_watch_init(loccamp_watch *w)
+{
+    if (!w) return;
+    memset(w, 0, sizeof *w);
+    w->add_n = w->cap_n = -1;
+}
+
+static unsigned lw_u16(const uint8_t *p) { return (unsigned)p[0] | ((unsigned)p[1] << 8); }
+static uint32_t lw_u32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+/* Anfrage vollstaendig in w->buf (Kopf + Nutzlast): offene Anfrage merken (falsch geformt = keine). */
+static void lw_request(loccamp_watch *w)
+{
+    unsigned len = lw_u16(w->buf), cmd = lw_u16(w->buf + 2), cnt, i;
+    const uint8_t *p = w->buf + 4;
+    if (cmd == LOCCAMP_CMD_VTADD_REQ) {
+        w->add_n = -1;
+        if (len < 2u) return;
+        cnt = lw_u16(p);
+        if (cnt > LOCCAMP_LIST_MAX || len != 2u + 2u * cnt) return;
+        for (i = 0; i < cnt; i++) w->add_t[i] = (uint16_t)lw_u16(p + 2 + 2 * i);
+        w->add_n = (int)cnt;
+    } else {
+        w->cap_n = -1;
+        if (len < LOCCAMP_NAME_LEN + 2u) return;
+        cnt = lw_u16(p + LOCCAMP_NAME_LEN);
+        if (cnt > LOCCAMP_LIST_MAX || len != LOCCAMP_NAME_LEN + 2u + 6u * cnt) return;
+        for (i = 0; i < cnt; i++) {
+            const uint8_t *e = p + LOCCAMP_NAME_LEN + 2 + 6 * i;
+            w->cap_t[i] = (uint16_t)lw_u16(e);
+            w->cap_s[i] = lw_u32(e + 2);
+        }
+        w->cap_n = (int)cnt;
+    }
+}
+
+void loccamp_watch_up(loccamp_watch *w, const uint8_t *b, int n)
+{
+    if (!w || !b) return;
+    while (!w->off) {
+        unsigned len, cmd;
+        int want, take;
+        if (w->skip) {
+            if (n <= 0) return;
+            take = (unsigned)n < w->skip ? n : (int)w->skip;
+            w->skip -= (unsigned)take;
+            b += take;
+            n -= take;
+            continue;
+        }
+        if (w->have < 4) {
+            if (n <= 0) return;
+            take = 4 - w->have < n ? 4 - w->have : n;
+            memcpy(w->buf + w->have, b, (size_t)take);
+            w->have += take;
+            b += take;
+            n -= take;
+            if (w->have < 4) return;
+        }
+        len = lw_u16(w->buf);
+        cmd = lw_u16(w->buf + 2);
+        if (len > LOCCAMP_FRAME_MAX) { /* das Spiel schickt so etwas nie; der Zugang trennt ohnehin */
+            w->off = 1;
+            return;
+        }
+        want = (cmd == LOCCAMP_CMD_VTADD_REQ || cmd == LOCCAMP_CMD_CAPTURE_REQ) && 4u + len <= sizeof w->buf
+                   ? (int)(4u + len) : 0;
+        if (!want) {
+            if (cmd == LOCCAMP_CMD_VTADD_REQ) w->add_n = -1; /* zu gross: diese Anfrage nicht auswerten */
+            if (cmd == LOCCAMP_CMD_CAPTURE_REQ) w->cap_n = -1;
+            w->skip = len;
+            w->have = 0;
+            continue;
+        }
+        if (w->have < want) {
+            if (n <= 0) return;
+            take = want - w->have < n ? want - w->have : n;
+            memcpy(w->buf + w->have, b, (size_t)take);
+            w->have += take;
+            b += take;
+            n -= take;
+            if (w->have < want) return;
+        }
+        lw_request(w);
+        w->have = 0;
+    }
+}
+
+int loccamp_watch_down(loccamp_watch *w, const uint8_t *f, int n, loccamp_note *nt)
+{
+    unsigned len, cmd, cnt, i, j, head;
+    int asked, missing = 0, cap;
+    uint8_t used[LOCCAMP_LIST_MAX];
+    if (!nt) return 0;
+    memset(nt, 0, sizeof *nt);
+    if (!w || !f || n < 4) return 0;
+    len = lw_u16(f);
+    cmd = lw_u16(f + 2);
+    if (cmd != LOCCAMP_CMD_VTADD && cmd != LOCCAMP_CMD_CAPTURE) return 0;
+    cap = cmd == LOCCAMP_CMD_CAPTURE;
+    asked = cap ? w->cap_n : w->add_n;
+    if (cap) w->cap_n = -1; else w->add_n = -1; /* eine Antwort je Anfrage */
+    if (asked <= 0 || (unsigned)n < 4u + len) return 0;
+    head = cap ? 1u + LOCCAMP_NAME_LEN : 1u; /* Status (+ Name) */
+    if (len < head + 2u) return 0;
+    cnt = lw_u16(f + 4 + head);
+    if (cnt > LOCCAMP_LIST_MAX || len != head + 2u + 6u * cnt) return 0;
+    memset(used, 0, sizeof used);
+    for (j = 0; j < cnt; j++) { /* jeden erhaltenen VT einer gleichen, noch freien Anfrage zuordnen */
+        const uint8_t *e = f + 4 + head + 2 + 6 * j;
+        unsigned t = lw_u16(e);
+        uint32_t s = lw_u32(e + 2);
+        for (i = 0; i < (unsigned)asked; i++) {
+            if (used[i]) continue;
+            if (cap ? (w->cap_t[i] == t && w->cap_s[i] == s) : w->add_t[i] == t) {
+                used[i] = 1;
+                break;
+            }
+        }
+    }
+    for (i = 0; i < (unsigned)asked; i++) {
+        if (used[i]) continue;
+        nt->refused[loccamp_vt_class(cap ? w->cap_t[i] : w->add_t[i])]++;
+        missing++;
+    }
+    if (!missing) return 0;
+    nt->kind = cap ? LOCCAMP_NOTE_CAPTURE : LOCCAMP_NOTE_BUY;
+    nt->asked = asked;
+    nt->got = asked - missing;
+    if (cap) {
+        nt->title_key = "loc.camp_cap_t";
+        nt->text_key = "loc.camp_cap_d";
+    } else {
+        int claim = nt->refused[LOCCAMP_CL_GEN2S] + nt->refused[LOCCAMP_CL_GEN3] + nt->refused[LOCCAMP_CL_JARCLAIM];
+        nt->title_key = "loc.camp_buy_t";
+        if (nt->refused[LOCCAMP_CL_GEN2W] == missing) nt->text_key = "loc.camp_buy_gen2w";
+        else if (nt->refused[LOCCAMP_CL_JARN] == missing) nt->text_key = "loc.camp_buy_jarn";
+        else if (claim == missing) nt->text_key = "loc.camp_buy_claim";
+        else if (nt->refused[LOCCAMP_CL_GEN1] == missing) nt->text_key = "loc.camp_buy_gen1";
+        else nt->text_key = "loc.camp_buy_other";
+    }
+    return 1;
 }

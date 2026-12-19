@@ -1,7 +1,6 @@
 /* hooks_xapi.c - XDK-Hooks: XAPI/Datei (Cache-Partition, XLaunch, Utility-
  * Drive, ReadFile, Aktivitaets-Zaehler, Null-Guards/No-Ops 106xxx-109xxx,
  * MapLetter, MediaCheck, XapiNotify). W68 SPLIT: 1:1 aus xdk_hooks.c. */
-#include "loc_rollback.h" /* W330: LOC_RB_PREWRITE */
 #include "hooks_int.h"
 #include "sb_remaster.h" /* W103 REM-FRAME */
 #include "sb_relaunch.h" /* W186 RESET-TITLE */
@@ -58,12 +57,12 @@ u32 __stdcall hook_XLaunchNewImageA(u32 pPath, u32 flags)
                g_cfg.xlaunch_self == 2 ? "ENDE" : "NEUSTART");
         sb_relaunch_exec(path); /* kehrt nur bei Fehlschlag zurueck */
     }
-    if (!pPath && g_sba_loc && g_cfg.xlaunch_self && g_cfg.loc_dash_relaunch) {
+    if (!pPath && g_sba_loc && g_cfg.xlaunch_self) {
         /* W548 (#120/#140): LoC "Your Xbox console cannot connect to Xbox Live ... A = troubleshooter" ruft
          * @0x1C86C XLaunchNewImageA(NULL, LD) (Dashboard, Netzwerk-Einstellungen), nachdem es Spiel-Threads angehalten
          * und Netz/Ton heruntergefahren hat (0x12A3FC je Thread, 0x119860, 0x8AEB0). Ignorieren liess das Spiel stehen
          * (Tester: "A friert ein", 27 Wiederholungen). Ein Dashboard gibt es im Client nicht -> wie die Rueckkehr vom
-         * Dashboard: Neustart zum Titel (xlaunch_self=1) bzw. sauberes Ende (2). loc_dash_relaunch=0 = alt. */
+         * Dashboard: Neustart zum Titel (xlaunch_self=1) bzw. sauberes Ende (2). */
         HLOG_W("XLAUNCH: LoC verlangt das Dashboard (kein Dashboard im Client) -> %s",
                g_cfg.xlaunch_self == 2 ? "ENDE" : "NEUSTART zum Titel");
         sb_relaunch_exec("D:\\default.xbe"); /* kehrt nur bei Fehlschlag zurueck */
@@ -145,7 +144,6 @@ u32 __stdcall hook_ReadFile(u32 hFile, u32 buf, u32 len, u32 pRead,
     if ((host || vfs) && buf && len) {
         long long lio0 = krnl_loc_io_t0(); /* W449 (#85) */
         int rok;
-        LOC_RB_PREWRITE(buf, len); /* W330: Kernel schreibt in den Gast-Puffer (Rollback-Schreibschutz) */
         g_rd_h = hFile;
         g_rd_len = len;
         g_rd_ov = ov;

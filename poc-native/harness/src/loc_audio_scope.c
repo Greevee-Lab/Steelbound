@@ -1,5 +1,5 @@
-/* loc_audio_scope.c - W375 LOC-TESTPOLISH (GitHub #51): Auswahl der Cues, die beim Missionsende bzw. als
- * Rollback-Waise gestoppt werden. Rein, ohne Mischer (loc_audio_selftest). Siehe loc_audio_scope.h. */
+/* loc_audio_scope.c - W375 LOC-TESTPOLISH (GitHub #51): Auswahl der Cues, die beim Missionsende gestoppt werden.
+ * Rein, ohne Mischer (loc_audio_selftest). Siehe loc_audio_scope.h. */
 #include "loc_audio_scope.h"
 
 int las_mission_edge(uint32_t prev_mask, uint32_t mask)
@@ -19,16 +19,6 @@ int las_mission_end_pick(const las_cue_t *c, int n, uint32_t mgen, int *idx, int
     return k;
 }
 
-int las_orphan_pick(const las_cue_t *c, int n, uint32_t serial)
-{
-    int i;
-    if (!c || serial == 0) return -1;
-    for (i = 0; i < n; i++) {
-        if (c[i].serial == serial) return (c[i].state == 2 && c[i].loops && !c[i].wma) ? i : -1;
-    }
-    return -1;
-}
-
 int las_stream_steal_pick(const las_cue_t *c, int n, int self, int wb, int wave, int *idx, int cap)
 {
     int i, t, k = 0;
@@ -43,25 +33,4 @@ int las_stream_steal_pick(const las_cue_t *c, int n, int self, int wb, int wave,
         }
     }
     return k;
-}
-
-/* W390 LOC-OWN-PREDICT: XACT-Einstiege (Nummern wie loc_api_count in loc_audio.c) im spekulativen Vorlauf. */
-int las_spec_action(int api)
-{
-    switch (api) {
-    case 5:  /* XACTEngineCreate */
-    case 6:  /* CreateSoundSource (erzeugt keinen Ton; Quelle ohne Besitzer nach dem Ruecksetzen) */
-    case 7:  /* CreateSoundBank */
-    case 8:  /* RegisterWaveBank */
-    case 9:  /* RegisterStreamedWaveBank */
-    case 22: /* GetSoundCueIndexFromFriendlyName (nur lesend) */
-    case 26: /* CreateWmaPlayList (beim Neurechnen: dieselbe Liste, nichts neu) */
-    case 30: /* WmaGetCurrentSongInfo (nur lesend) */
-    case 39: /* SourceGetStatus (nur lesend) */
-        return LAS_SPEC_ALLOW;
-    case 18: /* GetNotification: keine Meldung (die echte Zeitlinie holt sie ab) */
-        return LAS_SPEC_FAIL;
-    default: /* Start, Vorbereiten, Stoppen, Freigeben, Setter, DoWork, Playlist: ohne Wirkung, S_OK */
-        return LAS_SPEC_SKIP;
-    }
 }

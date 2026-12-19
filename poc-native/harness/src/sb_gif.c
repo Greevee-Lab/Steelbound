@@ -1,7 +1,10 @@
 /* sb_gif.c - W756 GRAIN-GIF: GIF89a-Encoder (Beschreibung s. sb_gif.h). Rein, ohne Windows-Abhaengigkeit. */
 #include "sb_gif.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
+#include <intrin.h> /* __emulu (MSVC; W871) */
 
 #define GG_NBIN 32768u   /* 5:5:5 */
 #define GG_NCOL 255u     /* Farben; Index 255 = transparent */
@@ -16,8 +19,20 @@ void sb_gif_free(sb_gif_buf_t *b)
     memset(b, 0, sizeof *b);
 }
 
+#define GG_FLUSH (1u << 20) /* W871: Puffergrenze beim Schreiben in eine Datei */
+
+static int gg_flush(sb_gif_buf_t *b)
+{
+    if (!b->sink || !b->len) { return 1; }
+    if (fwrite(b->data, 1, b->len, (FILE *)b->sink) != b->len) { return 0; }
+    b->total += b->len;
+    b->len = 0;
+    return 1;
+}
+
 static int gg_put(sb_gif_buf_t *b, const void *p, size_t n)
 {
+    if (b->sink && b->len + n > GG_FLUSH && !gg_flush(b)) { return 0; }
     if (b->len + n > b->cap) {
         size_t nc = b->cap ? b->cap : 65536u;
         unsigned char *q;
@@ -226,8 +241,8 @@ static int gg_lzw(sb_gif_buf_t *out, const unsigned char *px, size_t n, unsigned
     return b.ok;
 }
 
-int sb_gif_encode(const unsigned char *const *frames, unsigned n, unsigned w, unsigned h, unsigned delay_cs,
-                  sb_gif_buf_t *out)
+static int gg_encode(const unsigned char *const *frames, unsigned n, unsigned w, unsigned h, unsigned delay_cs,
+                     sb_gif_buf_t *out)
 {
     size_t np = (size_t)w * h, i;
     unsigned *cnt = NULL, *hkey = NULL, k, x, y, ncol;
@@ -235,8 +250,6 @@ int sb_gif_encode(const unsigned char *const *frames, unsigned n, unsigned w, un
     unsigned short *hval = NULL;
     unsigned char *lut = NULL, *idx = NULL, *sub = NULL, pal[256][3];
     int ok = 0;
-    if (!out) { return 0; }
-    memset(out, 0, sizeof *out);
     if (!frames || !n || !w || !h || w > 65535u || h > 65535u) { return 0; }
     cnt = (unsigned *)calloc(GG_NBIN, sizeof(unsigned));
     sum = (unsigned long long (*)[3])calloc(GG_NBIN, sizeof *sum);
@@ -315,7 +328,7 @@ int sb_gif_encode(const unsigned char *const *frames, unsigned n, unsigned w, un
              gg_u8(out, 0);
         ok = ok && gg_lzw(out, sub, m, hkey, hval);
     }
-    ok = ok && gg_u8(out, 0x3B);
+    ok = ok && gg_u8(out, 0x3B) && gg_flush(out);
 done:
     free(cnt);
     free(sum);
@@ -328,10 +341,41 @@ done:
     return ok;
 }
 
-void sb_gif_downscale32(const unsigned char *src, size_t pitch, int bgra, unsigned sx, unsigned sy, unsigned sw,
+int sb_gif_encode(const unsigned char *const *frames, unsigned n, unsigned w, unsigned h, unsigned delay_cs,
+                  sb_gif_buf_t *out)
+{
+    if (!out) { return 0; }
+    memset(out, 0, sizeof *out);
+    return gg_encode(frames, n, w, h, delay_cs, out);
+}
+
+int sb_gif_encode_file(const unsigned char *const *frames, unsigned n, unsigned w, unsigned h, unsigned delay_cs,
+                       void *f, size_t *bytes)
+{
+    sb_gif_buf_t b;
+    int ok;
+    if (bytes) { *bytes = 0; }
+    if (!f) { return 0; }
+    memset(&b, 0, sizeof b);
+    b.sink = f;
+    ok = gg_encode(frames, n, w, h, delay_cs, &b);
+    if (bytes) { *bytes = b.total; }
+    sb_gif_free(&b);
+    return ok;
+}
+
+void sb_gif_downscale32_ref(const unsigned char *src, size_t pitch, int bgra, unsigned sx, unsigned sy, unsigned sw,
                         unsigned sh, unsigned char *dst, unsigned dw, unsigned dh)
 {
     unsigned x, y, ri = bgra ? 2u : 0u, bi = bgra ? 0u : 2u;
+    if (dw == sw && dh == sh) { /* W871 Full: 1:1 */
+        for (y = 0; y < dh; y++) {
+            const unsigned char *p = src + (size_t)(sy + y) * pitch + (size_t)sx * 4u;
+            unsigned char *q = dst + (size_t)y * dw * 3u;
+            for (x = 0; x < dw; x++, p += 4, q += 3) { q[0] = p[ri]; q[1] = p[1]; q[2] = p[bi]; }
+        }
+        return;
+    }
     for (y = 0; y < dh; y++) {
         unsigned ya = sy + (unsigned)((unsigned long long)y * sh / dh), yb = sy + (unsigned)((unsigned long long)(y + 1u) * sh / dh);
         if (yb <= ya) { yb = ya + 1u; }
@@ -351,14 +395,119 @@ void sb_gif_downscale32(const unsigned char *src, size_t pitch, int bgra, unsign
     }
 }
 
+/* W871: schnelle Fassung - Spaltengrenzen einmal je Aufruf, je Quellzeile Praefixsummen (Kastensumme = S[xb] - S[xa],
+ * ohne Schleife je Ausgabepixel), Mittel per Kehrwert (__emulu) statt Division; Ergebnis bitgleich zu
+ * sb_gif_downscale32_ref (exakt, solange die Kastenflaeche < 4096 ist; sonst Division). */
+void sb_gif_downscale32(const unsigned char *src, size_t pitch, int bgra, unsigned sx, unsigned sy, unsigned sw,
+                        unsigned sh, unsigned char *dst, unsigned dw, unsigned dh)
+{
+    unsigned x, y, ri = bgra ? 2u : 0u, bi = bgra ? 0u : 2u, maxc = 0, maxr = 0;
+    unsigned *xa, *xb, *inv = NULL, *pre, *acc;
+    if (dw == sw && dh == sh) { sb_gif_downscale32_ref(src, pitch, bgra, sx, sy, sw, sh, dst, dw, dh); return; }
+    xa = (unsigned *)malloc(((size_t)dw * 5u + (size_t)(sw + 1u) * 3u) * sizeof(unsigned));
+    if (!xa) { sb_gif_downscale32_ref(src, pitch, bgra, sx, sy, sw, sh, dst, dw, dh); return; }
+    xb = xa + dw;
+    acc = xb + dw;           /* dw * 3 Kastensummen der Ausgabezeile */
+    pre = acc + (size_t)dw * 3u; /* (sw + 1) * 3 Praefixsummen einer Quellzeile */
+    for (x = 0; x < dw; x++) { /* relativ zu sx */
+        xa[x] = (unsigned)((unsigned long long)x * sw / dw);
+        xb[x] = (unsigned)((unsigned long long)(x + 1u) * sw / dw);
+        if (xb[x] <= xa[x]) { xb[x] = xa[x] + 1u; }
+        if (xb[x] > sw) { xb[x] = sw; } /* nur bei dw > sw (nicht genutzt) */
+        if (xb[x] - xa[x] > maxc) { maxc = xb[x] - xa[x]; }
+    }
+    for (y = 0; y < dh; y++) {
+        unsigned ya = (unsigned)((unsigned long long)y * sh / dh), yb = (unsigned)((unsigned long long)(y + 1u) * sh / dh);
+        if (yb <= ya) { yb = ya + 1u; }
+        if (yb - ya > maxr) { maxr = yb - ya; }
+    }
+    if (maxc * maxr < 4096u) { /* inv[n] = ceil(2^32 / n), n >= 2 */
+        inv = (unsigned *)malloc((size_t)(maxc * maxr + 1u) * sizeof(unsigned));
+        if (inv) {
+            unsigned k;
+            inv[0] = inv[1] = 0;
+            for (k = 2; k <= maxc * maxr; k++) { inv[k] = (unsigned)(0xFFFFFFFFu / k) + 1u; }
+        }
+    }
+    pre[0] = pre[1] = pre[2] = 0;
+    for (y = 0; y < dh; y++) {
+        unsigned ya = sy + (unsigned)((unsigned long long)y * sh / dh), yb = sy + (unsigned)((unsigned long long)(y + 1u) * sh / dh);
+        unsigned char *q = dst + (size_t)y * dw * 3u;
+        unsigned yy, rh;
+        if (yb <= ya) { yb = ya + 1u; }
+        rh = yb - ya;
+        memset(acc, 0, (size_t)dw * 3u * sizeof(unsigned));
+        for (yy = ya; yy < yb; yy++) {
+            const unsigned *p = (const unsigned *)(src + (size_t)yy * pitch + (size_t)sx * 4u);
+            unsigned s0 = 0, s1 = 0, s2 = 0, *ps = pre + 3;
+            for (x = 0; x < sw; x++, ps += 3) { /* Kanal 0/1/2 der Quelle (Zuordnung R/B unten) */
+                unsigned v = p[x];
+                s0 += v & 0xFFu; s1 += (v >> 8) & 0xFFu; s2 += (v >> 16) & 0xFFu;
+                ps[0] = s0; ps[1] = s1; ps[2] = s2;
+            }
+            for (x = 0; x < dw; x++) {
+                const unsigned *a = pre + (size_t)xa[x] * 3u, *b = pre + (size_t)xb[x] * 3u;
+                acc[x * 3u] += b[0] - a[0];
+                acc[x * 3u + 1u] += b[1] - a[1];
+                acc[x * 3u + 2u] += b[2] - a[2];
+            }
+        }
+        for (x = 0; x < dw; x++, q += 3) {
+            unsigned nn = (xb[x] - xa[x]) * rh, s0 = acc[x * 3u + ri], s1 = acc[x * 3u + 1u], s2 = acc[x * 3u + bi];
+            if (nn == 1u) { q[0] = (unsigned char)s0; q[1] = (unsigned char)s1; q[2] = (unsigned char)s2; }
+            else if (inv) {
+                unsigned h = nn / 2u, iv = inv[nn];
+                q[0] = (unsigned char)(__emulu(s0 + h, iv) >> 32);
+                q[1] = (unsigned char)(__emulu(s1 + h, iv) >> 32);
+                q[2] = (unsigned char)(__emulu(s2 + h, iv) >> 32);
+            } else {
+                q[0] = (unsigned char)((s0 + nn / 2u) / nn);
+                q[1] = (unsigned char)((s1 + nn / 2u) / nn);
+                q[2] = (unsigned char)((s2 + nn / 2u) / nn);
+            }
+        }
+    }
+    free(inv);
+    free(xa);
+}
+
 void sb_gif_fit(unsigned sw, unsigned sh, unsigned max_w, unsigned max_h, unsigned *dw, unsigned *dh)
 {
     double k = 1.0;
     if (!sw || !sh) { *dw = *dh = 0; return; }
     if (sh > max_h) { k = (double)max_h / (double)sh; }
     if ((double)sw * k > (double)max_w) { k = (double)max_w / (double)sw; }
+    if (k >= 1.0) { *dw = sw; *dh = sh; return; } /* W871: passt -> Aufnahmegroesse unveraendert (1:1, kein Nachrechnen) */
     *dw = ((unsigned)((double)sw * k + 0.5)) & ~1u;
     *dh = ((unsigned)((double)sh * k + 0.5)) & ~1u;
     if (*dw < 2u) { *dw = 2u; }
     if (*dh < 2u) { *dh = 2u; }
+}
+
+void sb_gif_stage_box(int size, unsigned *max_w, unsigned *max_h)
+{
+    unsigned h;
+    if (size <= 0) { *max_w = *max_h = 65535u; return; }
+    h = size < 120 ? 120u : size > 65535 ? 65535u : (unsigned)size;
+    *max_h = h;
+    *max_w = ((unsigned)((unsigned long long)h * 16u / 9u)) & ~1u;
+    if (*max_w > 65535u) { *max_w = 65534u; }
+}
+
+int sb_gif_mem_fit(unsigned *w, unsigned *h, unsigned n, size_t budget)
+{
+    unsigned long long need = (unsigned long long)*w * *h * 3u * (n ? n : 1u);
+    unsigned sw = *w, sh = *h, mw, mh;
+    double k;
+    if (need <= budget || !sw || !sh) { return 0; }
+    k = sqrt((double)budget / (double)need);
+    mw = (unsigned)((double)sw * k);
+    mh = (unsigned)((double)sh * k);
+    for (;;) { /* Rundung: sicher unter der Grenze */
+        sb_gif_fit(sw, sh, mw ? mw : 2u, mh ? mh : 2u, w, h);
+        if ((unsigned long long)*w * *h * 3u * (n ? n : 1u) <= budget || (*w <= 2u && *h <= 2u)) { break; }
+        mw = mw > 2u ? mw - 2u : 2u;
+        mh = mh > 2u ? mh - 2u : 2u;
+    }
+    return 1;
 }

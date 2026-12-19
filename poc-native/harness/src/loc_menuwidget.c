@@ -16,9 +16,11 @@
 #include "overlay_style.h"
 #include "sb_lang.h"
 #include "loc_menuinfo.h"
+#include "loc_assist.h" /* W870: Marke ASSISTS */
 #include "loc_theatre_geo.h"
 #include "loc_menuwidget.h"
 #include "loc_lobbywidget.h" /* W557: Inhalte je Seite (lw_screen_content) */
+#include "loc_netmenu.h"     /* W860: Netzweg-Filter von CONNECTION TYPE */
 #include "hlog.h"
 #include <math.h>
 #include <stdio.h>
@@ -56,6 +58,7 @@ static unsigned mw_mix(unsigned a, unsigned b, float t) /* t = Anteil a */
 typedef struct mw_snap {
     int show, scr;
     unsigned content; /* W557: LW_C_* der Seite */
+    int crows;        /* W860: Zeilen von CONNECTION TYPE (3 Original, 2 mit Netzweg-Filter) */
     lmi_info mi;
     int secs;   /* Sekunden bis Zugende jetzt, -1 unbekannt */
     u32 t, gen;
@@ -65,13 +68,20 @@ static SRWLOCK s_lock = SRWLOCK_INIT;
 static mw_snap s_snap;
 static volatile LONG s_shot_req, s_shot_n;
 
+/* W947 LOBBY-WIDGET-MODE (#273): Netzweg des Widgets, Regel wie CONNECTION TYPE (loc_lobbywidget.h lw_net_from) */
+int lmw_net(void)
+{
+    return lw_net_from(loc_netmenu_mode(), g_cfg.loc_menu_net_filter, g_cfg.loc_boot, g_cfg.loc_live, g_cfg.loc_lan);
+}
+
 void lmw_update(int show, int scr, const lmi_info *mi, unsigned camp_age_ms)
 {
     mw_snap n;
     memset(&n, 0, sizeof n);
-    n.show = show && mi != NULL;
     n.scr = scr;
-    n.content = lw_screen_content(scr);
+    n.content = lw_screen_content_net(scr, lmw_net()); /* W860/W947: nur Bloecke des Netzwegs */
+    n.show = show && mi != NULL && n.content != 0u;   /* W947: Seite ohne passenden Block -> kein Widget */
+    n.crows = lnm_rows(loc_netmenu_mode());
     n.secs = -1;
     if (n.show) {
         n.mi = *mi;
@@ -210,7 +220,9 @@ static int mw_compose(mw_panel *P, float fy, unsigned w, unsigned h)
         for (k = 1; k < P->ni; k++) {
             mw_item *q = &P->it[k];
             int j, top = q->r.top;
-            if (q->kind != 1) continue;
+            /* W870: nur breite Trennlinien unter Koepfen; kleine Flaechen (Ping-Punkt einer Zeile) nie - sonst wurden bei
+             * kleiner Skalierung (Rundung <= 2 px) Marke und Spielerzahl der Zeile davor als Kopfbalken umgefaerbt */
+            if (q->kind != 1 || 2 * (q->r.right - q->r.left) < (int)w) continue;
             for (j = k - 1; j >= 0 && j >= k - 2; j--) {
                 mw_item *hd = &P->it[j];
                 if (hd->kind != 0 || hd->r.bottom < q->r.top - 2 || hd->r.bottom > q->r.bottom + 2) continue;
@@ -289,6 +301,7 @@ static int mw_upload(mw_panel *P)
 #define RX_TAG 96.0f
 #define RX_PL 140.0f
 #define RX_DOT 172.0f
+#define RX_BOTW 34.0f /* W846: Breite der Marke "+n BOT" vor der Modus-Marke */
 
 static unsigned mw_ping_col(int pc)
 {
@@ -391,15 +404,26 @@ static int mw_render_right(const mw_snap *sn, float fy)
             unsigned tc = dim ? 0x8A9096u : OVS_RGB_TEXT;
             float y0 = y, y1 = y + OVS_LP_LH;
             wchar_t nm[LMI_NAME];
-            int c;
+            int c, nbot;
             for (c = 0; c < LMI_NAME - 1 && e->host[c]; c++) nm[c] = (wchar_t)(unsigned char)e->host[c];
             nm[c] = 0;
             if (wcsncmp(nm, L"Guest-", 6) == 0 && nm[6]) { /* Gast wie in der Suchliste: "~Name" */
                 memmove(nm + 1, nm + 6, (wcslen(nm + 6) + 1) * sizeof(wchar_t));
                 nm[0] = L'~';
             }
-            p = mw_add(P, 0, fy, OVS_LP_PAD + OVS_LP_INSET, RX_TAG - 3.0f, y0, y1, tc, 1, DT_LEFT | DT_END_ELLIPSIS);
+            nbot = lmi_entry_bots(e); /* W846 KAMP-K51: Plaetze, die Bots halten (Kampagnen-Lobby, Quick Match) */
+            p = mw_add(P, 0, fy, OVS_LP_PAD + OVS_LP_INSET, RX_TAG - (nbot ? RX_BOTW + 5.0f : 3.0f), y0, y1, tc, 1,
+                       DT_LEFT | DT_END_ELLIPSIS);
             if (p) wcscpy_s(p->txt, 48, nm);
+            if (nbot) {
+                mw_lang("ovl.mw_bots", fmt, 48);
+                p = mw_add(P, 0, fy, RX_TAG - RX_BOTW - 3.0f, RX_TAG - 3.0f, y0 + 1.0f, y1 - 1.0f, 0xB4BAC0u, 2, DT_CENTER);
+                if (p) {
+                    _snwprintf_s(p->txt, 48, _TRUNCATE, fmt, nbot);
+                    p->bg = 0x2A3036u;
+                    p->bga = OVS_TAG_ALPHA;
+                }
+            }
             if (e->state == LMI_ST_STARTED || e->state == LMI_ST_FULL) {
                 p = mw_add(P, 0, fy, RX_TAG, RX_PL - 4.0f, y0 + 1.0f, y1 - 1.0f, 0xB4BAC0u, 2, DT_CENTER);
                 if (p) {
@@ -407,11 +431,11 @@ static int mw_render_right(const mw_snap *sn, float fy)
                     p->bg = 0x2A3036u;
                     p->bga = OVS_TAG_ALPHA;
                 }
-            } else if (e->mode == LMI_MODE_SIM || e->mode == LMI_MODE_ARCADE) {
+            } else if (e->mode == LMI_MODE_ARCADE) { /* W870: Marke nur bei Lobbys mit Hilfen, normale ohne */
                 p = mw_add(P, 0, fy, RX_TAG, RX_PL - 4.0f, y0 + 1.0f, y1 - 1.0f, OVS_RGB_TAG_TXT, 2, DT_CENTER);
                 if (p) {
-                    wcscpy_s(p->txt, 48, e->mode == LMI_MODE_ARCADE ? L"ARCADE" : L"SIM");
-                    p->bg = e->mode == LMI_MODE_ARCADE ? OVS_RGB_ARCADE_BG : OVS_RGB_SIM_BG;
+                    wcscpy_s(p->txt, 48, LAS_TAG_ASSISTS_W);
+                    p->bg = OVS_RGB_ARCADE_BG;
                     p->bga = OVS_TAG_ALPHA;
                 }
             }
@@ -494,7 +518,7 @@ static int mw_render_map(const lmi_camp *c, unsigned W, unsigned H)
     dc = s_mcv.dc;
     md = s_mask.dc;
     if (!dc || !md) return 0;
-    lmi_owners(c, own);
+    lmi_owners(c, own); /* W885: Vergabe-Tabellen kopiert loc_boot.c beim Start aus dem Spiel (lmi_tabs_set) */
     s = (float)SW / (float)LTG_VB_W;
     if ((float)SH / (float)LTG_VB_H < s) s = (float)SH / (float)LTG_VB_H;
     ox = ((float)SW - s * LTG_VB_W) * 0.5f - s * LTG_VB_X;
@@ -1024,6 +1048,7 @@ static void mw_sum_row(mw_panel *P, float fy, float y, float lh, float x0, float
 static int mw_render_sum(const mw_snap *sn, float fy, unsigned wpx, unsigned hpx, float *natw)
 {
     static const char *const kBk[LMI_BLOCKS] = { "ovl.mw_s_sl", "ovl.mw_s_qm", "ovl.mw_s_cr" };
+    static const unsigned kBit[LMI_BLOCKS] = { LW_C_SL, LW_C_QM, LW_C_CR };
     mw_panel *P = &s_sp;
     const lmi_camp *c = &sn->mi.camp;
     const int camp = sn->mi.camp_state > 0;
@@ -1032,7 +1057,7 @@ static int mw_render_sum(const mw_snap *sn, float fy, unsigned wpx, unsigned hpx
     char cda[32];
     unsigned cdcol = OVS_RGB_TEXT, h;
     float x0 = OVS_LP_PAD + OVS_LP_INSET, x1, xv, labw = 0.0f, valw = 0.0f, need, y, ho, yon, t, lh;
-    int k, nc = 0, wait = 0, cont = 0, bat = 0;
+    int k, nc = 0, no = 1, wait = 0, cont = 0, bat = 0;
     mw_item *p;
     memset(cr, 0, sizeof cr);
     memset(orow, 0, sizeof orow);
@@ -1076,19 +1101,22 @@ static int mw_render_sum(const mw_snap *sn, float fy, unsigned wpx, unsigned hpx
         cr[nc++].vcol = OVS_RGB_TEXT;
     }
     mw_lang("ovl.mw_s_online", onl, 48);
-    for (k = 0; k < LMI_BLOCKS; k++) wait += sn->mi.b[k].wait;
+    for (k = 0; k < LMI_BLOCKS; k++) /* W860: nur Bloecke der Seite (online ohne System Link) */
+        if (sn->content & kBit[k]) wait += sn->mi.b[k].wait;
     mw_lang("ovl.mw_s_waiting", orow[0].lab, 48);
     _snwprintf_s(orow[0].val, 24, _TRUNCATE, L"%d", wait);
     orow[0].lcol = OVS_RGB_DIM;
     orow[0].vcol = wait > 0 ? OVS_RGB_ACCENT : OVS_RGB_TEXT;
     for (k = 0; k < LMI_BLOCKS; k++) {
-        mw_lang(kBk[k], orow[1 + k].lab, 48);
-        _snwprintf_s(orow[1 + k].val, 24, _TRUNCATE, L"%d", sn->mi.b[k].n);
-        orow[1 + k].lcol = OVS_RGB_DIM;
-        orow[1 + k].vcol = sn->mi.b[k].n > 0 ? OVS_RGB_TEXT : 0x7A8088u;
+        if (!(sn->content & kBit[k])) continue; /* W860 */
+        mw_lang(kBk[k], orow[no].lab, 48);
+        _snwprintf_s(orow[no].val, 24, _TRUNCATE, L"%d", sn->mi.b[k].n);
+        orow[no].lcol = OVS_RGB_DIM;
+        orow[no].vcol = sn->mi.b[k].n > 0 ? OVS_RGB_TEXT : 0x7A8088u;
+        no++;
     }
     /* W557b: Spalten messen (Beschriftung mit Zeilenschrift, Werte mit der kleinen fetten Schrift) */
-    for (k = 0; k < nc + 1 + LMI_BLOCKS; k++) {
+    for (k = 0; k < nc + no; k++) {
         const mw_srow *r = k < nc ? &cr[k] : &orow[k - nc];
         t = mw_text_w(P, fy, 1, r->lab) + (r->side > 0 ? 10.0f : 0.0f);
         if (t > labw) labw = t;
@@ -1110,14 +1138,14 @@ static int mw_render_sum(const mw_snap *sn, float fy, unsigned wpx, unsigned hpx
     /* mit fester Hoehe: Zeilen gleichmaessig etwas hoeher (hoechstens 1,5-fach), Rest unten */
     lh = OVS_LP_LH;
     if (hpx) {
-        int rows = (camp ? 1 + (cdl[0] ? 1 : 0) + nc : 0) + 1 + LMI_BLOCKS;
+        int rows = (camp ? 1 + (cdl[0] ? 1 : 0) + nc : 0) + no;
         float nat = 2.0f * OVS_LP_PAD + (camp ? 2.0f : 1.0f) * OVS_LP_HEAD + (float)rows * OVS_LP_LH +
                     (camp ? R_GAP + 2.0f : 0.0f);
         float ex = (float)hpx / fy - nat;
         if (ex > 0.0f) lh += ex / (float)rows;
         if (lh > 1.5f * OVS_LP_LH) lh = 1.5f * OVS_LP_LH;
     }
-    ho = OVS_LP_HEAD + (float)(1 + LMI_BLOCKS) * lh;
+    ho = OVS_LP_HEAD + (float)no * lh;
     xv = x1 - valw;
     y = OVS_LP_PAD;
     if (camp) {
@@ -1148,7 +1176,7 @@ static int mw_render_sum(const mw_snap *sn, float fy, unsigned wpx, unsigned hpx
     p = mw_add(P, 1, fy, x0, x1, y + OVS_LP_HEAD - 1.5f, y + OVS_LP_HEAD - 1.0f, OVS_RGB_ACCENT, 0, 0);
     if (p) p->bga = 0.35f;
     y += OVS_LP_HEAD;
-    for (k = 0; k < 1 + LMI_BLOCKS; k++) {
+    for (k = 0; k < no; k++) {
         mw_sum_row(P, fy, y, lh, x0, xv, x1, &orow[k]);
         y += lh;
     }
@@ -1161,7 +1189,10 @@ static int mw_render_sum(const mw_snap *sn, float fy, unsigned wpx, unsigned hpx
 /* W557b: noetige Hoehe der Zusammenfassung in Einheiten (ohne festes Mass) */
 static float mw_sum_h(const mw_snap *sn)
 {
-    float h = OVS_LP_PAD + OVS_LP_HEAD + (float)(1 + LMI_BLOCKS) * OVS_LP_LH + OVS_LP_PAD;
+    int k, no = 1;
+    float h;
+    for (k = 0; k < LMI_BLOCKS; k++) no += (sn->content & (LW_C_SL << k)) != 0u; /* W860: Zeilen wie mw_render_sum */
+    h = OVS_LP_PAD + OVS_LP_HEAD + (float)no * OVS_LP_LH + OVS_LP_PAD;
     if (sn->mi.camp_state > 0)
         h += OVS_LP_HEAD + OVS_LP_LH + (sn->secs >= 0 ? OVS_LP_LH : 0.0f) + 5.0f * OVS_LP_LH + R_GAP + 2.0f;
     return h;
@@ -1225,7 +1256,9 @@ static void mw_draw_big(const mw_snap *sn, ID3D11RenderTargetView *rtv, int save
                         unsigned bh, float fy, float fyr, unsigned margin, unsigned step, int rbar, u32 box)
 {
     unsigned lx0 = (unsigned)(mw_ux(bx, bw, MI_X0, 0.0f, fy) + 0.5f), rx1 = (unsigned)(mw_ux(bx, bw, MI_X1, 0.0f, fy) + 0.5f);
-    unsigned ytop = (unsigned)(mw_uy(by, bh, MI_TOP + 2.0f * MI_PITCH + MI_ROW_H + BLK_TOP_GAP) + 0.5f); /* W557c */
+    /* W557c; W860: unter der letzten Menuezeile (2 Zeilen mit Netzweg-Filter) */
+    float yrow = MI_TOP + (float)((sn->crows > 0 ? sn->crows : LNM_ROWS) - 1) * MI_PITCH + MI_ROW_H;
+    unsigned ytop = (unsigned)(mw_uy(by, bh, yrow + BLK_TOP_GAP) + 0.5f);
     unsigned ybot = (unsigned)(mw_uy(by, bh, MF_Y1 - BLK_BOT_GAP) + 0.5f);                              /* W557c */
     unsigned gap = (unsigned)((float)bh * MI_GAP / 480.0f + 0.5f), gh, rlim = rx1, sx, sw, smin, smax, cpw_full = 0, lw;
     unsigned lgap = (unsigned)((float)bh * BLK_LIST_GAP / 480.0f + 0.5f); /* W557c: Luft zur Lobby-Liste */

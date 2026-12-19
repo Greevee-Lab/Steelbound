@@ -17,6 +17,8 @@ extern "C" {
 
 #include <stddef.h>
 #include <stdint.h>
+#include "launcher_camppilot.h" /* W839: lcp_res_t (eigene Kampagnendaten) */
+#include "launcher_camptrade.h" /* W850: ltr_res_t (Handel der eigenen Seite) */
 
 #define LACC_ENV_AUTH "SB_LOC_AUTH"
 #define LACC_FILE "steelnet_account.dat"
@@ -95,8 +97,11 @@ int lacc_b32_dec(const char *in, uint8_t *out, size_t cap);
 /* Wiederherstellungscode: account(u32 BE) || K[0:16] -> "ABCD-EFGH-..." (39 Zeichen). */
 void lacc_recovery_code(uint32_t account, const uint8_t K[32], char *out, size_t cap);
 int lacc_recovery_parse(const char *code, uint32_t *account, uint8_t k16[16]); /* 1 = ok */
-/* "<account>:<exp>:<G hex>" fuer den Spiel-Client. */
+/* "<account>:<exp>:<G hex>[:<PC-Hash hex>]" fuer den Spiel-Client (W826: PC-Hash, wenn ermittelbar; cap >= 160). */
 void lacc_game_auth(const lacc_store_t *st, long long now, char *out, size_t cap);
+/* W826: ,"hw":"<64 hex klein>" vor die schliessende Klammer eines JSON-Rumpfs; hw leer = unveraendert (1).
+ * 0 = kein Rumpf "{..}", hw kein 64-Hex-Wert oder Puffer zu klein (Rumpf unveraendert). */
+int lacc_body_add_hw(char *body, size_t cap, const char *hw);
 int lacc_random(void *buf, size_t n); /* 1 = ok (BCryptGenRandom) */
 
 /* ---------------- Namen/Eingaben (rein) ---------------- */
@@ -179,6 +184,8 @@ typedef struct {
     int started;              /* 1 = Spiel laeuft (nicht mehr offen) */
     int chat;                 /* W485: Live-Session ist ein Chatraum (sonst Match) */
     int bots;                 /* W689: Bots des Hosts auf freien Plaetzen (0..9; Dienst kappt; aeltere Dienste: 0) */
+    int bot_side[2];          /* W846 KAMP-K51/K42: Xbox Live: Plaetze, die Bots halten [Seite des Hosts, Gegenseite]
+                               * ("bot_slots", je 0..5, nie mehr als freie Plaetze; fehlt/kaputt/Chatraum/laeuft: 0) */
 } lacc_lobby_t;
 #define LACC_LIVE_MAX 6 /* W485 LIVE-QOS: Xbox-Live-Sessions (Gruppe "live" der Aktion lobbies, Server: hoechstens 6) */
 typedef struct {
@@ -196,6 +203,19 @@ typedef struct {
 } lacc_lobbies_t;
 int lacc_lobbies(const lacc_store_t *st, lacc_lobbies_t *o); /* blockierend (Thread); 0 = ok */
 int lacc_lobbies_parse(const char *body, lacc_lobbies_t *o); /* rein (Selbsttest); 0 = gueltig */
+
+/* W839 KAMP-K40b: eigene Kampagnendaten (PROTOKOLL.md "W838"), angemeldet wie lobbies (Challenge + HMAC, PC-Hash).
+ * Blockierend (Thread); 0 = ok (o->ok). campaign_pilot: o->p (lcp_parse). campaign_carryover: o->status; n = 0 nur mit
+ * confirm_none (endgueltig "nichts uebertragen"). Keine Wiederholung (nach 503 campaign_pilot neu laden). */
+int lacc_camp_pilot(const lacc_store_t *st, lcp_res_t *o);
+int lacc_camp_carry(const lacc_store_t *st, int round, const int *type, const uint32_t *serial, int n,
+                    int confirm_none, lcp_res_t *o);
+/* W850 KAMP-HANDEL: Handel der eigenen Seite (PROTOKOLL.md "W850"), angemeldet wie oben. campaign_trade: o->b
+ * (ltr_parse). Schreiben (what 'o' = Angebot: a = "Typ:Serie", k = Wunsch-Typ; 'w' = zurueckziehen: a = Kennzeichen;
+ * 'a' = annehmen: a = Kennzeichen, k = eigene Seriennummer): o->status (+ o->handle bei neuem Angebot). Ungueltige
+ * Eingabe -> "bad" ohne Netz. Keine Wiederholung (nach 503 campaign_trade neu laden). */
+int lacc_camp_trade(const lacc_store_t *st, ltr_res_t *o);
+int lacc_camp_trade_write(const lacc_store_t *st, char what, const char *a, int k, ltr_res_t *o);
 
 /* ---------------- Aktionen (blockierend) ----------------
  * Rueckgabe 0 = ok, sonst Fehler mit Code in err (API-Code oder net/pin/off/

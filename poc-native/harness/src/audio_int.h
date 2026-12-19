@@ -152,6 +152,7 @@ typedef struct audio_voice {
     au32 desc_bins; /* W102 DIAG: Mixbin-Zeiger im Erzeuger-Desc */
     au32 eg_p, eg_n; /* W102 DIAG: letzter SetEG-Desc, Aufrufe */
     double lv_e, lv_eraw; /* W102 DIAG(LVL): Energie (nach/vor Filter) seit letzter Sekunde */
+    double lv_erv; /* W872 DIAG(LVL): Energie des Hall-Sends (Eingang I3DL2) seit letzter Sekunde */
     uint64_t lv_fr; /* Frames mit Daten seit letzter Sekunde */
     double lv_etot; /* Energie gesamt */
     au32 lv_secs; /* Sekunden mit Pegel > -60 dBFS */
@@ -286,7 +287,7 @@ void au_filter_coeffs(audio_voice_t *v);
 /* ---- audio_ring.c (ISSUE-10) ---- */
 au32 au_ring_reset_flush(audio_voice_t *v);
 float au_ring_gain(audio_voice_t *v);
-int au_ring_first_start(const audio_voice_t *v, int fix);
+int au_ring_first_start(const audio_voice_t *v);
 uint64_t au_ring_place(uint64_t ao, au32 n, uint64_t front, uint64_t cur, au32 buflen);
 
 /* ---- audio_mix.c ---- */

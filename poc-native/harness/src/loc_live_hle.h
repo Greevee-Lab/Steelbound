@@ -21,8 +21,6 @@ enum {
 };
 void loc_live_count(int which);
 void loc_live_log_counts(int final);
-/* Zaehlerstand lesen (Selbsttest/Diagnose); -1 = ungueltig. */
-long loc_live_count_get(int which);
 /* QoS-Bereitschaft des Hosts (XNetQosListen) bzw. Werte eines Lookups fuer das Log (nur Zahlen, erste 6 und
  * danach jede 50.). */
 void loc_live_qos_listen(uint32_t flags, uint32_t bps);

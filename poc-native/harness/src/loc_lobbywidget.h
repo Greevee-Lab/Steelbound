@@ -13,6 +13,7 @@
 
 #include <wchar.h>
 #include <stdint.h>
+#include "loc_netmenu.h" /* W947: Netzweg (lnm_mode, LNM_*) */
 
 struct ID3D11RenderTargetView;
 
@@ -35,9 +36,6 @@ typedef struct lw_source {
     void (*watch)(int on);
     int (*fetch)(lw_entry *out, int cap, int *total);
 } lw_source;
-
-/* Quelle setzen (NULL = Standard steelnet). Spiel-Thread, vor bzw. zwischen loc_lobbywidget_frame. */
-void loc_lobbywidget_set_source(const lw_source *src);
 
 /* Erkennung der Seite (reine Funktion, auch Selbsttest): 1 = MAIN MENU, 2 = MatchMaking, 0 = sonst.
  * Werte aus dem Spielspeicher (LoC-XBE, Abzuege W460): Szene u16 [0x727988] = 8 (Hauptmenue-Hub); Text-Id der ersten
@@ -93,12 +91,13 @@ static __inline int lw_mode_from(int conn, int free_byte)
 #define LW_TID_NEUTRAL 0x1B7
 
 /* Seite aus Szene, Menuewerten, Modus (lw_mode_from) und Live-Fluss (Live-HLE). Rein, auch Selbsttest. Nie in Lobby,
- * Missionswahl, Suche, Mission oder Nachbesprechung (andere Werte bzw. andere Szenen). */
-static __inline int lw_menu_screen_from(int scene, int text_id, int nitems, int mode, int live)
+ * Missionswahl, Suche, Mission oder Nachbesprechung (andere Werte bzw. andere Szenen).
+ * W860: crows = Zeilen von CONNECTION TYPE (3 Original, 2 mit Netzweg-Filter loc_netmenu.h lnm_rows). */
+static __inline int lw_menu_screen_from_n(int scene, int text_id, int nitems, int mode, int live, int crows)
 {
     int s;
     if (scene == 5) {
-        if (text_id == LW_TID_CONNECT && nitems == 3) return live ? 0 : LW_SCR_CONNECT;
+        if (text_id == LW_TID_CONNECT && nitems == crows) return live ? 0 : LW_SCR_CONNECT;
         return text_id == LW_TID_LIVE_MENU && nitems == 2 && live ? LW_SCR_LIVE : 0;
     }
     if (scene == LW_SCENE_NEUTRAL) /* NEUTRAL ZONE gibt es nur in der Kampagne */
@@ -109,6 +108,10 @@ static __inline int lw_menu_screen_from(int scene, int text_id, int nitems, int 
     s = text_id == LW_TID_MAIN && nitems == 7;                      /* MAIN MENU (beide Live-Wege) */
     s = s || (text_id == LW_TID_LIVE_MATCH && nitems == 3);          /* MatchMaking bzw. CHAT ROOM */
     return s ? (mode == LW_MODE_MP ? LW_SCR_MP : LW_SCR_CAMP) : 0;
+}
+static __inline int lw_menu_screen_from(int scene, int text_id, int nitems, int mode, int live)
+{
+    return lw_menu_screen_from_n(scene, text_id, nitems, mode, live, 3);
 }
 
 /* Inhalte je Seite (W557, Nutzerwunsch 28.11.): Bloecke sl/qm/cr, Kampagnenkarte, grosse Ansicht. */
@@ -127,6 +130,40 @@ static __inline unsigned lw_screen_content(int scr)
     case LW_SCR_CAMP: return LW_C_CR | LW_C_MAP;      /* Kampagne: offene Kampagnenraeume + Karte */
     default: return 0u;
     }
+}
+/* W860 ISSUE-260: online ohne System Link Play (hide_sl) faellt der Block der offenen System-Link-Lobbys weg */
+static __inline unsigned lw_screen_content_f(int scr, int hide_sl)
+{
+    return lw_screen_content(scr) & (hide_sl ? ~LW_C_SL : ~0u);
+}
+/* W947 LOBBY-WIDGET-MODE (#273): Netzweg des Widgets - nur Lobbys, die im aktuellen Modus erreichbar sind. Gleiche
+ * Quelle wie CONNECTION TYPE (W860, loc_netmenu.h): lnm = loc_netmenu_mode(), dazu die Schalter, aus denen lnm_mode
+ * rechnet (filter = loc_menu_net_filter, boot = loc_boot, live = loc_live, lan = loc_lan).
+ *  - online mit Gamertag (LNM_ONLINE): Xbox-Live-Bloecke (Quick Matches, Kampagnenraeume), kein System Link,
+ *  - LAN (LNM_LAN) und online ohne Gamertag (steelnet nur System Link, kein Xbox-Live-Zugang): nur System Link,
+ *  - Filter aus (loc_menu_net_filter=0), Solo, ohne loc_boot: alles wie bisher.
+ * Offline faellt unter "nur System Link"; ohne steelnet hat das Widget dort ohnehin keine Daten. Rein (Selbsttest). */
+#define LW_NET_ALL 0
+#define LW_NET_LIVE 1
+#define LW_NET_SL 2
+static __inline int lw_net_from(int lnm, int filter, int boot, int live, int lan)
+{
+    if (lnm == LNM_ONLINE) return LW_NET_LIVE;
+    if (lnm == LNM_LAN) return LW_NET_SL;
+    return filter && boot && !live && !lan ? LW_NET_SL : LW_NET_ALL;
+}
+/* Bloecke, die der Netzweg zulaesst (Karte und grosse Ansicht bleiben) */
+static __inline unsigned lw_net_keep(int net)
+{
+    return net == LW_NET_LIVE ? ~LW_C_SL : net == LW_NET_SL ? ~(LW_C_QM | LW_C_CR) : ~0u;
+}
+/* Inhalte der Seite im Netzweg. Bleibt von den Lobby-Bloecken der Seite keiner uebrig, ist die Seite im Netzweg leer
+ * (0 = kein Widget) - nie die Verteilung "alle drei Bloecke" ohne Seiteninhalt (mw_rows_alloc). */
+static __inline unsigned lw_screen_content_net(int scr, int net)
+{
+    const unsigned lob = LW_C_SL | LW_C_QM | LW_C_CR;
+    unsigned c = lw_screen_content(scr), k = c & lw_net_keep(net);
+    return (c & lob) && !(k & lob) ? 0u : k;
 }
 /* W790 CAMP-AVAILABLE (#209): Kampagnenpiloten fuer das Lobby-Infopanel beim Hosten/Warten in einer Kampagnen-Match-
  * Lobby. -1 = nicht in einer solchen Lobby, 0 = dort, aber keine Zahlen (aelterer Dienst / noch keine Antwort), 1 = Zahlen

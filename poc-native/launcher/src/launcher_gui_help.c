@@ -2086,7 +2086,7 @@ void gbhelp_open(void)
     }
     fclose(f);
     free(html);
-    if (g_o.shot != 0 || g_in_gui_selftest) {
+    if (gui_offscreen()) {
         printf("[open] %s\n", path);
         return;
     }
@@ -2112,8 +2112,6 @@ void update_sbc_status(void)
  * der sauber, sicher und belegt ist - Bericht W748), sondern zeigt, wie: Knopf "Linux setup" statt "Setup guide",
  * lokale HTML-Anleitung mit den fertigen Befehlen (Unix-Pfad per wine_get_unix_file_name, sonst Platzhalter), die
  * Steam-Startoption in der Zwischenablage. Unter Windows bleibt alles wie bisher. */
-int g_lx_sim_wine;
-const char *g_lx_test_unix;
 char g_lx_clip[1200];
 
 int lx_under_wine(void)
@@ -2166,7 +2164,7 @@ static int lx_clip_set(const char *u8)
     int nw, ok = 0;
     HGLOBAL g;
     strncpy_s(g_lx_clip, sizeof g_lx_clip, u8, _TRUNCATE);
-    if (g_o.shot != 0 || g_in_gui_selftest) {
+    if (gui_offscreen()) {
         return 1;
     }
     nw = MultiByteToWideChar(CP_UTF8, 0, u8, -1, NULL, 0);
@@ -2327,7 +2325,7 @@ void linux_setup_open(void)
     fclose(f);
     free(html);
     clip = lctrl_linux_cmd(LCTRL_LX_STEAM, unix_path, cmd, sizeof cmd) >= 0 && lx_clip_set(cmd);
-    if (g_o.shot != 0 || g_in_gui_selftest) {
+    if (gui_offscreen()) {
         printf("[open] %s\n", path);
         set_status(LT(clip ? "gui.lx_open_ok" : "gui.lx_open_noclip"));
         return;
@@ -2726,10 +2724,13 @@ void ui_from_settings(const launcher_settings_t *s)
         combo_sel(ctl(ID_PH_VIEW), (s->photo_view >= 0 && s->photo_view <= 3) ? s->photo_view : 0);
         combo_sel(ctl(ID_PH_ASP), s->photo_aspect == 1 ? 1 : 0);
         ui_set_checked(ID_RP_LABEL, s->replay_label);
+        rcam_from_settings(s); /* W882 */
         ui_set_checked(ID_RP_LOGO, s->replay_logo);
         ui_set_checked(ID_WM_MEDIA, s->watermark_media);
         ui_set_checked(ID_PH_HUD, s->photo_hud);
         combo_sel(ctl(ID_PH_CSELF), lcfg_cself_index(s->photo_cine_self)); /* W445 (Freigabe: ui_apply_rules) */
+        combo_sel(ctl(ID_GG_SIZE), sb_ggif_size_index(s->grain_gif_size)); /* W871 */
+        combo_sel(ctl(ID_GG_SECS), sb_ggif_secs_clamp(s->grain_gif_secs) - 1);
     }
     combo_sel(ctl(ID_PH_FMT), s->photo_jpg ? 1 : 0);
     ui_set_checked(ID_ASPECT, s->aspect_mode ? 1 : 0);
@@ -2865,9 +2866,14 @@ void ui_to_settings(launcher_settings_t *s)
         s->photo_view = (sel >= 0 && sel <= 3) ? sel : 0;
         s->photo_aspect = ComboBox_GetCurSel(ctl(ID_PH_ASP)) == 1 ? 1 : 2;
         s->replay_label = ui_checked(ID_RP_LABEL) ? 1 : 0;
+        rcam_to_settings(s); /* W882 */
         s->replay_logo = ui_checked(ID_RP_LOGO) ? 1 : 0;
         s->watermark_media = ui_checked(ID_WM_MEDIA) ? 1 : 0;
         s->photo_hud = ui_checked(ID_PH_HUD) ? 1 : 0;
+        sel = ComboBox_GetCurSel(ctl(ID_GG_SIZE)); /* W871 */
+        s->grain_gif_size = (sel >= 0 && sel < SB_GGIF_NSIZES) ? kSbGgifSize[sel] : SB_GGIF_SIZE_DEF;
+        sel = ComboBox_GetCurSel(ctl(ID_GG_SECS));
+        s->grain_gif_secs = (sel >= 0 && sel <= 2) ? sel + 1 : 1;
         sel = ComboBox_GetCurSel(ctl(ID_PH_CSELF)); /* W445: 0 = aus, k = LO + (k-1)*STEP */
         s->photo_cine_self = (sel > 0 && sel < LCFG_CSELF_N) ? LCFG_CSELF_LO + (sel - 1) * LCFG_CSELF_STEP : (sel == 0 ? 0 : LCFG_CSELF_DEF);
     }

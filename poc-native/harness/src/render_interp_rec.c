@@ -1035,10 +1035,10 @@ int ip_init(void)
     ip_init_fail = 1;
     for (i = 0; i < IP_LISTS; i++) { g_ipl[i].bbref = -1; }
     {
-        /* FIX(W224 LINE-FLICKER): interp_eyefix=1 -> Variante mit IP_EYE */
+        /* FIX(W224 LINE-FLICKER): Variante mit IP_EYE */
         char ipsrc[4096];
         _snprintf_s(ipsrc, sizeof ipsrc, _TRUNCATE, "%s%s%s",
-                    g_cfg.interp_eyefix ? "#define IP_EYE 1\n" : "",
+                    "#define IP_EYE 1\n",
                     sb_ip_hlerp() ? "#define IP_HW 1\n" : "", kIP_VS); /* W237/W429 */
         if (!sb_im_compile(ipsrc, "vs_4_0", &vsb)) { return 0; }
     }
@@ -1157,7 +1157,7 @@ static void ip_snap(ip_op_t *o)
  * zweite Dreieck die falsche Seite. Gleiche Dreiecke, gleiche Abdeckung; nur die Ecken-Reihenfolge. */
 int sb_strip_wind(void)
 {
-    return g_sba_loc && g_cfg.loc_cull;
+    return g_sba_loc;
 }
 unsigned sb_im_exp_src(unsigned prim, unsigned n, unsigned k)
 {
@@ -1208,7 +1208,7 @@ static void ip_bl_attach(ip_list_t *L, const ip_op_t *o)
 /* FIX(W237/W429 M3-ROAD-FIX): homogener Zwischenbild-Lerp (echte Clip-w je Vertex, Modus 3) nur fuer SB mit interp_p2hom. */
 int sb_ip_hlerp(void)
 {
-    return (g_cfg.interp_p2hom && !g_sba_loc) ? 3 : 0;
+    return (!g_sba_loc) ? 3 : 0;
 }
 
 /* W594 INTERP-ALL: Hash von Vertexfarbe und Texturkoordinaten (Stichprobe wie sb_interp_hash); im = Index-Abbildung

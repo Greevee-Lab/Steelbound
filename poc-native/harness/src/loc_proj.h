@@ -7,8 +7,7 @@
  *
  * Kennung eines Geschosses ueber zwei Ticks (nur lokal, nur Darstellung): derselbe Eintrag (Adresse) UND Lage des Vorticks
  * laut Spiel (+0x80 in Tick N) gleich der Lage, die derselbe Eintrag in Tick N-1 trug (+0xB0) - ein wiederbelegter Eintrag
- * (Einschlag und neuer Abschuss im selben Tick) besteht diese Pruefung nicht. Rollback (loc_smooth_tick) veroeffentlicht keinen
- * Stand: dort bleibt die Bild-Zuordnung wie bisher (Nutzerentscheid 7.12.: nur Lockstep).
+ * (Einschlag und neuer Abschuss im selben Tick) besteht diese Pruefung nicht. Nur Lockstep (Nutzerentscheid 7.12.).
  * Die Simulation bleibt unberuehrt (nur lesen, kein Schreiben in den Gastspeicher). */
 #pragma once
 #include <stdint.h>

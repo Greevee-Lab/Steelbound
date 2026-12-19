@@ -94,8 +94,8 @@ static const char *wx_cname(int c)
 }
 
 /* Verletzungen melden; im Diagnosemodus die Seite RWX schalten und weiterlaufen lassen. Registriert als erster
- * VEH: echte Schutzverletzungen auf beschreibbaren Seiten (Rollback-Schreibschutz W330/W338) gehen unveraendert
- * weiter (Klasse W gesetzt -> nicht unser Fall). */
+ * VEH: echte Schutzverletzungen auf beschreibbaren Seiten gehen unveraendert weiter (Klasse W gesetzt -> nicht unser
+ * Fall). */
 static LONG CALLBACK wx_veh(EXCEPTION_POINTERS *ep)
 {
     EXCEPTION_RECORD *er = ep->ExceptionRecord;

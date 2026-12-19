@@ -139,7 +139,7 @@ static void s54_respawn_memory(void)
     b_early = base;
     CHECK(st.ctr.rsp_early == 1 && st.ctr.rsp_avoid == 1 && hold == 0, "S54 frueher Tod: frueh %u gemieden %u warten %d", st.ctr.rsp_early,
           st.ctr.rsp_avoid, hold);
-    memcpy(&snap, &st, sizeof st); /* Rollback-Schnappschuss: gleicher Plan aus der Kopie */
+    memcpy(&snap, &st, sizeof st); /* Schnappschuss: gleicher Plan aus der Kopie */
     {
         int b2, h2 = bot_respawn_plan(&snap, &w, m, 701, &b2), b3, h3 = bot_respawn_plan(&st, &w, m, 701, &b3);
         CHECK(b2 == b3 && h2 == h3 && memcmp(&snap, &st, sizeof st) == 0, "S54 Schnappschuss: Plan weicht ab");

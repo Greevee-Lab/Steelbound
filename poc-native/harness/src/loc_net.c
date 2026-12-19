@@ -16,9 +16,8 @@
 #include "kernel_hle.h"
 #include "guest_wx.h" /* W339 SEC-A3 */
 #include "loc_guard.h"
-#include "loc_rollback.h" /* W353: loc_rb_diag */
+#include "loc_lshook.h" /* W887: Lockstep-Mission, F11-Zahlen */
 #include "loc_bot.h" /* W662: loc_bot_hud */
-#include "loc_rbn.h"      /* W562: RBN_WHY_* fuer den Netzmodus im Netzbericht */
 #include "loc_lsarb_game.h" /* W577: Lockstep-Zaehler fuer den Netzbericht */
 #include "sb_pausenet.h" /* W357 */
 #include "loc_assist.h" /* W440 LOC-LOBBY-MODES */
@@ -31,6 +30,7 @@
 #include "sb_mstone.h" /* W713 PROTON-DIAG: Meilenstein net */
 #include "loc_netwarn_rule.h" /* W726 NET-INDICATOR */
 #include "loc_netpilots.h" /* W788 NET-PANEL-PILOTS */
+#include "loc_solo_rule.h" /* W834: lsolo_session (Solo bindet nur Loopback) */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,26 +58,13 @@ static void ln_log(const char *m)
 }
 
 /* W496 NET-TELEMETRY: Spielzustand fuer den Netzbericht (Transport-Thread, hoechstens 1x/s; nur Zaehler, keine Eingaben) */
-extern u32 s_rbi_end_desync;          /* loc_rb_int.h: Missionsenden wegen Hash-Abweichung */
 extern volatile unsigned g_sb_gpu_vendor; /* d3d11_render.c: PCI-Hersteller-ID der benutzten GPU */
 static int ln_game_info(loctun_game_info *o)
 {
-    loc_rb_hud h;
     memset(o, 0, sizeof *o);
-    o->npeers = -1;
     o->gpu_vendor = g_sb_gpu_vendor;
-    if (loc_rb_hud_read(&h)) {
-        o->rb_total = h.rb_total;
-        o->npeers = h.npeers;
-        /* W562: Netzmodus (h.why: Grund des Hosts bzw. eigener, RBN_WHY_*). W570: PEER_LS (Mitspieler meldet in der
-         * Mission Lockstep, obwohl der Host Rollback anbot) entsteht durch einen Rueckfall des Mitspielers (kein Hallo
-         * des Hosts, Frist) - zaehlt als ls_fb, nicht als gewollt aus (ls_off: eigener Schalter aus, Mitspieler ohne
-         * Rollback-Wunsch). */
-        o->nm = h.mode == 2 ? 4 : h.mode == 3 ? 5 : h.mode != 1 ? 0 : h.why == RBN_WHY_AUTO_LS ? 1
-              : (h.why == RBN_WHY_SELF_OFF || h.why == RBN_WHY_PEER_NO) ? 2 : 3;
-    }
-    o->in_mission = loc_rb_in_mission();
-    o->desyncs = s_rbi_end_desync;
+    o->npeers = loc_ls_npeers();
+    o->in_mission = loc_ls_in_mission();
     {
         locnet_hold_stats hs; /* W519: Luecken im Spielstrom, gehaltene Stillstaende */
         int k;
@@ -380,7 +367,28 @@ static u32 __stdcall ln_listen(u32 s, u32 backlog)
     int r;
     FIRST(21, "listen");
     r = listen((SOCKET)s, (int)backlog);
-    if (r == 0) InterlockedExchange(&g_ln.tcp_listen, (LONG)s); /* W409: Spiel lauscht (TCP 1000) */
+    if (r == 0) {
+        static LONG s_lis_n;
+        int stv = -1;
+        InterlockedExchange(&g_ln.tcp_listen, (LONG)s); /* W409: Spiel lauscht (TCP 1000) */
+        { /* W869 */
+            DWORD tk = GetTickCount();
+            InterlockedExchange(&g_ln.listen_ms, (LONG)(tk ? tk : 1u));
+        }
+        __try {
+            const uint8_t *g = *(const uint8_t *const *)(uintptr_t)0x361708u;
+            if (g) stv = g[0x15];
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            stv = -1;
+        }
+        /* W869 DIAG (#251): Beginn des Lauschens, je Lauf begrenzt (Matchstart/Lobbywechsel erzeugen je eine Zeile) */
+        if (InterlockedIncrement(&s_lis_n) <= 64) {
+            if (stv >= 0)
+                HLOG_I("LOCNET: eigenes Spiel lauscht auf TCP 1000 (Lobby-Zustand 0x%02X)", (unsigned)stv);
+            else
+                HLOG_I("LOCNET: eigenes Spiel lauscht auf TCP 1000 (Lobby-Zustand ?)");
+        }
+    }
     return (u32)r;
 }
 static u32 __stdcall ln_accept(u32 s, u32 a, u32 plen)
@@ -390,7 +398,7 @@ static u32 __stdcall ln_accept(u32 s, u32 a, u32 plen)
 /* ---------- W519 STALLHOLD: kurze Stillstaende im Spielstrom halten (loc_net_core.h) ----------
  * Das Spiel fragt je Platz mit select (ein Socket, Wartezeit 0) ab (FUN_00053B20). Bleibt der Strom eines Mitspielers
  * still, waehrend der Transport nur einen Stau sieht, meldet ln_select ihn als lesbar (recv: WSAEWOULDBLOCK) - der
- * Stillezaehler des Spiels bleibt 0, Lockstep/Rollback warten wie bisher (keine erfundenen Eingaben). Dazu bleibt der
+ * Stillezaehler des Spiels bleibt 0, der Lockstep wartet wie bisher (keine erfundenen Eingaben). Dazu bleibt der
  * Eingabe-Stauzaehler [0x306900] (FUN_0001D4C0: > 600 Abfragen = eigene Mission endet) waehrend des Haltens unter der
  * Grenze. Nur online (Treffpunkt + eigener Transport); LAN/System Link und SB unveraendert. Nur Zaehler/Adressen im Log. */
 #define LSH_STALL 0x306900u  /* Eingabe-Stauzaehler (Abfragen ohne alle Eingaben) */
@@ -460,7 +468,7 @@ static int lsh_select(u32 r, u32 w, u32 x, u32 tv, SOCKET s0, int ret)
     real_rd = ret > 0 && FD_ISSET(s0, rd);
     vip = lsh_vip_of(s0);
     if (!vip) return ret;
-    locnet_hold_set_phase(loc_rb_in_mission() ? LNH_PH_MISSION : LNH_PH_OUT); /* W707: Phase der Luecken */
+    locnet_hold_set_phase(loc_ls_in_mission() ? LNH_PH_MISSION : LNH_PH_OUT); /* W707: Phase der Luecken */
     locnet_hold_get_stats(&a);
     fake = locnet_hold_poll(s0, vip, GetTickCount64(), real_rd, lsh_peer, NULL);
     locnet_hold_get_stats(&b);
@@ -670,7 +678,7 @@ static const ln_hook k_hooks[] = {
 };
 
 /* W297: Netz-Zustand fuer LoC-Testfolgen (loc_steps): 0 = nicht bereit. */
-/* W338 LOC-ROLLBACK-R2: Netz-Kern fuer den eigenen Eingabekanal (NULL = Netz aus). */
+/* Netz-Kern (NULL = Netz aus). */
 struct locnet *loc_net_core(void) { return g_ln.ready ? &g_ln : NULL; }
 
 /* W375 TEST: Testfolgen ueber mehrere Runden - Typ-Merkliste und Zaehler fuer acc>=/con>= neu (Missionsende). */
@@ -897,6 +905,7 @@ int loc_net_install(void)
     }
     g_ln.fin_pass = g_cfg.loc_net_leave_reset ? 0 : 1; /* W350: Abgang als Verbindungsreset */
     g_ln.nodelay = g_cfg.loc_net_nodelay ? 1 : 0; /* W322: TCP_NODELAY auf den Spiel-Verbindungen */
+    g_ln.col_diag = g_cfg.loc_col_diag; /* W897 2c DIAG: LOCCOLNET (Ausstattungsrahmen 0x0E/0x30) */
     if (g_cfg.loc_netsim[0]) { /* W322 LOC-NETLAT (DIAG/TEST, Standard aus) */
         locnetsim_cfg sc;
         char err[96];
@@ -931,6 +940,8 @@ int loc_net_install(void)
         tc.route_auto = g_cfg.loc_route;                                      /* W395 */
         tc.open_hold_ms = g_cfg.loc_transport_open_hold < 0 ? 0 : g_cfg.loc_transport_open_hold > 10000 ? 10000
                                                                 : g_cfg.loc_transport_open_hold; /* W409 */
+        tc.open_hold_start_ms = g_cfg.loc_transport_open_hold_start < 0 ? 0 : g_cfg.loc_transport_open_hold_start > 10000
+                                    ? 10000 : g_cfg.loc_transport_open_hold_start; /* W869 */
         tc.test_refuse_ms = g_cfg.loc_test_open_refuse;                       /* W409 TEST */
         strcpy_s(tc.route_sim, sizeof tc.route_sim, g_cfg.loc_route_sim);   /* W395 TEST */
         tc.allow_public = g_cfg.loc_lobby[0] ? 1 : 0;
@@ -945,7 +956,6 @@ int loc_net_install(void)
         strncpy_s(tc.spki, sizeof tc.spki, g_cfg.loc_lobby_spki, _TRUNCATE);
         strcpy_s(tc.play_mode, sizeof tc.play_mode, g_cfg.loc_play_mode == LAS_ARCADE ? "arcade" : "sim"); /* W440 */
         tc.join_delay_ms = g_cfg.loc_lobby_join_delay;                      /* W446 TEST */
-        tc.resume = g_cfg.loc_lobby_resume;                                  /* W500 */
         tc.ipv6 = g_cfg.loc_ipv6;                                            /* W521 */
         tc.punch_legacy = g_cfg.loc_punch_legacy;                            /* W521 TEST */
         tc.host_mig = g_cfg.loc_host_migration;                              /* W520 */
@@ -959,6 +969,12 @@ int loc_net_install(void)
         strncpy_s(tc.lan_pass, sizeof tc.lan_pass, g_cfg.loc_lan_pass, _TRUNCATE);
         SecureZeroMemory(g_cfg.loc_lan_pass, sizeof g_cfg.loc_lan_pass);
         strncpy_s(tc.lan_targets, sizeof tc.lan_targets, g_cfg.loc_lan_targets, _TRUNCATE);
+        /* W831: Testlaeufe (SB_NO_USERCFG, wie hcfg/Overlay) binden im LAN ohne Ziele nur Loopback - keine Firewall-
+         * Abfrage, kein Broadcast ins Heimnetz; der Launcher setzt SB_NO_USERCFG nie fuer das Spieler-Spiel. */
+        tc.lan_test = GetEnvironmentVariableA("SB_NO_USERCFG", NULL, 0) > 0;
+        /* W834: Solo (Launcher "Solo test": loc_lan=1 + loc_solo_start=1, eigener Zufallsraum ohne Mitspieler) bindet
+         * ebenso nur Loopback - kein Broadcast, keine Schnittstellen-Suche, keine Firewall-Abfrage beim Spieler */
+        tc.lan_solo = lsolo_session(g_cfg.loc_solo_start, g_cfg.loc_lobby[0] != 0, g_cfg.loc_live != 0);
         _snprintf_s(tc.status_path, sizeof tc.status_path, _TRUNCATE, "%s%sloc_net_status.txt", od ? od : "",
                     od ? "/" : "");
         tc.net_report = g_cfg.net_report == 1;  /* W496: nur mit Zustimmung (W757: ohne Treffpunkt nur Absturz-Teil) */
@@ -1064,6 +1080,10 @@ void loc_net_lobby_frame(unsigned f)
             for (k = 0; k < 5; k++) InterlockedExchange(&g_ln.pub_w[3 + k], hx[k]);
         }
         InterlockedExchange(&g_ln.pub_w[2], w2);
+        { /* W869: Spielschleife lebt (0 = nie geschrieben, daher 0 -> 1; kein |1: sonst liegt der Wert bis 1 ms in der Zukunft) */
+            DWORD tk = GetTickCount();
+            InterlockedExchange(&g_ln.pub_ms, (LONG)(tk ? tk : 1u));
+        }
     }
     if (!g_cfg.loc_net_diag || n >= 400) return;
     { /* W409 DIAG: Lobby-Zustand G+0x15 und Lauschsocket TCP 1000 (G+0x5160 != -1) bei jeder Aenderung */
@@ -1308,8 +1328,7 @@ int loc_net_hud_read(loc_net_hud *o) /* W374 F3-Overlay */
 /* W726 NET-INDICATOR: Messwerte fuer den Netz-Hinweis (loc_netwarn.c), Spiel-Thread, nur lesend, hoechstens 4x/s.
  * Je Mitspieler des eigenen Transports: RTT, Schwankung, Verlust (schlechtere Richtung), Alter des letzten Pakets, Name;
  * Wartezeit auf seine Eingaben: Lockstep = Plaetze mit dem knappsten Ring nach einem Stau (loc_lsarb_blame; Platz ->
- * Verbindungstabelle *(0x3116AC) +4 Socket -> Mitspieler wie beim Halten), Rollback (R2, ein Mitspieler) = Stau-Ticks des
- * Zeitabgleichs x 50 ms. Gehaltener Stillstand (W519) aus locnet_hold_get (einziger Leser). Ohne eigenen Transport
+ * Verbindungstabelle *(0x3116AC) +4 Socket -> Mitspieler wie beim Halten). Gehaltener Stillstand (W519) aus locnet_hold_get (einziger Leser). Ohne eigenen Transport
  * (Original-TCP, DIAG) keine Namen und keine Zuordnung -> 0. Bots haben keine Verbindung und erscheinen nie. */
 static SRWLOCK s_lnp_lk = SRWLOCK_INIT; /* W788: Match ja/nein und "bremst" der W726-Regel (Spiel-Thread -> F3-Abtastung) */
 static int s_lnp_match, s_lnp_nslow, s_lnp_self_slow;
@@ -1317,14 +1336,14 @@ static uint32_t s_lnp_slow[LNP_MAXP];
 
 int loc_net_warn_sample(lnw_in *o, char names[][24], int cap)
 {
-    int i, n = 0, n_up = 0, self = -1, k;
+    int i, n = 0, self = -1, k;
     unsigned bl[10], bl_all = 0, bl_tot = 0, pmask = 0;
     loctun_peer_hud ph;
     locnet_hold_info hi;
     if (!o) return 0;
     memset(o, 0, sizeof *o);
     if (!g_cfg.loc_boot || !g_cfg.loc_net || !g_ln.tun) return 0;
-    o->in_match = loc_rb_in_mission() || loc_net_match_live();
+    o->in_match = loc_ls_in_mission() || loc_net_match_live();
     for (i = 0; i < 32 && n < LNW_MAXP && n < cap; i++) {
         lnw_peer_in *p;
         memset(&ph, 0, sizeof ph);
@@ -1339,7 +1358,6 @@ int loc_net_warn_sample(lnw_in *o, char names[][24], int cap)
         p->rx_age_ms = ph.rx_age_ms;
         p->rx_gaps = ph.rx_gaps;
         strncpy_s(names[n], 24, ph.pilot, _TRUNCATE);
-        n_up += ph.up != 0;
         n++;
     }
     o->npeer = n;
@@ -1364,13 +1382,6 @@ int loc_net_warn_sample(lnw_in *o, char names[][24], int cap)
         loc_lsarb_blame_peers(pmask);
         o->self_slow_ms = bl_all;
         o->stall_ms = bl_tot;
-    } else {
-        loc_rb_hud h; /* Rollback (R2): Zeitabgleich wartet auf den einzigen Mitspieler */
-        if (n_up == 1 && loc_rb_hud_read(&h) && h.mode == 2 && h.npeers == 1) {
-            for (i = 0; i < n; i++)
-                if (o->p[i].up) o->p[i].slow_ms += h.ts_waits * 50u;
-            o->stall_ms = h.ts_waits * 50u;
-        }
     }
     if (locnet_hold_enabled()) {
         locnet_hold_get(&hi, GetTickCount64());
@@ -1472,7 +1483,7 @@ static void ln_line_diag(char *o, int cap)
 
 int loc_net_diag_line(char *buf, int cap)
 {
-    char tun[320] = "", rb[320] = "", lq[400] = "", bots[96] = "";
+    char tun[320] = "", ls[96] = "", lq[400] = "", bots[96] = "";
     int bn = 0, bst = 0;
     double bp = 0.0;
     if (!buf || cap <= 0) return 0;
@@ -1480,20 +1491,13 @@ int loc_net_diag_line(char *buf, int cap)
     if (!g_cfg.loc_boot) return 0;
     if (g_ln.tun) loctun_diag(g_ln.tun, tun, (int)sizeof tun);
     if (g_ln.tun) ln_line_diag(lq, (int)sizeof lq); /* W707 */
-    loc_rb_diag(rb, (int)sizeof rb);
+    loc_ls_diag(ls, (int)sizeof ls);
     if (loc_bot_hud(&bn, &bp, &bst)) /* W662 BOT-SOLO: nur Zahlen */
         _snprintf_s(bots, sizeof bots, _TRUNCATE, " | bots: n=%d cost_p95_us=%.0f stuck=%d", bn, bp, bst);
-    _snprintf_s(buf, (size_t)cap, _TRUNCATE, "transport=%s%s%s netsim=%s %s | rollback: %s%s%s",
+    _snprintf_s(buf, (size_t)cap, _TRUNCATE, "transport=%s%s%s netsim=%s %s | lockstep: %s%s%s",
                 g_cfg.loc_net ? (_stricmp(g_cfg.loc_transport, "udp") == 0 ? "udp" : "tcp-original") : "off",
-                tun[0] ? " " : "", tun, g_cfg.loc_netsim[0] ? "on" : "off", g_cfg.loc_sync ? "sync=on" : "sync=off", rb, lq, bots);
+                tun[0] ? " " : "", tun, g_cfg.loc_netsim[0] ? "on" : "off", g_cfg.loc_sync ? "sync=on" : "sync=off", ls, lq, bots);
     return 1;
-}
-
-/* W447 LOC-NET-AUTO: GetTickCount des letzten eigenen Lockstep-Rahmens (0 = nie bzw. kein LoC-Netz); Lobby-Panel im
- * Lockstep (ohne Eingabeschicht). Nur Lesen. */
-long loc_net_last34_ms(void)
-{
-    return (g_cfg.loc_boot && g_ln.ready) ? (long)g_ln.st.last34_ms : 0;
 }
 
 /* W447: offene Spiel-TCP-Stroeme; > 0 = das Spiel ist in einer Sitzung (Lobby/Match). W474: echte Zahl offener
@@ -1554,7 +1558,7 @@ unsigned loc_net_hostmig_host_vip(void) { return g_ln.tun ? (unsigned)loctun_hos
 
 int loc_net_lobby_state_ex(int *out)
 {
-    int scene = -1, tid = -1, nit = -1, ls = 0, rbm, streams, page, raw, rep;
+    int scene = -1, tid = -1, nit = -1, ls = 0, lsm, streams, page, raw, rep;
     u32 now = GetTickCount();
     if (out) *out = 1;
     if (!g_cfg.loc_boot || !g_ln.ready || !g_sba_loc) return LCH_SES_NONE;
@@ -1566,12 +1570,12 @@ int loc_net_lobby_state_ex(int *out)
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         scene = -1;
     }
-    /* Mission = eigene Lockstep-Rahmen in den letzten 3 s (wie W447) bzw. Mission der Eingabeschicht. Nicht [0x306830]:
+    /* Mission = eigene Lockstep-Rahmen in den letzten 3 s (wie W447) bzw. Lockstep-Mission (loc_lshook). Nicht [0x306830]:
      * die Aktiv-Maske bleibt nach TIME UP bis in die Nachbesprechung und ueber SIGN OUT hinaus (LOC_BOOT W375 E4/E5). */
     ls = g_ln.st.last34_ms && (u32)(now - (u32)g_ln.st.last34_ms) < 3000u;
-    rbm = loc_rb_in_mission();
+    lsm = loc_ls_in_mission();
     page = lch_page(scene, tid, nit);
-    raw = lch_session_from(streams, scene, page, ls, rbm);
+    raw = lch_session_from(streams, scene, page, ls, lsm);
     if (out) *out = lch_out_of_lobby(scene, page);
     AcquireSRWLockExclusive(&s_ses_lock);
     if (raw != LCH_SES_NONE) {
@@ -1586,7 +1590,7 @@ int loc_net_lobby_state_ex(int *out)
     if (rep != s_ses_rep) {
         HLOG_I("LOCSES: %s (Szene %d Seite %d Text-Id 0x%X/%d Stroeme %d Lockstep %d Mission %d)",
                rep == LCH_SES_MATCH ? "Match" : rep == LCH_SES_LOBBY ? "Lobby" : "keine Lobby", scene, page,
-               (unsigned)tid, nit, streams, ls, rbm);
+               (unsigned)tid, nit, streams, ls, lsm);
         s_ses_rep = rep;
     }
     ReleaseSRWLockExclusive(&s_ses_lock);

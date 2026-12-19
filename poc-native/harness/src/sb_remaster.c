@@ -33,6 +33,7 @@
 #include "sb_pack.h" /* W140 */
 #include "sb_texhash.h" /* W288 */
 #include "sb_atlas.h" /* W556 LOC-TEXPACK-2 */
+#include "sb_rpf_atlas.h" /* W833 ISSUE-250 */
 #include "sb_packtag.h" /* W593 PACK-HUD-CRISP */
 #include "sb_watermark.h" /* W582: sb_version_str fuer den index.json-Kopf */
 #include "hlog.h"
@@ -799,7 +800,6 @@ static void dump_texture(unsigned xptr, unsigned fmt, int kind, unsigned w, unsi
     e = &g_de[i];
     isnew = (e->w == 0u);
     if (isnew) {
-        char src[96];
         e->w = w; e->h = h; e->code = code; e->mips = nlev;
         e->scene = rd32(SBA(0x6B96DCu)); e->mode = rd32(SBA(0x2EEA34u));
         e->mno = rd16(SBA(0x3B89A0u)); e->mloop = rd32(SBA(0x356F58u));
@@ -1865,26 +1865,23 @@ static void zero_log(unsigned xptr, unsigned code, unsigned w, unsigned h, u64 h
 }
 
 /* W290 QUICK-SHOT: REPLAY-Schriftzug und Spiel-Logo der Wiedergabe liegen im Schrift-/UI-Atlas des Spiels
- * (DXT3 256x256 aus ZCACHE/TEXOBJ.BIN, Inhalts-Hash wie W103, EU belegt). Nur wenn replay_label=0 oder
- * replay_logo=0: beim Upload einer DXT3-256x256-Textur den Hash bilden und die Adresse des Atlas merken
- * (render_mfx.c sb_rpf_skip laesst dann genau die Quads dieser Atlas-Bereiche aus). Sonst nichts. */
-#define RPF_ATLAS_HASH 0x32f1c04c11f5ef59ull
+ * (DXT3 256x256 aus ZCACHE/TEXOBJ.BIN). Nur wenn replay_label=0 oder replay_logo=0: beim Upload einer
+ * DXT3-256x256-Textur pruefen, ob sie ein solcher Atlas ist, und seine Adresse merken (render_mfx.c
+ * sb_rpf_skip laesst dann genau die Quads dieser Atlas-Bereiche aus). Sonst nichts.
+ * W833 ISSUE-250: je VT-Generation ein eigener Atlas (andere HUD-Schrift, gleicher REPLAY-/Logo-Bereich) -
+ * erkannt wird am Inhalt des REPLAY-/Logo-Bereichs (sb_rpf_atlas.h), nicht am Hash der ganzen Textur. */
 volatile unsigned g_rpf_atlas_xptr;
 static void rpf_note_upload(unsigned xptr, unsigned code, int kind, unsigned w, unsigned h, const void *pix,
                             unsigned pitch)
 {
-    int ok = 0;
-    u64 hv;
+    unsigned long long rh = 0;
     if (g_cfg.replay_label && g_cfg.replay_logo) { return; }
-    if (code != 14u || w != 256u || h != 256u) { /* DXT3 */
-        if (xptr == g_rpf_atlas_xptr) { g_rpf_atlas_xptr = 0; }
-        return;
-    }
-    hv = tex_content_hash(kind, code, w, h, pix, pitch, &ok);
-    if (ok && hv == RPF_ATLAS_HASH) {
+    if (rpf_atlas_match(kind, code, w, h, pix, pitch, &rh)) {
         if (g_rpf_atlas_xptr != xptr) {
-            HLOG_I("REPLAY-FX: Schrift-/UI-Atlas erkannt (xptr=0x%X) - REPLAY-Schriftzug %s, Logo %s", xptr,
-                   g_cfg.replay_label ? "an" : "aus", g_cfg.replay_logo ? "an" : "aus");
+            int ok = 0;
+            u64 hv = tex_content_hash(kind, code, w, h, pix, pitch, &ok);
+            HLOG_I("REPLAY-FX: Schrift-/UI-Atlas erkannt (xptr=0x%X, sbt1=%016llx, Bereich=%016llx) - REPLAY-Schriftzug %s, "
+                   "Logo %s", xptr, ok ? hv : 0ull, rh, g_cfg.replay_label ? "an" : "aus", g_cfg.replay_logo ? "an" : "aus");
         }
         g_rpf_atlas_xptr = xptr;
     } else if (xptr == g_rpf_atlas_xptr) {
@@ -1903,11 +1900,11 @@ ID3D11ShaderResourceView *sb_rem_upload(unsigned xptr, unsigned fmt, int kind, u
     unsigned code = fmt_code(fmt);
     if (orig && pix) { rpf_note_upload(xptr, code, kind, w, h, pix, pitch); } /* W290 (nur mit Schalter aus) */
     if ((!g_dump_on && !g_hd_on) || !orig || !w || !h) { return orig; }
-    /* PERF(FILM-FPS,W123) hd_cpu_nohash: per CPU beschriebene Texturen (Bink-
+    /* PERF(FILM-FPS,W123): per CPU beschriebene Texturen (Bink-
      * Film: jedes Filmbild ein Upload) werden nie ersetzt und - ausser beim
      * ersten Dump-Stand - nie gedumpt; der Inhalts-Hash (byteweise FNV-64 ueber
      * den ganzen Mip-0) waere unbenutzt. Gleiche Zaehler/Zustaende wie unten. */
-    if (g_cfg.hd_cpu_nohash) {
+    {
         int skip = 0;
         EnterCriticalSection(&g_rcs);
         xm = xm_get(xptr, 0);

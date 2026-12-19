@@ -51,7 +51,6 @@ void sb_gpudiag_present(long long q_before, long long q_after);
 void sb_gpudiag_phase(int ph);
 void sb_gpudiag_shader(void);
 void sb_gpudiag_upload(unsigned bytes);
-int sb_gpudiag_pattern(double *since_ms, double *max_ms);
 int sb_gpudiag_format(int lost, char *o, int cap);
 
 #ifdef __cplusplus

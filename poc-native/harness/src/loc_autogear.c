@@ -2,13 +2,9 @@
  *
  * Wie W218 in Steel Battalion: die Schaltlogik imap_autogear_step (input_map.c) setzt im eigenen SBC-Block nach der
  * Abbildung den Gang (und in R Gas/Bremse getauscht). Das ist dieselbe Stelle, an der Tastatur, Pad und Profil den
- * Block fuellen: das Spiel bildet daraus den Eingabesatz (Byte 8 Gang, 5-7 Pedale), den Lockstep bzw. die
- * Rollback-Eingabeschicht an alle Mitspieler verteilt. Alle Seiten rechnen also mit demselben Gang - kein
- * Spielzustand wird geschrieben, nur gelesen (Lage und Gier des eigenen VT als Geschwindigkeitsquelle).
- *
- * Rollback: Beim Neurechnen bedient loc_rollback.c (rb_xin) die SBC-Abfrage aus der Aufzeichnung, dieser Hook laeuft
- * dann nicht; im Vorlauf (W390) laeuft er genau einmal und der folgende Live-Tick bekommt denselben Block. Damit
- * genau ein Schritt je Spieltick.
+ * Block fuellen: das Spiel bildet daraus den Eingabesatz (Byte 8 Gang, 5-7 Pedale), den der Lockstep an alle
+ * Mitspieler verteilt. Alle Seiten rechnen also mit demselben Gang - kein Spielzustand wird geschrieben, nur gelesen
+ * (Lage und Gier des eigenen VT als Geschwindigkeitsquelle). Genau ein Schritt je Spieltick.
  *
  * Nicht aktiv: ohne Mission (loc_mouse_mission: Lockstep aktiv, eigener VT abgesetzt, nicht auf der Karte), bei
  * offenem ESC-Menue, mit dem Original-Controller (sbc_usb, wie SB) und solange eine Gang-Direktwahl greift.

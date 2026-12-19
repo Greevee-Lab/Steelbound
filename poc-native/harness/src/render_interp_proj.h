@@ -61,8 +61,8 @@ static int lpm_head(const double (*x)[3], unsigned n, const float p[3], double *
     return 1;
 }
 /* Dasselbe Geschoss in Tick N-1 (a, Spieltick gta) und Tick N (e, gte)? Gleicher Eintrag, aufeinanderfolgende Ticks und die
- * Vortick-Lage von e ist die Lage von a. Ein wiederbelegter Eintrag (Einschlag und neuer Abschuss im selben Tick) und ein
- * Neuaufbau nach einem Rollback bestehen das nicht. */
+ * Vortick-Lage von e ist die Lage von a. Ein wiederbelegter Eintrag (Einschlag und neuer Abschuss im selben Tick) besteht
+ * das nicht. */
 static int lpm_same(const loc_proj_ent_t *a, unsigned gta, const loc_proj_ent_t *e, unsigned gte)
 {
     int k;

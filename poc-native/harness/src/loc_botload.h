@@ -76,8 +76,6 @@ int lbl_rule_apply(const lbl_rule *r, const uint8_t want_main[3], const uint8_t 
 /* Gueltig nach der Spielregel: feste Slots exakt, freie Slots leer oder waehlbar, Slot 1 je Block belegt, ohne Doppel je
  * Block, Summe Gewicht <= cap. 1 = gueltig; sonst 0 und Grund in why (darf NULL sein). */
 int lbl_rule_check(const lbl_rule *r, const uint8_t w[6], char *why, int cap);
-/* Zahl der festen Slots (0 = VT ohne feste Waffen). */
-int lbl_rule_nfixed(const lbl_rule *r);
 /* Rueckfall: leichteste waehlbare Haupt- und Nebenwaffe (kleinste ID bei Gleichstand) nach der Regel. 1 = gueltig. */
 int lbl_rule_basic(const lbl_rule *r, uint8_t out[6]);
 /* Preset nach der Regel (wie lbl_rule_apply mit den Waffen des Presets). 1 = gueltig. */

@@ -82,15 +82,6 @@ void ovs_layout_claim(ovs_slot id, unsigned x, unsigned y, unsigned w, unsigned 
     s_lay_on[id] = 1;
 }
 
-int ovs_layout_get(ovs_slot id, unsigned r[4])
-{
-    if ((unsigned)id >= OVS_SLOT_N) return 0;
-    lay_sync();
-    if (!s_lay_on[id]) return 0;
-    memcpy(r, s_lay_r[id], sizeof s_lay_r[id]);
-    return 1;
-}
-
 int ovs_layout_list(ovs_slot self, unsigned (*r)[4], int max)
 {
     int i, n = 0;
@@ -163,29 +154,6 @@ int ovs_layout_place_col(ovs_slot id, unsigned x, unsigned w, unsigned h, unsign
     return 0;
 }
 
-int ovs_layout_place_at(ovs_slot id, unsigned x, unsigned y, unsigned w, unsigned h, unsigned gap, unsigned limit_y,
-                        unsigned *oy)
-{
-    int guard = 0;
-    unsigned py = y;
-    if ((unsigned)id >= OVS_SLOT_N || x + w > g_bb_w || limit_y > g_bb_h) return 0;
-    lay_sync();
-    s_lay_on[id] = 0;
-    while (guard++ <= OVS_SLOT_N) {
-        int i, hit = -1;
-        if (py + h > limit_y) return 0;
-        for (i = 0; i < OVS_SLOT_N; i++)
-            if (s_lay_on[i] && lay_overlap(s_lay_r[i], x, py, w, h)) { hit = i; break; }
-        if (hit < 0) {
-            ovs_layout_claim(id, x, py, w, h);
-            *oy = py;
-            return 1;
-        }
-        py = s_lay_r[hit][1] + s_lay_r[hit][3] + gap;
-    }
-    return 0;
-}
-
 /* ------------------------------------------------------------------ Font-Cache */
 /* W564: Familien je Skin in overlay_theme.c (ovs_face_resolve); der Cache unterscheidet nach aufgeloester Familie. */
 #define OVS_FONTS 48
@@ -196,11 +164,6 @@ typedef struct {
 } ovs_font_ent;
 static ovs_font_ent s_fonts[OVS_FONTS];
 static SRWLOCK s_font_lk = SRWLOCK_INIT;
-
-const wchar_t *ovs_face_name(ovs_face face)
-{
-    return (unsigned)face < OVS_FACE_N ? ovs_face_resolve(face, FW_NORMAL, NULL, NULL) : L"";
-}
 
 static HFONT font_create(const wchar_t *nm, int weight, BYTE pitch, int px)
 {
@@ -349,22 +312,6 @@ int ovs_canvas_font(ovs_canvas_t *c, ovs_face face, int weight, int px)
     return 1;
 }
 
-void ovs_canvas_free(ovs_canvas_t *c)
-{
-    float f = c->f;
-    if (c->dc) {
-        canvas_font_off(c);
-        if (c->bmp) {
-            SelectObject(c->dc, c->bmp_old);
-            DeleteObject(c->bmp);
-        }
-        DeleteDC(c->dc);
-    }
-    ovs_font_put(&c->font);
-    memset(c, 0, sizeof *c);
-    c->f = f;
-}
-
 /* ------------------------------------------------------------------ Textur */
 void ovs_tex_free(ovs_tex_t *t)
 {
@@ -436,12 +383,6 @@ void ovs_text(HDC dc, int x, int y, const wchar_t *s, COLORREF c, int right)
     TextOutW(dc, x, y, s, (int)wcslen(s));
 }
 
-void ovs_text_shadow(HDC dc, int x, int y, const wchar_t *s, COLORREF c, COLORREF shadow, int off, int right)
-{
-    if (off > 0) ovs_text(dc, x + off, y + off, s, shadow, right);
-    ovs_text(dc, x, y, s, c, right);
-}
-
 void ovs_panel(HDC dc, float f, int W, int H, const ovs_frame_t *fr)
 {
     int b = ovs_px(f, OVS_BORDER), cl = ovs_px(f, fr->bracket);
@@ -482,19 +423,6 @@ int ovs_frame(HDC dc, float f, int W, int H, int font_px, const ovs_frame_t *fr,
 {
     ovs_panel(dc, f, W, H, fr);
     return ovs_head(dc, f, W, font_px, fr, title, tag);
-}
-
-void ovs_row(HDC dc, int pad, int W, int y, const wchar_t *left, COLORREF cl, const wchar_t *right, COLORREF cr)
-{
-    if (left && left[0]) ovs_text(dc, pad, y, left, cl, 0);
-    if (right && right[0]) ovs_text(dc, W - pad, y, right, cr, 1);
-}
-
-void ovs_dot(HDC dc, int cx, int cy, int d, COLORREF c)
-{
-    int r0 = d / 2;
-    if (d < 1) d = 1;
-    ovs_fill(dc, cx - r0, cy - r0, cx - r0 + d, cy - r0 + d, c);
 }
 
 /* ------------------------------------------------------------------ Umrechnung */

@@ -36,9 +36,8 @@ void ausp_hrtf_block(ausp_hrtf_t *h, const float dir[3], float fs, const float *
 /* Surround-Gewichte FL, FR, BL, BR fuer eine Richtung (Summe der Quadrate = 1). */
 void ausp_quad_gains(const float dir[3], float g[4]);
 
-/* 5.1 (FL FR C LFE BL BR) -> Stereo. norm = 1: ITU-Koeffizienten, auf Vollaussteuerung samt
- * XDK-2D-Headroom (-6 dB) normiert (Faktor 2/2,914); norm = 0: alte Faltung (BL/BR 0,707, LFE 0,5, x1). */
-void ausp_downmix51(const float *m, int norm, float *l, float *r);
-float ausp_downmix_norm(int norm);
+/* 5.1 (FL FR C LFE BL BR) -> Stereo: ITU-Koeffizienten, auf Vollaussteuerung samt
+ * XDK-2D-Headroom (-6 dB) normiert (Faktor 2/2,914). */
+void ausp_downmix51(const float *m, float *l, float *r);
 
 #endif

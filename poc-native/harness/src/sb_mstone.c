@@ -15,7 +15,6 @@ static const char *const k_st[SB_MSS_N] = {"-", "ok", "fail", "skip", "warn", "r
 static const unsigned short k_hang_s[SB_MS_N] = {0, 30, 30, 30, 45, 45, 60, 60, 60, 60, 90, 90, 90, 90, 90, 90};
 
 const char *sb_ms_name(int id) { return id > 0 && id < SB_MS_N ? k_ms[id] : NULL; }
-const char *sb_ms_st_name(int st) { return st >= 0 && st < SB_MSS_N ? k_st[st] : k_st[0]; }
 
 int sb_ms_from_name(const char *n)
 {
@@ -245,15 +244,6 @@ int sb_ms_failed(const sb_ms_state *s)
         if (s->e[i].st == SB_MSS_FAIL) return i;
     }
     return 0;
-}
-
-int sb_ms_progress(const sb_ms_state *s)
-{
-    int i, p = 0;
-    for (i = 1; s && i < SB_MS_N; i++) {
-        if (sb_ms_reached(s, i)) p = i;
-    }
-    return p;
 }
 
 static const sb_ms_ent *ent(const sb_ms_state *l, const sb_ms_state *g, int id)

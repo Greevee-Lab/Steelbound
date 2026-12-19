@@ -181,7 +181,7 @@ void aufx_voice_play(audio_voice_t *v)
  * voice_release; Verlauf in eg_step). Unter au_lock. 0 = keine laufende EA mit Release (Aufrufer stoppt sofort). */
 int aufx_voice_release(audio_voice_t *v)
 {
-    if (!g_cfg.audio_eg || !v->eg[1][7] || v->eg[1][5] == 0u || v->eg_ph[1] <= EGM_OFF || v->eg_ph[1] >= EGM_RELEASE)
+    if (!v->eg[1][7] || v->eg[1][5] == 0u || v->eg_ph[1] <= EGM_OFF || v->eg_ph[1] >= EGM_RELEASE)
         return 0;
     v->eg_rel0[1] = v->eg_lv[1];
     v->eg_ph[1] = EGM_RELEASE;
@@ -292,8 +292,8 @@ static void eg_step(audio_voice_t *v, int k, double dt)
 void aufx_chunk(audio_voice_t *v, au32 n)
 {
     float m = v->dop > 0.0f ? v->dop : 1.0f;
-    v->eg_ea0 = g_cfg.audio_eg ? v->eg_lv[1] : 1.0f;
-    if (g_cfg.audio_eg && (v->kind == 1 ? v->playing : v->active) && !v->paused) {
+    v->eg_ea0 = v->eg_lv[1];
+    if ((v->kind == 1 ? v->playing : v->active) && !v->paused) {
         double dt = (double)n / MIXRATE;
         eg_step(v, 0, dt);
         eg_step(v, 1, dt);
@@ -306,8 +306,6 @@ void aufx_chunk(audio_voice_t *v, au32 n)
         } else if (v->kind == 1 && v->playing) {
             g_ef_hist[12] += n;
         }
-    } else if (!g_cfg.audio_eg) {
-        v->eg_lv[1] = 1.0f;
     }
     v->step_mul = m;
 }
@@ -421,8 +419,6 @@ void aufx_reverb_begin(au32 n)
 {
     g_rv.n = n;
     g_rv.any = 0;
-    if (!g_cfg.audio_reverb)
-        return;
     if (g_rv.gen != g_lis_gen)
         rv_setup();
     if (g_rv.send_cap < n) {
@@ -436,7 +432,7 @@ void aufx_reverb_begin(au32 n)
 
 float *aufx_reverb_send(void)
 {
-    if (!g_cfg.audio_reverb || !g_rv.on || !g_rv.send)
+    if (!g_rv.on || !g_rv.send)
         return NULL;
     g_rv.any = 1;
     return g_rv.send;
@@ -448,7 +444,7 @@ float aufx_voice_send(audio_voice_t *v)
     float mb, g, ro;
     int occ;
     lis_t *l = &g_lis;
-    if (!g_cfg.audio_reverb || !g_rv.on)
+    if (!g_rv.on)
         return 0.0f;
     /* DSBCAPS_CTRL3D: nur 3D-Stimmen haben einen I3DL2-Send; XACT-HLE (LoC): positionierte Cues */
     if (!(v->cflags & 0x10u) && !(g_sba_loc && v->is3d))
@@ -459,7 +455,7 @@ float aufx_voice_send(audio_voice_t *v)
         return 0.0f; /* Bin-Liste ohne DSMIXBIN_I3DL2 */
     /* Pegel = I3DL2-Mixbin (SetMixBinVolumes, Bin 10) + lRoom der Quelle + lRoom des Listeners */
     mb = (float)v->rv_bin_mb + (float)(v->has_i3dl2 ? v->i3d_room : 0) + l->room;
-    occ = g_cfg.audio_occlusion && v->has_i3dl2;
+    occ = v->has_i3dl2;
     if (occ) /* W356: Occlusion daempft auch den Raumanteil (LF = lHFLevel x LFRatio) */
         mb += (float)v->i3d_occ * v->i3d_occ_lfr;
     g = db100(mb < -10000.0f ? -10000.0f : mb);
@@ -470,6 +466,11 @@ float aufx_voice_send(audio_voice_t *v)
         float dd = v->dbg_d3 < v->max3d ? v->dbg_d3 : v->max3d;
         g *= powf(v->min3d / dd, ro);
     }
+    /* W872 (#261): Die Konsole zieht die DS3D-Abstands-/Kegeldaempfung von jedem Mixbin der Stimme ab, auch vom
+     * I3DL2-Bin 10 (DSound FUN_001A701A LoC / 0x2249C0 SB: Bin 10 = Raumpegel + Abstand). Ohne das lief der Hall
+     * ferner 3D-Quellen (Bomber M12/M13) unabhaengig vom Abstand mit lRoom weiter. g3d stammt aus au3d_update
+     * (vor dem Send im selben Chunk); 2D-Stimmen und Quellen innerhalb MinDistance haben g3d = 1. */
+    g *= v->g3d;
     {
         float hf = (float)(v->has_i3dl2 ? v->i3d_roomhf : 0) + l->roomhf;
         if (occ)
@@ -491,7 +492,7 @@ float aufx_voice_direct(audio_voice_t *v, float *a_hf)
 {
     float lf, hf;
     *a_hf = 1.0f;
-    if (!g_cfg.audio_occlusion || !v->has_i3dl2)
+    if (!v->has_i3dl2)
         return 1.0f;
     lf = (float)v->i3d_direct + (float)v->i3d_obs * v->i3d_obs_lfr + (float)v->i3d_occ * v->i3d_occ_lfr;
     hf = (float)v->i3d_directhf + (float)v->i3d_obs * (1.0f - v->i3d_obs_lfr) +
@@ -536,7 +537,7 @@ void aufx_reverb_end2(float *mix, float *rear, au32 n)
     au32 i;
     int k;
     static float idle_e = 1.0f;
-    if (!g_cfg.audio_reverb || !g_rv.on || !g_rv.send)
+    if (!g_rv.on || !g_rv.send)
         return;
     if (g_rv.any)
         g_rv.quiet = 0;
@@ -611,11 +612,10 @@ void aufx_reverb_end2(float *mix, float *rear, au32 n)
 void aufx_log_stats(void)
 {
     lis_t l = g_lis;
-    if (g_cfg.audio_eg || g_cfg.audio_api_diag)
-        HLOG_I("AUDIO eg (W348): audio_eg=%d setEF=%ld setEA=%ld davon_beim_spielen=%ld/%ld playEF=%ld playEA=%ld ea_aus=%ld pitchscale=%d..%d stopex_env=%ld davon_mit_release=%ld",
-               g_cfg.audio_eg, g_eg_set[0], g_eg_set[1], g_eg_live[0], g_eg_live[1], g_eg_play[0], g_eg_play[1], g_eg_off, g_eg_psmin,
-               g_eg_psmax, g_sx_env, g_sx_env_rel);
-    if (g_cfg.audio_eg) { /* DIAG: Anteil der Puffer-Spielzeit je EF-Versatz (Halbtoene) */
+    HLOG_I("AUDIO eg (W348): setEF=%ld setEA=%ld davon_beim_spielen=%ld/%ld playEF=%ld playEA=%ld ea_aus=%ld pitchscale=%d..%d stopex_env=%ld davon_mit_release=%ld",
+           g_eg_set[0], g_eg_set[1], g_eg_live[0], g_eg_live[1], g_eg_play[0], g_eg_play[1], g_eg_off, g_eg_psmin,
+           g_eg_psmax, g_sx_env, g_sx_env_rel);
+    { /* DIAG: Anteil der Puffer-Spielzeit je EF-Versatz (Halbtoene) */
         char b[400];
         size_t o = 0;
         double tot = 0.0;
@@ -629,16 +629,14 @@ void aufx_log_stats(void)
         b[o] = 0;
         HLOG_I("AUDIO eg-versatz (W348): Spielzeit je Halbton%s", o ? b : " -");
     }
-    if (g_cfg.audio_reverb || g_cfg.audio_api_diag)
-        HLOG_I("AUDIO reverb (W348): audio_reverb=%d an=%d vom_spiel=%d aufrufe=%ld commits=%ld room=%.0f roomhf=%.0f "
-               "decay=%.2f hfratio=%.2f refl=%.0f/%.3f reverb=%.0f/%.3f diff=%.0f dens=%.0f hfref=%.0f "
-               "sends=%ld kosten=%.3f ms/10ms (max %.3f)",
-               g_cfg.audio_reverb, g_rv.on, g_lis_from_game, g_lis_calls, g_lis_commits, l.room, l.roomhf, l.decay,
-               l.hfratio, l.refl, l.refldelay, l.reverb, l.revdelay, l.diff, l.dens, l.hfref, g_rv_voices,
-               g_rv.q_n ? g_rv.q_sum / (double)g_rv.q_n : 0.0, g_rv.q_max);
-    if (g_cfg.audio_occlusion || g_cfg.audio_api_diag)
-        HLOG_I("AUDIO occlusion (W356): audio_occlusion=%d updates=%ld wirksam=%ld direkt_lf_min=%.0f mB hf_min=%.0f mB",
-               g_cfg.audio_occlusion, g_oc_upd, g_oc_act, g_oc_min_lf, g_oc_min_hf);
+    HLOG_I("AUDIO reverb (W348): an=%d vom_spiel=%d aufrufe=%ld commits=%ld room=%.0f roomhf=%.0f "
+           "decay=%.2f hfratio=%.2f refl=%.0f/%.3f reverb=%.0f/%.3f diff=%.0f dens=%.0f hfref=%.0f "
+           "sends=%ld kosten=%.3f ms/10ms (max %.3f)",
+           g_rv.on, g_lis_from_game, g_lis_calls, g_lis_commits, l.room, l.roomhf, l.decay,
+           l.hfratio, l.refl, l.refldelay, l.reverb, l.revdelay, l.diff, l.dens, l.hfref, g_rv_voices,
+           g_rv.q_n ? g_rv.q_sum / (double)g_rv.q_n : 0.0, g_rv.q_max);
+    HLOG_I("AUDIO occlusion (W356): updates=%ld wirksam=%ld direkt_lf_min=%.0f mB hf_min=%.0f mB",
+           g_oc_upd, g_oc_act, g_oc_min_lf, g_oc_min_hf);
 }
 
 #ifdef AUFX_SELFTEST

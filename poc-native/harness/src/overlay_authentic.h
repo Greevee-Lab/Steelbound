@@ -19,8 +19,6 @@
 extern "C" {
 #endif
 
-/* 1 = SB-Menues, 2 = LoC-Menues, 0 = aktiver Skin zeichnet selbst */
-int ovs_au_mode(void);
 /* Bausteine und Menuetoene im Hintergrund vorladen (Skin-Wechsel) */
 void ovs_au_preload(void);
 /* LoC-Zeichensatz (BGRA 256x256, Deckung im Alphakanal) oder NULL (nicht lesbar, SB) */

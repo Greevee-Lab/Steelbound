@@ -14,9 +14,8 @@
  *
  * Wirkung (wie W87): Ein Druck auf einen Schalter in Zustand 4 legt ihn neu um - die Rast bleibt AN, das Bit geht
  * AUS, bis das Spiel den Schalter als "aus" fuehrt, dann wieder AN (imap_loctog_step). Geschrieben wird nur der
- * eigene SBC-Block, aus dem das Spiel den uebertragenen Eingabesatz bildet; Lockstep bzw. Rollback verteilen ihn
- * an alle Seiten, kein Spielzustand wird geschrieben. Beim Neurechnen (Rollback) bedient loc_rollback.c die
- * SBC-Abfrage aus der Aufzeichnung, dieser Weg laeuft dann nicht.
+ * eigene SBC-Block, aus dem das Spiel den uebertragenen Eingabesatz bildet; der Lockstep verteilt ihn an alle Seiten,
+ * kein Spielzustand wird geschrieben.
  *
  * DIAG: input_diag=1 mit Testfolge (loc_replay_tick/loc_steps) -> Zeile LOCTOG bei jeder Aenderung von Stufe oder
  * Schalterzustaenden (Spielwerte, keine Eingaben). */

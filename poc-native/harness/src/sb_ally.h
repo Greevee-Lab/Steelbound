@@ -15,7 +15,5 @@ void sb_ally_live(void);
  * write = Handle mit Schreibrecht. host = Host-Pfad. */
 void sb_ally_rep_open(const char *host, int write);
 void sb_ally_rep_close(const char *host);
-/* Laufende Mission: 1 = Zusatzregel aktiv (Overlay/Diagnose). */
-int sb_ally_mission_on(void);
 
 #endif

@@ -164,7 +164,6 @@ static void test_reverb(void)
     static const float decays[3] = { 1.0f, 2.7f, 5.0f };
     int k, bad = 0;
     double ms;
-    g_cfg.audio_reverb = 1;
     /* 1. Nachhallzeit */
     for (k = 0; k < 3; k++) {
         float *o;
@@ -326,7 +325,6 @@ static void test_eg(void)
     au32 d[10];
     int c;
     double unit = 512.0 / 48000.0;
-    g_cfg.audio_eg = 1;
     memset(&v, 0, sizeof v);
     v.kind = 1;
     v.dop = 1.0f;
@@ -424,10 +422,6 @@ static void test_eg(void)
     v.playing = 1;
     aufx_chunk(&v, BLK);
     CHECK(v.eg_lv[1] == 1.0f && aufx_voice_release(&v) == 0, "W456 EA OFF: Pegel %.3f, kein Release", v.eg_lv[1]);
-    /* audio_eg=0: neutral */
-    g_cfg.audio_eg = 0;
-    aufx_chunk(&v, BLK);
-    CHECK(v.step_mul == 1.0f && v.eg_lv[1] == 1.0f, "audio_eg=0 nicht neutral");
 }
 
 /* ---------------- W356 AUDIO-2 ---------------- */
@@ -471,8 +465,6 @@ static void test_occlusion(void)
     au32 d[12];
     float g, a, s0, s1;
     double hf;
-    g_cfg.audio_reverb = 1;
-    g_cfg.audio_occlusion = 1;
     aufx_test_reset();
     lis(d, -1000, 0, 1.49f, 0.83f, -2602, 0.007f, 200, 0.011f, 100.0f, 100.0f); /* Raum an, hfref 5 kHz */
     audio_set_i3dl2_listener(d, 0);
@@ -480,6 +472,7 @@ static void test_occlusion(void)
     memset(&v, 0, sizeof v);
     v.cflags = 0x10u;
     v.is3d = 1;
+    v.g3d = 1.0f; /* wie audio_out.c (Stimme angelegt, innerhalb MinDistance) */
     /* SB-Wert aus dem Spiel: Occlusion -1044 mB, LF-Ratio 0,26 */
     i3d_vals(&v, 0, 0, 0, 0.0f, -1044, 0.26f);
     g = aufx_voice_direct(&v, &a);
@@ -502,16 +495,44 @@ static void test_occlusion(void)
     i3d_vals(&v, -600, -1200, 0, 0.0f, 0, 0.0f);
     g = aufx_voice_direct(&v, &a);
     CHECK(fabs(db(g) + 6.0) < 0.05 && fabs(db(lp_amp(a, 5000.0)) + 12.0) < 0.5, "lDirect/lDirectHF %.2f dB", db(g));
-    /* neutral: alles 0, oder Schalter aus */
+    /* neutral: alles 0 */
     i3d_vals(&v, 0, 0, 0, 0.0f, 0, 0.0f);
     g = aufx_voice_direct(&v, &a);
     CHECK(g == 1.0f && a == 1.0f, "neutral %.3f/%.3f", g, a);
-    i3d_vals(&v, -600, -600, -2000, 0.5f, -1044, 0.26f);
-    g_cfg.audio_occlusion = 0;
-    g = aufx_voice_direct(&v, &a);
-    s1 = aufx_voice_send(&v);
-    CHECK(g == 1.0f && a == 1.0f && fabs(db(s1 / s0)) < 0.01, "audio_occlusion=0 nicht neutral");
-    g_cfg.audio_occlusion = 1;
+}
+
+/* 11. W872 (#261): Hall-Send einer 3D-Stimme mit der DS3D-Abstandsdaempfung wie die Konsole (I3DL2-Bin 10 =
+ * Raumpegel + Abstand/Kegel, DSound FUN_001A701A). Bomber-Werte LoC M13: Min 100/Max 100000, Abstand 590 und 4030
+ * (gemessen g3d 0,169/0,025). Innerhalb MinDistance (eigener VT) unveraendert (Send = lRoom, -10 dB). */
+static void test_send_distance(void)
+{
+    static audio_voice_t v;
+    au32 d[12];
+    float s1;
+    static const float dist[3] = { 50.0f, 590.0f, 4030.0f };
+    int i;
+    aufx_test_reset();
+    lis(d, -1000, -454, 0.40f, 0.83f, -1646, 0.002f, 53, 0.003f, 100.0f, 100.0f); /* LoC: Preset ROOM (Raum-Rolloff 0) */
+    audio_set_i3dl2_listener(d, 0);
+    aufx_reverb_begin(BLK);
+    memset(&v, 0, sizeof v);
+    v.cflags = 0x10u; /* DSBCAPS_CTRL3D */
+    v.is3d = 1;
+    v.min3d = 100.0f;
+    v.max3d = 100000.0f;
+    for (i = 0; i < 3; i++) {
+        float want = dist[i] <= v.min3d ? 1.0f : v.min3d / dist[i];
+        v.p3[2] = dist[i]; /* Listener im Ursprung, Quelle vorn */
+        au3d_update(&v);
+        s1 = aufx_voice_send(&v);
+        printf("Hall-Send Abstand %.0f: g3d %.3f, Send %.2f dB (Soll %.2f)\n", dist[i], v.g3d, db(s1), -10.0 + db(want));
+        CHECK(fabs(v.g3d - want) < 1e-4f, "g3d %.4f (Soll %.4f)", v.g3d, want);
+        CHECK(s1 > 0.0f && fabs(db(s1) - (-10.0 + db(want))) < 0.06, "Send-Abstand %.2f dB (Soll %.2f)", db(s1), -10.0 + db(want));
+    }
+    /* 2D-Stimme (nie positioniert): kein Send, unabhaengig vom Schalter */
+    memset(&v, 0, sizeof v);
+    v.g3d = 1.0f;
+    CHECK(aufx_voice_send(&v) == 0.0f, "2D-Stimme ohne Send");
 }
 
 static double rms(const float *o, size_t n, int ch, size_t from)
@@ -656,26 +677,21 @@ static void test_downmix(void)
     float m[6], l, r, g[4];
     int k;
     static const float dirs[5][3] = { { 0, 0, 1 }, { 1, 0, 0 }, { 0, 0, -1 }, { -0.9397f, 0, -0.3420f }, { 0, 1, 0 } };
-    /* alt: bitgleich zur Formel vor W356 */
-    m[0] = 0.3f; m[1] = -0.2f; m[2] = 0.5f; m[3] = 0.25f; m[4] = -0.4f; m[5] = 0.1f;
-    ausp_downmix51(m, 0, &l, &r);
-    CHECK(l == m[0] + 0.707f * m[2] + 0.5f * m[3] + 0.707f * m[4] && r == m[1] + 0.707f * m[2] + 0.5f * m[3] + 0.707f * m[5],
-          "Downmix 0 nicht bitgleich");
     /* normiert: Vollaussteuerung auf allen Kanaelen -> 2,0 (mit -6 dB 2D-Headroom = 0 dBFS) */
     for (k = 0; k < 6; k++)
         m[k] = 1.0f;
-    ausp_downmix51(m, 1, &l, &r);
+    ausp_downmix51(m, &l, &r);
     printf("Downmix normiert: alle Kanaele 1,0 -> L %.3f R %.3f (Soll 2,0; mit 2D-Headroom 1,0)\n", l, r);
     CHECK(fabs(l - 2.0f) < 1e-4 && fabs(r - 2.0f) < 1e-4, "Downmix Vollaussteuerung %.3f", l);
     /* Verhaeltnisse: C und Surround -3 dB, LFE -6 dB gegen FL; C mittig */
     {
         float fl, c, lfe, sl, rr;
-        memset(m, 0, sizeof m); m[0] = 1.0f; ausp_downmix51(m, 1, &fl, &rr);
+        memset(m, 0, sizeof m); m[0] = 1.0f; ausp_downmix51(m, &fl, &rr);
         CHECK(rr == 0.0f, "FL auf rechts");
-        memset(m, 0, sizeof m); m[2] = 1.0f; ausp_downmix51(m, 1, &c, &rr);
+        memset(m, 0, sizeof m); m[2] = 1.0f; ausp_downmix51(m, &c, &rr);
         CHECK(c == rr, "Mitte nicht mittig");
-        memset(m, 0, sizeof m); m[3] = 1.0f; ausp_downmix51(m, 1, &lfe, &rr);
-        memset(m, 0, sizeof m); m[4] = 1.0f; ausp_downmix51(m, 1, &sl, &rr);
+        memset(m, 0, sizeof m); m[3] = 1.0f; ausp_downmix51(m, &lfe, &rr);
+        memset(m, 0, sizeof m); m[4] = 1.0f; ausp_downmix51(m, &sl, &rr);
         CHECK(rr == 0.0f, "SL auf rechts");
         printf("Downmix je Kanal (dB gegen FL): C %.2f, LFE %.2f, SL %.2f; FL selbst %.2f dB\n", db(c / fl), db(lfe / fl),
                db(sl / fl), db(fl));
@@ -763,6 +779,7 @@ int main(int argc, char **argv)
     test_reverb();
     test_eg();
     test_occlusion();
+    test_send_distance();
     test_hrtf();
     test_downmix();
     if (g_fail)

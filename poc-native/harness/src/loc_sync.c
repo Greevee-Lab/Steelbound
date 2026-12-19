@@ -23,7 +23,7 @@
 #include "loc_net.h"
 #include "loc_dodge.h"
 #include "loc_state.h"
-#include "loc_rollback.h"
+#include "loc_lshook.h" /* W887: LOCHITCH (frueher loc_rollback.h) */
 #include "loc_lsarb_game.h"
 
 #include <stdlib.h>
@@ -50,7 +50,6 @@ unsigned loc_sync_frames(void) { return (unsigned)s_frames; } /* W390 DIAG */
 static unsigned long long s_hash = 1469598103934665603ull;
 static u32 s_last_tick;
 static u32 s_desync_logged;
-static int s_ext; /* W338: Hash/LOCSYNC aus der Eingabeschicht (loc_rb_input) */
 
 /* W297 TEST loc_replay_tick: "rahmen:vk,len;..." (len in Bildern), aufsteigend sortiert erwartet.
  * W336 LOCTP: "rahmen:vk,len@P" wiederholt den Eintrag alle P Lockstep-Rahmen ab "rahmen" (Testpartner:
@@ -61,7 +60,7 @@ static struct { LONG at; int vk, len; } s_rt[LS_RT_MAX];
 static int s_rt_n, s_rt_cur;
 static struct { LONG next, period, at; int vk, len; } s_rp[LS_RP_MAX]; /* W375: at = Start (neue Mission) */
 static u32 s_ls_missions; /* W375: Missionswechsel im selben Prozess (Zaehler/Hash/Testtasten neu) */
-/* W709 TEST loc_replay_ticklen: gehaltene Testtasten mit Ende in Lockstep-Rahmen (das Spiel zeichnet bei Rollbacks/Stau mehr
+/* W709 TEST loc_replay_ticklen: gehaltene Testtasten mit Ende in Lockstep-Rahmen (das Spiel zeichnet bei Stau mehr
  * Bilder als Ticks - Laengen in Bildern machten die Folge je Lauf verschieden) */
 #define LS_TH_MAX 64
 static struct { int slot, vk; LONG until; } s_th[LS_TH_MAX];
@@ -420,14 +419,6 @@ static int nl_pct(const LONG *h, long long tot, int pct)
     return NL_H - 1;
 }
 
-unsigned loc_sync_hangs(void)
-{
-    unsigned n = 0;
-    int i;
-    for (i = 101; i < NL_H; i++) n += (unsigned)s_nl_hist[i];
-    return n;
-}
-
 static void nl_log(int waited_s)
 {
     static LONG win[NL_H];
@@ -464,12 +455,11 @@ static void nl_log(int waited_s)
 static loc_tickrate_t s_tr;
 static SRWLOCK s_tr_lk = SRWLOCK_INIT;
 
-/* W396: wirksame Eingabeverzoegerung fuer LOCSYNC "Wirk=" (Testpartner-Ergebnis): im Rollback die Verzoegerung
- * der F3-Zeile, im Lockstep der Vorlauf L (eigener Empfangsring, LOC_BOOT §69), sonst [0x306F04] wie bisher. */
+/* W396: wirksame Eingabeverzoegerung fuer LOCSYNC "Wirk=" (Testpartner-Ergebnis): im Lockstep der Vorlauf L (eigener
+ * Empfangsring, LOC_BOOT §69), sonst [0x306F04] wie bisher. */
 static u32 ls_eff_delay(u32 reg)
 {
-    int l = 0, d = loc_rb_eff_delay();
-    if (d > 0) return (u32)d;
+    int l = 0;
     if (loc_lsarb_hud(NULL, &l, NULL) && l > 0) return (u32)l;
     return reg;
 }
@@ -503,8 +493,8 @@ static void __cdecl ls_record(void)
     }
     n = InterlockedIncrement(&s_frames);
     nl_record(delay); /* W322 */
-    loc_rb_hitch_frame(stallf); /* W469 */
-    if (!loc_rb_resim()) { /* W382: Spieltakt fuer das Feedback-Paket (nur Ganzzahlen, kein x87 im Thunk) */
+    loc_ls_hitch_frame(stallf); /* W469 */
+    { /* W382: Spieltakt fuer das Feedback-Paket (nur Ganzzahlen, kein x87 im Thunk) */
         LARGE_INTEGER q, f;
         QueryPerformanceCounter(&q);
         QueryPerformanceFrequency(&f);
@@ -512,7 +502,7 @@ static void __cdecl ls_record(void)
         loc_tickrate_push(&s_tr, q.QuadPart, tick, f.QuadPart);
         ReleaseSRWLockExclusive(&s_tr_lk);
     }
-    if (!s_ext) s_hash = fnv_u32(fnv_u32(s_hash, acc), tick);
+    s_hash = fnv_u32(fnv_u32(s_hash, acc), tick);
     s_last_tick = tick;
     ls_rt_release(n, 0); /* W709: Ende in Rahmen (loc_replay_ticklen) */
     while (s_rt_cur < s_rt_n && s_rt[s_rt_cur].at <= n) { /* Testtasten am Lockstep-Rahmen */
@@ -550,31 +540,7 @@ static void __cdecl ls_record(void)
         s_desync_logged = 1;
         HLOG_W("LOCSYNC: DESYNC vom Spiel erkannt bei Rahmen %ld Tick %u", n, tick);
     }
-    if (!s_ext && g_cfg.loc_sync_every > 0 && n % g_cfg.loc_sync_every == 0) {
-        HLOG_I("LOCSYNC: Rahmen=%ld Tick=%u Hash=%016llX Stau=%u Stauframes=%u Stauepisoden=%u Verz=%u "
-               "Spieler=%u Maske=0x%X f=%u Wirk=%u",
-               n, tick, s_hash, stall, stallf, stalle, delay, npl, act, hooks_frame_count(), ls_eff_delay(delay));
-    }
-}
-
-void loc_sync_ext_on(int on) { s_ext = on; }
-
-/* W338: endgueltiger Akkumulator von Slot 'slot' (Slot-Reihenfolge, Spiel-Thread am Ruhepunkt). */
-void loc_sync_ext_frame(unsigned slot, unsigned acc, unsigned tick)
-{
-    u32 stall = 0, stallf = 0, stalle = 0, delay = 0, npl = 0, act = 0;
-    long n = (long)slot + 1;
-    if (!s_on || !s_ext) return;
-    s_hash = fnv_u32(fnv_u32(s_hash, acc), tick);
     if (g_cfg.loc_sync_every > 0 && n % g_cfg.loc_sync_every == 0) {
-        __try {
-            stall = *(const u32 *)(uintptr_t)LS_STALL;
-            stallf = *(const u32 *)(uintptr_t)LS_STALLF;
-            stalle = *(const u32 *)(uintptr_t)LS_STALLE;
-            delay = *(const u32 *)(uintptr_t)LS_DELAY;
-            npl = *(const u32 *)(uintptr_t)LS_NPL;
-            act = *(const u32 *)(uintptr_t)LS_ACTIVE;
-        } __except (EXCEPTION_EXECUTE_HANDLER) {}
         HLOG_I("LOCSYNC: Rahmen=%ld Tick=%u Hash=%016llX Stau=%u Stauframes=%u Stauepisoden=%u Verz=%u "
                "Spieler=%u Maske=0x%X f=%u Wirk=%u",
                n, tick, s_hash, stall, stallf, stalle, delay, npl, act, hooks_frame_count(), ls_eff_delay(delay));

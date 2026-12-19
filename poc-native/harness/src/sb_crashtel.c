@@ -560,20 +560,35 @@ int sbct_path(wchar_t *out, int cap, const char *dir, int utf8, const char *name
     return 1;
 }
 
-int sbct_write(const wchar_t *path, const sbct_rec *r)
+/* eine Zeile in eine Datei (CREATE_ALWAYS); 1 = vollstaendig geschrieben */
+static int ct_put(const wchar_t *path, const char *line, int n)
 {
-    char line[512];
     HANDLE f;
     DWORD w = 0;
-    int n;
-    if (!path || !path[0]) return 0;
-    n = sbct_format(line, (int)sizeof line, r);
-    if (n <= 0) return 0;
     f = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (f == INVALID_HANDLE_VALUE) return 0;
     WriteFile(f, line, (DWORD)n, &w, NULL); /* kein FlushFileBuffers: blockiert; der Systempuffer ueberlebt den Prozess */
     CloseHandle(f);
     return w == (DWORD)n;
+}
+
+/* W858: atomar - erst <path>.tmp vollstaendig schreiben, dann ueber den alten Datensatz umbenennen. Vorher konnte ein
+ * Abbruch zwischen CREATE_ALWAYS (Datei schon leer) und WriteFile (zweiter Absturz im Handler, Prozess von aussen
+ * beendet) eine leere Datei hinterlassen -> naechster Start: Datensatz unlesbar, Bericht "crash" ohne Felder. Klappt
+ * das Umbenennen nicht (Ziel gerade offen), wie bisher direkt schreiben. Keine Allokation. */
+int sbct_write(const wchar_t *path, const sbct_rec *r)
+{
+    char line[512];
+    wchar_t tmp[720];
+    int n;
+    if (!path || !path[0]) return 0;
+    n = sbct_format(line, (int)sizeof line, r);
+    if (n <= 0) return 0;
+    if (_snwprintf_s(tmp, 720, _TRUNCATE, L"%s.tmp", path) > 0 && ct_put(tmp, line, n)) {
+        if (MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING)) return 1;
+        DeleteFileW(tmp);
+    }
+    return ct_put(path, line, n);
 }
 
 int sbct_read(const wchar_t *path, sbct_rec *r)
@@ -583,7 +598,9 @@ int sbct_read(const wchar_t *path, sbct_rec *r)
     DWORD got = 0;
     memset(r, 0, sizeof *r);
     if (!path || !path[0]) return 0;
-    f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    /* W858: FILE_SHARE_DELETE, damit ein gleichzeitiges atomares Schreiben (Umbenennen) nicht scheitert */
+    f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL, NULL);
     if (f == INVALID_HANDLE_VALUE) return 0;
     if (!ReadFile(f, line, sizeof line - 1, &got, NULL)) got = 0;
     CloseHandle(f);
@@ -660,7 +677,14 @@ int sbct_launcher_note_ex(const char *dir_u8, int cls, unsigned long code, int g
 /* W757 REPORT-FLUSH: gemeinsamer Bauer der "crash"-Zeile (vorher nur loc_tun_netrep.c nr_report_crash) */
 int sbct_report_line(char *out, int cap, const sbct_rec *r, const char *ver, unsigned gpu, int comm, unsigned now)
 {
-    char v[20] = "", ct[768];
+    return sbct_report_line_nd(out, cap, r, ver, gpu, comm, now, SBCT_ND_NONE);
+}
+
+int sbct_report_line_nd(char *out, int cap, const sbct_rec *r, const char *ver, unsigned gpu, int comm, unsigned now,
+                        int nd)
+{
+    static const char *const k_nd[3] = {NULL, "mark", "bad"};
+    char v[20] = "", ct[768], ndf[24] = "";
     int o, n = 0;
     if (!out || cap <= 0) return -1;
     out[0] = 0;
@@ -669,9 +693,10 @@ int sbct_report_line(char *out, int cap, const sbct_rec *r, const char *ver, uns
     if (r && r->ver[0]) strcpy_s(v, sizeof v, r->ver);
     else sbct_clean_ver(ver, v, 17);
     if (r) n = sbct_json(ct, (int)sizeof ct, r, now);
+    else if (nd > 0 && nd < 3) _snprintf_s(ndf, sizeof ndf, _TRUNCATE, ",\"nd\":\"%s\"", k_nd[nd]); /* W858 */
     o = _snprintf_s(out, (size_t)cap, _TRUNCATE, "{\"t\":\"net_report\",\"r\":{\"v\":1,\"kind\":\"crash\"%s%s%s,\"ed\":\"%s\","
-                    "\"gpu\":%u%s}}", v[0] ? ",\"ver\":\"" : "", v, v[0] ? "\"" : "", comm ? "community" : "private",
-                    gpu & 0xFFFFu, n > 0 ? ct : "");
+                    "\"gpu\":%u%s%s}}", v[0] ? ",\"ver\":\"" : "", v, v[0] ? "\"" : "", comm ? "community" : "private",
+                    gpu & 0xFFFFu, n > 0 ? ct : "", ndf);
     if (o <= 0 || o >= cap || o >= SBCT_QLINE) { /* abgeschnitten: lieber nichts als ein kaputter Bericht */
         out[0] = 0;
         return -1;

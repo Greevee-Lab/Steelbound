@@ -151,14 +151,9 @@ void ausp_quad_gains(const float dir[3], float g[4])
     g[0] = g[1] = 0.7071f; /* nicht erreichbar */
 }
 
-float ausp_downmix_norm(int norm)
+void ausp_downmix51(const float *m, float *l, float *r)
 {
-    return norm ? 2.0f / (1.0f + 0.7071f + 0.5f + 0.7071f) : 1.0f;
-}
-
-void ausp_downmix51(const float *m, int norm, float *l, float *r)
-{
-    float k = ausp_downmix_norm(norm), c = norm ? 0.7071f : 0.707f; /* 0: bitgleich zur alten Faltung */
+    const float k = 2.0f / (1.0f + 0.7071f + 0.5f + 0.7071f), c = 0.7071f;
     *l = (m[0] + c * m[2] + 0.5f * m[3] + c * m[4]) * k;
     *r = (m[1] + c * m[2] + 0.5f * m[3] + c * m[5]) * k;
 }

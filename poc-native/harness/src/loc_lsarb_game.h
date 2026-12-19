@@ -1,9 +1,9 @@
 /* loc_lsarb_game.h - LOC-LOCKSTEP-ARBITER: Anbindung an das Spiel (loc_lsarb_game.c), nur LoC-Profil. */
 #pragma once
 
-/* Nach loc_rb_install (loc_boot.c): Thunk @0x1D0BF bei loc_ls_arbiter=1 oder loc_sync=1; 1 = aktiv */
+/* Nach loc_ls_install (loc_boot.c): Thunk @0x1D0BF bei loc_ls_arbiter=1 oder loc_sync=1; 1 = aktiv */
 int loc_lsarb_install(void);
-/* Ziel des Thunks; der Lockstep-Zweig von rbi_reg_thunk (loc_rollback.c) springt ebenfalls hierher */
+/* Ziel des Thunks; der Regelungs-Thunk der Lockstep-Haken (loc_lshook.c) springt ebenfalls hierher */
 void loc_lsarb_reg_entry(void);
 /* F3-Overlay: 1 = Lockstep-Mission laeuft (letzter Tick < 2 s), mode 1 = neuer Regler, lead = Vorlauf in Ticks,
  * tk = 1 wenn wir Taktgeber sind */
@@ -17,6 +17,9 @@ void loc_lsarb_counters(unsigned out[5]);
  * Platzes der knappste war (seine Rahmen kamen zuletzt), und Wartezeit auf alle Mitspieler zugleich (eigene Seite); self =
  * eigener Platz. Rueckgabe 1 = Lockstep-Mission laeuft (letzter Tick < 2 s). Nur Anzeige, keine Eingaben. */
 int loc_lsarb_blame(unsigned ms[10], unsigned *all_ms, unsigned *tot_ms, int *self); /* tot_ms = Wartezeit insgesamt */
+/* W859 SLOW-PC (#259), nur lesend: Lockstep-Tick, Stau-Bilder gesamt, Zusatzrahmen gesamt (alle Plaetze). 1 = Lockstep
+ * aktiv (wie loc_lsarb_blame: Beobachtung an, Stand juenger als 2 s), sonst 0. */
+int loc_lsarb_pace(unsigned *tick, unsigned *stallf, unsigned *xtra);
 /* W726: Plaetze mit Netz-Mitspieler (Bitmaske, 0 = unbekannt) - nur diese zaehlen fuer die Zuordnung (Bots spiegeln den
  * eigenen Ring und haben keine Verbindung). */
 void loc_lsarb_blame_peers(unsigned slot_mask);

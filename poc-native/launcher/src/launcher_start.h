@@ -55,6 +55,28 @@ int lst_fallback(const char *client, const char *logs, const char *crash, const 
 void lst_compat_token(const sb_ms_state *g, char *out, size_t cap, int *dxvk);
 /* Laeuft der Launcher unter Wine/Proton? (Hinweistexte nur dort) */
 int lst_under_wine(void);
+/* W857 (#253): Shader-Compiler-Probe des Prefix (nur unter Wine/Proton, sonst SB_CS_OK; einmal je Lauf). hr = HRESULT
+ * der Probe, wine_ver = "7.0" usw. Rueckgabe SB_CS_*. */
+int lst_shader_check(unsigned *hr, char *wine_ver, size_t cap);
+/* 1 = mit diesem Zustand endet das Spiel beim Schritt shader (fehlend, ohne Export, zu alt). */
+int lst_shader_blocks(int st);
+/* Selbsttest: Zustand vorgeben (st < 0 = echte Probe). */
+void lst_shader_sim(int st, unsigned hr, const char *wine_ver);
+/* W866 (#262): Wie laeuft der Launcher? Windows, Proton (Steam/umu/Steam-Laufzeit-Container), reines Wine oder Wine in
+ * einer Flatpak-Sandbox (Bottles, Wine von Flathub: FLATPAK_ID, /.flatpak-info oder die Exe liegt im
+ * Dokument-Portal /run/user/<uid>/doc/... bzw. /run/flatpak/doc/...). Steam Deck: ein Doppelklick im Desktop-Modus
+ * oeffnet die Exe mit so einer App; sie sieht nur diese eine Datei, nicht den Ordner daneben. */
+enum { LST_RT_WINDOWS = 0, LST_RT_PROTON, LST_RT_WINE, LST_RT_FLATPAK };
+int lst_runtime_kind(void);
+/* 1 = reines Wine oder Flatpak (Hinweis "als Nicht-Steam-Spiel in Steam starten" sinnvoll). */
+int lst_plain_wine(void);
+/* Rein: Pfad (UTF-8, '/' oder '\\') liegt im Flatpak-Dokument-Portal. */
+int lst_portal_path(const char *path);
+/* Rein: eingebauter englischer Text, wenn neben Steelbound.exe weder lang\en.lang noch sb_ldr.exe zu finden ist
+ * (Sprachdatei fehlt -> keine Uebersetzung moeglich). kind = LST_RT_*. Rueckgabe Laenge. */
+int lst_alone_text(int kind, char *out, size_t cap);
+/* Selbsttest (Laufzeit-Art, Portal-Pfade, Texte). */
+void lst_alone_selftest(int *pass, int *fail);
 
 /* Selbsttests: simulierte Abbrueche je Meilenstein, Abschuss, Haenger (Testprozess), Rueckfall beim naechsten Start. */
 void lst_selftest(int *pass, int *fail);

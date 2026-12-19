@@ -37,7 +37,6 @@
 #define INTRO_BG_TOP RGB(18, 21, 27)
 #define INTRO_BG_BOT RGB(8, 10, 13)
 
-int g_intro_force_reduced = -1;
 static HWND s_win;
 static HWND s_owner;
 static RECT s_orect;
@@ -458,7 +457,9 @@ void intro_pre_render(canvas_t *cv, int p_ms)
     GdiFlush();
 }
 
-/* Shot: Vorspann ueber einem Platzhalter fuer den Desktop (neutrales Schachbrett, "aus dem Nichts") */
+/* Shot: Vorspann ueber einem Platzhalter fuer den Desktop (neutrales Schachbrett, "aus dem Nichts");
+ * W954: g_intro_shot_black = 1 (nur Bildfolge ready_intro60 fuer Videos) -> schwarz statt Schachbrett */
+int g_intro_shot_black;
 int intro_pre_compose(canvas_t *ui, int p_ms)
 {
     canvas_t c;
@@ -469,7 +470,8 @@ int intro_pre_compose(canvas_t *ui, int p_ms)
     }
     for (y = 0; y < ui->h; y++) {
         for (x = 0; x < ui->w; x++) {
-            ui->px[(size_t)y * ui->w + x] = (((x >> 4) + (y >> 4)) & 1) ? 0x585C62u : 0x6A6E74u;
+            ui->px[(size_t)y * ui->w + x] = g_intro_shot_black ? 0u
+                                                               : (((x >> 4) + (y >> 4)) & 1) ? 0x585C62u : 0x6A6E74u;
         }
     }
     memset(&c, 0, sizeof c);

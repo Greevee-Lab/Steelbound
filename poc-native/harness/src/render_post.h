@@ -35,6 +35,13 @@ extern int g_post_capture;
 /* W559: 1 = mindestens ein Pass der Kette waere jetzt aktiv (gleiche Bedingungen wie sb_post_chain). */
 int sb_post_any_on(void);
 
+/* W882 REPLAY-KAMERA: Tiefenschaerfe der freien Replay-Kamera (render_dof.c). sb_dof_world: auf dem Weltziel (Kontext c,
+ * auch Deferred Context der Wiedergabe); sb_dof_poll: Auto-Fokus-Rueckleseung im Present (Immediate Context). */
+int sb_dof_on(void);
+void sb_dof_world(ID3D11DeviceContext *c, ID3D11RenderTargetView *rtv, ID3D11Resource *color, ID3D11Resource *depth);
+int sb_dof_af_pending(void);
+void sb_dof_poll(void);
+
 /* ---------- gemeinsamer Vollbild-Kopierpass ---------- */
 typedef struct {
     const char *vs_src, *ps_src; /* HLSL (vs_4_0/ps_4_0) */

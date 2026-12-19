@@ -9,7 +9,7 @@
  *
  * vsh_zadd_comp(swz, ext): Komponente (0..3) der Konstanten, die auf oPos.z addiert wird, oder -1 (nicht
  * unterstuetzt -> alter Pfad). zzzz (0xAA) wie bisher immer; xxxx/yyyy/wwww (0x00/0x55/0xFF) nur mit ext
- * (LoC-Profil und loc_fx_zadd), damit SB bitgleich bleibt. */
+ * (nur LoC-Profil), damit SB bitgleich bleibt. */
 #ifndef RENDER_VSH_ZADD_H
 #define RENDER_VSH_ZADD_H
 

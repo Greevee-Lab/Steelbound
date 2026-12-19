@@ -3,6 +3,7 @@
  * Stroeme (Spiel-TCP ueber Stellvertreter, Gastfilter je Rahmen) und Datagramme (Spiel-UDP, Doppel-Erkennung). */
 #include "loc_tun_int.h"
 #include <iphlpapi.h> /* W521: GetAdaptersAddresses (eigene globale IPv6-Adresse) */
+#include <math.h> /* W855: fmod (TEST blip) */
 #pragma comment(lib, "iphlpapi.lib")
 
 static void tl_natf_note(loctun *t, const struct sockaddr_in *to); /* W521 TEST */
@@ -212,8 +213,17 @@ static void tl_sendto_link(loctun *t, tlink *L, const struct sockaddr_in *to, co
 int tl_rsim_cut(loctun *t, int k)
 {
     double s;
-    if (k < 0 || t->rsim[k].cut_a < 0) return 0;
+    if (k < 0) return 0;
     s = (tl_now(t) - 1000.0) / 1000.0; /* t0 liegt 1 s vor dem Start */
+    if (t->rsim[k].blip_p > 0 && s >= t->rsim[k].blip_o) { /* W855 TEST: alle P s fuer D ms still (gleiche Werte auf allen
+                                                           * Wegen = Aussetzer der eigenen Leitung) */
+        double ph = fmod(s - t->rsim[k].blip_o, t->rsim[k].blip_p) * 1000.0;
+        if (ph < t->rsim[k].blip_d) {
+            if (ph < 30.0) t->rsim[k].nblip = (int)((s - t->rsim[k].blip_o) / t->rsim[k].blip_p) + 1;
+            return 1;
+        }
+    }
+    if (t->rsim[k].cut_a < 0) return 0;
     if (s >= t->rsim[k].cut_a && (t->rsim[k].cut_b < 0 || s < t->rsim[k].cut_b)) {
         if (!(t->rsim[k].cut_logged & 1)) {
             t->rsim[k].cut_logged |= 1;
@@ -245,6 +255,12 @@ void tl_rsim_setup(loctun *t)
         for (q = strtok_s(c, ",", &ctx2); q; q = strtok_s(NULL, ",", &ctx2)) {
             if (_stricmp(q, "nodirect") == 0) { /* W548 TEST "@PREFIX:nodirect": direkter Weg zu diesem Mitspieler tot, Relay geht */
                 t->rsim[k].nodirect = 1;
+            } else if (_strnicmp(q, "blip:", 5) == 0) { /* W855 TEST "blip:P:D[:O]" - ab O s alle P s fuer D ms still */
+                char *e1 = NULL, *e2 = NULL;
+                t->rsim[k].blip_p = strtod(q + 5, &e1);
+                if (e1 && *e1 == ':') t->rsim[k].blip_d = strtod(e1 + 1, &e2);
+                if (e2 && *e2 == ':') t->rsim[k].blip_o = atof(e2 + 1);
+                if (t->rsim[k].blip_p < 1.0 || t->rsim[k].blip_d <= 0) t->rsim[k].blip_p = 0;
             } else if (_strnicmp(q, "cut:", 4) == 0) {
                 const char *dash = strchr(q + 4, '-');
                 t->rsim[k].cut_a = atof(q + 4);
@@ -262,9 +278,10 @@ void tl_rsim_setup(loctun *t)
                 tl_logf(t, "LOCROUTE: TEST loc_route_sim %s ungueltig (%s)", t->rsim[k].name, err);
             }
         }
-        tl_logf(t, "LOCROUTE: TEST Weg %s: %s%s, Ausfall %.0f-%.0f s%s", t->rsim[k].name, spec[0] ? spec : "ohne Verzoegerung",
-                t->rsim[k].sim ? "" : (spec[0] ? " (aus)" : ""), t->rsim[k].cut_a, t->rsim[k].cut_b,
-                t->rsim[k].nodirect ? ", ohne direkten Weg" : "");
+        tl_logf(t, "LOCROUTE: TEST Weg %s: %s%s, Ausfall %.0f-%.0f s%s, Aussetzer alle %.0f s fuer %.0f ms ab %.0f s",
+                t->rsim[k].name, spec[0] ? spec : "ohne Verzoegerung", t->rsim[k].sim ? "" : (spec[0] ? " (aus)" : ""),
+                t->rsim[k].cut_a, t->rsim[k].cut_b, t->rsim[k].nodirect ? ", ohne direkten Weg" : "", t->rsim[k].blip_p,
+                t->rsim[k].blip_d, t->rsim[k].blip_o);
         t->nrsim++;
     }
 }
@@ -797,6 +814,53 @@ const char *tl_game_info(loctun *t, char *b, size_t cap)
     return b;
 }
 
+/* W869 ISSUE-251: Lobby-Zustaende G+0x15 des Startablaufs (LOC_BOOT §75.1, B aus W409-Laeufen mit loc_net_diag):
+ * Host bietet an/wartet (0x22/0x23), Beitritt (0x24), Beitritts-Abgleich (Host 0x2B/0x2C, Beitretender 0x2D; W869
+ * Zwei-Client-Lauf mit loc_net_diag), Host startet (0x32/0x33), Mitspieler 0x34 -> 0x2E/0x44 (Liste, connect an die
+ * hoeheren Plaetze) -> 0x30 (nimmt die niedrigeren an). In diesen Zustaenden legt das Spiel den Lauschsocket TCP 1000
+ * an bzw. braucht ihn gleich. */
+int loctun_start_state(int s)
+{
+    switch (s) {
+    case 0x22: case 0x23: case 0x24: case 0x2B: case 0x2C: case 0x2D: case 0x2E: case 0x30: case 0x32: case 0x33:
+    case 0x34: case 0x44: return 1;
+    default: return 0;
+    }
+}
+
+/* W869: Obergrenze des Haltens (ms ab OPEN) - reine Funktion fuer den Selbsttest. Ueber hold hinaus nur bis hold_start
+ * (hoechstens 10000), solange das eigene Spiel nachweislich noch startet: es lauscht nicht (lauscht es und lehnt trotzdem
+ * ab, ist es die Umgebung - warten hilft nicht), die Spielschleife lebt (pub_w zuletzt vor hoechstens
+ * LOCTUN_START_ALIVE_MS geschrieben) und der Lobby-Zustand gehoert zum Startablauf. Faellt ein Merkmal weg, gilt
+ * wieder hold (ist das schon vorbei, endet der Strom beim naechsten Versuch). hold = 0 bleibt altes Verhalten. */
+int loctun_open_hold_limit(int hold, int hold_start, int listening, long pub_w2, long pub_age_ms, const char **why)
+{
+    int st = (int)(pub_w2 & 0xFF);
+    const char *w = "";
+    if (hold_start > 10000) hold_start = 10000;
+    if (hold <= 0 || hold_start <= hold) w = "";
+    else if (listening) w = ", Start-Halten nein: Spiel lauscht";
+    else if (!(pub_w2 & 0x1000000) || pub_age_ms < 0 || pub_age_ms > LOCTUN_START_ALIVE_MS) w = ", Start-Halten nein: Spielschleife ohne Lebenszeichen";
+    else if (!loctun_start_state(st)) w = ", Start-Halten nein: Lobby-Zustand nicht im Startablauf";
+    else {
+        if (why) *why = "";
+        return hold_start;
+    }
+    if (why) *why = w;
+    return hold < 0 ? 0 : hold;
+}
+
+static int tl_open_hold_limit(loctun *t, tstream *st, const char **why)
+{
+    LONG pm = t->n->pub_ms;
+    long age = pm ? (long)(GetTickCount() - (DWORD)pm) : -1;
+    if (pm && age < 0 && age > -1000) age = 0; /* Schreiber minimal spaeter als unser GetTickCount (0 -> 1) */
+    /* TEST test_refuse_ms: das Spiel gilt in dieser Zeit als "lauscht nicht" (wie ein Spiel, das noch startet) */
+    int lis = t->n->tcp_listen != 0 &&
+              !(t->c.test_refuse_ms > 0 && tl_now(t) - st->t_open < (double)t->c.test_refuse_ms);
+    return loctun_open_hold_limit(t->c.open_hold_ms, t->c.open_hold_start_ms, lis, (long)t->n->pub_w[2], age, why);
+}
+
 /* W409: Das eigene Spiel nahm den Strom des Mitspielers nicht an (connect abgelehnt: lauscht nicht auf TCP 1000).
  * Das Original wiederholt einen abgelehnten connect (FUN_0004FD80: select meldet Ausnahme -> Socket zu,
  * FUN_000562C0 verbindet neu); beim Mitspieler steht die Verbindung zum Stellvertreter aber schon, ein S_FIN wuerde
@@ -808,13 +872,16 @@ void tl_stream_refused(loctun *t, tstream *st, int err)
     tlink *L = &t->links[st->link];
     double now = tl_now(t), age = now - st->t_open;
     char gi[64];
+    int lim;
+    const char *why = "";
     if (st->s != INVALID_SOCKET) {
         WSAEventSelect(st->s, NULL, 0);
         closesocket(st->s);
         st->s = INVALID_SOCKET;
     }
     st->connecting = 0;
-    if (st->peer && !st->tx_any && !st->fin_rx && !L->blocked && L->up && age + 200.0 <= (double)t->c.open_hold_ms) {
+    lim = tl_open_hold_limit(t, st, &why);
+    if (st->peer && !st->tx_any && !st->fin_rx && !L->blocked && L->up && age + 200.0 <= (double)lim) {
         st->held = 1;
         st->tries++;
         st->retry_at = now + 200.0;
@@ -824,13 +891,19 @@ void tl_stream_refused(loctun *t, tstream *st, int err)
                        "neuer Versuch bis %d ms",
                     st->id, L->cid, err, tl_game_info(t, gi, sizeof gi), t->c.open_hold_ms);
         }
+        if (age + 200.0 > (double)t->c.open_hold_ms && !(L->bad_logged & 32768)) {
+            L->bad_logged |= 32768; /* W869: einmal je Mitspieler, sobald das Halten ueber open_hold_ms hinaus geht */
+            tl_logf(t, "LOCTUN: Strom %u von c%u: eigenes Spiel startet noch (%s, Spielschleife aktiv) - Strom weiter "
+                       "gehalten, hoechstens bis %d ms",
+                    st->id, L->cid, tl_game_info(t, gi, sizeof gi), lim);
+        }
         return;
     }
     if (!(L->bad_logged & 4096)) {
         L->bad_logged |= 4096;
-        tl_logf(t, "LOCTUN: Strom %u von c%u: eigenes Spiel nahm TCP 1000 nicht an (Fehler %d, %d Versuche, %.0f ms, %s) - "
+        tl_logf(t, "LOCTUN: Strom %u von c%u: eigenes Spiel nahm TCP 1000 nicht an (Fehler %d, %d Versuche, %.0f ms, %s%s) - "
                    "Strom geschlossen (S_FIN)",
-                st->id, L->cid, err, st->tries + 1, age, tl_game_info(t, gi, sizeof gi));
+                st->id, L->cid, err, st->tries + 1, age, tl_game_info(t, gi, sizeof gi), why);
     }
     tl_stream_give_up(t, st);
 }
@@ -988,15 +1061,6 @@ void tl_deliver_dg(loctun *t, tlink *L, uint16_t src, uint16_t dst, const uint8_
     uint16_t hp = (dst >= 1000 && dst <= 1999) ? locnet_port_out(t->n, t->n->self_ip, dst) : dst;
     SOCKET s;
     if (L->blocked) return;
-    if (t->app_fn && t->app_gp && dst == t->app_gp && src == t->app_gp) { /* W338: R2-Kanal, nie an den Gast */
-        loctun_app_fn fn = t->app_fn;
-        if (!lguard_bucket_take(&L->b_app, tl_now(t), TUN_DG_RATE, 2.0 * TUN_DG_RATE)) {
-            InterlockedIncrement(&t->st.dg_drop);
-            return;
-        }
-        if (fn) fn(L->vip, d, len);
-        return;
-    }
     if (t->app2_fn && t->app2_gp && dst == t->app2_gp && src == t->app2_gp) { /* W420: Regelkanal, nie an den Gast */
         loctun_app_fn fn = t->app2_fn;
         if (!lguard_bucket_take(&L->b_app2, tl_now(t), 20.0, 40.0)) { /* 5/s erwartet */
@@ -1399,6 +1463,10 @@ static void tl_direct_set(loctun *t, tlink *L, const struct sockaddr_in *a)
     L->d4_pend_ok = 0;
     L->repunch_at = 0;
     if (L->punch_failed_once) L->late_direct = 1;
+    if (L->dblk) { /* W856: doch noch direkt - kein Hinweis mehr fuer diese Verbindung */
+        L->dblk = 0;
+        if (t->dblk_n > 0) t->dblk_n--;
+    }
     /* W339 (W335 I3): oeffentliche Adresse des Mitspielers nie ins Log (Logs gehen in Fehlerberichte);
      * Loopback/privat/link-local bleiben lesbar (Fehlersuche im LAN). Zeilenanfang unveraendert. W521: IPv6 nie. */
     tl_logf(t, "LOCTUN: direkter Weg zu c%u offen (%s:%u)%s%s", L->cid,
@@ -1458,6 +1526,10 @@ void tl_punch_tick(loctun *t, tlink *L, double now)
                 L->repunch_n++;
             } else {
                 L->repunch_at = 0;
+            }
+            if (!L->seen_any && !L->dblk) { /* W856: still gescheitert -> Launcher-Hinweis (Statusdatei direct=blocked) */
+                L->dblk = 1;
+                t->dblk_n++;
             }
             if (L->punch_phase != 3) {
                 tl_logf(t, "LOCTUN: direkter Weg zu c%u nach 15 s nicht offen (%s) - bleibt Relay, neuer Versuch in %.0f s",

@@ -41,6 +41,11 @@ static void pp_retro_apply(const sb_post_tgt_t *t) { sb_retro_apply(t->rtv, t->r
 static int pp_edge_on(void) { return g_cfg.edge_mode > 0 || sb_mv_on() || g_loc_wide; /* W326: LoC nativ 16:9 */ }
 static void pp_edge_apply(const sb_post_tgt_t *t) { sb_edge_apply(t->rtv); }
 
+/* W882 REPLAY-KAMERA: Auto-Fokus der Tiefenschaerfe (render_dof.c) - fertige Rueckleseungen der Bildmitte lesen (kein
+ * Bild-Pass; die Tiefenschaerfe selbst laeuft in der Wiedergabe auf dem Weltziel). */
+static int pp_dofaf_on(void) { return sb_dof_af_pending(); }
+static void pp_dofaf_apply(const sb_post_tgt_t *t) { (void)t; sb_dof_poll(); }
+
 typedef struct {
     const char *name;
     int (*on)(void);                       /* ausserhalb ctx_lock ausgewertet */
@@ -50,6 +55,7 @@ typedef struct {
 
 /* DIE Reihenfolge der Nachbearbeitung. Neuer Pass = eine Zeile hier (+ Modul mit on/apply). */
 static const sb_post_pass_t kPOST[] = {
+    { "dofaf",  pp_dofaf_on,  pp_dofaf_apply,  -1 }, /* W882: nur Rueckleseung, zeichnet nichts */
     { "shfx",   pp_shfx_on,   pp_shfx_apply,   GP_FXPOST },
     { "fxr",    pp_fxr_on,    pp_fxr_apply,    GP_HUD },
     { "panini", pp_panini_on, pp_panini_apply, -1 },

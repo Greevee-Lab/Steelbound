@@ -1,6 +1,7 @@
 #pragma once
-/* launcher_gui_insig.h - W554 INSIGNIA-EDITOR: Element-Ids des Abzeichen-Dialogs und Selbsttest-Zugriff
- * (launcher_gui_insig.c, launcher_gui_test_insig.c). */
+/* launcher_gui_insig.h - W554 INSIGNIA-EDITOR: Befehls-Ids des Abzeichen-Editors und Selbsttest-Zugriff. Seit W928 ist
+ * der Editor die Hangar-Seite "Insignia" (launcher_gui_hangar_insig.inc); die IDI_* sind dort die Befehle (Knoepfe,
+ * Tastenkuerzel-Tabelle). launcher_gui_insig.c, launcher_gui_test_insig.c. */
 #include "launcher_insig.h"
 
 #define IDI_NOTE 901
@@ -40,9 +41,8 @@
 
 HACCEL insig_acc_create(void); /* W575 AV-070: Tastenkuerzel des Abzeichen-Dialogs (statt GetKeyState) */
 
-enum { INS_T_PEN, INS_T_ERASE, INS_T_FILL, INS_T_PICK, INS_T_LINE, INS_T_RECT, INS_T_ELLI, INS_T_N };
+enum { INS_T_PEN, INS_T_ERASE, INS_T_FILL, INS_T_PICK, INS_T_LINE, INS_T_RECT, INS_T_ELLI, INS_T_N }; /* = IED_T_* */
 
-extern wchar_t g_ins_test_hdd[1024]; /* Selbsttest: HDD-Ordner statt <Datenordner>\loc\hdd_LOC */
 extern const char *g_ins_last_status; /* Selbsttest: letzte Meldung */
 int insig_decode_file(const wchar_t *path, int sharp, uint32_t **out, int *ow, int *oh);
 /* W560: wie insig_decode_file, aber laengere Seite hoechstens maxdim (Dialog: INSIG_IMPORT_WORK). */
@@ -54,9 +54,19 @@ int insig_export_path(const wchar_t *path, const insig_t *in);
 int insig_gui_save(void);
 HWND insig_test_open(HWND owner);
 void insig_test_close(void);
+void insig_test_reset(void); /* W936 */
 insig_t *insig_test_cur(void);
 int insig_test_import_on(void);
 void insig_test_cmd(int id);
 void insig_test_mouse(int tool, int x0, int y0, int x1, int y1, int col);
 int insig_test_slot(int s);
 int insig_test_dirty(void);
+/* W928: Hangar-Seite Insignia */
+int insig_test_saveas(int s);        /* "Save to another slot..." -> Platz s; Rueckgabe bearbeiteter Platz, -1 = nicht moeglich */
+int insig_test_state(int what, int arg); /* 0 Platz, 1 belegt, 2 beschaedigt, 3 Undo-Schritte, 4 Haken, 5 Dialog, 6 Pack-
+                                          * Eintraege, 7 Pack-Modus, 8 Seite, 9 Eintrag gewaehlt, 10 Beispielmodus */
+void insig_test_pk_slot(int i, int s);
+void insig_test_px(const char *name, const char *author, const char *desc);
+int insig_test_click(int id, int arg);
+int insig_test_dd(int id, int arg, int val); /* Auswahlliste oeffnen, Eintrag mit Wert val waehlen; 1 = ok */
+int insig_test_rescan(void);

@@ -42,6 +42,10 @@ typedef struct sim_vt {
     int shots_w[SW_COUNT], hits_w[SW_COUNT]; /* W691: je Waffe (Treffsicherheit unabhaengig von der Waffenwahl) */
     double dmg_dealt, dmg_taken;
     int mel_left, mel_swings, mel_hits; /* W805 Nahkampf (Spielmodell FUN_000B4410/FUN_000D61F0): verbleibende Schlag-Ticks, Schlaege, Treffer-Ticks */
+    /* W890 Manipulator (sim_world.ctc_grab, Spielmodell FUN_0008E800/FUN_0008EEE0): Betrieb, Arm (0 ein, 1 faehrt aus, 2 draussen) seit Tick,
+     * Greifer (Ticks seit dem Griff, 0 = bereit), Armwinkel (folgt dem Arm-Nick nach unten, 1 Grad je Tick); Griffe gesamt */
+    int mp_on, mp_arm, mp_arm_t, mp_grip, mp_grips;
+    double mp_ang;
 } sim_vt;
 
 typedef struct sim_proj {
@@ -98,6 +102,25 @@ typedef struct sim_world {
     int area_hits;               /* W800: Treffer in der Flaeche (Mindestschaden, nicht direkt getroffen) */
     double barrel_rate;          /* W801: Rohr-Nachfuehrung wie FUN_0008E2B0 (rad/Tick, Anteil 0,5 je Tick, Waffenwechsel -> Wechselstellung 0),
                                   * Geschosse fliegen mit dem Rohr, nicht mit der Loesung; liefert bot_own.shot_pitch (0 = aus, Rohr = Loesung) */
+    /* W890 CTC-Modell wie FUN_00017E00 (sim_ctc_setup, nur mit mode BOT_MODE_CTC): Container je Seite (Lage, Heimat, Traeger, liegt seit Tick), Bestand,
+     * Wertungen je Seite und Aufnahmen [Container][0 eigene Seite, 1 Gegner]. Aufnahme beim Beruehren (ctc_touch m, kleinster Platz zuerst), Wertung
+     * innerhalb 50 m einer Basis mit Besitzer = Seite des Traegers, solange der eigene Container nicht beim Gegner ist; Traeger tot -> faellt; liegt er
+     * 2400 Ticks, kehrt er heim. */
+    int ctc_on;
+    double ctc_x[2], ctc_z[2], ctc_hx[2], ctc_hz[2], ctc_touch;
+    int ctc_car[2], ctc_stock[2], ctc_caps[2], ctc_picks[2][2], ctc_drops[2];
+    int64_t ctc_since[2];
+    /* W890 BOT-CTC-GRAB: Aufnahme nur mit dem Manipulator (statt Beruehren): Handziel vor dem VT aus dem Armwinkel (grab_h0 - grab_hk x Winkel hoch,
+     * grab_f0 + grab_fk x Winkel voraus), Container grab_cy ueber dem Boden; Anzeige "greifbar" und Griff, wenn das Handziel <= 3 m am Container ist */
+    int ctc_grab;
+    double grab_h0, grab_hk, grab_f0, grab_fk, grab_cy;
+    /* W893 Conquest-Einnahme wie FUN_0002BB20 (sim_cq_setup): Fortschritt je Basis und Platz (+1/Tick im Radius, lebend; sonst 0), beide Seiten im
+     * Radius -> neutral und alle 0; eine Seite allein -> neutral bis 600, dann Besitzer; Wert aus der Kasse der bisherigen Kassen-Seite (base.holder)
+     * in die der Einnehmerseite (Kappung 0..999). Einnahmen je Seite, Tick der ersten Einnahme, Einnahmen je Basis und Seite. */
+    int cq_on;
+    int cq_prog[BOT_MAX_BASES][BOT_MAX_VT];
+    int cq_pts[2], cq_takes[2], cq_btakes[BOT_MAX_BASES][2];
+    int64_t cq_first[2];
 } sim_world;
 
 /* Karte: Tabellen und flaches Gelaende anlegen (danach Gelaende/Gebaeude anpassen, dann bot_mission_init) */
@@ -116,3 +139,5 @@ void sim_fill_world(const sim_world *w, int platz, bot_world *bw);
 double sim_ground(const sim_world *w, double x, double z);
 int sim_los(const sim_world *w, int a, int b);
 int sim_lock_cand(const sim_world *w, int p);
+void sim_ctc_setup(sim_world *w, double hx0, double hz0, double hx1, double hz1, int stock); /* W890: Heimat je Seite + je eine Basis (Besitzer = Seite) */
+void sim_cq_setup(sim_world *w, double zone_r, int pts); /* W893: Einnahmemodell fuer die angelegten Basen (Wert je Basis vorher in base.value, Kassen-Seite = Besitzer) */

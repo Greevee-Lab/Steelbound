@@ -79,6 +79,19 @@ static void w687_offscreen(const w687_place_t *s)
     pump();
 }
 
+/* W894 Nachtrag 1: dieselbe verborgene Lage im Arbeitsbereich fuer andere Faelle (gezeigtes Bild per GDI lesen).
+ * ui_test_cloak_off immer aufrufen, auch wenn ui_test_cloak_on 0 lieferte. */
+static w687_place_t s_ext_place;
+int ui_test_cloak_on(void)
+{
+    return w687_onscreen(&s_ext_place);
+}
+
+void ui_test_cloak_off(void)
+{
+    w687_offscreen(&s_ext_place);
+}
+
 /* Gezeigtes Bild der Seitenleiste (Client-Pixel r) aus der Fensterflaeche: Grund aus dem Hauptfenster (WS_CLIPCHILDREN),
  * darueber jedes sichtbare Kindfenster aus seiner eigenen Flaeche - per GDI gelesen, kein WM_PRINT (das wuerde frisch
  * zeichnen und den Fehler verdecken). */

@@ -94,8 +94,6 @@ static char g_rep_wpath[1024];         /* Replay mit Schreib-Handle (Kernel-Thre
 static CRITICAL_SECTION g_rep_cs;
 static volatile LONG g_rep_cs_init;
 
-int sb_ally_mission_on(void) { return g_on; }
-
 static int ally_check_site(const ally_site_t *s, char *why, size_t cap)
 {
     const uint8_t *c = (const uint8_t *)(uintptr_t)s->call;

@@ -232,3 +232,101 @@ const char *lru_free_name(int why)
     default: return "?";
     }
 }
+
+/* ------------------------------------------------------------------ W911 Lobby-Schluessel (SBMK) */
+int lmk_key_ok(const uint8_t key[LMK_KEY_LEN])
+{
+    int i, any = 0;
+    if (!key) return 0;
+    for (i = 0; i < LMK_KEY_LEN; i++) any |= key[i];
+    return any != 0;
+}
+
+int lmk_build(uint8_t *b, int cap, const uint8_t key[LMK_KEY_LEN])
+{
+    if (!b || cap < LMK_PKT_LEN || !lmk_key_ok(key)) return 0;
+    memset(b, 0, LMK_PKT_LEN);
+    memcpy(b, "SBMK", 4);
+    b[4] = 1;
+    memcpy(b + 8, key, LMK_KEY_LEN);
+    return LMK_PKT_LEN;
+}
+
+int lmk_parse(const uint8_t *b, int len, uint8_t key[LMK_KEY_LEN])
+{
+    if (!b || len != LMK_PKT_LEN || memcmp(b, "SBMK", 4) != 0 || b[4] != 1 || b[5] || b[6] || b[7]) return 0;
+    if (!lmk_key_ok(b + 8)) return 0;
+    if (key) memcpy(key, b + 8, LMK_KEY_LEN);
+    return 1;
+}
+
+int lmk_rx(lmk_t *t, uint32_t now, uint32_t ip, const uint8_t *b, int len)
+{
+    uint8_t k[LMK_KEY_LEN];
+    int i, slot = -1;
+    if (!t) return -1;
+    if (!ip || !lmk_parse(b, len, k)) {
+        t->rx_bad++;
+        return -1;
+    }
+    for (i = 0; i < LRU_MAXPEER; i++)
+        if (t->p[i].used && t->p[i].ip == ip) { slot = i; break; }
+    if (slot < 0)
+        for (i = 0; i < LRU_MAXPEER; i++)
+            if (!t->p[i].used || (u32)(now - t->p[i].last_ms) > LMK_FRESH_MS) { slot = i; break; }
+    if (slot < 0) {
+        t->rx_full++;
+        return -1;
+    }
+    t->p[slot].used = 1;
+    t->p[slot].ip = ip;
+    t->p[slot].last_ms = now;
+    memcpy(t->p[slot].key, k, LMK_KEY_LEN);
+    t->rx_ok++;
+    return 1;
+}
+
+void lmk_mission_host(lmk_mission *m, const uint8_t rnd[LMK_KEY_LEN])
+{
+    if (!m || !rnd) return;
+    memcpy(m->key, rnd, LMK_KEY_LEN);
+    if (!lmk_key_ok(m->key) || (m->prev_ok && memcmp(m->key, m->prev, LMK_KEY_LEN) == 0)) m->key[0] ^= 1u;
+    m->have = 1;
+}
+
+int lmk_mission_join(lmk_mission *m, const lmk_t *t, uint32_t now, uint32_t host_ip)
+{
+    int i;
+    if (!m || !t || m->have || !host_ip) return 0;
+    for (i = 0; i < LRU_MAXPEER; i++) {
+        const lmk_peer *P = &t->p[i];
+        if (!P->used || P->ip != host_ip || (u32)(now - P->last_ms) > LMK_FRESH_MS) continue;
+        if (m->prev_ok && memcmp(P->key, m->prev, LMK_KEY_LEN) == 0) return 0; /* noch der Schluessel der vorigen Mission */
+        memcpy(m->key, P->key, LMK_KEY_LEN);
+        m->have = 1;
+        return 1;
+    }
+    return 0;
+}
+
+void lmk_mission_end(lmk_mission *m, const lmk_t *t, uint32_t host_ip)
+{
+    int i;
+    if (!m) return;
+    if (m->have) {
+        memcpy(m->prev, m->key, LMK_KEY_LEN);
+        m->prev_ok = 1;
+        m->have = 0;
+        return;
+    }
+    /* W920 (Review KANN 1): in dieser Mission nichts uebernommen - den zuletzt gesehenen Schluessel der Host-Adresse als
+     * "vorig" merken, sonst rutscht ein verspaetetes SBMK dieser Mission in die naechste. Alter egal: ein noch aelterer
+     * Schluessel sperrt nur sich selbst. */
+    if (!t || !host_ip) return;
+    for (i = 0; i < LRU_MAXPEER; i++) {
+        if (!t->p[i].used || t->p[i].ip != host_ip) continue;
+        memcpy(m->prev, t->p[i].key, LMK_KEY_LEN);
+        m->prev_ok = 1;
+        return;
+    }
+}

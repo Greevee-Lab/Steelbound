@@ -14,6 +14,7 @@
 #include "loc_menuinfo.h"   /* W541 MENU-WIDGET */
 #include "loc_menuwidget.h" /* W541 */
 #include "loc_live_hle.h"   /* W557: Xbox-Live-Fluss (Live-Hauptmenue = Szene 5 wie CONNECTION TYPE) */
+#include "loc_netmenu.h"    /* W860: Zeilen von CONNECTION TYPE mit Netzweg-Filter */
 #include "notify.h"         /* W790: Aenderung der freien Kampagnenpiloten */
 #include "hlog.h"
 #include <stdio.h>
@@ -26,8 +27,7 @@ typedef uint32_t u32;
 #define LW_COLS 64
 #define LW_PING_OK 80   /* wie Lobby-Infopanel (W453) */
 #define LW_PING_MID 150
-#define LW_SIM_BG OVS_RGB_SIM_BG       /* Marken wie die Suchliste (W443), Werte aus overlay_style (W467) */
-#define LW_ARCADE_BG OVS_RGB_ARCADE_BG
+#define LW_ARCADE_BG OVS_RGB_ARCADE_BG /* Marke wie die Suchliste (W443/W870 ASSISTS), Wert aus overlay_style (W467) */
 
 /* Spielspeicher (LoC-XBE, W460-Abzuege p3/p4): Szene u16 [0x727988] (W344), Menue-Struktur der Szene 8 ab 0x6DC678:
  * +0x14 (0x6DC68C) Text-Id der ersten Zeile, [0x6DD2B0] Zahl der Menuezeilen (loc_lobbywidget.h lw_screen_from). */
@@ -93,12 +93,6 @@ static int sn_fetch(lw_entry *out, int cap, int *total)
 
 static const lw_source kSteelnet = { "steelnet", sn_watch, sn_fetch };
 
-void loc_lobbywidget_set_source(const lw_source *src)
-{
-    if (s_src && s_src != src && s_src->watch) s_src->watch(0);
-    s_src = src;
-}
-
 /* ------------------------------------------------------------------ W541: Taste (UI-Thread) */
 static volatile LONG s_ov_hidden;  /* 1 = per Taste ausgeblendet (gilt bis zum Ende bzw. bis zur naechsten Taste) */
 static volatile LONG s_ov_screen;  /* Spiel-Thread: eine Widget-Seite ist gerade aktiv */
@@ -148,15 +142,26 @@ static int lw_screen(int *scene, int *tid, int *nit, int *mode)
     }
     *mode = lw_mode_from(conn, cb);
     if (g_cfg.loc_lobby_widget_diag) { /* DIAG (W460/W557): Seitenwerte bei Aenderung, alle Szenen (nur Zahlen) */
-        static int p[6] = { -9, -9, -9, -9, -9, -9 };
-        int c[6] = { *scene, *tid, *nit, conn, cb, live };
+        static int p[7] = { -9, -9, -9, -9, -9, -9, -9 };
+        int c[7] = { *scene, *tid, *nit, conn, cb, live, -1 };
+        __try { /* W860: Text-Id der Cursorzeile (Menueobjekt [0x6DD3D4]: Zahl +0xC14, Cursor +0xC1C, Zeile 0x18 ab +0x10, Id +4) */
+            const uint8_t *m = (const uint8_t *)(uintptr_t)*(const uint32_t *)(uintptr_t)0x6DD3D4u;
+            if ((uintptr_t)m >= 0x10000u) {
+                int cur = *(const int8_t *)(m + 0xC1C), n = *(const int8_t *)(m + 0xC14);
+                if (cur >= 0 && cur < n) c[6] = *(const int16_t *)(m + 0x14 + cur * 0x18);
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            c[6] = -1;
+        }
         if (memcmp(c, p, sizeof c) != 0) {
             memcpy(p, c, sizeof c);
-            HLOG_I("LOCWIDGET diag: Szene %d Text-Id 0x%X Zeilen %d Verbindung %d Free %d Live %d -> Seite %d", c[0],
-                   (unsigned)c[1], c[2], c[3], c[4], c[5], lw_menu_screen_from(*scene, *tid, *nit, *mode, live));
+            HLOG_I("LOCWIDGET diag: Szene %d Text-Id 0x%X Zeilen %d Verbindung %d Free %d Live %d Cursor 0x%X -> Seite %d",
+                   c[0], (unsigned)c[1], c[2], c[3], c[4], c[5], (unsigned)c[6],
+                   lw_menu_screen_from_n(*scene, *tid, *nit, *mode, live, lnm_rows(loc_netmenu_mode())));
         }
     }
-    return lw_menu_screen_from(*scene, *tid, *nit, *mode, live); /* W541/W557: Seite je Modus */
+    /* W541/W557: Seite je Modus; W860: CONNECTION TYPE mit 2 Zeilen, wenn der Netzweg-Filter eine Zeile ausblendet */
+    return lw_menu_screen_from_n(*scene, *tid, *nit, *mode, live, lnm_rows(loc_netmenu_mode()));
 }
 
 /* ------------------------------------------------------------------ W790 CAMP-AVAILABLE (Spiel-Thread) */
@@ -224,7 +229,7 @@ int loc_lobbywidget_avail(lmi_info *out)
 /* ------------------------------------------------------------------ Spiel-Thread */
 void loc_lobbywidget_frame(unsigned f)
 {
-    static int s_watch = -1, s_log[4] = { -9, -9, -9, -9 };
+    static int s_watch = -1, s_log[4] = { -9, -9, -9, -9 }, s_net_log = -9;
     const lw_source *src = s_src ? s_src : &kSteelnet;
     lw_snap n;
     int scr, on, scene, tid, nit, mode;
@@ -241,11 +246,12 @@ void loc_lobbywidget_frame(unsigned f)
         static int s_mlog[6] = { -9, -9, -9, -9, -9, -9 };
         static lmi_info mi;
         int allowed = g_cfg.loc_lobby_widget && g_cfg.loc_menu_overview && !s_ov_hidden, want, ovst = LMI_OFF;
-        unsigned age = 0;
+        int net = lmw_net(); /* W947 (#273): Netzweg wie CONNECTION TYPE */
+        unsigned age = 0, cont = lw_screen_content_net(scr, net);
         loctun *t = s_src ? NULL : lw_tun();
         InterlockedExchange(&s_ov_screen, scr != 0);
-        want = allowed && scr != 0 && t != NULL;
-        if (t) loctun_menu_watch(t, want ? ((lw_screen_content(scr) & LW_C_MAP) ? 2 : 1) : 0); /* W557: Kampagne nur mit Karte */
+        want = allowed && cont != 0u && t != NULL; /* W947: Seite ohne Block des Netzwegs -> keine Uebersicht */
+        if (t) loctun_menu_watch(t, want ? ((cont & LW_C_MAP) ? 2 : 1) : 0); /* W557: Kampagne nur mit Karte */
         if (want) ovst = loctun_menu_get(t, &mi, &age);
         lmw_update(want && ovst == LMI_OK, scr, ovst == LMI_OK ? &mi : NULL, age);
         {
@@ -257,8 +263,13 @@ void loc_lobbywidget_frame(unsigned f)
                        ovst == LMI_OK ? mi.b[1].n : -1, ovst == LMI_OK ? mi.b[2].n : -1, cur[5], f);
             }
         }
-        /* bisherige Lobbyliste (W460): LAN-Quelle oder Dienst ohne menu_info; nur MAIN MENU/MatchMaking */
-        on = allowed && (scr == 1 || scr == 2) && (s_src != NULL || ovst == LMI_OLD);
+        /* bisherige Lobbyliste (W460): LAN-Quelle oder Dienst ohne menu_info; nur MAIN MENU/MatchMaking. Die Liste sind
+         * System-Link-Lobbys: W947 nur, wenn der Netzweg System Link zulaesst. */
+        on = allowed && (scr == 1 || scr == 2) && (lw_net_keep(net) & LW_C_SL) && (s_src != NULL || ovst == LMI_OLD);
+        if (net != s_net_log) { /* W947: Netzweg bei Aenderung (nur Zahl) */
+            HLOG_I("LOCWIDGET: Netzweg %d (0 alle, 1 Xbox Live, 2 System Link)", net);
+            s_net_log = net;
+        }
     }
     lw_avail_frame(mode, f); /* W790 CAMP-AVAILABLE: Kampagnenpiloten beim Hosten/Warten */
     if (on != s_watch) {
@@ -407,11 +418,11 @@ static int lw_render(const lw_snap *sn, float fy)
             const lw_entry *e = &sn->row[k];
             p = lw_add(it, &ni, 32, fy, LW_PAD + OVS_LP_INSET, LW_X_MODE - 4.0f, y0, y1, OVS_RGB_TEXT, 1, DT_LEFT | DT_END_ELLIPSIS);
             if (p) wcscpy_s(p->txt, LW_COLS, e->name);
-            if (e->mode == LAS_SIM || e->mode == LAS_ARCADE) {
+            if (las_tag(e->mode)) { /* W870: Marke nur bei Lobbys mit Hilfen, normale ohne */
                 p = lw_add(it, &ni, 32, fy, LW_X_MODE, LW_X_PL - 4.0f, y0 + 1.0f, y1 - 1.0f, OVS_RGB_TAG_TXT, 2, DT_CENTER);
                 if (p) {
-                    wcscpy_s(p->txt, LW_COLS, e->mode == LAS_ARCADE ? L"ARCADE" : L"SIM");
-                    p->bg = e->mode == LAS_ARCADE ? LW_ARCADE_BG : LW_SIM_BG;
+                    wcscpy_s(p->txt, LW_COLS, LAS_TAG_ASSISTS_W);
+                    p->bg = LW_ARCADE_BG;
                     p->bga = OVS_TAG_ALPHA;
                 }
             }

@@ -93,7 +93,18 @@ int lgb_get_mem(lgb_client_t *c, const char *url, int kind, size_t max, char **o
 /* ---------------- Katalog ---------------- */
 #define LGB_PERPAGE 10
 #define LGB_MAXFILES 16
-enum { LGB_SORT_UPDATED = 0, LGB_SORT_NEW, LGB_SORT_DOWNLOADS, LGB_SORT_NAME, LGB_SORT_N }; /* neutral, kein "Featured" */
+/* W892 Nachtrag 2: Art eines Eintrags (aus der Kategorie des Mod-Eintrags, nicht aus Mod/Categories) */
+enum { LGB_KIND_PACK = 0, LGB_KIND_CONTROLS, LGB_KIND_LOADOUT, LGB_KIND_COLORS /* W897 2c */, LGB_KIND_INSIG /* W928 */,
+       LGB_KIND_N };
+#define LGB_KIND_LOC_ONLY(k) ((k) == LGB_KIND_LOADOUT || (k) == LGB_KIND_COLORS || (k) == LGB_KIND_INSIG) /* nur Line of Contact */
+/* W894 MODS: Browse "All" - jede Art (lgb_list_kind ohne Filter); ALL_NOVT = alle ausser VT-Konfigurationen (SB) */
+#define LGB_KIND_ALL (-1)
+#define LGB_KIND_ALL_NOVT (-2)
+#define LGB_SCAN_PERPAGE 50 /* Hoechstwert der API (_nPerpage) */
+#define LGB_SCAN_PAGES 8    /* Katalog je Spielseite bis 400 Eintraege, darueber Hinweis (capped) */
+#define LGB_GAME_LOC 26692  /* Spielseite "Steel Battalion: Line of Contact" (Suche findet sie nicht) */
+/* neutral, kein "Featured"; W894 Nachtrag 2: + Most liked (Generic_MostLiked, live geprueft 14.12.) */
+enum { LGB_SORT_UPDATED = 0, LGB_SORT_NEW, LGB_SORT_DOWNLOADS, LGB_SORT_LIKES, LGB_SORT_NAME, LGB_SORT_N };
 const char *lgb_sort_api(int sort); /* Generic_LatestModified ... */
 
 typedef struct {
@@ -105,6 +116,8 @@ typedef struct {
     int cat_id;
     long long t_added, t_mod;
     char thumb[300]; /* images.gamebanana.com/... (_sFile220 bzw. _sFile100), "" = keins */
+    int kind;        /* LGB_KIND_* aus _aRootCategory/_aCategory (lgb_cat_kind) */
+    int likes, views; /* W894 Nachtrag 2: _nLikeCount / _nViewCount (fehlt = 0; Downloads stehen nicht im Katalog) */
 } lgb_mod_t;
 
 typedef struct {
@@ -112,6 +125,7 @@ typedef struct {
     int n;
     int total;    /* _nRecordCount */
     int complete; /* _bIsComplete */
+    int capped;   /* lgb_list_kind: Katalog groesser als LGB_SCAN_PAGES * LGB_SCAN_PERPAGE (Liste unvollstaendig) */
 } lgb_list_t;
 
 /* Datei eines Mods */
@@ -135,6 +149,7 @@ typedef struct {
     char license[256]; /* Text (HTML entfernt) */
     char name[128], submitter[64], version[32];
     long long t_added, t_mod;
+    int downloads, likes; /* W894 Nachtrag 2: _nDownloadCount / _nLikeCount der Profilseite (fehlt = 0) */
     char text[4096];    /* Beschreibung (Tags entfernt) */
     char credits[512];
     int nfiles;
@@ -142,6 +157,14 @@ typedef struct {
 } lgb_detail_t;
 
 int lgb_list(lgb_client_t *c, int game_id, int cat_id, const char *search, int sort, int page, lgb_list_t *out);
+/* W892 Nachtrag 2: Liste einer Art ohne Kategorie-ID. Der Katalog der Spielseite (Suche + Sortierung serverseitig) wird
+ * in Seiten zu 50 geholt (hoechstens LGB_SCAN_PAGES, 10-min-Cache), jeder Eintrag nach seiner Kategorie eingeordnet
+ * (lgb_cat_kind) und clientseitig in Seiten zu LGB_PERPAGE geteilt; total = Eintraege dieser Art. */
+int lgb_list_kind(lgb_client_t *c, int game_id, int kind, const char *search, int sort, int page, lgb_list_t *out);
+/* Kategoriename -> Art: "Controls" -> CONTROLS, "Loadouts"/"VT configurations"/"VT configs" -> LOADOUT,
+ * W897 2c: "Color Pattern(s)"/"VT color schemes"/"VT colors" -> COLORS, sonst PACK
+ * (Leerzeichen am Rand, gross/klein egal, nur ASCII) */
+int lgb_cat_kind(const char *name);
 int lgb_profile(lgb_client_t *c, int mod_id, lgb_detail_t *d);   /* ProfilePage (Detail + Dateien) */
 int lgb_files(lgb_client_t *c, int mod_id, lgb_detail_t *d);     /* DownloadPage (Update-Pruefung) */
 /* Auswertung ohne Netz (auch fuer die Tests) */
@@ -161,11 +184,13 @@ typedef struct {
     int state;     /* LGB_GS_* */
     int cached;    /* 1 = aus dem 24-h-Cache (keine Anfrage) */
     int err;       /* bei LGB_GS_ERR */
+    int builtin;   /* 1 = eingebaute ID (LoC: LGB_GAME_LOC), ohne Anfrage */
 } lgb_game_t;
 extern const char *const kLgbTitles[2]; /* 0 SB, 1 LoC */
 void lgb_norm_title(const char *in, char *out, size_t cap);
 int lgb_parse_game_search(const char *js, size_t n, const char *title, int *id, int *matches);
-/* game 0 = SB, 1 = LoC; cfg_id > 0 gewinnt immer; cache_path = Datei im Launcher-Datenordner (24 h) */
+/* game 0 = SB, 1 = LoC; cfg_id > 0 gewinnt immer; LoC sonst eingebaut LGB_GAME_LOC (state FOUND, builtin, ohne Netz);
+ * SB: Suche, cache_path = Datei im Launcher-Datenordner (24 h) */
 void lgb_resolve_game(lgb_client_t *c, int game, int cfg_id, const char *cache_path, time_t now, lgb_game_t *out);
 
 /* ---------------- Download + Pruefung ---------------- */
@@ -181,13 +206,32 @@ typedef struct {
     int max_ratio;        /* je Eintrag ab 1 MB */
 } lgb_limits_t;
 void lgb_limits_default(lgb_limits_t *l, long long max_bytes);
+/* W892: Austausch-Zip (eine .sbcontrols/.sbloadout.json + README/LICENSE) - Download und Eintraege eng begrenzt */
+#define LGB_SHARE_MAX_DL (4LL * 1024 * 1024)
+#define LGB_SHARE_MAX_ENTRIES 32
 /* Heruntergeladene Datei (Name auf GameBanana) -> genau ein .sbpack in work_dir (out_pack). .sbpack direkt,
  * .zip (stored/deflate) mit genau einem .sbpack oder einem Ordner mit manifest.json (wird als .sbpack gepackt).
  * detail: Name des betroffenen Eintrags. */
 int lgb_prepare(const char *dl_u8, const char *gb_name, const char *work_dir_u8, const lgb_limits_t *lim,
                 char *out_pack, size_t cap, char *detail, size_t dcap, volatile LONG *cancel);
 int lgb_entry_name_ok(const char *name);     /* 0 = unsicher (Zip-Slip, Geraet, ADS ...) */
+/* W892 SHARE: Austausch-Zip (Steuerung .sbcontrols / VT-Konfiguration .sbloadout.json) -> genau eine Datei mit Endung
+ * ext (hoechstens max_file Byte) als <work>/candidate<ext>; sonst nur README/LICENSE/.txt/.md im Archiv (werden nicht
+ * entpackt), alles andere LGB_E_DENY. Nur .zip. Danach prueft der Aufrufer den Inhalt mit dem Parser des Datei-Imports. */
+int lgb_prepare_file(const char *dl_u8, const char *ext, long long max_file, const char *work_dir_u8,
+                     const lgb_limits_t *lim, char *out, size_t cap, char *detail, size_t dcap, volatile LONG *cancel);
 int lgb_outer_suffix_ok(const char *name);   /* erlaubte Endungen im aeusseren Archiv */
+/* W928 Nachtrag 1: Eintragsname (vom Pack-Autor) sicher fuer Statuszeilen - Steuer-/Bidi-/Nullbreite-Zeichen und
+ * ungueltiges UTF-8 -> '?', an Zeichengrenze auf hoechstens LGB_DETAIL_MAX Bytes gekuerzt. Alle detail-Ausgaben der
+ * Zip-Leser laufen hierueber. d darf NULL sein. */
+#define LGB_DETAIL_MAX 120
+void lgb_safe_detail(char *d, size_t cap, const char *s);
+/* W928 Teil 2: kleines Zip (Insignien-Pack) ganz in den Speicher, Regeln wie lgb_prepare_file (nur .zip, sichere Namen,
+ * keine Links, nicht verschluesselt, stored/deflate, Anzahl/Summe nach lim, je Eintrag <= max_entry). cb je Datei
+ * (Ordner/Systemreste uebersprungen); Rueckgabe != LGB_OK bricht ab und wird durchgereicht, detail = Eintragsname. */
+typedef int (*lgb_zip_cb)(void *ctx, const char *name, const unsigned char *data, size_t n);
+int lgb_zip_each(const char *zip_u8, const lgb_limits_t *lim, long long max_entry, lgb_zip_cb cb, void *ctx, char *detail,
+                 size_t dcap);
 
 /* ---------------- Herkunft + Updates ---------------- */
 typedef struct {
@@ -201,7 +245,8 @@ typedef struct {
 void lgb_origin_path(const char *pack_path_u8, char *out, size_t cap); /* <pack>.gamebanana.json */
 int lgb_origin_write(const char *pack_path_u8, const lgb_origin_t *o);
 int lgb_origin_read(const char *pack_path_u8, lgb_origin_t *o);       /* 1 = vorhanden */
-/* Neuere Datei auf GameBanana als die installierte? Index oder -1 (trashed/withheld/ungescannt zaehlen nicht). */
+/* Neuere Datei auf GameBanana als die installierte? Index oder -1 (trashed/withheld/ungescannt zaehlen nicht).
+ * W895: file_id 0 (mitgelieferter Mod, Datei-ID unbekannt) -> neueste Datei mit anderer MD5 als o->md5 (sonst -1). */
 int lgb_update_file(const lgb_origin_t *o, const lgb_detail_t *d);
 int lgb_ver_cmp(const char *a, const char *b); /* <0, 0, >0 (SemVer-artig, Zahlen je Teil) */
 enum { LGB_INST_NEW = 0, LGB_INST_UPGRADE, LGB_INST_DOWNGRADE, LGB_INST_SAME, LGB_INST_REINSTALL };

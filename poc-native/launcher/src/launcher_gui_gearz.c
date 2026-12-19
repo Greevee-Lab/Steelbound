@@ -312,7 +312,7 @@ static LRESULT CALLBACK gz_proc(HWND hd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX:
     case WM_CTLCOLORSTATIC:
-        return ctlcolor((HDC)wp, (HWND)lp, msg == WM_CTLCOLORSTATIC);
+        return ctlcolor((HDC)wp, (HWND)lp);
     case WM_ERASEBKGND:
         return 1;
     case WM_PAINT: {
@@ -324,10 +324,7 @@ static LRESULT CALLBACK gz_proc(HWND hd, UINT msg, WPARAM wp, LPARAM lp)
         mem = CreateCompatibleDC(dc);
         bm = CreateCompatibleBitmap(dc, r.right, r.bottom);
         old = (HBITMAP)SelectObject(mem, bm);
-        if (!g_br_dialog) {
-            g_br_dialog = CreateSolidBrush(C_DIALOG);
-        }
-        FillRect(mem, &r, g_br_dialog);
+        FillRect(mem, &r, dialog_brush());
         gz_paint(mem);
         BitBlt(dc, 0, 0, r.right, r.bottom, mem, 0, 0, SRCCOPY);
         SelectObject(mem, old);

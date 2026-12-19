@@ -72,7 +72,7 @@ int motion_enabled(void)
     if (g_motion_force >= 0) {
         return g_motion_force;
     }
-    if (g_o.shot != 0 || g_in_gui_selftest || !g_motion_on || !g_hwnd || intro_reduced_motion()) {
+    if (gui_offscreen() || !g_motion_on || !g_hwnd || intro_reduced_motion()) {
         return 0;
     }
     return IsWindowVisible(g_hwnd) && !IsIconic(g_hwnd) && !intro_active();
@@ -182,8 +182,11 @@ int motion_nav_group(int id)
     if (id >= ID_NAVSUB_DISP0 && id < ID_NAVSUB_DISP0 + DISP_NTAB) {
         return NG_DISP;
     }
-    if (id >= ID_NAVSUB_PK0 && id < ID_NAVSUB_PK0 + PK_NTAB) {
-        return NG_PK;
+    if (id >= ID_NAVSUB_MOD0 && id < ID_NAVSUB_MOD0 + MOD_NTAB) {
+        return NG_MOD;
+    }
+    if (id >= ID_NAVSUB_CTL0 && id < ID_NAVSUB_CTL0 + CTL_NTAB) { /* W882 */
+        return NG_CTL;
     }
     return -1;
 }
@@ -197,7 +200,7 @@ int motion_nav_group(int id)
  * echte neue Seite frei (Seite/Bereich senkrecht von oben, Spiel waagrecht in Richtung des gewaehlten Reiters).
  * Kein Fensterbild noetig (GDI-Lesen aus dem Fenster liefert unter DWM nicht zuverlaessig den aktuellen Stand). */
 typedef struct {
-    int game, area, page, gfx, disp, pk, mp;
+    int game, area, page, gfx, disp, pk, mp, ctl; /* W882: + ctl */
 } mstate_t;
 
 static HWND s_win;
@@ -222,7 +225,8 @@ static void state_now(mstate_t *s)
     s->page = g_page;
     s->gfx = g_page == P_GFX ? g_gfx_tab : -1;
     s->disp = g_page == P_DISPLAY ? g_disp_tab : -1;
-    s->pk = g_page == P_PACKS ? g_pk_tab : -1;
+    s->pk = g_page == P_MODS ? g_mod_tab : -1; /* W894: Unterpunkte von Mods (vorher Packs) */
+    s->ctl = g_page == P_CTRL ? g_ctl_tab : -1;
     s->mp = g_game == LGAME_LOC && g_page == P_LNET ? mp_sub_cur() : -1;
 }
 
@@ -423,9 +427,11 @@ static int click_kind(int id)
         return MW_NONE; /* Spiel-Leiste ist dort verborgen */
     }
     if (g >= 0) {
-        int i = id - (g == NG_GFX ? ID_NAVSUB_GFX0 : g == NG_DISP ? ID_NAVSUB_DISP0 : g == NG_PK ? ID_NAVSUB_PK0 : 0);
+        int i = id - (g == NG_GFX ? ID_NAVSUB_GFX0 : g == NG_DISP ? ID_NAVSUB_DISP0 : g == NG_MOD ? ID_NAVSUB_MOD0
+                      : g == NG_CTL ? ID_NAVSUB_CTL0 : 0);
         int cur = g == NG_GFX ? (g_page == P_GFX ? g_gfx_tab : -1) : g == NG_DISP ? (g_page == P_DISPLAY ? g_disp_tab : -1)
-                  : g == NG_PK ? (g_page == P_PACKS ? g_pk_tab : -1) : (g_page == P_LNET ? mp_sub_cur() : -1);
+                  : g == NG_MOD ? (g_page == P_MODS ? g_mod_tab : -1) : g == NG_CTL ? (g_page == P_CTRL ? g_ctl_tab : -1)
+                  : (g_page == P_LNET ? mp_sub_cur() : -1);
         if (g == NG_MP) {
             i = id == ID_NAVSUB_ACC ? MPS_ACC : id == ID_NAVSUB_NET ? MPS_NET : id == ID_NAVSUB_LOBBY ? MPS_LOBBY : MPS_MATCH;
         }
@@ -434,9 +440,10 @@ static int click_kind(int id)
     if (id >= ID_NAV0 && id < ID_NAV0 + P_N) {
         int p = id - ID_NAV0;
         int cur0 = (p == P_GFX && g_page == P_GFX && g_gfx_tab == 0) || (p == P_DISPLAY && g_page == P_DISPLAY && g_disp_tab == 0) ||
-                   (p == P_PACKS && g_page == P_PACKS && g_pk_tab == 0) ||
+                   (p == P_MODS && g_page == P_MODS && g_mod_tab == 0) ||
+                   (p == P_CTRL && g_page == P_CTRL && g_ctl_tab == 0) ||
                    (p == P_LNET && g_game == LGAME_LOC && g_page == P_LNET && mp_sub_cur() == MPS_MATCH);
-        if (p == P_GFX || p == P_DISPLAY || p == P_PACKS || (p == P_LNET && g_game == LGAME_LOC)) {
+        if (p == P_GFX || p == P_DISPLAY || p == P_MODS || p == P_CTRL || (p == P_LNET && g_game == LGAME_LOC)) {
             return cur0 ? MW_NONE : MW_PAGE; /* Elternpunkt = erster Unterpunkt */
         }
         return p == g_page ? MW_NONE : MW_PAGE;

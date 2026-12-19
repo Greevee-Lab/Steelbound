@@ -1,4 +1,4 @@
-/* loc_lsarb_cases.c - LOC-LOCKSTEP-ARBITER: Selbsttest des Pufferreglers (src/loc_lsarb.c), Teil von loc_rbi_selftest.
+/* loc_lsarb_cases.c - LOC-LOCKSTEP-ARBITER: Selbsttest des Pufferreglers (src/loc_lsarb.c), Teil von loc_lsarb_selftest (W887; vorher loc_rbi_selftest).
  *
  * Synthetisch, ohne Spieldaten. Ein Lockstep-Modell nach FUN_0001D4C0/FUN_0001D010 (Durchgang alle 50 ms in fester
  * Phase, Ringe je Spieler, eigener Ring fuellt sich beim Senden, Stau = Durchgang ohne Entnahme, Zusatzrahmen/Rahmen-weg
@@ -10,6 +10,7 @@
 #include "loc_lsarb.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef uint32_t u32;
@@ -28,6 +29,7 @@ static int s_fail, s_ok;
 
 /* ---- Modell ---- */
 #define MQ 512
+#define MLOG 14000 /* W868: Tick-Protokoll bis 11 min (vorher 6000 = 5 min) */
 typedef struct { u32 flags, set; int arr; } mfr; /* arr = Ankunftszeit (ms) */
 typedef struct {
     int newarb;            /* 1 = neuer Regler, 0 = Original */
@@ -41,13 +43,19 @@ typedef struct {
     long long lsum;
     u32 ln, kicked;
     u32 stall_seen;        /* W707: Stau-Stand beim letzten Regler-Aufruf (Absacken des Vorlaufs nach Stau) */
-    u32 log_set[6000];     /* Tick -> Satz, mit dem der Tick gerechnet wurde */
-    uint8_t log_x[6000];   /* Tick -> Zusatzrahmen angewandt */
+    lsarb_bu bu;           /* W868: Pufferwechsel wie im Spiel (Vorlauf 10 Ticks stabil) */
+    u32 log_set[MLOG];     /* Tick -> Satz, mit dem der Tick gerechnet wurde */
+    uint8_t log_x[MLOG];   /* Tick -> Zusatzrahmen angewandt */
 } mcl;
 
-typedef struct { int owd, jit, spike_t0, spike_t1, spike_ms, phase_b, rtt_meas, pb, per, per_len, per_ms, loss_pm; } mlink;
+typedef struct { int owd, jit, spike_t0, spike_t1, spike_ms, phase_b, rtt_meas, pb, per, per_len, per_ms, loss_pm;
+                 int bl_t0, bl_lo, bl_hi, bl_len; } mlink;
+/* W868: Aussetzer der Leitung (beide Richtungen still): ab bl_t0 ms alle bl_lo..bl_hi ms (Zufall, eigener Generator)
+ * bl_len ms lang; was in dieser Zeit ankaeme oder gesendet wird, kommt erst nach dem Aussetzer an (TCP-Wiederholung) */
 /* pb = Takt B (ms, 0 = 50); W577: per/per_len/per_ms = alle per ms eine kurze Spitze (per_len ms lang +per_ms) */
 static int s_m_calm; /* W577: Modell mit loc_ls_calm=1 (add_eps 2 in 600 Ticks) */
+static int s_m_trace; /* W868: Entscheidungsspur Taktgeber (Diagnose) */
+static const char *s_m_opts; /* W868: loc_ls_opts im Modell (NULL = keine) */
 static int s_m_pb;   /* W707: Modell mit gemerkter gescheiterter Absenkung (pb_win 600) */
 static int s_m_sag;  /* W707: der Regler liest den eigenen Vorlauf im ersten Tick nach einem Stau eins zu niedrig (Spiel:
                       * der eigene Satz des gestauten Ticks ist schon entnommen; Lauf T250 LOCLSTRACE "L=3 sd=1") */
@@ -62,6 +70,24 @@ static int mrnd(int n)
 }
 
 static int s_last_arr[2];
+#define MBL 64
+static int s_bl0[MBL], s_bl1[MBL], s_bln; /* W868: Aussetzer-Plan (ms) */
+static void m_blip_plan(const mlink *k, int ms)
+{
+    u32 r = 0x13579BDFu;
+    int t = k->bl_t0;
+    s_bln = 0;
+    if (k->bl_len <= 0 || k->bl_lo <= 0) return;
+    while (t < ms && s_bln < MBL) {
+        s_bl0[s_bln] = t;
+        s_bl1[s_bln] = t + k->bl_len;
+        s_bln++;
+        r ^= r << 13;
+        r ^= r >> 17;
+        r ^= r << 5;
+        t += k->bl_lo + (k->bl_hi > k->bl_lo ? (int)(r % (u32)(k->bl_hi - k->bl_lo + 1)) : 0);
+    }
+}
 static void m_send(mcl *C, int me, mcl *O, const mlink *k, int now, u32 flags)
 {
     mfr f;
@@ -74,6 +100,13 @@ static void m_send(mcl *C, int me, mcl *O, const mlink *k, int now, u32 flags)
     if (now >= k->spike_t0 && now < k->spike_t1) a += k->spike_ms;
     if (k->per > 0 && (now % k->per) < k->per_len) a += k->per_ms;
     if (k->loss_pm > 0 && mrnd(1000) < k->loss_pm) a += 2 * k->owd + 20; /* W577: Verlust -> Wiederholung nach ~RTT */
+    {   /* W868: Aussetzer - gesendet oder ankommend waehrend der Stille -> nach dem Ende (+ einfache Laufzeit) */
+        int b;
+        for (b = 0; b < s_bln; b++) {
+            if (now >= s_bl0[b] && now < s_bl1[b] && a < s_bl1[b] + k->owd) a = s_bl1[b] + k->owd;
+            if (a >= s_bl0[b] && a < s_bl1[b]) a = s_bl1[b];
+        }
+    }
     if (a < s_last_arr[me]) a = s_last_arr[me]; /* TCP: Reihenfolge bleibt */
     s_last_arr[me] = a;
     f.arr = a;
@@ -126,7 +159,7 @@ static void m_pass(mcl *C, int me, mcl *O, const mlink *k, int now)
     }
     extra = (C->drop_pending & 2u) ? 1 : 0;
     C->drop_pending = 0;
-    if (C->tick < 6000u) {
+    if (C->tick < (u32)MLOG) {
         C->log_set[C->tick] = set;
         C->log_x[C->tick] = (uint8_t)extra;
     }
@@ -135,12 +168,16 @@ static void m_pass(mcl *C, int me, mcl *O, const mlink *k, int now)
     in.stall_total = C->stall;
     if (s_m_sag && C->stall != C->stall_seen && in.q[me] > 1) in.q[me]--; /* W707 */
     C->stall_seen = C->stall;
+    lsarb_bu_step(&C->bu, in.q[me]); /* W868 */
     /* Rahmenbau (FUN_0001D010) */
     for (i = 0; i <= extra; i++) {
         u32 fl = 0;
         if (C->newarb) {
             if ((in.tick % 20u) == 0) lsarb_need_update(&C->st, &C->cfg, k->rtt_meas);
             lsarb_tk_step(&C->cfg, &C->st, &C->ov, &in, &o);
+            if (s_m_trace && me == 0 && o.tk_pass && C->st.last_dec)
+                printf("    T t=%6d tick=%5u dec=%d L=%d r=%d sd=%u floor=%d hold=%d pb=%d/%u eps=%u\n", now, in.tick, C->st.last_dec, o.lead, o.r,
+                       C->st.last_sd, C->st.need, C->st.hold, C->st.pb_block, C->st.pb_until, C->st.ep_n);
         } else {
             lsarb_orig_step(&C->ov, &in, &o);
         }
@@ -154,7 +191,7 @@ static void m_pass(mcl *C, int me, mcl *O, const mlink *k, int now)
     }
 }
 
-typedef struct { double la, lb; u32 sa, sb, kicked, ticks, same, xa, drops, adds, pbf, lchg, fast, addst; } mres; /* W707: + Entscheidungen */
+typedef struct { double la, lb; u32 sa, sb, kicked, ticks, same, xa, drops, adds, pbf, lchg, fast, addst, bup, bdn, calm, rel; } mres; /* W707: + Entscheidungen */
 
 static void m_run(const mlink *k, int new_a, int new_b, int ms, mres *r)
 {
@@ -164,6 +201,7 @@ static void m_run(const mlink *k, int new_a, int new_b, int ms, mres *r)
     memset(&B, 0, sizeof B);
     s_mr = 0x2468ACE1u;
     s_last_arr[0] = s_last_arr[1] = 0;
+    m_blip_plan(k, ms); /* W868 */
     A.newarb = new_a;
     B.newarb = new_b;
     lsarb_cfg_default(&A.cfg);
@@ -175,6 +213,10 @@ static void m_run(const mlink *k, int new_a, int new_b, int ms, mres *r)
         A.cfg.ep_span = B.cfg.ep_span = 40;
     }
     if (s_m_pb) A.cfg.pb_win = B.cfg.pb_win = 600; /* W707 */
+    if (s_m_opts) { /* W868: zusaetzliche Reglerwerte (wie loc_ls_opts) */
+        lsarb_cfg_parse(&A.cfg, s_m_opts);
+        lsarb_cfg_parse(&B.cfg, s_m_opts);
+    }
     lsarb_reset(&A.st, &A.cfg);
     lsarb_reset(&B.st, &B.cfg);
     delay0 = (k->owd < 100 ? 100 : k->owd) / 50; /* clamp(Ping = RTT/2, 100, 5000)/50 */
@@ -201,8 +243,12 @@ static void m_run(const mlink *k, int new_a, int new_b, int ms, mres *r)
     r->fast = A.st.n_fast;
     r->addst = A.st.n_add;
     r->lchg = r->drops + r->adds;
+    r->bup = A.bu.up; /* W868 */
+    r->bdn = A.bu.dn;
+    r->calm = A.st.n_calm;
+    r->rel = A.st.n_fast_held;
     r->same = 1;
-    for (i = 0; i < (int)r->ticks && i < 6000; i++) {
+    for (i = 0; i < (int)r->ticks && i < MLOG; i++) {
         if (A.log_set[i] != B.log_set[i] || A.log_x[i] != B.log_x[i]) { r->same = 0; break; }
         r->xa += A.log_x[i];
     }
@@ -582,6 +628,90 @@ static void scen(const char *name, const mlink *k, int ms, double lmax_new, doub
     LCHECK(rn.ticks + 60u >= (ro.kicked ? 0u : ro.ticks) * 98u / 100u, "%s: neu zu langsam (%u Ticks vs. %u)", name, rn.ticks, ro.ticks);
 }
 
+/* W868 LOC-LOCKSTEP-PUFFER: Spielregler (loc_ls_calm=1 inkl. W707-Merken, Absacken nach Stau) auf Leitungen 20/80/200/300 ms
+ * ohne und mit Jitter bzw. Aussetzern (1,5 s alle 30-50 s, wie W855), je 10 min. Vorher = Spielwerte bis W855, nachher =
+ * mit den W868-Werten (opts). */
+typedef struct { const char *name; int owd, jit, lpm, bl; } w868p;
+static const w868p W868P[] = {
+    {"20 ms", 10, 2, 0, 0},          {"80 ms", 40, 5, 0, 0},          {"80 ms J15", 40, 15, 0, 0},
+    {"200 ms J20", 100, 20, 0, 0},   {"300 ms J30", 150, 30, 0, 0},   {"300 ms J30 V5", 150, 30, 5, 0},
+    {"20 ms Auss.", 10, 2, 0, 1},   {"80 ms Auss.", 40, 5, 0, 1},    {"200 ms J20 Auss.", 100, 20, 0, 1},
+    {"300 ms J30 Auss.", 150, 30, 0, 1}, {"300 ms J30 V5 Auss.", 150, 30, 5, 1},
+    {"80 ms V5", 40, 5, 5, 0},       {"200 ms J20 V5", 100, 20, 5, 0}, {"200 ms J20 V5 Auss.", 100, 20, 5, 1},
+};
+static void w868_run(const w868p *p, const char *opts, int peer_new, mres *r)
+{
+    mlink k;
+    memset(&k, 0, sizeof k);
+    k.owd = p->owd; k.jit = p->jit; k.phase_b = 23; k.rtt_meas = 2 * p->owd + 2 * p->jit; k.loss_pm = p->lpm;
+    if (p->bl) { k.bl_t0 = 20000; k.bl_lo = 30000; k.bl_hi = 50000; k.bl_len = 1500; }
+    s_m_calm = s_m_pb = s_m_sag = 1;
+    s_m_opts = opts;
+    m_run(&k, 1, peer_new, 600000, r);
+    s_m_calm = s_m_pb = s_m_sag = 0;
+    s_m_opts = NULL;
+}
+static void w868_cases(void)
+{
+    int i;
+    {   /* Einheit: Standard aus, lesbar; Taktgeber mit L = Untergrenze + 2 und viel Reserve baut nicht schnell ab (Sperrzeit) */
+        lsarb_cfg c;
+        lsarb_st st;
+        lsarb_ovars ov;
+        u32 tk;
+        int f, fast0 = 0, fast1 = 0;
+        lsarb_cfg_default(&c);
+        LCHECK(c.fast_ovh == 0, "W868: fast_ovh Standard %d statt 0", c.fast_ovh);
+        for (i = 0; i < 2; i++) {
+            lsarb_cfg_default(&c);
+            if (i) LCHECK(lsarb_cfg_parse(&c, "fast_ovh=4") == 0 && c.fast_ovh == 4, "W868: fast_ovh nicht lesbar");
+            lsarb_reset(&st, &c);
+            memset(&ov, 0, sizeof ov);
+            lsarb_need_update(&st, &c, 300); /* Untergrenze 4 */
+            st.last_add = 1;                 /* eben angehoben: Sperrzeit hold0 = 100 Ticks */
+            for (tk = 2; tk < 60; tk++) {
+                f = t7_step(&c, &st, &ov, tk, 6, 6, 0);
+                if (f & 1) { if (i) fast1++; else fast0++; }
+            }
+        }
+        LCHECK(fast0 >= 1 && fast1 == 0 && st.n_fast_held == 1,
+               "W868: kleiner Ueberhang alt schnell abgebaut (%d), mit fast_ovh gehalten (%d, gezaehlt %u)", fast0, fast1,
+               st.n_fast_held);
+    }
+    const char *tr = getenv("W868_TRACE"), *nopt = getenv("W868_OPTS") ? getenv("W868_OPTS") : "fast_ovh=4";
+    printf("  W868 Spielregler 10 min: Pufferwechsel rauf/runter, mittlerer Vorlauf L, Stau A/B, Zusatz Stau/Untergrenze, Abbau schnell\n");
+    for (i = 0; i < (int)(sizeof W868P / sizeof W868P[0]); i++) {
+        mres ro, rn, rnm;
+        const w868p *p = &W868P[i];
+        s_m_trace = tr && atoi(tr) == i + 1;
+        w868_run(p, NULL, 1, &ro);
+        s_m_trace = tr && atoi(tr) == -(i + 1);
+        w868_run(p, nopt, 1, &rn);
+        s_m_trace = 0;
+        w868_run(p, nopt, 0, &rnm); /* Mitspieler alt: nur der Taktgeber zaehlt */
+        printf("  W868 %-19s vorher: Wechsel %2u/%2u L %.2f Stau %3u/%3u Zusatz %2u/%u schnell %2u | nachher: Wechsel %2u/%2u L %.2f "
+               "Stau %3u/%3u Zusatz %2u/%u schnell %2u Fehlschl. %u%s",
+               p->name, ro.bup, ro.bdn, ro.la, ro.sa, ro.sb, ro.addst, ro.adds - ro.addst, ro.fast, rn.bup, rn.bdn, rn.la, rn.sa,
+               rn.sb, rn.addst, rn.adds - rn.addst, rn.fast, rn.pbf, "\n");
+        LCHECK(ro.same && rn.same && rnm.same && !ro.kicked && !rn.kicked && !rnm.kicked, "W868 %s: abweichend oder Rauswurf", p->name);
+        LCHECK(rnm.xa == rn.xa && rnm.ticks == rn.ticks, "W868 %s: Mitspieler-Schalter aenderte das Ergebnis", p->name);
+        LCHECK(rn.bup + rn.bdn <= ro.bup + ro.bdn, "W868 %s: mehr Pufferwechsel (%u vs. %u)", p->name, rn.bup + rn.bdn,
+               ro.bup + ro.bdn);
+        LCHECK(rn.sa + rn.sb <= ro.sa + ro.sb + 10u, "W868 %s: mehr Stau (%u/%u vs. %u/%u)", p->name, rn.sa, rn.sb, ro.sa, ro.sb);
+        LCHECK(rn.ticks + 20u >= ro.ticks, "W868 %s: langsamer (%u vs. %u Ticks)", p->name, rn.ticks, ro.ticks);
+        if (ro.fast < 10u) /* gute Leitungen (auch Jitter, Aussetzer, wenig Verlust): kein Pendel, Eingabe-Latenz unveraendert */
+            LCHECK(rn.la <= ro.la + 0.02 && rn.bup + rn.bdn == ro.bup + ro.bdn,
+                   "W868 %s: ohne Pendel veraendert (Vorlauf %.2f vs. %.2f, Wechsel %u vs. %u)", p->name, rn.la, ro.la,
+                   rn.bup + rn.bdn, ro.bup + ro.bdn);
+        else /* Verlust bei 200/300 ms (Pendel ueber den schnellen Abbau): Wechsel hoechstens 60 %, Stau hoechstens 80 %, Vorlauf
+              * hoechstens +2,5 Ticks */
+            LCHECK(10u * (rn.bup + rn.bdn) <= 6u * (ro.bup + ro.bdn) && 10u * (rn.sa + rn.sb) <= 8u * (ro.sa + ro.sb) &&
+                       rn.la <= ro.la + 2.5,
+                   "W868 %s: Wechsel %u (vorher %u), Stau %u (vorher %u), Vorlauf %.2f (vorher %.2f)", p->name, rn.bup + rn.bdn,
+                   ro.bup + ro.bdn, rn.sa + rn.sb, ro.sa + ro.sb, rn.la, ro.la);
+    }
+}
+
 int lsarb_selftest(int *ok)
 {
     mlink k;
@@ -709,6 +839,7 @@ int lsarb_selftest(int *ok)
                    rp.sb, rc.sa, rc.sb);
         }
     }
+    w868_cases();
     memset(&k, 0, sizeof k); /* wie Lauf V6: ab 40 s einfache Laufzeit 2,5 s (RTT 5000) */
     k.owd = 85; k.jit = 6; k.phase_b = 31; k.rtt_meas = 5018;
     k.spike_t0 = 40000; k.spike_t1 = 1000000000; k.spike_ms = 2415;

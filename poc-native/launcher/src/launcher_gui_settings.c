@@ -3,6 +3,7 @@
  * in launcher_gui_int.h. */
 #include "sb_view_calc.h" /* W595 */
 #include "launcher_gui_int.h"
+#include "launcher_start.h" /* W866 (#262): lst_plain_wine */
 #include "sb_screen.h" /* W546 (#138) SCREEN-SELECT */
 /* Einstellungen <-> Oberflaeche                                     */
 /* ------------------------------------------------------------------ */
@@ -825,6 +826,7 @@ void update_ctrl_overview(void)
 {
     char prof[64], path[1200];
     HWND e = ctl(ID_KEYS);
+    rcam_keys_refresh(); /* W882: Steuerung > Replay camera zeigt die Belegung desselben Profils */
     ctrl_profile_from_ui(prof, sizeof prof);
     if (!prof[0]) {
         ui_settext(e, LT("gui.keys_memo"));
@@ -1357,11 +1359,8 @@ void ui_apply_rules(void)
             /* W414 (Nutzer 21.11.): 16:9 in LoC ist nicht mehr experimentell (W326 setzte hier Breitbild). Die
              * Gruppe Breitbild entfaellt im LoC-Bereich ganz: die Raender folgen der 16:9-Box (Fade out bzw.
              * schwarz, Client render_edge.c), die Cockpit-Optionen der Gruppe gibt es in LoC nicht (W402).
-             * 720p (nicht angeboten) bliebe experimentell. 4:3 mit Hor+-Raendern: unveraendert experimentell. */
+             * 4:3 mit Hor+-Raendern: unveraendert experimentell. */
             om &= ~(1u << SB_OFG_WIDE);
-            if (lgame_wide_experimental(loctab_wide_val())) {
-                om |= 1u << SB_OFG_WIDE;
-            }
         }
         if (g_game == LGAME_LOC && g_loc.loc_sblook) {
             om |= 1u << SB_OFG_LIGHT; /* W459: SB look = Bloom/Glow-Pass im Cockpit (Licht und Shader), nicht original */
@@ -1498,7 +1497,6 @@ int ui_confirm(const char *text, const char *title)
 /* ------------------------------------------------------------------ */
 /* Speichern / Starten                                                 */
 /* ------------------------------------------------------------------ */
-char g_ucfg_test[1200]; /* W259: Selbsttest-Ziel statt der echten user.cfg */
 void user_cfg_path(char *out, size_t cap)
 {
     if (g_ucfg_test[0]) {
@@ -1720,6 +1718,10 @@ int do_start_ex(int dry, int vr, const char *extra)
         }
         _snprintf_s(err, sizeof err, _TRUNCATE, LT("gui.msg_noldr"),
                     g_client_dir);
+        if (lst_plain_wine()) { /* W866 (#262): reines Wine/Flatpak (Steam Deck per Doppelklick) -> Weg ueber Steam */
+            strcat_s(err, sizeof err, "\n\n");
+            strcat_s(err, sizeof err, LT("gui.wine_steam_hint"));
+        }
         set_status_k(err, 2);
         ui_msgbox(g_hwnd, err, LT("gui.btn_start"), MB_ICONERROR | MB_OK);
         return 1;
@@ -1779,6 +1781,9 @@ int do_start_ex(int dry, int vr, const char *extra)
         set_status_k(LT("gui.msg_dry"),
                      1);
         return 0;
+    }
+    if (!xw_shader_gate()) { /* W857 (#253): Wine/Proton-Shader-Compiler zu alt - klar sagen statt Abbruch beim Schritt shader */
+        return 1;
     }
     {
         char xbe[1024]; /* W172/P6: im Ordner-Modus abgeleitet */
@@ -2115,16 +2120,12 @@ void xtip_text(int id, char *out, size_t cap)
         _snprintf_s(out, cap, _TRUNCATE, "%s\n%s", LT("gui.exp_tip"), LT("gui.exp_tip_extras"));
     } else if (id >= ID_EXT_PV0 && id < ID_EXT_PV0 + EXT_PV_N) { /* W666: Vorschau - Name des Looks + Hinweis Testbild */
         _snprintf_s(out, cap, _TRUNCATE, "%s\n%s", LT(ext_look_key(id - ID_EXT_PV0)), LT("gui.ext_pv_tip"));
-    } else if (id == ID_LOC_SMOOTH) { /* W387 LOC-SMOOTH-OPP */
-        strncpy_s(out, cap, LT("gui.loc_smooth_tip"), _TRUNCATE);
-    } else if (id == ID_LOC_VR) { /* W571: grauer VR-Knopf bei LoC erklaert */
-        strncpy_s(out, cap, LT("gui.loc_vr_tip"), _TRUNCATE);
+    } else if (id == ID_LOC_HANGAR_PLAY) { /* W914: Knopf Hangar auf LoC > Spielen */
+        strncpy_s(out, cap, LT("gui.loc_hangar_tip"), _TRUNCATE);
     } else if (id == ID_CTRL_AIMASSIST || id == ID_CTRL_AUTOGEAR) { /* W440: in LoC nur in Arcade-Lobbys (SB: kein Tooltip) */
         if (g_game == LGAME_LOC) {
             strncpy_s(out, cap, LT("gui.loc_arcade_tip"), _TRUNCATE);
         }
-    } else if (id == ID_LOC_WIDE_XI) { /* W326 LOC-WIDE: Bildformat 16:9/720p (LoC) */
-        _snprintf_s(out, cap, _TRUNCATE, "%s\n%s", LT("gui.exp_tip"), LT("gui.exp_tip_locwide"));
     } else if (id == ID_XWARN_SB || id == ID_XWARN_LOC) {
         if (g_orig_mask) {
             lorig_list_sep(g_orig_mask, "\n", "\xE2\x80\xA2 ", list, sizeof list); /* ein Punkt je Zeile */
@@ -2166,10 +2167,6 @@ void xicon_texts(void)
     if (ctl(ID_XEXP_EXTRAS)) { /* W666 */
         xtip_text(ID_XEXP_EXTRAS, t, sizeof t);
         ui_settext_if(ctl(ID_XEXP_EXTRAS), t);
-    }
-    if (ctl(ID_LOC_WIDE_XI)) { /* W326 */
-        xtip_text(ID_LOC_WIDE_XI, t, sizeof t);
-        ui_settext_if(ctl(ID_LOC_WIDE_XI), t);
     }
     for (i = 0; i < (int)(sizeof kNav / sizeof kNav[0]); i++) {
         HWND h = ctl(ID_NAV0 + kNav[i]);
@@ -2222,7 +2219,7 @@ static void orig_build(HWND w)
     mk(w, K_ICON, ID_XEXP_WORLD, P_GFX, COL2 + COLW - 18 - XI_W, CY0 + 12, XI_W, XI_H, "", 0);
     mk(w, K_ICON, ID_XEXP_HUD, P_GFX, COL2 + COLW - 18 - XI_W, CY0 + 304 + 12, XI_W, XI_H, "", 0);
     mk(w, K_ICON, ID_XEXP_PACKS, P_PACKS, CX0 + PKL_W - 18 - 150 - 8 - XI_W, CY0 + 12, XI_W, XI_H, "", 0); /* links neben "Pack hinzufuegen" */
-    mk(w, K_ICON, ID_XEXP_PHOTO, P_AUDIO, CX0 + CW - 18 - XI_W, CY0 + 152 + EXY + 12, XI_W, XI_H, "", 0); /* W290, W303 */
+    mk(w, K_ICON, ID_XEXP_PHOTO, P_PHOTOS, CX0 + CW - 18 - XI_W, PHY_TOP + 12, XI_W, XI_H, "", 0); /* W290, W303; W929: Seite Photos */
     mk(w, K_ICON, ID_XWARN_SB, P_PLAY, CX0 + 10, OB_Y + 8, 26, 24, "", 0);
     mk(w, K_ICON, ID_XWARN_LOC, P_PLAY, CX0 + 10, OB_Y_LOC + 8, 26, 24, "", 0); /* W293: wie ID_XWARN_SB */
     xicon_texts();
@@ -2620,7 +2617,8 @@ void build_controls(void)
        LT("gui.pk_check"), 0);
     mk(w, K_BTN, ID_PK_DEL, P_PACKS, PKR_X + 18 + 166, CY0 + 452, 78, 30,
        LT("gui.pk_del"), 0);
-    gbc_build(w); /* W650 PACK-MGR: Unterpunkte Installed/Community + Reiter Community (GameBanana) */
+    gbc_build(w); /* W650 PACK-MGR / W894: Unterpunkte Mods (Browse/Library) + Browse (GameBanana) */
+    mlib_build(w); /* W894 MODS: Library + "Mod manager..." auf Packs */
 
     /* --- Steuerung: Eingabegeraet, Belegung, Tastenuebersicht/Maus --- */
     /* W185: Anleitung in der Titelzeile der Geraete-Karte (Titel links,
@@ -2634,11 +2632,14 @@ void build_controls(void)
     mk(w, K_ACCENT, ID_CTRL_ASSIST, P_CTRL, CX0 + 18, CY0 + 204, COLW - 36, 32, LT("gui.ctl_assist"), 0);
     mk(w, K_COMBO, ID_CTRL_PROF, P_CTRL, CX0 + 18, CY0 + 302, COLW - 36, 30,
        "", 0);
-    mk(w, K_BTN, ID_CTRL_REFRESH, P_CTRL, CX0 + 18, CY0 + 340, 146, 32, LT("gui.ctl_reload"), 0);
-    mk(w, K_ACCENT, ID_CTRL_BIND, P_CTRL, CX0 + 176, CY0 + 340, 146, 32, LT("gui.ctl_bind"), 0);
-    /* W419 CTRL-EXPORT: Export/Import in der Titelzeile der Karte "Tastenbelegung" (wie Einrichtungsanleitung) */
-    mk(w, K_BTN, ID_CTRL_EXPORT, P_CTRL, CX0 + COLW - 18 - 84 - 6 - 84, CY0 + 270, 84, 26, LT("gui.cx_export"), 0);
-    mk(w, K_BTN, ID_CTRL_IMPORT, P_CTRL, CX0 + COLW - 18 - 84, CY0 + 270, 84, 26, LT("gui.cx_import"), 0);
+    /* W892 SHARE: Knopfreihe Reload | Assign... | Community... (GameBanana, Art Controls) */
+    mk(w, K_BTN, ID_CTRL_REFRESH, P_CTRL, CX0 + 18, CY0 + 340, 92, 32, LT("gui.ctl_reload"), 0);
+    mk(w, K_ACCENT, ID_CTRL_BIND, P_CTRL, CX0 + 18 + 98, CY0 + 340, 104, 32, LT("gui.ctl_bind"), 0);
+    mk(w, K_BTN, ID_CTRL_COMM, P_CTRL, CX0 + 18 + 208, CY0 + 340, COLW - 36 - 208, 32, LT("gui.mod_mgr"), 0); /* W894 */
+    /* W419 CTRL-EXPORT: Import/Export in der Titelzeile der Karte "Tastenbelegung" (wie Einrichtungsanleitung);
+     * W892: Reihenfolge Import... Export... wie die Karte "VT configuration" */
+    mk(w, K_BTN, ID_CTRL_IMPORT, P_CTRL, CX0 + COLW - 18 - 84 - 6 - 84, CY0 + 270, 84, 26, LT("gui.cx_import"), 0);
+    mk(w, K_BTN, ID_CTRL_EXPORT, P_CTRL, CX0 + COLW - 18 - 84, CY0 + 270, 84, 26, LT("gui.cx_export"), 0);
     /* W221 HOTAS: Joystick-Dialog in der Titelzeile der Gamepad-Karte */
     mk(w, K_BTN, ID_CTRL_JOY, P_CTRL, CX0 + COLW - 18 - 156, CY0 + 402, 156,
        26, LT("gui.joy_btn"), 0);
@@ -2754,37 +2755,56 @@ void build_controls(void)
     mk(w, K_ACCENT, ID_LOC_INSIG, P_TOOLS, CX0 + CW - 18 - 140, CY0 + 40, 140, 32, LT("gui.tool_open"), 0);
     /* W629: zweite Werkzeug-Karte "Solo test" (vorher Pfeilmenue am Start) */
     mk(w, K_ACCENT, ID_LOC_SOLO, P_TOOLS, CX0 + CW - 18 - 140, CY0 + (TL_CARD_H + 12) + 40, 140, 32, LT("gui.tool_solo_btn"), 0);
+    wpl_build(w); /* W873: dritte Werkzeug-Karte "Community default loadouts" */
+    rcam_build(w); /* W882: Steuerung > Replay camera (beide Spiele) */
     music_build_controls(w); /* W601 BOOMBOX-OWN: Seite Music */
     extras_build_controls(w); /* W666 SB-EXTRAS: Seite Extras (nur SB) */
-    /* --- W195 PHOTO-MODE: Extras (Fotoordner, Aufnahme-Aufloesung, Format); W303: EXY tiefer --- */
-    mk(w, K_EDIT, ID_PH_DIR, P_AUDIO, CX0 + 18, CY0 + 208 + EXY, CW - 36 - 250, 30, "", 0);
-    mk(w, K_BTN, ID_PH_BROWSE, P_AUDIO, CX0 + CW - 18 - 242, CY0 + 208 + EXY, 112, 30, LT("gui.btn_browse"), 0);
-    mk(w, K_BTN, ID_PH_OPEN, P_AUDIO, CX0 + CW - 18 - 122, CY0 + 208 + EXY, 122, 30, LT("gui.extras_open"), 0);
+    /* --- W195 PHOTO-MODE: Fotoordner, Aufnahme-Aufloesung, Format; W929: eigene Seite Photos (vorher Audio) --- */
+    mk(w, K_EDIT, ID_PH_DIR, P_PHOTOS, CX0 + 18, PHY_TOP + PHY_DIR, CW - 36 - 250, 30, "", 0);
+    mk(w, K_BTN, ID_PH_BROWSE, P_PHOTOS, CX0 + CW - 18 - 242, PHY_TOP + PHY_DIR, 112, 30, LT("gui.btn_browse"), 0);
+    mk(w, K_BTN, ID_PH_OPEN, P_PHOTOS, CX0 + CW - 18 - 122, PHY_TOP + PHY_DIR, 122, 30, LT("gui.extras_open"), 0);
     /* W290 QUICK-SHOT: Ansicht | Groesse, Format | Bildformat (nur Aussenwelt), Replays & Video-Export */
-    c = mk(w, K_COMBO, ID_PH_VIEW, P_AUDIO, CX0 + 130, CY0 + 250 + EXY, 226, 30, "", 0);
+    c = mk(w, K_COMBO, ID_PH_VIEW, P_PHOTOS, CX0 + 130, PHY_TOP + PHY_VIEW, 226, 30, "", 0);
     combo_add(c, LT("ovl.ph_v_game"));
     combo_add(c, LT("ovl.ph_v_flat"));
     combo_add(c, LT("ovl.ph_v_world"));
     combo_add(c, LT("ovl.ph_v_cine")); /* W428 PHOTO-CINEMATIC */
-    c = mk(w, K_COMBO, ID_PH_RES, P_AUDIO, CX0 + 440, CY0 + 250 + EXY, CW - 18 - 440, 30, "", 0);
+    c = mk(w, K_COMBO, ID_PH_RES, P_PHOTOS, CX0 + 440, PHY_TOP + PHY_VIEW, CW - 18 - 440, 30, "", 0);
     combo_add(c, LT("gui.extras_res_1"));
     combo_add(c, "4K");
     combo_add(c, "8K");
     combo_add(c, LT("gui.extras_res_2"));
     combo_add(c, LT("gui.extras_res_4"));
     combo_add(c, LT("gui.extras_res_8"));
-    c = mk(w, K_COMBO, ID_PH_FMT, P_AUDIO, CX0 + 130, CY0 + PHY_FMT + EXY, 104, 30, "", 0);
+    c = mk(w, K_COMBO, ID_PH_FMT, P_PHOTOS, CX0 + 130, PHY_TOP + PHY_FMT, 104, 30, "", 0);
     combo_add(c, "PNG");
     combo_add(c, "JPG");
-    c = mk(w, K_COMBO, ID_PH_ASP, P_AUDIO, CX0 + 440, CY0 + PHY_FMT + EXY, CW - 18 - 440, 30, "", 0);
+    c = mk(w, K_COMBO, ID_PH_ASP, P_PHOTOS, CX0 + 440, PHY_TOP + PHY_FMT, CW - 18 - 440, 30, "", 0);
     combo_add(c, LT("ovl.ph_asp_square"));
     combo_add(c, LT("ovl.ph_asp_wide"));
-    c = mk(w, K_COMBO, ID_PH_CSELF, P_AUDIO, CX0 + 250, CY0 + PHY_CS + EXY, 104, 30, "", 0); /* W445 */
+    c = mk(w, K_COMBO, ID_PH_CSELF, P_PHOTOS, CX0 + 250, PHY_TOP + PHY_CS, 104, 30, "", 0); /* W445 */
     cself_fill(c);
-    mk(w, K_TOGGLE, ID_RP_LABEL, P_AUDIO, CX0 + 18, CY0 + PHY_T1 + EXY, COLW - 36, 28, LT("gui.rp_label"), 0);
-    mk(w, K_TOGGLE, ID_RP_LOGO, P_AUDIO, COL2 + 18, CY0 + PHY_T1 + EXY, COLW - 36, 28, LT("gui.rp_logo"), 0);
-    mk(w, K_TOGGLE, ID_WM_MEDIA, P_AUDIO, CX0 + 18, CY0 + PHY_T2 + EXY, COLW - 36, 28, LT("gui.wm_media"), 0);
-    mk(w, K_TOGGLE, ID_PH_HUD, P_AUDIO, COL2 + 18, CY0 + PHY_T2 + EXY, COLW - 36, 28, LT("gui.ph_hud"), 0); /* W290 */
+    { /* W871 GRAIN-GIF-OPTS: Korn-GIF Groesse | Dauer (kein Preset-Bestandteil) */
+        int j;
+        c = mk(w, K_COMBO, ID_GG_SIZE, P_PHOTOS, CX0 + 130, PHY_TOP + PHY_GG, 120, 30, "", 0);
+        combo_add(c, "360p");
+        combo_add(c, "540p");
+        combo_add(c, "720p");
+        combo_add(c, "1080p");
+        combo_add(c, LT("gui.gg_full"));
+        ComboBox_SetCurSel(c, 1);
+        c = mk(w, K_COMBO, ID_GG_SECS, P_PHOTOS, CX0 + 258, PHY_TOP + PHY_GG, 96, 30, "", 0);
+        for (j = 1; j <= 3; j++) {
+            char t[16];
+            _snprintf_s(t, sizeof t, _TRUNCATE, "%d s", j);
+            combo_add(c, t);
+        }
+        ComboBox_SetCurSel(c, 0);
+    }
+    mk(w, K_TOGGLE, ID_RP_LABEL, P_PHOTOS, CX0 + 18, PHY_TOP + PHY_T1, COLW - 36, 28, LT("gui.rp_label"), 0);
+    mk(w, K_TOGGLE, ID_RP_LOGO, P_PHOTOS, COL2 + 18, PHY_TOP + PHY_T1, COLW - 36, 28, LT("gui.rp_logo"), 0);
+    mk(w, K_TOGGLE, ID_WM_MEDIA, P_PHOTOS, CX0 + 18, PHY_TOP + PHY_T2, COLW - 36, 28, LT("gui.wm_media"), 0);
+    mk(w, K_TOGGLE, ID_PH_HUD, P_PHOTOS, COL2 + 18, PHY_TOP + PHY_T2, COLW - 36, 28, LT("gui.ph_hud"), 0); /* W290 */
 
     /* --- Erweitert: Spieldateien (Ordner-Modus), Spielstaende, gespeicherte
      * Einstellungen, Feinabstimmung, Launcher, Diagnose --- */

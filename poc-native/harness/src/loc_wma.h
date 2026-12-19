@@ -54,7 +54,6 @@ int lw_pl_after(lw_pl_t *p, int i);
 
 /* WMA ueber Media Foundation. lw_mf_thread_init je Thread (COM + MFStartup), 0 = ok. */
 int lw_mf_thread_init(char *err, int cap);
-void lw_mf_thread_done(void);
 typedef struct lw_dec lw_dec_t;
 lw_dec_t *lw_dec_open(const uint8_t *data, uint32_t n, char *err, int cap); /* Daten werden kopiert */
 void lw_dec_format(const lw_dec_t *d, int *rate, int *ch);             /* Ausgabe PCM 16 Bit */
@@ -75,7 +74,6 @@ int lw_player_active(void);             /* 1 = spielt (oder startet) */
 long lw_player_starts(void);            /* Zaehler Liedstarts (je Start eine Meldung wType 0) */
 int lw_player_song(void);               /* Index des laufenden Lieds, -1 = keins */
 void lw_player_stats(char *buf, int cap);
-void lw_player_shutdown(void);
 #endif
 
 #ifdef __cplusplus

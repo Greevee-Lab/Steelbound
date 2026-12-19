@@ -83,7 +83,10 @@ typedef struct {
     unsigned cores, thr, gven, ram, vram, dw, dh, hz; /* W780: vram = Klasse in GB (sbpr_vram_class), 0 = unbekannt */
     /* Einstellungen (Codes) */
     int pre;                  /* Preset-Code 0..6, -1 eigene Einstellung */
-    unsigned bw, bh, rs, aa, ipf, vs, wm, rthr, tick, xb;
+    unsigned bw, bh, rs, aa, ipf, vs, wm, rthr, tick, xb; /* tick = Grundtakt (game_tick, Menue), wie vor W858 */
+    /* W858: Spieltakt je Abschnitt (Menue, Mission, Kampf): Soll in Hz (LoC-Mission 20, Menue 30, SB 30/25) und gemessene
+     * Spiel-Ticks je Sekunde x10 (0 = keine Daten) - "tick" allein meldete 30 auch fuer die 20-Hz-Mission */
+    unsigned tk[SBPR_PH_N], tkm[SBPR_PH_N];
     /* Start und Laden (ms): Launcher-Start bis Fenster, Spiel: Abbild gelesen, Shader-Probe, erstes Bild, Hauptmenue */
     unsigned bt[5];
     unsigned ld[3];           /* Missions-/Matchstarts: Anzahl, Mittel, Hoechstwert (ms) */
@@ -107,6 +110,10 @@ void sbpr_stats_of(const sbpr_acc *a, int vs, sbpr_stats *o); /* vs = VSync an (
 int sbpr_bneck(unsigned mean, unsigned p95, unsigned tgt, unsigned emu, unsigned rnd, unsigned pres, unsigned gpu,
                int gpu_known, unsigned bot_share, int vs);
 const char *sbpr_bneck_name(int b);   /* NULL = ungueltig */
+/* W858: Soll-Spieltakt (Hz) eines Abschnitts: LoC-Mission/-Kampf = loc_hz (Original 20 Hz), sonst base_hz (game_tick) */
+unsigned sbpr_tick_nominal(int loc, int phase, unsigned base_hz, unsigned loc_hz);
+/* W858: gemessene Spiel-Ticks je Sekunde x10 eines Abschnitts (0 = keine Daten) */
+unsigned sbpr_tick_measured(const sbpr_acc *a);
 const char *sbpr_ph_name(int p);
 int sbpr_sec_bad(const sbpr_acc *sec); /* eine Sekunde: mehr als 5 % der Bilder ueber 1,5 x Ziel (= p95 > 1,5 x Ziel) */
 /* Problemfenster: je Sekunde (sec = Summe dieser Sekunde, phase = SBPR_PH_*); flush = Sitzungsende */

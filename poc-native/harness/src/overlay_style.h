@@ -122,8 +122,8 @@ const ovs_theme_t *ovs_theme_get_scheme(int sk, int loc, int game_s, ovs_theme_t
 #define OVS_RGB_TAB_OFF   (OVS_TH->rgb_tab_off)   /* W467: Reiter-Beschriftung (nicht verfuegbar) */
 #define OVS_RGB_TAB_SEL   (OVS_TH->rgb_tab_sel)   /* W467: Beschriftung aktiver Reiter */
 #define OVS_RGB_INFO      (OVS_TH->rgb_info)      /* blau: Sim / neutrale Info (Lobby-Infopanel) */
-#define OVS_RGB_SIM_BG    (OVS_TH->rgb_sim_bg)    /* Marke SIM (Suchliste, Widget) */
-#define OVS_RGB_ARCADE_BG (OVS_TH->rgb_arcade_bg) /* Marke ARCADE */
+#define OVS_RGB_SIM_BG    (OVS_TH->rgb_sim_bg)    /* frueher Marke SIM; W870: normale Lobbys ohne Marke (ungenutzt, Theme-Feld bleibt) */
+#define OVS_RGB_ARCADE_BG (OVS_TH->rgb_arcade_bg) /* Marke ASSISTS (Lobbys mit Hilfen, intern arcade; W870) */
 #define OVS_RGB_TAG_TXT   (OVS_TH->rgb_tag_txt)   /* Text auf Marken */
 #define OVS_RGB_SYS       (OVS_TH->rgb_sys)       /* Systemzeile (Chat) */
 #define OVS_RGB_COMP      (OVS_TH->rgb_comp)      /* IME-Komposition (Chat) */
@@ -233,12 +233,6 @@ int ovs_layout_place(ovs_slot id, ovs_corner c, unsigned w, unsigned h, unsigned
 /* W508 CHATBAR: wie ovs_layout_place unten, aber in der festen Spalte x (z. B. Seitenbalken): von unten (Abstand
  * margin) nach oben gestapelt hinter allem, was dort schon angemeldet ist. 1 = gefunden (y gesetzt, angemeldet). */
 int ovs_layout_place_col(ovs_slot id, unsigned x, unsigned w, unsigned h, unsigned margin, unsigned gap, unsigned *y);
-/* W726: Platz ab einer gewuenschten Lage (x, y) suchen: ueberlappt eine Anmeldung dieses Bildes, unter sie ruecken (Abstand
- * gap), bis frei; muss mit margin Abstand in [0, limit_y] passen (Backbuffer-Pixel). 1 = gefunden (*oy, angemeldet). */
-int ovs_layout_place_at(ovs_slot id, unsigned x, unsigned y, unsigned w, unsigned h, unsigned gap, unsigned limit_y,
-                        unsigned *oy);
-/* Anmeldung dieses Bildes abfragen (r = x, y, w, h). 1 = angemeldet. */
-int ovs_layout_get(ovs_slot id, unsigned r[4]);
 /* W787: alle Anmeldungen dieses Bildes ausser self (r[i] = x, y, w, h). Rueckgabe = Anzahl (<= max). */
 int ovs_layout_list(ovs_slot self, unsigned (*r)[4], int max);
 /* 1 = Rechteck ueberlappt eine Anmeldung dieses Bildes (ausser self) */
@@ -269,8 +263,6 @@ const wchar_t *ovs_face_resolve(ovs_face face, int weight, int *weight_out, BYTE
 HFONT ovs_font_get(ovs_font_t *s, ovs_face face, int weight, int px);
 /* Halter freigeben (Schrift darf nicht mehr ausgewaehlt sein) */
 void ovs_font_put(ovs_font_t *s);
-/* Familienname (fuer Logs/Pruefungen) */
-const wchar_t *ovs_face_name(ovs_face face);
 
 /* ------------------------------------------------------------------ Zeichenflaeche (GDI-DIB) */
 typedef struct {
@@ -290,7 +282,6 @@ int ovs_canvas_size(ovs_canvas_t *c, unsigned w, unsigned h);
 HDC ovs_canvas_dc(ovs_canvas_t *c);
 /* Hauptschrift waehlen (Cache). 1 = ok. */
 int ovs_canvas_font(ovs_canvas_t *c, ovs_face face, int weight, int px);
-void ovs_canvas_free(ovs_canvas_t *c);
 
 /* ------------------------------------------------------------------ Textur (vormultipliziertes BGRA) */
 struct ID3D11Texture2D;
@@ -312,8 +303,6 @@ void ovs_tex_free(ovs_tex_t *t);
 void ovs_fill(HDC dc, int x0, int y0, int x1, int y1, COLORREF c);
 /* Text an x/y (oben), right = rechtsbuendig an x */
 void ovs_text(HDC dc, int x, int y, const wchar_t *s, COLORREF c, int right);
-/* Text mit dunklem Schatten (off Pixel nach rechts unten) */
-void ovs_text_shadow(HDC dc, int x, int y, const wchar_t *s, COLORREF c, COLORREF shadow, int off, int right);
 /* Panel: Flaeche OVS_C_BG, Rahmen OVS_C_LINE, HUD-Eckwinkel oben links/unten rechts in OVS_C_TXT */
 void ovs_panel(HDC dc, float f, int W, int H, const ovs_frame_t *fr);
 /* Kopfzeile (Balken OVS_C_HEAD, Titel links, tag rechts, Text in OVS_C_BG). Rueckgabe: Unterkante (Pixel). */
@@ -321,10 +310,6 @@ int ovs_head(HDC dc, float f, int W, int font_px, const ovs_frame_t *fr, const w
 /* Panel + Kopfzeile, Rueckgabe wie ovs_head */
 int ovs_frame(HDC dc, float f, int W, int H, int font_px, const ovs_frame_t *fr, const wchar_t *title,
               const wchar_t *tag);
-/* Zeile: Text links bei pad, optional Wert rechtsbuendig bei W - pad */
-void ovs_row(HDC dc, int pad, int W, int y, const wchar_t *left, COLORREF cl, const wchar_t *right, COLORREF cr);
-/* Status-Punkt (Quadrat-Punkt, Kantenlaenge d Pixel) mit Mitte cx/cy */
-void ovs_dot(HDC dc, int cx, int cy, int d, COLORREF c);
 
 /* ------------------------------------------------------------------ Umrechnung nach vormultipliziertem BGRA */
 /* SB-UI: Deckung OVS_ALPHA, Scanlines ab Faktor 2 (in place) */
@@ -362,8 +347,6 @@ int ovs_gamefont_ensure(int which);
 #define OVS_GF_NAME_SB16      L"SBG Ari16"     /* W612: Media\fonts\ARI16NML.BMF (Beschreibungszeilen der SB-Menues) */
 #define OVS_GF_NAME_LOC_MENU  L"SBG LoC Menu"  /* W612: grosse Menueschrift aus dem LoC-Zeichensatz (TEXTURE.bin) */
 #define OVS_GF_NAME_LOC_SMALL L"SBG LoC Small" /* W612: kleine Schrift derselben Textur (Tastenhilfe) */
-/* Selbsttest des TTF-Bauers mit synthetischer Bitmap-Schrift (keine Spieldaten). 0 = ok. */
-int ovs_gamefont_selftest(char *msg, size_t cap);
 
 #ifdef __cplusplus
 }

@@ -32,12 +32,26 @@
 #define LOCROUTE_HYST_REL 0.10    /* W494: Vorsprung mindestens 10 % der Bewertung (weite Wege), sonst HYST_MS */
 #define LOCROUTE_FAR_MS 150.0     /* W494: ab dieser Basis (RTT + 4 Schwankung) toleriert die Ausfallgrenze mehr ... */
 #define LOCROUTE_FAR_K 1.5        /* ... und zwar 1,5 ms je ms darueber (Burst-Verlust auf weiten Wegen) */
+/* W855 ISSUE-255: Wegwechsel-Flattern. (1) Ausfallwechsel nur auf einen Weg mit Lebensbeweis: er antwortet ohne Luecke
+ * seit vor der letzten Antwort des aktiven Weges (ok_since) bzw. lange genug, dass auch der aktive Weg inzwischen hatte
+ * antworten muessen (Probenabstand + RTT + 4 Schwankung + LOCROUTE_PROOF_MS). Setzt die eigene Leitung aus, schweigen alle
+ * Wege - dann bleibt der Weg (vorher: Wechsel auf den ebenfalls stillen Weg und zurueck, je Aussetzer zwei Wechsel).
+ * (2) Mindestdauer je Weg: kehrt ein Wechsel binnen LOCROUTE_FLAP_WIN_MS zu einem eben verlassenen Weg zurueck (Hin und
+ * Her), verdoppelt sich die Sperre fuer Komfortwechsel (10 s -> bis 160 s); je LOCROUTE_FLAP_DECAY_MS ohne Wechsel eine
+ * Stufe zurueck. Ein Komfortwechsel verlangt zudem, dass das Ziel so lange lueckenlos antwortet (ok_since). Ausfallwechsel
+ * (mit Beweis) bleiben sofort. */
+#define LOCROUTE_PROOF_MS 100.0
+#define LOCROUTE_FLAP_WIN_MS 300000.0
+#define LOCROUTE_FLAP_DECAY_MS 300000.0
+#define LOCROUTE_FLAP_MAX 4
 
 typedef struct locroute_path {
     int avail;                 /* Weg nutzbar (direkt bestaetigt bzw. Relay gebunden) */
     int n;                     /* Antworten seit avail */
     double srtt, jit;          /* ms */
     double avail_at, last_ok;  /* ms: seit wann nutzbar, letzte Antwort */
+    double ok_since;           /* W855: ms, seit wann der Weg ohne Luecke antwortet (Antwort nach Verdacht/Ausfall setzt neu) */
+    double left_at;            /* W855: ms, wann der Weg zuletzt als aktiver Weg verlassen wurde (0 = nie) */
     double next_probe;         /* ms */
     double ivl;                /* zuletzt genutzter Probenabstand (Schwellen fuer verdaechtig/ausgefallen) */
     unsigned short seq;        /* naechste Probennummer */
@@ -60,6 +74,9 @@ typedef struct locroute {
     double switch_ms;          /* Dauer des letzten Ausfallwechsels: letzte Antwort des alten Weges -> Wechsel */
     int kick;                  /* 1 = offene Nachrichten jetzt (auch ueber den zweiten Weg) neu senden; Transport loescht */
     int nsuspect;              /* Verdachtsfaelle (aktiver Weg ohne rechtzeitige Antwort) */
+    int flap;                  /* W855: Hin-und-Her-Stufe (Sperre fuer Komfortwechsel = LOCROUTE_MIN_GAP_MS << flap) */
+    int nhold;                 /* W855: Ausfaelle des aktiven Weges ohne Lebensbeweis eines anderen (Weg gehalten) */
+    int holding;               /* W855: laufender gehaltener Ausfall (zaehlt einmal) */
 } locroute;
 
 void locroute_init(locroute *r);
@@ -85,5 +102,7 @@ int locroute_best(const locroute *r, double now, int fallback);
  * Treffpunkt hat die Wege genannt); *why = Grund eines Wechsels (0 keiner, 1 erste Wahl, 2 besser, 3 Ausfall,
  * 4 vorlaeufig). */
 int locroute_step(locroute *r, double now, int ready, int *why);
+/* W855: aktuelle Sperre fuer Komfortwechsel (ms): seit dem letzten Wechsel und lueckenlose Antworten des Ziels. */
+double locroute_min_gap(const locroute *r, double now);
 /* Zweiter Sende-Slot fuer jetzt (-1 = nur aktiv). */
 int locroute_dual(const locroute *r, double now);

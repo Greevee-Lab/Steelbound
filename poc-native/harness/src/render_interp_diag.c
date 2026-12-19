@@ -153,11 +153,53 @@ static ULONG ip_view_refs(ID3D11View *v)
  * Abgabe beim Freigeben des Eintrags). Am Swap unter ctx_lock (fix=1) und vor jedem Render-Thread-Auftrag (fix=0,
  * nur Eintraege der Auftragslisten). */
 volatile LONG st_rc_bad, st_rc_fix, st_rc_dead;
+static volatile LONG st_rc_rtbusy; /* W904: Ueberhaenge waehrend Render-Thread-Auftrag (nicht gemeldet) */
 ID3D11View *volatile ip_dead_v[IP_DEAD_MAX]; /* tot gefundene Views (Render-Thread), Quarantaene in ip_show */
 volatile LONG ip_dead_n;
+
+/* TEST(W904): interp_rc_test = N > 0 - ab dem N-ten Swap mit Zaehlerwache eine kuenstliche Zusatz-Referenz (Ueberhang)
+ * auf eine Schatten-RTV halten, die auch die Bloom-Historie R6 haelt (gibt es bis Swap N + 300 keine: eine Schatten-SRV),
+ * nach 100 Swaps abgeben. Die Wache muss sie trotz R6-Verrechnung melden (Zeile INTERP W361 Zaehler ... soll n ist n+1).
+ * Am Swap unter ctx_lock. */
+static void ip_rc_test(void)
+{
+    static unsigned n, until;
+    static ID3D11View *held;
+    int e, pick = -1;
+    if (g_cfg.interp_rc_test <= 0) { return; }
+    n++;
+    if (held) {
+        if (n >= until) {
+            HLOG_I("INTERP W361 TEST(W904): Zusatz-Referenz auf View %p abgegeben (Swap %u)", (void *)held, n);
+            ID3D11View_Release(held);
+            held = NULL;
+        }
+        return;
+    }
+    if (until || n < (unsigned)g_cfg.interp_rc_test) { return; } /* einmal je Lauf */
+    for (e = 0; e < IP_SH_MAX; e++) {
+        if (!g_ish[e].res) { continue; }
+        if (g_ish[e].rtv && shfx_bh_view_refs(g_ish[e].rtv)) { /* bevorzugt: RTV, die auch R6 haelt */
+            held = (ID3D11View *)g_ish[e].rtv;
+            pick = e;
+            break;
+        }
+        if (pick < 0 && g_ish[e].srv) { held = (ID3D11View *)g_ish[e].srv; pick = e; }
+    }
+    if (pick < 0 || (held != (ID3D11View *)g_ish[pick].rtv && n < (unsigned)g_cfg.interp_rc_test + 300u)) {
+        held = NULL; /* noch keine R6-RTV: bis 300 Swaps darauf warten, dann eine Schatten-SRV */
+        return;
+    }
+    ID3D11View_AddRef(held);
+    until = n + 100u;
+    HLOG_I("INTERP W361 TEST(W904): kuenstliche Zusatz-Referenz auf Schatten %d %s %p (R6 haelt %u) bis Swap %u", pick,
+           held == (ID3D11View *)g_ish[pick].rtv ? "rtv" : "srv", (void *)held, shfx_bh_view_refs(held), until);
+}
+
 int ip_sh_rc_watch(int fix, const ip_list_t *A, const ip_list_t *B, const char *wo)
 {
     int e, k, j, q, dead = 0;
+    if (fix) { ip_rc_test(); } /* TEST(W904) */
     for (e = 0; e < IP_SH_MAX; e++) {
         ip_sh_t *s = &g_ish[e];
         ID3D11View *vw[3];
@@ -171,6 +213,7 @@ int ip_sh_rc_watch(int fix, const ip_list_t *A, const ip_list_t *B, const char *
         vw[0] = (ID3D11View *)s->rtv; vw[1] = (ID3D11View *)s->dsv; vw[2] = (ID3D11View *)s->srv;
         for (q = 0; q < 3; q++) {
             ULONG soll = 1u + s->pin[q], ist;
+            LONG bseq, rtg;
             if (!vw[q]) { continue; }
             for (k = 0; k < IP_LISTS; k++) {
                 const ip_list_t *L = &g_ipl[k];
@@ -179,8 +222,25 @@ int ip_sh_rc_watch(int fix, const ip_list_t *A, const ip_list_t *B, const char *
                     if (L->refs[j] == e && L->refo[j].v[q] == vw[q]) { soll++; }
                 }
             }
+            /* FIX(W904 PRE-REL-KLEIN): eigene Referenzen der Bloom-Historie R6 (W620/W781, render_shfx.c bh_get:
+             * AddRef auf die Schatten-RTV) gehoeren zum Soll - vorher meldete die Wache je R6-Ziel dauerhaft eine RTV-
+             * Referenz zu viel (Fehlalarm, kein Spielfehler). Ohne R6-Eintrag (20/30 FPS, VR, ...) 0 = unveraendert.
+             * Aendert R6 seine Eintraege gerade (anderer Thread), Zaehlung dieser View verwerfen (naechster Swap). */
+            bseq = shfx_bh_seq();
+            rtg = ip_rt_gen;
+            soll += shfx_bh_view_refs(vw[q]);
             ist = ip_view_refs(vw[q]);
+            if ((bseq & 1) || shfx_bh_seq() != bseq) { continue; }
             if (fix ? (ist == soll) : (ist >= soll)) { continue; }
+            /* W904: Ueberhang am Swap, waehrend der Render-Thread einen Auftrag bearbeitete (kurzlebige Referenzen,
+             * ip_rt_gen) - keine Abweichung. Ein Fehlbetrag (ist < soll, W361-Absturzmuster) zaehlt immer. */
+            if (fix && ist > soll && ist < 0x80000000u && ((rtg & 1) || ip_rt_gen != rtg)) {
+                if (InterlockedIncrement(&st_rc_rtbusy) <= 8) {
+                    HLOG_I("INTERP W361 Zaehler (%s): Schatten %d %s soll %lu ist %lu waehrend Render-Thread-Auftrag "
+                           "- kurzlebig, nicht gemeldet (W904)", wo, e, q == 0 ? "rtv" : (q == 1 ? "dsv" : "srv"), soll, ist);
+                }
+                continue;
+            }
             if (ist >= 0x80000000u) { /* d3d11-Zerstoerungsmarke (Zaehler + 0xC0000001): nicht mehr binden */
                 LONG n = InterlockedIncrement(&ip_dead_n);
                 if (n <= IP_DEAD_MAX) { ip_dead_v[n - 1] = vw[q]; }
@@ -526,7 +586,7 @@ void ip_seam_diag(ip_list_t *A, int ai, ip_list_t *B, int bi)
                     pre = 1;
                     for (q = 0; q < 4; q++) { h0[q] *= hw0; h1[q] *= hw1; }
                 }
-                if (!(g_cfg.interp_eyefix && ew0 * ew1 <= 0.0f)) {
+                if (!(ew0 * ew1 <= 0.0f)) {
                     for (q = 0; q < 4; q++) { c[q] = (1.0f - T) * h0[q] + T * h1[q]; }
                     if (pre && c[3] != 0.0f) { c[0] /= c[3]; c[1] /= c[3]; c[2] /= c[3]; c[3] = 1.0f; }
                     lerp = 1;
@@ -1048,7 +1108,7 @@ void ip_stat_log(void)
         HLOG_I("INTERP hlerp: ticks=%u fehl=%u draws=%u ersatz=%u (homogener Zwischenbild-Lerp, w-Puffer je Tick)",
                st_hw_up, st_hw_fail, st_hw_draws, st_hw_one);
     }
-    if (g_cfg.interp_p2hom && !g_sba_loc) { /* FIX(W429) */
+    if (!g_sba_loc) { /* FIX(W429) */
         HLOG_I("INTERP p2hom: hlerp=%d reject_gelerpt_3d=%u reject_gelerpt_p2=%u (gleiche Eingangsdaten, Bezugs-Vertices im Bild springen wenig)"
                " exakt_daten_neu=%u exakt_ohne_w=%u exakt_kein_bezug=%u exakt_sprung=%u",
                sb_ip_hlerp(), st_p2hom[0], st_p2hom[1], st_rr[0], st_rr[1], st_rr[2], st_rr[3]);
@@ -1061,8 +1121,8 @@ void ip_stat_log(void)
         memset(st_rr, 0, sizeof st_rr);
     }
     if (g_cfg.interp_eyediag > 0) { /* DIAG(W224) */
-        HLOG_I("INTERP eyesum: draws=%u verts=%u (w-Wechsel in zwischengerechneten Draws, eyefix=%d)",
-               st_eyex_draws, st_eyex_verts, g_cfg.interp_eyefix);
+        HLOG_I("INTERP eyesum: draws=%u verts=%u (w-Wechsel in zwischengerechneten Draws)",
+               st_eyex_draws, st_eyex_verts);
         st_eyex_draws = st_eyex_verts = 0;
         HLOG_I("INTERP p2sum: draws=%u verts=%u erkannt=%u sprung=%u ohne_wwechsel=%u welt: static=%u lerp=%u rawlerp=%u nomatch=%u rawchg=%u reject=%u",
                st_p2x_draws, st_p2x_verts, st_p2x_hit, st_jmp_verts, st_jmp_fp, st_wwhy[IP_W_STATIC], st_wwhy[IP_W_LERP],
@@ -1074,8 +1134,8 @@ void ip_stat_log(void)
         st_p2x_draws = st_p2x_verts = st_p2x_hit = st_jmp_verts = st_jmp_fp = 0;
         memset(st_wwhy, 0, sizeof st_wwhy);
     }
-    HLOG_I("INTERP inst: multi=%u wrong=%u amb=%u pass=%u gruppe=%u (interp_inst=%d)", st_imulti,
-           st_iwrong, st_iamb, st_ipass, st_irest, g_cfg.interp_inst); /* POPIN (W91); W722 gruppe = Partner aus der gemeinsamen Zuordnung der Instanzen */
+    HLOG_I("INTERP inst: multi=%u amb=%u pass=%u gruppe=%u", st_imulti,
+           st_iamb, st_ipass, st_irest); /* POPIN (W91); W722 gruppe = Partner aus der gemeinsamen Zuordnung der Instanzen */
     if (ip_rt_ok) { /* W126 RENDER-THREAD */
         HLOG_I("INTERP rt: auftraege=%u vorbereitet=%u nachgefordert=%u gewartet=%u verworfen=%u fehl=%u aufzeichnung=%.2fms(max %.2f, Render-Thread) spiel: holen=%.2fms ausfuehren=%.2fms je Bild",
                st_rt_n, st_rt_hit, st_rt_miss, st_rt_wait, st_rt_stale, st_rt_fail,
@@ -1087,7 +1147,7 @@ void ip_stat_log(void)
     }
     st_geo = 0;
     st_cut_cam = 0;
-    st_imulti = st_iwrong = st_iamb = st_ipass = st_irest = 0;
+    st_imulti = st_iamb = st_ipass = st_irest = 0;
     st_t0 = now;
     st_presents = st_ticks = st_pairs = 0;
     st_lerp = st_static = st_nomatch = st_rawchg = st_reject = st_2d = st_rawlerp = st_rt2d = 0;

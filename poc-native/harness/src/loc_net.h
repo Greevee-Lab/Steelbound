@@ -14,10 +14,9 @@ void loc_net_bye_crash(void); /* W519 STALLHOLD: Absturz im Netzspiel - BYE/bye 
  * typ 512: 3 = Lockstep aktiv (eigener 0x34-Rahmen bzw. W643 Spieltick-Wechsel < 1 s alt; Solo sendet keine Rahmen). */
 int loc_net_test_state(long *accepts, long *connects, int out, unsigned typ);
 void loc_net_test_rearm(void); /* W375 TEST: Merkliste/Zaehler der Testfolgen neu (naechste Runde) */
-/* W338 LOC-ROLLBACK-R2: Netz-Kern (Adresse, Portbasis, Mitspieler, Verzoegerungsstufe) fuer den eigenen
- * Eingabekanal; NULL = Netz aus. */
+/* Netz-Kern (Adresse, Portbasis, Mitspieler, Verzoegerungsstufe); NULL = Netz aus. */
 struct locnet *loc_net_core(void);
-/* W353 LOC-DURCHSTICH: Netzwerte fuer das F11-Paket (Transport, Treffpunkt, Weg, Ping, Rollback) als eine Zeile;
+/* W353 LOC-DURCHSTICH: Netzwerte fuer das F11-Paket (Transport, Treffpunkt, Weg, Ping, Lockstep) als eine Zeile;
  * nur Zustaende und Zahlen (keine Adressen, kein Raumcode, keine Eingaben). 0 = kein LoC-Netz. */
 int loc_net_diag_line(char *buf, int cap);
 /* W374 LOC-NET-OVERLAY (F3): Transportwerte fuer das Netz-Overlay (Abtast-Thread, hoechstens 2x/s; nur Zahlen und
@@ -68,8 +67,6 @@ int loc_net_peer_live(void);
 /* W711 BOT-UX: 1 = LoC-Mission laeuft (sb_pn_match: Teilnehmermaske [0x306830] != 0, keine Replay-/Demo-Wiedergabe);
  * nur lesend, je Bild vom Spiel-Thread (Overlay). Auch ohne LoC-Netz (Solo, allein mit Bots). */
 int loc_net_match_live(void);
-/* W447 LOC-NET-AUTO: GetTickCount des letzten eigenen Lockstep-Rahmens (0 = nie / kein LoC-Netz). */
-long loc_net_last34_ms(void);
 /* W447: offene Spiel-TCP-Stroeme (> 0 = Sitzung: Lobby oder Match). */
 long loc_net_streams(void);
 /* W474 CHATTABS: zentraler Zustand "in einer Lobby bzw. im Match dieser Lobby" (LCH_SES_NONE/LOBBY/MATCH aus

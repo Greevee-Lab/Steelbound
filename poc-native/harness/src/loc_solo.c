@@ -2,6 +2,7 @@
  * LOC_BOOT §105.
  *
  * Eingriffe (nur mit loc_solo_start=1, System Link, offline; Originalbytes vorher verglichen, sonst Funktion aus):
+ *   0xFC544  call FUN_000F3DF0(1)  Spieler der eigenen Seite beim BEGIN -> lsolo_cnt_mine (W851, nur Bots)
  *   0xFC54D  call FUN_000F3DF0(2)  Spieler der Gegenseite beim BEGIN   -> lsolo_cnt_other
  *   0xFC57E  call FUN_000F3DF0(0)  alle Spieler beim BEGIN (Modus 1)  -> lsolo_cnt_all
  *   0x57E01  call FUN_00052BA0 in der Lobby-Schleife (Abbruch 0x51, wenn eine Seite leer ist bzw. Modus 1 < 2)
@@ -13,9 +14,15 @@
  * nur in einer scharfen Solo-Session, solange die Teilnehmermaske allein den eigenen Platz enthaelt.
  *
  * W711 BOT-UX (Nutzer 3.12.: Bots nur noch ueber die Lobby im Spiel): BEGIN-Pruefung (0xFC54D/0xFC57E) und Lobby-Abbruch
- * (0x57E01) sind auch ohne loc_solo_start installiert, sobald Bots moeglich sind (loc_rb_input > 0), in jeder
- * System-Link-Lobby (offline/LAN und ueber steelnet). Regel (loc_solo_rule.h): Bots, die beim Missionsstart einen Platz
- * bekaemen (loc_bot_seats), zaehlen als Teilnehmer ihrer Seite. Ohne Bots liefern die Eingriffe den Originalwert. */
+ * (0x57E01) sind auch ohne loc_solo_start installiert (Bots moeglich), in jeder
+ * System-Link-Lobby (offline/LAN und ueber steelnet), W836 KAMP-K30 auch in Xbox-Live-Sitzungen (Kampagne, Live Free
+ * Mission; dieselbe Lobby-Schleife). Regel (loc_solo_rule.h): Bots, die beim Missionsstart einen Platz
+ * bekaemen (loc_bot_seats), zaehlen als Teilnehmer ihrer Seite. Ohne Bots liefern die Eingriffe den Originalwert.
+ *
+ * W851 KAMP-LOBBY (Nutzer 12.12.): Kampagnen-Lobbys starten erst mit 3 je Seite, Bots zaehlen mit. Die Mindestzahl je
+ * Seite liefert loc_solo_begin_min (Eingriff @0xFC538 in loc_boot.c, Regel lsolo_begin_min); damit auch die eigene Seite
+ * ihre Bots zaehlt, zaehlt lsolo_cnt_mine (0xFC544) wie lsolo_cnt_other. System Link: eigene Seite verlangt >= 1 (der Host
+ * selbst), die Bots dort aendern am Ergebnis nichts. */
 #include <windows.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -24,11 +31,13 @@
 #include "loc_solo.h"
 #include "loc_solo_rule.h"
 #include "loc_bot.h" /* W711 BOT-UX: Bots zaehlen als Teilnehmer */
+#include "loc_rulenet.h" /* W851: Mindestzahl des Auffuellens (loc_rule_bots_fill) */
 #include "hcfg.h"
 #include "hlog.h"
 
 typedef uint32_t u32;
 
+#define LSOLO_VA_BEGIN_MINE 0xFC544u  /* call 0xF3DF0 (push 1), W851 */
 #define LSOLO_VA_BEGIN_OTHER 0xFC54Du /* call 0xF3DF0 (push 2) */
 #define LSOLO_VA_BEGIN_ALL 0xFC57Eu   /* call 0xF3DF0 (push 0), Modus 1 */
 #define LSOLO_VA_END 0x29C60u         /* FUN_00029C60: mov eax,[0x3068E0] */
@@ -95,7 +104,7 @@ static int __cdecl lsolo_cnt_other(u32 mask)
     int r = ((cnt_fn)(uintptr_t)LSOLO_VA_CNT)(mask);
     int all = ((cnt_fn)(uintptr_t)LSOLO_VA_CNT)(0u);
     int mine = 0, other = 0, nb = loc_bot_seats(&mine, &other);
-    int rb = lsolo_count_bots(rd_u8(LSOLO_MODE_PTR), r, other);
+    int rb = lsolo_count_bots(loc_bot_session(), r, other);
     if (rb != r) {
         HLOG_I("LOCBEGIN: Gegenseite %d Spieler + %d Bots (Bots mit Platz %d, eigene Seite %d) - BEGIN mit Bots", r, other,
                nb, mine);
@@ -110,12 +119,38 @@ static int __cdecl lsolo_cnt_other(u32 mask)
     return r;
 }
 
+/* W851: BEGIN, Modus != 1: Spieler der eigenen Seite. Bots mit Platz zaehlen mit (lsolo_count_bots) - sonst koennte die
+ * Kampagnen-Regel "3 je Seite" mit Bots auf der Seite des Hosts nie erfuellt werden. */
+static int __cdecl lsolo_cnt_mine(u32 mask)
+{
+    int r = ((cnt_fn)(uintptr_t)LSOLO_VA_CNT)(mask);
+    int mine = 0, other = 0, nb = loc_bot_seats(&mine, &other);
+    int rb = lsolo_count_bots(loc_bot_session(), r, mine);
+    if (rb != r)
+        HLOG_I("LOCBEGIN: eigene Seite %d Spieler + %d Bots (Bots mit Platz %d, Gegenseite %d)", r, mine, nb, other);
+    return rb;
+}
+
+/* W851: Mindestzahl je Seite fuer BEGIN (Eingriff @0xFC538, loc_boot.c). Auffuellen zaehlt nur mit Bot-Kern
+ * (loc_bot_session), sonst bekaeme kein Bot einen Platz und die Lobby waere nie startbar. */
+int __cdecl loc_solo_begin_min(int campaign)
+{
+    unsigned mb = rd_u8(LSOLO_MODE_PTR);
+    int fm = loc_bot_session() ? loc_rule_bots_fill() : 0;
+    int m = lsolo_begin_min(campaign != 0, mb, g_cfg.loc_camp_min_side, fm);
+    HLOG_I("LOCBEGIN: Mindestzahl je Seite %d (%s; Modus %u, Kampagne %d, Auffuellen %d, loc_camp_min_side %d)", m,
+           m == fm && mb != LSOLO_MODE_SYSLINK ? "Auffuellen der Lobby - Bots zaehlen mit"
+           : g_cfg.loc_camp_min_side >= 1 ? "loc_camp_min_side (Beta)" : "Original",
+           mb, campaign != 0, fm, g_cfg.loc_camp_min_side);
+    return m;
+}
+
 /* BEGIN, Modus 1: alle Spieler (Original verlangt >= 2). W711: Bots mit Platz zaehlen mit. */
 static int __cdecl lsolo_cnt_all(u32 mask)
 {
     int r = ((cnt_fn)(uintptr_t)LSOLO_VA_CNT)(mask);
     int mine = 0, other = 0, nb = loc_bot_seats(&mine, &other);
-    int rb = lsolo_count_bots(rd_u8(LSOLO_MODE_PTR), r, nb);
+    int rb = lsolo_count_bots(loc_bot_session(), r, nb);
     if (rb != r) {
         HLOG_I("LOCBEGIN: %d Spieler + %d Bots (Modus 1) - BEGIN mit Bots", r, nb);
         if (s_armed) lsolo_arm(0, "BEGIN mit Bots");
@@ -137,12 +172,13 @@ static void __cdecl lsolo_cancel_check(void)
     static volatile LONG once, once_b;
     unsigned mb = rd_u8(LSOLO_MODE_PTR);
     int mine = 0, other = 0, nb;
+    loc_bot_lobby_note(); /* W824 KAMP-K31: Lobby-Stand (Menschen, VTs) fuer den Bot-Plan - jede Runde der Lobby-Schleife */
     if (s_armed && mb == LSOLO_MODE_SYSLINK && ((int_fn)(uintptr_t)LSOLO_FN_NSES)() == 1) {
         if (!InterlockedExchange(&once, 1)) HLOG_I("LOCSOLO: Abbruchpruefung der Lobby (Mindestzahl) im Solo-Fall uebergangen");
         return;
     }
     nb = loc_bot_seats(&mine, &other);
-    if (nb > 0 && lsolo_cancel_bots_hold(mb, rd_u32(LSOLO_RULE_MODE), other, nb)) {
+    if (nb > 0 && lsolo_cancel_bots_hold(loc_bot_session(), rd_u32(LSOLO_RULE_MODE), other, nb)) {
         if (!InterlockedExchange(&once_b, 1))
             HLOG_I("LOCBEGIN: Abbruchpruefung der Lobby (Mindestzahl) - Bots halten sie (Gegenseite %d, alle %d)", other, nb);
         return;
@@ -244,18 +280,18 @@ static int lsolo_put(u32 va, const uint8_t *expect, uint8_t op, void *target)
 
 void loc_solo_install(void)
 {
+    static const uint8_t k_mine[5] = { 0xE8, 0xA7, 0x78, 0xFF, 0xFF };  /* call 0xF3DF0 */
     static const uint8_t k_other[5] = { 0xE8, 0x9E, 0x78, 0xFF, 0xFF }; /* call 0xF3DF0 */
     static const uint8_t k_all[5] = { 0xE8, 0x6D, 0x78, 0xFF, 0xFF };   /* call 0xF3DF0 */
     static const uint8_t k_end[5] = { 0xA1, 0xE0, 0x68, 0x30, 0x00 };   /* mov eax,[0x3068E0] */
     static const uint8_t k_cancel[5] = { 0xE8, 0x9A, 0xAD, 0xFF, 0xFF }; /* call 0x52BA0 */
     static const uint8_t k_silence[5] = { 0xE8, 0xBF, 0x20, 0x00, 0x00 }; /* call 0x50EF0 */
-    int solo = g_cfg.loc_solo_start && !g_cfg.loc_lobby[0] && !g_cfg.loc_live;
-    int bots = g_cfg.loc_rb_input > 0; /* W711: Bots moeglich (gleiche Voraussetzung wie loc_bot_install) */
+    int solo = lsolo_session(g_cfg.loc_solo_start, g_cfg.loc_lobby[0] != 0, g_cfg.loc_live != 0);
     if (g_cfg.loc_solo_start && !solo)
         HLOG_I("LOCSOLO: loc_solo_start=1, aber %s - Solo nur offline im System Link, Original-Regel bleibt",
                g_cfg.loc_live ? "Xbox-Live-HLE" : "Treffpunkt (steelnet)");
-    if (!solo && !bots) return;
     if (memcmp((const void *)(uintptr_t)LSOLO_VA_BEGIN_OTHER, k_other, 5) != 0 ||
+        memcmp((const void *)(uintptr_t)LSOLO_VA_BEGIN_MINE, k_mine, 5) != 0 ||
         memcmp((const void *)(uintptr_t)LSOLO_VA_BEGIN_ALL, k_all, 5) != 0 ||
         memcmp((const void *)(uintptr_t)LSOLO_VA_CANCEL, k_cancel, 5) != 0 ||
         (solo && (memcmp((const void *)(uintptr_t)LSOLO_VA_END, k_end, 5) != 0 ||
@@ -266,11 +302,12 @@ void loc_solo_install(void)
     /* W711: BEGIN-Pruefung und Lobby-Abbruch auch fuer Bots (jede System-Link-Lobby, offline und ueber steelnet); ohne Bots
      * und ohne Solo liefern sie den Originalwert. Stille-Regel und Missionsende nur im Solo-Modus. */
     lsolo_put(LSOLO_VA_BEGIN_OTHER, k_other, 0xE8, (void *)lsolo_cnt_other);
+    lsolo_put(LSOLO_VA_BEGIN_MINE, k_mine, 0xE8, (void *)lsolo_cnt_mine); /* W851 */
     lsolo_put(LSOLO_VA_BEGIN_ALL, k_all, 0xE8, (void *)lsolo_cnt_all);
     lsolo_put(LSOLO_VA_CANCEL, k_cancel, 0xE8, (void *)lsolo_cancel_check);
-    if (bots)
-        HLOG_I("LOCBEGIN: Bots zaehlen als Teilnehmer (BEGIN-Pruefung @0x%X/@0x%X, Lobby-Abbruch @0x%X; nur System Link, nur "
-               "Bots mit Platz)", LSOLO_VA_BEGIN_OTHER, LSOLO_VA_BEGIN_ALL, LSOLO_VA_CANCEL);
+    HLOG_I("LOCBEGIN: Bots zaehlen als Teilnehmer (BEGIN-Pruefung @0x%X/@0x%X/@0x%X, Lobby-Abbruch @0x%X; System Link "
+               "und Xbox-Live-Sitzungen, nur Bots mit Platz)", LSOLO_VA_BEGIN_MINE, LSOLO_VA_BEGIN_OTHER, LSOLO_VA_BEGIN_ALL,
+               LSOLO_VA_CANCEL);
     if (!solo) return;
     lsolo_put(LSOLO_VA_SILENCE, k_silence, 0xE8, (void *)lsolo_silence_check);
     lsolo_put(LSOLO_VA_END, k_end, 0xE9, (void *)lsolo_end_hook);
@@ -303,6 +340,5 @@ void loc_solo_frame(unsigned f)
         lsolo_arm(0, ls == 4 ? "neue Session" : "Beitritt");
 }
 
-int loc_solo_ready(void) { return s_ok != 0; }
 int loc_solo_active(void) { return s_ok && s_armed; }
 int loc_solo_lobby_hint(void) { return s_ok && s_hint; }

@@ -1,7 +1,8 @@
 /* loc_bot.c - W662 BOT-SOLO: Anbindung der eigenen Bot-KI (harness/src/bot/) an Line of Contact 1.0.
  *
  * Schalter loc_bots (Standard 0, Experimental): Gegner-/Verbuendeten-Bots im System Link (W711: fuer Spieler nur ueber das
- * Bot-Overlay der Lobby, offline/LAN und ueber steelnet; der Schalter bleibt fuer Labor/Tests). Ansatz A (KONZEPT_LOC_BOTS §2): jeder Rechner rechnet alle Bots selbst,
+ * Bot-Overlay der Lobby, offline/LAN und ueber steelnet; der Schalter bleibt fuer Labor/Tests; W836 KAMP-K30: auch in
+ * Xbox-Live-Sitzungen des Hosts, Kampagne mit Auffuellen auf 3 gegen 3, loc_rulenet.c). Ansatz A (KONZEPT_LOC_BOTS §2): jeder Rechner rechnet alle Bots selbst,
  * deterministisch, nichts geht uebers Netz; nur Lockstep. Spielstellen: docs/loc/LOC_BOT.md (W660), KI:
  * docs/loc/LOC_BOT_AI.md (W661), Bericht BERICHT_M2 "W662".
  *
@@ -13,13 +14,13 @@
  *   @0x127667/@0x127781 Conquest-Startpunkte: Bot-Plaetze gelten als belegt.
  *   Erste Entnahme eines Bots: bot_map aus dem Spiel (Hoehenraster, Wasser, Zone, Basen, Waffen-/VT-Tabellen,
  *     bot_vehicle_model aus LOC_BOT.md §5/§10) -> bot_mission_init (synchron, deterministisch).
- *   Je Entnahme (rbi_e920, nur Lockstep): bot_world aus dem Spielstand am Tickanfang (Konvention KONZEPT §3.1, Spiel-
+ *   Je Entnahme (Lockstep-Haken loc_lshook.c): bot_world aus dem Spielstand am Tickanfang (Konvention KONZEPT §3.1, Spiel-
  *     Gier ist schon die des Weltbilds, cm -> m), dann bot_think genau einmal je (Platz, Entnahme-Index); Stau ->
  *     gespeicherter Satz. STANDBY (Basiswahl, Ausruecken) bedient loc_bot.c selbst (Spielablauf, keine KI).
  *   W731 BOT-COMMS: vor dem ersten bot_think eines Spielticks einmal bot_squad_tick (COMM-Befehle der Menschen an verbuendete Bots) aus
  *     dem Satzpuffer des zuletzt verrechneten Ticks (alle Rechner gleich); Rueckmeldung als Einblendung nur beim befehlenden Spieler.
  * Jede Spielstelle per Bytevergleich; Abweichung -> LOCBYTES LOCBOT ... Bots aus, Original laeuft weiter.
- * Logs nur Zahlen (LOCBOT), keine Saetze/Eingaben. Bot-Zustaende: Bloecke ohne Zeiger (Rollback-Vorbereitung). */
+ * Logs nur Zahlen (LOCBOT), keine Saetze/Eingaben. Bot-Zustaende: Bloecke ohne Zeiger. */
 #include <windows.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -39,10 +40,11 @@
 #include "notify.h"       /* W802 BOT-NOTIFY (#238): Rueckmeldungen und Team-Info als Benachrichtigung (W787) */
 #include "loc_botnotify_rule.h" /* W802: wer sieht welche Meldung (reine Regel, Selbsttest S67) */
 #include "loc_chat.h"     /* W802: lch_name_clean (Pilotname fuer die Anzeige) */
+#include "loc_gnd.h"      /* W854: DIAG/TEST Einsink-Wirkung */
 
 typedef uint32_t u32;
 
-int loc_rb_input_hooked(void); /* loc_rb_input.c: Entnahme-Hook @0x4E920 installiert */
+#include "loc_lshook.h" /* W887: Entnahme-Haken @0x4E920 (loc_ls_hooked) */
 
 /* ---- LoC 1.0 (Dekompilat w245_decall.txt, LOC_BOT.md) ---- */
 #define LB_VA_FICHE 0x5C616u   /* call 0x4FA80 */
@@ -53,7 +55,6 @@ int loc_rb_input_hooked(void); /* loc_rb_input.c: Entnahme-Hook @0x4E920 install
 #define LB_FN_MASK 0x50E10u
 #define LB_FN_OCC 0x4F5A0u     /* Platz belegt (Adresse in PEERS+0, 36 B != 0) */
 #define LB_FN_CONN 0x4F7F0u    /* Platz verbunden ([[0x3116AC]+16i] Bit 0) */
-#define LB_MODE_PTR 0x72799Cu  /* u8: 2 = System Link */
 #define LB_MASK 0x306830u      /* Teilnehmermaske der Mission */
 #define LB_NPL 0x3071A0u       /* Spielerzahl (hoechster Platz + 1) */
 #define LB_ME 0x3071B0u        /* eigener Platz */
@@ -93,6 +94,7 @@ int loc_rb_input_hooked(void); /* loc_rb_input.c: Entnahme-Hook @0x4E920 install
 #define LB_BASE0 0x2F7108u     /* je Basis 0x4C B: +0 Besitzer, +0x48 Objektzeiger (Position +0xC/+0x10/+0x14) */
 #define LB_OBJT 0x2F70ACu      /* *: Objekttabelle 0x60 je Objekt */
 #define LB_CONT0 0x306F20u     /* Container Seite 0/1: Objekt-Index */
+#define LB_CTC_HOME 0x30699Cu  /* W890: CTC-Heimatbasis Seite 0/1 (Basisindex, FUN_00013150) */
 #define LB_STATE 0x10000000u   /* VT+0x98 Bit 28 STANDBY */
 #define LB_OUT 0x80000u        /* VT+0x98 Bit 19 raus */
 /* W668 Geschossliste (LoC 1.0, Aktualisierung FUN_000CDD90): Kopf; je Eintrag +4 Flags (Bit 0 aktiv), +0x5C Abschusspunkt, +0x28 Ziel-Platz (u16,
@@ -189,10 +191,21 @@ typedef struct {
     u32 wa_n[LB_WD_N], wa_slow[LB_WD_N]; double wa_v[LB_WD_N], wa_tv[LB_WD_N];
     u32 wg_t[LB_WD_N][LB_WD_N]; /* W810: Ticks Absicht Angriff/Flanke mit Ziel in Sicht je Abstand zum Ziel (Zeile) x gewaehlter Gefechtsdistanz eng_dist (Spalte) */
     u32 ord_hits;         /* W731: Treffer auf das ATTACK-Ziel des Fuehrers */ /* W702: Ticks, BLNC-/Bit-6-Flanken je Klasse Tempo x Drehhebel (LB_BAL_N) */
+    /* W890 CTC (nur Zaehler): Aufnahmen gegnerischer/eigener Container, Ticks getragen, Wertungen, Abschuesse gegnerischer Traeger, Ticks <= 150 m am
+     * eigenen bzw. gegnerischen Container, Ticks <= 300 m am gegnerischen Traeger, Ticks je CTC-Rolle (BOT_CTC_*) */
+    u32 ctc_pick_e, ctc_pick_o, ctc_carry, ctc_cap, ctc_ckill, ctc_near_own, ctc_near_enemy, ctc_near_ecar, ctc_role[8];
+    u32 cq_role[4], cq_in;  /* W893 Conquest (nur Zaehler): Ticks je Rolle (BOT_CQ_*), Ticks mit eigenem Einnahme-Fortschritt (im Radius einer Basis) */
+    /* W918 Gefecht (nur Zaehler, Zeile LOCBOT-FIGHT; Gefecht = Kontakt ct: Ziel sichtbar in Reichweite einer Waffe): Ticks / davon Stand (< 1 m/s) /
+     * Summe Quertempo zur Linie zum Ziel x 10 / Ticks Quertempo >= 3 m/s / Schaden genommen im Gefecht / Ticks LP < 35 % / davon Rueckzug (Absicht
+     * Rueckzug oder Tempo vom Ziel weg >= 2 m/s) / Abzug-Ticks auf das Ziel / davon ein Verbuendeter im Kontakt mit demselben Ziel (Fokus) */
+    u32 fg_n, fg_stand, fg_lat10, fg_lathi, fg_dmgin, fg_low, fg_lowret, fg_fire, fg_focus, fg_dmg_prev;
+    u32 fg_int[BOT_INT_COUNT], fg_int_dmg[BOT_INT_COUNT]; /* W918: Gefechts-Ticks / Schaden genommen je Absicht */
+    u32 es_n, fg_es[4]; /* W918 Block 6: Ticks mit Abschirmpunkt; Gefechts-Ticks / Schaden genommen mit Abschirmpunkt, dito in der Rolle Begleiter */
 } lb_kpi_t;
 
 typedef struct {
     int slot, side, vt, prof, arche, inited;
+    int fac;              /* W863: Fraktion fuer den Pilotblock (lbr_game_faction), -1 = wie der Host */
     int power;            /* W738: Staerkeregler 0..BOT_POWER_MAX (Liste: Stufe x 100 + fein), -1 = Profil prof ausserhalb der Skala (Referenz) */
     int vtsel;            /* W668: VT-Wahl der Liste (LBR_VT_*: zufaellig, Generation 1..3, W705 Einzel-VT) */
     int vtype, preset;    /* W705: Einzel-VT der Liste (vtsel == LBR_VT_SINGLE); preset = angewandtes Preset (-1 = eigene Wahl) */
@@ -245,6 +258,7 @@ typedef struct { /* W668: Geschoss im Flug (einmal je Spieltick aus der Liste) *
 
 static struct {
     int active, n, mode, map_ok, me, player_side, pl_on, ended;
+    int host_side;        /* W824 K32: Spielseite des Hosts (Platz 0), Seiten der Liste gelten relativ dazu */
     u32 seed;
     lb_bot_t b[LB_MAXB];
     lb_bot_t pb;          /* DIAG loc_bots_player: eigener Platz */
@@ -257,6 +271,19 @@ static struct {
     int64_t comm_shown;   /* W731: Ereignisse bis zu diesem Tick angezeigt (keine doppelte Anzeige bei Wiederholung) */
     unsigned nf_n[4], nf_enemy, nf_replay; /* W802: gezeigte Meldungen je Art (LBN_*), nicht gezeigt Gegner/Wiedergabe (nur Anzeige, kein Bot-Zustand) */
     int comm_raste;       /* W731 TEST: Tuner-Raste der Testfolge Mensch */
+    struct {              /* W890 CTC je Container (Index = Seite des Containers; nur Zaehler fuer die Messung) */
+        int have, carrier, away; double hx, hy, hz, x, y, z; int stock;
+        u32 pick[2], carry[2], cap, drop, ret, kill, away_t;  /* pick/carry: [0] eigene Seite, [1] Gegenseite */
+    } ctc[2];
+    int cq_have, cq_own[BOT_MAX_BASES]; u32 cq_take[2], cq_lost; /* W890 Conquest (nur Zaehler): Besitzer je Basis, Einnahmen je Seite, neutral geworden */
+    int cq_hold[BOT_MAX_BASES]; u32 cq_wtake[2], cq_wsum[2]; /* W893: Kassen-Seite je Basis, Einnahmen mit Wertuebertrag je Seite und Summe der Werte */
+    /* W893: hoechster Fortschritt je Basis und Seite im letzten Tick; abgebrochene Einnahmen (Fortschritt >= 100 faellt auf 0) je Seite nach Ursache
+     * 0 umkaempft (Gegner im Radius, 2D), 1 Einnehmer zerstoert, 2 Radius verlassen; Ticks mit Fortschritt > 0 je Seite */
+    int cq_pm[BOT_MAX_BASES][2], cq_pb[BOT_MAX_BASES][2]; u32 cq_abort[2][3], cq_prog_t[2];
+    struct {              /* W918 Block 9 DIAG Gefechtslabor (loc_bots_duel): Phase 0 Anfahrt, 1 Gefecht, 2 Ende (Zeile LOCBOT-DUEL) */
+        int ph, relby, first_side, side[10], in[10], dead[10], hp0[10], hpc[10];
+        u32 t0, rel, first, fire[2], alive_t[2]; double rdist;
+    } duel;
 } s_lb;
 static loc_bot_radio_fn s_radio; /* W731: Funk-Schnittstelle (F2) */
 
@@ -301,18 +328,11 @@ static float rdf(u32 va)
 static u32 lb_vt(int slot) { return LB_VT0 + (u32)slot * LB_VTS; }
 static u32 lb_cp(int slot) { return LB_CP0 + (u32)slot * LB_CPS; }
 
-/* W668: 1 = die naechste Mission hat Bots (Liste des Matches nicht leer, System Link, Bots installiert) -> Lockstep */
-int loc_bot_cfg(void)
+/* W836 KAMP-K30: System Link oder Xbox-Live-Sitzung (Kampagne, Live Free Mission) - dieselbe Pruefung wie die Liste
+ * (loc_rule_botnet: Spielmodus [0x72799C] + Live-Fluss) */
+int loc_bot_session(void)
 {
-    lbr_roster r;
-    if (!s_inst || rd8(LB_MODE_PTR) != 2u) return 0;
-    loc_rule_bots_get(&r, NULL, NULL);
-    return r.n > 0;
-}
-
-int loc_bot_syslink(void)
-{
-    return s_inst && rd8(LB_MODE_PTR) == 2u;
+    return s_inst && loc_rule_botnet();
 }
 
 int loc_bot_slot_is(uint32_t i)
@@ -747,6 +767,29 @@ static void lb_profile(const lb_bot_t *b, bot_profile *out)
     }
     if (g_cfg.loc_bots_ab_wpos >= 0 && b->side == g_cfg.loc_bots_ab_side) /* W807 DIAG: Stellungsguete fuer die A/B-Seite */
         out->w_pos = (g_cfg.loc_bots_ab_wpos > 100 ? 100 : g_cfg.loc_bots_ab_wpos) / 100.0;
+    if (g_cfg.loc_bots_ab_evtime >= 0 && b->side == g_cfg.loc_bots_ab_side && b->prof == BOT_PROFILE_GODLIKE) /* W918 Block 12 DIAG: Godlike-Ausweich-Timing */
+        out->evade_timing = (g_cfg.loc_bots_ab_evtime > 100 ? 100 : g_cfg.loc_bots_ab_evtime) / 100.0;
+    if (g_cfg.loc_bots_ab_w918 && (b->side == 0 || b->side == 1)) { /* W918 DIAG: Gefechtsbausteine je Seite aus (= main) */
+        unsigned m = b->side == g_cfg.loc_bots_ab_side ? (g_cfg.loc_bots_ab_w918 & 0xFFu) : ((g_cfg.loc_bots_ab_w918 >> 8) & 0xFFu);
+        /* Bits 0-4 frei (w_strafe, w_lowret, w_escfight, w_strafe_base, w_strafe_cov in W938 entfernt) - nicht neu vergeben */
+        if (m & 32u) out->w_escort = 0.0;
+        if (m & 64u) out->w_armface = 0.0; /* W918 Block 11: Rumpf zum Ziel aus (Standard seit Block 11 nach Stufe an) */
+    }
+    if (g_cfg.loc_bots_ab_escmode && (b->side == 0 || b->side == 1)) { /* W918 Block 6 DIAG: Begleitungs-Varianten je Seite an */
+        unsigned m = b->side == g_cfg.loc_bots_ab_side ? (g_cfg.loc_bots_ab_escmode & 0xFFu) : ((g_cfg.loc_bots_ab_escmode >> 8) & 0xFFu);
+        /* Bits 0-2 und 4 frei (w_esc_eng, w_esc_near, w_path_thr, w_af_notake in W938 entfernt) - nicht neu vergeben */
+        if (m & 8u) out->w_armface = 1.0; /* W918 Block 7 */
+        if (m & 32u) out->w_armface = out->model >= 2 ? 1.0 : (out->model == 1 ? 0.5 : 0.0); /* W918 Block 10: nach Stufe (Rekrut aus, Veteran halb, Ass/Godlike voll) */
+    }
+    if (b->side == g_cfg.loc_bots_ab_side) { /* W918 Block 3 DIAG: Begleiter-Abschirmung fuer die A/B-Seite in Prozent (-1 = Profil; Querversatz-Schalter in W938 entfernt) */
+        if (g_cfg.loc_bots_ab_escort >= 0) out->w_escort = (g_cfg.loc_bots_ab_escort > 100 ? 100 : g_cfg.loc_bots_ab_escort) / 100.0; /* W918 Block 3 */
+    }
+    /* ---- W921 DIAG: Waffen-Bausteine je Seite gegenueber dem Standard umschalten, Bits 0-7 Seite loc_bots_ab_side, Bits 8-15 die andere ---- */
+    if (g_cfg.loc_bots_ab_side == 0 || g_cfg.loc_bots_ab_side == 1) {
+        unsigned own = g_cfg.loc_bots_ab_w921 & 0xFFu, oth = (g_cfg.loc_bots_ab_w921 >> 8) & 0xFFu;
+        bot_w921_lab(g_cfg.loc_bots_ab_side == 0 ? own : oth, g_cfg.loc_bots_ab_side == 0 ? oth : own);
+    }
+    if (g_cfg.loc_bots_duel > 0 && !g_cfg.loc_bots_duel_cq) out->feat &= ~BOT_F_CQ; /* W918 Block 9 DIAG Gefechtslabor: reines Gefecht ohne Conquest-Rollen */
 }
 
 /* Ausruestung waehlen (deterministisch: Seed, Platz, Spieltabellen) */
@@ -903,17 +946,28 @@ static void lb_rule_selftest(void)
            (pre_ok == pre_n && !pre_lost && own_ok == own_n && fix_ok == fix_n && det && nvt == LBL_NPLAY) ? "ok" : "FEHLER");
 }
 
-/* 1 = Bots vorbereitet. Baut Pilot und VT-Block je Bot-Platz aus dem Eintrag des Hosts (Platz 0). */
+#define LB_PILOT_FAC_SHOWN 0x07u /* W863: angezeigte Fraktion (FUN_000F4E70: Seite 0/1 -> Sitzungsattribut) */
+#define LB_PILOT_FAC_OWN 0x3Bu   /* W863: eigene Fraktion (FUN_000DFE90; FUN_0011FC60 intern 0..2 -> Protokoll 1..3) */
+void loc_bot_pilot_faction(uint8_t *pilot, int fac)
+{
+    if (!pilot || fac < 0 || fac > 2) return;
+    pilot[LB_PILOT_FAC_SHOWN] = (uint8_t)fac;
+    pilot[LB_PILOT_FAC_OWN] = (uint8_t)fac;
+}
+
+/* 1 = Bots vorbereitet. Baut Pilot und VT-Block je Bot-Platz aus dem Eintrag des Hosts (Platz 0). W863: in einer
+ * Kampagnen-Sitzung mit Fraktion je Seite in der Liste bekommt jeder Bot die Fraktion seiner Seite (alle Clients aus
+ * derselben Liste des Hosts, Teil der Pruefsumme). */
 static int lb_prepare(void)
 {
-    int me = (int)rd32(LB_ME), mode = (int)rd32(LB_GMODE), i, n = 0, conquest, pside, hvt, e, src = 0, role = 0;
+    int me = (int)rd32(LB_ME), mode = (int)rd32(LB_GMODE), i, n = 0, conquest, pside, hvt, e, src = 0, role = 0, camp, nfac = 0;
     int occ[10], aslot[LBR_MAX], aside[LBR_MAX];
     lbr_roster ros;
     u32 P = rd32(LB_PEERS), N = rd32(LB_NET), op = rd32(LB_OWNPILOT);
     const char *why = NULL;
     memset(&s_lb, 0, sizeof s_lb);
-    if (rd8(LB_MODE_PTR) != 2u) why = "kein System Link";
-    else if (!loc_rb_input_hooked()) why = "Eingabeschicht fehlt (loc_rb_input=0 oder nicht installiert)";
+    if (!loc_rule_botnet()) why = "keine Bot-Sitzung (weder System Link noch Xbox-Live-Sitzung)";
+    else if (!loc_ls_hooked()) why = "Entnahme-Haken fehlt (Lockstep-Haken nicht installiert)";
     else if (!P || !N || !op) why = "Spielertabelle fehlt";
     else if (me < 0 || me > 9) why = "eigener Platz unbekannt";
     if (why) {
@@ -946,7 +1000,9 @@ static int lb_prepare(void)
                      ? (int)(rd8(P + 0x4Cu + (u32)i * 0x300u + 0x24u) & 1u) : -1;
     /* Seiten der Liste gelten relativ zum HOST (Platz 0), nicht zum eigenen Platz - sonst setzt ein Beitretender auf der
      * anderen Seite die Gegner des Hosts auf die Seite des Hosts (Zwei-Client-Lauf T2: Desync ab Lockstep-Rahmen 300) */
-    lbr_assign(&ros, occ, lbr_host_side(occ, pside), mode == 1, aslot, aside);
+    s_lb.host_side = lbr_host_side(occ, pside);
+    lbr_assign(&ros, occ, s_lb.host_side, mode == 1, aslot, aside);
+    camp = loc_rule_fac_session(); /* W863: LBR_FS_*, fuer alle Clients gleich */
     for (e = 0; e < ros.n && n < LB_MAXB; e++) {
         const lbr_bot *rb = &ros.b[e];
         lb_bot_t *b;
@@ -960,6 +1016,8 @@ static int lb_prepare(void)
         b->vtype = rb->vt == LBR_VT_SINGLE ? rb->vtype : -1; /* W705 */
         b->preset = rb->vt == LBR_VT_SINGLE ? rb->preset : 0;
         b->side = aside[e];
+        b->fac = lbr_game_faction(&ros, rb->side, camp); /* W863: Seite der Liste (relativ zum Host) */
+        if (b->fac >= 0) nfac++;
         if (g_cfg.loc_bots_skill_side1 >= 0 && b->side == 1) { /* DIAG W663 (Labor): andere Stufe fuer Seite 1 */
             b->prof = g_cfg.loc_bots_skill_side1 > BOT_PROFILE_REF ? BOT_PROFILE_REF : g_cfg.loc_bots_skill_side1; /* W691: 3 = Godlike, 4 = Referenz */
             b->power = b->prof <= BOT_PROFILE_GODLIKE ? bot_power_of_level(b->prof) : -1;
@@ -978,6 +1036,7 @@ static int lb_prepare(void)
     __try {
         const uint8_t *ps = (const uint8_t *)(uintptr_t)(P + 0x4Cu);
         const uint8_t *vs = (const uint8_t *)(uintptr_t)(N + 0x1F70u);
+        int w921_pmir = 0; /* W921 DIAG Block 2: Spiegelplatz des Eigenplatzes schon ausgeruestet */
         if (g_cfg.loc_bots_diag) lb_diag_pilot(ps);
         for (i = 0; i < n; i++) {
             lb_bot_t *b = &s_lb.b[i];
@@ -987,16 +1046,48 @@ static int lb_prepare(void)
             memcpy(pd, ps, 0x2A4u);
             memcpy(vd, vs, 0x19Cu);
             pd[0x24] = (uint8_t)b->side;
+            loc_bot_pilot_faction(pd, b->fac); /* W863 */
             if (g_cfg.loc_bots_name) lb_set_name(pd, b->name);
             *(uint16_t *)(vd + 0) = (uint16_t)b->slot;
             *(uint16_t *)(vd + 2) = (uint16_t)b->vt;
             for (s = 0; s < 6; s++) *(uint16_t *)(vd + 8 + 2 * s) = lb_game_wid(s < 3 ? 0 : 1, b->wpn[s]);
+            /* ---- W921 DIAG (Block 2, nur Labor: loc_bots_mirror=2 mit loc_bots_player): der Spiegelplatz des KI-Eigenplatzes (erster Bot der
+             * Gegenseite mit der Host-VT) traegt die Waffen des Eigenplatzes. Sonst traegt der Eigenplatz die Spiel-Standardwaffen und sein
+             * Spiegel das Bot-Preset (Labor W921: VT 0 Seite 0 Kanone, 84 Schuesse; Seite 1 Preset 1 Granatwerfer, 1 Schuss) - --seat war auf
+             * Platz 0 keine Spiegelung (LOC_BOT_AI §53.7). ---- */
+            if (g_cfg.loc_bots_mirror == 2 && g_cfg.loc_bots_player > 0 && !w921_pmir && b->vt == hvt && b->side != pside) {
+                w921_pmir = 1;
+                for (s = 0; s < 6; s++) {
+                    uint16_t id = *(const uint16_t *)(vs + 8 + 2 * s);
+                    *(uint16_t *)(vd + 8 + 2 * s) = id;
+                    b->wpn[s] = lb_map_wid(s, id);
+                }
+                b->preset = -1;
+                HLOG_I("LOCBOT-W921: Spiegelplatz %d (Seite %d, VT %d) traegt die Waffen des Eigenplatzes %u/%u/%u %u/%u/%u", b->slot, b->side, b->vt,
+                       rd16(N + 0x1F70u + 8u), rd16(N + 0x1F70u + 10u), rd16(N + 0x1F70u + 12u), rd16(N + 0x1F70u + 14u), rd16(N + 0x1F70u + 16u),
+                       rd16(N + 0x1F70u + 18u));
+            }
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         HLOG_W("LOCBOT: aus (Spielertabelle nicht lesbar) - Original laeuft weiter");
         return 0;
     }
     s_lb.n = n;
+    if (nfac) { /* W863: Fraktion je Seite (Log fuer den Vergleich Host <-> Mitspieler) */
+        static const char *const k_fac[3] = {"HSD", "PRF", "RB"};
+        char sig[128];
+        int k = 0;
+        sig[0] = 0;
+        for (i = 0; i < n && k < (int)sizeof sig - 12; i++)
+            if (s_lb.b[i].fac >= 0)
+                k += _snprintf_s(sig + k, sizeof sig - (size_t)k, _TRUNCATE, " %d:%s", s_lb.b[i].slot, k_fac[s_lb.b[i].fac]);
+        HLOG_I("LOCBOT-FAC: Fraktion je Seite (Kampagne) - Seite des Hosts %s, Gegenseite %s; Bots Platz:Fraktion%s",
+               lbr_game_faction(&ros, LBR_SIDE_ALLY, camp) >= 0 ? k_fac[lbr_game_faction(&ros, LBR_SIDE_ALLY, camp)] : "-",
+               lbr_game_faction(&ros, LBR_SIDE_ENEMY, camp) >= 0 ? k_fac[lbr_game_faction(&ros, LBR_SIDE_ENEMY, camp)] : "-",
+               sig);
+    } else if (ros.fac[0] || ros.fac[1]) {
+        HLOG_I("LOCBOT-FAC: Liste mit Fraktion je Seite, aber keine Kampagnen-Sitzung - Bots wie der Host");
+    }
     if (g_cfg.loc_bots_player > 0) { /* DIAG nur Solo-Labor: kein anderer Mensch verbunden */
         int other = 0;
         for (i = 0; i <= 9; i++)
@@ -1067,18 +1158,42 @@ static int __cdecl lb_occ_call(int i)
     return r;
 }
 
-void loc_bot_off(const char *why)
-{
-    int k;
-    if (!s_lb.active) return;
-    s_lb.active = 0;
-    for (k = 0; k < s_lb.n; k++) *(volatile u32 *)(uintptr_t)LB_MASK &= ~(1u << s_lb.b[k].slot);
-    InterlockedExchange(&s_hud_n, 0);
-    HLOG_W("LOCBOT: aus (%s) - %d Bot-Plaetze aus der Teilnehmermaske", why, s_lb.n);
-}
-
 /* ---- Regelung: Bot-Plaetze "so weit wie ich" (verschiebt weder kleinsten noch groessten Fuellstand) ---- */
 static void lb_log(int final);
+
+/* W824 KAMP-K32: Ergebnis-Schnappschuss am Missionsende. s_end_st: 0 leer, 1 schreibt, 2 bereit, 3 wird gelesen. */
+static loc_bot_end s_end;
+static volatile LONG s_end_st;
+static void lb_end_note(void)
+{
+    int k, n = 0;
+    if (InterlockedCompareExchange(&s_end_st, 1, 0) != 0 && InterlockedCompareExchange(&s_end_st, 1, 2) != 2)
+        return; /* wird gerade gelesen: diese Mission ohne Schnappschuss (zwei Missionsenden binnen Millisekunden gibt es nicht) */
+    memset(&s_end, 0, sizeof s_end);
+    s_end.code = (int)rd32(0x306FC8u);
+    s_end.pts[0] = (int)rd32(0x306A30u); /* W849: Punkte Spielseite 0/1, Zeitende nach Punkten (FUN_000F3200) */
+    s_end.pts[1] = (int)rd32(0x306A34u);
+    s_end.host_side = s_lb.host_side;
+    s_end.mode = s_lb.mode;
+    for (k = 0; k < s_lb.n && n < LOC_BOT_END_MAX; k++) {
+        const lb_bot_t *b = &s_lb.b[k];
+        loc_bot_end_bot *o = &s_end.b[n++];
+        o->rel = b->side == s_lb.host_side ? 0 : 1;
+        o->vt = b->vt;
+        o->kills = (int)b->kpi.kills;
+        o->deaths = (int)b->kpi.deaths;
+    }
+    s_end.n = n;
+    InterlockedExchange(&s_end_st, 2);
+}
+
+int loc_bot_end_take(loc_bot_end *out)
+{
+    if (!out || InterlockedCompareExchange(&s_end_st, 3, 2) != 2) return 0;
+    *out = s_end;
+    InterlockedExchange(&s_end_st, 0);
+    return 1;
+}
 
 void __cdecl loc_bot_reg(void)
 {
@@ -1091,6 +1206,7 @@ void __cdecl loc_bot_reg(void)
         HLOG_I("LOCBOT: Missionsende Code %u Tick %u (Desync %u, Stau %u, Masken-UND 0x%X, Maske 0x%X, Punkte %u/%u)",
                rd32(0x306FC8u), rd32(LB_TICK), rd32(0x306790u), rd32(0x306900u), rd32(0x306F1Cu), rd32(LB_MASK),
                rd32(0x3068D4u), rd32(0x3068D8u));
+        lb_end_note(); /* W824 K32: nur Zahlen (Code, Seiten, VT, Abschuesse/Verluste je Bot) */
         lb_log(1);
     }
     if (!s_lb.ended && s_lb.map_ok) { /* Zwischenstand nach Spieltick: bis 1200 alle 200, danach alle 1200 Ticks (DIAG: immer alle 200, W685) */
@@ -2325,6 +2441,290 @@ static void lb_geolog(void)
     }
 }
 
+/* W890 CTC-Messung (nur Zaehler, Spielzustand; FUN_00017E00): Container Seite k = Objekt [LB_CONT0 + 4k], Traeger = VT+0xA0 Bit 18 (Seite 0)
+ * bzw. Bit 17 (Seite 1). Eine Wertung setzt den Container an die Heimatbasis zurueck und senkt den Bestand der Container-Seite
+ * [LB_SIDEPTS + 4k]; ohne Traeger kehrt er nach 2400 Ticks bzw. beim Zerstoeren selbst heim. */
+/* W890 Conquest-Messung (nur Zaehler, Spielzustand): Besitzerwechsel je Basis (Satz +0 Besitzer: 0/1, sonst neutral) */
+static void lb_cq_track(void)
+{
+    int j, nb = (int)rd32(LB_NBASE);
+    if (s_lb.mode != 0 || nb <= 0) return;
+    for (j = 0; j < nb && j < BOT_MAX_BASES; j++) {
+        u32 o = rd32(LB_BASE0 + (u32)j * 0x4Cu);
+        int own = o <= 1u ? (int)o : -1;
+        u32 rec = LB_BASE0 + (u32)j * 0x4Cu, hd = rd32(rec + 0x04u);
+        int hold = hd <= 1u ? (int)hd : -1;
+        if (!s_lb.cq_have) /* W893: Basen zu Missionsbeginn (Wert, Kassen-Seite, Radius, gesperrt; nur Zahlen) */
+            HLOG_I("LOCBOT-CQ: Basis %d Besitzer %d Kasse %d Wert %d Radius %.0f gesperrt %u Rang %d", j, own, hold, (int)rd32(rec + 0x34u),
+                   rdf(rec + 0x08u) / 100.0, rd32(rec + 0x38u) & 1u, (int)rd32(rec + 0x40u));
+        if (s_lb.cq_have && own != s_lb.cq_own[j]) {
+            if (own >= 0) s_lb.cq_take[own]++;
+            else s_lb.cq_lost++;
+        }
+        if (s_lb.cq_have && hold != s_lb.cq_hold[j] && hold >= 0) { s_lb.cq_wtake[hold]++; s_lb.cq_wsum[hold] += rd32(rec + 0x34u); } /* W893 */
+        { /* W893: Fortschritt je Seite, Abbrueche nach Ursache (nur Zaehler, Spielzustand und Spur) */
+            int p, sd, pm[2] = { 0, 0 }, pb[2] = { -1, -1 };
+            u32 mask = rd32(LB_MASK);
+            u32 ob = rd32(rec + 0x48u);
+            double r = rdf(rec + 0x08u) / 100.0, bx = ob ? rdf(ob + 0xCu) / 100.0 : 1e9, bz = ob ? rdf(ob + 0x14u) / 100.0 : 1e9;
+            for (p = 0; p < 10; p++) {
+                int pr = (int)rd32(rec + 0x0Cu + 4u * (u32)p);
+                if (!(mask >> p & 1u)) continue;
+                sd = (int)(rd16(lb_vt(p) + 0x8Cu) & 1u);
+                if (pr > pm[sd]) { pm[sd] = pr; pb[sd] = p; }
+            }
+            for (sd = 0; sd < 2 && s_lb.cq_have; sd++) {
+                if (pm[sd] > 0) s_lb.cq_prog_t[sd]++;
+                if (s_lb.cq_pm[j][sd] >= 100 && pm[sd] == 0) {
+                    int why = 2, q;
+                    for (q = 0; q < 10; q++) {
+                        const lb_trk_t *t = &s_lb.trk[q];
+                        if ((mask >> q & 1u) && t->have && t->alive && (int)(rd16(lb_vt(q) + 0x8Cu) & 1u) != sd &&
+                            (t->x - bx) * (t->x - bx) + (t->z - bz) * (t->z - bz) < r * r) why = 0;
+                    }
+                    if (why && s_lb.cq_pb[j][sd] >= 0 && !s_lb.trk[s_lb.cq_pb[j][sd]].alive) why = 1;
+                    s_lb.cq_abort[sd][why]++;
+                }
+                s_lb.cq_pm[j][sd] = pm[sd];
+                s_lb.cq_pb[j][sd] = pb[sd];
+            }
+        }
+        s_lb.cq_own[j] = own;
+        s_lb.cq_hold[j] = hold;
+    }
+    if (!s_lb.cq_have) HLOG_I("LOCBOT-CQ: Start Basen %d Kasse %d/%d", nb, (int)rd32(LB_SIDEPTS), (int)rd32(LB_SIDEPTS + 4u));
+    s_lb.cq_have = 1;
+    for (j = 0; j < s_lb.n + (s_lb.pl_on ? 1 : 0); j++) { /* W893: je Bot Rolle und Ticks im Radius (eigener Fortschritt > 0) */
+        lb_bot_t *b = j < s_lb.n ? &s_lb.b[j] : &s_lb.pb;
+        int k;
+        if (!b->inited || b->slot < 0 || b->slot > 9) continue;
+        if (b->st.cq_role >= 0 && b->st.cq_role < 4) b->kpi.cq_role[b->st.cq_role]++;
+        for (k = 0; k < nb && k < BOT_MAX_BASES; k++)
+            if ((int)rd32(LB_BASE0 + (u32)k * 0x4Cu + 0x0Cu + 4u * (u32)b->slot) > 0) { b->kpi.cq_in++; break; }
+    }
+}
+
+/* DIAG W890 (loc_bots_diag, CTC): Greifen - Lage des Bots am Container, Manipulator-Zustand, Hand (Knochen der Arm-Figur wie FUN_0008EEE0: Strahl
+ * von +0x6D0 nach Knochen +0xB40 (lokal 0/0/200 cm), Index [0x306A6C]) und letzter Strahltreffer [0x57BA8A]/[0x57BA88]. Nur Log. */
+static unsigned s_mp_log;
+double bot_ground(const bot_map *m, double x, double z); /* bot_sense.c (nur DIAG) */
+static void lb_manip_diag(const lb_bot_t *b, const bot_cmd *cmd, u32 k)
+{
+    const bot_vt *me = &s_world.vt[b->slot];
+    u32 vt = lb_vt(b->slot), arm = rd32(vt + 0x75Cu), bones = arm ? rd32(arm + 0x50u) : 0u, v = rd32(0x306A6Cu) & 7u;
+    int j, best = -1;
+    double bd = 60.0;
+    if (!s_mp_log) { s_mp_log = 1; HLOG_I("LOCBOT-MANIP: Diag diag=%d mode=%d n=%d", g_cfg.loc_bots_diag, s_lb.mode, s_world.n_containers); }
+    if (!g_cfg.loc_bots_diag || s_lb.mode != 2 || s_mp_log > 60000u) return;
+    if ((k % 3u) != 0u && !bot_cmd_button(cmd, BOT_BTN_FIRE_SUB) && !bot_cmd_button(cmd, BOT_BTN_MANIP) && rd32(vt + 0x1BCu) == 0u) return;
+    for (j = 0; j < s_world.n_containers && j < BOT_MAX_CONTAINERS; j++) {
+        double dx = s_world.container[j].pos.x - me->pos.x, dz = s_world.container[j].pos.z - me->pos.z, d = sqrt(dx * dx + dz * dz);
+        if (d < bd) { bd = d; best = j; }
+    }
+    if (best < 0) return;
+    s_mp_log++;
+    {
+        const bot_container *ct = &s_world.container[best];
+        double hx = 0, hy = 0, hz = 0, ex = 0, ey = 0, ez = 0;
+        if (bones) {
+            u32 o = bones + 0x6D0u + v * 0x40u, m = bones + 0xB40u + (v + 4u) * 0x40u;
+            hx = rdf(o) / 100.0; hy = rdf(o + 0x4u) / 100.0; hz = rdf(o + 0x8u) / 100.0; /* Strahl-Ursprung (Vektor) */
+            ex = (rdf(m + 0x30u) + 200.0 * rdf(m + 0x20u)) / 100.0; ey = (rdf(m + 0x34u) + 200.0 * rdf(m + 0x24u)) / 100.0;
+            ez = (rdf(m + 0x38u) + 200.0 * rdf(m + 0x28u)) / 100.0;
+        }
+        HLOG_I("LOCBOT-MANIP B%d k=%u c%d d=%.2f vt=%.2f/%.2f/%.2f yaw=%.3f aimyaw=%.3f aimp=%.3f c=%.2f/%.2f/%.2f on=%u arm=%d grip=%d obj=%d a0=%x "
+               "f278=%.3f f364=%.3f f5b8=%.3f hand=%.2f/%.2f/%.2f end=%.2f/%.2f/%.2f hit=%u/%u btn=%d%d typ=%u sp=%.2f car=%d try=%u tog=%u mpc=%d gv=%.2f gc=%.2f p1c8=%.3f p1d0=%.3f ang=%.3f reach=%.1f h1fc=%.1f tgt=%.2f/%.2f/%.2f aim=%d lamp=%u", b->slot, k, best, bd,
+               me->pos.x, me->pos.y, me->pos.z, me->hull_yaw, me->aim_yaw, s_world.own.aim_pitch, ct->pos.x, ct->pos.y, ct->pos.z,
+               (rd32(vt + 0x94u) >> 15) & 1u, (int)rd32(vt + 0x1B8u), (int)rd32(vt + 0x1BCu), (int)(int16_t)rd16(vt + 0x1C4u),
+               (rd32(vt + 0xA0u) >> 17) & 3u, rdf(vt + 0x278u), rdf(vt + 0x364u), rdf(vt + 0x5B8u), hx, hy, hz, ex, ey, ez,
+               rd16(0x57BA8Au), rd16(0x57BA88u), bot_cmd_button(cmd, BOT_BTN_MANIP), bot_cmd_button(cmd, BOT_BTN_FIRE_SUB), rd16(vt + 0x88u),
+               sqrt(me->vel.x * me->vel.x + me->vel.z * me->vel.z), ct->carrier, b->st.ctr.mp_try, b->st.ctr.mp_toggle, b->st.mp_cont,
+               bot_ground(&s_map, me->pos.x, me->pos.z), bot_ground(&s_map, ct->pos.x, ct->pos.z), rdf(vt + 0x1C8u), rdf(vt + 0x1D0u),
+               rdf(vt + 0x1D4u), rdf(vt + 0x200u), rdf(vt + 0x1FCu), rdf(vt + 0x1F0u) / 100.0, rdf(vt + 0x1F4u) / 100.0, rdf(vt + 0x1F8u) / 100.0,
+               (int)rd32(vt + 0x1C0u), (rd32(vt + 0x98u) >> 20) & 3u);
+    }
+}
+
+static void lb_ctc_track(void)
+{
+    u32 mask = rd32(LB_MASK), ot = rd32(LB_OBJT);
+    int k, j;
+    if (s_lb.mode != 2 || !ot) return;
+    for (k = 0; k < 2; k++) {
+        u32 idx = rd32(LB_CONT0 + 4u * (u32)k);
+        double x, y, z, dh;
+        int car = -1, stock = (int)rd32(LB_SIDEPTS + 4u * (u32)k);
+        if (idx > 4096u) continue;
+        x = rdf(ot + idx * 0x60u + 0xCu) / 100.0;
+        y = rdf(ot + idx * 0x60u + 0x10u) / 100.0;
+        z = rdf(ot + idx * 0x60u + 0x14u) / 100.0;
+        for (j = 0; j < 10 && car < 0; j++)
+            if ((mask >> j & 1u) && (rd32(lb_vt(j) + 0xA0u) & (k ? 0x20000u : 0x40000u))) car = j;
+        if (!s_lb.ctc[k].have) {
+            s_lb.ctc[k].have = 1; s_lb.ctc[k].carrier = -1; s_lb.ctc[k].stock = stock;
+            s_lb.ctc[k].hx = x; s_lb.ctc[k].hy = y; s_lb.ctc[k].hz = z;
+            HLOG_I("LOCBOT-CTC: Start Container %d Objekt %u bei %.0f/%.0f/%.0f, Heimatbasis %d, Bestand %d", k, idx, x, y, z,
+                   (int)rd32(LB_CTC_HOME + 4u * (u32)k), stock);
+        }
+        dh = sqrt((x - s_lb.ctc[k].hx) * (x - s_lb.ctc[k].hx) + (z - s_lb.ctc[k].hz) * (z - s_lb.ctc[k].hz));
+        if (car != s_lb.ctc[k].carrier) {
+            int old = s_lb.ctc[k].carrier;
+            if (old >= 0) {
+                lb_bot_t *ob = lb_find(old);
+                int capd = stock < s_lb.ctc[k].stock;
+                if (capd) { s_lb.ctc[k].cap++; if (ob) ob->kpi.ctc_cap++; }
+                else {
+                    s_lb.ctc[k].drop++;
+                    if (!s_lb.trk[old].alive) {
+                        int att = (int)(rd16(lb_vt(old) + 0x18Cu) & 0xFFFFu);
+                        lb_bot_t *ab = (att >= 0 && att < 10 && att != old) ? lb_find(att) : NULL;
+                        s_lb.ctc[k].kill++;
+                        if (ab) ab->kpi.ctc_ckill++;
+                    }
+                }
+                HLOG_I("LOCBOT-CTC: Container %d %s durch Platz %d (Seite %d) Tick %u bei %.0f/%.0f, %.0f m von daheim, Bestand %d -> %d", k,
+                       capd ? "gewertet" : "fallen gelassen", old, (int)(rd16(lb_vt(old) + 0x8Cu) & 1u), rd32(LB_TICK), x, z, dh,
+                       s_lb.ctc[k].stock, stock);
+            }
+            if (car >= 0) {
+                lb_bot_t *nb = lb_find(car);
+                int en = (int)(rd16(lb_vt(car) + 0x8Cu) & 1u) != k;
+                s_lb.ctc[k].pick[en]++;
+                if (nb) { if (en) nb->kpi.ctc_pick_e++; else nb->kpi.ctc_pick_o++; }
+                HLOG_I("LOCBOT-CTC: Container %d aufgenommen von Platz %d (%s) Tick %u, %.0f m von daheim", k, car, en ? "Gegner" : "eigene Seite",
+                       rd32(LB_TICK), dh);
+            }
+            s_lb.ctc[k].carrier = car;
+        }
+        if (car >= 0) {
+            lb_bot_t *cb = lb_find(car);
+            s_lb.ctc[k].carry[(int)(rd16(lb_vt(car) + 0x8Cu) & 1u) != k]++;
+            if (cb) cb->kpi.ctc_carry++;
+        }
+        if (car < 0 && dh > 30.0) s_lb.ctc[k].away_t++;
+        if (s_lb.ctc[k].away && car < 0 && dh <= 30.0 && stock == s_lb.ctc[k].stock) s_lb.ctc[k].ret++;
+        s_lb.ctc[k].away = car < 0 && dh > 30.0;
+        s_lb.ctc[k].stock = stock;
+        s_lb.ctc[k].x = x; s_lb.ctc[k].y = y; s_lb.ctc[k].z = z;
+        for (j = 0; j < s_lb.n + (s_lb.pl_on ? 1 : 0); j++) { /* Naehe je Bot */
+            lb_bot_t *b = j < s_lb.n ? &s_lb.b[j] : &s_lb.pb;
+            const lb_trk_t *t = &s_lb.trk[b->slot];
+            double d;
+            if (!t->have || !t->alive) continue;
+            d = sqrt((t->x - x) * (t->x - x) + (t->z - z) * (t->z - z));
+            if (d <= 150.0) { if (b->side == k) b->kpi.ctc_near_own++; else b->kpi.ctc_near_enemy++; }
+            if (car >= 0 && b->side == k && car != b->slot && s_lb.trk[car].have) { /* mein Container beim Gegner: Abstand zum Traeger */
+                double dc = sqrt((t->x - s_lb.trk[car].x) * (t->x - s_lb.trk[car].x) + (t->z - s_lb.trk[car].z) * (t->z - s_lb.trk[car].z));
+                if (dc <= 300.0) b->kpi.ctc_near_ecar++;
+            }
+            if (b->inited && b->st.ctc_role >= 0 && b->st.ctc_role < 8 && b->side == k) b->kpi.ctc_role[b->st.ctc_role]++;
+        }
+    }
+}
+
+/* W918 Block 9 DIAG Gefechtslabor (loc_bots_duel = D m, nur Labor; Standard aus): kurze Gefechte statt ganzer Partien. Phase 0: alle Bots fahren
+ * ohne Feuer auf den naechsten Gegner zu (bot_lab_duel_hold, bot_core.c), bis zwei Gegner D m nahe sind (oder 240 s ohne Annaeherung); Phase 1:
+ * Gefecht ab Freigabe bis eine Seite ausgeschaltet ist oder loc_bots_duel_t s vergangen sind; dann einmal die Zeile LOCBOT-DUEL. Sieger: die Seite
+ * mit Gegnern ausgeschaltet, nach Zeit die mit dem groesseren Rest-LP-Anteil (Unterschied >= 2 %, sonst -1). Schaden = LP-Verlust je Seite seit
+ * der Freigabe (ein Abschuss zaehlt die LP bei Freigabe). Schuss-Ticks = Ticks mit sinkendem Magazin (lb_track). Nur Lesen und der Haltewert.
+ * W918 Block 10: loc_bots_duel_cq=2 = Start auf der Basisfahrt - Phase 0 ohne Halten (Rollen, Basisfahrt, Feuer wie im Spiel), Freigabe beim ersten
+ * Abstand < D m (spaetestens 420 s); misst das erste Gefecht so, wie es aus der Basisfahrt entsteht (Begleitung, Querversatz).
+ * W918 Block 12: loc_bots_duel_cq=3 = wie 2, Freigabe beim ersten Treffer (D unbenutzt). */
+static void lb_duel(u32 tick)
+{
+    int j, n[2] = {0, 0}, al[2] = {0, 0};
+    int hold = g_cfg.loc_bots_duel_cq < 2; /* W918 Block 10: loc_bots_duel_cq=2 = Start auf der Basisfahrt (normales Spiel bis zur Freigabe, kein Halten) */
+    double dmin = 1e18;
+    if (s_lb.mode != 0 || s_lb.duel.ph >= 2) { bot_lab_duel_hold = 0; return; }
+    for (j = 0; j < 10; j++) {
+        const lb_trk_t *t = &s_lb.trk[j];
+        u32 vj = lb_vt(j);
+        int sd, k;
+        if (!t->have) continue;
+        sd = (int)(rd16(vj + 0x8Cu) & 1u);
+        n[sd]++;
+        if (t->alive) al[sd]++;
+        if (!t->alive || s_lb.duel.ph) continue;
+        for (k = 0; k < 10; k++) {
+            const lb_trk_t *u = &s_lb.trk[k];
+            double dx, dz;
+            if (!u->have || !u->alive || (int)(rd16(lb_vt(k) + 0x8Cu) & 1u) == sd) continue;
+            dx = u->x - t->x; dz = u->z - t->z;
+            if (dx * dx + dz * dz < dmin) dmin = dx * dx + dz * dz;
+        }
+    }
+    if (s_lb.duel.ph == 0) {
+        int hit = 0, pre[10];
+        if (!al[0] || !al[1]) { bot_lab_duel_hold = hold; return; }
+        if (!s_lb.duel.t0) s_lb.duel.t0 = tick;
+        dmin = sqrt(dmin);
+        /* W918 Block 12: loc_bots_duel_cq=3 = Start auf der Basisfahrt wie 2, Freigabe aber beim ersten Treffer (erster LP-Verlust eines Bots,
+         * spaetestens 420 s); die LP vor dem Treffer gelten als Ausgangswert, der erste Treffer zaehlt also mit */
+        for (j = 0; j < 10; j++) {
+            const lb_trk_t *t = &s_lb.trk[j];
+            pre[j] = s_lb.duel.hpc[j] > 0 ? s_lb.duel.hpc[j] : t->hp;
+            if (g_cfg.loc_bots_duel_cq >= 3 && t->have && t->alive) {
+                if (s_lb.duel.hpc[j] > 0 && t->hp < s_lb.duel.hpc[j]) hit = 1;
+                s_lb.duel.hpc[j] = t->hp;
+            }
+        }
+        if (g_cfg.loc_bots_duel_cq >= 3 ? (!hit && tick - s_lb.duel.t0 < 420u * 20u)
+                                        : (dmin > (double)g_cfg.loc_bots_duel && tick - s_lb.duel.t0 < (hold ? 240u : 420u) * 20u)) {
+            bot_lab_duel_hold = hold;
+            return;
+        }
+        s_lb.duel.ph = 1;
+        s_lb.duel.rel = tick;
+        s_lb.duel.rdist = dmin;
+        s_lb.duel.relby = g_cfg.loc_bots_duel_cq >= 3 ? !hit : dmin > (double)g_cfg.loc_bots_duel;
+        s_lb.duel.first_side = -1;
+        for (j = 0; j < 10; j++) {
+            const lb_trk_t *t = &s_lb.trk[j];
+            s_lb.duel.in[j] = t->have && t->alive;
+            s_lb.duel.side[j] = (int)(rd16(lb_vt(j) + 0x8Cu) & 1u);
+            s_lb.duel.hp0[j] = s_lb.duel.hpc[j] = g_cfg.loc_bots_duel_cq >= 3 ? pre[j] : t->hp;
+        }
+        HLOG_I("LOCBOT-DUEL: Freigabe d=%d t=%u anfahrt=%u abstand=%.0f n=%d/%d zeit=%d basisfahrt=%d", g_cfg.loc_bots_duel, tick,
+               tick - s_lb.duel.t0, dmin, al[0], al[1], s_lb.duel.relby, !hold);
+    }
+    bot_lab_duel_hold = 0;
+    {
+        int left[2] = {0, 0}, dead[2] = {0, 0}, hp0[2] = {0, 0}, rest[2] = {0, 0}, win = -1, sd;
+        u32 dur = tick - s_lb.duel.rel, lim = (u32)(g_cfg.loc_bots_duel_t > 0 ? g_cfg.loc_bots_duel_t : 90) * 20u;
+        for (j = 0; j < 10; j++) {
+            const lb_trk_t *t = &s_lb.trk[j];
+            if (!s_lb.duel.in[j]) continue;
+            sd = s_lb.duel.side[j];
+            if (!s_lb.duel.dead[j] && (!t->have || !t->alive)) {
+                s_lb.duel.dead[j] = 1;
+                if (!s_lb.duel.first) { s_lb.duel.first = tick - s_lb.duel.rel; s_lb.duel.first_side = sd; }
+            }
+            if (!s_lb.duel.dead[j]) {
+                if (t->hp < s_lb.duel.hpc[j]) s_lb.duel.hpc[j] = t->hp;
+                s_lb.duel.alive_t[sd]++;
+                if (t->fired) s_lb.duel.fire[sd]++;
+                left[sd]++;
+            } else dead[sd]++;
+            hp0[sd] += s_lb.duel.hp0[j];
+            rest[sd] += s_lb.duel.dead[j] ? 0 : (s_lb.duel.hpc[j] > 0 ? s_lb.duel.hpc[j] : 0);
+        }
+        if (left[0] && left[1] && dur < lim) return;
+        if (!left[0] && left[1]) win = 1;
+        else if (!left[1] && left[0]) win = 0;
+        else if (left[0] && left[1]) {
+            double f0 = hp0[0] > 0 ? (double)rest[0] / hp0[0] : 0.0, f1 = hp0[1] > 0 ? (double)rest[1] / hp0[1] : 0.0;
+            win = f0 - f1 >= 0.02 ? 0 : f1 - f0 >= 0.02 ? 1 : -1;
+        }
+        s_lb.duel.ph = 2;
+        HLOG_I("LOCBOT-DUEL: Ende d=%d grund=%s sieg=%d dauer=%u erst=%d erstseite=%d abstand=%.0f zeit=%d n=%d/%d tot=%d/%d lp=%d/%d:%d/%d "
+               "schaden=%d/%d feuer=%u/%u:%u/%u",
+               g_cfg.loc_bots_duel, (left[0] && left[1]) ? "zeit" : "aus", win, dur, s_lb.duel.first ? (int)s_lb.duel.first : -1,
+               s_lb.duel.first_side, s_lb.duel.rdist, s_lb.duel.relby, left[0] + dead[0], left[1] + dead[1], dead[0], dead[1], rest[0], hp0[0],
+               rest[1], hp0[1], hp0[0] - rest[0], hp0[1] - rest[1], s_lb.duel.fire[0], s_lb.duel.alive_t[0], s_lb.duel.fire[1],
+               s_lb.duel.alive_t[1]);
+    }
+}
+
 static void lb_track(u32 tick)
 {
     u32 mask = rd32(LB_MASK);
@@ -2443,6 +2843,9 @@ static void lb_track(u32 tick)
     }
     s_lb.trk_tick = tick;
     s_lb.trk_have = 1;
+    if (g_cfg.loc_bots_duel > 0) lb_duel(tick); /* W918 Block 9 DIAG Gefechtslabor */
+    lb_ctc_track(); /* W890 (nur Zaehler) */
+    lb_cq_track();
     lb_proj_read();
     if (g_cfg.loc_bots_projdiag == 1) lb_projdiag(tick);
     else if (g_cfg.loc_bots_projdiag == 2) lb_shotdiag(tick); /* DIAG W730 */
@@ -2521,6 +2924,14 @@ static void lb_world(const lb_bot_t *b, bot_world *w)
         own->shot_pitch[0] = loc_arm_elev(rdf(vt + 0x28Cu)) + rdf(vt + 0x5B8u);
         own->shot_pitch[1] = loc_arm_elev(rdf(vt + 0x290u)) + rdf(vt + 0x5B8u);
         own->shot_pitch_ok = 1;
+        /* W890 Manipulator (FUN_0008EEE0/FUN_000B4410, KENTEUSH29 §5): Betrieb VT+0x94 Bit 15, Arm VT+0x1B8, Greifer-Automat VT+0x1BC; nur VT mit Arm
+         * (VT+0x75C). Spielzustand des VT (in jedem Client gleich). */
+        own->manip_ok = rd32(vt + 0x75Cu) != 0u;
+        own->manip_on = (rd32(vt + 0x94u) >> 15) & 1u;
+        own->arm = (int)rd32(vt + 0x1B8u);
+        own->grip = (int)rd32(vt + 0x1BCu);
+        own->manip_lamp = (int)((f98 >> 20) & 3u);
+        own->manip_ang = rdf(vt + 0x1D4u);
         own->hp = (double)(int)(int16_t)rd16(o);
         own->hp_max = (double)rd16(vt + 0x8Au);
         own->energy = rdf(vt + 0x528u);
@@ -2612,28 +3023,62 @@ static void lb_world(const lb_bot_t *b, bot_world *w)
             w->base[w->n_bases].owner = own_s <= 1u ? (int)own_s : -1;
             w->base[w->n_bases].gi = j;
             { /* W702: Eroberungsfortschritt gegnerischer Plaetze (+0x0C + 4 p, 0..600; LOC_RESPAWN §2) */
-                int p, ce = 0;
+                int p, ce = 0, co = 0;
+                u32 hd = rd32(rec + 0x04u);
                 for (p = 0; p < 10; p++) {
                     int pr = (int)rd32(rec + 0x0Cu + 4u * (u32)p);
+                    if (pr < 0) pr = 0;
+                    if (pr > 600) pr = 600;
                     if (p != b->slot && (int)(rd16(lb_vt(p) + 0x8Cu) & 1u) != b->side && pr > ce) ce = pr;
+                    else if ((p == b->slot || (int)(rd16(lb_vt(p) + 0x8Cu) & 1u) == b->side) && pr > co) co = pr; /* W893 */
+                    if (p == b->slot) w->base[w->n_bases].cap_me = pr;
                 }
                 w->base[w->n_bases].cap_enemy = ce > 600 ? 600 : ce;
+                /* W893 (FUN_0002BB20): Wert +0x34, Kassen-Seite +0x04, Radius +0x08 (cm, 3D), gesperrt +0x38 Bit 0 */
+                w->base[w->n_bases].cap_own = co;
+                w->base[w->n_bases].value = (int)rd32(rec + 0x34u);
+                w->base[w->n_bases].holder = hd <= 1u ? (int)hd : -1;
+                w->base[w->n_bases].zone_r = rdf(rec + 0x08u) / 100.0;
+                w->base[w->n_bases].locked = (int)(rd32(rec + 0x38u) & 1u);
             }
             w->n_bases++;
         }
         if (w->n_bases) w->valid |= BOT_W_BASES;
     } else if (s_lb.mode == 2) {
-        u32 ot = rd32(LB_OBJT);
+        /* W890 (#264, FUN_00017E00/FUN_00013150): Container Seite j = Objekt [LB_CONT0 + 4j], Traeger = VT mit VT+0xA0 Bit 18 (Seite 0) bzw. 17
+         * (Seite 1), Heimat = Basis [LB_CTC_HOME + 4j], Bestand der Seite [LB_SIDEPTS + 4j]; gewertet wird an einer Basis mit Besitzer = Gegenseite
+         * des Containers. Alles Spielzustand (auf allen Clients gleich). */
+        u32 ot = rd32(LB_OBJT), nb = rd32(LB_NBASE);
+        int k;
         for (j = 0; j < 2 && ot; j++) {
-            u32 idx = rd32(LB_CONT0 + 4u * (u32)j);
-            if (idx > 4096u) continue;
-            w->container[w->n_containers].pos.x = rdf(ot + idx * 0x60u + 0xCu) / 100.0;
-            w->container[w->n_containers].pos.y = rdf(ot + idx * 0x60u + 0x10u) / 100.0;
-            w->container[w->n_containers].pos.z = rdf(ot + idx * 0x60u + 0x14u) / 100.0;
-            w->container[w->n_containers].carrier = -1;
+            u32 idx = rd32(LB_CONT0 + 4u * (u32)j), hb = rd32(LB_CTC_HOME + 4u * (u32)j), hob = hb < (u32)BOT_MAX_BASES && hb < nb ? rd32(LB_BASE0 + hb * 0x4Cu + 0x48u) : 0u;
+            bot_container *ct = &w->container[w->n_containers];
+            if (idx > 4096u || !hob) continue;
+            ct->pos.x = rdf(ot + idx * 0x60u + 0xCu) / 100.0;
+            ct->pos.y = rdf(ot + idx * 0x60u + 0x10u) / 100.0;
+            ct->pos.z = rdf(ot + idx * 0x60u + 0x14u) / 100.0;
+            ct->side = j;
+            ct->carrier = -1;
+            for (k = 0; k < 10; k++)
+                if ((mask >> k & 1u) && (rd32(lb_vt(k) + 0xA0u) & (j ? 0x20000u : 0x40000u))) { ct->carrier = k; break; }
+            if (ct->carrier >= 0 && w->vt[ct->carrier].present) w->vt[ct->carrier].carrying = j + 1;
+            ct->home.x = rdf(hob + 0xCu) / 100.0;
+            ct->home.y = rdf(hob + 0x10u) / 100.0;
+            ct->home.z = rdf(hob + 0x14u) / 100.0;
+            ct->stock = (int)rd32(LB_SIDEPTS + 4u * (u32)j);
+            for (k = 0; k < (int)nb && k < BOT_MAX_BASES && ct->n_zone < BOT_CTC_ZONES; k++) {
+                u32 rec = LB_BASE0 + (u32)k * 0x4Cu, ob = rd32(rec + 0x48u);
+                if (!ob || rd32(rec) != (u32)(1 - j)) continue;
+                ct->zone[ct->n_zone].x = rdf(ob + 0xCu) / 100.0;
+                ct->zone[ct->n_zone].y = rdf(ob + 0x10u) / 100.0;
+                ct->zone[ct->n_zone].z = rdf(ob + 0x14u) / 100.0;
+                ct->n_zone++;
+            }
             w->n_containers++;
         }
-        if (w->n_containers) w->valid |= BOT_W_CONTAINERS;
+        if (w->n_containers == 2) w->valid |= BOT_W_CONTAINERS;
+        if (g_cfg.loc_bots_ctc_swap && b->st.side == 0) /* TEST W890 (nur Labor): Seite 0 haelt den eigenen Container fuer den gegnerischen (Greifen am Start) */
+            for (k = 0; k < w->n_containers; k++) w->container[k].side = 1 - w->container[k].side;
     }
 }
 
@@ -2893,6 +3338,39 @@ static void lb_kpi(lb_bot_t *b, const bot_world *w, const uint8_t in[14], u32 k)
             if (lk && ct && !q->lc_on) { q->lc_on = 1; q->lc_t0 = k; q->lc_shot = 0; }
             if (!(lk && ct) && q->lc_on) { q->lc_on = 0; if (!q->lc_shot) q->lc_lost++; }
             if (lk && ct && fire && !q->lc_shot) { q->lc_shot = 1; q->lc_sum += k - q->lc_t0; q->lc_n++; }
+        }
+        { /* W918 Gefecht: Stand, Querbewegung, Schaden je Gefechtsminute, Rueckzug bei wenig LP, Fokus (nur Zaehler aus Spur und Zustand) */
+            u32 dg = q->dmg_taken - q->fg_dmg_prev;
+            q->fg_dmg_prev = q->dmg_taken;
+            q->es_n += b->st.es_on != 0;
+            if (ct && b->st.target >= 0 && b->st.target < 10 && s_lb.trk[b->st.target].have) {
+                const lb_trk_t *e = &s_lb.trk[b->st.target];
+                double ex = e->x - t->x, ez = e->z - t->z, ed = fmax(sqrt(ex * ex + ez * ez), 1.0);
+                double vr = (t->vx * ex + t->vz * ez) / ed, vl = fabs(t->vx * ez - t->vz * ex) / ed;
+                double hmax = b->vt >= 0 && b->vt < s_map.n_vts ? s_map.vt[b->vt].hp : 0.0;
+                int a2;
+                q->fg_n++;
+                if (b->st.intent >= 0 && b->st.intent < BOT_INT_COUNT) { q->fg_int[b->st.intent]++; q->fg_int_dmg[b->st.intent] += dg; }
+                if (b->st.es_on) { q->fg_es[0]++; q->fg_es[1] += dg; }
+                if (b->st.cq_role == 2 /* BOT_CQ_ESCORT */) { q->fg_es[2]++; q->fg_es[3] += dg; }
+                q->fg_stand += v < 1.0;
+                q->fg_lat10 += (u32)(vl * 10.0 + 0.5);
+                q->fg_lathi += vl >= 3.0;
+                q->fg_dmgin += dg;
+                if (hmax > 0.0 && t->hp < 0.35 * hmax) {
+                    q->fg_low++;
+                    q->fg_lowret += b->st.intent == BOT_INT_RETREAT || vr <= -2.0;
+                }
+                if (fire) {
+                    int foc = 0;
+                    q->fg_fire++;
+                    for (a2 = 0; a2 < s_lb.n + (s_lb.pl_on ? 1 : 0) && !foc; a2++) {
+                        const lb_bot_t *o2 = a2 < s_lb.n ? &s_lb.b[a2] : &s_lb.pb;
+                        foc = o2 != b && o2->side == b->side && o2->st.target == b->st.target && o2->kpi.ct_now && s_lb.trk[o2->slot].alive;
+                    }
+                    q->fg_focus += (u32)foc;
+                }
+            }
         }
         if (ct) {
             q->ct_ticks++;
@@ -3177,6 +3655,44 @@ static void lb_log(int final)
                s_lb.trk[b->slot].alive && b->vt >= 0 && b->vt < s_map.n_vts && s_map.vt[b->vt].hp > 0.0
                    ? (int)(100.0 * (s_lb.trk[b->slot].hp <= 0 ? 0.0 : s_lb.trk[b->slot].hp >= s_map.vt[b->vt].hp ? 1.0
                                     : s_lb.trk[b->slot].hp / s_map.vt[b->vt].hp) + 0.5) : 0);
+        /* W918: Gefecht je Bot (nur Zaehler): Ticks/Stand/Quertempo x 10/Quer >= 3 m/s, Schaden genommen im Gefecht, ausgeteilt/genommen gesamt,
+         * Lenkwaffen auf mich (Geschosse/ausgewichen/getroffen), LP < 35 % im Gefecht/davon Rueckzug, Abzug/Fokus, Stellung vor >= 2 Gegnern
+         * (Takte mit >= 2 in Reichweite / davon Deckung gegen den zweiten / offen vor >= 2 / Takte); W938: ohne schraeg= und lprueck= (w_strafe/w_lowret entfernt) */
+        HLOG_I("LOCBOT-FIGHT: %s B%d s=%d p=%d kampf=%u stand=%u quer10=%u querhi=%u dmgin=%u dmg=%u/%u gm=%u/%u/%u low=%u/%u feuer=%u/%u deck=%u/%u/%u/%u",
+               final ? "Ende" : "Stand", b->slot, b->side, b->prof, q->fg_n, q->fg_stand, q->fg_lat10, q->fg_lathi, q->fg_dmgin, q->dmg, q->dmg_taken,
+               c->pv_gm[0], c->pv_gm[1], c->pv_gm[2], q->fg_low, q->fg_lowret, q->fg_fire, q->fg_focus, c->pq_two, c->pq_cov2, c->pq_open2, c->pq_n);
+        { /* W918: Gefechts-Ticks und Schaden genommen je Absicht (BOT_INT_*) */
+            char ai[300];
+            char aw[160];
+            int o = 0, z;
+            for (z = 0; z < BOT_INT_COUNT; z++) o += _snprintf_s(ai + o, sizeof ai - (size_t)o, _TRUNCATE, "%s%u:%u", z ? "/" : "", q->fg_int[z], q->fg_int_dmg[z]);
+            { /* W918 Block 7: Feuer-Halt "Ziel ausserhalb des Armbereichs" je Absicht */
+                int oa = 0;
+                for (z = 0; z < BOT_INT_COUNT; z++) oa += _snprintf_s(aw + oa, sizeof aw - (size_t)oa, _TRUNCATE, "%s%u", z ? ":" : "", c->aw_int[z]);
+            }
+            /* W918 Block 6: esk = Ticks mit Abschirmpunkt / Gefechts-Ticks:Schaden damit / Gefechts-Ticks:Schaden als Begleiter (W938: ohne das letzte
+             * Feld "Takte Kampf ab Feindsicht" und ohne weg= - w_esc_eng/w_path_thr entfernt);
+             * W918 Block 7: armaus = Feuer-Halt Ziel ausserhalb des Armbereichs je Absicht (BOT_INT_*) / davon in Fahrt / mit Ausrichtwunsch; armface = Ticks Kurs
+             * zum Ziel abgelenkt (w_armface) / Weg versperrt / Ablenkung zu gross;
+             * W938 Block 2: ohne sfw=, begl=, deckseite= (w_strafe, w_escfight, w_strafe_cov entfernt) */
+            HLOG_I("LOCBOT-FIGHT2: %s B%d abs=%s schirm=%u/%u esk=%u/%u:%u/%u:%u armaus=%s/%u/%u armface=%u/%u/%u", final ? "Ende" : "Stand", b->slot, ai,
+                   c->es_screen, c->es_plan,
+                   q->es_n, q->fg_es[0], q->fg_es[1], q->fg_es[2], q->fg_es[3], aw, c->aw_mov, c->aw_face,
+                   c->af_ticks, c->af_block, c->af_far);
+        }
+        if (s_lb.mode == 2) /* W890: CTC je Bot (nur Zaehler) */
+            HLOG_I("LOCBOT-CTC: %s B%d s=%d auf_gegner=%u auf_eigen=%u getragen_s=%.1f gewertet=%u traeger_abschuss=%u am_eigenen_s=%.1f am_gegner_s=%.1f "
+                   "am_gtraeger_s=%.1f rolle_s=%.1f/%.1f/%.1f/%.1f/%.1f/%.1f rolle=%d absicht=%d lage=%.0f/%.0f ziel=%.0f/%.0f greif_um=%u greif_griffe=%u greif_s=%.1f",
+                   final ? "Ende" : "Stand", b->slot, b->side, q->ctc_pick_e, q->ctc_pick_o, q->ctc_carry * BOT_TICK_S, q->ctc_cap, q->ctc_ckill,
+                   q->ctc_near_own * BOT_TICK_S, q->ctc_near_enemy * BOT_TICK_S, q->ctc_near_ecar * BOT_TICK_S, q->ctc_role[0] * BOT_TICK_S,
+                   q->ctc_role[1] * BOT_TICK_S, q->ctc_role[2] * BOT_TICK_S, q->ctc_role[3] * BOT_TICK_S, q->ctc_role[4] * BOT_TICK_S,
+                   q->ctc_role[5] * BOT_TICK_S, b->st.ctc_role, b->st.intent, s_lb.trk[b->slot].x, s_lb.trk[b->slot].z, b->st.goal.x, b->st.goal.z,
+                   c->mp_toggle, c->mp_try, c->mp_ticks * BOT_TICK_S);
+        if (s_lb.mode == 0 && s_lb.cq_have) /* W893: Conquest je Bot (nur Zaehler; Einnahmen = Zaehler des Spiels VT+0x874, FUN_0002BB20) */
+            HLOG_I("LOCBOT-CQ: %s B%d s=%d einnahmen=%u im_radius_s=%.1f rolle_s=%.1f/%.1f/%.1f/%.1f rolle=%d basis=%d absicht=%d lage=%.0f/%.0f ziel=%.0f/%.0f",
+                   final ? "Ende" : "Stand", b->slot, b->side, rd32(lb_vt(b->slot) + 0x874u), q->cq_in * BOT_TICK_S, q->cq_role[0] * BOT_TICK_S,
+                   q->cq_role[1] * BOT_TICK_S, q->cq_role[2] * BOT_TICK_S, q->cq_role[3] * BOT_TICK_S, b->st.cq_role, b->st.cq_tgt - 1, b->st.intent,
+                   s_lb.trk[b->slot].x, s_lb.trk[b->slot].z, b->st.goal.x, b->st.goal.z);
         if (g_cfg.loc_bots_diag && (c->mel_go | c->mel_strike | c->mel_away | c->mel_sel | c->mel_win[0])) /* DIAG W805 (nur Labor): Nahkampf je Bot */
             HLOG_I("LOCBOT-MLC: %s B%d anfahrt=%u schlag=%u aus_anfahrt=%u abbruch=%u/%u/%u/%u/%u/%u/%u anfahrt_s=%.1f abstand_s=%.1f gewaehlt_s=%.1f fenster_s=%.1f gedreht_s=%.1f gezielt_s=%.1f",
                    final ? "Ende" : "Stand", b->slot, c->mel_go, c->mel_strike, c->mel_strike_go, c->mel_abort[0], c->mel_abort[1], c->mel_abort[2],
@@ -3267,6 +3783,16 @@ static void lb_log(int final)
                c->ws_low, c->ws_low_free, c->ws_low_rounds, c->ws_low_ticks, c->ws_band[0], c->ws_band[1], c->ws_band[2], c->ws_band[3], c->ws_band[4],
                c->ws_band[5], c->ws_band[6], c->ws_band[7], c->ws_hold, c->ws_hold_free, c->ws_hold_rel, c->ws_chaff, c->ws_gm_low,
                (b->st.prof.feat & BOT_F_WSEL) ? b->st.prof.w_wsel : 0.0);
+        /* ---- W921 DIAG (LOC_BOT_AI §53): Kontakt-Ticks je Feuerlage (Abzug bzw. Haltegrund BOT_HOLD_x / BOT_FS_x, Reihenfolge der Aufzaehlung), ohne Lock / gelockt ---- */
+        {
+            const uint32_t *k0 = bot_w921_khold(b->slot, 0), *k1 = bot_w921_khold(b->slot, 1);
+            /* evtab= (historischer Name, Auswertungen lesen ihn) = Abfragen mit wirksamem W921-Baustein (bot_w921_used: GMCH/EVNG) */
+            if (k0 && k1)
+                HLOG_I("LOCBOT-W921: Kontakt B%d s%d evtab=%u frei=%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u lock=%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u", b->slot,
+                       b->st.side, (unsigned)bot_w921_used(b->slot),
+                       k0[0], k0[1], k0[2], k0[3], k0[4], k0[5], k0[6], k0[7], k0[8], k0[9], k0[10], k0[11], k0[12], k0[13], k0[14], k0[15], k0[16],
+                       k1[0], k1[1], k1[2], k1[3], k1[4], k1[5], k1[6], k1[7], k1[8], k1[9], k1[10], k1[11], k1[12], k1[13], k1[14], k1[15], k1[16]);
+        }
         /* W690: Ausweichen mit/ohne Bedrohung, Seitenwahl, Kontakt-Zeit, Befreiung, Schwaechen-Zielwahl */
         HLOG_I("LOCBOT: Ass B%d dodge=%u bedroht=%u blind=%u seite=%u blockiert=%u kontakt=%u befreien=%u schwaeche=%u parkwarte=%u parkraus=%u lenk=%u tempo=%u dodgeok=%u gespart=%u bedr_en=%u/%u halten=%u", b->slot,
                c->evades, c->dodges_proj, c->dodges_blind, c->dodge_swap, c->dodge_blocked, c->contact, c->stuck_ticks, c->weak_pick,
@@ -3448,12 +3974,43 @@ static void lb_log(int final)
     if (s_lb.nf_n[LBN_REPLY] | s_lb.nf_n[LBN_CALL] | s_lb.nf_n[LBN_TEAM] | s_lb.nf_enemy | s_lb.nf_replay) /* W802 */
         HLOG_I("LOCBOT-NOTIFY: %s eigen=%u ruf=%u team=%u gegner_ausgeblendet=%u wiedergabe_ausgeblendet=%u", final ? "Ende" : "Stand",
                s_lb.nf_n[LBN_REPLY], s_lb.nf_n[LBN_CALL], s_lb.nf_n[LBN_TEAM], s_lb.nf_enemy, s_lb.nf_replay);
+    if (s_lb.mode == 0 && s_lb.cq_have) { /* W890: Conquest-Basen (nur Zaehler) */
+        int j, n0 = 0, n1 = 0, nn = 0;
+        for (j = 0; j < (int)rd32(LB_NBASE) && j < BOT_MAX_BASES; j++) { if (s_lb.cq_own[j] == 0) n0++; else if (s_lb.cq_own[j] == 1) n1++; else nn++; }
+        HLOG_I("LOCBOT-CQ: %s Abbrueche S0=%u/%u/%u S1=%u/%u/%u (umkaempft/zerstoert/verlassen) Fortschritt_s S0=%.1f S1=%.1f", final ? "Ende" : "Stand",
+               s_lb.cq_abort[0][0], s_lb.cq_abort[0][1], s_lb.cq_abort[0][2], s_lb.cq_abort[1][0], s_lb.cq_abort[1][1], s_lb.cq_abort[1][2],
+               s_lb.cq_prog_t[0] * BOT_TICK_S, s_lb.cq_prog_t[1] * BOT_TICK_S);
+        HLOG_I("LOCBOT-CQ: %s Einnahmen S0=%u S1=%u neutral_geworden=%u Besitz S0=%d S1=%d neutral=%d Wert_ein S0=%u/%u S1=%u/%u Kasse %d/%d Tick %u",
+               final ? "Ende" : "Stand", s_lb.cq_take[0], s_lb.cq_take[1], s_lb.cq_lost, n0, n1, nn, s_lb.cq_wtake[0], s_lb.cq_wsum[0], s_lb.cq_wtake[1],
+               s_lb.cq_wsum[1], (int)rd32(LB_SIDEPTS), (int)rd32(LB_SIDEPTS + 4u), rd32(LB_TICK));
+        if (g_cfg.loc_bots_diag) { /* DIAG W893: je Basis Besitzer/Kassen-Seite/hoechster Fortschritt Seite 0/1 (nur Zahlen) */
+            char ln[400];
+            int o = 0, p;
+            for (j = 0; j < (int)rd32(LB_NBASE) && j < BOT_MAX_BASES && o < 360; j++) {
+                u32 rec = LB_BASE0 + (u32)j * 0x4Cu;
+                int pm[2] = { 0, 0 };
+                for (p = 0; p < 10; p++) {
+                    int pr = (int)rd32(rec + 0x0Cu + 4u * (u32)p), sd = (int)(rd16(lb_vt(p) + 0x8Cu) & 1u);
+                    if ((rd32(LB_MASK) >> p & 1u) && pr > pm[sd]) pm[sd] = pr;
+                }
+                o += _snprintf_s(ln + o, sizeof ln - (size_t)o, _TRUNCATE, " b%d=%d/%d/%d/%d", j, (int)rd32(rec), (int)rd32(rec + 0x04u), pm[0], pm[1]);
+            }
+            ln[o < 0 ? 0 : o] = 0;
+            HLOG_I("LOCBOT-CQB: Tick %u%s", rd32(LB_TICK), ln);
+        }
+    }
+    if (s_lb.mode == 2) { /* W890: CTC je Container (Index = Seite des Containers; nur Zaehler) */
+        int k;
+        for (k = 0; k < 2; k++)
+            if (s_lb.ctc[k].have)
+                HLOG_I("LOCBOT-CTC: %s Container %d aufnahmen_eigen=%u aufnahmen_gegner=%u getragen_eigen_s=%.1f getragen_gegner_s=%.1f gewertet=%u "
+                       "fallen=%u traeger_abgeschossen=%u heimgekehrt=%u liegt_draussen_s=%.1f bestand=%d", final ? "Ende" : "Stand", k,
+                       s_lb.ctc[k].pick[0], s_lb.ctc[k].pick[1], s_lb.ctc[k].carry[0] * BOT_TICK_S, s_lb.ctc[k].carry[1] * BOT_TICK_S,
+                       s_lb.ctc[k].cap, s_lb.ctc[k].drop, s_lb.ctc[k].kill, s_lb.ctc[k].ret, s_lb.ctc[k].away_t * BOT_TICK_S, s_lb.ctc[k].stock);
+    }
     InterlockedExchange(&s_hud_p95, (LONG)p95);
     InterlockedExchange(&s_hud_stuck, stuck);
 }
-
-/* ================= W731 BOT-COMMS: Befehle an verbuendete Bots ================= */
-void loc_bot_set_radio(loc_bot_radio_fn fn) { s_radio = fn; }
 
 /* Rufname ohne "[BOT] "/"BOT-" */
 static void lb_callsign(int slot, wchar_t *out, int cap)
@@ -3610,6 +4167,7 @@ uint32_t __cdecl loc_bot_take(uint32_t i, uint32_t pout)
         }
         if (!s_lb.map_ok && !s_lb.trk_have) lb_map_init();
         lb_track(tick);
+        loc_gnd_tick(tick); /* W854 DIAG/TEST (loc_gnd_diag, loc_gnd_test), Standard aus */
         if (s_lb.map_ok) lb_comm_tick(k); /* W731: Befehle der Menschen (einmal je Tick, vor dem ersten bot_think) */
         fl = rd32(LB_MASK) & 0x3FFu;
         if (rd32(lb_vt(b->slot) + 0x98u) & LB_OUT) fl &= ~(1u << b->slot); /* wie FUN_0001D010 */
@@ -3624,6 +4182,7 @@ uint32_t __cdecl loc_bot_take(uint32_t i, uint32_t pout)
                 QueryPerformanceCounter(&t0);
                 lb_world(b, &s_world);
                 bot_think(&b->st, &s_world, &s_map, (int64_t)k, &cmd);
+                lb_manip_diag(b, &cmd, k); /* DIAG W890 */
                 QueryPerformanceCounter(&t1);
                 if (lb_nolock(b)) bot_cmd_set_button(&cmd, BOT_BTN_LOCK, 0); /* TEST W735: Seite ohne Lock */
                 memcpy(f->in, cmd.b, 14);
@@ -3803,14 +4362,14 @@ uint32_t __cdecl loc_bot_take(uint32_t i, uint32_t pout)
                     if (st->path_n > st->path_i && st->path_rg) { wp.x = st->path[st->path_i][0]; wp.z = st->path[st->path_i][1]; } /* W698: Bereichspunkt (m) */
                     else if (st->path_n > st->path_i) { wp.x = s_map.n_x0 + (st->path[st->path_i][0] + 0.5) * s_map.n_cell; wp.z = s_map.n_z0 + (st->path[st->path_i][1] + 0.5) * s_map.n_cell; }
                     HLOG_I("LOCBOT-TRACE B%d k=%u pos=(%.1f,%.1f) gier=%.2f v=(%.1f,%.1f) gang=%d gas=%d bremse=%d dreh=%d int=%d fest=%d "
-                           "weg=%d/%d wp=(%.0f,%.0f) fein=%d/%d fwp=(%d,%d) ausw=%d/%d park=%d vorf=%d lenk=%d dodge=%d ziel=(%.0f,%.0f) wf=%.2f wh=%.2f wv=%.1f y=%.1f nw=%d pk=%d pb=%d",
+                           "weg=%d/%d wp=(%.0f,%.0f) fein=%d/%d fwp=(%d,%d) ausw=%d/%d park=%d vorf=%d lenk=%d dodge=%d ziel=(%.0f,%.0f) wf=%.2f wh=%.2f wv=%.1f y=%.1f nw=%d pk=%d pb=%d av=%d",
                            b->slot, k, s_world.own.pos.x, s_world.own.pos.z, s_world.own.hull_yaw, s_world.own.vel.x, s_world.own.vel.z,
                            (int)(f->in[8] & 0x0F) - 1, f->in[7], f->in[6], (int)(int8_t)f->in[9], st->intent, st->unstuck_phase,
                            st->path_i, st->path_n, wp.x, wp.z, st->fine_i, st->fine_n,
                            st->fine_n > st->fine_i ? st->fine_wp[st->fine_i][0] : 0, st->fine_n > st->fine_i ? st->fine_wp[st->fine_i][1] : 0,
                            st->avoid_side, st->avoid_until > (int)k ? st->avoid_until - (int)k : 0, st->park_since, st->yield_since,
                            st->steer_until > (int)k, st->evade_until > (int)k, st->goal.x, st->goal.z, st->dbg_face, st->dbg_head, st->dbg_speed, s_world.own.pos.y,
-                           st->dbg_nw, st->dbg_park, st->park_block >= 0 ? (int)k - st->park_block : -1);
+                           st->dbg_nw, st->dbg_park, st->park_block >= 0 ? (int)k - st->park_block : -1, st->dbg_av); /* W891 DIAG av */
                 }
                 if (g_cfg.loc_bots_projdiag == 2 && b->t_run && (k % 10u) == 0u && b->st.target >= 0 && b->st.target < BOT_MAX_VT &&
                     s_world.vt[b->st.target].present) { /* DIAG W808 nur Labor: Lock-Lage je 0,5 s (Ziel, Lock, Kandidat, Arm gegen Peilung/Hoehe, Knopf) */
@@ -3933,6 +4492,7 @@ uint32_t loc_bot_player_take(uint32_t i, uint32_t in)
                 bot_cmd cmd;
                 lb_world(b, &s_world);
                 bot_think(&b->st, &s_world, &s_map, (int64_t)k, &cmd);
+                lb_manip_diag(b, &cmd, k); /* DIAG W890 */
                 if (g_cfg.loc_bots_player == 7 && s_world.own.cockpit.running) lb_human_test(b, &cmd, k);
                 if ((g_cfg.loc_bots_player == 7 && !g_cfg.loc_bots_human_lock) || lb_nolock(b)) bot_cmd_set_button(&cmd, BOT_BTN_LOCK, 0); /* TEST W735: ohne Lock */
                 if (g_cfg.loc_bots_player == 7) lb_comm_test(b, &cmd, k); /* TEST W731 */
@@ -4003,20 +4563,88 @@ static int lb_lobby_occ(int occ[10], int *pside)
  * Spiel-Thread-Zeichnen der Lobby-Liste (loc_botlobby.c) legt den Stand je Bild ab; das Panel liest nur diesen. */
 static volatile LONG s_lh_ally = -1, s_lh_enemy, s_lh_br;
 static volatile DWORD s_lh_ms;
+/* W824 KAMP-K31: Menschen je Platz (Seite relativ zum Host, gewaehlter VT aus dem VT-Block der Lobby N+0x1F70+Platz*0x19C+2,
+ * dieselbe Quelle wie lb_prepare beim Missionsstart) fuer den Bot-Plan; unter s_lv_lock, nur Zahlen */
+static SRWLOCK s_lv_lock = SRWLOCK_INIT;
+static int s_lv_rel[10], s_lv_vt[10], s_lv_me = -1, s_lv_mis = -1;
+static DWORD s_lv_ms;
+/* W824 K31: Missionsnummer der Lobby wie FUN_000F2260(0) + FUN_000DE1A0 (Quelle der Karte in AddUserPoint,
+ * FUN_000F3140): Liste [[0x278850]+0x14] == 2 (System Link): Sitzung N+0x5624 (+0x58 * (s8)[N+0x55E5], ausser
+ * [N+0x18] != 0), Index Byte +5; sonst (Live) N+0x6850 bzw. N+0x7984 + 200 * (s8)[N+0x691A], Index Byte +0x90. Index < 27
+ * -> Tabelle 0x278858 (int je Index), sonst der Index selbst. -1 = nicht lesbar. Nur lesen, Spiel-Thread. */
+#define LB_LISTKIND_PP 0x278850u
+#define LB_MISSION_TAB 0x278858u
+static int lb_lobby_mission(u32 N)
+{
+    u32 kp = rd32(LB_LISTKIND_PP), k = kp ? rd32(kp) : 0u, e;
+    unsigned kind, own, idx;
+    int sel;
+    if (!N || !k) return -1;
+    kind = rd8(k + 0x14u);
+    own = rd8(N + 0x18u);
+    if (kind == 0xFFu || own == 0xFFu) return -1;
+    if (kind == 2u) {
+        sel = (int)(signed char)rd8(N + 0x55E5u);
+        e = own ? N + 0x5624u : (u32)((int)(N + 0x5624u) + sel * 0x58);
+        idx = rd8(e + 5u);
+    } else {
+        sel = (int)(signed char)rd8(N + 0x691Au);
+        e = own ? N + 0x6850u : (u32)((int)(N + 0x7984u) + sel * 200);
+        idx = rd8(e + 0x90u);
+    }
+    if (idx == 0xFFu) return -1;
+    return idx < 27u ? (int)rd32(LB_MISSION_TAB + idx * 4u) : (int)idx;
+}
 void loc_bot_lobby_note(void)
 {
-    int occ[10], pside = 0, hs, i, a = 0, e = 0;
-    if (!loc_bot_syslink() || !lb_lobby_occ(occ, &pside)) return;
+    int occ[10], pside = 0, hs, i, a = 0, e = 0, vt[10], mis;
+    u32 N = rd32(LB_NET);
+    if (!loc_bot_session() || !lb_lobby_occ(occ, &pside)) return;
+    mis = lb_lobby_mission(N);
     hs = lbr_host_side(occ, pside);
     for (i = 0; i < 10; i++) {
+        vt[i] = -1;
         if (occ[i] < 0) continue;
         if ((occ[i] & 1) == hs) a++;
         else e++;
+        if (N) vt[i] = (int)rd16(N + 0x1F70u + (u32)i * 0x19Cu + 2u);
     }
+    AcquireSRWLockExclusive(&s_lv_lock);
+    for (i = 0; i < 10; i++) {
+        s_lv_rel[i] = occ[i] < 0 ? -1 : (occ[i] & 1) == hs ? LBR_SIDE_ALLY : LBR_SIDE_ENEMY;
+        s_lv_vt[i] = vt[i];
+    }
+    s_lv_me = (int)rd32(LB_ME);
+    s_lv_mis = mis;
+    s_lv_ms = GetTickCount();
+    ReleaseSRWLockExclusive(&s_lv_lock);
     InterlockedExchange(&s_lh_enemy, e);
     InterlockedExchange(&s_lh_br, rd32(LB_GMODE) == 1u);
     InterlockedExchange(&s_lh_ally, a);
     InterlockedExchange((volatile LONG *)&s_lh_ms, (LONG)GetTickCount());
+}
+
+int loc_bot_lobby_vts(int rel[10], int vt[10], int *me)
+{
+    int i, fresh;
+    AcquireSRWLockShared(&s_lv_lock);
+    fresh = s_lv_ms && GetTickCount() - s_lv_ms < 1500u;
+    for (i = 0; i < 10; i++) {
+        rel[i] = fresh ? s_lv_rel[i] : -1;
+        vt[i] = fresh ? s_lv_vt[i] : -1;
+    }
+    if (me) *me = fresh ? s_lv_me : -1;
+    ReleaseSRWLockShared(&s_lv_lock);
+    return fresh;
+}
+
+int loc_bot_lobby_mission(void)
+{
+    int m;
+    AcquireSRWLockShared(&s_lv_lock);
+    m = s_lv_ms && GetTickCount() - s_lv_ms < 1500u ? s_lv_mis : -1;
+    ReleaseSRWLockShared(&s_lv_lock);
+    return m;
 }
 
 int loc_bot_lobby_humans(int *ally, int *enemy, int *br)
@@ -4035,7 +4663,7 @@ int loc_bot_seat_list(loc_bot_seat *out, int cap, int *own_side)
     int pside = 0, e, n = 0, occ[10], aslot[LBR_MAX], aside[LBR_MAX];
     lbr_roster ros;
     if (own_side) *own_side = 0;
-    if (!out || cap <= 0 || !loc_bot_syslink() || !loc_rb_input_hooked()) return 0;
+    if (!out || cap <= 0 || !loc_bot_session() || !loc_ls_hooked()) return 0;
     if (loc_rule_bots_get(&ros, NULL, NULL) || ros.n <= 0) return 0; /* in der Mission bzw. ohne Bots: nichts */
     if (!lb_lobby_occ(occ, &pside)) return 0;
     lbr_assign(&ros, occ, lbr_host_side(occ, pside), rd32(LB_GMODE) == 1u, aslot, aside);
@@ -4046,6 +4674,7 @@ int loc_bot_seat_list(loc_bot_seat *out, int cap, int *own_side)
         out[n].slot = aslot[e];
         out[n].side = aside[e];
         out[n].skill = ros.b[e].skill;
+        out[n].fac = lbr_game_faction(&ros, ros.b[e].side, loc_rule_fac_session()); /* W863 */
         n++;
     }
     return n;
@@ -4073,10 +4702,6 @@ void loc_bot_install(void)
     static const uint8_t k_occ1[5] = {0xE8, 0x34, 0x7F, 0xF2, 0xFF};  /* call 0x4F5A0 */
     static const uint8_t k_occ2[5] = {0xE8, 0x1A, 0x7E, 0xF2, 0xFF};  /* call 0x4F5A0 */
     if (s_inst) return;
-    if (g_cfg.loc_rb_input <= 0) {
-        HLOG_I("LOCBOT: aus (Eingabeschicht fehlt: loc_rb_input=0 bzw. loc_net_mode=lockstep) - Original laeuft weiter");
-        return;
-    }
     if (memcmp((const void *)(uintptr_t)LB_VA_FICHE, k_fiche, 5) || memcmp((const void *)(uintptr_t)LB_VA_MASK, k_mask, 5) ||
         memcmp((const void *)(uintptr_t)LB_VA_OCC1, k_occ1, 5) || memcmp((const void *)(uintptr_t)LB_VA_OCC2, k_occ2, 5)) {
         HLOG_W("LOCBYTES LOCBOT @0x%X/0x%X/0x%X/0x%X: Byte-Mismatch - Bots aus", LB_VA_FICHE, LB_VA_MASK, LB_VA_OCC1, LB_VA_OCC2);
@@ -4089,7 +4714,7 @@ void loc_bot_install(void)
     s_inst = 1;
     lbl_set_rule_source(lb_rule); /* W803: Anzeige der Presets mit den festen Waffen (Overlay) */
     HLOG_I("LOCBOT: Bots bereit (KI %08X, Missionsstart @0x%X/@0x%X, Conquest @0x%X/@0x%X) - Gegner %d, Verbuendete %d, "
-           "Profil %d, Seed %08X; nur System Link im Lockstep",
+           "Profil %d, Seed %08X; System Link und Xbox-Live-Sitzungen, nur Lockstep",
            bot_version(bot_profile_builtin(g_cfg.loc_bots_skill < 0 ? 0 : g_cfg.loc_bots_skill > BOT_PROFILE_GODLIKE ? BOT_PROFILE_GODLIKE : g_cfg.loc_bots_skill)),
            LB_VA_FICHE, LB_VA_MASK, LB_VA_OCC1, LB_VA_OCC2, g_cfg.loc_bots_enemies, g_cfg.loc_bots_allies, g_cfg.loc_bots_skill,
            g_cfg.loc_bots_seed);

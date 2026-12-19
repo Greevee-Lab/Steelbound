@@ -332,7 +332,7 @@ static int rg_plan(bot_ctx *c, bot_vec3 goal, int gl)
     s->path_n = s->path_i = 0;
     s->path_rg = 1;
     s->path_part = 0;
-    sr = rg_at(m, c->own->pos.x, c->own->pos.z, s->lay, 3);
+    sr =rg_at(m, c->own->pos.x, c->own->pos.z, s->lay, 3);
     gr = rg_at(m, goal.x, goal.z, gl, 8);
     if (sr == BOT_NONE || gr == BOT_NONE) return 0;
     gx = m->rg_p[gr][0];
@@ -371,8 +371,9 @@ static int rg_plan(bot_ctx *c, bot_vec3 goal, int gl)
             double cost;
             if (pass[m->rg_cell[rb]] == 255) continue;
             /* Strecke x Gelaendekosten x Enge (Freiraum des Bereichs unter 30 m: bis + 200 %, wie der Feinplaner) */
-            cost = ng[cur] + bot_hypot2(m->rg_p[rb][0] - m->rg_p[ra][0], m->rg_p[rb][1] - m->rg_p[ra][1]) *
-                                 0.5 * (pass[m->rg_cell[ra]] + pass[m->rg_cell[rb]]) * rg_narrow(m, rb);
+            cost = bot_hypot2(m->rg_p[rb][0] - m->rg_p[ra][0], m->rg_p[rb][1] - m->rg_p[ra][1]) *
+                   0.5 * (pass[m->rg_cell[ra]] + pass[m->rg_cell[rb]]) * rg_narrow(m, rb);
+            cost += ng[cur];
             for (hs = (int)((rb * 2654435761u) % RG_HASH); hidx[hs] >= 0 && nrg[hidx[hs]] != rb; hs = (hs + 1) % RG_HASH) {}
             ni = hidx[hs];
             if (ni >= 0 && (nst[ni] == 2 || cost >= ng[ni])) continue;
@@ -748,7 +749,7 @@ static double avoid(bot_ctx *c, double heading)
     const bot_map *m = c->m;
     bot_state *s = c->s;
     const signed char (*seq)[2] = s->avoid_side ? STICK : ALT;
-    int k, f, i, side = s->avoid_side ? s->avoid_side : 1, direct_vt = 0;
+    int k, f, i, side = s->avoid_side ? s->avoid_side : 1, direct_vt = 0, why = 0;
     double r = c->fine ? 3.0 : c->me->radius + 3.0, best_free = -1.0, best_h = heading;
     for (k = 0; k < 13; k++) {
         double sgn = (double)(seq[k][1] * side);
@@ -763,13 +764,14 @@ static double avoid(bot_ctx *c, double heading)
             /* W698: Ebenenkarten im Feinplaner - Waende/Absaetze kennt nur das Feinraster je Lage (occ ist lagenblind, Absaetze fehlen); hier
              * nur gelernte Punkte und VTs (S36: Sonde sah den Fels neben dem Knick, Ausweichen drehte den VT zurueck) */
             int st = c->fine && (m->valid & BOT_M_LAYERS) ? learned_near(s, x, z, r + BOT_LEARN_R) : obstacle(c, x, z, r);
-            if (st || (!c->fine && !bot_nav_passable(m, c->me->mclass, x, z)) || !bot_ford_ok(c, x, z)) { ok = 0; free_d = d - step; }
+            int np = !c->fine && !bot_nav_passable(m, c->me->mclass, x, z), nf = !bot_ford_ok(c, x, z);
+            if (st || np || nf) { ok = 0; free_d = d - step; if (k == 0) why |= (st ? 1 : 0) | (np ? 2 : 0) | (nf ? 4 : 0); }
         }
         /* Hindernissonde (links -0,6 / vorn / rechts +0,6 rad), wenn die Gebaeude nicht bekannt sind */
         if (ok && (c->w->valid & BOT_W_OWN_PROBE) && !(m->valid & (BOT_M_BUILDINGS | BOT_M_OCC))) { /* W663: mit Raster nicht */
             double rel = bot_wrap(h - c->own->hull_yaw);
             int pi = rel < -0.3 ? 0 : (rel > 0.3 ? 2 : 1);
-            if (fabs(rel) < 0.9 && c->own->probe[pi] < 25.0) { ok = 0; free_d = c->own->probe[pi] - 14.0; }
+            if (fabs(rel) < 0.9 && c->own->probe[pi] < 25.0) { ok = 0; free_d = c->own->probe[pi] - 14.0; if (k == 0) why |= 8; }
         }
         for (i = 0; i < BOT_MAX_VT && ok; i++) {
             const bot_vt *v = &c->w->vt[i];
@@ -783,7 +785,7 @@ static double avoid(bot_ctx *c, double heading)
                 continue;
             along = dx * hx + dz * hz;
             cross = fabs(dx * hz - dz * hx);
-            if (along > 0.0 && along < 30.0 && cross < 2.0 * c->me->radius + 2.0) { ok = 0; free_d = along; if (k == 0) direct_vt = 1; }
+            if (along > 0.0 && along < 30.0 && cross < 2.0 * c->me->radius + 2.0) { ok = 0; free_d = along; if (k == 0) direct_vt = 1, why |= 16; }
         }
         if (ok) {
             /* W696: nur ein Verbuendeter/VT versperrt den direkten Kurs und frei waere erst ein weiter Bogen (> 0,7 rad): kurz warten (der
@@ -794,12 +796,14 @@ static double avoid(bot_ctx *c, double heading)
                 return heading;
             }
             if (k == 0) s->avoid_hold = 0;
+            s->dbg_av = why * 100 + k; /* W891 DIAG */
             if (k > 0) { s->avoid_side = sgn > 0.0 ? 1 : -1; s->avoid_until = (int)c->tick + 60; } /* W663: 20 -> 40 Ticks, W696: 60 */
             return h;
         }
         if (free_d > best_free) { best_free = free_d; best_h = h; }
     }
     /* keine Richtung frei: die mit dem meisten Platz */
+    s->dbg_av = why * 100 + 99; /* W891 DIAG */
     return best_h;
 }
 
@@ -1166,7 +1170,7 @@ void bot_nav_steer(bot_ctx *c, bot_vec3 goal, double speed, double arrive_r)
     c->nav_why = speed < 0.9 * c->me->v_max ? BOT_NW_TACTIC : BOT_NW_FREE; /* W732 Kennzahl */
     s->lay = bot_fine_lay(m, c->own->pos.x, c->own->pos.z, c->own->pos.y); /* W698: eigene Ebene aus der Hoehe */
     /* W663: Ziel in einem Hindernis (Raster) - nicht endlos am Rand kreisen: Ankunft schon am Hindernisrand */
-    if ((m->valid & BOT_M_OCC) && bot_occ_max(m, goal.x, goal.z, 8.0) > 0) arrive_r = bmax(arrive_r, 45.0);
+    if ((m->valid & BOT_M_OCC) && !c->nav_exact && bot_occ_max(m, goal.x, goal.z, 8.0) > 0) arrive_r = bmax(arrive_r, 45.0);
     if (s->unstuck_phase) { /* Rueckfahrt, dann seitlich weg vom Hindernis */
         c->nav_why = BOT_NW_UNSTUCK;
         if (c->tick >= s->unstuck_until) {
@@ -1195,6 +1199,14 @@ void bot_nav_steer(bot_ctx *c, bot_vec3 goal, double speed, double arrive_r)
         c->nav_active = 0;
         c->want_speed = 0.0;
         c->want_heading = c->own->hull_yaw;
+        return;
+    }
+    if (c->nav_exact && d < BOT_NAV_EXACT_R) { /* W890: genau anfahren (CTC-Holer: der Container steht selbst im Hindernisraster, der Abtaststrahl
+                                                 * trifft ihn) - die letzten Meter direkt und langsam darauf zu, kein Ausweichen */
+        c->nav_why = BOT_NW_ARRIVE;
+        c->want_heading = bearing(c->own->pos, goal);
+        c->want_speed = bmin(speed, bmax(6.0, 0.5 * c->me->v_max));
+        if (fabs(bot_wrap(c->want_heading - c->own->hull_yaw)) > 1.2) c->want_speed = 0.0, c->want_face = c->want_heading;
         return;
     }
     if (park_out(c, bearing(c->own->pos, s->path_n > s->path_i ? path_pt(c, s->path_i) : goal))) {

@@ -21,12 +21,12 @@
  * (create_res2), D3DResource_Release ebenso - die XDK-Zerstoerung
  * (0x188270: XMemFree(Data|0x80000000), XMemFree(Kopf)) lief nie, und der
  * Ersatzkopf hatte Common = 0 statt 0x01000001 (Refcount 1). Jede geladene
- * Mission legte ihre VB/IB neu an. Jetzt (loc_mem_reclaim=1): Kopf wie das
+ * Mission legte ihre VB/IB neu an. Jetzt (reclaim = 1): Kopf wie das
  * Original (Common, Data, Lock), Release auf 0 gibt die Daten zurueck. Freie
  * Bloecke gehen erst in eine Quarantaene (loc_mem_quar Bilder, Inhalt bleibt
  * stehen), danach in Freilisten nach Groessenklassen (4 je Zweierpotenz,
  * VB/IB auf die Klassengroesse gerundet); der oberste freie Block senkt den
- * Fuellstand. Im spekulativen Vorlauf (loc_rb_spec) wird nichts veraendert. */
+ * Fuellstand. */
 #include "loc_mem.h"
 #include "hlog.h"
 #include "hlock.h" /* W308 SUSP-CTLOCK */
@@ -101,7 +101,7 @@ static unsigned g_nhch;
 static uint8_t *g_hst;                /* 0 frei, 1 lebend, 2 freigegeben (Quarantaene) */
 static int32_t *g_hlink;              /* Freiliste der Koepfe */
 static int32_t g_hfree = -1;
-static unsigned g_h_live, g_h_rel, g_h_relint, g_h_odd, g_h_spec;
+static unsigned g_h_live, g_h_rel, g_h_relint, g_h_odd;
 
 /* W713 PROTON-DIAG (Live-Befund Proton/GE-Proton): Wine meldet in VirtualQuery die ganze obere Haelfte
  * 0x80000000-0xFFFF0000 als einen MEM_RESERVE-Bereich, eine Reservierung/Einblendung an fester Adresse dort gelingt
@@ -750,7 +750,7 @@ u32 loc_mem_res2_create(u32 len, int ib, u32 site)
     return (u32)(uintptr_t)p;
 }
 
-int loc_mem_res2_release(u32 res, int spec, u32 *rc_out)
+int loc_mem_res2_release(u32 res, u32 *rc_out)
 {
     int32_t h, k;
     u32 *p, c, rc;
@@ -767,12 +767,6 @@ int loc_mem_res2_release(u32 res, int spec, u32 *rc_out)
     if (g_hst[h] != 1) { /* schon freigegeben (Spiel gibt doppelt frei): nichts mehr tun */
         g_h_odd++;
         *rc_out = 0;
-        hlock_leave(&g_lock);
-        return 1;
-    }
-    if (spec) { /* spekulativer Vorlauf: nur Rueckgabewert, Kopf und Speicher unberuehrt */
-        g_h_spec++;
-        *rc_out = rc ? rc - 1u : 0u;
         hlock_leave(&g_lock);
         return 1;
     }
@@ -824,8 +818,8 @@ void loc_mem_config(int reclaim, uint32_t quar_frames, uint32_t (*clock)(void))
     g_clock = clock;
     hlock_leave(&g_lock);
     if (g_lo) {
-        HLOG_I("LOCMEM: Rueckgabe %s (VB/IB-Release, Quarantaene %u Bilder, Groessenklassen) - loc_mem_reclaim=%d (W493)",
-               reclaim ? "an" : "aus (alt)", quar_frames, reclaim ? 1 : 0);
+        HLOG_I("LOCMEM: Rueckgabe %s (VB/IB-Release, Quarantaene %u Bilder, Groessenklassen, W493)",
+               reclaim ? "an" : "aus (alt, nur Selbsttest)", quar_frames);
     }
 }
 
@@ -866,7 +860,6 @@ void loc_mem_info(loc_mem_info_t *o)
     o->h_rel = g_h_rel;
     o->h_relint = g_h_relint;
     o->h_odd = g_h_odd;
-    o->h_spec = g_h_spec;
     hlock_leave(&g_lock);
 }
 
@@ -890,7 +883,7 @@ int loc_mem_init_test(u32 base, u32 size)
     g_q_bn = g_f_n = 0;
     g_q_b = g_f_b = 0;
     g_nalloc = g_nreuse = g_nfree = g_nfull = g_nforce = g_nretract = 0;
-    g_h_live = g_h_rel = g_h_relint = g_h_odd = g_h_spec = 0;
+    g_h_live = g_h_rel = g_h_relint = g_h_odd = 0;
     g_bytes_reuse = 0;
     g_full_logged = 0;
     g_cls_ok = 0;
@@ -900,14 +893,4 @@ int loc_mem_init_test(u32 base, u32 size)
     LOC_MEM_SIZE = base ? size : 0u;
     hlock_leave(&g_lock);
     return base != 0;
-}
-
-/* W330 LOC-ROLLBACK-R1: untere Ansicht + Groesse + Fuellstand (Spiegel: lo|0x80000000, lo|0xF0000000) */
-int loc_mem_range(uint32_t *lo, uint32_t *size, uint32_t *used)
-{
-    if (!g_lo) return 0;
-    *lo = g_lo;
-    *size = LOC_MEM_SIZE;
-    *used = g_off;
-    return 1;
 }

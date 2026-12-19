@@ -70,8 +70,8 @@ static int imouse_in_mission(void)
     if (g_sba_loc) {
         /* W341 LOC-MOUSE: Die SB-Zustandsadressen lesen im LoC-Profil die Null-Seite (immer 0) ->
          * die Maus wurde nie gefangen, Raw-Deltas blieben 0 (nur Maustasten wirkten). LoC: Mission =
-         * Lockstep aktiv und eigener VT abgesetzt (loc_pad.c). loc_mouse=0 = altes Verhalten. */
-        return g_cfg.loc_mouse && loc_mouse_mission();
+         * Lockstep aktiv und eigener VT abgesetzt (loc_pad.c). */
+        return loc_mouse_mission();
     }
     return sb_in_mission(); /* W232: Logik nach sb_state.c verschoben (Selbsttest: gleiche Test-Lesefunktion) */
 }

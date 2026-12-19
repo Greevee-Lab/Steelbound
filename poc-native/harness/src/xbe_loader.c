@@ -215,12 +215,6 @@ int xbe_map(xbe_image_t *img)
     return 0;
 }
 
-void xbe_free_file(xbe_image_t *img)
-{
-    free(img->file);
-    img->file = NULL;
-}
-
 static uint8_t *g_hdr_shadow;
 static uint32_t g_hdr_shadow_size;
 
@@ -376,9 +370,4 @@ int xbe_hdr_hybrid(xbe_image_t *img)
 uint32_t xbe_entry(const xbe_image_t *img)
 {
     return img->entry;
-}
-
-uint32_t xbe_kernel_thunk(const xbe_image_t *img)
-{
-    return img->kt_addr;
 }

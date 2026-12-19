@@ -390,6 +390,7 @@ static const struct {
 } kTools[] = {
     { "gui.tool_ins", "gui.tool_ins_txt", 1 }, /* W554 Abzeichen-Editor, Knopf ID_LOC_INSIG */
     { "gui.tool_solo", "gui.tool_solo_txt", 1 }, /* W629 Solo test (offline, Testmodus), Knopf ID_LOC_SOLO */
+    { "gui.hg_card", "gui.hg_card_txt", 1 }, /* W897 Hangar (Index WPL_CARD; vorher W873/W892 VT configuration) */
 #if defined(SB_HAVE_LOCTP) && SB_HAVE_LOCTP
     { "gui.loctp_title", "gui.tool_tp_txt", 1 }, /* W632: LoC-Testpartner (nur interne Ausgabe), vorher auf Spielen */
 #endif
@@ -399,12 +400,12 @@ void paint_tools(void)
 {
     int k, n = 0;
     for (k = 0; k < (int)(sizeof kTools / sizeof kTools[0]); k++) {
-        int y = CY0 + n * (TL_CARD_H + 12);
+        int y = TL_CARD_Y(n);
         if (kTools[k].loc_only && g_game != LGAME_LOC) {
             continue;
         }
         card(CX0, y, CW, TL_CARD_H, LT(kTools[k].title));
-        label(F_SMALL, LT(kTools[k].text), CX0 + 18, y + 44, CW - 36 - 160, 56, C_DIM);
+        label(F_SMALL, LT(kTools[k].text), CX0 + 18, y + 44, CW - 36 - 160 - (k == WPL_CARD ? 20 : 0), 56, C_DIM);
         n++;
     }
 }

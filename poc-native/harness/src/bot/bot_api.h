@@ -12,7 +12,7 @@
  *  - Alle Annahmen Eingabe -> Bewegung stehen als Zahlen in bot_vehicle_model (Platzhalter, W660/W662 messen).
  *  - bot_think genau einmal je (Platz, tick); derselbe tick erneut -> gespeicherter Satz.
  *  - Zufall nur bot_rand(seed, tick, platz, zweck); Mathematik nur bot_math (keine CRT-Transzendenten).
- *  - Gleiche Eingabe -> bitgleiche Ausgabe. bot_state ist ein Block ohne Zeiger (memcpy-faehig, Rollback).
+ *  - Gleiche Eingabe -> bitgleiche Ausgabe. bot_state ist ein Block ohne Zeiger (memcpy-faehig, Schnappschuss).
  * Keine Eingaben loggen: das Modul liefert nur Zaehler (bot_state.ctr). */
 #pragma once
 #include <stdint.h>
@@ -132,6 +132,13 @@ typedef struct bot_own {        /* eigener VT (nur der aufrufende Bot) */
     double shot_pitch[2];        /* W801: Nick (oben positiv), mit dem die Haupt- [0] / Nebenwaffe [1] jetzt abfeuern wuerde - das Spiel legt das Rohr
                                   * selbst und fuehrt es mit begrenzter Rate nach (nach dem Waffenwechsel aus der Wechselstellung) */
     int shot_pitch_ok;           /* W801: shot_pitch geliefert (0 = Ersatzwelt ohne Rohrmodell) */
+    /* W890 Manipulator (KENTEUSH29 §5, FUN_0008EEE0): Knopf 23 schaltet den Betrieb um (VT+0x94 Bit 15), der Arm faehrt aus (VT+0x1B8 1 -> 2); im
+     * Betrieb startet die Hauptwaffe (Flanke) bei Arm draussen und freiem Greifer (VT+0x1BC = 0) einen Griff - ein 2-m-Strahl aus der Hand nimmt das
+     * getroffene Objekt (Container: Traeger). Spielzustand des VT (in jedem Client gleich). */
+    int manip_ok;                /* W890: Manipulator-Zustand geliefert (0 = kein Arm bzw. Ersatzwelt ohne Arm-Modell) */
+    int manip_on, arm, grip;     /* W890: Betrieb an / Arm 0 ein, 1 faehrt aus, 2 draussen, 3 faehrt ein / Greifer-Automat (0 bereit) */
+    int manip_lamp;              /* W890: Greif-Anzeige des Spiels (FUN_0008E800, VT+0x98 Bit 20/21): 1 = Objekt in Reichweite der Hand, 2 = greifbar */
+    double manip_ang;            /* W890: Armwinkel VT+0x1D4 (folgt Rumpf- + Arm-Nick mit 1 Grad je Tick; groesser = Hand tiefer und weiter vorn) */
 } bot_own;
 
 typedef struct bot_vt {         /* alle VTs (auch der eigene) */
@@ -141,7 +148,7 @@ typedef struct bot_vt {         /* alle VTs (auch der eigene) */
     double hp, hp_max;           /* nur mit BOT_W_VT_HP; Wahrnehmung rundet fuer Gegner grob (Fairness) */
     int firing;                  /* feuert gerade (Muendungsfeuer sichtbar) */
     uint16_t fired_weapon;       /* beobachtete Waffe beim Feuern, BOT_NONE = unbekannt */
-    int carrying;                /* traegt Container */
+    int carrying;                /* traegt Container: 0 nein, sonst Seite des Containers + 1 (W890) */
     int chaff;                   /* W733: sichtbarer Chaff-Schutz, verbleibende Ticks: nach dem Wurf 10 Ticks Flug, dann Wolke 40 Ticks (VT+0x2FC,
                                   * FUN_000D3130) - bis Wurf + 50 bzw. Ende der Wolke; 0 = keiner */
 } bot_vt;
@@ -150,6 +157,16 @@ typedef struct bot_base {
     bot_vec3 pos; double radius; int owner;
     int gi;                      /* W702: Spiel-Basisindex (Satz-Nr.; lb_world ueberspringt Saetze ohne Objekt) */
     int cap_enemy;               /* W702: hoechster Eroberungsfortschritt gegnerischer Plaetze (0..600, Spielstand wie Kartenanzeige) */
+    /* W893 Conquest-Einnahme (FUN_0002BB20, LOC_BOT_AI §48): je Platz Fortschritt +1/Tick (+2 mit Zusatzteil 0x1D) solange der VT lebt und im Radius
+     * (3D) steht, sonst 0; beide Seiten im Radius -> Basis neutral, alle Fortschritte 0; eine Seite allein: Basis neutral bis ein Platz 600 erreicht,
+     * dann Besitzer = seine Seite. Der Basiswert liegt in der Kasse der Seite, die zuletzt eingenommen hat (holder): Einnahme durch die andere Seite
+     * zieht ihn dort ab und schreibt ihn der Einnehmerseite gut. value 0 = kein Wert bekannt (Rollen aus). */
+    int value;                   /* W893: Basiswert (Satz +0x34) */
+    int holder;                  /* W893: Seite, in deren Kasse der Wert liegt (Satz +0x04: 0/1, sonst -1) */
+    double zone_r;               /* W893: Einnahmeradius (Satz +0x08, m, 3D um das Basisobjekt), 0 = unbekannt */
+    int cap_own;                 /* W893: hoechster Fortschritt der eigenen Seite (ich eingeschlossen, 0..600) */
+    int cap_me;                  /* W893: mein Fortschritt (0..600; > 0 = ich stehe im Radius und nehme ein) */
+    int locked;                  /* W893: Basis nicht einnehmbar (Satz +0x38 Bit 0) */
 } bot_base;
 /* W668: Geschoss im Flug (Geschossliste des Spiels, nur fremde Schuetzen in der Naehe; Reihenfolge wie im Spiel). */
 #define BOT_MAX_PROJ 16
@@ -164,7 +181,17 @@ typedef struct bot_proj {
     uint16_t weapon;             /* W690: Waffe (Index in bot_map.weapon) - was da fliegt, sieht auch ein Mensch; BOT_NONE = unbekannt */
     int guided;                  /* W727: Lenkwaffe (Flugbahntyp 3/8, Geschoss+0x10 = Waffe+0x50) - sie folgt target; 0 = ungelenkt */
 } bot_proj;
-typedef struct bot_container { bot_vec3 pos; int carrier; } bot_container;
+/* W890 (#264) Capture the Container (FUN_00017E00): je Seite ein Container an ihrer Heimatbasis. Ein VT nimmt ihn beim Beruehren auf; gewertet wird
+ * der GEGNERISCHE Container innerhalb 50 m (3D) einer Basis der eigenen Seite (zone), nur solange der eigene nicht beim Gegner ist. Die Wertung
+ * senkt den Bestand der Container-Seite (stock) und setzt ihn heim; liegengelassen kehrt er nach 2400 Ticks heim. */
+#define BOT_CTC_ZONES 8
+typedef struct bot_container {
+    bot_vec3 pos; int carrier;   /* Lage (m), Traeger (Platz) oder -1 */
+    int side;                    /* W890: Seite, der der Container gehoert (0/1) */
+    bot_vec3 home;               /* W890: Heimatlage (Wertung/Zeitablauf setzt ihn hierhin) */
+    int stock;                   /* W890: Bestand der Container-Seite (sinkt bei jeder gegnerischen Wertung), < 0 = unbekannt */
+    int n_zone; bot_vec3 zone[BOT_CTC_ZONES]; /* W890: Wertungsorte fuer den Gegner dieses Containers (Basen mit Besitzer = Gegenseite) */
+} bot_container;
 
 typedef struct bot_world {
     uint32_t valid;
@@ -474,7 +501,21 @@ typedef struct bot_profile {
                                   * (Anteil w_range); 0 = wie vorher */
     double w_wsel;               /* W815: Waffenwahl nach gemessener Trefferchance je Entfernung 0..1 (bot_wsel.c, LOC_BOT_AI §43): Anteil der Messtabelle an
                                   * der Trefferchance der Waffenwahl, Lenkwaffen gegen wahrgenommenen Chaff, Feuer ohne Chance halten; 0 = wie vorher */
+    double w_escort;            /* W918 Block 3: Conquest-Begleiter schirmt den Einnehmer ab 0..1 (bot_cq.c bot_cq_plan): ist der verbuendete Einnehmer noch
+                                  * unterwegs (ausserhalb Radius + 150 m) und ein bekannter Gegner hoechstens BOT_ESC_SCREEN_R x w_escort m von ihm weg, faehrt der
+                                  * Begleiter auf einen Punkt BOT_ESC_SCREEN_D m vor dem Einnehmer Richtung dieses Gegners (zwischen beide) statt zur Basis;
+                                  * 0 = wie vorher (Begleiter faehrt in den Radius der Zielbasis); Standard Veteran 0,5, Ass/Godlike 1 (LOC_BOT_AI §52.7) */
+    double w_armface;            /* W918 Block 7: Rumpf zum Ziel im Kontakt 0..1 (bot_tactic.c arm_face): liegt das sichtbare Ziel in Reichweite einer bereiten
+                                  * Direktwaffe von der Fahrtrichtung aus ausserhalb des Armbereichs (arm_range - BOT_ARMFACE_MARGIN), lenkt der Bot den Kurs
+                                  * hoechstens BOT_ARMFACE_MAX x w_armface rad zum Ziel hin ab, damit der Rumpf das Ziel im Schwenkbereich des Arms haelt;
+                                  * 0 = wie vorher (Rumpf folgt dem Weg, ohne Lock fast kein Feuer - W921 §53.1) */
+    /* W938: verworfene W918-Felder w_strafe/w_lowret/w_escfight (Block 1), w_strafe_cov (Block 2), w_strafe_base (Block 2-4), w_esc_eng/w_esc_near/
+     * w_path_thr (Block 6) und w_af_notake (Block 8) entfernt (LOC_BOT_AI §52.3, §52.6, §52.8, §52.11-§52.13, §54) */
 } bot_profile;
+#define BOT_ESC_SCREEN_R 700.0  /* W918 Block 3: Gegner so nah am Einnehmer (m, x w_escort) loest die Abschirmung aus */
+#define BOT_ESC_SCREEN_D 120.0  /* W918 Block 3: Abschirmpunkt so weit vor dem Einnehmer Richtung Gegner (m, hoechstens halber Abstand) */
+#define BOT_ARMFACE_MAX 0.9     /* W918 Block 7: groesste Kursablenkung zum Ziel (rad, x w_armface) */
+#define BOT_ARMFACE_MARGIN 0.15 /* W918 Block 7: Rand zum Armbereich (rad) */
 #define BOT_F_ALL 0xFFFFFFFFu
 #define BOT_F_LOCKFIRE (1u << 0) /* W663: Lock-Kandidat nutzen, Direktfeuer nur mit Lock (wenn vm.lock_fire) */
 #define BOT_F_AIMGATE (1u << 1)  /* W663: freies Feuer nur, wenn der Arm tatsaechlich auf dem Haltepunkt steht */
@@ -483,6 +524,9 @@ typedef struct bot_profile {
 #define BOT_F_CONVOY (1u << 4)   /* W663: Kolonne - Verbuendeten in der eigenen Fahrspur folgen bzw. Vorfahrt nach Lage (statt Warten nach Platz) */
 #define BOT_F_HUMANDODGE (1u << 6) /* W690: Seitenschritt auch nach Treffern ohne erkannte Bedrohung (menschliche Gewohnheit; nur Referenz) */
 #define BOT_F_LEADFREE (1u << 3) /* W663: gegen querfahrende Ziele (Vorhalt > 4 m) frei mit eigenem Vorhalt statt Lock (Lock zielt ohne Vorhalt) */
+#define BOT_F_CTC (1u << 20)     /* W890 (#264): Capture the Container mit Rollen (bot_ctc.c) - Labor-A/B schaltet es fuer eine Seite ab (alte Regel W691) */
+#define BOT_F_CQ (1u << 31)     /* W893 BOT-CQ-BASES: Conquest mit Rollen um die Basen (bot_cq.c) - Labor-A/B schaltet es fuer eine Seite ab (Stand W891) */
+#define BOT_F_GRAB (1u << 30)   /* W890 BOT-CTC-GRAB: Holer greift den Container mit dem Manipulator (bot_manip.c) - Labor-A/B und Gegenprobe S78F */
 #define BOT_F_ACETAC (1u << 7)   /* W699: Ass-Taktikbausteine von Gefechtsmodell 2 (Lagebild, Buendeln, Schwaechen voll, Weben, Rumpf) */
 #define BOT_F_TEAM (1u << 8)     /* W691: Teamtaktik aus dem gemeinsamen Lagebild (bot_team.c; Labor-A/B schaltet sie fuer eine Seite ab) */
 /* W723 Stellungsguete (wirken nur mit Profil w_pos > 0; Labor-A/B je Baustein) */
@@ -722,6 +766,13 @@ typedef struct bot_counters {    /* nur Zaehler (keine Saetze) */
     uint32_t ws_hold, ws_hold_free, ws_hold_rel; /* W815 Verhalten: Ticks Feuer gehalten (keine Chance, bessere absehbar) / davon ohne Lock / Freigaben nach
                                   * BOT_WS_HOLD_MAX (kein Dauer-Halten) */
     uint32_t ws_chaff, ws_gm_low; /* W815: Zaehltakte (je 10 Ticks) mit wahrgenommenem Chaff am Ziel (chaff_seen) / Bewertungen einer Lenkwaffe mit Chaff-Abschlag (Waffenwahl) */
+    uint32_t mp_toggle, mp_try, mp_ticks; /* W890 Greifen: Umschaltdruecke Manipulator / Griffe (Hauptwaffe im Betrieb) / Ticks in der Greif-Anfahrt */
+    uint32_t cq_role[4];         /* W893 Conquest: Taktik-Takte je Rolle (BOT_CQ_*) */
+    uint32_t pv_gm[3];           /* W918: davon Lenkwaffen (alle Klassen): Geschosse / ausgewichen / getroffen */
+    uint32_t es_plan, es_screen; /* W918 Block 3: Taktik-Takte als Begleiter mit Einnehmer unterwegs / davon Abschirmpunkt gesetzt (w_escort) */
+    uint32_t aw_int[BOT_INT_COUNT]; /* W918 Block 7: Feuer-Halt "arm" mit dem Ziel ausserhalb des Armbereichs (ohne Lock) je Absicht */
+    uint32_t aw_mov, aw_face;    /* W918 Block 7: davon in Fahrt (>= 1 m/s) / mit Ausrichtwunsch im Stand (want_face) */
+    uint32_t af_ticks, af_block, af_far; /* W918 Block 7: Ticks Kurs zum Ziel abgelenkt (w_armface) / Weg versperrt / Ablenkung zu gross */
 } bot_counters;
 /* W735: Gedaechtnis je anfliegendem Geschoss (Kandidat von proj_threat): wann der Bot es wahrgenommen hat (Reaktion ab da), was ein Mensch davon
  * gesehen haette (Klasse fuer die Messung), ob ausgewichen wurde; nach dem Vorbeiflug Treffer pruefen und zaehlen (bot_counters.pv_*) */
@@ -731,6 +782,7 @@ typedef struct bot_pv {
     uint32_t id;                 /* Geschoss-Kennung (bot_proj.id), gueltig nur mit used */
     uint8_t used, cls, dodged, skipped; /* cls: beste Klasse bisher (BOT_PV_*), dodged: Ausweichen begonnen, skipped: "geht vorbei" (kein Schritt) */
     uint8_t back;                /* bisher nie in der vorderen Haelfte (Kennzahl "von hinten") */
+    uint8_t gm;                  /* W918: Lenkwaffe (bot_proj.guided) - Kennzahl "ausgewichene Lenkwaffen" */
     int last;                    /* letzter Tick als Kandidat (Vorbeiflug: 4 Ticks danach Treffer pruefen) */
     double perc_age;             /* Flugzeit, ab der der Bot es wahrnimmt (Reaktion ab da; 0 = ab dem Abschuss), < 0 = noch nicht wahrgenommen */
     double hp, dmg;              /* eigene LP im letzten Kandidaten-Tick, Schaden eines Treffers */
@@ -797,6 +849,7 @@ typedef struct bot_state {
     int pk_t0, pk_t1;            /* W734: Tick der Schnappschuesse, -1 = keiner - Tempo der Nachbarn aus der Ortsaenderung statt vel je Tick */
     double dbg_face, dbg_head, dbg_speed; /* W696 DIAG: Soll-Ausrichtung/-Kurs/-Tempo des letzten Fahrbefehls (nur Spur, ohne Wirkung) */
     int dbg_nw, dbg_park;        /* W734 DIAG: Grund der Navigation (BOT_NW_*) und Ausparkzustand des letzten Fahrbefehls (nur Spur, ohne Wirkung) */
+    int dbg_av;                  /* W891 DIAG: avoid() - Sperrgruende des direkten Kurses (Bits 1 Hindernis, 2 Nav-Feld, 4 Furt, 8 Sonde, 16 VT) x 100 + gewaehlter Versuch */
     int steer_until, steer_dir;  /* W690: Ausweichen durch Lenken bis Tick, Richtung (+1 rechts) */
     int dchk_until;              /* W690: Treffer-Pruefung nach einem Seitenschritt bis Tick (0 = keine) */
     double dchk_hp, dchk_dmg;    /* W690: LP beim Schritt, Schaden des Geschosses */
@@ -873,7 +926,7 @@ typedef struct bot_state {
     int eject_until;             /* Ausstieg: Knopf halten bis Tick */
     int stuck_life;              /* Ticks in Befreiungsphasen in diesem Leben (Ausstieg bei Festfahren ohne Aussicht) */
     int dodge_seen[BOT_MAX_VT];  /* je Gegner: Tick des zuletzt gesehenen Seitenschritts (Waffenwahl: weicht Granaten aus) */
-    /* W727 (#223) Neustart: eigenes Erleben (frueher Tod an der Ausrueck-Basis) und STANDBY-Plan - Teil des Blocks (Rollback-Schnappschuss) */
+    /* W727 (#223) Neustart: eigenes Erleben (frueher Tod an der Ausrueck-Basis) und STANDBY-Plan - Teil des Blocks (Schnappschuss) */
     int life_t0;                 /* erster KI-Tick dieses Lebens (= Ausruecken), -1 = noch keiner */
     bot_vec3 life_pos;           /* Lage beim Ausruecken (Ausrueckpunkt: im Spiel fest je Basis und Platz) */
     int life_base;               /* Spiel-Basisindex (bot_base.gi) der Ausrueck-Basis, -1 = keine (Battle Royal, CTC: keine Basenliste) */
@@ -888,7 +941,7 @@ typedef struct bot_state {
     int rsp_flags;               /* STANDBY: in dieser Phase schon gezaehlt (Bit 0 gemieden, Bit 1 Team-Sicht, Bit 2 Warten) */
     int rsp_phase;               /* Zahl der STANDBY-Phasen mit Plan (Zufall je Phase) */
     /* W731 Befehle (COMM, bot_comm.c, LOC_BOT_AI §23) - Fuehrer/Folger-Geruest: der Fuehrer ist ein Platz (Mensch ueber COMM; ein spaeterer
-     * Laborversuch kann einen Bot als Fuehrer setzen, bot_order_set). Teil des Blocks (Rollback-Schnappschuss). */
+     * Laborversuch kann einen Bot als Fuehrer setzen, bot_order_set). Teil des Blocks (Schnappschuss). */
     int ord_leader;              /* Fuehrer (Platz) oder -1 = keiner (Missionsziele wie ohne Befehl) */
     int ord;                     /* BOT_ORD_* */
     int ord_wing;                /* Platz in der Formation des Fuehrers: Seite 0 links, 1 rechts ... */
@@ -907,7 +960,7 @@ typedef struct bot_state {
     /* W805 Nahkampf (bot_melee.c, LOC_BOT_AI §36): Phase (BOT_MEL_*), Ziel (Platz), Beginn der Phase, Sperre bis (Tick), Slot der Nahkampfwaffe,
      * Tick, seit dem das Ziel zu mir gedreht ist (-1 = nicht), Seite der Anfahrt um das Ziel (+1/-1) */
     int mel_phase, mel_tgt, mel_t0, mel_cool, mel_slot, mel_turn, mel_side;
-    /* W735 Wahrnehmung anfliegender Geschosse (bot_evade.c, LOC_BOT_AI §28) - Teil des Blocks (Rollback-Schnappschuss) */
+    /* W735 Wahrnehmung anfliegender Geschosse (bot_evade.c, LOC_BOT_AI §28) - Teil des Blocks (Schnappschuss) */
     bot_pv pv[BOT_PV_N];
     /* W735 Treffer-Aufmerksamkeit (Profil aware_*): eigene LP des letzten Ticks, Treffer in Folge, letzter Treffer, Fenster [aw_from, aw_until) rundum */
     double aw_hp;                /* < 0 = noch unbekannt */
@@ -932,6 +985,27 @@ typedef struct bot_state {
     /* W815 Waffenwahl (bot_wsel.c): Feuer halten seit (Tick, -1 = nicht) auf welches Ziel, zuletzt gehalten (Tick); letzte Freigabe nach BOT_WS_HOLD_MAX
      * (Tick). Chaff am Gegner nimmt chaff_seen wahr (W810, bot_sense.c, eigene Sicht) */
     int ws_hold_t0, ws_hold_tgt, ws_hold_last, ws_rel_t;
+    /* W890 Capture the Container (bot_ctc.c): Rolle dieses Takts (BOT_CTC_*), Ziel der Rolle, Tick der Rollenwahl */
+    int ctc_role;
+    bot_vec3 ctc_goal;
+    int ctc_t;
+    int ctc_wait;                /* W890: Holer wartet vor der gegnerischen Verteidigung seit Tick (0 = nicht) */
+    int ctc_hold;                /* W890: Holer haelt in diesem Takt (wartet auf Begleiter) */
+    /* W893 Conquest (bot_cq.c): Rolle dieses Takts (BOT_CQ_*), Rollenbasis (Spiel-Basisindex + 1, 0 = keine; zugleich bisheriges Ziel fuer die
+     * Haltewahl), Ziel der Rolle, Tick der Rollenwahl */
+    int cq_role, cq_tgt;
+    bot_vec3 cq_goal;
+    int cq_t;
+    int es_on;                   /* W918 Block 6: Abschirmpunkt in diesem Taktik-Takt gesetzt (1/0) - nur Messung (LOCBOT-FIGHT2 esk=) */
+    int af_side, af_until;       /* W918 Block 7: Seite der Kursablenkung zum Ziel (w_armface, +-1, 0 = keine) und Tick, bis zu dem sie gilt (Hysterese) */
+    /* W890 Greifen (bot_manip.c): Sperre nach einem Umschaltdruck (Ticks), Ziel-Container + 1 (0 = keiner), Tick des letzten Griffs (Fire-Flanke),
+     * Suchdurchgaenge ohne Anzeige (der Armwinkel wird je Durchgang versetzt) */
+    int mp_cool, mp_cont, mp_fire_t, mp_miss;
+    int mp_back;                 /* W890: Suchlauf - 1 = faehrt zurueck an den Anfang (nach einem Durchgang ohne Anzeige) */
+    int mp_still_n;              /* W890: Ticks in Folge im Stand (die Hand laeuft dem Ziel geglaettet nach, FUN_0008E800 x 0,3 je Tick) */
+    int mp_lamp_t;               /* W890: Tick der letzten Anzeige "greifbar" (danach kurz halten: die Anzeige flackert an der Containerkante) */
+    int mp_tries;                /* W890: Griffe in diesem Suchdurchgang (nach MP_TRIES ohne Erfolg: neuer Durchgang mit versetztem Winkel) */
+    int mp_stall;                /* W890: Ticks ohne Fahrt im Suchdurchgang (baulich blockiert: Durchgang endet, Labor g5_C0V5L 112 s fest) */
 } bot_state;
 
 /* ------------------------------------------------------------------ W731 Befehle an verbuendete Bots (COMM1-4, bot_comm.c) */
@@ -961,7 +1035,7 @@ enum { BOT_EV_COPY = 1,             /* Bot bestaetigt den Befehl (ord) */
        BOT_EV_COUNT };
 typedef struct bot_comm_ev { int kind, leader, bot, ord, n; } bot_comm_ev; /* n: BOT_EV_COPY - Zahl der Bots dieses Befehls (W737) */
 #define BOT_COMM_EV_MAX 24
-/* Gemeinsamer Befehlszustand aller Bots eines Rechners (Block ohne Zeiger, Teil des Rollback-Schnappschusses zusammen mit den bot_state):
+/* Gemeinsamer Befehlszustand aller Bots eines Rechners (Block ohne Zeiger, Teil des Schnappschusses zusammen mit den bot_state):
  * Flankenerkennung der COMM-Knoepfe je Platz und die Ereignisse des zuletzt verarbeiteten Ticks. */
 typedef struct bot_squad {
     uint32_t magic, version;
@@ -1074,3 +1148,14 @@ double bot_hypot2(double x, double z);
 double bot_arm_step(double arm, int lever, double per_unit, double gain, double rate); /* W699 bot_pilot.c: Waffenarm-Gesetz, ein Tick */
 int bot_arm_lever(double want, double arm, double per_unit, double gain, double rate, int lmax); /* W699: Hebel-Vorsteuerung */
 #define BOT_PI 3.14159265358979323846
+
+/* ---- W921 BOT-WEAPONS (LOC_BOT_AI §53) ---- */
+/* DIAG (nur Labor-Ausgabe, kein Bot-Zustand, ohne Einfluss auf das Verhalten): Kontakt-Ticks je Feuerlage (BOT_FS_FIRE bzw. Haltegrund BOT_HOLD_* /
+ * BOT_FS_*), locked 0 = ohne Lock auf das Ziel, 1 = gelockt; BOT_FS_COUNT Eintraege, NULL fuer einen ungueltigen Platz (bot_fire.c) */
+const uint32_t *bot_w921_khold(int platz, int locked);
+/* DIAG (nur Labor-A/B, loc_bots_ab_w921): W921-Bausteine (Bitmaske BOT_W921_*) je Seite gegenueber dem Standard umschalten; 0/0 = Standard (bot_wsel.c) */
+void bot_w921_lab(unsigned tog_side0, unsigned tog_side1);
+/* W918 Block 9 DIAG (nur Gefechtslabor loc_bots_duel, Standard 0): != 0 = Anfahrt - bot_think faehrt ohne Feuer, Zielen und Ausweichen auf den
+ * naechsten lebenden Gegner zu (Weltbild aller VTs, nur Labor). Der Glue setzt den Wert je Spieltick fuer alle Bots gleich (deterministisch). */
+extern int bot_lab_duel_hold;
+uint32_t bot_w921_used(int platz); /* DIAG (W921 Block 2): Abfragen, in denen ein W921-Baustein bei diesem Platz wirkte (Seitenbeleg im Labor) */

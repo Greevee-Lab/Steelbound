@@ -8,7 +8,7 @@
 #define SB_US_DATA_DELTA 0x740u
 #define SB_US_CHECK_LEN 8u
 
-static const sb_text_map_t k_us_text[384] = {
+static const sb_text_map_t k_us_text[386] = {
     { 0x0001343Fu, 0x0001343Fu },
     { 0x00013536u, 0x00013536u },
     { 0x0001383Bu, 0x0001383Bu },
@@ -46,6 +46,7 @@ static const sb_text_map_t k_us_text[384] = {
     { 0x0002F2F7u, 0x0002F187u },
     { 0x0002F35Eu, 0x0002F1EEu },
     { 0x00033050u, 0x00032EE0u },
+    { 0x000420F7u, 0x00041F87u },
     { 0x00042681u, 0x00042511u },
     { 0x00042690u, 0x00042520u },
     { 0x00046E7Du, 0x00046D0Du },
@@ -297,6 +298,7 @@ static const sb_text_map_t k_us_text[384] = {
     { 0x0019349Cu, 0x00193BCCu },
     { 0x001934A0u, 0x00193BD0u },
     { 0x001934BCu, 0x00193BECu },
+    { 0x00194766u, 0x00194E96u },
     { 0x00194B21u, 0x00195251u },
     { 0x00194C56u, 0x00195386u },
     { 0x00194D42u, 0x00195472u },
@@ -395,7 +397,7 @@ static const sb_text_map_t k_us_text[384] = {
     { 0x002051F1u, 0x00205921u },
 };
 
-static const sb_check_t k_us_check[732] = {
+static const sb_check_t k_us_check[733] = {
     { 0x0001343Fu, 0x417F17FAu },
     { 0x00013536u, 0x22E5557Du },
     { 0x0001383Bu, 0xEE2F310Eu },
@@ -431,6 +433,7 @@ static const sb_check_t k_us_check[732] = {
     { 0x0002F187u, 0x92551CB7u },
     { 0x0002F1EEu, 0x8BECBA37u },
     { 0x00032EE0u, 0x4309257Fu },
+    { 0x00041F87u, 0x81597B19u },
     { 0x00042511u, 0x2F8D48A9u },
     { 0x00042520u, 0xBAE571B1u },
     { 0x00046D0Du, 0xBC980FFBu },

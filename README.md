@@ -161,8 +161,8 @@ are welcome in the existing issue:
   launcher's Play page. Setting the frame rate to **30 (original)** also
   helps to narrow it down. An **F11** report taken right when it is visible
   helps me a lot.
-- **Line of Contact is experimental.** Online matches, public lobbies and
-  rollback work in our tests, but the support is new. Please report anything
+- **Line of Contact is experimental.** Online matches and public lobbies
+  work in my tests, but the support is new. Please report anything
   odd with **F11** (the issue form asks *Which game?*). Details:
   [Playing Line of Contact](poc-native/docs/community/LINE_OF_CONTACT.md).
 - **The USA (NTSC-U) release is experimental**; Europe (PAL) is the fully
@@ -232,8 +232,8 @@ are welcome in the existing issue:
   quality level and conflict display.
 - English and German UI (English default).
 - **Line of Contact** (experimental): online matches through our own meeting
-  point – public lobbies or private room codes, automatic rollback, network
-  info on **F3**.
+  point – public lobbies or private room codes, lockstep with instant look &
+  aim, network info on **F3**.
 - Self-tests for input, rendering and pack validation.
 
 ## Documentation

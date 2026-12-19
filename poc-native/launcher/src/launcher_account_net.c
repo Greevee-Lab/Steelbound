@@ -33,6 +33,7 @@
 #include "launcher_acchelp.h" /* W537: Konto-CLI wahlweise ueber sb_account.exe */
 #endif
 #include "sb_version.h" /* W421: sb_netver_strict (min_client_version aus /v1/info) */
+#include "launcher_hwid.h" /* W826: PC-Hash "hw" bei Anmeldung und angemeldeten Aktionen */
 #include "launcher_camp.h" /* W491: --steelnet campaign-probe */
 #include "sb_edition.h" /* W757: --steelnet netrep (Fassung der crash-Zeile) */
 
@@ -211,8 +212,10 @@ int lacc_store_save(const char *dir, const lacc_store_t *st)
 }
 
 /* ====================================================================== HTTPS */
-int lacc_http(const lacc_srv_t *s, const char *method, const char *path, const char *body,
-              lacc_resp_t *r)
+/* W839: Antwortrumpf in einen eigenen Puffer (out/cap; NULL = r->body) - campaign_pilot ist groesser als 4 KiB.
+ * Kopf (http, ok, error, retry_after) immer in r. */
+static int http_core(const lacc_srv_t *s, const char *method, const char *path, const char *body, lacc_resp_t *r,
+                     char *out, size_t cap)
 {
     HINTERNET ses = NULL, con = NULL, req = NULL;
     wchar_t wh[128], wm[8], wpath[128], ua[64];
@@ -221,6 +224,11 @@ int lacc_http(const lacc_srv_t *s, const char *method, const char *path, const c
     uint8_t sha[32];
     int rc = 1;
     memset(r, 0, sizeof *r);
+    if (!out) {
+        out = r->body;
+        cap = sizeof r->body;
+    }
+    out[0] = '\0';
     strcpy_s(r->error, sizeof r->error, "net");
     if (!s->pin1[0] && !s->pin2[0]) {
         strcpy_s(r->error, sizeof r->error, "off");
@@ -305,35 +313,41 @@ int lacc_http(const lacc_srv_t *s, const char *method, const char *path, const c
         for (;;) {
             DWORD avail = 0, rd = 0;
             if (!WinHttpQueryDataAvailable(req, &avail) || avail == 0) break;
-            if (got + avail >= sizeof r->body) {
-                got = sizeof r->body; /* zu gross */
+            if (got + avail >= cap) {
+                got = cap; /* zu gross */
                 break;
             }
-            if (!WinHttpReadData(req, r->body + got, avail, &rd) || rd == 0) break;
+            if (!WinHttpReadData(req, out + got, avail, &rd) || rd == 0) break;
             got += rd;
         }
-        if (got >= sizeof r->body) {
-            r->body[0] = '\0';
+        if (got >= cap) {
+            out[0] = '\0';
             strcpy_s(r->error, sizeof r->error, "bad");
             goto done;
         }
-        r->body[got] = '\0';
+        out[got] = '\0';
     }
-    if (!lacc_js_bool(r->body, "ok", &r->ok)) {
+    if (!lacc_js_bool(out, "ok", &r->ok)) {
         strcpy_s(r->error, sizeof r->error, "bad");
         r->ok = 0;
     } else if (r->ok) {
         r->error[0] = '\0';
-    } else if (!lacc_js_str(r->body, "error", r->error, sizeof r->error) || !r->error[0]) {
+    } else if (!lacc_js_str(out, "error", r->error, sizeof r->error) || !r->error[0]) {
         strcpy_s(r->error, sizeof r->error, "bad");
     }
-    lacc_js_int(r->body, "retry_after", &r->retry_after);
+    lacc_js_int(out, "retry_after", &r->retry_after);
     rc = 0;
 done:
     if (req) WinHttpCloseHandle(req);
     if (con) WinHttpCloseHandle(con);
     WinHttpCloseHandle(ses);
     return rc;
+}
+
+int lacc_http(const lacc_srv_t *s, const char *method, const char *path, const char *body,
+              lacc_resp_t *r)
+{
+    return http_core(s, method, path, body, r, NULL, 0);
 }
 
 /* Live-Zahlen aus GET /v1/info: "online":{"players":n,"lobbies":n,"games":n,...}. Gesucht wird nur innerhalb
@@ -406,6 +420,30 @@ static int probe_opt(const char *body, const char *key)
  * mehr Spieler als Plaetze, fehlender Host); Namen nur druckbares ASCII. 0 = Liste gelesen (auch leer).
  * W485 LIVE-QOS: Gruppe "live" (Xbox-Live-Sessions, W482) getrennt nach lv/nlive/live_more; fehlt sie (aelterer
  * Server), bleibt sie leer. p zeigt auf '['; Rueckgabe: Zeiger hinter ']' bzw. NULL (kaputt). */
+/* W846 KAMP-K51: "bot_slots":[h,o] eines Live-Eintrags streng lesen (genau zwei ganze Zahlen 0..5, sonst 0/0). */
+static void lob_bot_slots(const char *obj, int out[2])
+{
+    const char *p = js_find(obj, "bot_slots");
+    char *e;
+    long v[2];
+    int i;
+    out[0] = out[1] = 0;
+    if (!p || *p != '[') return;
+    p++;
+    for (i = 0; i < 2; i++) {
+        while (*p == ' ') p++;
+        if (*p < '0' || *p > '9') return;
+        v[i] = strtol(p, &e, 10);
+        if (e == p || v[i] < 0 || v[i] > 5) return;
+        p = e;
+        while (*p == ' ') p++;
+        if (*p != (i ? ']' : ',')) return;
+        p++;
+    }
+    out[0] = (int)v[0];
+    out[1] = (int)v[1];
+}
+
 static const char *lob_array(const char *p, lacc_lobby_t *arr, int cap, int *n, int *more)
 {
     const char *q;
@@ -458,6 +496,7 @@ static const char *lob_array(const char *p, lacc_lobby_t *arr, int cap, int *n, 
                 e->players = (int)pl;
                 e->max_players = (int)mx;
                 e->bots = (int)(pl + bt > mx ? mx - pl : bt); /* nie mehr Plaetze als vorhanden */
+                lob_bot_slots(obj, e->bot_side);              /* W846: nur Live-Gruppe nutzt es (unten geprueft) */
             } else if (*n >= cap) {
                 (*more)++;
             }
@@ -482,6 +521,10 @@ int lacc_lobbies_parse(const char *body, lacc_lobbies_t *o)
         o->n = 0;
         return 1;
     }
+    {
+        int i;
+        for (i = 0; i < o->n; i++) o->l[i].bot_side[0] = o->l[i].bot_side[1] = 0; /* W846: nur Xbox Live */
+    }
     o->more = more;
     if (lacc_js_int(e, "more", &v) && v > 0 && v < 100000) {
         o->more += (int)v;
@@ -492,7 +535,19 @@ int lacc_lobbies_parse(const char *body, lacc_lobbies_t *o)
     if (p) {
         const char *le = lob_array(p, o->lv, LACC_LIVE_MAX, &o->nlive, &more);
         int i;
-        for (i = 0; i < o->nlive; i++) o->lv[i].bots = 0; /* W689: nie Bots in Xbox-Live-Sessions */
+        for (i = 0; i < o->nlive; i++) { /* W689: "bots" nie in Xbox-Live-Sessions; W846: dort "bot_slots" */
+            lacc_lobby_t *x = &o->lv[i];
+            int fr = x->max_players - x->players;
+            x->bots = 0;
+            if (x->chat || x->started || fr <= 0) {
+                x->bot_side[0] = x->bot_side[1] = 0;
+            } else {
+                while (x->bot_side[0] + x->bot_side[1] > fr) { /* nie mehr als freie Plaetze (wie der Dienst) */
+                    if (x->bot_side[0] >= x->bot_side[1] && x->bot_side[0] > 0) x->bot_side[0]--;
+                    else x->bot_side[1]--;
+                }
+            }
+        }
         if (!le) {
             o->nlive = 0; /* kaputte Live-Gruppe: System-Link-Liste bleibt gueltig */
         } else {
@@ -536,21 +591,62 @@ static int fail(char *err, size_t ecap, const char *code)
     return 1;
 }
 
-/* POST ohne Auth; 0 = ok:true */
-static int post(const lacc_srv_t *s, const char *action, const char *body, lacc_resp_t *r, char *err, size_t ecap)
+/* W826 HW-BIND: PC-Hash als weiteres JSON-Feld vor die schliessende Klammer eines Rumpfs ("{..}" -> "{..,"hw":".."}").
+ * Nur der PC-Hash mit Domaenentrennung (launcher_hwid.c), nie Rohwerte; ohne stabiles Merkmal bleibt der Rumpf unveraendert (ein
+ * Dienst mit Pflicht antwortet dann hw_required). 1 = Rumpf passt (mit oder ohne Feld), 0 = Puffer zu klein. */
+int lacc_body_add_hw(char *body, size_t cap, const char *hw)
+{
+    size_t n = strlen(body), i;
+    if (!hw || !hw[0]) return 1;
+    if (n < 2 || body[0] != '{' || body[n - 1] != '}' || strlen(hw) != 64) return 0;
+    for (i = 0; i < 64; i++) {
+        if (!((hw[i] >= '0' && hw[i] <= '9') || (hw[i] >= 'a' && hw[i] <= 'f'))) return 0;
+    }
+    if (n + 73 > cap) return 0; /* + ,"hw":"<64>"} statt } + NUL */
+    _snprintf_s(body + n - 1, cap - (n - 1), _TRUNCATE, "%s\"hw\":\"%s\"}", n > 2 ? "," : "", hw);
+    return 1;
+}
+
+static int add_hw(char *body, size_t cap)
+{
+    char hw[65];
+    int ok = 1;
+    if (lhw_pc_hash(hw, NULL)) ok = lacc_body_add_hw(body, cap, hw);
+    SecureZeroMemory(hw, sizeof hw);
+    return ok;
+}
+
+/* POST ohne Auth; 0 = ok:true. W839: out/cap = eigener Antwortpuffer (NULL = r->body). */
+static int post_buf(const lacc_srv_t *s, const char *action, const char *body, lacc_resp_t *r, char *out, size_t cap,
+                    char *err, size_t ecap)
 {
     char path[64];
     _snprintf_s(path, sizeof path, _TRUNCATE, "/v1/%s", action);
-    if (lacc_http(s, "POST", path, body, r) != 0 || !r->ok) {
+    if (http_core(s, "POST", path, body, r, out, cap) != 0 || !r->ok) {
         return fail(err, ecap, r->error);
     }
     err[0] = '\0';
     return 0;
 }
 
-/* Authentisierte Aktion: Challenge holen, Beweis mit K, extra = weitere JSON-Felder ("" oder ",\"a\":..") */
+static int post(const lacc_srv_t *s, const char *action, const char *body, lacc_resp_t *r, char *err, size_t ecap)
+{
+    return post_buf(s, action, body, r, NULL, 0, err, ecap);
+}
+
+/* Authentisierte Aktion: Challenge holen, Beweis mit K, extra = weitere JSON-Felder ("" oder ",\"a\":..").
+ * W839: out/cap = eigener Antwortpuffer fuer die Aktion (NULL = r->body). */
+static int post_auth_buf(const lacc_srv_t *s, const lacc_store_t *st, const char *action, const char *extra,
+                         lacc_resp_t *r, char *out, size_t cap, char *err, size_t ecap);
+
 static int post_auth(const lacc_srv_t *s, const lacc_store_t *st, const char *action, const char *extra,
                      lacc_resp_t *r, char *err, size_t ecap)
+{
+    return post_auth_buf(s, st, action, extra, r, NULL, 0, err, ecap);
+}
+
+static int post_auth_buf(const lacc_srv_t *s, const lacc_store_t *st, const char *action, const char *extra,
+                         lacc_resp_t *r, char *out, size_t cap, char *err, size_t ecap)
 {
     char nonce[80], proof[65], body[2048];
     int rc;
@@ -566,7 +662,13 @@ static int post_auth(const lacc_srv_t *s, const lacc_store_t *st, const char *ac
     lacc_api_proof(st->key, action, nonce, st->account, proof);
     _snprintf_s(body, sizeof body, _TRUNCATE, "{\"account\":%lu,\"nonce\":\"%s\",\"proof\":\"%s\"%s}",
                 (unsigned long)st->account, nonce, proof, extra ? extra : "");
-    rc = post(s, action, body, r, err, ecap);
+    /* W826: der gespeicherte Schluessel gilt nur auf dem PC des Kontos (Abmelden/Loeschen gehen immer) */
+    if (!add_hw(body, sizeof body)) {
+        wipe(body, sizeof body);
+        wipe(proof, sizeof proof);
+        return fail(err, ecap, "bad");
+    }
+    rc = post_buf(s, action, body, r, out, cap, err, ecap);
     wipe(body, sizeof body);
     wipe(proof, sizeof proof);
     return rc;
@@ -603,6 +705,191 @@ int lacc_lobbies(const lacc_store_t *st, lacc_lobbies_t *o)
         o->retry_after = r.retry_after > 3600 ? 3600 : (int)r.retry_after;
     }
     o->ms = (int)(GetTickCount64() - t0);
+    SecureZeroMemory(&r, sizeof r);
+    return o->ok ? 0 : 1;
+}
+
+/* W839 KAMP-K40b: eigene Kampagnendaten (angemeldete Aktion campaign_pilot, PROTOKOLL.md "W838"). Ohne Konto kein
+ * Netz ("no_account"). Antwort bis LCP_RESP_MAX in einen eigenen Puffer, gelesen von lcp_parse (eine Stelle fuer das
+ * Format). Fehler: API-Code (rate_limited + retry_after, not_found = Dienst ohne Aktion, auth_failed, ...) bzw.
+ * net/pin/off/bad. state off/unavailable sind KEINE Fehler (ok = 1, Daten leer). Kein Log, Puffer geloescht. */
+static void camp_res_head(lcp_res_t *o, const lacc_resp_t *r, const char *err)
+{
+    o->http = r->http;
+    if (!o->ok) {
+        strcpy_s(o->error, sizeof o->error, err[0] ? err : "bad");
+        if (r->retry_after > 0) o->retry_after = r->retry_after > 3600 ? 3600 : (int)r->retry_after;
+    }
+}
+
+int lacc_camp_pilot(const lacc_store_t *st, lcp_res_t *o)
+{
+    lacc_srv_t s;
+    lacc_resp_t r;
+    char err[48] = "", *buf;
+    memset(o, 0, sizeof *o);
+    o->p.state = LCP_ST_UNAVAILABLE;
+    memset(&r, 0, sizeof r);
+    if (!lacc_server(&s)) {
+        strcpy_s(o->error, sizeof o->error, "off");
+        return 1;
+    }
+    if (!st || !st->have) {
+        strcpy_s(o->error, sizeof o->error, "no_account");
+        return 1;
+    }
+    buf = (char *)calloc(1, LCP_RESP_MAX + 1);
+    if (!buf) {
+        strcpy_s(o->error, sizeof o->error, "bad");
+        return 1;
+    }
+    if (post_auth_buf(&s, st, "campaign_pilot", "", &r, buf, LCP_RESP_MAX + 1, err, sizeof err) == 0) {
+        if (lcp_parse(buf, strlen(buf), &o->p) == 0) o->ok = 1;
+        else strcpy_s(err, sizeof err, "bad");
+    }
+    camp_res_head(o, &r, err);
+    SecureZeroMemory(buf, LCP_RESP_MAX + 1);
+    free(buf);
+    SecureZeroMemory(&r, sizeof r);
+    return o->ok ? 0 : 1;
+}
+
+/* W850 KAMP-HANDEL: Handelsbrett der eigenen Seite (campaign_trade). Wie lacc_camp_pilot: Puffer bis LTR_RESP_MAX,
+ * gelesen von ltr_parse (eine Stelle fuer das Format); state off/unavailable sind keine Fehler. */
+static void trade_res_head(ltr_res_t *o, const lacc_resp_t *r, const char *err)
+{
+    o->http = r->http;
+    if (!o->ok) {
+        strcpy_s(o->error, sizeof o->error, err[0] ? err : "bad");
+        if (r->retry_after > 0) o->retry_after = r->retry_after > 3600 ? 3600 : (int)r->retry_after;
+    }
+}
+
+static int trade_pre(const lacc_store_t *st, lacc_srv_t *s, ltr_res_t *o)
+{
+    memset(o, 0, sizeof *o);
+    o->b.state = LCP_ST_UNAVAILABLE;
+    if (!lacc_server(s)) {
+        strcpy_s(o->error, sizeof o->error, "off");
+        return 0;
+    }
+    if (!st || !st->have) {
+        strcpy_s(o->error, sizeof o->error, "no_account");
+        return 0;
+    }
+    return 1;
+}
+
+int lacc_camp_trade(const lacc_store_t *st, ltr_res_t *o)
+{
+    lacc_srv_t s;
+    lacc_resp_t r;
+    char err[48] = "", *buf;
+    memset(&r, 0, sizeof r);
+    if (!trade_pre(st, &s, o)) return 1;
+    buf = (char *)calloc(1, LTR_RESP_MAX + 1);
+    if (!buf) {
+        strcpy_s(o->error, sizeof o->error, "bad");
+        return 1;
+    }
+    if (post_auth_buf(&s, st, "campaign_trade", "", &r, buf, LTR_RESP_MAX + 1, err, sizeof err) == 0) {
+        if (ltr_parse(buf, strlen(buf), &o->b) == 0) o->ok = 1;
+        else strcpy_s(err, sizeof err, "bad");
+    }
+    trade_res_head(o, &r, err);
+    SecureZeroMemory(buf, LTR_RESP_MAX + 1);
+    free(buf);
+    SecureZeroMemory(&r, sizeof r);
+    return o->ok ? 0 : 1;
+}
+
+/* W850: ein Schreibauftrag (einmal, keine Wiederholung). what: 'o' Angebot (a = "Typ:Serie", k = Wunsch-Typ),
+ * 'w' zurueckziehen (a = Kennzeichen), 'a' annehmen (a = Kennzeichen, k = eigene Seriennummer). */
+int lacc_camp_trade_write(const lacc_store_t *st, char what, const char *a, int k, ltr_res_t *o)
+{
+    lacc_srv_t s;
+    lacc_resp_t r;
+    char err[48] = "", extra[160];
+    const char *action = what == 'o' ? "campaign_trade_offer" : what == 'w' ? "campaign_trade_withdraw"
+                                                                            : "campaign_trade_accept";
+    int ok = 0;
+    memset(&r, 0, sizeof r);
+    memset(o, 0, sizeof *o);
+    if (what == 'o') { /* Eingabe zuerst: Ungueltiges nie ins Netz ("bad", auch ohne Konto) */
+        int t = -1;
+        unsigned long sr = 0;
+        char tail = 0;
+        ok = a && sscanf_s(a, "%d:%lu%c", &t, &sr, &tail, 1) == 2 && sr <= LCP_MAX_SERIAL &&
+             ltr_offer_body(t, (uint32_t)sr, k, extra, sizeof extra);
+    } else if (what == 'w') {
+        ok = ltr_withdraw_body(a, extra, sizeof extra);
+    } else if (what == 'a') {
+        ok = k > 0 && ltr_accept_body(a, (uint32_t)k, extra, sizeof extra);
+    }
+    if (!ok) {
+        o->b.state = LCP_ST_UNAVAILABLE;
+        strcpy_s(o->error, sizeof o->error, "bad");
+        return 1;
+    }
+    if (!trade_pre(st, &s, o)) return 1;
+    if (post_auth(&s, st, action, extra, &r, err, sizeof err) == 0) {
+        char stt[24] = "", h[48] = "";
+        lacc_js_str(r.body, "status", stt, sizeof stt);
+        if (ltr_status_known(stt)) {
+            strcpy_s(o->status, sizeof o->status, stt);
+            o->ok = 1;
+            if (what == 'o' && strcmp(stt, "ok") == 0 && lacc_js_str(r.body, "offer", h, sizeof h) && ltr_handle_ok(h))
+                strcpy_s(o->handle, sizeof o->handle, h);
+        } else {
+            strcpy_s(err, sizeof err, "bad");
+        }
+    }
+    trade_res_head(o, &r, err);
+    SecureZeroMemory(&r, sizeof r);
+    return o->ok ? 0 : 1;
+}
+
+/* W839: einmalige Uebertrag-Auswahl (campaign_carryover). n = 0 nur mit confirm_none (endgueltig "nichts
+ * uebertragen"); ungueltige Auswahl -> "bad" ohne Netz. Ergebnis status = "ok" bzw. Ablehnung des Kampagnenservers.
+ * Keine Wiederholung hier: nach 503/Netzfehler laedt der Aufrufer campaign_pilot neu (die Auswahl kann gebucht sein). */
+int lacc_camp_carry(const lacc_store_t *st, int round, const int *type, const uint32_t *serial, int n,
+                    int confirm_none, lcp_res_t *o)
+{
+    lacc_srv_t s;
+    lacc_resp_t r;
+    char err[48] = "", extra[256];
+    memset(o, 0, sizeof *o);
+    o->p.state = LCP_ST_UNAVAILABLE;
+    memset(&r, 0, sizeof r);
+    if (!lacc_server(&s)) {
+        strcpy_s(o->error, sizeof o->error, "off");
+        return 1;
+    }
+    if (!st || !st->have) {
+        strcpy_s(o->error, sizeof o->error, "no_account");
+        return 1;
+    }
+    if (!lcp_carry_body(round, type, serial, n, confirm_none, extra, sizeof extra)) {
+        strcpy_s(o->error, sizeof o->error, "bad");
+        return 1;
+    }
+    if (post_auth(&s, st, "campaign_carryover", extra, &r, err, sizeof err) == 0) {
+        char stt[24] = "";
+        static const char *const kOk[] = { "ok", "no_player", "suspended", "rules_off", "no_carryover", "decided",
+                                           "too_late", "not_candidate", "too_many_gen1", "too_many_gen2", "hangar",
+                                           "failed" };
+        size_t k;
+        lacc_js_str(r.body, "status", stt, sizeof stt);
+        for (k = 0; k < sizeof kOk / sizeof kOk[0]; k++) {
+            if (strcmp(stt, kOk[k]) == 0) {
+                strcpy_s(o->status, sizeof o->status, stt);
+                o->ok = 1;
+                break;
+            }
+        }
+        if (!o->ok) strcpy_s(err, sizeof err, "bad");
+    }
+    camp_res_head(o, &r, err);
     SecureZeroMemory(&r, sizeof r);
     return o->ok ? 0 : 1;
 }
@@ -699,13 +986,14 @@ int lacc_op_create_gt(const lacc_srv_t *s, const char *dir, const char *name, co
 {
     lacc_resp_t r;
     lacc_gtset_t g;
-    char body[192];
+    char body[320];
     int rc;
     memset(&g, 0, sizeof g);
     if (gt) memset(gt, 0, sizeof *gt);
     if (!lacc_valid_name(name)) return fail(err, ecap, "invalid_name");
     if (gamertag && gamertag[0] && !lacc_valid_gamertag(gamertag)) return fail(err, ecap, "invalid_gamertag");
     lacc_create_body(name, gamertag, body, sizeof body);
+    if (!add_hw(body, sizeof body)) return fail(err, ecap, "bad"); /* W826: neues Konto wird an diesen PC gebunden */
     if (post(s, "create", body, &r, err, ecap) != 0) {
         if (strcmp(err, "gamertag_refused") == 0 && gt) lacc_gtset_parse(r.body, gt);
         return 1;
@@ -838,7 +1126,7 @@ int lacc_op_login(const lacc_srv_t *s, const char *dir, const char *login, const
     lacc_js_esc(login, el, sizeof el);
     lacc_js_esc(password, ep, sizeof ep);
     _snprintf_s(body, sizeof body, _TRUNCATE, "{\"login\":\"%s\",\"password\":\"%s\"}", el, ep);
-    rc = post(s, "login", body, &r, err, ecap);
+    rc = add_hw(body, sizeof body) ? post(s, "login", body, &r, err, ecap) : fail(err, ecap, "bad"); /* W826 */
     wipe(ep, sizeof ep);
     wipe(body, sizeof body);
     if (rc != 0) return 1;
@@ -849,7 +1137,7 @@ static int redeem(const lacc_srv_t *s, const char *dir, const char *action, cons
                   char *err, size_t ecap)
 {
     lacc_resp_t r;
-    char c[80], body[128];
+    char c[80], body[256];
     size_t i, o = 0;
     for (i = 0; code && code[i] && o + 1 < sizeof c; i++) { /* nur A-Z a-z 0-9 - (tolerant, Server normalisiert) */
         char ch = code[i];
@@ -858,6 +1146,7 @@ static int redeem(const lacc_srv_t *s, const char *dir, const char *action, cons
     c[o] = '\0';
     if (o < 8) return fail(err, ecap, "code_invalid");
     _snprintf_s(body, sizeof body, _TRUNCATE, "{\"code\":\"%s\"}", c);
+    if (!add_hw(body, sizeof body)) return fail(err, ecap, "bad"); /* W826: Code-Einloesung zieht die Bindung um */
     if (post(s, action, body, &r, err, ecap) != 0) return 1;
     return take_key(s, dir, &r, st, err, ecap);
 }
@@ -1060,7 +1349,7 @@ int lacc_op_discord(const lacc_srv_t *s, const char *dir, int login_mode, lacc_s
     if (login_mode) {
         char body[1500];
         _snprintf_s(body, sizeof body, _TRUNCATE, "{%s}", extra);
-        rc = post(s, "discord_login", body, &r, err, ecap);
+        rc = add_hw(body, sizeof body) ? post(s, "discord_login", body, &r, err, ecap) : fail(err, ecap, "bad");
         wipe(body, sizeof body);
         wipe(extra, sizeof extra);
         if (rc != 0) return 1;
@@ -1548,6 +1837,104 @@ int lacc_cli(const char *client_dir, int argc, char **argv)
         }
         return rc;
     }
+    if (strncmp(act, "camp-trade", 10) == 0) {
+        /* W850: Handel ueber denselben Weg wie die Oberflaeche (lach_run). camp-trade | camp-trade-offer T:S WANT |
+         * camp-trade-withdraw OFFER | camp-trade-accept OFFER SERIAL. Nur Zahlen, Codes und Angebots-Kennzeichen. */
+        lach_res_t *res = (lach_res_t *)calloc(1, sizeof *res);
+        char e[48] = "";
+        const char *w = act + 10;
+        int need = !w[0] ? 0 : strcmp(w, "-withdraw") == 0 ? 1 : 2, k;
+        if (!res || (w[0] && strcmp(w, "-offer") && strcmp(w, "-withdraw") && strcmp(w, "-accept")) ||
+            (need >= 1 && !a1[0]) || (need == 2 && !a2[0])) {
+            free(res);
+            printf("error usage (camp-trade | camp-trade-offer T:S WANT | camp-trade-withdraw OFFER | "
+                   "camp-trade-accept OFFER SERIAL)\n");
+            wipe(&st, sizeof st);
+            return 2;
+        }
+        rc = lach_run(act, dir, need ? a1 : NULL, NULL, NULL, need == 2 ? atoi(a2) : 0, 30000, NULL, res, e, sizeof e);
+        if (rc == 0 && w[0]) {
+            printf("ok status=%s%s%s\n", res->trade.status, res->trade.handle[0] ? " offer=" : "", res->trade.handle);
+        } else if (rc == 0) {
+            const ltr_board_t *b = &res->trade.b;
+            printf("ok state=%s round=%d turn=%d open=%d side=%s used=%d capacity=%d max_open=%d vts=%d offers=%d\n",
+                   lcp_state_code(b->state), b->round, b->turn, b->open, b->side ? lcp_side_short(b->side) : "-",
+                   b->used, b->capacity, b->max_open, b->nvt, b->noffer);
+            for (k = 0; k < b->nvt; k++)
+                printf("vt type=%d serial=%u space=%d sortied=%d offered=%d\n", b->vt[k].type, b->vt[k].serial,
+                       b->vt[k].space, b->vt[k].sortied, b->vt[k].offered);
+            for (k = 0; k < b->noffer; k++) {
+                const ltr_offer_t *o = &b->offer[k];
+                printf("offer id=%s own=%d state=%d reason=%d give=%d:%d want=%d:%d expires_at=%lld named=%d\n",
+                       o->handle, o->own, o->state, o->reason, o->give_type, o->give_space, o->want_type,
+                       o->want_space, o->expires_at, o->from[0] && strcmp(o->from, "Pilot") != 0);
+            }
+        } else {
+            printf("error %s http=%d retry_after=%d\n", res->trade.error[0] ? res->trade.error : e, res->trade.http,
+                   res->trade.retry_after);
+        }
+        SecureZeroMemory(res, sizeof *res);
+        free(res);
+        wipe(&st, sizeof st);
+        return rc == 0 ? 0 : 1;
+    }
+    if (strcmp(act, "camp-pilot") == 0 || strcmp(act, "camp-carry") == 0) {
+        /* W839: eigene Kampagnendaten bzw. Uebertrag-Auswahl ueber denselben Weg wie die Oberflaeche (lach_run).
+         * camp-carry ROUND T:S[,T:S...] | camp-carry ROUND --none (ausdrueckliche leere Auswahl). Nur Zahlen/Codes. */
+        lach_res_t *res = (lach_res_t *)calloc(1, sizeof *res);
+        char e[48] = "";
+        int carry = act[5] == 'c', none = strcmp(a2, "--none") == 0, k;
+        if (!res || (carry && (!a1[0] || (!none && !a2[0])))) {
+            free(res);
+            printf("error usage (camp-pilot | camp-carry ROUND T:S[,T:S] | camp-carry ROUND --none)\n");
+            wipe(&st, sizeof st);
+            return 2;
+        }
+        if (carry) {
+            rc = lach_run("camp-carry", dir, NULL, none ? "" : a2, none ? "none" : "", atoi(a1), 30000, NULL, res, e,
+                          sizeof e);
+        } else {
+            rc = lach_run("camp-pilot", dir, NULL, NULL, NULL, 0, 30000, NULL, res, e, sizeof e);
+        }
+        if (rc == 0 && carry) {
+            printf("ok status=%s\n", res->camp.status);
+        } else if (rc == 0) {
+            const lcp_pilot_t *p = &res->camp.p;
+            const lcp_carry_t *c = &p->carry;
+            int chosen = 0;
+            for (k = 0; k < c->ncand; k++) chosen += c->cand[k].chosen;
+            printf("ok state=%s round=%d turn=%d turn_ends_at=%lld side=%s claims=%d vouchers=%d hangars=%d "
+                   "purchases=%d carryover=%d\n", lcp_state_code(p->state), p->round, p->turn, p->turn_ends_at,
+                   p->side ? lcp_side_short(p->side) : "-", p->nclaim, p->nvoucher, p->nhangar, p->npurch, c->have);
+            for (k = 0; k < p->nclaim; k++)
+                printf("claim side=%s tier=%d value100=%d place=%d of=%d\n", lcp_side_short(p->claim[k].side),
+                       p->claim[k].tier, p->claim[k].value100, p->claim[k].place, p->claim[k].of);
+            for (k = 0; k < p->nvoucher; k++)
+                printf("voucher side=%s tier=%d source=%d held_since=%lld expires_at=%lld\n",
+                       lcp_side_short(p->voucher[k].side), p->voucher[k].tier, p->voucher[k].source,
+                       p->voucher[k].held_since, p->voucher[k].expires_at);
+            for (k = 0; k < p->nhangar; k++)
+                printf("hangar side=%s used=%d capacity=%d count=%d vts=%d\n", lcp_side_short(p->hangar[k].side),
+                       p->hangar[k].used, p->hangar[k].capacity, p->hangar[k].count, p->hangar[k].nvt);
+            for (k = 0; k < p->npurch; k++)
+                printf("purchase side=%s class=%d state=%d from_turn=%d left=%d\n", lcp_side_short(p->purch[k].side),
+                       p->purch[k].cls, p->purch[k].state, p->purch[k].from_turn, p->purch[k].left);
+            for (k = 0; k < p->nitem; k++) /* W924 I8 */
+                printf("item item=%d count=%d\n", p->item[k].item, p->item[k].count);
+            if (c->have)
+                printf("carryover round=%d decided=%d deadline=%lld max_gen1=%d max_gen2=%d candidates=%d chosen=%d "
+                       "prize=%d supply=%d\n", c->round, c->decided, c->deadline, c->max_gen1, c->max_gen2, c->ncand,
+                       chosen, c->has_prize ? c->prize_type : -1, c->nsupply);
+        } else {
+            printf("error %s http=%d", res->camp.error[0] ? res->camp.error : (e[0] ? e : "bad"), res->camp.http);
+            if (res->camp.retry_after > 0) printf(" retry_after=%d", res->camp.retry_after);
+            printf("\n");
+        }
+        SecureZeroMemory(res, sizeof *res);
+        free(res);
+        wipe(&st, sizeof st);
+        return rc == 0 ? 0 : 1;
+    }
     if (strcmp(act, "lobbies") == 0) { /* W470/W472: dieselbe Abfrage wie steelnet > Info (angemeldet, keine Adresse) */
         lacc_lobbies_t lb;
         int i, sim = 0, arc = 0, run = 0;
@@ -1672,10 +2059,18 @@ int lacc_cli(const char *client_dir, int argc, char **argv)
         printf("error usage (create NAME [GAMERTAG] | check NAME | gamertag-check NAME | gamertag-check --suggest BASE | "
                "gamertag-set NAME | status | local | info | discord-link | discord-login | "
                "login-set LOGIN | login LOGIN (Passwort ueber stdin) | transfer CODE | recovery-show | "
-               "recovery CODE | logout-all | delete | forget | campaign-probe [test])\n");
+               "recovery CODE | logout-all | delete | forget | campaign-probe [test] | camp-pilot | "
+               "camp-carry ROUND T:S[,T:S] | camp-carry ROUND --none | camp-trade | camp-trade-offer T:S WANT | "
+               "camp-trade-withdraw OFFER | camp-trade-accept OFFER SERIAL)\n");
         return 2;
     }
-    if (rc != 0) printf("error %s\n", err[0] ? err : "bad");
+    if (rc != 0 && strcmp(err, "pc_bound") == 0) { /* W826 (M1): PC-Referenz fuer den Hilfeweg, wie in der Oberflaeche */
+        char ref[20];
+        lhw_pc_ref(ref);
+        printf("error pc_bound pc_ref=%s\n", ref);
+    } else if (rc != 0) {
+        printf("error %s\n", err[0] ? err : "bad");
+    }
     wipe(&st, sizeof st);
     return rc == 0 ? 0 : 1;
 }
@@ -1694,596 +2089,7 @@ int lacc_cli(const char *client_dir, int argc, char **argv)
 #undef lacc_op_recovery
 #undef lacc_op_delete
 
-/* ====================================================================== Selbsttest */
-typedef struct {
-    int port;
-    char req[600], req2[600]; /* req2: zweite Verbindung danach ("" = keine) */
-} loop_cli_t;
-
-static void loop_send1(int port, const char *req)
-{
-    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    struct sockaddr_in a;
-    char buf[2048];
-    memset(&a, 0, sizeof a);
-    a.sin_family = AF_INET;
-    a.sin_port = htons((u_short)port);
-    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (s != INVALID_SOCKET && connect(s, (struct sockaddr *)&a, sizeof a) == 0) {
-        send(s, req, (int)strlen(req), 0);
-        recv(s, buf, sizeof buf, 0);
-    }
-    if (s != INVALID_SOCKET) closesocket(s);
-}
-
-static DWORD WINAPI loop_client(LPVOID p)
-{
-    loop_cli_t *lc = (loop_cli_t *)p;
-    loop_send1(lc->port, lc->req);
-    if (lc->req2[0]) loop_send1(lc->port, lc->req2);
-    return 0;
-}
-
-static int loop_case2(const char *req, const char *req2, const char *state, int timeout_ms, char *code, size_t ccap,
-                      char *err, size_t ecap)
-{
-    loop_cli_t lc;
-    HANDLE th;
-    long long s = lacc_loop_open(0, &lc.port);
-    int rc;
-    if (s < 0) return fail(err, ecap, "open");
-    strcpy_s(lc.req, sizeof lc.req, req);
-    strcpy_s(lc.req2, sizeof lc.req2, req2 ? req2 : "");
-    th = CreateThread(NULL, 0, loop_client, &lc, 0, NULL);
-    rc = lacc_loop_wait(s, state, timeout_ms, NULL, code, ccap, err, ecap);
-    if (th) {
-        WaitForSingleObject(th, 5000);
-        CloseHandle(th);
-    }
-    lacc_loop_close(s);
-    return rc;
-}
-
-static int loop_case(const char *req, const char *state, char *code, size_t ccap, char *err, size_t ecap)
-{
-    return loop_case2(req, NULL, state, 5000, code, ccap, err, ecap);
-}
-
-void lacc_selftest(int *pass, int *fail_n)
-{
-    char why[300] = "", h[80], c[64];
-    uint8_t K[32], G[32], d[32], k16[16];
-    uint32_t acc = 0;
-    int i;
-#define ST_RESULT(name)                                       \
-    do {                                                      \
-        if (why[0]) {                                         \
-            printf("FAIL %s: %s\n", name, why);               \
-            (*fail_n)++;                                      \
-        } else {                                              \
-            printf("PASS %s\n", name);                        \
-            (*pass)++;                                        \
-        }                                                     \
-        why[0] = '\0';                                        \
-    } while (0)
-
-    /* 1: Testvektoren (RFC 4231 + eigene, mit Python hmac/hashlib/base64 nachgerechnet) */
-    lacc_hmac((const uint8_t *)"Jefe", 4, "what do ya want for nothing?", 28, d);
-    lacc_hex(d, 32, h);
-    if (strcmp(h, "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843") != 0)
-        strcpy_s(why, sizeof why, "HMAC RFC4231 #2");
-    {
-        uint8_t big[131];
-        static const char m[] = "Test Using Larger Than Block-Size Key - Hash Key First";
-        memset(big, 0xaa, sizeof big);
-        lacc_hmac(big, sizeof big, m, sizeof m - 1, d);
-        lacc_hex(d, 32, h);
-        if (!why[0] && strcmp(h, "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54") != 0)
-            strcpy_s(why, sizeof why, "HMAC RFC4231 #6 (langer Schluessel)");
-    }
-    for (i = 0; i < 32; i++) K[i] = (uint8_t)i;
-    lacc_game_key(K, 42, 1700000000LL, G);
-    lacc_hex(G, 32, h);
-    if (!why[0] && strcmp(h, "ac52b91d5d8374dd9c6087ca976814c887165cd602650d2ab55ba7c525995153") != 0)
-        strcpy_s(why, sizeof why, "Spielschluessel G");
-    lacc_api_proof(K, "status", "00112233445566778899aabbccddeeff", 42, h);
-    if (!why[0] && strcmp(h, "b27dd17e05e63585666d98ab7ce4fed1278520b67dc5b386d3fd01e0d02e5aee") != 0)
-        strcpy_s(why, sizeof why, "API-Beweis");
-    lacc_auth_proof(G, "00112233445566778899aabbccddeeff", 7, h);
-    if (!why[0] && strcmp(h, "460be8bb42f5853fef1c72cbcb50f15d6b64ff8db2c8988f68aa54ce69c09791") != 0)
-        strcpy_s(why, sizeof why, "Spiel-Beweis (auth)");
-    lacc_recovery_code(42, K, c, sizeof c);
-    if (!why[0] && strcmp(c, "AAAA-AKQA-AEBA-GBAF-AYDQ-QCIK-BMGA-2DQP") != 0)
-        _snprintf_s(why, sizeof why, _TRUNCATE, "Wiederherstellungscode %s", c);
-    pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", h);
-    if (!why[0] && strcmp(h, "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM") != 0)
-        strcpy_s(why, sizeof why, "PKCE S256 (RFC 7636 Anhang B)");
-    {
-        lacc_store_t st;
-        char a[160], gh[65];
-        memset(&st, 0, sizeof st);
-        st.have = 1;
-        st.account = 42;
-        memcpy(st.key, K, 32);
-        lacc_game_auth(&st, 1700000000LL - LACC_GAME_TTL, a, sizeof a);
-        lacc_hex(G, 32, gh);
-        _snprintf_s(h, sizeof h, _TRUNCATE, "42:1700000000:%s", gh);
-        if (!why[0] && strcmp(a, h) != 0) strcpy_s(why, sizeof why, "SB_LOC_AUTH-Format");
-    }
-    ST_RESULT("W328 account: HMAC-SHA256 (RFC 4231), game key G, API/auth proofs, recovery code, PKCE S256 (vectors from Python)");
-
-    /* 2: Base32-Rundweg + tolerantes Parsen, Namen/Login/Passwort */
-    {
-        uint8_t raw[23], back[32];
-        char e[64];
-        int n, len;
-        for (len = 0; len <= 23 && !why[0]; len++) {
-            for (i = 0; i < len; i++) raw[i] = (uint8_t)(i * 37 + len);
-            lacc_b32_enc(raw, (size_t)len, e);
-            n = lacc_b32_dec(e, back, sizeof back);
-            if (n != len || memcmp(raw, back, (size_t)len) != 0)
-                _snprintf_s(why, sizeof why, _TRUNCATE, "Rundweg Laenge %d", len);
-        }
-        if (!why[0] && (!lacc_recovery_parse(" aaaa-akqa-AEBA gbaf-aydq-qcik-bmga-2dqp ", &acc, k16) || acc != 42 ||
-                        memcmp(k16, K, 16) != 0))
-            strcpy_s(why, sizeof why, "tolerantes Parsen (klein, Leerzeichen, Striche)");
-        if (!why[0] && (lacc_recovery_parse("AAAA-AKQA-AEB1", &acc, k16) || lacc_b32_dec("AB!C", back, 32) >= 0))
-            strcpy_s(why, sizeof why, "ungueltiger Code angenommen");
-        if (!why[0] && (!lacc_valid_name("Ace_1") || !lacc_valid_name("x y-z") || lacc_valid_name("") ||
-                        lacc_valid_name("abcdefghijklmnopq") || lacc_valid_name("Guest-Ace") ||
-                        lacc_valid_name("gast-x") || lacc_valid_name(" Ace") || lacc_valid_name("Ace ") || lacc_valid_name("A\xC3\xA4")))
-            strcpy_s(why, sizeof why, "Pilotnamen-Regel");
-        if (!why[0] && (!lacc_valid_login("abc") || lacc_valid_login("ab") || lacc_valid_login("a@b.c") ||
-                        !lacc_valid_password("0123456789") || lacc_valid_password("012345678")))
-            strcpy_s(why, sizeof why, "Login/Passwort-Regel");
-    }
-    ST_RESULT("W328 account: Base32 roundtrip 0..23 bytes, tolerant recovery parsing, name/login/password rules");
-
-    /* 3: Pin-Vergleich (richtig/falsch/leer, zwei Pins, Normalisierung), Test-Ueberschreibung nur Loopback */
-    {
-        lacc_srv_t s;
-        uint8_t sha[32];
-        char keep_api[200] = "", keep_pin[200] = "";
-        int had_api = u8_GetEnv("SB_STEELNET_API", keep_api, sizeof keep_api) > 0;
-        int had_pin = u8_GetEnv("SB_STEELNET_PIN", keep_pin, sizeof keep_pin) > 0;
-        for (i = 0; i < 32; i++) sha[i] = (uint8_t)(0xA0 + i);
-        memset(&s, 0, sizeof s);
-        if (lacc_pin_match(&s, sha)) strcpy_s(why, sizeof why, "leerer Pin passt");
-        lacc_hex(sha, 32, s.pin2);
-        if (!why[0] && !lacc_pin_match(&s, sha)) strcpy_s(why, sizeof why, "Pin2 passt nicht");
-        sha[31] ^= 1;
-        if (!why[0] && lacc_pin_match(&s, sha)) strcpy_s(why, sizeof why, "falscher Pin passt");
-        if (!why[0] && (!norm_pin("A0:A1:A2:A3:A4:A5:A6:A7:A8:A9:AA:AB:AC:AD:AE:AF:B0:B1:B2:B3:B4:B5:B6:B7:B8:B9:BA:BB:BC:BD:BE:BF", h) ||
-                        strcmp(h, "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf") != 0 ||
-                        norm_pin("abc", h) || norm_pin("zz", h)))
-            strcpy_s(why, sizeof why, "Pin-Normalisierung");
-        SetEnvironmentVariableA("SB_STEELNET_API", "10.0.0.5:47001"); /* kein Loopback: ignoriert */
-        SetEnvironmentVariableA("SB_STEELNET_PIN", "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf");
-        lacc_server(&s);
-        if (!why[0] && (s.test || strcmp(s.host, SB_STEELNET_HOST) != 0 || s.port != SB_STEELNET_API_PORT))
-            strcpy_s(why, sizeof why, "Ueberschreibung mit fremder Adresse angenommen");
-        SetEnvironmentVariableA("SB_STEELNET_API", "127.0.0.1:47123");
-        if (!why[0] && (!lacc_server(&s) || !s.test || s.port != 47123 || strcmp(s.pin1, keep_pin[0] ? s.pin1 : s.pin1) != 0))
-            strcpy_s(why, sizeof why, "Loopback-Ueberschreibung");
-        SetEnvironmentVariableA("SB_STEELNET_API", had_api ? keep_api : NULL);
-        SetEnvironmentVariableA("SB_STEELNET_PIN", had_pin ? keep_pin : NULL);
-        if (!why[0] && !had_api && lacc_server(&s) != (SB_STEELNET_SPKI1[0] || SB_STEELNET_SPKI2[0]))
-            strcpy_s(why, sizeof why, "Standard-Konfiguration (leerer Pin = aus)");
-        {
-            lacc_resp_t r;
-            memset(&s, 0, sizeof s);
-            strcpy_s(s.host, sizeof s.host, "127.0.0.1");
-            s.port = 9;
-            if (!why[0] && (lacc_http(&s, "GET", "/v1/info", NULL, &r) == 0 || strcmp(r.error, "off") != 0))
-                strcpy_s(why, sizeof why, "ohne Pin kein Netzzugriff");
-        }
-    }
-    ST_RESULT("W328 account: certificate pin compare (match/mismatch/empty, two pins, normalising), override loopback only, no pin = off");
-
-    /* 4: DPAPI-Rundweg im Temp-Profilordner; Datei ohne Klartext; kaputt = unlesbar; vergessen */
-    {
-        char tmp[1024], dir[1100], path[1200], kh[65];
-        lacc_store_t a, b;
-        uint8_t buf[4096];
-        size_t n = 0;
-        FILE *f = NULL;
-        u8_GetTempPath(tmp, sizeof tmp);
-        _snprintf_s(dir, sizeof dir, _TRUNCATE, "%sw328_acc\\profil", tmp);
-        lacc_store_forget(dir);
-        memset(&a, 0, sizeof a);
-        a.have = 1;
-        a.account = 4242;
-        a.gen = 3;
-        strcpy_s(a.name, sizeof a.name, "Test Pilot");
-        strcpy_s(a.host, sizeof a.host, "127.0.0.1:47001");
-        for (i = 0; i < 32; i++) a.key[i] = (uint8_t)(0x5A ^ i);
-        if (lacc_store_load(dir, &b) != 0) strcpy_s(why, sizeof why, "leerer Ordner != kein Konto");
-        if (!why[0] && lacc_store_save(dir, &a) != 0) strcpy_s(why, sizeof why, "speichern");
-        if (!why[0] && (lacc_store_load(dir, &b) != 1 || b.account != 4242 || b.gen != 3 ||
-                        strcmp(b.name, "Test Pilot") != 0 || memcmp(b.key, a.key, 32) != 0 ||
-                        strcmp(b.host, a.host) != 0))
-            strcpy_s(why, sizeof why, "Rundweg");
-        lacc_store_path(dir, path, sizeof path);
-        if (!why[0] && u8_fopen_s(&f, path, "rb") == 0 && f) {
-            n = fread(buf, 1, sizeof buf - 1, f);
-            fclose(f);
-            buf[n] = 0;
-            lacc_hex(a.key, 32, kh);
-            for (i = 0; i + 4 <= (int)n && !why[0]; i++) {
-                if (memcmp(buf + i, "Test", 4) == 0 || memcmp(buf + i, kh, 4) == 0 || memcmp(buf + i, "key=", 4) == 0)
-                    strcpy_s(why, sizeof why, "Klartext in der Datei");
-            }
-        }
-        if (!why[0] && n > 40) { /* ein Byte kippen -> unlesbar (kein Absturz, kein Konto) */
-            buf[n / 2] ^= 0x55;
-            if (u8_fopen_s(&f, path, "wb") == 0 && f) {
-                fwrite(buf, 1, n, f);
-                fclose(f);
-            }
-            if (lacc_store_load(dir, &b) != -1 || b.have) strcpy_s(why, sizeof why, "kaputte Datei angenommen");
-        }
-        if (!why[0] && (lacc_store_forget(dir) != 0 || lacc_store_load(dir, &b) != 0))
-            strcpy_s(why, sizeof why, "vergessen");
-        _snprintf_s(path, sizeof path, _TRUNCATE, "%sw328_acc", tmp);
-        {
-            wchar_t w1[1200];
-            u8_to_w(dir, w1, 1200);
-            RemoveDirectoryW(w1);
-            u8_to_w(path, w1, 1200);
-            RemoveDirectoryW(w1);
-        }
-    }
-    ST_RESULT("W328 account: DPAPI key store roundtrip in temp profile, no plaintext on disk, tampered file rejected, forget");
-
-    /* 5: Loopback-Empfaenger (richtiger state, falscher state, Fehler, fremder Pfad wird uebergangen) */
-    {
-        char code[256], err[32];
-        if (loop_case("GET /favicon.ico HTTP/1.1\r\nHost: x\r\n\r\n", "s1", code, sizeof code, err, sizeof err) == 0 ||
-            strcmp(err, "timeout") != 0)
-            _snprintf_s(why, sizeof why, _TRUNCATE, "fremder Pfad: %s", err);
-        if (!why[0] && (loop_case("GET /discord?code=abc%2D123&state=0123abcd HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
-                                  "0123abcd", code, sizeof code, err, sizeof err) != 0 ||
-                        strcmp(code, "abc-123") != 0))
-            _snprintf_s(why, sizeof why, _TRUNCATE, "gueltige Rueckleitung: %s", err);
-        /* W329: fremde Anfrage (falscher/fehlender state, auch mit error=) wird abgelehnt, bricht aber nicht ab */
-        if (!why[0] && (loop_case2("GET /discord?code=abc&state=evil HTTP/1.1\r\n\r\n", NULL, "0123abcd", 1500, code,
-                                   sizeof code, err, sizeof err) == 0 ||
-                        strcmp(err, "timeout") != 0))
-            strcpy_s(why, sizeof why, "falscher state angenommen");
-        if (!why[0] && (loop_case2("GET /discord?code=abc HTTP/1.1\r\n\r\n", NULL, "0123abcd", 1500, code, sizeof code,
-                                   err, sizeof err) == 0 ||
-                        strcmp(err, "timeout") != 0))
-            strcpy_s(why, sizeof why, "fehlender state angenommen");
-        if (!why[0] && (loop_case2("GET /discord?code=EVIL&state=guess HTTP/1.1\r\n\r\n",
-                                   "GET /discord?code=good&state=0123abcd HTTP/1.1\r\n\r\n", "0123abcd", 5000, code,
-                                   sizeof code, err, sizeof err) != 0 ||
-                        strcmp(code, "good") != 0))
-            _snprintf_s(why, sizeof why, _TRUNCATE, "CSRF: fremde Rueckleitung ersetzt/bricht echte ab (%s)", err);
-        if (!why[0] && (loop_case2("GET /discord?error=access_denied HTTP/1.1\r\n\r\n",
-                                   "GET /discord?code=good&state=0123abcd HTTP/1.1\r\n\r\n", "0123abcd", 5000, code,
-                                   sizeof code, err, sizeof err) != 0 ||
-                        strcmp(code, "good") != 0))
-            _snprintf_s(why, sizeof why, _TRUNCATE, "fremdes error= ohne state bricht ab (%s)", err);
-        if (!why[0]) {
-            char big[600];
-            memset(big, 'A', sizeof big - 1);
-            memcpy(big, "GET /discord?code=", 18);
-            big[sizeof big - 1] = '\0';
-            if (loop_case2(big, "GET /discord?code=ok2&state=0123abcd HTTP/1.1\r\n\r\n", "0123abcd", 8000, code,
-                           sizeof code, err, sizeof err) != 0 ||
-                strcmp(code, "ok2") != 0)
-                _snprintf_s(why, sizeof why, _TRUNCATE, "lange Anfrage ohne Zeilenende (%s)", err);
-        }
-        if (!why[0] && (loop_case("GET /discord?error=access_denied&state=0123abcd HTTP/1.1\r\n\r\n", "0123abcd", code,
-                                  sizeof code, err, sizeof err) == 0 ||
-                        strcmp(err, "denied") != 0))
-            strcpy_s(why, sizeof why, "Abbruch nicht erkannt");
-        if (!why[0] && (redirect_port("http://127.0.0.1:47090/discord") != 47090 ||
-                        redirect_port("http://evil.example:47090/discord") != 0 ||
-                        redirect_port("http://127.0.0.1:47090/discord?x") != 0))
-            strcpy_s(why, sizeof why, "Rueckleitungs-URI");
-        {
-            char b[256], keep[256] = "";
-            int had = u8_GetEnv("SB_DISCORD_AUTHORIZE", keep, sizeof keep) > 0;
-            SetEnvironmentVariableA("SB_DISCORD_AUTHORIZE", "https://evil.example/authorize");
-            authorize_base(b, sizeof b);
-            if (!why[0] && strcmp(b, SB_DISCORD_AUTHORIZE_URL) != 0) strcpy_s(why, sizeof why, "fremde Autorisierungs-URL");
-            SetEnvironmentVariableA("SB_DISCORD_AUTHORIZE", "http://127.0.0.1:5555/oauth2/authorize");
-            authorize_base(b, sizeof b);
-            if (!why[0] && strcmp(b, "http://127.0.0.1:5555/oauth2/authorize") != 0)
-                strcpy_s(why, sizeof why, "Loopback-Autorisierung (Test)");
-            SetEnvironmentVariableA("SB_DISCORD_AUTHORIZE", had ? keep : NULL);
-        }
-    }
-    ST_RESULT("W328 account: Discord loopback redirect (code ok, wrong/missing state rejected without aborting (W329 CSRF), denied, other paths skipped, slow/long request), fixed authorize URL");
-
-    /* 6: Kindprozess-Umgebung: genau ein SB_LOC_AUTH, eigener Prozess unveraendert, kein K */
-    {
-        wchar_t *blk, *p;
-        char val[160], kh[65], u8[2048], own[8];
-        int nauth = 0, ntot = 0, nparent = 0;
-        lacc_store_t st;
-        wchar_t *penv = GetEnvironmentStringsW();
-        for (p = penv; p && *p; p += wcslen(p) + 1) {
-            if (_wcsnicmp(p, L"SB_LOC_AUTH=", 12) != 0) nparent++;
-        }
-        if (penv) FreeEnvironmentStringsW(penv);
-        memset(&st, 0, sizeof st);
-        st.have = 1;
-        st.account = 42;
-        memcpy(st.key, K, 32);
-        lacc_game_auth(&st, 1700000000LL - LACC_GAME_TTL, val, sizeof val);
-        lacc_hex(K, 32, kh);
-        blk = lacc_env_block(LACC_ENV_AUTH, val);
-        if (!blk) strcpy_s(why, sizeof why, "kein Block");
-        for (p = blk; p && *p && !why[0]; p += wcslen(p) + 1) {
-            w_to_u8(p, u8, sizeof u8);
-            ntot++;
-            if (strncmp(u8, "SB_LOC_AUTH=", 12) == 0) {
-                nauth++;
-                if (strcmp(u8 + 12, val) != 0) strcpy_s(why, sizeof why, "Wert falsch");
-            }
-            if (strstr(u8, kh) || strstr(u8, "steelnet_account")) strcpy_s(why, sizeof why, "Geheimnis im Block");
-        }
-        free(blk);
-        if (!why[0] && (nauth != 1 || ntot != nparent + 1))
-            _snprintf_s(why, sizeof why, _TRUNCATE, "SB_LOC_AUTH %d-mal, %d Eintraege (Eltern %d)", nauth, ntot, nparent);
-        if (!why[0] && GetEnvironmentVariableA(LACC_ENV_AUTH, own, sizeof own) > 0)
-            strcpy_s(why, sizeof why, "eigene Umgebung veraendert");
-        if (!why[0] && (strncmp(val, "42:1700000000:", 14) != 0 || strstr(val, kh)))
-            strcpy_s(why, sizeof why, "Uebergabe enthaelt K");
-    }
-    ST_RESULT("W328 account: child env block has exactly one SB_LOC_AUTH (account:exp:G), never K, launcher env unchanged");
-
-    /* 6b: W344 Loeschen des ganzen Blocks (vorher nur der erste Eintrag bis zum ersten Nullzeichen) */
-    {
-        static const wchar_t kBlk[] = L"A=1\0SB_LOC_AUTH=42:1:ab\0Z=9\0"; /* + implizite Null = doppelte Null */
-        wchar_t b[64];
-        size_t i, n = sizeof kBlk / sizeof kBlk[0], nz = 0;
-        memcpy(b, kBlk, sizeof kBlk);
-        b[n] = L'x'; /* Waechter hinter dem Block bleibt */
-        if (lacc_env_len(b) != n || lacc_env_len(NULL) != 0 || lacc_env_len(L"") != 1)
-            _snprintf_s(why, sizeof why, _TRUNCATE, "Laenge %u statt %u", (unsigned)lacc_env_len(b), (unsigned)n);
-        lacc_env_wipe(b);
-        for (i = 0; i < n; i++) nz += b[i] != 0;
-        if (!why[0] && (nz || b[n] != L'x')) _snprintf_s(why, sizeof why, _TRUNCATE, "%u Zeichen uebrig", (unsigned)nz);
-        lacc_env_free(NULL);
-    }
-    ST_RESULT("W344 account: child env block wiped up to the double NUL (all entries, incl. SB_LOC_AUTH)");
-
-    /* 7: W329 Haertung: JSON-Leser am Pufferende, Pilotname mit Steuerzeichen in der Kontodatei abgelehnt */
-    {
-        char o[16], tmp[1024], dir[1100];
-        lacc_store_t a, b;
-        static const char trail[] = "{\"error\":\"ab\\"; /* endet mit Backslash */
-        if (lacc_js_str(trail, "error", o, sizeof o) != 0 || strcmp(o, "ab") != 0)
-            strcpy_s(why, sizeof why, "JSON: Backslash am Ende");
-        if (!why[0] && (!lacc_js_str("{\"n\":\"a\\u0000b\"}", "n", o, sizeof o) || strcmp(o, "a?b") != 0))
-            strcpy_s(why, sizeof why, "JSON: \\u0000 kuerzt den Wert");
-        u8_GetTempPath(tmp, sizeof tmp);
-        _snprintf_s(dir, sizeof dir, _TRUNCATE, "%sw329_acc", tmp);
-        memset(&a, 0, sizeof a);
-        a.have = 1;
-        a.account = 7;
-        strcpy_s(a.name, sizeof a.name, "Ace;loc_x=1");
-        strcpy_s(a.host, sizeof a.host, "127.0.0.1:1");
-        if (!why[0] && (lacc_store_save(dir, &a) != 0 || lacc_store_load(dir, &b) != -1 || b.have))
-            strcpy_s(why, sizeof why, "Kontodatei mit unzulaessigem Pilotnamen angenommen");
-        lacc_store_forget(dir);
-        {
-            wchar_t w1[1200];
-            u8_to_w(dir, w1, 1200);
-            RemoveDirectoryW(w1);
-        }
-    }
-    ST_RESULT("W329 account hardening: JSON reader stops at buffer end, \\u0000 not truncating, pilot name with ';'/control chars rejected from key file");
-
-    /* 7b: Live-Zahlen aus /v1/info ("online"-Objekt), alte Server ohne Objekt, Schluessel ausserhalb, Unsinn */
-    {
-        static const struct {
-            const char *body;
-            int has, pl, lb, gm;
-        } kCase[] = {
-            { "{\"ok\":true,\"version\":\"0.2.0\"}", 0, 0, 0, 0 }, /* alter Server */
-            { "{\"ok\":true,\"online\":{\"players\":5,\"lobbies\":2,\"games\":1,\"games_today\":14,\"peak_7d\":9}}", 1, 5, 2, 1 },
-            { "{\"ok\":true,\"online\": { \"games\" : 0 , \"players\":0,\"lobbies\":0 } ,\"version\":\"x\"}", 1, 0, 0, 0 },
-            { "{\"ok\":true,\"players\":7,\"online\":{\"lobbies\":1,\"games\":1}}", 0, 0, 0, 0 }, /* players ausserhalb */
-            { "{\"ok\":true,\"online\":{\"players\":-1,\"lobbies\":0,\"games\":0}}", 0, 0, 0, 0 },
-            { "{\"ok\":true,\"online\":{\"players\":\"5\",\"lobbies\":0,\"games\":0}}", 0, 0, 0, 0 },
-            { "{\"ok\":true,\"online\":true}", 0, 0, 0, 0 },
-            { "{\"ok\":true,\"online\":{\"players\":3,\"lobbies\":1,\"games\":0", 0, 0, 0, 0 }, /* abgeschnitten */
-            { "{\"ok\":true,\"online\":{\"m\":\"}\",\"players\":4,\"lobbies\":1,\"games\":2}}", 1, 4, 1, 2 }, /* } im Text */
-        };
-        int k;
-        for (k = 0; k < (int)(sizeof kCase / sizeof kCase[0]) && !why[0]; k++) {
-            lacc_probe_t pr;
-            memset(&pr, 0x5A, sizeof pr);
-            probe_counts(kCase[k].body, &pr);
-            if (pr.has_counts != kCase[k].has || pr.players != kCase[k].pl || pr.lobbies != kCase[k].lb ||
-                pr.games != kCase[k].gm)
-                _snprintf_s(why, sizeof why, _TRUNCATE, "Fall %d: has %d %d/%d/%d", k, pr.has_counts, pr.players,
-                            pr.lobbies, pr.games);
-        }
-    }
-    ST_RESULT("SNP-COUNTS account: live counts from /v1/info (online object only, old server without it, bad values ignored)");
-
-    /* 7c: W421 LOC-VERSION-GATE: min_client_version aus /v1/info strikt (X.Y.Z), sonst leer; Vergleich sb_netver_* */
-    {
-        static char longv[200];
-        static const struct {
-            const char *body, *want;
-        } kMv[] = {
-            { "{\"ok\":true,\"version\":\"0.2.0\"}", "" }, /* alter Server ohne Feld */
-            { "{\"ok\":true,\"min_client_version\":\"0.3.2\"}", "0.3.2" },
-            { "{\"ok\":true,\"min_client_version\" : \"10.20.3000\" ,\"x\":1}", "10.20.3000" },
-            { "{\"ok\":true,\"min_client_version\":\"\"}", "" },       /* leer = keine Mindestversion */
-            { "{\"ok\":true,\"min_client_version\":\"1.2\"}", "" },
-            { "{\"ok\":true,\"min_client_version\":\"abc\"}", "" },
-            { "{\"ok\":true,\"min_client_version\":\"1.2.3.4\"}", "" },
-            { "{\"ok\":true,\"min_client_version\":\"0.3.2-beta\"}", "" },
-            { "{\"ok\":true,\"min_client_version\":\" 0.3.2\"}", "" },
-            { "{\"ok\":true,\"min_client_version\":\"12345.0.0\"}", "" },
-            { "{\"ok\":true,\"min_client_version\":\"1..2\"}", "" },
-            { "{\"ok\":true,\"min_client_version\":\".1.2\"}", "" },
-            { "{\"ok\":true,\"min_client_version\":0.3}", "" },          /* Zahl statt Text */
-            { "{\"ok\":true,\"min_client_version\":\"0.3.2", "" },        /* abgeschnitten */
-            { "{\"ok\":true,\"min_client_version\":\"0.3.\\u0032\"}", "0.3.2" }, /* Escape wie jeder JSON-Text */
-        };
-        static const struct {
-            const char *own, *min;
-            int out;
-        } kCmp[] = {
-            { "0.3.1", "0.3.2", 1 }, { "0.3.2", "0.3.2", 0 }, { "0.3.10", "0.3.2", 0 }, { "0.3.2", "0.3.10", 1 },
-            { "0.4.0", "0.3.9", 0 }, { "0.9.9", "1.0.0", 1 }, { "0.3.2", "", 0 }, { "0.3.2", "1.2", 0 },
-            { "0.3.2", "abc", 0 }, { "", "9.9.9", 0 }, { "dev", "9.9.9", 0 },
-        };
-        int k;
-        for (k = 0; k < (int)(sizeof kMv / sizeof kMv[0]) && !why[0]; k++) {
-            lacc_probe_t pr;
-            memset(&pr, 0x5A, sizeof pr);
-            probe_minver(kMv[k].body, &pr);
-            if (strcmp(pr.min_ver, kMv[k].want) != 0)
-                _snprintf_s(why, sizeof why, _TRUNCATE, "W421 Feld %d: '%.15s'", k, pr.min_ver);
-        }
-        if (!why[0]) { /* sehr lang: 1.1.1.1... bzw. 0000...1.2.3 - Laengengrenze, nie gekuerzt gueltig */
-            lacc_probe_t pr;
-            char body[300];
-            memset(longv, '1', sizeof longv - 1);
-            longv[1] = longv[3] = '.';
-            longv[sizeof longv - 1] = '\0';
-            _snprintf_s(body, sizeof body, _TRUNCATE, "{\"ok\":true,\"min_client_version\":\"%s\"}", longv);
-            probe_minver(body, &pr);
-            if (pr.min_ver[0]) _snprintf_s(why, sizeof why, _TRUNCATE, "W421 lang: '%.15s'", pr.min_ver);
-        }
-        for (k = 0; k < (int)(sizeof kCmp / sizeof kCmp[0]) && !why[0]; k++) {
-            if (sb_netver_outdated(kCmp[k].own, kCmp[k].min) != kCmp[k].out)
-                _snprintf_s(why, sizeof why, _TRUNCATE, "W421 Vergleich %s < %s", kCmp[k].own, kCmp[k].min);
-        }
-    }
-    ST_RESULT("W421 account: min_client_version from /v1/info strict X.Y.Z (missing/empty/1.2/abc/long ignored), compare");
-
-    /* 8: W332 Discord-Empfaenger ohne Socket (loop_parse, gefuzzt in tests/fuzz/proj_launcher discord_loop) */
-    {
-        static const char S[] = "0123456789abcdef0123456789abcdef";
-        static char big[4096];
-        char path[2048], code[512], rq[256];
-        const char *r1 = "GET /favicon.ico HTTP/1.1\r\n\r\n", *r2 = "GET /discordX?state=x HTTP/1.1\r\n\r\n";
-        if (loop_parse(r1, (int)strlen(r1), S, path, sizeof path, code, sizeof code) != LOOP_P_404 ||
-            loop_parse(r2, (int)strlen(r2), S, path, sizeof path, code, sizeof code) != LOOP_P_404 ||
-            loop_parse("GET ", 4, S, path, sizeof path, code, sizeof code) != LOOP_P_404)
-            strcpy_s(why, sizeof why, "fremder Pfad nicht 404");
-        _snprintf_s(rq, sizeof rq, _TRUNCATE, "GET /discord?code=abc&state=%.31s0 HTTP/1.1\r\n\r\n", S);
-        if (!why[0] && (loop_parse(rq, (int)strlen(rq), S, path, sizeof path, code, sizeof code) != LOOP_P_FOREIGN ||
-                        code[0] || loop_parse(rq, (int)strlen(rq), NULL, path, sizeof path, code, sizeof code) !=
-                                       LOOP_P_FOREIGN))
-            strcpy_s(why, sizeof why, "falscher/fehlender state angenommen");
-        _snprintf_s(rq, sizeof rq, _TRUNCATE, "GET /discord?error=access_denied&state=%s HTTP/1.1\r\n\r\n", S);
-        if (!why[0] && loop_parse(rq, (int)strlen(rq), S, path, sizeof path, code, sizeof code) != LOOP_P_DENIED)
-            strcpy_s(why, sizeof why, "error= nicht erkannt");
-        _snprintf_s(rq, sizeof rq, _TRUNCATE, "GET /discord?state=%s&code=a%%2Bb+c%%zz HTTP/1.1\r\n\r\n", S);
-        if (!why[0] && (loop_parse(rq, (int)strlen(rq), S, path, sizeof path, code, sizeof code) != LOOP_P_CODE ||
-                        strcmp(code, "a+b c%zz") != 0))
-            strcpy_s(why, sizeof why, "code-Dekodierung");
-        memset(big, 'A', sizeof big - 1); /* volle 4095 Byte (recv-Grenze), Pfad laenger als path */
-        memcpy(big, "GET /discord?state=", 19);
-        big[sizeof big - 1] = '\0';
-        if (!why[0] && loop_parse(big, (int)sizeof big - 1, S, path, sizeof path, code, sizeof code) != LOOP_P_FOREIGN)
-            strcpy_s(why, sizeof why, "uebergrosse Anfrage");
-    }
-    ST_RESULT("W332 account: Discord loopback parser without socket (foreign paths 404, wrong/missing state, error=, %-decoding, 4 KB request)");
-
-    /* W487 LIVE-GAMERTAG: lokale Regel (Grenzfaelle), Rumpf create/gamertag_check (Maskierung), Parser status/
-     * gamertag_check/gamertag_set inkl. gamertag_refused/change_limit, kein Netz bei ungueltigem Gamertag */
-    {
-        static const char *const kOk[] = { "A", "Ace Pilot", "abcdefghijklmno", "Z9 9 9", "a1" };
-        static const char *const kBad[] = { "", "1Ace", " Ace", "Ace ", "Ace  Pilot", "abcdefghijklmnop", "Ace_Pilot",
-                                            "Ace-1", "\xC3\xA4" "bc", "Ace\tX", "Ace;x" };
-        char b[256], e2[64];
-        lacc_status_t so;
-        lacc_gtcheck_t gc;
-        lacc_gtset_t gs;
-        lacc_srv_t off;
-        for (i = 0; i < (int)(sizeof kOk / sizeof kOk[0]) && !why[0]; i++)
-            if (!lacc_valid_gamertag(kOk[i])) _snprintf_s(why, sizeof why, _TRUNCATE, "gueltig abgelehnt: '%s'", kOk[i]);
-        for (i = 0; i < (int)(sizeof kBad / sizeof kBad[0]) && !why[0]; i++)
-            if (lacc_valid_gamertag(kBad[i])) _snprintf_s(why, sizeof why, _TRUNCATE, "ungueltig angenommen: '%s'", kBad[i]);
-        if (!why[0] && lacc_valid_gamertag(NULL)) strcpy_s(why, sizeof why, "NULL angenommen");
-        lacc_create_body("Ace Pilot", "Ace Pilot", b, sizeof b);
-        if (!why[0] && strcmp(b, "{\"name\":\"Ace Pilot\",\"gamertag\":\"Ace Pilot\"}") != 0)
-            _snprintf_s(why, sizeof why, _TRUNCATE, "create-Rumpf '%s'", b);
-        lacc_create_body("Ace", "a\"b\\c", b, sizeof b); /* Maskierung (Rumpf bleibt gueltiges JSON) */
-        if (!why[0] && strcmp(b, "{\"name\":\"Ace\",\"gamertag\":\"a\\\"b\\\\c\"}") != 0)
-            _snprintf_s(why, sizeof why, _TRUNCATE, "create-Rumpf maskiert '%s'", b);
-        if (!why[0] && (!lacc_js_str(b, "gamertag", e2, sizeof e2) || strcmp(e2, "a\"b\\c") != 0))
-            strcpy_s(why, sizeof why, "create-Rumpf Rundlauf");
-        lacc_create_body("Ace", "", b, sizeof b);
-        if (!why[0] && strcmp(b, "{\"name\":\"Ace\"}") != 0) _snprintf_s(why, sizeof why, _TRUNCATE, "create ohne Gamertag '%s'", b);
-        lacc_gtcheck_body("Ace", NULL, b, sizeof b);
-        if (!why[0] && strcmp(b, "{\"gamertag\":\"Ace\"}") != 0) _snprintf_s(why, sizeof why, _TRUNCATE, "check-Rumpf '%s'", b);
-        lacc_gtcheck_body(NULL, "Ace Pilot", b, sizeof b);
-        if (!why[0] && strcmp(b, "{\"suggest\":\"Ace Pilot\"}") != 0) _snprintf_s(why, sizeof why, _TRUNCATE, "suggest-Rumpf '%s'", b);
-        lacc_gtcheck_body("Ace", "Ace", b, sizeof b);
-        if (!why[0] && strcmp(b, "{\"gamertag\":\"Ace\",\"suggest\":\"Ace\"}") != 0) strcpy_s(why, sizeof why, "check+suggest-Rumpf");
-        /* status: neuer Server, aelterer Server (ohne Felder), kaputter Gamertag */
-        lacc_status_parse("{\"ok\":true,\"discord\":true,\"login\":false,\"gen\":2,\"gamertag\":\"Ace Pilot\","
-                          "\"gamertag_next_change\":1764000000,\"gamertag_change_days\":7,\"gamertag_state\":\"ok\"}", &so);
-        if (!why[0] && (!so.discord || so.gen != 2 || strcmp(so.gamertag, "Ace Pilot") != 0 || so.gt_next != 1764000000LL ||
-                        so.gt_days != 7 || strcmp(so.gt_state, "ok") != 0))
-            strcpy_s(why, sizeof why, "status (neu)");
-        lacc_status_parse("{\"ok\":true,\"discord\":false,\"login\":true,\"login_name\":\"x\"}", &so);
-        if (!why[0] && (so.gamertag[0] || so.gt_next || so.gt_days != 7 || so.gt_state[0] || !so.login))
-            strcpy_s(why, sizeof why, "status (alter Server)");
-        lacc_status_parse("{\"ok\":true,\"gamertag\":\"1;rm\",\"gamertag_state\":\"Off!\",\"gamertag_change_days\":-3}", &so);
-        if (!why[0] && (so.gamertag[0] || so.gt_state[0] || so.gt_days != 7)) strcpy_s(why, sizeof why, "status (kaputte Werte)");
-        lacc_status_parse("{\"ok\":true,\"gamertag\":\"\",\"gamertag_next_change\":0,\"gamertag_state\":\"unavailable\"}", &so);
-        if (!why[0] && (so.gamertag[0] || so.gt_next || strcmp(so.gt_state, "unavailable") != 0))
-            strcpy_s(why, sizeof why, "status (ohne Gamertag)");
-        /* gamertag_check */
-        if (!why[0] && (lacc_gtcheck_parse("{\"ok\":true,\"gamertag\":\"Ace\",\"valid\":true,\"available\":false,"
-                                           "\"status\":\"taken\",\"suggestion\":\"\"}", &gc) != 0 ||
-                        !gc.has_name || gc.available || !gc.valid || strcmp(gc.status, "taken") != 0 || gc.suggestion[0]))
-            strcpy_s(why, sizeof why, "check taken");
-        if (!why[0] && (lacc_gtcheck_parse("{\"ok\":true,\"suggestion\":\"Ace Pilot2\"}", &gc) != 0 || gc.has_name ||
-                        strcmp(gc.suggestion, "Ace Pilot2") != 0))
-            strcpy_s(why, sizeof why, "check suggest");
-        if (!why[0] && (lacc_gtcheck_parse("{\"ok\":true,\"gamertag\":\"Ace\",\"valid\":true,\"available\":true,"
-                                           "\"status\":\"ok\"}", &gc) != 0 || !gc.available))
-            strcpy_s(why, sizeof why, "check frei");
-        if (!why[0] && lacc_gtcheck_parse("{\"ok\":true,\"gamertag\":\"Ace\",\"valid\":true}", &gc) == 0)
-            strcpy_s(why, sizeof why, "check ohne available angenommen");
-        if (!why[0] && (lacc_gtcheck_parse("{\"ok\":true,\"gamertag\":\"1x\",\"valid\":true,\"available\":true,"
-                                           "\"status\":\"ok\"}", &gc) != 0 || gc.available))
-            strcpy_s(why, sizeof why, "check: ungueltiger Name als frei");
-        if (!why[0] && (lacc_gtcheck_parse("{\"ok\":true,\"gamertag\":\"Ace\",\"valid\":false,\"available\":false,"
-                                           "\"status\":\"invalid_characters\",\"suggestion\":\"Bad Name!\"}", &gc) != 0 ||
-                        strcmp(gc.status, "invalid_characters") != 0 || gc.suggestion[0]))
-            strcpy_s(why, sizeof why, "check invalid/kaputter Vorschlag");
-        /* gamertag_set: Erfolg, gamertag_refused (taken, change_limit), create mit gamertag_error */
-        lacc_gtset_parse("{\"ok\":true,\"gamertag\":\"Ace Pilot\",\"next_change_at\":1764600000}", &gs);
-        if (!why[0] && (strcmp(gs.gamertag, "Ace Pilot") != 0 || gs.next_at != 1764600000LL || gs.status[0]))
-            strcpy_s(why, sizeof why, "set ok");
-        lacc_gtset_parse("{\"ok\":false,\"error\":\"gamertag_refused\",\"status\":\"change_limit\",\"next_change_at\":1764600000}", &gs);
-        if (!why[0] && (strcmp(gs.status, "change_limit") != 0 || gs.next_at != 1764600000LL || gs.gamertag[0]))
-            strcpy_s(why, sizeof why, "set change_limit");
-        lacc_gtset_parse("{\"ok\":false,\"error\":\"gamertag_refused\",\"status\":\"similar\"}", &gs);
-        if (!why[0] && (strcmp(gs.status, "similar") != 0 || gs.next_at)) strcpy_s(why, sizeof why, "set similar");
-        lacc_gtset_parse("{\"ok\":true,\"account\":5,\"gamertag\":\"\",\"gamertag_error\":\"unavailable\"}", &gs);
-        if (!why[0] && (gs.gamertag[0] || strcmp(gs.status, "unavailable") != 0)) strcpy_s(why, sizeof why, "create gamertag_error");
-        if (!why[0] && (!lacc_gt_status_known("change_limit") || !lacc_gt_status_known("similar") || lacc_gt_status_known("x")))
-            strcpy_s(why, sizeof why, "Statuscodes");
-        /* ungueltiger Gamertag: lokal abgelehnt, ohne Netz (Dienst "aus" wuerde sonst "off" melden) */
-        memset(&off, 0, sizeof off);
-        if (!why[0] && (lacc_op_gamertag_set(&off, NULL, "1bad", &gs, e2, sizeof e2) == 0 || strcmp(e2, "invalid_gamertag") != 0))
-            _snprintf_s(why, sizeof why, _TRUNCATE, "set lokal: '%s'", e2);
-        if (!why[0] && (lacc_op_create_gt(&off, "", "Ace", "x ", NULL, &gs, e2, sizeof e2) == 0 ||
-                        strcmp(e2, "invalid_gamertag") != 0))
-            _snprintf_s(why, sizeof why, _TRUNCATE, "create lokal: '%s'", e2);
-        if (!why[0] && (lacc_op_gamertag_check(&off, "Ace", NULL, &gc, e2, sizeof e2) == 0 || strcmp(e2, "off") != 0))
-            _snprintf_s(why, sizeof why, _TRUNCATE, "check ohne Dienst: '%s'", e2);
-    }
-    ST_RESULT("W487 account: gamertag rule (edge cases), create/gamertag_check bodies with JSON escaping, status/gamertag_check/gamertag_set parsers incl. gamertag_refused/change_limit, local refusal without network");
-#undef ST_RESULT
-    wipe(K, sizeof K);
-    wipe(G, sizeof G);
-}
+#if SB_LAUNCHER_SELFTEST /* W939 V9: Selbsttest/Testzugriffe nur im Test-Launcher */
+#include "launcher_account_net_test.inc"
+#endif
 #endif /* !LACC_HELPER */

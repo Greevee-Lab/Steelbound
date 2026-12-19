@@ -25,6 +25,11 @@
 static void tl_rx_udp(loctun *t, double now)
 {
     uint8_t b[2048];
+    if (t->us_dead != INVALID_SOCKET) { /* W856 TEST: Pakete an die abgelaufene NAT-Zuordnung gehen verloren */
+        int k;
+        for (k = 0; k < 256 && recv(t->us_dead, (char *)b, sizeof b, 0) != SOCKET_ERROR; k++) {
+        }
+    }
     for (;;) {
         struct sockaddr_in from;
         int fl = sizeof from;
@@ -48,6 +53,38 @@ static void tl_rx_udp(loctun *t, double now)
             InterlockedIncrement(&t->st.e2e_bad); /* W334: SBT1/SBP1 und alles andere ohne Ausnahme verworfen */
         }
     }
+}
+
+/* W856 TEST nat_rebind_ms: unsere NAT ordnet neu zu (Router-Zeitgrenze, Provider-NAT). Nachgebildet mit einem neuen
+ * UDP-Socket (neuer Quellport = neue Zuordnung, die der Treffpunkt erst ueber BIND2 lernt); der alte Socket bleibt
+ * offen und wird nur geleert (Pakete an die abgelaufene Zuordnung verwirft der Router). Nur im Netz-Thread. */
+static void tl_test_rebind(loctun *t)
+{
+    struct sockaddr_in a;
+    int l = sizeof a;
+    u_long nb = 1;
+    DWORD off = 0, got = 0;
+    SOCKET s;
+    t->rebind_at = 0;
+    if (t->us_dead != INVALID_SOCKET) return;
+    s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) return;
+    WSAIoctl(s, 0x9800000Cu, &off, sizeof off, NULL, 0, &got, NULL, NULL);
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = t->bind_ip;
+    if (bind(s, (struct sockaddr *)&a, sizeof a) != 0) {
+        closesocket(s);
+        return;
+    }
+    getsockname(s, (struct sockaddr *)&a, &l);
+    ioctlsocket(s, FIONBIO, &nb);
+    WSAEventSelect(t->us, t->ev_net, 0);
+    t->us_dead = t->us;
+    t->us = s;
+    WSAEventSelect(t->us, t->ev_net, FD_READ);
+    tl_logf(t, "LOCTUN: TEST NAT-Zuordnung gewechselt (UDP %u -> %u, alte Zuordnung tot)", t->uport, ntohs(a.sin_port));
+    t->uport = ntohs(a.sin_port);
 }
 
 static void tl_accept(loctun *t, int li)
@@ -271,8 +308,15 @@ static void tl_stream_read(loctun *t, tstream *st)
             st->connecting = 0;
             if (st->tries && !(L->bad_logged & 16384)) {
                 L->bad_logged |= 16384;
-                tl_logf(t, "LOCTUN: Strom %u von c%u: eigenes Spiel nahm TCP 1000 nach %d Versuchen an (%.0f ms)", st->id,
-                        L->cid, st->tries + 1, tl_now(t) - st->t_open);
+                LONG lm = t->n->listen_ms; /* W869: seit wann lauscht das Spiel (0 = Lauschen nicht gemeldet) */
+                if (lm)
+                    tl_logf(t, "LOCTUN: Strom %u von c%u: eigenes Spiel nahm TCP 1000 nach %d Versuchen an (%.0f ms, "
+                               "lauscht seit %lu ms)",
+                            st->id, L->cid, st->tries + 1, tl_now(t) - st->t_open,
+                            (unsigned long)(GetTickCount() - (DWORD)lm));
+                else
+                    tl_logf(t, "LOCTUN: Strom %u von c%u: eigenes Spiel nahm TCP 1000 nach %d Versuchen an (%.0f ms)",
+                            st->id, L->cid, st->tries + 1, tl_now(t) - st->t_open);
             }
         } else {
             return;
@@ -358,10 +402,90 @@ static void tl_nat_probe(loctun *t, double now)
     if (t->relays_done && t->lb_state != LB_OFF) lb_report(t); /* Pings schon gemeldet: Klasse nachreichen */
 }
 
+/* Relay-Ping: 5 Proben im Abstand von 100 ms ab start, Ergebnis = Median (tl_relay_ping_end). 1 = Runde fuer r offen. */
+static int tl_relay_ping_step(loctun *t, trelay *r, double start, double now)
+{
+    if (r->pings < 5 && now - start >= r->pings * 100.0) {
+        uint8_t p[13];
+        if (r->pings == 0) locnet_random(r->nonce, 7);
+        memcpy(p, "SBN1", 4);
+        p[4] = SN_PING;
+        memcpy(p + 5, r->nonce, 7);
+        p[12] = (uint8_t)r->pings;
+        r->ping_at[r->pings] = now;
+        tl_sendto(t, &r->addr, p, 13);
+        r->pings++;
+    }
+    return r->pings < 5 || (r->nrtt < 5 && now - start < 1500.0);
+}
+
+static void tl_relay_ping_end(trelay *r)
+{
+    double v[5], tmp;
+    int a, b2;
+    if (r->nrtt == 0) {
+        r->ms = -1;
+        return;
+    }
+    memcpy(v, r->rtt, sizeof v);
+    for (a = 0; a < r->nrtt; a++)
+        for (b2 = a + 1; b2 < r->nrtt; b2++)
+            if (v[b2] < v[a]) { tmp = v[a]; v[a] = v[b2]; v[b2] = tmp; }
+    r->ms = v[r->nrtt / 2];
+}
+
+/* W856 ISSUE-254 (Relay nach Naehe): ein Relay ohne Antwort in der ersten Runde (Verlust, Erstpaket-Verzoegerung)
+ * fehlte bisher die ganze Sitzung im route_report - die Wegwahl des Treffpunkts (rtt(a,R) + rtt(b,R) je Paar, W395)
+ * kannte es nie, auch wenn es beiden Spielern naeher war. Bis zu TL_RELAY_RETRY_MAX Nachmessungen im Abstand von
+ * TL_RELAY_RETRY_MS, nur fuer diese Relays; neue Werte gehen per route_report an den Treffpunkt (Wegwahl neu). */
+#define TL_RELAY_RETRY_MS 20000.0
+#define TL_RELAY_RETRY_MAX 5
+static void tl_relay_retry(loctun *t, double now)
+{
+    int i, open = 0, got = 0;
+    if (t->rl_retry_start <= 0) {
+        int miss = 0;
+        if (t->rl_retry_n >= TL_RELAY_RETRY_MAX || now < t->rl_retry_at) return;
+        for (i = 0; i < t->nrelays; i++) {
+            trelay *r = &t->relays[i];
+            if (!r->resolved || r->ms >= 0) continue;
+            r->pings = 0;
+            r->nrtt = 0;
+            memset(r->ping_at, 0, sizeof r->ping_at);
+            miss++;
+        }
+        if (!miss) {
+            t->rl_retry_n = TL_RELAY_RETRY_MAX; /* alle gemessen: nichts nachzuholen */
+            return;
+        }
+        t->rl_retry_n++;
+        t->rl_retry_start = now;
+    }
+    for (i = 0; i < t->nrelays; i++) {
+        trelay *r = &t->relays[i];
+        if (r->resolved && r->ms < 0) open |= tl_relay_ping_step(t, r, t->rl_retry_start, now);
+    }
+    if (open) return;
+    for (i = 0; i < t->nrelays; i++) {
+        trelay *r = &t->relays[i];
+        if (!r->resolved || r->ms >= 0) continue;
+        tl_relay_ping_end(r);
+        if (r->ms >= 0) {
+            tl_logf(t, "LOCROUTE: Ping Relay %s = %.1f ms (%d/5 Antworten, Nachmessung %d)", r->name, r->ms, r->nrtt,
+                    t->rl_retry_n);
+            got++;
+        }
+    }
+    t->rl_retry_start = 0;
+    t->rl_retry_at = now + TL_RELAY_RETRY_MS;
+    if (got && t->lb_state != LB_OFF) lb_report(t);
+}
+
 static void tl_relay_pings(loctun *t, double now)
 {
     int i, all = 1;
     tl_nat_probe(t, now); /* W751 */
+    if (t->relays_done && t->nrelays > 0 && t->my_cid) tl_relay_retry(t, now); /* W856 */
     if (t->relays_done || t->nrelays == 0 || !t->my_cid) {
         if (t->nrelays == 0 && t->my_cid && !t->relays_done) t->relays_done = 1;
         return;
@@ -369,36 +493,18 @@ static void tl_relay_pings(loctun *t, double now)
     for (i = 0; i < t->nrelays; i++) {
         trelay *r = &t->relays[i];
         if (!r->resolved) continue;
-        if (r->pings < 5 && now - t->relays_start >= r->pings * 100.0) {
-            uint8_t p[13];
-            if (r->pings == 0) locnet_random(r->nonce, 7);
-            memcpy(p, "SBN1", 4);
-            p[4] = SN_PING;
-            memcpy(p + 5, r->nonce, 7);
-            p[12] = (uint8_t)r->pings;
-            r->ping_at[r->pings] = now;
-            tl_sendto(t, &r->addr, p, 13);
-            r->pings++;
-        }
-        if (r->pings < 5 || (r->nrtt < 5 && now - t->relays_start < 1500.0)) all = 0;
+        if (tl_relay_ping_step(t, r, t->relays_start, now)) all = 0;
     }
     if (all) {
         for (i = 0; i < t->nrelays; i++) {
             trelay *r = &t->relays[i];
-            double v[5], tmp;
-            int a, b2;
-            if (r->nrtt == 0) {
-                r->ms = -1;
-                continue;
-            }
-            memcpy(v, r->rtt, sizeof v);
-            for (a = 0; a < r->nrtt; a++)
-                for (b2 = a + 1; b2 < r->nrtt; b2++)
-                    if (v[b2] < v[a]) { tmp = v[a]; v[a] = v[b2]; v[b2] = tmp; }
-            r->ms = v[r->nrtt / 2];
-            tl_logf(t, "LOCROUTE: Ping Relay %s = %.1f ms (%d/5 Antworten)", r->name, r->ms, r->nrtt);
+            tl_relay_ping_end(r);
+            if (r->ms >= 0) tl_logf(t, "LOCROUTE: Ping Relay %s = %.1f ms (%d/5 Antworten)", r->name, r->ms, r->nrtt);
         }
         t->relays_done = 1;
+        t->rl_retry_n = 0; /* W856: neue Runde - Nachmessungen fuer Relays ohne Antwort */
+        t->rl_retry_start = 0;
+        t->rl_retry_at = now + TL_RELAY_RETRY_MS;
         lb_report(t);
     }
 }
@@ -604,7 +710,7 @@ static void tl_link_timers(loctun *t, tlink *L, double now)
                     L->path == 1 ? "direkt" : (L->relay_idx >= 0 ? t->relays[L->relay_idx].name : "Relay"));
         }
         if (L->rt_on) {
-            int s, why = 0, ready, prev;
+            int s, why = 0, ready, prev, nhold0 = L->rt.nhold;
             locroute_set_avail(&L->rt, 0, L->direct_ok && !t->c.nodirect, now);
             for (s = 0; s < t->nrelays && 1 + s < LOCROUTE_MAXP; s++) locroute_set_avail(&L->rt, 1 + s, L->rb[s].ok && tl_bind_want(t, L, s), now);
             if (L->rt.active < 0 && L->path != 0) L->rt.active = L->path == 1 ? 0 : 1 + L->relay_idx;
@@ -625,6 +731,9 @@ static void tl_link_timers(loctun *t, tlink *L, double now)
             ready = L->route_seen || now - L->info_at > 6000.0; /* Treffpunkt hat die Wege (Ticket) genannt */
             prev = L->rt.active;
             s = locroute_step(&L->rt, now, ready, &why);
+            if (L->rt.nhold != nhold0) /* W855: kein anderer Weg antwortet zuverlaessig (meist die eigene Leitung) */
+                tl_logf(t, "LOCROUTE: c%u %s still, kein anderer Weg mit Lebensbeweis - Weg gehalten (%d)", L->cid,
+                        tl_slot_name(t, L->rt.active), L->rt.nhold);
             if (L->rt.kick) { /* Verdacht/Ausfall: unbestaetigte Nachrichten jetzt neu (aktiv + zweiter Weg) */
                 uint32_t q;
                 L->rt.kick = 0;
@@ -832,6 +941,8 @@ static void tl_write_status(loctun *t, double now)
                 t->peer_ver[0] ? t->peer_ver : "-", SB_NET_VERSION);
     /* W353: Fehlergrund (dns, connect, lost, code, full, rate, path; leer = keiner) - nur Zustaende, keine Adressen */
     fprintf(f, "err=%s\n", t->lb_err[0] ? t->lb_err : (t->lb_joined && stuck ? "path" : ""));
+    /* W856 ISSUE-254: Durchstich zu mindestens einem Mitspieler still gescheitert (Relay traegt) - Launcher-Hinweis */
+    if (t->dblk_n > 0) fprintf(f, "direct=blocked\n");
     if (t->lan) { /* W454: LAN-Modus - nur Zahlen (keine Adressen, kein Raumname) */
         int lu = 0, ln = lan_peers(t, &lu);
         fprintf(f, "mode=lan\nlan_peers=%d\nlan_up=%d\nlan_pass=%d\n", ln, lu, t->lan_has_pass);
@@ -866,6 +977,7 @@ static DWORD WINAPI tl_thread(LPVOID arg)
                 tl_logf(t, "LOCTUN: TEST Netz %s", cut ? "unterbrochen (alle UDP-Pakete verloren)" : "wieder da");
             }
         }
+        if (t->rebind_at > 0 && now >= t->rebind_at) tl_test_rebind(t); /* W856 TEST: NAT ordnet neu zu */
         tl_rx_udp(t, now);
         tl_rx_udp6(t, now); /* W521 */
         lb_poll(t, now);
@@ -924,7 +1036,7 @@ void loctun_cfg_default(loctun_cfg *c)
     strcpy_s(c->role, sizeof c->role, "auto");
     c->route_auto = 1; /* W395 */
     c->open_hold_ms = 3000; /* W409 */
-    c->resume = 1;          /* W500 */
+    c->open_hold_start_ms = 10000; /* W869 */
     c->ipv6 = 1;            /* W521 */
     c->pair_info = 1;       /* W788 */
 }
@@ -981,6 +1093,24 @@ static void tl_add_test_peers(loctun *t)
     }
 }
 
+/* W826 HW-BIND: Rest von SB_LOC_AUTH hinter "acct:exp:" ist "<G 64 Hex>" oder "<G 64 Hex>:<PC-Hash 64 Hex klein>".
+ * Bei Erfolg endet rest danach am G (':' -> NUL) und hw haelt den PC-Hash ("" ohne); 0 = keine dieser Formen. */
+static int tl_auth_hw_split(char *rest, char hw[65])
+{
+    size_t n = strlen(rest), i;
+    hw[0] = 0;
+    if (n == 64) return 1;
+    if (n != 129 || rest[64] != ':') return 0;
+    for (i = 65; i < 129; i++) {
+        char ch = rest[i];
+        if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) return 0;
+    }
+    memcpy(hw, rest + 65, 64);
+    hw[64] = 0;
+    rest[64] = 0;
+    return 1;
+}
+
 loctun *loctun_start(const loctun_cfg *c, locnet *n, locnetsim *sim, loctun_log_fn log)
 {
     LARGE_INTEGER f;
@@ -992,6 +1122,7 @@ loctun *loctun_start(const loctun_cfg *c, locnet *n, locnetsim *sim, loctun_log_
     int rb = 1 << 20;
     char ipb[16];
     loctun *t = (loctun *)calloc(1, sizeof *t);
+    if (t) t->us_dead = INVALID_SOCKET; /* W856 TEST */
     if (!t) return NULL;
     t->c = *c;
     t->n = n;
@@ -1047,7 +1178,7 @@ loctun *loctun_start(const loctun_cfg *c, locnet *n, locnetsim *sim, loctun_log_
         }
     }
     if (t->c.lobby[0]) { /* W328: Konto aus cfg.auth bzw. Umgebung SB_LOC_AUTH (danach geloescht) */
-        char a[100];
+        char a[180]; /* W826: "acct:exp:G[:PC-Hash]" */
         unsigned acct = 0;
         long long exp = 0;
         int off2 = 0;
@@ -1061,12 +1192,13 @@ loctun *loctun_start(const loctun_cfg *c, locnet *n, locnetsim *sim, loctun_log_
         SecureZeroMemory(t->c.auth, sizeof t->c.auth);
         if (a[0]) {
             if (sscanf_s(a, "%u:%lld:%n", &acct, &exp, &off2) == 2 && off2 > 0 && acct > 0 &&
-                strlen(a + off2) == 64 && unhex(a + off2, t->gkey, 32)) {
+                tl_auth_hw_split(a + off2, t->hw) && unhex(a + off2, t->gkey, 32)) {
                 t->acct = acct;
                 t->acct_exp = exp;
                 t->auth_state = 1;
-                tl_logf(t, "LOCLOBBY: Anmeldung mit Konto a%u", acct);
+                tl_logf(t, "LOCLOBBY: Anmeldung mit Konto a%u%s", acct, t->hw[0] ? " (PC-Bindung)" : "");
             } else {
+                t->hw[0] = 0;
                 tl_logf(t, "LOCLOBBY: SB_LOC_AUTH ungueltig - Gast");
             }
             SecureZeroMemory(a, sizeof a);
@@ -1102,7 +1234,8 @@ loctun *loctun_start(const loctun_cfg *c, locnet *n, locnetsim *sim, loctun_log_
         tl_logf(t, "LOCLAN: loc_lan mit Treffpunkt bzw. loc_transport_peers nicht moeglich - LAN aus");
         t->c.lan = 0;
     }
-    if (t->c.lan) { /* W454: LAN-Modus - alle Schnittstellen (Filter: nur private Absender), TEST nur Loopback */
+    if (t->c.lan) { /* W454: LAN-Modus - alle Schnittstellen (Filter: nur private Absender), TEST nur Loopback
+                     * (Loopback-Ziele bzw. W831 Testlauf ohne Ziele: Transport- und Entdeckungs-Socket auf 127.0.0.1) */
         lan_targets(t);
         t->bind_ip = t->lan_loop ? htonl(INADDR_LOOPBACK) : INADDR_ANY;
         t->c.allow_public = 0;
@@ -1215,7 +1348,9 @@ void loctun_stop(loctun *t)
     sbe2e_kp_free(&t->kp);
     SecureZeroMemory(t->udp_key, sizeof t->udp_key);
     SecureZeroMemory(t->gkey, sizeof t->gkey); /* W328 */
+    SecureZeroMemory(t->hw, sizeof t->hw);     /* W826 */
     closesocket(t->us);
+    if (t->us_dead != INVALID_SOCKET) closesocket(t->us_dead); /* W856 TEST */
     CloseHandle(t->ev_net);
     CloseHandle(t->ev_app);
     if (t->timer) CloseHandle(t->timer);
@@ -1310,14 +1445,6 @@ int loctun_dgram(loctun *t, uint32_t dst_vip, uint16_t src_gp, uint16_t dst_gp, 
     LeaveCriticalSection(&t->cs);
     if (sent) SetEvent(t->ev_app);
     return (sent || dst_vip == INADDR_BROADCAST) ? len : -1;
-}
-
-void loctun_set_app(loctun *t, uint16_t gp, loctun_app_fn fn)
-{
-    if (!t) return;
-    t->app_fn = NULL;
-    t->app_gp = gp;
-    t->app_fn = fn;
 }
 
 int loctun_lan_state(loctun *t, int *peers, int *up) /* W454 */
@@ -1673,6 +1800,11 @@ int loctun_relink_state(loctun *t)
     return t ? (int)InterlockedCompareExchange(&t->rs_hint_pub, 0, 0) : 0; /* W517 */
 }
 
+uint32_t loctun_ctl_breaks(loctun *t)
+{
+    return t ? (uint32_t)InterlockedCompareExchange(&t->ctl_breaks, 0, 0) : 0u; /* W836 K32 */
+}
+
 void loctun_log_stats(loctun *t, int waited_s)
 {
     int i;
@@ -1694,8 +1826,8 @@ void loctun_log_stats(loctun *t, int waited_s)
         if (L->rt_on) { /* W395: alle Wege (RTT/Schwankung/Verlust, * = aktiv) */
             char sum[256];
             tl_route_summary(t, L, tl_now(t), sum, sizeof sum);
-            tl_logf(t, "LOCROUTE: t=%ds c%u Wege %s | Wechsel=%d Ausfall=%d", waited_s, L->cid, sum, L->rt.nswitch,
-                    L->rt.nfail);
+            tl_logf(t, "LOCROUTE: t=%ds c%u Wege %s | Wechsel=%d Ausfall=%d gehalten=%d Stufe=%d", waited_s, L->cid, sum,
+                    L->rt.nswitch, L->rt.nfail, L->rt.nhold, L->rt.flap); /* W855: gehalten = Ausfall ohne Beweis eines anderen Weges */
         }
     }
 #if LOCTUN_FUZZ

@@ -2,7 +2,7 @@
 /* sb_pausenet.h - W357 LOC-PAUSE-NET: im Netzspiel haelt kein Client-Overlay den Spieltakt an.
  *
  * Auf der Konsole laeuft ein Netzspiel immer weiter. Haelt ein Client den Takt an (ESC-Menue, F11, Fotomodus,
- * Schnell-Screenshot), steht auch das Spiel des Mitspielers (Lockstep wartet, Rollback staut). Darum gilt im
+ * Schnell-Screenshot), steht auch das Spiel des Mitspielers (Lockstep wartet). Darum gilt im
  * LoC-Netzspiel (Mitspieler verbunden):
  *   - ESC-Menue, Feedback (F11) und Alpha-Hinweis: nur lokal eingeblendet, das Spiel laeuft weiter (Eingaben ans
  *     Spiel sind bei offenem Overlay ohnehin neutral: sb_ovl_input_blocked, imouse_release_keys);

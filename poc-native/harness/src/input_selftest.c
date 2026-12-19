@@ -77,7 +77,7 @@ static void set_keys(const int *vks, int n)
 }
 
 typedef struct {
-    int momentary, aim, sight, buttons, sens, invx, invy;
+    int aim, sight, buttons, sens, invx, invy;
 } cfgvar_t;
 
 static void make_snap(imap_snap_t *s, unsigned frame, const cfgvar_t *c)
@@ -93,8 +93,20 @@ static void make_snap(imap_snap_t *s, unsigned frame, const cfgvar_t *c)
     s->mouse_invert_x = c->invx;
     s->mouse_invert_y = c->invy;
     s->mouse_buttons = c->buttons;
-    s->sbc_momentary = c->momentary;
     s->pad_present = 0;
+    s->pad_arb_dead = 8;   /* W132 Standard (pad_arb_dead) */
+    s->pad_mouse_wake = 3; /* W132 Standard (pad_mouse_wake) */
+}
+
+/* W132: Pad gegen Maus wird je Achse arbitriert ("zuletzt aktives Geraet gewinnt"); ein Stick, der schon beim
+ * ersten Poll ausgelenkt ist, holt die Achse nicht. Wie im laufenden Spiel erst ein Poll mit Sticks in Ruhe. */
+static void pad_settle(imap_state_t *st, const imap_profile_t *prof, const imap_snap_t *s)
+{
+    imap_snap_t r = *s;
+    imap_block_t b;
+    r.pad.lx = r.pad.ly = r.pad.rx = r.pad.ry = 0;
+    r.frame--;
+    imap_profile_apply(&b, st, prof, &r);
 }
 
 static void fmt_blk(char *out, size_t n, const imap_block_t *b)
@@ -128,7 +140,7 @@ static void run_w680_menu_cases(void)
     imap_block_t b;
     imap_state_t st;
     imap_snap_t sn;
-    cfgvar_t c = { 1, 0, 0, 0, 4, 0, 0 };
+    cfgvar_t c = { 0, 0, 0, 4, 0, 0 };
     unsigned fr = 680000;
     int dir;
     printf("Teil W680: Menue-Navigation Tastatur = Original-Controller = Pad (Sicht-Stick Y)\n");
@@ -197,7 +209,7 @@ static void run_padcases(const imap_profile_t *prof)
     imap_snap_t s;
     imap_state_t st;
     imap_block_t b;
-    cfgvar_t c = {1, 1, 0, 1, 4, 0, 0};
+    cfgvar_t c = {1, 0, 1, 4, 0, 0};
     unsigned fr = 50000;
     char fb[160];
 
@@ -265,6 +277,7 @@ static void run_padcases(const imap_profile_t *prof)
         s.pad.lt = s.pad.rt = 0;
         s.pad.lx = -32768;
         s.pad.ly = s.pad.rx = s.pad.ry = 0;
+        pad_settle(&st, prof, &s);
         imap_profile_apply(&b, &st, prof, &s);
         CHECK(b.aiming_x == 0x00, "LX links -> aim_x 0x00, ist 0x%02X",
               b.aiming_x);
@@ -278,6 +291,7 @@ static void run_padcases(const imap_profile_t *prof)
         s.pad.lt = s.pad.rt = 0;
         s.pad.lx = 32767;
         s.pad.ly = s.pad.rx = s.pad.ry = 0;
+        pad_settle(&st, prof, &s);
         imap_profile_apply(&b, &st, prof, &s);
         CHECK(b.aiming_x == 0xFF, "LX rechts -> aim_x 0xFF, ist 0x%02X",
               b.aiming_x);
@@ -291,6 +305,7 @@ static void run_padcases(const imap_profile_t *prof)
         s.pad.lt = s.pad.rt = 0;
         s.pad.ly = 32767;
         s.pad.lx = s.pad.rx = s.pad.ry = 0;
+        pad_settle(&st, prof, &s);
         imap_profile_apply(&b, &st, prof, &s);
         CHECK(b.aiming_y == 0x00, "LY hoch -> aim_y 0x00, ist 0x%02X",
               b.aiming_y);
@@ -409,6 +424,7 @@ static void run_padcases(const imap_profile_t *prof)
         s.pad.lt = s.pad.rt = 0;
         s.pad.lx = 16384;
         s.pad.ly = s.pad.rx = s.pad.ry = 0;
+        pad_settle(&st, prof, &s);
         imap_profile_apply(&b, &st, prof, &s);
         CHECK(b.aiming_x == 0xA1, "LX=16384 -> 0xA1, ist 0x%02X",
               b.aiming_x);
@@ -422,6 +438,7 @@ static void run_padcases(const imap_profile_t *prof)
         s.pad.lt = s.pad.rt = 0;
         s.pad.ly = 16384;
         s.pad.lx = s.pad.rx = s.pad.ry = 0;
+        pad_settle(&st, prof, &s);
         imap_profile_apply(&b, &st, prof, &s);
         CHECK(b.aiming_y == 0x5D, "LY=+16384 -> 0x5D, ist 0x%02X",
               b.aiming_y);
@@ -616,7 +633,7 @@ static void run_loctog_cases(void)
     imap_snap_t sn;
     imap_loctog_t t;
     imap_loctog_view_t v;
-    cfgvar_t c = { 1, 1, 0, 1, 4, 0, 0 };
+    cfgvar_t c = { 1, 0, 1, 4, 0, 0 };
     unsigned refl, i, n_off = 0, back = 0;
     int k, k1[] = { '1' };
 
@@ -740,7 +757,7 @@ static void run_realcases(const imap_profile_t *xbox)
     imap_block_t b;
     imap_state_t st;
     imap_snap_t sn;
-    cfgvar_t c = { 1, 1, 0, 1, 4, 0, 0 };
+    cfgvar_t c = { 1, 0, 1, 4, 0, 0 };
     int k1[] = { '1' }, k15[] = { '1', '5' };
     unsigned chg;
 
@@ -797,7 +814,7 @@ static void run_realcases(const imap_profile_t *xbox)
         int i;
         imap_state_t sa, sr;
         imap_snap_t na;
-        cfgvar_t c1 = { 1, 1, 0, 1, 16, 0, 0 };
+        cfgvar_t c1 = { 1, 0, 1, 16, 0, 0 };
         imap_state_init(&sa);
         imap_state_init(&sr);
         make_snap(&na, 10, &c1);
@@ -842,8 +859,10 @@ static void run_realcases(const imap_profile_t *xbox)
         imap_profile_apply(&b, &sa, xbox, &na);
         CHECK(sa.m_aim_src == 3, "Profil: Maus Quelle bei Akku Mitte");
         na.pad_present = 1;
-        na.pad.lx = 30000;
         na.frame = 41;
+        imap_profile_apply(&b, &sa, xbox, &na); /* W132: Pad erst in Ruhe, die Bewegung holt die Achse */
+        na.pad.lx = 30000;
+        na.frame = 42;
         imap_profile_apply(&b, &sa, xbox, &na);
         CHECK((sa.m_aim_src & 1) == 0, "Profil: Pad-Stick schlaegt die Maus (X)");
     }
@@ -857,7 +876,7 @@ static void run_pedal_cases(const imap_profile_t *kb,
     imap_block_t b;
     imap_state_t st;
     imap_snap_t sn;
-    cfgvar_t c = { 1, 1, 0, 1, 4, 0, 0 };
+    cfgvar_t c = { 1, 0, 1, 4, 0, 0 };
     unsigned fr = 90000;
     int kl[] = { VK_LCONTROL };
     int kr[] = { VK_RCONTROL };
@@ -914,7 +933,7 @@ static void run_pedal_cases(const imap_profile_t *kb,
     CHECK(b.pedal_l == 0xFF, "Profil X2 -> pedal_l 0xFF (ist %02X)",
           b.pedal_l);
     { /* mouse_buttons=0: Seitentasten wirken nicht. */
-        cfgvar_t c0 = { 1, 1, 0, 0, 4, 0, 0 };
+        cfgvar_t c0 = { 1, 0, 0, 4, 0, 0 };
         imap_state_init(&st);
         make_snap(&sn, fr++, &c0);
         set_keys(kx1, 1);
@@ -1142,7 +1161,7 @@ static void run_padarb_cases(const imap_profile_t *prof)
     imap_state_t st;
     imap_snap_t s;
     imap_block_t b;
-    cfgvar_t c = { 1, 1, 0, 0, 16, 0, 0 }; /* Maus an, Tasten aus, sens 16 */
+    cfgvar_t c = { 1, 0, 0, 16, 0, 0 }; /* Maus an, Tasten aus, sens 16 */
     unsigned fr = 120000;
     int kr[] = { VK_RIGHT };
 
@@ -1153,7 +1172,6 @@ static void run_padarb_cases(const imap_profile_t *prof)
     s.replay_active = 0;
     s.mouse_raw = 1; /* deterministisch (kein GetCursorPos) */
     s.mouse_abs = 1; /* absolute Maus (nie neutral) */
-    s.pad_axis_arb = 1;
     s.pad_arb_dead = 8;
     s.pad_mouse_wake = 3;
     s.pad_present = 1;
@@ -1219,29 +1237,14 @@ static void run_padarb_cases(const imap_profile_t *prof)
     CHECK(b.aiming_x == 0x97, "padarb: Maus holt zurueck (ist 0x%02X)",
           b.aiming_x);
 
-    /* Alte Regel (pad_axis_arb=0): statisch ausgelenkter Stick gewinnt
-     * per Max-Abs gegen die mittige Maus ... */
+    /* Statisch ausgelenkter Stick: mit Arbitrierung gewinnt die ruhige
+     * Maus, bis sich der Stick bewegt (gleiche Logik wie W128). */
     imap_state_init(&st);
     make_snap(&s, fr++, &c);
     set_keys(NULL, 0);
     s.replay_active = 0;
     s.mouse_raw = 1;
     s.mouse_abs = 1;
-    s.pad_axis_arb = 0;
-    s.pad_present = 1;
-    memset(&s.pad, 0, sizeof s.pad);
-    padarb_poll(prof, &st, &s, &b, &fr, 32767, 0);
-    CHECK(b.aiming_x == 0xFF, "padarb: alt, Stick statisch -> Pad (ist 0x%02X)",
-          b.aiming_x);
-    /* ... mit Arbitrierung gewinnt die ruhige Maus, bis sich der Stick
-     * bewegt (gleiche Logik wie W128). */
-    imap_state_init(&st);
-    make_snap(&s, fr++, &c);
-    set_keys(NULL, 0);
-    s.replay_active = 0;
-    s.mouse_raw = 1;
-    s.mouse_abs = 1;
-    s.pad_axis_arb = 1;
     s.pad_arb_dead = 8;
     s.pad_mouse_wake = 3;
     s.pad_present = 1;
@@ -1256,7 +1259,6 @@ static void run_padarb_cases(const imap_profile_t *prof)
     s.replay_active = 0;
     s.mouse_raw = 1;
     s.mouse_abs = 1;
-    s.pad_axis_arb = 1;
     s.pad_present = 0;
     padarb_poll(prof, &st, &s, &b, &fr, 0, 64);
     CHECK(b.aiming_x == 0x8F, "padarb: ohne Pad -> Maus (ist 0x%02X)",
@@ -1269,7 +1271,6 @@ static void run_padarb_cases(const imap_profile_t *prof)
     s.mouse_raw = 1;
     s.mouse_abs = 1;
     s.mouse_aim = 0;
-    s.pad_axis_arb = 1;
     s.pad_present = 1;
     memset(&s.pad, 0, sizeof s.pad);
     padarb_poll(prof, &st, &s, &b, &fr, 32767, 0);
@@ -1278,14 +1279,13 @@ static void run_padarb_cases(const imap_profile_t *prof)
 
     /* Sight-Achse (Slots 2/3): Maus in den Sight-Modus, RX bewegt. */
     {
-        cfgvar_t cs = { 1, 1, 1, 0, 16, 0, 0 };
+        cfgvar_t cs = { 1, 1, 0, 16, 0, 0 };
         imap_state_init(&st);
         make_snap(&s, fr++, &cs);
         set_keys(NULL, 0);
         s.replay_active = 0;
         s.mouse_raw = 1;
         s.mouse_abs = 1;
-        s.pad_axis_arb = 1;
         s.pad_arb_dead = 8;
         s.pad_mouse_wake = 3;
         s.pad_present = 1;
@@ -1321,7 +1321,7 @@ static void run_paddz_cases(const imap_profile_t *prof)
     imap_snap_t s;
     imap_state_t st;
     imap_block_t b;
-    cfgvar_t c = { 1, 0, 0, 0, 4, 0, 0 }; /* Maus aus (nur Pad) */
+    cfgvar_t c = { 0, 0, 0, 4, 0, 0 }; /* Maus aus (nur Pad) */
     unsigned fr = 200000;
     int v0, v1;
 
@@ -1510,7 +1510,7 @@ static void run_vraction_cases(const imap_profile_t *kb,
     imap_profile_t p, q;
     imap_snap_t s;
     imap_state_t st;
-    cfgvar_t c = { 1, 0, 0, 0, 4, 0, 0 }; /* Tasten an, Rest aus */
+    cfgvar_t c = { 0, 0, 0, 4, 0, 0 }; /* Tasten an, Rest aus */
     unsigned fr = 300000;
     int kF8[] = { VK_F8 };
 
@@ -1697,7 +1697,7 @@ static void run_w560_vrdev_cases(void)
     imap_snap_t s;
     imap_state_t st;
     imap_block_t b;
-    cfgvar_t c = { 1, 0, 0, 0, 4, 0, 0 };
+    cfgvar_t c = { 0, 0, 0, 4, 0, 0 };
     unsigned fr = 560000;
     uint16_t m[3];
     int dev, step, recenter = 0, game = 0;
@@ -1759,7 +1759,7 @@ static void run_pause_cases(const imap_profile_t *kb, const imap_profile_t *xbox
     imap_profile_t p;
     imap_snap_t s;
     imap_state_t st;
-    cfgvar_t c = { 1, 0, 0, 0, 4, 0, 0 };
+    cfgvar_t c = { 0, 0, 0, 4, 0, 0 };
     unsigned fr = 310000, pm = 0;
     int kP[] = { VK_PAUSE }, vks[4], n;
 
@@ -1844,7 +1844,7 @@ static void run_photo_cases(const imap_profile_t *kb, const imap_profile_t *xbox
     imap_profile_t p;
     imap_state_t st;
     imap_snap_t s;
-    cfgvar_t c = { 1, 0, 0, 0, 4, 0, 0 };
+    cfgvar_t c = { 0, 0, 0, 4, 0, 0 };
     unsigned fr = 320000, pm = 0;
     int vks[4], n;
     printf("Teil 15: W195 Aktion photo\n");
@@ -1895,7 +1895,7 @@ static void run_feedback_shot_cases(const imap_profile_t *kb, const imap_profile
     imap_profile_t p;
     imap_state_t st;
     imap_snap_t s;
-    cfgvar_t c = { 1, 0, 0, 0, 4, 0, 0 };
+    cfgvar_t c = { 0, 0, 0, 4, 0, 0 };
     unsigned fr = 320000, pm = 0;
     int vks[4], n;
     printf("Teil 15: W211 Aktion feedback_shot\n");
@@ -1954,7 +1954,7 @@ static void run_origview_cases(const imap_profile_t *kb, const imap_profile_t *x
     imap_profile_t p, q;
     imap_state_t st;
     imap_snap_t s;
-    cfgvar_t c = { 1, 0, 0, 0, 4, 0, 0 };
+    cfgvar_t c = { 0, 0, 0, 4, 0, 0 };
     unsigned fr = 330000;
     int vks[4], mods[4], n;
     printf("Teil 20: W283 Aktion orig_view\n");
@@ -2068,7 +2068,7 @@ static void run_quickshot_cases(const imap_profile_t *kb, const imap_profile_t *
     imap_profile_t p, q;
     imap_state_t st;
     imap_snap_t s;
-    cfgvar_t c = { 1, 0, 0, 0, 4, 0, 0 };
+    cfgvar_t c = { 0, 0, 0, 4, 0, 0 };
     unsigned fr = 340000, pm = 0;
     int vks[4], mods[4], n;
     printf("Teil 21: W290 Aktion quick_shot\n");
@@ -2167,7 +2167,7 @@ static void run_replayexit_cases(const imap_profile_t *kb, const imap_profile_t 
     imap_state_t st;
     imap_snap_t s;
     imap_block_t b;
-    cfgvar_t c = { 1, 0, 0, 1, 4, 0, 0 }; /* Maustasten an (synthetische VKs 324.. im Replay-Pfad) */
+    cfgvar_t c = { 0, 0, 1, 4, 0, 0 }; /* Maustasten an (synthetische VKs 324.. im Replay-Pfad) */
     unsigned fr = 360000;
     printf("Teil 23: W299 Aktion replay_exit / Maus im Replay\n");
     CHECK(kb->replay_exit_set == 1 && kb->replay_exit.n == 1 && !kb->replay_exit.alt[0].chord &&
@@ -2275,7 +2275,7 @@ static void run_feedback_clip_cases(const imap_profile_t *kb, const imap_profile
     imap_profile_t p;
     imap_state_t st;
     imap_snap_t s;
-    cfgvar_t c = { 1, 0, 0, 0, 4, 0, 0 };
+    cfgvar_t c = { 0, 0, 0, 4, 0, 0 };
     unsigned fr = 320000, pm = 0;
     int vks[4], n;
     printf("Teil 15: W211 Aktion feedback_clip\n");
@@ -2526,7 +2526,7 @@ static void run_simple_cases(const imap_profile_t *kb)
         { /* Tastatur RIGHT (keyboard_default): Pfeil treibt Arm UND Sicht -> unveraendert */
             imap_state_t st;
             imap_snap_t sn;
-            cfgvar_t cv = { 1, 1, 0, 1, 4, 0, 0 };
+            cfgvar_t cv = { 1, 0, 1, 4, 0, 0 };
             int k = VK_RIGHT;
             imap_state_init(&st);
             set_keys(&k, 1);
@@ -2668,7 +2668,7 @@ static void run_simple_cases(const imap_profile_t *kb)
 /* ---- Teil 17: W221 HOTAS (experimentell) - simulierte DirectInput-Geraete ---- */
 static void joy_snap(imap_snap_t *s, unsigned frame)
 {
-    static const cfgvar_t c = {1, 0, 0, 1, 3, 0, 0};
+    static const cfgvar_t c = {0, 0, 1, 3, 0, 0};
     int k, i;
     make_snap(s, frame, &c);
     for (k = 0; k < IMAP_JOY_MAX; k++) {
@@ -2934,13 +2934,12 @@ static void run_joy_cases(const imap_profile_t *kb, const imap_profile_t *xbox)
      * Maus ruht, Stick bewegt -> Stick. */
     {
         static const char kM[] = "aim_x = MOUSE:X:mode=aim, JOY0:X\n";
-        static const cfgvar_t cm = {1, 1, 0, 1, 3, 0, 0};
+        static const cfgvar_t cm = {1, 0, 1, 3, 0, 0};
         imap_profile_t m;
         CHECK(imap_profile_parse(kM, "joymouse", &m) == 0 && m.joy_used == 1u, "joy: Maus-Profil");
         imap_state_init(&st);
         for (i = 0; i < 3; i++) {
             make_snap(&s, f++, &cm);
-            s.pad_axis_arb = 1;
             s.pad_arb_dead = 8;
             s.pad_mouse_wake = 3;
             s.joy_mask = 1u;
@@ -3093,7 +3092,7 @@ static void run_joy_cases(const imap_profile_t *kb, const imap_profile_t *xbox)
 /* W260 MOUSE-WHEEL: Rasten -> Impulse (Profil-Pfad, echte Maus). */
 static void wheel_snap(imap_snap_t *s, unsigned frame, unsigned mask)
 {
-    static const cfgvar_t c = { 1, 0, 0, 1, 4, 0, 0 };
+    static const cfgvar_t c = { 0, 0, 1, 4, 0, 0 };
     make_snap(s, frame, &c);
     s->replay_active = 0;  /* echter Pfad */
     s->mouse_raw = 1;      /* keine Cursor-Abfrage */
@@ -3206,7 +3205,7 @@ static void run_wheel_cases(const imap_profile_t *kb, const imap_profile_t *xbox
     /* Replay: synthetische VKs 329..332 (wie 324..328 fuer die Tasten). */
     {
         int kr[] = { 329 };
-        cfgvar_t c = { 1, 0, 0, 1, 4, 0, 0 };
+        cfgvar_t c = { 0, 0, 1, 4, 0, 0 };
         imap_state_init(&st);
         make_snap(&sn, f + 50, &c);
         set_keys(kr, 1);
@@ -3302,10 +3301,9 @@ static void sr_poll(imap_block_t *b, imap_state_t *st, const imap_profile_t *p,
                     unsigned frame, int lx, int ly, const sr_cfg_t *c)
 {
     imap_snap_t s;
-    static const cfgvar_t cv = {1, 1, 0, 1, 4, 0, 0};
+    static const cfgvar_t cv = {1, 0, 1, 4, 0, 0};
     make_snap(&s, frame, &cv);
     s.mouse_aim = c->mouse_aim;
-    s.pad_axis_arb = 1;
     s.pad_arb_dead = 8;
     s.pad_mouse_wake = 3;
     s.pad_present = c->pad_present;
@@ -3521,14 +3519,14 @@ static void run_stickrel_cases(const imap_profile_t *xbox)
           "sr: parse JOY mode=position");
     {
         imap_snap_t s;
-        static const cfgvar_t cv = {1, 0, 0, 1, 4, 0, 0};
+        static const cfgvar_t cv = {0, 0, 1, 4, 0, 0};
         imap_state_init(&st);
         for (i = 0; i < 3; i++) {
             make_snap(&s, f++, &cv);
             s.stick_aim = 1;
             s.pad_present = 1;
             s.joy_mask = 1;
-            s.joy[0].axis[0] = joy_pos(0.5f);
+            s.joy[0].axis[0] = i == 0 ? 0 : joy_pos(0.5f); /* W132: aus der Ruhe bewegt */
             imap_profile_apply(&b, &st, &q, &s);
         }
         CHECK(b.aiming_x == 0x7F + 64, "sr: JOY mode=position = Position (0x%02X)", b.aiming_x);
@@ -3566,7 +3564,7 @@ static void run_stickrel_cases(const imap_profile_t *xbox)
     /* Pad-Akkord BACK+RT als aim_center (Pad-Quelle). */
     {
         imap_snap_t s;
-        static const cfgvar_t cv = {1, 1, 0, 1, 4, 0, 0};
+        static const cfgvar_t cv = {1, 0, 1, 4, 0, 0};
         imap_state_init(&st);
         st.m_ax = 0xA0;
         make_snap(&s, f++, &cv);
@@ -3695,7 +3693,7 @@ static void run_slide_assist_cases(const imap_profile_t *kb)
 {
     imap_block_t b;
     imap_state_t st;
-    cfgvar_t c = { 1, 1, 0, 1, 4, 0, 0 };
+    cfgvar_t c = { 1, 0, 1, 4, 0, 0 };
     unsigned fr = 120000;
     int kla[] = { VK_LCONTROL, 'A' }, kl[] = { VK_LCONTROL }, ka[] = { 'A' }, kd[] = { 'D' }, kx1[] = { 327 };
     int path, i, ok;
@@ -3821,7 +3819,7 @@ static void run_botmenu_cases(const imap_profile_t *kb, const imap_profile_t *xb
     CHECK(imap_profile_parse("bot_menu = KEY:SHIFT+KEY:F6\n", "t", &p) == 0 && imap_profile_parse("pause = KEY:PAUSE\n", "t", &q) == 0 &&
           imap_profile_equal(&p, &q) != 0, "bot_menu: Zeile gesetzt vs. Standard unterscheidbar (bot_menu_set)");
     { /* Pad-Belegung: Flanke, Halten still (Tasten wertet das Fenster aus, sb_overlay.c) */
-        cfgvar_t c = { 1, 0, 0, 0, 4, 0, 0 };
+        cfgvar_t c = { 0, 0, 0, 4, 0, 0 };
         imap_snap_t s;
         CHECK(imap_profile_parse("bot_menu = PAD:BACK+PAD:Y\n", "t", &p) == 0, "bot_menu: Pad-Akkord parsen");
         imap_state_init(&st);
@@ -3868,7 +3866,7 @@ static void run_graingif_cases(const imap_profile_t *kb, const imap_profile_t *x
     CHECK(imap_profile_parse("grain_gif = KEY:F9\n", "t", &p) == 0 && imap_profile_parse("pause = KEY:PAUSE\n", "t", &q) == 0 &&
           imap_profile_equal(&p, &q) != 0, "grain_gif: belegt vs. aus unterscheidbar");
     { /* Pad-Belegung: Flanke, Halten still; unbelegt -> nie (Tasten wertet das Fenster aus, sb_overlay.c) */
-        cfgvar_t c = { 1, 0, 0, 0, 4, 0, 0 };
+        cfgvar_t c = { 0, 0, 0, 4, 0, 0 };
         imap_snap_t s;
         imap_state_init(&st);
         set_keys(NULL, 0);
@@ -4218,7 +4216,7 @@ static void run_joycalib_cases(void)
 static void w365_apply(const imap_profile_t *p, imap_block_t *b, imap_state_t *st, const int *vk, int n,
                        unsigned short padb, unsigned fr)
 {
-    cfgvar_t c = { 1, 1, 0, 1, 4, 0, 0 };
+    cfgvar_t c = { 1, 0, 1, 4, 0, 0 };
     imap_snap_t s;
     make_snap(&s, fr, &c);
     set_keys(vk, n);
@@ -4238,7 +4236,7 @@ static void run_w365_combo_cases(void)
     imap_state_t st;
     imap_block_t b;
     imap_snap_t s;
-    cfgvar_t c = { 1, 1, 0, 1, 4, 0, 0 };
+    cfgvar_t c = { 1, 0, 1, 4, 0, 0 };
     unsigned fr = 1;
     printf("Teil 25: W365 BIND-COMBO\n");
     /* Tastatur Strg+S auf bi1, S allein auf bi0 */
@@ -4405,7 +4403,6 @@ static void run_w634_profile_preview_cases(const imap_profile_t *kb, const imap_
                     sn.mouse_abs = abs_m;
                     sn.mouse_sight = sight;
                     sn.mouse_sens = 4;
-                    sn.pad_axis_arb = 1;
                     sn.pad_arb_dead = 8;
                     sn.pad_mouse_wake = 3;
                     sn.stick_aim = rel;
@@ -4639,7 +4636,7 @@ static void run_w754_sight_rest_cases(void)
     set_keys(NULL, 0);
     for (kind = 0; kind < 4; kind++) {
         const imap_profile_t *p = kind == 0 ? &full : kind == 1 ? &kbd : kind == 2 ? &pad : &hot;
-        cfgvar_t c = { 1, kind == 1, kind == 1, 0, 4, 0, 0 };
+        cfgvar_t c = { kind == 1, kind == 1, 0, 4, 0, 0 };
         long sx = 0, sy = 0, sy_old = 0;
         int n;
         imap_state_init(&st);
@@ -4685,7 +4682,7 @@ static void run_w754_sight_rest_cases(void)
     /* Vollausschlag je Eingabeart: Spiel liest +-127 symmetrisch */
     {
         int kv = VK_UP, g_up, g_dn, p_up, p_dn, h_up, h_dn;
-        cfgvar_t c = { 1, 0, 0, 0, 4, 0, 0 };
+        cfgvar_t c = { 0, 0, 0, 4, 0, 0 };
         imap_state_init(&st);
         make_snap(&sn, fr++, &c);
         set_keys(&kv, 1);
@@ -4805,93 +4802,21 @@ static void run_w403_eject_cases(const imap_profile_t *kb, const imap_profile_t 
     }
 }
 
-/* Teil 32 (W436 LOC-EJECT, GitHub #76): Eject per Kombination bis ins Rollback-Eingabewort. Kette: Umschalt+Entf
- * (keyboard_default, default_full) bzw. Pad BACK+Y -> SBC-Block bi3 -> Eingabesatz wie FUN_0001CAE0 (LoC,
- * Ghidra nur gelesen: Knopf 0..3 -> Byte 0 Bit 0..3, Eject = 0x08) -> eigener Rahmen der Eingabeschicht (loc_rbi.c)
- * -> Paket -> Entnahme beim Mitspieler. Druck genau einen Tick (eigener Rahmen q = 6 -> Slot q - P0 + D = 4).
- * a) Paket rechtzeitig: Slot 4 traegt 0x08, kein anderer Slot. b) Paket kommt erst nach Slot 6: der Mitspieler hat
- * Slots 4..6 vorhergesagt (ohne Eject, keine erfundene Flanke), verlangt einen Rollback, die Neurechnung entnimmt in
- * Slot 4 den Eject. */
-#include "loc_rbi.h"
-static void w436_pack(const imap_block_t *b, uint8_t in[RBI_IN])
-{
-    int k;
-    memset(in, 0, RBI_IN);
-    for (k = 0; k < 4; k++)
-        if (b->buttons[0] & (1u << k)) in[0] |= (uint8_t)(1u << k);
-}
-
-/* Rueckgabe 0 = gruen; late = Paket mit dem Druck erst nach den Vorhersagen zustellen */
-static int w436_chain(const imap_block_t *press, int late, char *why, size_t cap)
-{
-    rbi_t *a = rbi_new(), *b = rbi_new();
-    uint8_t hdr[RBI_HDR] = { 1, 0, 0, 0, 3, 0, 0, 0 }, in[RBI_IN], out[RBI_FR], p[RBI_PKT_MAX];
-    imap_block_t idle;
-    int q, n, s, bad = 0, sent = 0, pl = 0;
-    uint32_t ticks = 0, sback = 0;
-    memset(&idle, 0, sizeof idle);
-    idle.aiming_x = idle.aiming_y = 0x7F;
-    why[0] = '\0';
-    rbi_begin(a, 5, 0, 2, 8);
-    rbi_begin(b, 5, 1, 2, 8);
-    for (q = 0; q < 4; q++) { /* Vorlauf P0 = 4 (wie FUN_0001D3D0) */
-        w436_pack(&idle, in);
-        rbi_own(a, hdr, in);
-    }
-    for (q = 4; q < 12; q++) { /* je Tick: eigene Entnahme, dann eigener Rahmen q (Druck nur in q = 6) */
-        (void)rbi_take(a, 0, 0, out);
-        (void)rbi_tick_end(a, NULL);
-        w436_pack(q == 6 ? press : &idle, in);
-        rbi_own(a, hdr, in);
-        if (late && q == 5) { /* nur Rahmen bis q = 5 (Slot 3) zustellen */
-            n = rbi_tx(a, p, (int)sizeof p);
-            if (n <= 0 || rbi_rx(b, p, n, 1) != 1) bad |= 1;
-            sent = 1;
-        }
-    }
-    if (!late) {
-        n = rbi_tx(a, p, (int)sizeof p);
-        if (n <= 0 || rbi_rx(b, p, n, 1) != 1) bad |= 1;
-        for (s = 0; s < 9; s++) {
-            if (rbi_take(b, 0, 0, out) != 1) { bad |= 2; break; }
-            (void)rbi_tick_end(b, NULL);
-            if (((out[RBI_HDR] & 0x08) != 0) != (s == 4)) bad |= 4;
-        }
-    } else {
-        for (s = 0; s < 7; s++) { /* Slots 0..3 bestaetigt, 4..6 vorhergesagt */
-            if (rbi_take(b, 0, 0, out) != 1) { bad |= 2; break; }
-            (void)rbi_tick_end(b, NULL);
-            if (out[RBI_HDR] & 0x08) bad |= 8; /* Vorhersage erfindet keinen Eject */
-        }
-        n = rbi_tx(a, p, (int)sizeof p); /* jetzt der Rest (mit dem Druck) */
-        if (!sent || n <= 0 || rbi_rx(b, p, n, 1) != 1) bad |= 1;
-        pl = rbi_plan(b, rbi_commits(b), &ticks, &sback);
-        if (pl <= 0 || ticks < 3u) bad |= 16;
-        for (s = 4; s < 9 && !bad; s++) { /* Neurechnung ab Slot 4, dann live weiter */
-            if (rbi_take(b, 0, 0, out) != 1) { bad |= 2; break; }
-            (void)rbi_tick_end(b, NULL);
-            if (((out[RBI_HDR] & 0x08) != 0) != (s == 4)) bad |= 4;
-        }
-    }
-    _snprintf_s(why, cap, _TRUNCATE, "bad=0x%X plan=%d ticks=%u", bad, pl, ticks);
-    rbi_free(a);
-    rbi_free(b);
-    return bad;
-}
-
+/* Teil 32 (W436 LOC-EJECT, GitHub #76): Eject per Kombination. Kette: Umschalt+Entf (keyboard_default, default_full)
+ * bzw. Pad BACK+Y -> SBC-Block bi3 (daraus bildet das Spiel den Eingabesatz, Eject = Byte 0 Bit 3, FUN_0001CAE0).
+ * W887: der fruehere zweite Teil (Weg durch die Rollback-Eingabeschicht loc_rbi.c) entfiel mit dem Rollback. */
 static void run_w436_eject_chain(const imap_profile_t *kb, const imap_profile_t *xbox)
 {
     static const int k_sd[] = { VK_SHIFT, VK_LSHIFT, VK_DELETE };
-    cfgvar_t c = { 1, 1, 0, 1, 4, 0, 0 };
+    cfgvar_t c = { 1, 0, 1, 4, 0, 0 };
     imap_profile_t full;
     imap_state_t st;
     imap_snap_t s;
     imap_block_t b[4];
     static const char *const nm[4] = { "keyboard_default (direkt) Umschalt+Entf", "keyboard_default Umschalt+Entf",
                                        "default_full Umschalt+Entf", "xbox_pad_default BACK+Y" };
-    char why[96];
-    int i, late, rc;
-    printf("Teil 32: W436 Eject per Kombination im Rollback-Eingabewort\n");
+    int i, rc;
+    printf("Teil 32: W436 Eject per Kombination (SBC bi3)\n");
     imap_state_init(&st);
     make_snap(&s, 1, &c);
     set_keys(k_sd, 3);
@@ -4908,12 +4833,6 @@ static void run_w436_eject_chain(const imap_profile_t *kb, const imap_profile_t 
     set_keys(NULL, 0);
     for (i = 0; i < 4; i++) {
         CHECK((b[i].buttons[0] & (1u << 3)) != 0, "w436: %s -> SBC bi3 (btn=%04X)", nm[i], b[i].buttons[0]);
-        for (late = 0; late < 2; late++) {
-            int bad = w436_chain(&b[i], late, why, sizeof why);
-            CHECK(bad == 0, "w436: %s, %s: Eject nicht genau in Slot 4 (%s)", nm[i],
-                  late ? "Paket spaet (Vorhersage + Rollback)" : "Paket rechtzeitig", why);
-            if (i == 0) printf("  %s, %s: %s\n", nm[i], late ? "spaet" : "rechtzeitig", why);
-        }
     }
 }
 
@@ -5225,7 +5144,7 @@ static int w437_chat_combo(const imap_profile_t *p, int *vk, int *md)
  * Vergleich mit derselben Folge ganz ohne Eingabe. Rueckgabe: 1 = alle Bloecke gleich der Folge ohne Eingabe. */
 static int w437_neutral_run(const imap_profile_t *prof, int block, unsigned *hash)
 {
-    static const cfgvar_t cv = {1, 1, 0, 1, 4, 0, 0};
+    static const cfgvar_t cv = {1, 0, 1, 4, 0, 0};
     static const int keys[] = {'W', 'S', 'A', 'D', VK_SPACE, 'F', 'R', 'E', 'Q', VK_LCONTROL, VK_SHIFT, VK_DELETE,
                                VK_BACK, VK_UP, VK_LEFT, '1', '3', 320, 321, 322, 324, 325};
     imap_state_t sa, sb;
@@ -5348,19 +5267,30 @@ static int w441_tick(imap_autogear_t *ag, const imap_autogear_cfg_t *c, imap_agv
 /* ---- Teil 37: W457 LOC-REPLAY-CTRL - Replay-Aktionen fuer den LoC-Viewer ---- */
 static void run_w457_replay_cases(const imap_profile_t *kb, const imap_profile_t *xbox)
 {
-    static const int dvk[IMAP_LRP_N] = { 'P', 'T', 'G', VK_PRIOR, VK_NEXT, VK_F1 };
+    /* W882: dahinter die Aktionen der freien Replay-Kamera (erste Alternative = Taste, teils + Pad/Mausrad) */
+    static const int dvk[IMAP_LRP_N] = { 'P', 'T', 'G', VK_PRIOR, VK_NEXT, VK_F1,
+                                         VK_F7, 'W', 'S', 'A', 'D', 'E', 'Q', VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, 'R', 'F',
+                                         'Z', 'C', VK_SHIFT, VK_CONTROL, VK_HOME, 'B', 'N', 'M', 'H' };
+    static const int dn[IMAP_LRP_N] = { 1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 3, 1, 1, 2, 2, 2, 2, 2, 2, 2 };
     imap_profile_t p, q;
     imap_snap_t s;
-    cfgvar_t c = { 1, 0, 0, 1, 4, 0, 0 };
+    cfgvar_t c = { 0, 0, 1, 4, 0, 0 };
     int i, lvl[IMAP_LRP_N];
     uint16_t b[3];
-    printf("Teil 37: W457 LoC-Replay-Aktionen\n");
+    printf("Teil 37: W457 LoC-Replay-Aktionen (+ W882 freie Kamera)\n");
     for (i = 0; i < IMAP_LRP_N; i++) {
-        CHECK(kb->lrp_set[i] == 0 && kb->lrp[i].n == 1 && kb->lrp[i].alt[0].a.kind == IMAP_A_KEY &&
-              kb->lrp[i].alt[0].a.code == dvk[i], "lrp %s: kb Standard (code=%d)", imap_lrp_name(i),
+        CHECK(kb->lrp_set[i] == 0 && kb->lrp[i].n == dn[i] && kb->lrp[i].alt[0].a.kind == IMAP_A_KEY &&
+              kb->lrp[i].alt[0].a.code == dvk[i], "lrp %s: kb Standard (n=%d code=%d)", imap_lrp_name(i), kb->lrp[i].n,
               kb->lrp[i].n ? kb->lrp[i].alt[0].a.code : -1);
-        CHECK(xbox->lrp[i].n == 1 && xbox->lrp[i].alt[0].a.code == dvk[i], "lrp %s: xbox Standard", imap_lrp_name(i));
+        CHECK(xbox->lrp[i].n == dn[i] && xbox->lrp[i].alt[0].a.code == dvk[i], "lrp %s: xbox Standard", imap_lrp_name(i));
     }
+    CHECK(strcmp(imap_lrp_name(IMAP_LRP_FREECAM), "replay_freecam") == 0 && IMAP_LRP_RCAM0 == IMAP_LRP_HELP + 1 &&
+          strcmp(imap_lrp_name(IMAP_LRP_N - 1), "rcam_clean") == 0, "lrp: W882 Namen der freien Kamera");
+    CHECK(kb->lrp[IMAP_LRP_CAM_ZOOM_IN].alt[1].a.kind == IMAP_A_MOUSEBTN && kb->lrp[IMAP_LRP_CAM_ZOOM_IN].alt[1].a.code == 5 &&
+          kb->lrp[IMAP_LRP_CAM_ZOOM_IN].alt[2].a.kind == IMAP_A_PADBTN && kb->lrp[IMAP_LRP_CAM_ZOOM_IN].alt[2].a.code == IMAP_PAD_RB,
+          "lrp: W882 Zoom = Taste, Mausrad hoch, Pad RB");
+    CHECK(kb->lrp[IMAP_LRP_FREECAM].alt[1].a.kind == IMAP_A_PADBTN && kb->lrp[IMAP_LRP_FREECAM].alt[1].a.code == IMAP_PAD_R3,
+          "lrp: W882 freie Kamera auch Pad R3");
     CHECK(imap_lrp_name(-1) == NULL && imap_lrp_name(IMAP_LRP_N) == NULL && strcmp(imap_lrp_name(0), "replay_pause") == 0,
           "lrp: Namen");
     CHECK(imap_profile_parse("replay_pause =\n", "t", &p) == 0 && p.lrp_set[IMAP_LRP_PAUSE] == 1 &&

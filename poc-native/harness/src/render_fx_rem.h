@@ -55,7 +55,6 @@ void fxr_sun_point(const im_vertex_t *v, unsigned n);
 void fxr_sun_end(unsigned index);
 /* TEST(W589) sbfx_ab: Option-Reihe (d3d11_render.c Present-Ende / Partnerbilder, render_shade.c Schatten aus) */
 void fxr_sbab_present_end(unsigned n);
-const char *fxr_sbab_name(unsigned n);
 int fxr_sbab_phase(unsigned n); /* TEST(W589): Phase 0..10 der Option-Reihe oder -1 */
 int fxr_ab_noshadow(void);
 

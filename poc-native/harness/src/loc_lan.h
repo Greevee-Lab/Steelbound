@@ -56,3 +56,14 @@ void llan_th_mix(uint8_t th[32], const uint8_t psk[32]);
 int llan_beacon_build(uint8_t *b, int cap, const llan_beacon *in);
 /* Strenge Pruefung: 1 = gueltig (out gefuellt), 0 = ungueltig (out unveraendert bzw. teilweise - nicht verwenden). */
 int llan_beacon_parse(const uint8_t *b, int len, llan_beacon *out);
+
+/* W831: nur Loopback (Bindung 127.0.0.1, kein Broadcast, keine Schnittstellen-Suche)? ntg = Zahl der TEST-Ziele
+ * loc_lan_targets, all_loop = alle Ziele 127/8, test_run = Testlauf (SB_NO_USERCFG), solo = W834 Solo-Session
+ * (loc_solo_start offline, lsolo_session: Launcher "Solo test", allein mit Bots, eigener Zufallsraum - nie fuer
+ * Mitspieler gedacht). Feste Ziele entscheiden allein (nur Loopback -> 1, ein privates Ziel -> 0, bewusster LAN-Test);
+ * ohne Ziele binden Testlauf und Solo nie nach aussen (keine Firewall-Abfrage), das Spieler-LAN bleibt auf allen
+ * Schnittstellen. */
+static __inline int llan_loopback_only(int ntg, int all_loop, int test_run, int solo)
+{
+    return ntg > 0 ? (all_loop != 0) : (test_run != 0 || solo != 0);
+}

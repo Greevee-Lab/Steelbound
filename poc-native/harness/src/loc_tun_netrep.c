@@ -5,7 +5,7 @@
  *
  * Inhalt (steelnet PROTOKOLL.md "W496"): feste Codes und Zahlen - Version, Fassung (community/private), GPU-Hersteller
  * (nur die PCI-ID), Modus (sim/arcade), Netz (syslink/live), Spielerzahl, Dauer, je Mitspieler Ping-Klasse Median/p95
- * und Verlust in %, Rollbacks/s, Desyncs, Neuverbindungen, Trennungsgrund (Client-Sicht), Weg (direkt/Relay), Relayname
+ * und Verlust in %, Neuverbindungen, Lockstep-Zaehler (W577), Trennungsgrund (Client-Sicht), Weg (direkt/Relay), Relayname
  * (der Dienst macht daraus die Region und speichert den Namen nicht), Grund des Endes. Nie: Namen, Adressen, Ports,
  * Konto, Raumcode, Eingaben, Chat.
  *
@@ -49,7 +49,6 @@ typedef struct tnetrep {
     int match, np, up_max, peer_lost, path_mask, relay_i;
     int match_done;            /* Match wegen "allein" beendet: neues erst nach dem Missionsende des Spiels */
     double match_at, alone_at; /* alone_at: seit wann kein Mitspieler mehr verbunden ist (0 = verbunden) */
-    unsigned rb0, ds0;
     unsigned gh0[5], sh0, sho0, shc0; /* W519: Stand der Stillstandszaehler bei Matchbeginn */
     unsigned lgh0[5], lsh0, lsho0, lshc0; /* W519: ... bei Lobbybeginn */
     unsigned gp0[6], gm0[5], lgp0[6], lgm0[5]; /* W707: Luecken nach Phase/Ursache bzw. Mission nach Laenge (Match/Lobby) */
@@ -241,12 +240,6 @@ static void nr_report(loctun *t, const char *kind, const char *end, const char *
             np_out++;
         }
         o += _snprintf_s(b + o, sizeof b - o, _TRUNCATE, "]");
-        if (have && dur_ms > 1000.0) {
-            double rbs = (double)(gi.rb_total - r->rb0) / (dur_ms / 1000.0);
-            unsigned ds = gi.desyncs - r->ds0;
-            o += _snprintf_s(b + o, sizeof b - o, _TRUNCATE, ",\"rbs\":%.1f,\"desync\":%u", rbs > 1000.0 ? 1000.0 : rbs,
-                             ds > 100 ? 100 : ds);
-        }
         if (have) o += nr_stall_fields(b + o, (int)sizeof b - o, &gi, r->gh0, r->sh0, r->sho0, r->shc0, r->gp0, r->gm0); /* W519 */
         { /* W707: Leitung im Match - Aussetzer >= 1 s, laengster (s, aufgerundet), Sekunden schlecht / unruhig */
             unsigned d0 = t->lq_tot_out - r->lq0[0], d2 = t->lq_tot_poor - r->lq0[1], d3 = t->lq_tot_unst - r->lq0[2];
@@ -254,11 +247,7 @@ static void nr_report(loctun *t, const char *kind, const char *end, const char *
             o += _snprintf_s(b + o, sizeof b - o, _TRUNCATE, ",\"lq\":[%u,%u,%u,%u]", d0 > 1000u ? 1000u : d0,
                              mx > 3600u ? 3600u : mx, d2 > 86400u ? 86400u : d2, d3 > 86400u ? 86400u : d3);
         }
-        if (have && gi.nm >= 1 && gi.nm <= 5) { /* W562: Netzmodus der Mission (feste Codes, aeltere Dienste verwerfen ihn) */
-            static const char *const k_nm[6] = {"", "ls_auto", "ls_off", "ls_fb", "rb", "rb_end"};
-            o += _snprintf_s(b + o, sizeof b - o, _TRUNCATE, ",\"nm\":\"%s\"", k_nm[gi.nm]);
-        }
-        if (have && gi.nm >= 1 && gi.nm <= 3) { /* W577: Lockstep - Aufholen (Phasen, s), Pufferwechsel rauf/runter, Beinahe-Rauswuerfe */
+        if (have) { /* W577: Lockstep - Aufholen (Phasen, s), Pufferwechsel rauf/runter, Beinahe-Rauswuerfe (W887: jedes Match) */
             unsigned d[5];
             d[0] = gi.ls_cu_n - r->ls0[0];
             d[1] = ((gi.ls_cu_f - r->ls0[1]) + 10u) / 20u; /* Bilder (50 ms) -> s */
@@ -303,15 +292,19 @@ void nr_on_link_drop(loctun *t, const tlink *L, const char *why)
 /* W522 CRASH-TELEMETRY: Bericht "crash" mit dem Datensatz des abgestuerzten Laufs (sb_crashtel.c, streng gelesen):
  * Version/Fassung/GPU des abgestuerzten Laufs, Klasse, Ausnahmecode, Modul+RVA, Bucket, Phase usw. Ohne Datensatz (nur
  * die Laufmarke) wie bisher nur der Code "crash". */
-static void nr_report_crash(loctun *t, const sbct_rec *cr)
+static void nr_report_crash(loctun *t, const sbct_rec *cr, int nd)
 {
     char b[NR_LINE];
-    /* W757: dieselbe Zeile wie beim Launcher (sb_crashtel.c sbct_report_line); abgeschnitten -> nichts */
-    if (sbct_report_line(b, (int)sizeof b, cr, tl_myver(t), t->c.gpu_vendor, SB_EDITION_COMMUNITY ? 1 : 0, sbct_now()) <= 0)
+    /* W757: dieselbe Zeile wie beim Launcher (sb_crashtel.c sbct_report_line); abgeschnitten -> nichts.
+     * W858: ohne Datensatz der Grund (nd: nur Laufmarke / Datensatz unlesbar) */
+    if (sbct_report_line_nd(b, (int)sizeof b, cr, tl_myver(t), t->c.gpu_vendor, SB_EDITION_COMMUNITY ? 1 : 0, sbct_now(),
+                            cr ? SBCT_ND_NONE : nd) <= 0)
         return;
     nr_push(t, b);
     tl_logf(t, "LOCNETREP: Netzbericht \"crash\" eingereiht (%s, %d in der Warteschlange)",
-            cr && sbct_cls_name(cr->cls) ? sbct_cls_name(cr->cls) : "ohne Datensatz", t->nr->nq);
+            cr && sbct_cls_name(cr->cls) ? sbct_cls_name(cr->cls)
+                                         : (nd == SBCT_ND_BAD ? "Datensatz unlesbar" : "ohne Datensatz, nur Laufmarke"),
+            t->nr->nq);
 }
 
 const char *tl_drop_code(const char *why)
@@ -340,6 +333,10 @@ void nr_start(loctun *t)
         if (qp[0] && DeleteFileA(qp)) tl_logf(t, "LOCNETREP: Zustimmung aus - alte Warteschlange geloescht");
         if (mp[0]) DeleteFileA(mp);
         if (cp[0] && DeleteFileW(cp)) tl_logf(t, "LOCNETREP: Zustimmung aus - alter Absturz-Datensatz geloescht"); /* W522 */
+        if (cp[0]) { /* W858: auch eine liegengebliebene Zwischendatei des atomaren Schreibens */
+            wchar_t tp[720];
+            if (_snwprintf_s(tp, 720, _TRUNCATE, L"%s.tmp", cp) > 0) DeleteFileW(tp);
+        }
         if (qp[0]) { /* W757: auch die Versand-Ablage des Launchers */
             char sp[300];
             _snprintf_s(sp, sizeof sp, _TRUNCATE, "%s\\" SBCT_SFILE, t->c.netrep_dir);
@@ -362,8 +359,9 @@ void nr_start(loctun *t)
         FILE *f = NULL;
         sbct_rec cr;
         int crs = cp[0] ? sbct_read(cp, &cr) : 0; /* W522: 1 = gueltiger Datensatz, -1 = verworfen, 0 = keiner */
-        if (crs == 1) nr_report_crash(t, &cr);
-        else if (GetFileAttributesA(mp) != INVALID_FILE_ATTRIBUTES) nr_report_crash(t, NULL);
+        if (crs == 1) nr_report_crash(t, &cr, SBCT_ND_NONE);
+        else if (crs < 0) nr_report_crash(t, NULL, SBCT_ND_BAD); /* W858: Datensatz lag, war aber kaputt */
+        else if (GetFileAttributesA(mp) != INVALID_FILE_ATTRIBUTES) nr_report_crash(t, NULL, SBCT_ND_MARK);
         if (crs != 0) DeleteFileW(cp); /* eingereiht (die Warteschlange traegt ihn weiter) bzw. kaputt: weg */
         if (fopen_s(&f, mp, "wb") == 0 && f) {
             fputs("1\n", f);
@@ -418,8 +416,6 @@ static void nr_match_begin(loctun *t, const loctun_game_info *gi, double now)
     int up = 0, n = nr_links(t, &up);
     r->match = 1;
     r->match_at = now;
-    r->rb0 = gi->rb_total;
-    r->ds0 = gi->desyncs;
     memcpy(r->gh0, gi->st_gh, sizeof r->gh0); /* W519 */
     r->sh0 = gi->st_holds;
     r->sho0 = gi->st_ok;
@@ -493,8 +489,7 @@ static void nr_match_end(loctun *t, const loctun_game_info *gi, double now, cons
     tnetrep *r = t->nr;
     const char *end = force_end;
     if (!end) {
-        if (gi && gi->desyncs != r->ds0) end = "desync";
-        else if (r->hint == NR_H_DISC) end = "disconnect";
+        if (r->hint == NR_H_DISC) end = "disconnect";
         /* W521 (#118): Lobby-Ende durch den Host trennt alle - das ist "host_left", kein Netzverlust (vorher gewann
          * peer_lost, weil die getrennten Verbindungen im naechsten Takt als verloren zaehlten) */
         else if (r->hint == NR_H_HOST && r->plh > 0) end = "host_left";
@@ -724,16 +719,13 @@ int loctun_netrep_test(loctun *t, int op, int a, int b, int c, const char *s, ch
     case 1:
         r->test_gi_on = 1;
         r->test_gi.in_mission = a;
-        r->test_gi.rb_total = (unsigned)b;
-        r->test_gi.desyncs = (unsigned)c;
         r->test_gi.npeers = -1;
         break;
     case 8: /* W519: Luecke der Laengenklasse a (0..4) um b erhoehen */
         if (a >= 0 && a < 5) r->test_gi.st_gh[a] += (unsigned)b;
         break;
-    case 23: /* W577: Netzmodus a (1..5), Aufhol-Phasen + b, Bilder im Aufholen + c, Pufferwechsel rauf/runter/Beinahe +1/+0/+0
-              * je Aufruf mit s == "up", "dn" bzw. "near" */
-        r->test_gi.nm = a;
+    case 23: /* W577: Aufhol-Phasen + b, Bilder im Aufholen + c, Pufferwechsel rauf/runter/Beinahe +1/+0/+0 je Aufruf mit
+              * s == "up", "dn" bzw. "near" (a ohne Wirkung; W887: frueher Netzmodus) */
         r->test_gi.ls_cu_n += (unsigned)b;
         r->test_gi.ls_cu_f += (unsigned)c;
         if (s && strcmp(s, "up") == 0) r->test_gi.ls_up++;

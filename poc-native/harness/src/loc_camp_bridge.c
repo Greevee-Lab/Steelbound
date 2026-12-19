@@ -7,7 +7,10 @@
  * Server -> Spiel nur ganze Rahmen [u16 len][u16 cmd][payload] (len <= 0x1400, sonst Trennung), Spiel -> Server
  * unveraendert. Keine Inhalte, Tickets oder Adressen im Log, nur Zustaende und Zahlen. */
 #include "loc_camp_bridge.h"
+#include "loc_campext.h"
 #include "loc_tun.h"
+#include "notify.h"
+#include "sb_lang.h"
 #include "sb_tls.h"
 #include "steelnet_pins.h"
 
@@ -19,7 +22,8 @@
 #include <stdarg.h>
 #include <time.h>
 
-#define CB_MAX_CONN 6
+#define CB_MAX_CONN 6 /* Spielverbindungen + Pruefung */
+#define CB_ALL_CONN (CB_MAX_CONN + LOCCAMP_EXT_SLOTS) /* W824 N4: dahinter je Erweiterungsplatz eine eigene Verbindung */
 #define CB_EXPECT 8
 #define CB_TICKET_WAIT_MS 20000u   /* Spielverbindung wartet hoechstens so lange auf ein Ticket */
 #define CB_CONNECT_MS 10000u       /* TCP + TLS + Vorspann */
@@ -28,10 +32,12 @@
 #define CB_DN_CAP (LOCCAMP_FRAME_MAX + 4 + 16384)
 #define CB_OUT_CAP (2 * (LOCCAMP_FRAME_MAX + 4) + 16384)
 
-enum { CS_FREE = 0, CS_TICKET, CS_CONNECT, CS_TLS, CS_PRE, CS_RELAY };
+enum { CS_FREE = 0, CS_TICKET, CS_CONNECT, CS_TLS, CS_PRE, CS_RELAY, CS_EXT }; /* W824: CS_EXT = Erweiterungskanal */
 
 typedef struct cconn {
     int st, probe, retried;
+    int ext;    /* W824: Erweiterungsauftrag (Platz ext - 1), keine Spielseite */
+    unsigned ext_gen; /* W824: Auftragsnummer (ein verworfener Auftrag schreibt nie in einen neuen) */
     SOCKET g;   /* Spielseite (angenommener Loopback-Socket), INVALID bei Pruefung */
     SOCKET s;   /* Zugang */
     sbtls *tls;
@@ -45,6 +51,7 @@ typedef struct cconn {
     int g_closed; /* Spiel hat geschlossen */
     int s_closed; /* Zugang hat geschlossen: Rest zustellen, dann Spielseite schliessen */
     long up, down;
+    loccamp_watch watch; /* W845: VtAdd/VtCapture mitlesen (Kaufablehnung, Beute) */
 } cconn;
 
 static struct {
@@ -64,10 +71,15 @@ static struct {
     int probe_logged;
     uint16_t expect[CB_EXPECT]; /* lokale Ports (Netz-Reihenfolge) umgelenkter Spiel-Sockets */
     DWORD expect_at[CB_EXPECT];
-    cconn *cn[CB_MAX_CONN];
+    cconn *cn[CB_ALL_CONN]; /* [0, CB_MAX_CONN): Spiel + Pruefung; [CB_MAX_CONN + k]: Erweiterungsplatz k (W824 N4) */
     volatile LONG n_conn, n_ok, n_refused, n_failed;
     loccamp_log_fn log;
 } B;
+
+/* W824 KAMP-K04: Erweiterungsauftraege (eigene Verbindung, Vorspann-Flag 0x01). Ein Platz je Nutzer (LOCCAMP_EXT_*),
+ * Zustand lce_job (loc_campext.c, unter B.cs); Verbindung nur im Bruecken-Thread, Platz k immer B.cn[CB_MAX_CONN + k]. */
+typedef lce_job cext;
+static cext X[LOCCAMP_EXT_SLOTS];
 
 static void cb_logf(const char *fmt, ...)
 {
@@ -78,6 +90,18 @@ static void cb_logf(const char *fmt, ...)
     _vsnprintf_s(b, sizeof b, _TRUNCATE, fmt, ap);
     va_end(ap);
     B.log(b);
+}
+
+/* W845 KAMP-K34: Hinweis ueber notify (W787). Grund je Klasse der fehlenden VTs; einen echten Grund schickt der Server
+ * nicht (Status 2). Log nur Art und Zahlen. */
+static void cb_note(const loccamp_note *nt)
+{
+    wchar_t fmt[160], t1[200], t2[400];
+    if (sb_lang_w(nt->title_key, fmt, 160) != 0 || sb_lang_w(nt->text_key, t2, 400) != 0) return;
+    _snwprintf_s(t1, 200, _TRUNCATE, fmt, nt->asked - nt->got, nt->asked);
+    notify_post(NF_WARN, nt->kind == LOCCAMP_NOTE_CAPTURE ? "camp.capture" : "camp.buy", t1, t2, 12000u, 0);
+    cb_logf("LOCCAMP: %s nicht vollstaendig (%d von %d erhalten, %s)",
+            nt->kind == LOCCAMP_NOTE_CAPTURE ? "Beute" : "Kauf", nt->got, nt->asked, nt->text_key);
 }
 
 static void cb_set_state(int st, const char *why)
@@ -133,6 +157,11 @@ static void cb_close(cconn *c, const char *why, int failed)
     }
     c->g = INVALID_SOCKET;
     if (failed) InterlockedIncrement(&B.n_failed);
+    if (c->ext) { /* W824: Auftrag ohne Antwort beendet -> fehlgeschlagen (fertig/alter Server: schon gesetzt) */
+        EnterCriticalSection(&B.cs);
+        lce_job_finish(&X[c->ext - 1], c->ext_gen, LCX_FAIL, NULL, 0);
+        LeaveCriticalSection(&B.cs);
+    }
     if (c->probe && B.state == LOCCAMP_ST_PENDING) cb_set_state(LOCCAMP_ST_DOWN, why ? why : "Pruefung abgebrochen");
     if (why && (failed || c->probe))
         cb_logf("LOCCAMP: %s beendet (%s, %ld B hin, %ld B zurueck, %lu ms)", c->probe ? "Pruefung" : "Verbindung",
@@ -152,6 +181,7 @@ static cconn *cb_new(SOCKET g, int probe)
             c->g = g;
             c->s = INVALID_SOCKET;
             c->probe = probe;
+            loccamp_watch_init(&c->watch);
             c->st = CS_TICKET;
             c->t0 = c->t_st = c->t_act = GetTickCount();
             return c;
@@ -198,8 +228,24 @@ static void cb_send_pre(cconn *c)
     uint8_t tk[LOCCAMP_TICKET_MAX], pre[LOCCAMP_PRE_MAX];
     long long exp = 0;
     int n = loctun_camp_ticket(B.tun, tk, sizeof tk, &exp, NULL, 0), pl;
-    pl = n > 0 ? loccamp_preamble(tk, n, pre, sizeof pre) : -1;
+    pl = n > 0 ? (c->ext ? lce_prelude(tk, n, pre, sizeof pre) : loccamp_preamble(tk, n, pre, sizeof pre)) : -1;
     SecureZeroMemory(tk, sizeof tk);
+    if (pl > 0 && c->ext) { /* W824: Anfrage gleich hinter dem Vorspann (der Zugang liest erst nach Status 0 weiter) */
+        cext *x = &X[c->ext - 1];
+        int ok;
+        EnterCriticalSection(&B.cs);
+        ok = lce_job_live(x, c->ext_gen) && sbtls_write(c->tls, pre, pl) == SBTLS_OK &&
+             sbtls_write(c->tls, x->req, x->len) == SBTLS_OK;
+        LeaveCriticalSection(&B.cs);
+        SecureZeroMemory(pre, sizeof pre);
+        if (!ok) {
+            cb_close(c, "tls-senden", 1);
+            return;
+        }
+        c->replen = 0;
+        cb_goto(c, CS_PRE);
+        return;
+    }
     if (pl <= 0 || sbtls_write(c->tls, pre, pl) != SBTLS_OK) {
         SecureZeroMemory(pre, sizeof pre);
         cb_close(c, n > 0 ? "tls-senden" : "Ticket abgelaufen", 1);
@@ -221,7 +267,7 @@ static void cb_on_reply(cconn *c)
             cb_close(c, NULL, 0);
             return;
         }
-        cb_goto(c, CS_RELAY);
+        cb_goto(c, c->ext ? CS_EXT : CS_RELAY);
         return;
     }
     if (st == LOCCAMP_GW_REFUSED) {
@@ -249,6 +295,13 @@ static void cb_on_reply(cconn *c)
             return;
         }
         cb_close(c, "Zugang beschaeftigt", 1);
+        return;
+    }
+    if (c->ext && st == LOCCAMP_GW_UNSUPPORTED) { /* W824: Server ohne Erweiterungskanal (alt bzw. abgeschaltet) */
+        EnterCriticalSection(&B.cs);
+        lce_job_finish(&X[c->ext - 1], c->ext_gen, LCX_OLD, NULL, 0);
+        LeaveCriticalSection(&B.cs);
+        cb_close(c, NULL, 0);
         return;
     }
     if (c->probe) cb_set_state(LOCCAMP_ST_DOWN, st == LOCCAMP_GW_UNSUPPORTED ? "Version vom Zugang nicht unterstuetzt"
@@ -288,7 +341,31 @@ static int cb_pump_down(cconn *c)
             c->dnlen -= take;
             if (c->replen < LOCCAMP_GW_REPLY) continue;
             cb_on_reply(c);
-            if (c->st != CS_RELAY) return c->st == CS_FREE ? -1 : 0;
+            if (c->st != CS_RELAY && c->st != CS_EXT) return c->st == CS_FREE ? -1 : 0;
+        }
+        if (c->st == CS_EXT) { /* W824: ganze SBXF-Rahmen im Puffer je Lesen neu zaehlen (N3); genug bzw. Fehlerrahmen -> fertig */
+            int used = 0, want, d;
+            EnterCriticalSection(&B.cs);
+            want = lce_job_live(&X[c->ext - 1], c->ext_gen) ? X[c->ext - 1].want : 0;
+            LeaveCriticalSection(&B.cs);
+            if (!want) { /* Auftrag verworfen: Verbindung sofort frei */
+                cb_close(c, NULL, 0);
+                return -1;
+            }
+            d = lce_ext_frames(c->dn, c->dnlen, want, &used);
+            if (d < 0 || (d == 0 && c->dnlen >= 2 * LCE_FRAME_MAX)) {
+                cb_close(c, "Erweiterung: Rahmen ungueltig", 1);
+                return -1;
+            }
+            if (d > 0) {
+                EnterCriticalSection(&B.cs);
+                lce_job_finish(&X[c->ext - 1], c->ext_gen, LCX_DONE, c->dn, used);
+                LeaveCriticalSection(&B.cs);
+                c->down += used;
+                cb_close(c, NULL, 0);
+                return -1;
+            }
+            continue;
         }
         while (c->st == CS_RELAY && c->dnlen > 0) {
             int f = loccamp_frame(c->dn, c->dnlen);
@@ -300,6 +377,19 @@ static int cb_pump_down(cconn *c)
             {   /* W790: eigene Seite aus GetUserInfo (0x2021) an den Transport (camp_presence), Rahmen unveraendert */
                 int sd = loccamp_user_side(c->dn, f);
                 if (sd != LOCCAMP_SIDE_SKIP) loctun_camp_side(B.tun, sd);
+                if (sd >= 0) { /* W924 I3: Item-Bestand des Piloten, wie ihn der Server liefert (nur lesen) */
+                    uint8_t st[LOCCAMP_N_ITEMS];
+                    int k = loccamp_user_items(c->dn, f, st), i, m = 0;
+                    char b[200];
+                    b[0] = 0;
+                    for (i = 0; k > 0 && i < LOCCAMP_N_ITEMS; i++)
+                        if (st[i] && m + 12 < (int)sizeof b) m += _snprintf_s(b + m, sizeof b - (size_t)m, _TRUNCATE, " %d=%u", i, st[i]);
+                    if (k >= 0) cb_logf("LOCITEM: Pilot vom Kampagnenserver (0x2021): %s%s", k ? "Items" : "keine Items", b);
+                }
+            }
+            {   /* W845: VtAdd-Status 2 / kuerzere VtCapture-Antwort -> Hinweis (Rahmen unveraendert) */
+                loccamp_note nt;
+                if (loccamp_watch_down(&c->watch, c->dn, f, &nt)) cb_note(&nt);
             }
             if (c->outoff > 0 && c->outlen + f > (int)sizeof c->out) {
                 memmove(c->out, c->out + c->outoff, (size_t)(c->outlen - c->outoff));
@@ -342,6 +432,7 @@ static void cb_game_in(cconn *c)
             if (WSAGetLastError() != WSAEWOULDBLOCK) c->g_closed = 1;
             break;
         }
+        loccamp_watch_up(&c->watch, (const uint8_t *)b, r); /* W845: nur mitlesen */
         if (sbtls_write(c->tls, b, r) != SBTLS_OK) {
             c->g_closed = 1;
             break;
@@ -392,7 +483,7 @@ static void cb_step(cconn *c)
             return;
         }
     }
-    if (c->st == CS_PRE || c->st == CS_RELAY) {
+    if (c->st == CS_PRE || c->st == CS_RELAY || c->st == CS_EXT) {
         if (sbtls_flush(c->tls) == SBTLS_FAIL) {
             cb_close(c, "tls-senden", 1);
             return;
@@ -415,6 +506,8 @@ static void cb_step(cconn *c)
             return;
         }
         if (cb_elapsed(c->t_act) > (LONG)CB_IDLE_MS) cb_close(c, "Leerlauf", 1);
+    } else if (c->st == CS_EXT && c->s_closed) {
+        cb_close(c, "Erweiterung: Zugang schliesst vor der Antwort", 1);
     } else if (c->st == CS_PRE && c->s_closed) {
         if (c->probe) cb_set_state(LOCCAMP_ST_DOWN, "Zugang schliesst vor Antwort");
         cb_close(c, "Zugang schliesst vor Antwort", 1);
@@ -480,6 +573,35 @@ static void cb_probe_tick(void)
     if (!cb_new(INVALID_SOCKET, 1)) B.probe_at = now;
 }
 
+/* W824: Erweiterungsauftraege (Bruecken-Thread). Platz k hat genau eine eigene Verbindung B.cn[CB_MAX_CONN + k] (N4:
+ * nie aus dem Bestand der Spielverbindungen). Verworfene Auftraege (lce_job_live 0) schliessen sofort, dann startet ein
+ * wartender neuer Auftrag. */
+static void cb_ext_tick(void)
+{
+    int k;
+    for (k = 0; k < LOCCAMP_EXT_SLOTS; k++) {
+        cconn *c = B.cn[CB_MAX_CONN + k];
+        int live, go;
+        unsigned gen = 0;
+        EnterCriticalSection(&B.cs);
+        live = c->st != CS_FREE && lce_job_live(&X[k], c->ext_gen);
+        LeaveCriticalSection(&B.cs);
+        if (c->st != CS_FREE && !live) cb_close(c, NULL, 0); /* Auftrag verworfen bzw. schon beantwortet */
+        if (c->st != CS_FREE) continue;
+        EnterCriticalSection(&B.cs);
+        go = lce_job_start(&X[k], &gen);
+        LeaveCriticalSection(&B.cs);
+        if (!go) continue;
+        SecureZeroMemory(c, sizeof *c);
+        c->g = INVALID_SOCKET;
+        c->s = INVALID_SOCKET;
+        c->st = CS_TICKET;
+        c->t0 = c->t_st = c->t_act = GetTickCount();
+        c->ext = k + 1;
+        c->ext_gen = gen;
+    }
+}
+
 static DWORD WINAPI cb_thread(LPVOID arg)
 {
     (void)arg;
@@ -491,7 +613,7 @@ static DWORD WINAPI cb_thread(LPVOID arg)
         FD_ZERO(&wr);
         FD_SET(B.ls, &rd);
         nfd++;
-        for (i = 0; i < CB_MAX_CONN; i++) {
+        for (i = 0; i < CB_ALL_CONN; i++) {
             cconn *c = B.cn[i];
             if (c->st == CS_FREE) continue;
             if (c->s != INVALID_SOCKET && nfd < FD_SETSIZE - 2) {
@@ -506,7 +628,7 @@ static DWORD WINAPI cb_thread(LPVOID arg)
         }
         select(0, &rd, &wr, NULL, &tv);
         if (FD_ISSET(B.ls, &rd)) cb_accept();
-        for (i = 0; i < CB_MAX_CONN; i++) {
+        for (i = 0; i < CB_ALL_CONN; i++) {
             cconn *c = B.cn[i];
             if (c->st == CS_CONNECT && c->s != INVALID_SOCKET) {
                 fd_set ex;
@@ -529,6 +651,7 @@ static DWORD WINAPI cb_thread(LPVOID arg)
             cb_step(c);
         }
         cb_probe_tick();
+        cb_ext_tick();
     }
     return 0;
 }
@@ -549,7 +672,7 @@ int loccamp_bridge_start(struct loctun *t, const loccamp_cfg *c, loccamp_log_fn 
     B.c = *c;
     if (!B.c.host[0]) strcpy_s(B.c.host, sizeof B.c.host, SB_STEELNET_HOST);
     if (!B.c.port) loccamp_campaign_id(B.c.campaign, &B.c.port);
-    for (i = 0; i < CB_MAX_CONN; i++) {
+    for (i = 0; i < CB_ALL_CONN; i++) {
         B.cn[i] = (cconn *)calloc(1, sizeof(cconn));
         if (!B.cn[i]) return 0;
         B.cn[i]->g = B.cn[i]->s = INVALID_SOCKET;
@@ -595,7 +718,7 @@ void loccamp_bridge_stop(void)
     WaitForSingleObject(B.th, 2000);
     CloseHandle(B.th);
     B.th = NULL;
-    for (i = 0; i < CB_MAX_CONN; i++) {
+    for (i = 0; i < CB_ALL_CONN; i++) {
         if (B.cn[i]) {
             if (B.cn[i]->st != CS_FREE) cb_close(B.cn[i], NULL, 0);
             free(B.cn[i]);
@@ -649,10 +772,33 @@ int loccamp_bridge_redirect(SOCKET s, struct sockaddr_in *dst)
     return 1;
 }
 
-void loccamp_bridge_counts(long *conns, long *ok, long *refused, long *failed)
+/* ---------- W824 KAMP-K04: Erweiterungskanal ---------- */
+int loccamp_ext_submit(int slot, const uint8_t *frames, int n, int want)
 {
-    if (conns) *conns = B.n_conn;
-    if (ok) *ok = B.n_ok;
-    if (refused) *refused = B.n_refused;
-    if (failed) *failed = B.n_failed;
+    int ok;
+    if (slot < 0 || slot >= LOCCAMP_EXT_SLOTS) return 0;
+    if (!B.running || B.state != LOCCAMP_ST_READY) return 0;
+    EnterCriticalSection(&B.cs);
+    ok = lce_job_submit(&X[slot], frames, n, want);
+    LeaveCriticalSection(&B.cs);
+    return ok;
+}
+
+int loccamp_ext_poll(int slot, uint8_t *out, int cap, int *len)
+{
+    int st;
+    if (len) *len = 0;
+    if (slot < 0 || slot >= LOCCAMP_EXT_SLOTS || !B.cs_init) return LCX_IDLE;
+    EnterCriticalSection(&B.cs);
+    st = lce_job_poll(&X[slot], out, cap, len);
+    LeaveCriticalSection(&B.cs);
+    return st;
+}
+
+void loccamp_ext_cancel(int slot)
+{
+    if (slot < 0 || slot >= LOCCAMP_EXT_SLOTS || !B.cs_init) return;
+    EnterCriticalSection(&B.cs);
+    lce_job_cancel(&X[slot]); /* Platz sofort frei; die Verbindung schliesst cb_ext_tick (W824 N4) */
+    LeaveCriticalSection(&B.cs);
 }

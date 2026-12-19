@@ -14,6 +14,7 @@
 #include "loc_netwarn.h" /* W726 */
 #include "loc_hostmig.h" /* W520 */
 #include "loc_replayctl.h" /* W457 */
+#include "sb_rcam.h"       /* W882 */
 #include "loc_lobbywidget.h" /* W460 */
 #include "loc_solo.h" /* W555 */
 #include "render_qa.h" /* W358: g_rq_active */
@@ -80,7 +81,7 @@ void loc_render_frame(unsigned f)
                 }
             }
         } __except (EXCEPTION_EXECUTE_HANDLER) { b = 0; }
-        HLOG_I("LOCVIS f=%u karte=%s zellen0=%u zellen1=%u vismap=%d", f, b ? "ja" : "nein", n0, n1, g_cfg.loc_vismap);
+        HLOG_I("LOCVIS f=%u karte=%s zellen0=%u zellen1=%u", f, b ? "ja" : "nein", n0, n1);
         { /* W311 DIAG: Schalter des Bildaufbaus FUN_00029320 (Cockpit/HUD-Zweig) und Objektliste */
             static const unsigned k_g[] = { 0x306A84u, 0x307264u, 0x3069E0u, 0x306738u, 0x306758u, 0x30698Cu,
                                             0x306BA8u, 0x2FF4C4u, 0x3067FCu, 0x306B54u };
@@ -108,6 +109,7 @@ void loc_render_frame(unsigned f)
         loc_lobbylist_frame(f); /* W443 LOC-LOBBY-LIST: Modus/Ping je Zeile der Suchliste */
         loc_netpanel_frame(f); /* W447 LOC-NET-AUTO: Netz-Panel in der Lobby */
         loc_netwarn_frame(f); /* W726 NET-INDICATOR: Netz-Hinweis (wer stoert und warum), Lobby und Match */
+        sb_rcam_frame(f); /* W882 REPLAY-KAMERA: freie Kamera (Viewer-Kamera halten, TEST-Folge) */
         loc_rpc_frame(f); /* W457 LOC-REPLAY-CTRL: Replay-Viewer (Zustand, Bedienhilfe) */
         loc_lobbywidget_frame(f); /* W460 LOC-LOBBY-WIDGET: offene Lobbys im Hauptmenue/MatchMaking */
     }
@@ -329,7 +331,7 @@ void loc_render_on_present_params(unsigned pp)
 
 int loc_render_is_bbtex(unsigned xptr)
 {
-    return g_sba_loc && g_cfg.loc_bbtex && xptr && xptr == (unsigned)(uintptr_t)g_fake_surface;
+    return g_sba_loc && xptr && xptr == (unsigned)(uintptr_t)g_fake_surface;
 }
 
 int loc_render_bb_lookup(unsigned xptr, ID3D11ShaderResourceView **srv, unsigned *w, unsigned *h)
@@ -347,7 +349,7 @@ int loc_render_bb_lookup(unsigned xptr, ID3D11ShaderResourceView **srv, unsigned
  * (Data 0x06551000) als Renderziel, D3D-Clear, dann TextOut per CPU (Lock 0x18B940, Bits =
  * 0xF0000000|phys). Unser Clear traf nur die GPU-Kopie -> alte Glyphen blieben im Speicher und
  * ueberlagerten sich (Hilfezeile, A10). Wie SB W97 (DLGTEXT2), aber nach Datenadresse, weil LoC
- * jedes Bild ein neues Surface-Objekt anlegt. Nur LoC-Profil (loc_text_clear, Standard 1).
+ * jedes Bild ein neues Surface-Objekt anlegt. Nur LoC-Profil.
  * ------------------------------------------------------------------------- */
 #define LOC_TXT_MAX 4
 static struct { unsigned data, bits, pitch, w, h; } s_txt[LOC_TXT_MAX];
@@ -405,7 +407,7 @@ void loc_render_rhw_range(unsigned xptr, float *xmax, float *ymax)
 void loc_render_on_clear(unsigned surf, unsigned flags, unsigned color)
 {
     unsigned data = 0, parent = 0, k, y, x;
-    if (!g_sba_loc || !g_cfg.loc_text_clear || !surf || !(flags & 0xF0u) || !s_ntxt) { return; }
+    if (!g_sba_loc || !surf || !(flags & 0xF0u) || !s_ntxt) { return; }
     __try {
         data = *(const unsigned *)(uintptr_t)(surf + 4u);
         parent = *(const unsigned *)(uintptr_t)(surf + 20u);
@@ -454,7 +456,7 @@ void loc_render_dump_ps(unsigned handle, const unsigned *d, unsigned nd, const c
 int loc_render_vismap(unsigned surf, unsigned *host, unsigned *pitch)
 {
     unsigned s = 0, p = 0, b = 0;
-    if (!g_sba_loc || !g_cfg.loc_vismap || !surf) { return 0; }
+    if (!g_sba_loc || !surf) { return 0; }
     __try {
         s = *(volatile const unsigned *)(uintptr_t)0x2FF340u;
         p = *(volatile const unsigned *)(uintptr_t)0x300D6Cu;
@@ -504,7 +506,7 @@ int loc_render_insignia_rt(unsigned surf)
  * Der Refresh-Hash des Textur-Caches prueft nur die ersten und letzten 4 KB (W168 tex_hash_fast) - bei
  * 64x64 die Zeilen 0-15 und 48-63. Striche in den Zeilen 16-47 erschienen daher nie (der Cursor sass etwa
  * bei Y:38 im Testerbild). Je Bild als geaendert markieren: der naechste Get vergleicht den vollen Inhalt
- * (W377 loc_text_cache) bzw. laedt neu. Nur solange der Editor existiert (nur LoC-Profil). */
+ * (W377 Textebenen-Cache) bzw. laedt neu. Nur solange der Editor existiert (nur LoC-Profil). */
 static void loc_render_insignia_frame(void)
 {
     unsigned o = 0, x[109], n = 0, k;

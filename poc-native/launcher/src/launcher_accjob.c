@@ -13,6 +13,7 @@
 #include "launcher_acchelp.h"
 #include "launcher_account.h"
 #include "launcher_camp.h"
+#include "launcher_camppilot.h" /* W839 */
 
 static void fail(char *err, size_t ecap, const char *code)
 {
@@ -121,6 +122,42 @@ static int job_run(const lach_shm_t *q, lach_res_t *res, char *err, size_t ecap,
     if (strcmp(q->op, "lobbies") == 0) {
         rc = lacc_lobbies(st.have ? &st : NULL, &res->lob);
         if (rc != 0) strcpy_s(err, ecap, res->lob.error[0] ? res->lob.error : "bad");
+        SecureZeroMemory(&st, sizeof st);
+        return rc;
+    }
+    if (strcmp(q->op, "camp-pilot") == 0) { /* W839: eigene Kampagnendaten (angemeldet) */
+        rc = lacc_camp_pilot(st.have ? &st : NULL, &res->camp);
+        if (rc != 0) strcpy_s(err, ecap, res->camp.error[0] ? res->camp.error : "bad");
+        SecureZeroMemory(&st, sizeof st);
+        return rc;
+    }
+    if (strcmp(q->op, "camp-carry") == 0) { /* W839: Uebertrag waehlen; k = Round, b = "t:s,...", c = "none" */
+        int type[LCP_MAX_PICKS];
+        uint32_t serial[LCP_MAX_PICKS];
+        int n = lcp_picks_parse(q->b, type, serial, LCP_MAX_PICKS);
+        if (n < 0 || (n == 0 && strcmp(q->c, "none") != 0) || (n > 0 && q->c[0])) {
+            strcpy_s(res->camp.error, sizeof res->camp.error, "bad");
+            fail(err, ecap, "bad");
+            rc = 1;
+        } else {
+            rc = lacc_camp_carry(st.have ? &st : NULL, q->k, type, serial, n, n == 0, &res->camp);
+            if (rc != 0) strcpy_s(err, ecap, res->camp.error[0] ? res->camp.error : "bad");
+        }
+        SecureZeroMemory(&st, sizeof st);
+        return rc;
+    }
+    if (strncmp(q->op, "camp-trade", 10) == 0) { /* W850: Handel; offer: a = "t:s", k = Wunsch-Typ; withdraw: a =
+                                                   * Kennzeichen; accept: a = Kennzeichen, k = eigene Seriennummer */
+        const char *w = q->op + 10;
+        if (!w[0]) rc = lacc_camp_trade(st.have ? &st : NULL, &res->trade);
+        else if (strcmp(w, "-offer") == 0) rc = lacc_camp_trade_write(st.have ? &st : NULL, 'o', q->a, q->k, &res->trade);
+        else if (strcmp(w, "-withdraw") == 0) rc = lacc_camp_trade_write(st.have ? &st : NULL, 'w', q->a, 0, &res->trade);
+        else if (strcmp(w, "-accept") == 0) rc = lacc_camp_trade_write(st.have ? &st : NULL, 'a', q->a, q->k, &res->trade);
+        else {
+            strcpy_s(res->trade.error, sizeof res->trade.error, "bad");
+            rc = 1;
+        }
+        if (rc != 0) strcpy_s(err, ecap, res->trade.error[0] ? res->trade.error : "bad");
         SecureZeroMemory(&st, sizeof st);
         return rc;
     }

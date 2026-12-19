@@ -9,6 +9,7 @@
 #include <string.h>
 #include "launcher_gbanana.h"
 #include "launcher_u8.h"
+#include "launcher_modlib.h" /* W894: Download -> Library (50q) */
 #include "sb_pack.h"
 
 int packs_fixture_green(const char *dir, const char *id, const char *hash, const char *game_json);
@@ -138,9 +139,10 @@ static const char kListJson[] =
     "\"_sBaseUrl\":\"https://images.gamebanana.com/img/ss/mods\",\"_sFile\":\"aa.jpg\",\"_sFile220\":\"220-90_aa.jpg\","
     "\"_sFile100\":\"100-90_aa.jpg\"}]},\"_aSubmitter\":{\"_idRow\":1,\"_sName\":\"Uploader A\"},"
     "\"_aRootCategory\":{\"_sName\":\"Texture Packs\",\"_sProfileUrl\":\"https://gamebanana.com/mods/cats/777\"},"
-    "\"_sVersion\":\"1.2\",\"_aTags\":[]},"
+    "\"_sVersion\":\"1.2\",\"_aTags\":[],\"_nLikeCount\":7,\"_nViewCount\":120},"
     "{\"_idRow\":9002,\"_sModelName\":\"Tool\",\"_sName\":\"Some Tool\",\"_aSubmitter\":{\"_sName\":\"B\"}},"
-    "{\"_idRow\":9003,\"_sModelName\":\"Mod\",\"_sName\":\"Other Cat\",\"_aSubmitter\":{\"_sName\":\"C\"},"
+    "{\"_idRow\":9003,\"_sModelName\":\"Mod\",\"_sName\":\"Other Cat\",\"_aSubmitter\":{\"_sName\":\"C\"},\"_nLikeCount\":-4,"
+    "\"_nViewCount\":99999999999,"
     "\"_aRootCategory\":{\"_sName\":\"Other\",\"_sProfileUrl\":\"https://gamebanana.com/mods/cats/778\"},"
     "\"_aPreviewMedia\":{\"_aImages\":[{\"_sBaseUrl\":\"https://evil.example/img\",\"_sFile220\":\"x.jpg\"}]}}"
     "]}";
@@ -148,6 +150,7 @@ static const char kListJson[] =
 /* ProfilePage: zwei installierbare Dateien (neueste = 7002), eine .rar, eine ungescannte */
 static const char kProfileJson[] =
     "{\"_idRow\":9001,\"_nStatus\":\"0\",\"_bIsPrivate\":false,\"_tsDateModified\":1730100000,\"_tsDateAdded\":1730000000,"
+    "\"_nDownloadCount\":1234,\"_nLikeCount\":5,"
     "\"_sProfileUrl\":\"https://gamebanana.com/mods/9001\",\"_sName\":\"Desert Camo Pack\",\"_sVersion\":\"1.2\","
     "\"_sText\":\"Line one<br>Line &amp; two<br><br><b>Bold</b>&nbsp;text<ul><li>first</li><li>second</li></ul>"
     "<script>alert(1)</script>end\","
@@ -574,6 +577,9 @@ static void t_list(int *pass, int *fail)
         if (strcmp(l.mods[0].thumb, "https://images.gamebanana.com/img/ss/mods/220-90_aa.jpg") != 0)
             WHY("Vorschaubild %s", l.mods[0].thumb);
         if (l.mods[1].thumb[0]) WHY("Vorschaubild fremder Host uebernommen");
+        /* W894 N2: Likes/Aufrufe aus dem Katalog, unsinnige Werte (negativ, zu gross) = 0, fehlend = 0 */
+        if (l.mods[0].likes != 7 || l.mods[0].views != 120 || l.mods[1].likes || l.mods[1].views)
+            WHY("Zaehler %d/%d, %d/%d", l.mods[0].likes, l.mods[0].views, l.mods[1].likes, l.mods[1].views);
     }
     rc = lgb_parse_list(kListJson, strlen(kListJson), 777, &l);
     if (rc != LGB_OK || l.n != 1 || l.mods[0].id != 9001) WHY("Kategorie-Filter: n=%d", l.n);
@@ -588,7 +594,9 @@ static void t_list(int *pass, int *fail)
     if (rc != LGB_OK || l.n != 2) WHY("lgb_list: rc=%s n=%d url=%s", lgb_err_code(rc), l.n, g_mk.log[0]);
     if (strcmp(lgb_sort_api(LGB_SORT_DOWNLOADS), "Generic_MostDownloaded") != 0 ||
         strcmp(lgb_sort_api(LGB_SORT_NAME), "Generic_Alphabetically") != 0 ||
-        strcmp(lgb_sort_api(LGB_SORT_NEW), "Generic_Newest") != 0) WHY("Sortierschluessel");
+        strcmp(lgb_sort_api(LGB_SORT_NEW), "Generic_Newest") != 0 ||
+        strcmp(lgb_sort_api(LGB_SORT_LIKES), "Generic_MostLiked") != 0 || /* W894 N2 */
+        strcmp(lgb_sort_api(LGB_SORT_UPDATED), "Generic_LatestModified") != 0) WHY("Sortierschluessel");
     lgb_client_free(&c);
     G_RES("50d gbanana-list", why);
 }
@@ -604,6 +612,7 @@ static void t_detail(int *pass, int *fail)
         if (d.files[2].state != LGB_FS_SUFFIX) WHY(".rar nicht grau (state %d)", d.files[2].state);
         if (d.files[3].state != LGB_FS_SCAN) WHY("ungescannte Datei angeboten");
         if (lgb_installable_count(&d) != 2) WHY("installierbar %d statt 2", lgb_installable_count(&d));
+        if (d.downloads != 1234 || d.likes != 5) WHY("Zaehler Profilseite %d/%d", d.downloads, d.likes); /* W894 N2 */
         k = lgb_newest_file(&d);
         if (k != 1) WHY("Vorauswahl %d statt 1 (neueste installierbare)", k);
         if (strcmp(d.files[0].version, "1.1.0") != 0 || strcmp(d.files[1].version, "1.2.0") != 0)
@@ -667,12 +676,15 @@ static void t_game(int *pass, int *fail)
     lgb_resolve_game(&c, 0, 0, cache, now + 26 * 3600, &g);
     if (g.state != LGB_GS_FOUND || g.id != 44001 || !g.cached || mk_hits(URL_SEARCH_SB) != 1)
         WHY("gefunden 2. Oeffnen: cached=%d anfragen=%d", g.cached, mk_hits(URL_SEARCH_SB));
-    /* LoC getrennt (eigene Zeile), mehrdeutig */
+    /* W892 Nachtrag 2: LoC eingebaut 26692 (die Spielsuche findet die Seite nicht), ohne Anfrage; Konfig schlaegt sie */
     mk_reset();
     mk_add(URL_SEARCH_LOC, 200, kSearchAmbig, 0);
+    c.nreq = 0;
     lgb_resolve_game(&c, 1, 0, cache, now + 26 * 3600, &g);
-    if (g.state != LGB_GS_NONE) WHY("LoC (kein exakter Titel): st=%d", g.state);
-    if (g.id != 0) WHY("LoC mit ID %d", g.id);
+    if (g.state != LGB_GS_FOUND || g.id != LGB_GAME_LOC || !g.builtin || c.nreq != 0)
+        WHY("LoC eingebaut: st=%d id=%d req=%d", g.state, g.id, c.nreq);
+    lgb_resolve_game(&c, 1, 777, cache, now + 26 * 3600, &g);
+    if (g.state != LGB_GS_CFG || g.id != 777 || g.builtin) WHY("LoC Konfig: st=%d id=%d", g.state, g.id);
     lgb_cache_clear();
     lgb_resolve_game(&c, 0, 0, cache, now + 27 * 3600, &g);
     if (g.state != LGB_GS_FOUND || !g.cached) WHY("SB-Zeile nach LoC-Schreiben verloren");
@@ -1034,6 +1046,531 @@ static void t_origin(int *pass, int *fail)
     G_RES("50k gbanana-origin-update", why);
 }
 
+static long long w650_fsize_t(const char *p)
+{
+    FILE *f = NULL;
+    long long n = -1;
+    if (u8_fopen_s(&f, p, "rb") == 0 && f) {
+        _fseeki64(f, 0, SEEK_END);
+        n = _ftelli64(f);
+        fclose(f);
+    }
+    return n;
+}
+
+/* W892 SHARE: Zip mit beliebigen Eintraegen (GUI-Test: Austausch-Downloads). 1 = ok. */
+int lgb_t_zip_files(const char *zpath, const char *const *names, const char *const *data, const size_t *len, int n,
+                    int deflate)
+{
+    zb_t zb;
+    int i;
+    if (!zb_open(&zb, zpath)) {
+        return 0;
+    }
+    for (i = 0; i < n; i++) {
+        zb_add(&zb, names[i], data[i], len[i], deflate ? 1 : 0);
+    }
+    zb_close(&zb);
+    return 1;
+}
+
+/* 50l W892: Austausch-Zip (genau eine Datei, nur README/LICENSE daneben, Grenzen, Zip-Slip) */
+static void t_share(int *pass, int *fail)
+{
+    static const char kTxt[] = "[steelbound_controls]\nformat = 1\n";
+    char why[300] = "", z[1100], work[1000], out[1200], det[600];
+    const char *names[3], *data[3];
+    size_t len[3];
+    lgb_limits_t lim;
+    int rc;
+    static char big[70 * 1024];
+    lgb_limits_default(&lim, 0);
+    _snprintf_s(work, sizeof work, _TRUNCATE, "%s/sharework", g_gt);
+    CreateDirectoryA(work, NULL);
+    _snprintf_s(z, sizeof z, _TRUNCATE, "%s/share.zip", g_gt);
+    names[0] = "Layout/my.sbcontrols", data[0] = kTxt, len[0] = sizeof kTxt - 1;
+    names[1] = "README.txt", data[1] = "readme", len[1] = 6;
+    names[2] = "LICENSE", data[2] = "free", len[2] = 4;
+    { /* a ok: eine Datei + README + LICENSE, fester Zielname */
+        lgb_t_zip_files(z, names, data, len, 3, 1);
+        rc = lgb_prepare_file(z, ".sbcontrols", 64 * 1024, work, &lim, out, sizeof out, det, sizeof det, NULL);
+        if (!why[0] && (rc != LGB_OK || !strstr(out, "/candidate.sbcontrols") || w650_fsize_t(out) != (long long)len[0]))
+            _snprintf_s(why, sizeof why, _TRUNCATE, "ok-Fall rc %d %s", rc, out);
+    }
+    { /* b falsche Art -> keine Datei; c zwei Dateien; d fremde Datei; e zu gross; f Zip-Slip; g kein Zip */
+        static const struct {
+            const char *n1, *n2, *ext;
+            int big, want;
+        } kCase[] = { { "README.md", "notes.txt", ".sbloadout.json", 0, LGB_E_NOPACK },
+                      { "my.sbcontrols", "README.md", ".sbloadout.json", 0, LGB_E_DENY },
+                      { "a.sbcontrols", "b.sbcontrols", ".sbcontrols", 0, LGB_E_MULTI },
+                      { "a.sbcontrols", "run.exe", ".sbcontrols", 0, LGB_E_DENY },
+                      { "a.sbcontrols", "pack.sbpack", ".sbcontrols", 0, LGB_E_DENY },
+                      { "a.sbloadout.json", "README.txt", ".sbloadout.json", 1, LGB_E_TOOBIG },
+                      { "../a.sbcontrols", "README.txt", ".sbcontrols", 0, LGB_E_UNSAFE } };
+        int k;
+        for (k = 0; k < (int)(sizeof kCase / sizeof kCase[0]) && !why[0]; k++) {
+            names[0] = kCase[k].n1, names[1] = kCase[k].n2;
+            data[0] = kCase[k].big ? big : kTxt;
+            len[0] = kCase[k].big ? sizeof big : sizeof kTxt - 1;
+            data[1] = kTxt, len[1] = sizeof kTxt - 1;
+            lgb_t_zip_files(z, names, data, len, 2, 0);
+            rc = lgb_prepare_file(z, kCase[k].ext, 64 * 1024, work, &lim, out, sizeof out, det, sizeof det, NULL);
+            if (rc != kCase[k].want || out[0])
+                _snprintf_s(why, sizeof why, _TRUNCATE, "Fall %d (%s): rc %d statt %d", k, kCase[k].n2, rc, kCase[k].want);
+        }
+        if (!why[0]) {
+            FILE *f = NULL;
+            if (u8_fopen_s(&f, z, "wb") == 0 && f) {
+                fputs("Rar!\x1A\x07 not a zip", f);
+                fclose(f);
+            }
+            rc = lgb_prepare_file(z, ".sbcontrols", 64 * 1024, work, &lim, out, sizeof out, det, sizeof det, NULL);
+            if (rc != LGB_E_FORMAT) _snprintf_s(why, sizeof why, _TRUNCATE, "rar rc %d", rc);
+        }
+    }
+    if (!why[0]) {
+        G_OK("50l W892 gbanana-share: zip with exactly one "
+             ".sbcontrols/.sbloadout.json + README/LICENSE -> fixed candidate name; other kind, two files, .exe, "
+             ".sbpack, > 64 KB, zip slip, rar refused");
+    } else {
+        G_FAIL("50l W892 gbanana-share", "%s", why);
+    }
+}
+
+/* 50m W892 Nachtrag 2: Art aus der Kategorie der Mod-Eintraege (Mod/Categories liefert fuer 26692 nur "Other/Misc"),
+ * Katalog in Seiten zu 50, clientseitig geblaettert; Attrappen nach den echten Antworten vom 14.12. */
+#define URL_SCAN(p) "https://gamebanana.com/apiv11/Mod/Index?_nPage=" #p "&_nPerpage=50&_aFilters%5BGeneric_Game%5D=26692" \
+                    "&_sSort=Generic_LatestModified"
+static const char kRealIdx[] = /* gekuerzt aus der echten Antwort (anonym, GET) */
+    "{\"_aMetadata\":{\"_nRecordCount\":2,\"_bIsComplete\":true,\"_nPerpage\":50},\"_aRecords\":["
+    "{\"_idRow\":756932,\"_sModelName\":\"Mod\",\"_sName\":\"Swapped Mouse Buttons (Steelbound control layout)\","
+    "\"_aSubmitter\":{\"_sName\":\"Uploader\"},\"_aRootCategory\":{\"_sName\":\"Controls\",\"_sProfileUrl\":"
+    "\"https:\\/\\/gamebanana.com\\/mods\\/cats\\/52684\",\"_sIconUrl\":\"\"}},"
+    "{\"_idRow\":756928,\"_sModelName\":\"Mod\",\"_sName\":\"LoC High Resolution Pilots\","
+    "\"_aSubmitter\":{\"_sName\":\"Uploader\"},\"_aRootCategory\":{\"_sName\":\"Texture Pack\",\"_sProfileUrl\":"
+    "\"https:\\/\\/gamebanana.com\\/mods\\/cats\\/52683\",\"_sIconUrl\":\"\"}}]}";
+
+/* Seite p (1..) eines synthetischen Katalogs mit ntot Eintraegen: i%3==0 Controls, i%5==0 "VT configurations",
+ * i%7==0 Wurzel "Other/Misc" mit Unterkategorie "Loadouts", sonst "Texture Pack" */
+static size_t t_scan_page(char *out, size_t cap, int p, int ntot, int complete_flag)
+{
+    size_t o = 0;
+    int i, first = (p - 1) * 50, last = first + 50 < ntot ? first + 50 : ntot;
+    o += (size_t)_snprintf_s(out + o, cap - o, _TRUNCATE,
+                             "{\"_aMetadata\":{\"_nRecordCount\":%d,\"_bIsComplete\":%s},\"_aRecords\":[", ntot,
+                             complete_flag && last >= ntot ? "true" : "false");
+    for (i = first; i < last; i++) {
+        const char *root = i % 3 == 0 ? "Controls" : i % 5 == 0 ? "VT configurations" : i % 7 == 0 ? "Other/Misc"
+                                                                                                    : "Texture Pack";
+        o += (size_t)_snprintf_s(out + o, cap - o, _TRUNCATE,
+                                 "%s{\"_idRow\":%d,\"_sModelName\":\"Mod\",\"_sName\":\"m%d\",\"_aRootCategory\":"
+                                 "{\"_sName\":\"%s\",\"_sProfileUrl\":\"https://gamebanana.com/mods/cats/%d\"}%s}",
+                                 i > first ? "," : "", 1000 + i, i, root, 100 + (i % 3 == 0) + 2 * (i % 5 == 0),
+                                 i % 7 == 0 && i % 3 && i % 5 ? ",\"_aCategory\":{\"_sName\":\" loadouts \"}" : "");
+    }
+    o += (size_t)_snprintf_s(out + o, cap - o, _TRUNCATE, "]}");
+    return o;
+}
+
+static void t_kind(int *pass, int *fail)
+{
+    static char pg[9][16000];
+    static lgb_list_t l;
+    char why[300] = "";
+    lgb_client_t c;
+    int k, rc, nc = 0, nl = 0, np = 0, i;
+    static const struct {
+        const char *n;
+        int k;
+    } kNames[] = { { "Controls", LGB_KIND_CONTROLS }, { " controls ", LGB_KIND_CONTROLS }, { "Loadouts", LGB_KIND_LOADOUT },
+                   { "VT Configurations", LGB_KIND_LOADOUT }, { "vt configs", LGB_KIND_LOADOUT },
+                   { "Texture Pack", LGB_KIND_PACK }, { "Other/Misc", LGB_KIND_PACK }, { "Contr\xC3\xB6ls", LGB_KIND_PACK },
+                   { "", LGB_KIND_PACK }, { "Controls2", LGB_KIND_PACK },
+                   /* W897 2c: Farben */
+                   { "Color Pattern", LGB_KIND_COLORS }, { " vt color schemes ", LGB_KIND_COLORS }, { "Color Patterns", LGB_KIND_COLORS },
+                   { "Color", LGB_KIND_PACK } };
+    for (k = 0; k < (int)(sizeof kNames / sizeof kNames[0]); k++)
+        if (lgb_cat_kind(kNames[k].n) != kNames[k].k) WHY("lgb_cat_kind('%s') = %d", kNames[k].n, lgb_cat_kind(kNames[k].n));
+    /* a echte Antwort: Texturpaket + Steuerung, keine VT-Konfiguration */
+    mk_reset();
+    mk_client(&c);
+    mk_add(URL_SCAN(1), 200, kRealIdx, 0);
+    mk_add("https://gamebanana.com/apiv11/Mod/Categories?_idGameRow=26692&_sSort=a_to_z&_bShowEmpty=true", 200,
+           "[{\"_idRow\":45570,\"_sName\":\"Other/Misc\"}]", 0);
+    rc = lgb_list_kind(&c, LGB_GAME_LOC, LGB_KIND_PACK, "", LGB_SORT_UPDATED, 1, &l);
+    if (rc != LGB_OK || l.n != 1 || l.total != 1 || l.mods[0].id != 756928 || l.capped) WHY("echt Packs: rc %d n %d", rc, l.n);
+    rc = lgb_list_kind(&c, LGB_GAME_LOC, LGB_KIND_CONTROLS, "", LGB_SORT_UPDATED, 1, &l);
+    if (rc != LGB_OK || l.n != 1 || l.mods[0].id != 756932 || l.mods[0].cat_id != 52684) WHY("echt Controls: n %d", l.n);
+    rc = lgb_list_kind(&c, LGB_GAME_LOC, LGB_KIND_LOADOUT, "", LGB_SORT_UPDATED, 1, &l);
+    if (rc != LGB_OK || l.n != 0 || l.total != 0 || !l.complete) WHY("echt Loadouts: n %d", l.n);
+    if (mk_hits("https://gamebanana.com/apiv11/Mod/Categories") != 0) WHY("Mod/Categories abgefragt");
+    if (mk_hits("https://gamebanana.com/apiv11/Mod/Index") != 1) WHY("Cache: %d Abrufe", mk_hits("https://gamebanana.com/apiv11/Mod/Index"));
+    /* b 120 Eintraege auf 3 Seiten: Summen je Art, Seiten zu 10 lueckenlos, Unterkategorie zaehlt */
+    for (i = 0; i < 120; i++) {
+        if (i % 3 == 0) nc++;
+        else if (i % 5 == 0 || i % 7 == 0) nl++;
+        else np++;
+    }
+    mk_reset();
+    lgb_cache_clear();
+    t_scan_page(pg[0], sizeof pg[0], 1, 120, 1);
+    t_scan_page(pg[1], sizeof pg[1], 2, 120, 1);
+    t_scan_page(pg[2], sizeof pg[2], 3, 120, 1);
+    mk_add(URL_SCAN(1), 200, pg[0], 0);
+    mk_add(URL_SCAN(2), 200, pg[1], 0);
+    mk_add(URL_SCAN(3), 200, pg[2], 0);
+    {
+        int want[LGB_KIND_N], kk, seen[200];
+        want[LGB_KIND_PACK] = np, want[LGB_KIND_CONTROLS] = nc, want[LGB_KIND_LOADOUT] = nl;
+        want[LGB_KIND_COLORS] = 0; /* W897 2c: keine Farben in den Testseiten */
+        want[LGB_KIND_INSIG] = 0;  /* W928: keine Insignien-Packs in den Testseiten */
+        for (kk = 0; kk < LGB_KIND_N && !why[0]; kk++) {
+            int page, got = 0;
+            memset(seen, 0, sizeof seen);
+            for (page = 1; page <= (want[kk] + 9) / 10 + 1 && !why[0]; page++) {
+                rc = lgb_list_kind(&c, LGB_GAME_LOC, kk, "", LGB_SORT_UPDATED, page, &l);
+                if (rc != LGB_OK || l.total != want[kk] || l.capped) WHY("Art %d Seite %d: rc %d total %d/%d", kk, page, rc, l.total, want[kk]);
+                for (i = 0; i < l.n && !why[0]; i++) {
+                    const int m = l.mods[i].id - 1000;
+                    if (m < 0 || m >= 120 || seen[m]++ || l.mods[i].kind != kk) WHY("Art %d: Eintrag %d doppelt/falsch", kk, m);
+                    got++;
+                }
+            }
+            if (!why[0] && got != want[kk]) WHY("Art %d: %d von %d", kk, got, want[kk]);
+        }
+    }
+    if (!why[0] && mk_hits("https://gamebanana.com/apiv11/Mod/Index") != 3) WHY("3 Seiten, %d Abrufe", mk_hits("https://gamebanana.com/apiv11/Mod/Index"));
+    /* c Suche bleibt serverseitig (URL), Ergebnis nach Art */
+    mk_reset();
+    lgb_cache_clear();
+    mk_add("https://gamebanana.com/apiv11/Mod/Index?_nPage=1&_nPerpage=50&_aFilters%5BGeneric_Game%5D=26692"
+           "&_aFilters%5BGeneric_Name%5D=contains,mouse&_sSort=Generic_Newest", 200, kRealIdx, 0);
+    rc = lgb_list_kind(&c, LGB_GAME_LOC, LGB_KIND_CONTROLS, "mouse", LGB_SORT_NEW, 1, &l);
+    if (!why[0] && (rc != LGB_OK || l.n != 1)) WHY("Suche: rc %d n %d url %s", rc, l.n, g_mk.log[0]);
+    /* d groesser als 8 x 50 -> capped, genau 8 Abrufe */
+    mk_reset();
+    lgb_cache_clear();
+    for (i = 0; i < 9; i++) {
+        char u[300];
+        t_scan_page(pg[i], sizeof pg[i], i + 1, 900, 1);
+        _snprintf_s(u, sizeof u, _TRUNCATE, "https://gamebanana.com/apiv11/Mod/Index?_nPage=%d&_nPerpage=50"
+                    "&_aFilters%%5BGeneric_Game%%5D=26692&_sSort=Generic_LatestModified", i + 1);
+        mk_add(u, 200, pg[i], 0);
+    }
+    rc = lgb_list_kind(&c, LGB_GAME_LOC, LGB_KIND_CONTROLS, "", LGB_SORT_UPDATED, 1, &l);
+    if (!why[0] && (rc != LGB_OK || !l.capped || l.complete || mk_hits("https://gamebanana.com/apiv11/Mod/Index") != 8))
+        WHY("capped: rc %d capped %d Abrufe %d", rc, l.capped, mk_hits("https://gamebanana.com/apiv11/Mod/Index"));
+    /* e kaputte Seite -> Fehler, nichts halb */
+    mk_reset();
+    lgb_cache_clear();
+    mk_add(URL_SCAN(1), 200, "{\"_aRecords\":[", 0);
+    rc = lgb_list_kind(&c, LGB_GAME_LOC, LGB_KIND_PACK, "", LGB_SORT_UPDATED, 1, &l);
+    if (!why[0] && (rc != LGB_E_BADJSON || l.n != 0)) WHY("kaputt: rc %d n %d", rc, l.n);
+    lgb_client_free(&c);
+    lgb_cache_clear();
+    G_RES("50m W892 gbanana-kind-from-entries (real response 26692: Texture Pack/Controls, Categories never asked; "
+          "120 entries over 3 pages of 50 -> per-kind totals, pages of 10 without gaps, subcategory 'Loadouts'; "
+          "search server-side; > 400 -> capped after 8 requests; broken page refused)", why);
+}
+
+/* W892 Nachtrag 3: lgb_list_kind aus mehreren Threads gleichzeitig (wie Refresh/Go/Sort/Prev/Next ohne Sperre).
+ * Eigener Transport ohne gemeinsamen Zustand: Thread t bekommt einen Katalog mit IDs t*1000+i und Namen "t<t>m<i>".
+ * Jeder Eintrag des Ergebnisses muss Name und ID desselben Mods tragen (vorher: statischer Puffer -> Mischungen). */
+typedef struct {
+    int t, bad, runs;
+    char body[16000];
+} t_race_t;
+
+static int t_race_tr(void *tctx, const char *url, int head, lgb_resp_t *r, lgb_sink_fn sink, void *sctx,
+                     volatile LONG *cancel)
+{
+    const t_race_t *x = (const t_race_t *)tctx;
+    (void)url;
+    (void)cancel;
+    r->status = 200;
+    r->retry_after = -1;
+    if (!head && sink && !sink(sctx, x->body, strlen(x->body))) {
+        return LGB_E_IO;
+    }
+    return LGB_OK;
+}
+
+static DWORD WINAPI t_race_thread(LPVOID arg)
+{
+    t_race_t *x = (t_race_t *)arg;
+    lgb_client_t c;
+    lgb_list_t *l = (lgb_list_t *)malloc(sizeof *l);
+    int it, i, page;
+    lgb_client_init(&c, "0.0.0-test");
+    c.tr = t_race_tr;
+    c.tctx = x;
+    c.sleep_ms = mk_sleep;
+    c.no_cache = 1;
+    for (it = 0; it < 300 && l; it++) {
+        page = 1 + it % 5;
+        if (lgb_list_kind(&c, LGB_GAME_LOC, LGB_KIND_CONTROLS, "", LGB_SORT_UPDATED, page, l) != LGB_OK ||
+            l->total != 50 || l->n != 10) {
+            x->bad++;
+            continue;
+        }
+        for (i = 0; i < l->n; i++) {
+            char want[32];
+            _snprintf_s(want, sizeof want, _TRUNCATE, "t%dm%d", x->t, l->mods[i].id - x->t * 1000);
+            if (l->mods[i].id / 1000 != x->t || strcmp(l->mods[i].name, want) != 0 ||
+                l->mods[i].id != x->t * 1000 + (page - 1) * 10 + i) {
+                x->bad++;
+            }
+        }
+        x->runs++;
+    }
+    free(l);
+    lgb_client_free(&c);
+    return 0;
+}
+
+static void t_race(int *pass, int *fail)
+{
+    static t_race_t x[4];
+    static lgb_list_t l;
+    HANDLE h[4];
+    char why[300] = "";
+    int t, i, rc, bad = 0, runs = 0;
+    for (t = 0; t < 4; t++) {
+        size_t o = 0;
+        x[t].t = t + 1;
+        x[t].bad = x[t].runs = 0;
+        o += (size_t)_snprintf_s(x[t].body + o, sizeof x[t].body - o, _TRUNCATE,
+                                 "{\"_aMetadata\":{\"_nRecordCount\":50,\"_bIsComplete\":true},\"_aRecords\":[");
+        for (i = 0; i < 50; i++) {
+            o += (size_t)_snprintf_s(x[t].body + o, sizeof x[t].body - o, _TRUNCATE,
+                                     "%s{\"_idRow\":%d,\"_sModelName\":\"Mod\",\"_sName\":\"t%dm%d\",\"_aRootCategory\":"
+                                     "{\"_sName\":\"Controls\"}}", i ? "," : "", (t + 1) * 1000 + i, t + 1, i);
+        }
+        _snprintf_s(x[t].body + o, sizeof x[t].body - o, _TRUNCATE, "]}");
+    }
+    for (t = 0; t < 4; t++) {
+        h[t] = CreateThread(NULL, 0, t_race_thread, &x[t], 0, NULL);
+    }
+    for (t = 0; t < 4; t++) {
+        if (h[t]) {
+            WaitForSingleObject(h[t], INFINITE);
+            CloseHandle(h[t]);
+        } else {
+            WHY("Thread %d nicht gestartet", t);
+        }
+        bad += x[t].bad;
+        runs += x[t].runs;
+    }
+    if (bad || runs != 1200) WHY("%d falsche Eintraege, %d von 1200 Laeufen", bad, runs);
+    /* Entdoppeln: Seite 2 wiederholt (Katalog verschoben) Eintraege von Seite 1 -> jede ID genau einmal */
+    {
+        lgb_client_t c;
+        static char p1[16000], p2[16000];
+        size_t o1 = 0, o2 = 0;
+        int seen[120];
+        o1 += (size_t)_snprintf_s(p1, sizeof p1, _TRUNCATE, "{\"_aMetadata\":{\"_nRecordCount\":100,\"_bIsComplete\":false},\"_aRecords\":[");
+        o2 += (size_t)_snprintf_s(p2, sizeof p2, _TRUNCATE, "{\"_aMetadata\":{\"_nRecordCount\":100,\"_bIsComplete\":true},\"_aRecords\":[");
+        for (i = 0; i < 50; i++) {
+            o1 += (size_t)_snprintf_s(p1 + o1, sizeof p1 - o1, _TRUNCATE, "%s{\"_idRow\":%d,\"_sName\":\"d%d\",\"_aRootCategory\":{\"_sName\":\"Controls\"}}",
+                                      i ? "," : "", 5000 + i, i);
+            /* Seite 2: die letzten 5 von Seite 1 noch einmal, dann 45 neue */
+            o2 += (size_t)_snprintf_s(p2 + o2, sizeof p2 - o2, _TRUNCATE, "%s{\"_idRow\":%d,\"_sName\":\"d%d\",\"_aRootCategory\":{\"_sName\":\"Controls\"}}",
+                                      i ? "," : "", 5045 + i, 45 + i);
+        }
+        _snprintf_s(p1 + o1, sizeof p1 - o1, _TRUNCATE, "]}");
+        _snprintf_s(p2 + o2, sizeof p2 - o2, _TRUNCATE, "]}");
+        mk_reset();
+        mk_client(&c);
+        mk_add(URL_SCAN(1), 200, p1, 0);
+        mk_add(URL_SCAN(2), 200, p2, 0);
+        memset(seen, 0, sizeof seen);
+        for (t = 1; t <= 11 && !why[0]; t++) {
+            rc = lgb_list_kind(&c, LGB_GAME_LOC, LGB_KIND_CONTROLS, "", LGB_SORT_UPDATED, t, &l);
+            if (rc != LGB_OK || l.total != 95) WHY("entdoppeln: rc %d total %d (95)", rc, l.total);
+            for (i = 0; i < l.n && !why[0]; i++) {
+                const int m = l.mods[i].id - 5000;
+                if (m < 0 || m >= 120 || seen[m]++) WHY("entdoppeln: ID %d doppelt", l.mods[i].id);
+            }
+        }
+        lgb_client_free(&c);
+        lgb_cache_clear();
+    }
+    G_RES("50n W892 N3 gbanana-list-threads (4 threads x 300 lgb_list_kind at once: every entry keeps name/id of the "
+          "same mod; catalogue shifted between pages -> each mod id once, total 95)", why);
+}
+
+int lgb_live_dir_ok(const char *dir);
+
+/* W892 Nachtrag 3: --gb-live-check DIR nur mit vorhandenem, leerem, absolutem Ordner */
+static void t_live_dir(int *pass, int *fail)
+{
+    char why[300] = "", d[800], f[860];
+    _snprintf_s(d, sizeof d, _TRUNCATE, "%s/live_dir", g_gt);
+    CreateDirectoryA(d, NULL);
+    if (lgb_live_dir_ok(NULL) || lgb_live_dir_ok("")) WHY("empty accepted");
+    if (lgb_live_dir_ok("relative/dir") || lgb_live_dir_ok(".")) WHY("relative accepted");
+    if (!lgb_live_dir_ok(d)) WHY("empty folder refused");
+    _snprintf_s(f, sizeof f, _TRUNCATE, "%s/x.txt", d);
+    put_bytes(f, "x", 1);
+    if (lgb_live_dir_ok(d)) WHY("non-empty folder accepted");
+    if (lgb_live_dir_ok(f)) WHY("file accepted");
+    DeleteFileA(f);
+    _snprintf_s(f, sizeof f, _TRUNCATE, "%s/missing", d);
+    if (lgb_live_dir_ok(f)) WHY("missing folder accepted");
+    RemoveDirectoryA(d);
+    G_RES("50o W892 N3 gb-live-check DIR (NULL/empty/relative/missing/file/non-empty refused, empty absolute folder ok)",
+          why);
+}
+
+/* 50p W894 MODS: Browse "All" - jede Art in einer Liste (Seiten zu 10 lueckenlos, Art je Zeile aus der Kategorie),
+ * "All ohne VT" (Steel Battalion) laesst VT-Konfigurationen weg; derselbe Katalog-Abruf wie je Art (Cache) */
+static void t_all(int *pass, int *fail)
+{
+    static char pg[3][16000];
+    static lgb_list_t l;
+    char why[300] = "";
+    lgb_client_t c;
+    int i, rc, nl = 0, pass2, seen[130];
+    for (i = 0; i < 120; i++) nl += i % 3 != 0 && (i % 5 == 0 || i % 7 == 0);
+    mk_reset();
+    lgb_cache_clear();
+    mk_client(&c);
+    for (i = 0; i < 3; i++) {
+        char u[300];
+        t_scan_page(pg[i], sizeof pg[i], i + 1, 120, 1);
+        _snprintf_s(u, sizeof u, _TRUNCATE, "https://gamebanana.com/apiv11/Mod/Index?_nPage=%d&_nPerpage=50"
+                    "&_aFilters%%5BGeneric_Game%%5D=26692&_sSort=Generic_LatestModified", i + 1);
+        mk_add(u, 200, pg[i], 0);
+    }
+    for (pass2 = 0; pass2 < 2 && !why[0]; pass2++) {
+        const int kind = pass2 ? LGB_KIND_ALL_NOVT : LGB_KIND_ALL, want = pass2 ? 120 - nl : 120;
+        int page, got = 0;
+        memset(seen, 0, sizeof seen);
+        for (page = 1; page <= (want + 9) / 10 + 1 && !why[0]; page++) {
+            rc = lgb_list_kind(&c, LGB_GAME_LOC, kind, "", LGB_SORT_UPDATED, page, &l);
+            if (rc != LGB_OK || l.total != want || l.capped) WHY("kind %d page %d: rc %d total %d/%d", kind, page, rc, l.total, want);
+            for (i = 0; i < l.n && !why[0]; i++) {
+                const int m = l.mods[i].id - 1000;
+                const int k = m % 3 == 0 ? LGB_KIND_CONTROLS : (m % 5 == 0 || m % 7 == 0) ? LGB_KIND_LOADOUT : LGB_KIND_PACK;
+                if (m < 0 || m >= 120 || seen[m]++ || l.mods[i].kind != k || (pass2 && k == LGB_KIND_LOADOUT))
+                    WHY("kind %d: entry %d twice/wrong kind %d", kind, m, l.mods[i].kind);
+                got++;
+            }
+        }
+        if (!why[0] && got != want) WHY("kind %d: %d of %d", kind, got, want);
+    }
+    if (!why[0] && mk_hits("https://gamebanana.com/apiv11/Mod/Index") != 3) WHY("%d requests (cache)", mk_hits("https://gamebanana.com/apiv11/Mod/Index"));
+    lgb_client_free(&c);
+    lgb_cache_clear();
+    G_RES("50p W894 gbanana-all-kinds (All: 120 entries of every kind in pages of 10 without gaps, kind per row from "
+          "its category; All without VT for Steel Battalion leaves VT configurations out; same catalogue requests)", why);
+}
+
+/* 50q W894 MODS: Download -> Library. Die geladene Austausch-Zip (lgb_prepare_file) wird ein Library-Eintrag
+ * (gb<mod>-<datei>, feste Nutzdatei = Kandidat bytegleich, entry.json mit Herkunft); nichts anderes wird angelegt
+ * (kein Profil, keine aktive Konfiguration - Anwenden erst im Fachbereich). Ordnername nie aus dem Netz. */
+static void t_lib(int *pass, int *fail)
+{
+    static const char kLo[] = "{\"format\": \"steelbound-loadout\", \"version\": 1, \"game\": \"loc\", \"name\": \"T\", "
+                              "\"sets\": [{\"vt\": \"Vitzh\", \"type\": \"A\", \"main\": [\"270-ri\", null, null], "
+                              "\"sub\": [\"GND\", null, null], \"tank\": \"none\"}]}";
+    char why[300] = "", z[1100], work[1000], out[1200], det[600], root[1100], id[40], pp[1300], m1[33], m2[33];
+    const char *names[2], *data[2];
+    size_t len[2];
+    lgb_limits_t lim;
+    lml_entry_t e;
+    lml_item_t it[4];
+    int rc, bad, n, k;
+    lgb_limits_default(&lim, 0);
+    lim.max_entries = LGB_SHARE_MAX_ENTRIES;
+    _snprintf_s(work, sizeof work, _TRUNCATE, "%s/libwork", g_gt);
+    CreateDirectoryA(work, NULL);
+    _snprintf_s(root, sizeof root, _TRUNCATE, "%s/libroot/mods", g_gt);
+    _snprintf_s(z, sizeof z, _TRUNCATE, "%s/lib.zip", g_gt);
+    names[0] = "../../evil name.sbloadout.json", data[0] = kLo, len[0] = sizeof kLo - 1;
+    names[1] = "README.txt", data[1] = "readme", len[1] = 6;
+    lgb_t_zip_files(z, names, data, len, 2, 1);
+    rc = lgb_prepare_file(z, ".sbloadout.json", 64 * 1024, work, &lim, out, sizeof out, det, sizeof det, NULL);
+    if (rc != LGB_E_UNSAFE) WHY("zip slip name: rc %d", rc);
+    names[0] = "VT pack/desert.sbloadout.json";
+    lgb_t_zip_files(z, names, data, len, 2, 1);
+    rc = lgb_prepare_file(z, ".sbloadout.json", 64 * 1024, work, &lim, out, sizeof out, det, sizeof det, NULL);
+    if (rc != LGB_OK) WHY("prepare: rc %d", rc);
+    memset(&e, 0, sizeof e);
+    e.kind = LML_K_VTCONFIG;
+    e.loc = 1;
+    strcpy_s(e.name, sizeof e.name, "Desert Patrol");
+    strcpy_s(e.author, sizeof e.author, "Tester");
+    e.added = 1765700000;
+    e.src = LML_SRC_GB;
+    e.mod_id = 9201;
+    e.file_id = 8201;
+    strcpy_s(e.md5, sizeof e.md5, "0123456789abcdef0123456789abcdef");
+    strcpy_s(e.file_name, sizeof e.file_name, "VT_pack_1.0.zip");
+    e.file_date = 1765700000;
+    if (!why[0] && lml_add(root, &e, out, id, sizeof id) != LML_OK) WHY("lml_add failed");
+    if (!why[0] && strcmp(id, "gb9201-8201") != 0) WHY("id %s", id);
+    lml_payload_path(root, LML_K_VTCONFIG, id, pp, sizeof pp);
+    if (!why[0] && (!lgb_md5_file(pp, m1) || !lgb_md5_file(out, m2) || strcmp(m1, m2) != 0)) WHY("payload differs");
+    n = lml_scan(root, LML_K_VTCONFIG, it, 4, &bad);
+    if (!why[0] && (n != 1 || bad || it[0].e.mod_id != 9201 || !it[0].has_payload || strcmp(it[0].e.name, "Desert Patrol")))
+        WHY("scan: %d entries", n);
+    n = lml_scan(root, LML_K_CONTROLS, it, 4, &bad);
+    {
+        char p2[1200];
+        _snprintf_s(p2, sizeof p2, _TRUNCATE, "%s/libroot/profiles", g_gt);
+        k = u8_GetFileAttributes(p2) != INVALID_FILE_ATTRIBUTES;
+    }
+    if (!why[0] && (n != 0 || k)) WHY("other things created: controls %d, profiles %d", n, k);
+    u8_DeleteFile(out);
+    lml_remove(root, LML_K_VTCONFIG, id);
+    if (!why[0] && lml_scan(root, LML_K_VTCONFIG, it, 4, &bad) != 0) WHY("remove");
+    G_RES("50q W894 gbanana-download-to-library (zip slip refused; prepared candidate -> entry gb9201-8201 with fixed "
+          "payload name, byte-identical, origin in entry.json; nothing else created; remove)", why);
+}
+
+/* 50r W895 LOADOUTS-V2: Kategorie "Loadouts" der LoC-Seite (52685, vom Nutzer am 14.12. angelegt) ergibt die Art
+ * VT-Konfiguration aus dem Eintrag (_aRootCategory, wie W892); mitgelieferter Mod ohne bekannte Datei-ID: "neuer" =
+ * neueste Datei mit anderer MD5 als die ausgelieferte Zip, gleiche MD5 (auch Grossbuchstaben) = kein Update. */
+static void t_bundled(int *pass, int *fail)
+{
+    static const char *kList =
+        "{\"_aMetadata\":{\"_nRecordCount\":1,\"_bIsComplete\":true,\"_nPerpage\":50},\"_aRecords\":[{\"_idRow\":"
+        "9295,\"_sName\":\"LoC Community Default Loadouts\",\"_sModelName\":\"Mod\",\"_aSubmitter\":{\"_sName\":"
+        "\"Tester\"},\"_aRootCategory\":{\"_sName\":\"Loadouts\",\"_sProfileUrl\":"
+        "\"https://gamebanana.com/mods/cats/52685\"}}]}";
+    static lgb_list_t l;
+    static lgb_detail_t d;
+    lgb_origin_t o;
+    char why[300] = "";
+    int k;
+    memset(&l, 0, sizeof l);
+    if (lgb_parse_list(kList, strlen(kList), 0, &l) != LGB_OK || l.n != 1 || l.mods[0].id != 9295 ||
+        l.mods[0].kind != LGB_KIND_LOADOUT || l.mods[0].cat_id != 52685)
+        WHY("category 52685 'Loadouts': n %d kind %d cat %d", l.n, l.n ? l.mods[0].kind : -1, l.n ? l.mods[0].cat_id : -1);
+    lgb_parse_detail(kProfileJson, strlen(kProfileJson), &d);
+    k = lgb_newest_file(&d);
+    memset(&o, 0, sizeof o);
+    o.mod_id = 9295;
+    if (k < 0) WHY("fixture without file");
+    else {
+        size_t i;
+        strcpy_s(o.md5, sizeof o.md5, d.files[k].md5);
+        for (i = 0; o.md5[i]; i++) o.md5[i] = (char)toupper((unsigned char)o.md5[i]);
+        if (lgb_update_file(&o, &d) != -1) WHY("same zip md5 -> update");
+        strcpy_s(o.md5, sizeof o.md5, "ffffffffffffffffffffffffffffffff");
+        if (lgb_update_file(&o, &d) != k) WHY("other zip md5 -> no update");
+        o.md5[0] = 0;
+        if (lgb_update_file(&o, &d) != -1) WHY("no file id, no md5 -> update");
+        d.trashed = 1;
+        strcpy_s(o.md5, sizeof o.md5, "ffffffffffffffffffffffffffffffff");
+        if (lgb_update_file(&o, &d) != -1) WHY("trashed mod -> update");
+    }
+    G_RES("50r W895 gbanana-bundled (category 52685 'Loadouts' -> VT configuration from the entry; bundled mod without "
+          "file id: update = newest file with another md5 than the shipped zip, same md5 = none, trashed = none)", why);
+}
+
 void lgb_selftest(int *pass, int *fail)
 {
     char tmp[700];
@@ -1052,6 +1589,157 @@ void lgb_selftest(int *pass, int *fail)
     t_names(pass, fail);
     t_prepare(pass, fail);
     t_origin(pass, fail);
+    t_share(pass, fail); /* W892 */
+    t_kind(pass, fail);  /* W892 Nachtrag 2 */
+    t_race(pass, fail);  /* W892 Nachtrag 3 */
+    t_live_dir(pass, fail);
+    t_all(pass, fail);   /* W894: Browse "All" */
+    t_lib(pass, fail);   /* W894: Download -> Library */
+    t_bundled(pass, fail); /* W895: mitgelieferter Mod */
     lgb_cache_clear();
     packs_fixture_rm(g_gt);
+}
+
+/* W892 Nachtrag 2: echter Lesetest (nur Test-Launcher, nur auf ausdruecklichen Aufruf --gb-live-check DIR): anonym, nur
+ * GET, ueber den Launcher-Code - Spielseite (eingebaut), Liste je Art aus den Eintraegen, Detail, Download (MD5/Groesse),
+ * Texturpaket: lgb_prepare + Pack-Pruefung wie "+ Add pack..." und Ablage in DIR/packs (Test-Datenablage, mit Herkunft);
+ * Steuerung: lgb_prepare_file + Parser des Datei-Imports (lcx_read_file), Profilname im Test-Client-Ordner DIR/client.
+ * Kein Konto, kein Upload, nichts in der echten Nutzerablage. Rueckgabe 0 = beide Mods gefunden und geprueft. */
+#include "launcher_ctrl.h"
+/* W892 Nachtrag 3: Netznamen (Mod-, Datei-, Kategorienamen, Pruefdetails) nur gefiltert auf die Konsole:
+ * Steuerzeichen, DEL und Bytes >= 0x80 (auch Bidi/Escape-Folgen) -> '?'. Rotierende Puffer fuer ein printf. */
+static const char *live_txt(const char *in)
+{
+    static char buf[4][400];
+    static int r;
+    char *o = buf[r++ & 3];
+    size_t i;
+    for (i = 0; in && in[i] && i + 1 < sizeof buf[0]; i++) {
+        const unsigned char ch = (unsigned char)in[i];
+        o[i] = (char)(ch < 0x20 || ch >= 0x7F ? '?' : ch);
+    }
+    o[i] = 0;
+    return o;
+}
+
+/* DIR muss ein vorhandener, leerer Ordner sein (absoluter Pfad, keine Verknuepfung): der Lesetest legt dort
+ * Downloads, Arbeitsordner und Test-Datenablage an und darf nichts Fremdes beruehren. 1 = gueltig. */
+int lgb_live_dir_ok(const char *dir)
+{
+    wchar_t w[1100], pat[1110];
+    DWORD a;
+    WIN32_FIND_DATAW fd;
+    HANDLE h;
+    int empty = 1;
+    if (!dir || !dir[0] || strlen(dir) > 900) return 0;
+    if (!((((dir[0] | 0x20) >= 'a' && (dir[0] | 0x20) <= 'z') && dir[1] == ':' && (dir[2] == '\\' || dir[2] == '/')) ||
+          ((dir[0] == '\\' || dir[0] == '/') && (dir[1] == '\\' || dir[1] == '/'))))
+        return 0;
+    u8_to_w(dir, w, 1100);
+    a = GetFileAttributesW(w);
+    if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY) || (a & FILE_ATTRIBUTE_REPARSE_POINT)) return 0;
+    _snwprintf_s(pat, 1110, _TRUNCATE, L"%s\\*", w);
+    h = FindFirstFileW(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (wcscmp(fd.cFileName, L".") && wcscmp(fd.cFileName, L"..")) empty = 0;
+        } while (empty && FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    return empty;
+}
+
+static int live_one(lgb_client_t *c, const char *dir, int mod, int kind)
+{
+    static lgb_detail_t d;
+    char dl[1300], work[1300], cand[1300], det[600];
+    lgb_limits_t lim;
+    int k, rc;
+    rc = lgb_profile(c, mod, &d);
+    k = rc == LGB_OK ? lgb_newest_file(&d) : -1;
+    printf("  mod %d: profile %s, %d files, newest installable %d\n", mod, lgb_err_code(rc), d.nfiles, k);
+    if (k < 0) return 1;
+    printf("  file %d '%s' %lld bytes md5 %s\n", d.files[k].id, live_txt(d.files[k].name), d.files[k].size,
+           live_txt(d.files[k].md5));
+    _snprintf_s(dl, sizeof dl, _TRUNCATE, "%s/dl_%d.part", dir, d.files[k].id);
+    _snprintf_s(work, sizeof work, _TRUNCATE, "%s/work_%d", dir, mod);
+    CreateDirectoryA(work, NULL);
+    rc = lgb_download(c, &d.files[k], dl, kind == LGB_KIND_PACK ? 2048LL * 1024 * 1024 : LGB_SHARE_MAX_DL, NULL, NULL);
+    printf("  download: %s\n", lgb_err_code(rc));
+    if (rc != LGB_OK) return 1;
+    lgb_limits_default(&lim, kind == LGB_KIND_PACK ? 2048LL * 1024 * 1024 : LGB_SHARE_MAX_DL);
+    if (kind == LGB_KIND_CONTROLS) {
+        static lcx_data_t x;
+        char err[400], cl[1300], name[96];
+        lim.max_entries = LGB_SHARE_MAX_ENTRIES;
+        rc = lgb_prepare_file(dl, ".sbcontrols", LCX_MAX_BYTES, work, &lim, cand, sizeof cand, det, sizeof det, NULL);
+        printf("  prepare_file: %s %s -> %s\n", lgb_err_code(rc), live_txt(det), live_txt(cand));
+        if (rc != LGB_OK) return 1;
+        rc = lcx_read_file(cand, &x, err, sizeof err);
+        _snprintf_s(cl, sizeof cl, _TRUNCATE, "%s/client", dir);
+        CreateDirectoryA(cl, NULL);
+        _snprintf_s(det, sizeof det, _TRUNCATE, "%s/profiles", cl);
+        CreateDirectoryA(det, NULL);
+        lcx_import_name(cl, "swapped_mouse", name, sizeof name, NULL);
+        printf("  controls parser: %s %s, new layout name %s\n", rc == 0 ? "OK" : "FAIL", live_txt(err), live_txt(name));
+        return rc != 0;
+    } else {
+        char acp[1300], reason[400], pdir[1300], dst[1300];
+        wchar_t w1[1300], w2[1300];
+        lgb_origin_t o;
+        rc = lgb_prepare(dl, d.files[k].name, work, &lim, cand, sizeof cand, det, sizeof det, NULL);
+        printf("  prepare: %s %s -> %s\n", lgb_err_code(rc), live_txt(det), live_txt(cand));
+        if (rc != LGB_OK) return 1;
+        u8_to_acp(cand, acp, sizeof acp);
+        if (sb_pack_check(acp, NULL, reason, sizeof reason, det, sizeof det) == 0) {
+            printf("  pack check: RED %s %s\n", live_txt(reason), live_txt(det));
+            return 1;
+        }
+        _snprintf_s(pdir, sizeof pdir, _TRUNCATE, "%s/packs", dir);
+        CreateDirectoryA(pdir, NULL);
+        _snprintf_s(dst, sizeof dst, _TRUNCATE, "%s/live_%d.sbpack", pdir, mod);
+        u8_to_w(cand, w1, 1300);
+        u8_to_w(dst, w2, 1300);
+        if (!CopyFileW(w1, w2, FALSE)) return 1;
+        memset(&o, 0, sizeof o);
+        o.mod_id = mod, o.file_id = d.files[k].id, o.t_file = d.files[k].t_added;
+        strcpy_s(o.md5, sizeof o.md5, d.files[k].md5);
+        strcpy_s(o.file_name, sizeof o.file_name, d.files[k].name);
+        lgb_origin_write(dst, &o);
+        printf("  pack check: OK, stored in test data store %s (+ origin)\n", live_txt(dst));
+        return 0;
+    }
+}
+
+int lgb_live_check(const char *dir)
+{
+    static const char *const kName[LGB_KIND_N] = { "Texture packs", "Controls", "VT configurations", "Color patterns" };
+    static lgb_list_t l;
+    lgb_client_t c;
+    lgb_game_t g;
+    int k, i, have_pack = 0, have_ctrl = 0, bad = 0;
+    if (!lgb_live_dir_ok(dir)) {
+        printf("gb-live-check: DIR must be an existing, empty folder (absolute path, no link)\n");
+        return 1;
+    }
+    lgb_client_init(&c, "0.9.1");
+    c.no_cache = 1;
+    lgb_resolve_game(&c, 1, 0, NULL, time(NULL), &g);
+    printf("game LoC: id %d state %d builtin %d (requests %d)\n", g.id, g.state, g.builtin, c.nreq);
+    for (k = 0; k < LGB_KIND_N; k++) {
+        int rc = lgb_list_kind(&c, g.id, k, "", LGB_SORT_UPDATED, 1, &l);
+        printf("list %s: %s, %d of total %d, complete %d\n", kName[k], lgb_err_code(rc), l.n, l.total, l.complete);
+        for (i = 0; i < l.n; i++) {
+            printf("  %d '%s' category '%s' (%d)\n", l.mods[i].id, live_txt(l.mods[i].name), live_txt(l.mods[i].cat_name),
+                   l.mods[i].cat_id);
+            have_pack |= k == LGB_KIND_PACK && l.mods[i].id == 756928;
+            have_ctrl |= k == LGB_KIND_CONTROLS && l.mods[i].id == 756932;
+        }
+    }
+    printf("756928 under Texture packs: %s, 756932 under Controls: %s\n", have_pack ? "yes" : "NO", have_ctrl ? "yes" : "NO");
+    if (have_pack) bad |= live_one(&c, dir, 756928, LGB_KIND_PACK);
+    if (have_ctrl) bad |= live_one(&c, dir, 756932, LGB_KIND_CONTROLS);
+    printf("requests %d, retries %d\n", c.nreq, c.nretry);
+    lgb_client_free(&c);
+    return !have_pack || !have_ctrl || bad;
 }

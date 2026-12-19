@@ -82,9 +82,6 @@ int locnetsim_close(locnetsim *s, SOCKET sk);
 /* Lockstep-Start (GetTickCount-Zeitpunkt) fuer ramp; aktuelle RTT. */
 void locnetsim_mark_start(locnetsim *s, DWORD tick_ms);
 double locnetsim_rtt_now(locnetsim *s);
-const locnetsim_cfg *locnetsim_config(const locnetsim *s);
 const locnetsim_stats *locnetsim_get_stats(const locnetsim *s);
 /* Verweildauer-Perzentil (0..100) in ms aus den 10-ms-Klassen (Obergrenze der Klasse). */
 int locnetsim_lat_pct(const locnetsim *s, int pct);
-/* Offene Sendungen (Selbsttest). */
-int locnetsim_pending(locnetsim *s);

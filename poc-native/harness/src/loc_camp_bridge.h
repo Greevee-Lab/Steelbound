@@ -8,6 +8,7 @@
 #include <winsock2.h>
 #include <stdint.h>
 #include "loc_camp.h"
+#include "loc_campext.h" /* W824: LCX_* (Auftragszustand) */
 
 struct loctun;
 
@@ -29,5 +30,20 @@ int loccamp_bridge_state(void);
  * Kampagnenadresse und wurde ersetzt (dst = 127.0.0.1:Brueckenport; s ist an 127.0.0.1 gebunden und bei der Bruecke
  * angemeldet). 0 = kein Kampagnenziel. -1 = Kampagnenziel, aber Bruecke nicht bereit (connect scheitert). */
 int loccamp_bridge_redirect(SOCKET s, struct sockaddr_in *dst);
-/* Zaehler fuer Log/Selbsttest: Verbindungen, erfolgreiche Vorspaenne, Ablehnungen, Fehler. */
-void loccamp_bridge_counts(long *conns, long *ok, long *refused, long *failed);
+
+/* W824 KAMP-K04: Erweiterungskanal (loc_campext.h). Eigene kurze Verbindung je Auftrag: TLS (Pin) -> Vorspann mit
+ * Flag 0x01 + Ticket -> die fertigen SBXF-Rahmen frames -> want Antwortrahmen (oder ein Fehlerrahmen). Nur wenn die
+ * Bruecke bereit ist (Xbox-Live-Modus, Ticket, Zugang erreichbar); sonst 0 = Aufrufer nimmt seinen Rueckfall. Der
+ * aufrufende Thread wartet nie: abholen mit loccamp_ext_poll. Ein Platz je Nutzer, je Platz hoechstens eine eigene
+ * Verbindung ausserhalb der CB_MAX_CONN Spielverbindungen (Spielverbindungen werden nie verdraengt). */
+#define LOCCAMP_EXT_SLOTS 3
+/* Plaetze: Bot-Plan/-Ergebnis (Host), Pilotenzahlen (Widget), W911 Lobby-Schluessel der Mission (jeder Pilot) */
+enum { LOCCAMP_EXT_PLAN = 0, LOCCAMP_EXT_COUNTS = 1, LOCCAMP_EXT_KEY = 2 };
+/* 1 = angenommen (Platz frei, Bruecke bereit). want = erwartete Antwortrahmen (1..2). */
+int loccamp_ext_submit(int slot, const uint8_t *frames, int n, int want);
+/* LCX_IDLE/LCX_BUSY, oder einmalig: LCX_DONE (Antwortrahmen in out, *len), LCX_OLD (Server ohne Kanal: Status 3),
+ * LCX_FAIL (kein Ticket, nicht erreichbar, Zeit, kaputter Rahmen). Danach ist der Platz wieder frei. */
+int loccamp_ext_poll(int slot, uint8_t *out, int cap, int *len);
+/* Auftrag verwerfen (Lobby verlassen, neuer Plan noetig): Platz sofort frei, die laufende Verbindung schliesst der
+ * Netz-Thread im naechsten Durchlauf (20 ms). */
+void loccamp_ext_cancel(int slot);

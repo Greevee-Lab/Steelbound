@@ -8,19 +8,13 @@
 #include "sb_crashtel.h"
 #include "sb_client_mutex.h"
 #include "sb_perfrep_core.h" /* W768 */
+#include "launcher_testhooks.h" /* W939 V8: g_lnrq_test_running */
 
 #define LNRQ_READ 16 /* hoechstens so viele Zeilen je Datei lesen (Rest ignoriert) */
 
-static int g_test_running = -1;
-
-void lnrq_test_running(int v)
-{
-    g_test_running = v;
-}
-
 static int client_running(void)
 {
-    if (g_test_running >= 0) return g_test_running;
+    if (g_lnrq_test_running >= 0) return g_lnrq_test_running;
     return sbcm_exists_or_denied(SBCM_ANY);
 }
 
@@ -116,8 +110,10 @@ static int collect_in(const char *dir, const char *ver, int comm, lnrq_res_t *o,
     read_lines(qp, L);
     crs = sbct_read(cp, &cr); /* 1 gueltig, -1 verworfen, 0 keiner */
     mark = exists_w(mp);
-    if (crs == 1 || mark) { /* wie loc_tun_netrep.c nr_start: Datensatz, sonst nur der Code "crash" */
-        if (sbct_report_line(cl, (int)sizeof cl, crs == 1 ? &cr : NULL, ver, 0, comm, sbct_now()) > 0 &&
+    if (crs != 0 || mark) { /* wie loc_tun_netrep.c nr_start: Datensatz, sonst nur der Code "crash" (W858: mit Grund) */
+        /* W858: ohne Datensatz der Grund (Datensatz unlesbar bzw. nur Laufmarke) */
+        if (sbct_report_line_nd(cl, (int)sizeof cl, crs == 1 ? &cr : NULL, ver, 0, comm, sbct_now(),
+                                crs == 1 ? SBCT_ND_NONE : crs < 0 ? SBCT_ND_BAD : SBCT_ND_MARK) > 0 &&
             L->n < (int)(sizeof L->l / sizeof L->l[0])) {
             strcpy_s(L->l[L->n++], SBCT_QLINE, cl);
         }
@@ -183,6 +179,7 @@ void lnrq_forget(const char *dir_u8)
     if (path_of(p, dir_u8, SBCT_SFILE)) DeleteFileW(p);
     if (path_of(p, dir_u8, SBCT_QFILE)) DeleteFileW(p);
     if (path_of(p, dir_u8, SBCT_FILE)) DeleteFileW(p);
+    if (path_of(p, dir_u8, SBCT_FILE_TMP)) DeleteFileW(p); /* W858: Zwischendatei des atomaren Schreibens */
     if (!client_running() && path_of(p, dir_u8, SBCT_MARK)) DeleteFileW(p); /* Marke eines laufenden Spiels bleibt */
 }
 

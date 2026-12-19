@@ -131,7 +131,7 @@ void hlog_init_append(const char *path, int level)
     }
     QueryPerformanceFrequency((LARGE_INTEGER *)&g_qpf);
     g_out = GetStdHandle(STD_OUTPUT_HANDLE);
-    /* OPEN_ALWAYS + ans Ende: behaelt die bisherigen Zeilen (A6 hlog_keep).
+    /* OPEN_ALWAYS + ans Ende: behaelt die bisherigen Zeilen (A6).
      * Der Aufrufer hat die Datei zuvor per hlog_close geschlossen. */
     g_h = CreateFileA(path, GENERIC_WRITE,
                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -247,8 +247,3 @@ int hlog_throttle(uint32_t *counter)
     return c < HLOG_CALL_MAX_FIRST || (c % 1000) == 0;
 }
 
-/* W330 LOC-ROLLBACK-R1: haelt tid gerade die Log-Sperre? (vor dem Liegenlassen eines angehaltenen Threads) */
-int hlog_lock_held_by(unsigned long tid)
-{
-    return g_cs_init && (unsigned long)(uintptr_t)g_cs.OwningThread == tid && g_cs.LockCount != -1;
-}

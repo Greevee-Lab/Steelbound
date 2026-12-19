@@ -19,6 +19,7 @@
 #include "launcher_app.h"
 #include "launcher_u8.h"
 #include "sb_sha256.h"
+#include "launcher_hwid.h" /* W826: PC-Hash im Spiel-Hello */
 #include "launcher_account_int.h" /* W537: mit launcher_account_net.c geteilt */
 #ifndef LACC_HELPER
 #include "launcher_games.h"
@@ -198,9 +199,13 @@ void lacc_game_auth(const lacc_store_t *st, long long now, char *out, size_t cap
     uint8_t G[32];
     char gh[65];
     long long exp = now + LACC_GAME_TTL;
+    char hw[65];
     lacc_game_key(st->key, st->account, exp, G);
     lacc_hex(G, 32, gh);
-    _snprintf_s(out, cap, _TRUNCATE, "%lu:%lld:%s", (unsigned long)st->account, exp, gh);
+    if (lhw_pc_hash(hw, NULL)) /* W826: PC-Hash fuer das Spiel-Hello (Bindung gilt fuer alles Online) */
+        _snprintf_s(out, cap, _TRUNCATE, "%lu:%lld:%s:%s", (unsigned long)st->account, exp, gh, hw);
+    else
+        _snprintf_s(out, cap, _TRUNCATE, "%lu:%lld:%s", (unsigned long)st->account, exp, gh);
     wipe(G, sizeof G);
     wipe(gh, sizeof gh);
 }

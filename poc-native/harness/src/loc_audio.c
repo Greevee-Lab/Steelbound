@@ -18,7 +18,6 @@
  * Annahmen (W, im Bericht): XSB-Eintrag +4 = Daempfung in 1/10 dB, +6 =
  * Tonhoehe in 1/4096 Oktave, +0xA = Kategorie (= Index fuer SetMasterVolume/
  * GlobalPause); Schleife = Schleifen-Flag des Wave-Bank-Eintrags. */
-#include "loc_rollback.h" /* W330: LOC_RB_PREWRITE */
 #include "loc_audio.h"
 #include "loc_xact_fmt.h"
 #include "loc_wma.h" /* W367 LOC-WMA */
@@ -47,10 +46,6 @@ static float s_vel_max2;
 typedef uint32_t u32;
 
 #define LA_E_FAIL 0x80004005u
-/* W390 LOC-OWN-PREDICT: im spekulativen Vorlauf des Spiel-Threads (nur Anzeige, wird verworfen) kein Ton, kein Stopp,
- * keine Freigabe, kein Setter (Tabelle las_spec_action, Selbsttest loc_audio_selftest). */
-static volatile LONG st_spec_skip;
-#define LA_SPEC_GUARD(id) do { if (loc_rb_spec()) { int a_ = las_spec_action(id); if (a_ != LAS_SPEC_ALLOW) {     InterlockedIncrement(&st_spec_skip); return a_ == LAS_SPEC_FAIL ? LA_E_FAIL : 0u; } } } while (0)
 #define LA_DSBPLAY_LOOPING 1u
 #define LA_DSBSTATUS_PLAYING 1u
 #define LA_MAX_WB 40
@@ -63,7 +58,7 @@ static volatile LONG st_spec_skip;
 #define LA_NOTE_CUES 4096
 #define LA_MAX_WAVE_BYTES (40u * 1024u * 1024u)
 #define LA_RPC_SLOTS 4 /* W363: Parameter-Namen je Cue */
-#define LA_MIN3D 8.0f /* W298 (W): nur noch fuer Eintraege ohne XSB-3D-Satz bzw. loc_audio_3d_xsb=0 (W456: Satz je Eintrag, lxf_cue_t.has3d) */
+#define LA_MIN3D 8.0f /* W298 (W): nur noch fuer Eintraege ohne XSB-3D-Satz (W456: Satz je Eintrag, lxf_cue_t.has3d) */
 #define LA_MAX3D 1000.0f
 #define LA_DOWNMIX_DB (-770) /* 5.1-Wellen (Stream.xwb): Mischer-Downmix summiert bis x2,9 -> ITU-Norm 1/2,414 */
 #define LA_3D_HEADROOM (-600) /* W: 3D-Cues -6 dB (sonst im Gefecht 0,1-2,8 % Uebersteuerung, W298_A2) */
@@ -127,10 +122,9 @@ typedef struct {
     lxf_rpc_t rpc[LA_RPC_SLOTS][LXF_MAX_TRACKS];
     int wma;       /* W367: Spur ist die WMA-Playlist (Player-Thread) */
     long wma_seen; /* W367: bereits gemeldete Liedstarts (je Start Meldung wType 0) */
-    u32 serial;    /* W375: laufende Nummer (Rollback-Waise eindeutig, auch wenn der Slot wiederverwendet wird) */
     u32 mgen;      /* W375: in Mission mgen gestartet (0 = ausserhalb) */
     int loops;     /* W375: mindestens eine Spur mit Schleife */
-    DWORD t0;      /* W413 DIAG: Anlegezeit (GetTickCount) */
+    DWORD t0;      /* W413: Anlegezeit (GetTickCount) */
     DWORD t_end;   /* W413: Ende einer endlichen XSB-Schleife (GetTickCount, 0 = keins) */
 } la_cue_t;
 
@@ -159,10 +153,10 @@ static la_cue_t s_cue[LA_MAX_CUE];
 static int s_cue_next;
 /* W375 (#51): Missionsgrenze (Lockstep-Aktiv-Maske [0x306830], wie LOCINTERP) und laufende Cue-Nummern */
 #define LA_MIS_MASK 0x306830u
-static u32 s_serial, s_last_serial, s_last_tid, s_mis_gen, s_mis_mask;
+static u32 s_mis_gen, s_mis_mask;
 static int s_mis_on;
 static lw_pl_t *s_mis_pl; /* W375: Missions-Playlist (Einsatzbeginn FUN_0008C3D0), ihr Release = Missionsende */
-static volatile LONG st_mis_stop, st_orphan_stop;
+static volatile LONG st_mis_stop;
 static volatile LONG st_loop_once, st_loop_n, st_loop_n_end; /* W413: XSB-Schleifenzahl: einmal / endlich / endlich beendet */
 static volatile LONG st_eg_play, st_eg_rel, st_eg_cut; /* W456: Cues mit Huellkurve / Stopps mit Release-Ausklang / sofort */
 static la_pool_t s_pool[LA_MAX_POOL];
@@ -185,8 +179,7 @@ static volatile LONG st_wavelog; /* W568 DIAG */
 static lw_pl_t s_pl[LW_MAX_PL];
 static la_cue_t *s_wma_cue;
 static lw_pl_t *s_wma_pl;
-static int s_rs_add;
-static volatile LONG st_wma_start, st_wma_notes, st_wma_rs, st_wma_create, st_wma_add, st_wma_next, st_wma_demo;
+static volatile LONG st_wma_start, st_wma_notes, st_wma_create, st_wma_add, st_wma_next, st_wma_demo;
 static int la_is_pl(const void *p)
 {
     uintptr_t a = (uintptr_t)p, b0 = (uintptr_t)s_pl;
@@ -244,10 +237,6 @@ static volatile LONG st_stoplog;
         if (g_cfg.loc_audio >= 2 && InterlockedIncrement(&st_stoplog) <= 300) HLOG_I(__VA_ARGS__);                   \
     } while (0)
 
-/* W413 DIAG (loc_sndloop_diag Bit 2): Start von Schleifen-Cues und Stopp-Aufrufe mit Aufrufer/Thread, hoechstens 400 Zeilen. */
-static volatile LONG st_sllog;
-#define LA_SLLOG(...)                                                                                                    do {                                                                                                                     if ((g_cfg.loc_sndloop_diag & 2) && InterlockedIncrement(&st_sllog) <= 400) HLOG_I(__VA_ARGS__);                  } while (0)
-
 static u32 la_rand(void)
 {
     s_rnd ^= s_rnd << 13;
@@ -265,7 +254,6 @@ static int la_read_at_raw(u32 xh, uint64_t off, void *buf, u32 len)
 {
     unsigned long got = 0;
     long long o = (long long)off;
-    LOC_RB_PREWRITE(buf, len); /* W330: Rollback-Schreibschutz (falls Gast-Puffer) */
     if (krnl_vfs_handle(xh)) {
         return krnl_vfs_read(xh, &o, buf, len, &got, NULL, 0) && got == len;
     } else {
@@ -626,7 +614,7 @@ static void la_cue_apply(la_cue_t *c)
         memset(a, 0, sizeof a);
         {
             float mn = LA_MIN3D, mx = LA_MAX3D;
-            if (g_cfg.loc_audio_3d_xsb && c->c.has3d) { /* W456: Min/Max-Abstand des XSB-Eintrags wie die Bibliothek (0x1C4E15) */
+            if (c->c.has3d) { /* W456: Min/Max-Abstand des XSB-Eintrags wie die Bibliothek (0x1C4E15) */
                 mn = c->c.min3d;
                 mx = c->c.max3d;
             }
@@ -733,12 +721,8 @@ static la_cue_t *la_cue_alloc(void)
             s_cue_next = (int)(c - s_cue + 1) % LA_MAX_CUE;
             memset(c, 0, sizeof *c);
             c->o.kind = LA_K_CUE;
-            if (++s_serial == 0) s_serial = 1; /* W375 */
-            c->serial = s_serial;
             c->mgen = s_mis_on ? s_mis_gen : 0u;
             c->t0 = GetTickCount(); /* W413 */
-            s_last_serial = s_serial;
-            s_last_tid = GetCurrentThreadId();
             return c;
         }
     }
@@ -855,7 +839,7 @@ static void la_cue_start(la_cue_t *c)
             InterlockedIncrement(&st_wma);
             continue;
         }
-        if (w.loop && g_cfg.loc_audio_loopcount) { /* W413 (#65): Schleifenzahl der XSB statt nur Wellen-Flag */
+        if (w.loop) { /* W413 (#65): Schleifenzahl der XSB statt nur Wellen-Flag */
             int lm = lxf_track_loop_mode(w.loop, c->c.track[t].loopc);
             if (lm == LXF_LOOP_ONCE) {
                 w.loop = 0;
@@ -884,7 +868,7 @@ static void la_cue_start(la_cue_t *c)
         nv++;
         if (!p->is_stream) p->w.loop = w.loop; /* W413: wiederverwendete Stimme derselben Welle traegt das alte Flag */
         audio_set_frequency(p->v, la_track_freq(c, t, w.rate)); /* W363: + RPC */
-        if (g_cfg.loc_audio_eg) { /* W456: Huellkurve der Sound-Liste (Ereignis 0x0A vor dem Play) bzw. aus (Pool-Stimme) */
+        { /* W456: Huellkurve der Sound-Liste (Ereignis 0x0A vor dem Play) bzw. aus (Pool-Stimme) */
             u32 d[10] = { 1u, 0u, 0u, 0u, 0u, 0u, 0u, 255u, 0u, 0u };
             if (c->c.eg_on) {
                 int k2;
@@ -925,14 +909,14 @@ static void la_cue_start(la_cue_t *c)
         }
     }
     InterlockedIncrement(&st_play);
-    if (c->c.eg_on && g_cfg.loc_audio_eg) InterlockedIncrement(&st_eg_play);
+    if (c->c.eg_on) InterlockedIncrement(&st_eg_play);
     if (g_cfg.loc_audio >= 2 && InterlockedIncrement(&st_cuelog) <= 400) {
         const char *nm = lxf_xsb_cue_name(&c->sb->x, c->cue);
         HLOG_I("LOCAUDIO cue %d '%s' Spuren=%d Stimmen=%d Kat=%d dB=%d Pitch=%d Quelle=%s v=%u Pegel=%d EG=%d/%d/%d Min3D=%.0f", c->cue,
                nm ? nm : "?", c->c.ntrack, nv, k, c->c.db100, c->c.pitch, c->src ? (c->src->is3d ? "3D" : "2D") : "-",
                c->pool[0] ? audio_voice_id(s_pool[c->pool[0] - 1].v) : 0u, /* W456 DIAG: voice_levels.csv */
                g_cfg.audio_xact_sends ? c->c.db100_xact : c->c.db100, c->c.eg_on ? c->c.eg[2] : -1, c->c.eg_on ? c->c.eg[5] : -1,
-               c->c.eg_on ? c->c.eg[6] : -1, (g_cfg.loc_audio_3d_xsb && c->c.has3d) ? c->c.min3d : LA_MIN3D);
+               c->c.eg_on ? c->c.eg[6] : -1, c->c.has3d ? c->c.min3d : LA_MIN3D);
     }
 }
 
@@ -943,7 +927,6 @@ static void la_cues_snapshot(las_cue_t *v)
         v[i].state = s_cue[i].state;
         v[i].loops = s_cue[i].loops;
         v[i].wma = s_cue[i].wma;
-        v[i].serial = s_cue[i].serial;
         v[i].mgen = s_cue[i].mgen;
         for (t = 0; t < LAS_TRACKS && t < LXF_MAX_TRACKS; t++) { /* W379 (#54) */
             const la_pool_t *p = s_cue[i].pool[t] ? &s_pool[s_cue[i].pool[t] - 1] : NULL;
@@ -955,8 +938,7 @@ static void la_cues_snapshot(las_cue_t *v)
 }
 
 /* W375 (#51): Missionsende: alle noch spielenden Schleifen-Cues dieser Mission beenden (Spiel stoppt z. B. den
- * Eject-Alarm nicht, wenn die Mission mitten in der Warnung endet bzw. sein Handle nach einem Rollback nur in der
- * verworfenen Zeitlinie stand). why = Ausloeser fuer das Log. Unter s_lk. */
+ * Eject-Alarm nicht, wenn die Mission mitten in der Warnung endet). why = Ausloeser fuer das Log. Unter s_lk. */
 static void la_mission_end(const char *why)
 {
     las_cue_t v[LA_MAX_CUE];
@@ -1006,45 +988,6 @@ static void la_mission_poll(void)
     }
 }
 
-/* W375: laufende Nummer des zuletzt von diesem Thread angelegten Cues (direkt nach PlayEx/PrepareEx), 0 = keine. */
-u32 loc_audio_last_serial(void)
-{
-    u32 s = 0;
-    if (!s_active) return 0;
-    lk();
-    if (s_last_tid == GetCurrentThreadId()) s = s_last_serial;
-    ulk();
-    return s;
-}
-
-/* W375: Rollback-Waise (nur die verworfene Zeitlinie hat den Cue gestartet): spielt er noch als Schleife, beenden.
- * 1 = gestoppt. Einmal-Cues laufen aus (wie bisher). */
-int loc_audio_stop_orphan(u32 serial)
-{
-    las_cue_t v[LA_MAX_CUE];
-    int i;
-    if (!s_active || !serial) return 0;
-    lk();
-    la_cues_snapshot(v);
-    i = las_orphan_pick(v, LA_MAX_CUE, serial);
-    if (i >= 0) {
-        la_cue_end(&s_cue[i], 1);
-        InterlockedIncrement(&st_orphan_stop);
-    }
-    ulk();
-    return i >= 0;
-}
-
-/* W413 LOC-SOUND-LOOP (#65): Cue-Slot zur laufenden Nummer (nur belegte Slots), sonst NULL. Unter s_lk. */
-static la_cue_t *la_by_serial(u32 serial)
-{
-    int i;
-    if (!serial) return NULL;
-    for (i = 0; i < LA_MAX_CUE; i++)
-        if (s_cue[i].state != 0 && s_cue[i].serial == serial) return &s_cue[i];
-    return NULL;
-}
-
 /* W612 SKIN-AUTHENTIC: Welle eines Cues fuer die Menuetoene des Overlays (nur Speicher-Banks, kein WMA). */
 int loc_audio_ui_wave(const char *name, unsigned char wfx[20], unsigned char **data, unsigned *len, int *db100)
 {
@@ -1082,72 +1025,6 @@ int loc_audio_ui_wave(const char *name, unsigned char wfx[20], unsigned char **d
     }
     ulk();
     return rc;
-}
-
-/* W413: Auskunft zur laufenden Nummer. Rueckgabe Zustand (0 = frei/unbekannt, 1 = vorbereitet, 2 = spielt). */
-int loc_audio_cue_info(unsigned serial, int *cue, int *loops, unsigned *src, char *name, int cap)
-{
-    la_cue_t *c;
-    int st = 0;
-    if (cue) *cue = -1;
-    if (loops) *loops = 0;
-    if (src) *src = 0;
-    if (name && cap > 0) name[0] = 0;
-    if (!s_active || !serial) return 0;
-    lk();
-    c = la_by_serial(serial);
-    if (c) {
-        st = c->state;
-        if (cue) *cue = c->cue;
-        if (loops) *loops = c->loops;
-        if (src) *src = (unsigned)(uintptr_t)c->src;
-        if (name && cap > 0) {
-            const char *nm = c->sb ? lxf_xsb_cue_name(&c->sb->x, c->cue) : NULL;
-            strncpy_s(name, (size_t)cap, nm ? nm : "?", _TRUNCATE);
-        }
-    }
-    ulk();
-    return st;
-}
-
-/* W413: Cue zur laufenden Nummer beenden (wie Stop per Handle). only_loops: nur spielende Schleifen-Cues (ohne WMA).
- * 1 = gestoppt. */
-int loc_audio_stop_serial(unsigned serial, int only_loops)
-{
-    la_cue_t *c;
-    int ok = 0;
-    if (!s_active || !serial) return 0;
-    lk();
-    c = la_by_serial(serial);
-    if (c && (!only_loops || (c->state == 2 && c->loops && !c->wma))) {
-        la_cue_end(c, 1);
-        ok = 1;
-    }
-    ulk();
-    return ok;
-}
-
-/* W413 DIAG: Zahl der noch spielenden Schleifen-Cues (ohne WMA); Namen mit Alter (s) nach buf. */
-int loc_audio_loops_active(char *buf, int cap)
-{
-    int i, n = 0;
-    size_t o = 0;
-    DWORD now = GetTickCount();
-    if (buf && cap > 0) buf[0] = 0;
-    if (!s_active) return 0;
-    lk();
-    for (i = 0; i < LA_MAX_CUE; i++) {
-        const la_cue_t *c = &s_cue[i];
-        if (c->state != 2 || !c->loops || c->wma) continue;
-        n++;
-        if (buf && cap > 0 && o + 40 < (size_t)cap) {
-            const char *nm = c->sb ? lxf_xsb_cue_name(&c->sb->x, c->cue) : NULL;
-            o += (size_t)_snprintf_s(buf + o, (size_t)cap - o, _TRUNCATE, "%s%d '%s' %lus", n > 1 ? ", " : "", c->cue,
-                                     nm ? nm : "?", (unsigned long)((now - c->t0) / 1000u));
-        }
-    }
-    ulk();
-    return n;
 }
 
 /* Ausgelaufene Cues erkennen (aus DoWork/GetNotification). Unter s_lk. */
@@ -1197,7 +1074,7 @@ static void la_pump(void)
 /* ---------------- XACT-Einstiege (stdcall, Argumentzahl = loc_stub_va.h) ---------------- */
 static u32 __stdcall la_XACTEngineDoWork(void)
 {
-    loc_api_count(4); /* W363 */ LA_SPEC_GUARD(4);
+    loc_api_count(4); /* W363 */
     lk();
     la_pump();
     ulk();
@@ -1206,7 +1083,7 @@ static u32 __stdcall la_XACTEngineDoWork(void)
 
 static u32 __stdcall la_XACTEngineCreate(u32 params, u32 pp)
 {
-    loc_api_count(5); /* W363 */ LA_SPEC_GUARD(5);
+    loc_api_count(5); /* W363 */
     (void)params;
     la_first(0, "XACTEngineCreate");
     s_eng.kind = LA_K_ENG;
@@ -1216,7 +1093,7 @@ static u32 __stdcall la_XACTEngineCreate(u32 params, u32 pp)
 
 static u32 __stdcall la_CreateSoundSource(u32 e, u32 flags, u32 pp)
 {
-    loc_api_count(6); /* W363 */ LA_SPEC_GUARD(6);
+    loc_api_count(6); /* W363 */
     int i;
     (void)e;
     lk();
@@ -1241,7 +1118,7 @@ static u32 __stdcall la_CreateSoundSource(u32 e, u32 flags, u32 pp)
 
 static u32 __stdcall la_CreateSoundBank(u32 e, u32 data, u32 size, u32 pp)
 {
-    loc_api_count(7); /* W363 */ LA_SPEC_GUARD(7);
+    loc_api_count(7); /* W363 */
     int i, rc;
     (void)e;
     if (!data || size < 0x38 || size > 16u * 1024u * 1024u) {
@@ -1301,7 +1178,7 @@ static void la_wb_log(const la_wb_t *wb)
 
 static u32 __stdcall la_RegisterWaveBank(u32 e, u32 data, u32 size, u32 pp)
 {
-    loc_api_count(8); /* W363 */ LA_SPEC_GUARD(8);
+    loc_api_count(8); /* W363 */
     int i, rc;
     (void)e;
     lk();
@@ -1329,7 +1206,7 @@ static u32 __stdcall la_RegisterWaveBank(u32 e, u32 data, u32 size, u32 pp)
 /* params: {hFile, dwOffset, Paketgroesse, Paketzahl} (FUN_00088240/FUN_0008bea0) */
 static u32 __stdcall la_RegisterStreamedWaveBank(u32 e, u32 params, u32 pp)
 {
-    loc_api_count(9); /* W363 */ LA_SPEC_GUARD(9);
+    loc_api_count(9); /* W363 */
     u32 p[2];
     uint8_t head[0x50];
     uint32_t hs;
@@ -1372,7 +1249,7 @@ static u32 __stdcall la_RegisterStreamedWaveBank(u32 e, u32 params, u32 pp)
 
 static u32 __stdcall la_UnRegisterWaveBank(u32 e, u32 wbp)
 {
-    loc_api_count(10); /* W363 */ LA_SPEC_GUARD(10);
+    loc_api_count(10); /* W363 */
     la_wb_t *wb = (la_wb_t *)(uintptr_t)wbp;
     int wbi, i, t;
     (void)e;
@@ -1421,7 +1298,7 @@ static void la_cat_update(int k)
 
 static u32 __stdcall la_SetMasterVolume(u32 e, u32 cat, u32 vol)
 {
-    loc_api_count(11); /* W363 */ LA_SPEC_GUARD(11);
+    loc_api_count(11); /* W363 */
     static volatile LONG n;
     (void)e;
     if (cat >= LA_MAX_CAT) {
@@ -1444,7 +1321,7 @@ static u32 __stdcall la_SetMasterVolume(u32 e, u32 cat, u32 vol)
 
 static u32 __stdcall la_GlobalPause(u32 e, u32 cat, u32 pause)
 {
-    loc_api_count(16); /* W363 */ LA_SPEC_GUARD(16);
+    loc_api_count(16); /* W363 */
     int i, t;
     (void)e;
     la_first(1, "IXACTEngine_GlobalPause");
@@ -1475,7 +1352,7 @@ static u32 __stdcall la_GlobalPause(u32 e, u32 cat, u32 pause)
 
 static u32 __stdcall la_SetListenerOrientation(u32 e, u32 fx, u32 fy, u32 fz, u32 tx, u32 ty, u32 tz, u32 apply)
 {
-    loc_api_count(13); /* W363 */ LA_SPEC_GUARD(13);
+    loc_api_count(13); /* W363 */
     (void)e;
     (void)apply;
     audio_3d_listener_orient(fx, fy, fz, tx, ty, tz);
@@ -1488,7 +1365,7 @@ static u32 __stdcall la_SetListenerOrientation(u32 e, u32 fx, u32 fy, u32 fz, u3
  * CommitDeferredSettings bleibt Stub, darum sofort. */
 static u32 __stdcall la_SetI3dl2Listener(u32 e, u32 p, u32 apply)
 {
-    loc_api_count(12); /* W363 */ LA_SPEC_GUARD(12);
+    loc_api_count(12); /* W363 */
     u32 d[12];
     (void)e;
     (void)apply;
@@ -1505,7 +1382,7 @@ static u32 __stdcall la_SetI3dl2Listener(u32 e, u32 p, u32 apply)
 
 static u32 __stdcall la_SetListenerPosition(u32 e, u32 x, u32 y, u32 z, u32 apply)
 {
-    loc_api_count(14); /* W363 */ LA_SPEC_GUARD(14);
+    loc_api_count(14); /* W363 */
     (void)e;
     (void)apply;
     audio_3d_listener_pos(x, y, z);
@@ -1515,7 +1392,7 @@ static u32 __stdcall la_SetListenerPosition(u32 e, u32 x, u32 y, u32 z, u32 appl
 /* desc: {wType|wFlags<<16, Bank, Cue, Cue-Handle, Kontext, Event} */
 static u32 __stdcall la_RegisterNotification(u32 e, u32 pdesc)
 {
-    loc_api_count(17); /* W363 */ LA_SPEC_GUARD(17);
+    loc_api_count(17); /* W363 */
     u32 d[5];
     int type;
     (void)e;
@@ -1539,7 +1416,7 @@ static u32 __stdcall la_RegisterNotification(u32 e, u32 pdesc)
 
 static u32 __stdcall la_GetNotification(u32 e, u32 pdesc, u32 pout)
 {
-    loc_api_count(18); /* W363 */ LA_SPEC_GUARD(18);
+    loc_api_count(18); /* W363 */
     u32 q[6];
     (void)e;
     (void)pdesc;
@@ -1567,7 +1444,7 @@ static u32 __stdcall la_GetNotification(u32 e, u32 pdesc, u32 pout)
 
 static u32 __stdcall la_EnableHeadphones(u32 e, u32 on)
 {
-    loc_api_count(20); /* W363 */ LA_SPEC_GUARD(20);
+    loc_api_count(20); /* W363 */
     (void)e;
     (void)on;
     la_first(2, "IXACTEngine_EnableHeadphones");
@@ -1576,7 +1453,7 @@ static u32 __stdcall la_EnableHeadphones(u32 e, u32 on)
 
 static u32 __stdcall la_SetParameterControl(u32 e, u32 p)
 {
-    loc_api_count(21); /* W363 */ LA_SPEC_GUARD(21);
+    loc_api_count(21); /* W363 */
     (void)e;
     if (g_cfg.audio_api_diag) { /* W363 DIAG: Aufbau des Parameters (erste 12 Aufrufe, dann jeder 500.) */
         static LONG n;
@@ -1645,7 +1522,7 @@ static u32 __stdcall la_SetParameterControl(u32 e, u32 p)
 
 static u32 __stdcall la_GetSoundCueIndexFromFriendlyName(u32 sbp, u32 name, u32 pidx)
 {
-    loc_api_count(22); /* W363 */ LA_SPEC_GUARD(22);
+    loc_api_count(22); /* W363 */
     la_sb_t *sb = (la_sb_t *)(uintptr_t)sbp;
     char nm[64];
     int k = -1;
@@ -1679,7 +1556,7 @@ static u32 __stdcall la_GetSoundCueIndexFromFriendlyName(u32 sbp, u32 name, u32 
 /* params: {Flags, Cue, Quelle, 0} */
 static u32 __stdcall la_PrepareEx(u32 sbp, u32 params, u32 pp)
 {
-    loc_api_count(23); /* W363 */ LA_SPEC_GUARD(23);
+    loc_api_count(23); /* W363 */
     la_sb_t *sb = (la_sb_t *)(uintptr_t)sbp;
     u32 p[3];
     la_cue_t *c;
@@ -1716,7 +1593,7 @@ static void la_slot_diag(void)
 
 static u32 __stdcall la_PlayEx(u32 sbp, u32 params, u32 pp)
 {
-    loc_api_count(24); /* W363 */ LA_SPEC_GUARD(24);
+    loc_api_count(24); /* W363 */
     la_sb_t *sb = (la_sb_t *)(uintptr_t)sbp;
     u32 p[3];
     la_cue_t *c = NULL;
@@ -1750,9 +1627,6 @@ static u32 __stdcall la_PlayEx(u32 sbp, u32 params, u32 pp)
     }
     la_cue_prepare(c, sb, (int)p[1], src);
     la_cue_start(c);
-    if (c->loops) LA_SLLOG("LOCSNDLOOP play: Cue %d '%s' Nr %u Flags 0x%X Quelle %d pp 0x%X Aufrufer 0x%X Thread %lu", c->cue,
-                           lxf_xsb_cue_name(&c->sb->x, c->cue) ? lxf_xsb_cue_name(&c->sb->x, c->cue) : "?", c->serial, p[0],
-                           src ? (int)(src - s_src) : -1, pp, (u32)(uintptr_t)_ReturnAddress(), GetCurrentThreadId());
     ulk();
     if (pp && !(p[0] & 1u)) {
         la_out(pp, (u32)(uintptr_t)c);
@@ -1762,22 +1636,16 @@ static u32 __stdcall la_PlayEx(u32 sbp, u32 params, u32 pp)
 
 static u32 __stdcall la_Stop(u32 sbp, u32 cue, u32 flags, u32 pcue)
 {
-    loc_api_count(25); /* W363 */ LA_SPEC_GUARD(25);
+    loc_api_count(25); /* W363 */
     int i;
     (void)sbp;
     LA_STOPLOG("LOCAUDIO stop: Stop(Cue %d, Flags 0x%X, Handle %s) Aufrufer 0x%X", (int)cue, flags,
                IS_CUE((void *)(uintptr_t)pcue) ? "gueltig" : (pcue ? "unbekannt" : "-"), (u32)(uintptr_t)_ReturnAddress());
     lk();
-    if (g_cfg.loc_sndloop_diag & 2) {
-        const la_cue_t *t = IS_CUE((void *)(uintptr_t)pcue) ? (const la_cue_t *)(uintptr_t)pcue : NULL;
-        LA_SLLOG("LOCSNDLOOP stop: Stop(Cue %d, Flags 0x%X, Handle %s Nr %u Ziel %d Zustand %d Schleife %d) Aufrufer 0x%X Thread %lu",
-                 (int)cue, flags, t ? "gueltig" : (pcue ? "unbekannt" : "-"), t ? t->serial : 0u, t ? t->cue : -1,
-                 t ? t->state : -1, t ? t->loops : 0, (u32)(uintptr_t)_ReturnAddress(), GetCurrentThreadId());
-    }
     {
         /* W456: Bibliothek (0x1C7E79 -> 0x1C531E) setzt Flag 1 dazu; ohne Flag 2 (sofort) klingen die Stimmen ueber die
          * Release-Huellkurve aus (StopEx DSBSTOPEX_ENVELOPE), ohne Huellkurve endet die Stimme wie bisher sofort. */
-        int how = (!g_cfg.loc_audio_eg || (flags & 2u)) ? 1 : 2;
+        int how = (flags & 2u) ? 1 : 2;
         if (how == 1) InterlockedIncrement(&st_eg_cut);
         if ((int)cue >= 0) {
             for (i = 0; i < LA_MAX_CUE; i++) {
@@ -1795,7 +1663,7 @@ static u32 __stdcall la_Stop(u32 sbp, u32 cue, u32 flags, u32 pcue)
 
 static u32 __stdcall la_SourceRelease(u32 sp)
 {
-    loc_api_count(32); /* W363 */ LA_SPEC_GUARD(32);
+    loc_api_count(32); /* W363 */
     la_src_t *s = (la_src_t *)(uintptr_t)sp;
     int i;
     LA_STOPLOG("LOCAUDIO stop: SourceRelease(Quelle %d) Aufrufer 0x%X", IS_SRC(s) ? (int)(s - s_src) : -1,
@@ -1815,7 +1683,7 @@ static u32 __stdcall la_SourceRelease(u32 sp)
 
 static u32 __stdcall la_SourceSetPosition(u32 sp, u32 x, u32 y, u32 z, u32 apply)
 {
-    loc_api_count(33); /* W363 */ LA_SPEC_GUARD(33);
+    loc_api_count(33); /* W363 */
     la_src_t *s = (la_src_t *)(uintptr_t)sp;
     int i, t;
     (void)apply;
@@ -1886,7 +1754,7 @@ static u32 __stdcall la_SourceSetVelocity(u32 sp, u32 x, u32 y, u32 z, u32 apply
 {
     la_src_t *s = (la_src_t *)(uintptr_t)sp;
     int i, t;
-    loc_api_count(35); LA_SPEC_GUARD(35);
+    loc_api_count(35);
     (void)apply;
     if ((x | y | z) & 0x7FFFFFFFu) { /* W363 DIAG: Anteil echter Geschwindigkeiten, groesster Betrag */
         float fx = *(float *)&x, fy = *(float *)&y, fz = *(float *)&z, m = fx * fx + fy * fy + fz * fz;
@@ -1916,7 +1784,7 @@ static u32 __stdcall la_SourceSetVelocity(u32 sp, u32 x, u32 y, u32 z, u32 apply
 
 static u32 __stdcall la_SetListenerVelocity(u32 e, u32 x, u32 y, u32 z, u32 apply)
 {
-    loc_api_count(15); LA_SPEC_GUARD(15);
+    loc_api_count(15);
     (void)e;
     (void)apply;
     audio_3d_listener_vel(x, y, z);
@@ -1925,7 +1793,7 @@ static u32 __stdcall la_SetListenerVelocity(u32 e, u32 x, u32 y, u32 z, u32 appl
 
 static u32 __stdcall la_SourceSetMixBins(u32 sp, u32 pmb)
 {
-    loc_api_count(36); /* W363 */ LA_SPEC_GUARD(36);
+    loc_api_count(36); /* W363 */
     la_src_t *s = (la_src_t *)(uintptr_t)sp;
     lk();
     if (IS_SRC(s) && s->used) {
@@ -1939,7 +1807,7 @@ static u32 __stdcall la_SourceSetMixBinVolumes(u32 sp, u32 pmb)
 {
     la_src_t *s = (la_src_t *)(uintptr_t)sp;
     u32 hdr[2], pair[2], i;
-    loc_api_count(37); /* W363 */ LA_SPEC_GUARD(37);
+    loc_api_count(37); /* W363 */
     la_first(4, "IXACTSoundSource_SetMixBinVolumes (W363: Pegel der genannten Bins)");
     if (!la_rd(pmb, hdr, sizeof hdr) || hdr[0] > 16) {
         return 0;
@@ -1978,7 +1846,7 @@ static u32 __stdcall la_SourceSetMixBinVolumes(u32 sp, u32 pmb)
 static LONG st_i3d;
 static u32 __stdcall la_SourceSetI3DL2Source(u32 sp, u32 p, u32 apply)
 {
-    loc_api_count(34); /* W363 */ LA_SPEC_GUARD(34);
+    loc_api_count(34); /* W363 */
     la_src_t *s = (la_src_t *)(uintptr_t)sp;
     u32 d[9];
     int i, t;
@@ -2014,7 +1882,7 @@ static u32 __stdcall la_SourceSetI3DL2Source(u32 sp, u32 p, u32 apply)
 
 static u32 __stdcall la_SourceStopSoundCues(u32 sp)
 {
-    loc_api_count(38); /* W363 */ LA_SPEC_GUARD(38);
+    loc_api_count(38); /* W363 */
     la_src_t *s = (la_src_t *)(uintptr_t)sp;
     int i;
     LA_STOPLOG("LOCAUDIO stop: SourceStopSoundCues(Quelle %d) Aufrufer 0x%X", IS_SRC(s) ? (int)(s - s_src) : -1,
@@ -2031,7 +1899,7 @@ static u32 __stdcall la_SourceStopSoundCues(u32 sp)
 
 static u32 __stdcall la_SourceGetStatus(u32 sp, u32 pst)
 {
-    loc_api_count(39); /* W363 */ LA_SPEC_GUARD(39);
+    loc_api_count(39); /* W363 */
     la_src_t *s = (la_src_t *)(uintptr_t)sp;
     int i;
     u32 st = 0;
@@ -2068,11 +1936,8 @@ static void la_wma_demo_fill(void)
     }
     __try {
         static const uint8_t ent[24] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 1, 0 };
-        LOC_RB_PREWRITE(LW_VA_ENTRIES, sizeof ent);
         memcpy((void *)(uintptr_t)LW_VA_ENTRIES, ent, sizeof ent);
-        LOC_RB_PREWRITE(LW_VA_COUNT, 4);
         *(volatile u32 *)(uintptr_t)LW_VA_COUNT = 2;
-        LOC_RB_PREWRITE(LW_VA_ON, 2);
         *(volatile uint8_t *)(uintptr_t)LW_VA_MODE = 0;
         *(volatile uint8_t *)(uintptr_t)LW_VA_ON = 1;
         InterlockedIncrement(&st_wma_demo);
@@ -2084,9 +1949,8 @@ static void la_wma_log(const char *what, const lw_pl_t *p, u32 a, u32 b)
 {
     static volatile LONG n;
     if (InterlockedIncrement(&n) <= 64) {
-        HLOG_I("LOCWMA: %s Liste %d (Cue %d, Flags %u, Lieder %d, aktuell %d) %u %u%s", what,
-               p ? (int)(p - s_pl) : -1, p ? p->cue : -1, p ? p->flags : 0, p ? p->n : 0, p ? p->cur : -1, a, b,
-               loc_rb_resim() ? " [Neurechnen: ohne Wirkung]" : "");
+        HLOG_I("LOCWMA: %s Liste %d (Cue %d, Flags %u, Lieder %d, aktuell %d) %u %u", what,
+               p ? (int)(p - s_pl) : -1, p ? p->cue : -1, p ? p->flags : 0, p ? p->n : 0, p ? p->cur : -1, a, b);
     }
 }
 
@@ -2094,35 +1958,25 @@ static u32 __stdcall la_CreateWmaPlayList(u32 sb, u32 cue, u32 flags, u32 pp)
 {
     int i;
     lw_pl_t *p = NULL;
-    loc_api_count(26); LA_SPEC_GUARD(26);
+    loc_api_count(26);
     lk();
-    if (loc_rb_resim()) { /* Neurechnen: dieselbe (zuletzt live angelegte) Liste, nichts neu anlegen */
-        for (i = 0; i < LW_MAX_PL; i++) {
-            if (s_pl[i].kind == LW_K_PL && s_pl[i].sb == sb && s_pl[i].cue == (int)cue) {
-                p = &s_pl[i];
-            }
+    for (i = 0; i < LW_MAX_PL && !p; i++) {
+        if (s_pl[i].kind != LW_K_PL) {
+            p = &s_pl[i];
         }
-        s_rs_add = 0;
-        InterlockedIncrement(&st_wma_rs);
-    } else {
-        for (i = 0; i < LW_MAX_PL && !p; i++) {
-            if (s_pl[i].kind != LW_K_PL) {
-                p = &s_pl[i];
-            }
-        }
-        if (p) {
-            lw_pl_init(p, sb, (int)cue, flags);
-            InterlockedIncrement(&st_wma_create);
-            if (s_mis_mask) { /* W375: Einsatzbeginn (Maske steht) - Missions-Playlist merken */
-                if (!s_mis_on) la_mission_begin(); /* Maske blieb seit der letzten Mission gesetzt */
-                s_mis_pl = p;
-            }
+    }
+    if (p) {
+        lw_pl_init(p, sb, (int)cue, flags);
+        InterlockedIncrement(&st_wma_create);
+        if (s_mis_mask) { /* W375: Einsatzbeginn (Maske steht) - Missions-Playlist merken */
+            if (!s_mis_on) la_mission_begin(); /* Maske blieb seit der letzten Mission gesetzt */
+            s_mis_pl = p;
         }
     }
     if (g_cfg.loc_wma_demo) {
         la_wma_demo_fill();
     }
-    if (g_cfg.boombox_test > 0 && !loc_rb_resim()) {
+    if (g_cfg.boombox_test > 0) {
         music_box_loc_fill(); /* W601 TEST: Einsatz-Soundtrack mit eigenen Liedern (nur boombox_own + boombox_test) */
     }
     la_wma_log("Create", p, cue, flags);
@@ -2137,9 +1991,9 @@ static u32 __stdcall la_CreateWmaPlayList(u32 sb, u32 cue, u32 flags, u32 pp)
 static u32 __stdcall la_WmaRelease(u32 pl)
 {
     lw_pl_t *p = (lw_pl_t *)(uintptr_t)pl;
-    loc_api_count(27); LA_SPEC_GUARD(27);
+    loc_api_count(27);
     lk();
-    if (IS_PL(p) && !loc_rb_resim()) {
+    if (IS_PL(p)) {
         if (s_wma_pl == p) {
             lw_player_stop();
             if (s_wma_cue) {
@@ -2153,8 +2007,6 @@ static u32 __stdcall la_WmaRelease(u32 pl)
             la_mission_end("Missions-Playlist freigegeben"); /* W375: FUN_0008D8D0 */
         }
         p->kind = 0;
-    } else if (IS_PL(p)) {
-        InterlockedIncrement(&st_wma_rs);
     }
     ulk();
     return 0;
@@ -2167,7 +2019,7 @@ static u32 __stdcall la_WmaAdd(u32 pl, u32 pent, u32 pid)
     u32 e[5], id = 0;
     char path[LW_PATH];
     int rc = 0;
-    loc_api_count(28); LA_SPEC_GUARD(28);
+    loc_api_count(28);
     memset(e, 0, sizeof e);
     path[0] = '\0';
     if (!la_rd(pent, e, sizeof e)) {
@@ -2183,9 +2035,6 @@ static u32 __stdcall la_WmaAdd(u32 pl, u32 pent, u32 pid)
     lk();
     if (!IS_PL(p)) {
         rc = -1;
-    } else if (loc_rb_resim()) {
-        id = LW_SONG_ID_BASE + (u32)s_rs_add++;
-        InterlockedIncrement(&st_wma_rs);
     } else {
         rc = lw_pl_add(p, e[0], path, e[2], e[3], &id);
         InterlockedIncrement(&st_wma_add);
@@ -2202,17 +2051,15 @@ static u32 __stdcall la_WmaAdd(u32 pl, u32 pent, u32 pid)
 static u32 __stdcall la_WmaNext(u32 pl)
 {
     lw_pl_t *p = (lw_pl_t *)(uintptr_t)pl;
-    loc_api_count(29); LA_SPEC_GUARD(29);
+    loc_api_count(29);
     lk();
-    if (IS_PL(p) && !loc_rb_resim()) {
+    if (IS_PL(p)) {
         lw_pl_next(p);
         InterlockedIncrement(&st_wma_next);
         if (s_wma_pl == p && s_wma_cue && lw_player_active()) {
             lw_player_jump(p); /* Taste "naechstes Lied" waehrend der Wiedergabe */
         }
         la_wma_log("Next", p, 0, 0);
-    } else if (IS_PL(p)) {
-        InterlockedIncrement(&st_wma_rs);
     }
     ulk();
     return 0;
@@ -2224,7 +2071,7 @@ static u32 __stdcall la_WmaGetCurrentSongInfo(u32 pl, u32 a2, u32 pname, u32 cch
     lw_pl_t *p = (lw_pl_t *)(uintptr_t)pl;
     int song = -1;
     u32 id = 0;
-    loc_api_count(30); LA_SPEC_GUARD(30);
+    loc_api_count(30);
     (void)a2;
     lk();
     if (IS_PL(p)) {
@@ -2249,9 +2096,9 @@ static u32 __stdcall la_WmaGetCurrentSongInfo(u32 pl, u32 a2, u32 pname, u32 cch
 static u32 __stdcall la_WmaSetPlaybackBehavior(u32 pl, u32 b)
 {
     lw_pl_t *p = (lw_pl_t *)(uintptr_t)pl;
-    loc_api_count(31); LA_SPEC_GUARD(31);
+    loc_api_count(31);
     lk();
-    if (IS_PL(p) && !loc_rb_resim()) {
+    if (IS_PL(p)) {
         p->behavior = b;
     }
     ulk();
@@ -2468,19 +2315,13 @@ void loc_audio_tick(int waited_s)
         if (nl || orphan)
             HLOG_I("LOCAUDIO: t=%ds lange Cues (ab 20 s)=%d [%s] Stimmen ohne Cue klingend=%d", waited_s, nl, b, orphan);
     }
-    if (g_cfg.loc_sndloop_diag) { /* W413 DIAG: spielende Schleifen (auch ohne Rollback) */
-        char b[700];
-        int na = loc_audio_loops_active(b, (int)sizeof b);
-        HLOG_I("LOCSNDLOOP audio: t=%ds aktive Schleifen=%d [%s]", waited_s, na, b);
-    }
-    if (st_mis_stop || st_orphan_stop) /* W375 (#51) */
-        HLOG_I("LOCAUDIO: t=%ds Missionsende-Stopps=%ld Rollback-Waisen-Stopps=%ld (Schleifen-Cues)", waited_s, st_mis_stop,
-               st_orphan_stop);
+    if (st_mis_stop) /* W375 (#51) */
+        HLOG_I("LOCAUDIO: t=%ds Missionsende-Stopps=%ld (Schleifen-Cues)", waited_s, st_mis_stop);
     if (g_cfg.loc_wma) { /* W367 */
         char b[256];
         lw_player_stats(b, sizeof b);
-        HLOG_I("LOCWMA: t=%ds Listen=%ld Eintraege=%ld Next=%ld Musikstarts=%ld Meldungen=%ld Neurechnen-ohne-Wirkung=%ld "
+        HLOG_I("LOCWMA: t=%ds Listen=%ld Eintraege=%ld Next=%ld Musikstarts=%ld Meldungen=%ld "
                "Vorbelegt=%ld | %s", waited_s, st_wma_create, st_wma_add, st_wma_next, st_wma_start, st_wma_notes,
-               st_wma_rs, st_wma_demo, b);
+               st_wma_demo, b);
     }
 }

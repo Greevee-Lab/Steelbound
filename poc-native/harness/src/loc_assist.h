@@ -34,6 +34,27 @@ static __inline const char *las_name(int m)
     return m == LAS_ARCADE ? "arcade" : m == LAS_SIM ? "sim" : "frei";
 }
 
+/* W870 LOBBY-NAMES: sichtbare Marke einer Lobby in schmalen Listen (Suchliste, Lobby-/Menue-Widget). Normale Lobbys
+ * (intern "sim", ohne Hilfen) tragen keine Marke (NULL); Lobbys mit Hilfen (intern "arcade") "ASSISTS"
+ * (ausgeschrieben "Assists allowed"). */
+#define LAS_TAG_ASSISTS "ASSISTS"
+#define LAS_TAG_ASSISTS_W L"ASSISTS"
+#define LAS_TEXT_ASSISTS "Assists allowed"
+static __inline const char *las_tag(int m)
+{
+    return m == LAS_ARCADE ? LAS_TAG_ASSISTS : NULL;
+}
+
+/* W870: Modus einer Lobby aus lobby_state. pm = Wert play_mode (NULL = Feld fehlt), live = 1 bei Xbox-Live-Sessions
+ * (Lobby-Feld mode "live": Kampagne, Quick Match, Kampagnenraeume). Kampagne und Live sind immer normal (Sim),
+ * unabhaengig vom Feld, vom Host-Schalter loc_play_mode und vom Testschluessel loc_play_mode_test; sonst nur genau
+ * "arcade" -> Hilfen erlaubt, alles andere Sim (fail closed). */
+static __inline int las_lobby_mode(const char *pm, int live)
+{
+    if (live) { return LAS_SIM; }
+    return las_parse(pm) == LAS_ARCADE ? LAS_ARCADE : LAS_SIM;
+}
+
 /* Wirksamer Modus des laufenden Spiels.
  *  loc        1 = Line of Contact (sonst Steel Battalion: LAS_FREE, nichts geaendert)
  *  net        1 = LoC-Netz an (loc_net); 0 = ohne Netz, keine Mitspieler moeglich: LAS_FREE (eigene Einstellung)

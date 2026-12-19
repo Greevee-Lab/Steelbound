@@ -29,7 +29,14 @@ enum { LMI_K_EMPTY = 0, LMI_K_CLEAR = 1, LMI_K_CONTESTED = 2 };
 typedef struct lmi_entry {
     char host[LMI_NAME];
     uint8_t mode, players, maxp, state, pc; /* pc: Ping-Klasse 0 unbekannt, 1 gut, 2 mittel, 3 schlecht */
+    uint8_t bh, bo;         /* W846 KAMP-K51: Plaetze, die Bots halten (Seite des Hosts, Gegenseite; Block "b") */
 } lmi_entry;
+
+/* W846: Bot-Plaetze eines Eintrags fuer die Anzeige (nur offene Eintraege; 0 = keine Marke). */
+static __inline int lmi_entry_bots(const lmi_entry *e)
+{
+    return e && e->state == LMI_ST_OPEN ? e->bh + e->bo : 0;
+}
 
 typedef struct lmi_block {
     int n, open, wait, ne;  /* alle, davon offen, wartende Spieler in offenen, Zahl in e */
@@ -117,7 +124,7 @@ static __inline int lmi_avail_total(const lmi_info *mi)
 
 /* Antwortzeile "menu_info" (m..e, eine JSON-Zeile) streng pruefen und nach o schreiben. Jede Zahl im Wertebereich,
  * Namen nur druckbares ASCII (sonst '?'), hoechstens LMI_ROWS je Block. 1 = gueltig, 0 = verworfen.
- * (loc_tun_menu.c, nur mit dem steelnet-Transport) */
+ * (loc_menuinfo.c, rein; W907: auch im Notschalter-Bau SB_LOC_PLAY=OFF, Nutzer loc_tun_menu.c) */
 int lmi_parse(const char *m, const char *e, lmi_info *o);
 /* W557: Kampagne in dieser Anfrage mitfragen? watch = loctun_menu_watch-Wert (2 = Karte sichtbar), camp_at = Zeit der
  * letzten Kampagnenanfrage (<= 0: nie), period = TUN_MENU_CAMP_MS. Rein (Selbsttest). */
@@ -129,8 +136,22 @@ static __inline int lmi_want_camp(long watch, double camp_at, double now, double
 /* ------------------------------------------------------------------ Kampagnenkarte (rein, loc_menuinfo.c) */
 /* Feldbesitz der Hex-Karte wie das Spiel bzw. die Seite: je Prozent Einfluss ein Feld, die Seiten waehlen reihum
  * aus ihrer Prioritaetsliste, danach kosmetische Tausche fuer einige Prozentpaare; RB vor dem Kriegseintritt zeigt
- * das Nachbarfeld, Basisfelder gehoeren immer ihrer Seite (im Krieg). own[i]: -1 frei, 0 HSD, 1 PRF, 2 RB. */
+ * das Nachbarfeld, Basisfelder gehoeren immer ihrer Seite (im Krieg). own[i]: -1 frei, 0 HSD, 1 PRF, 2 RB.
+ * W885 LOC-XBE-CLEAN: Prioritaetslisten und Tausche sind Tabellen des Spiels; sie stehen nicht im Quelltext, sondern
+ * kommen per lmi_tabs_set aus dem laufenden Spiel (bzw. im Selbsttest aus loc.xbe). Ohne Tabellen gehoeren nur die
+ * Basisfelder ihrer Seite (Karte ohne Verteilung). */
 void lmi_owners(const lmi_camp *c, int8_t *own /* [LTG_NCELL] */);
+/* Block der Vergabe-Tabellen im Spiel (.data): 3 x 100 Byte Prioritaet (HSD, PRF, RB), 4 Fuellbytes, 214 x 4 Byte Tausch
+ * (HSD %, PRF %, Feld a, Feld b). Im Quelltext nur Adresse, Laenge und SHA-256 (feste Adresse wie die Patchstellen in loc_boot.c). */
+#define LMI_TAB_VA 0x27D7F0u
+#define LMI_TAB_LEN 0x488u
+#define LMI_TAB_PRIO_STRIDE 100u
+#define LMI_TAB_SWAP_OFF 0x130u
+#define LMI_TAB_SHA "09e5acc69cd221a8c91d72bc026f2868f201b821a11cba065f0380e523bc2d82"
+/* Tabellenblock (LMI_TAB_LEN Bytes ab LMI_TAB_VA) uebernehmen, wenn die SHA-256 stimmt. 1 = gesetzt, 0 = abgelehnt. */
+int lmi_tabs_set(const uint8_t *blk, uint32_t len);
+/* 1 = Vergabe-Tabellen gesetzt */
+int lmi_tabs_ok(void);
 /* Seite im Krieg (Eintrittszug <= laufender Zug) */
 int lmi_in_war(const lmi_camp *c, int side);
 /* Frontlinie: Indizes der inneren Feldkanten mit zwei verschiedenen Besitzern (beide besetzt). Rueckgabe: Zahl. */

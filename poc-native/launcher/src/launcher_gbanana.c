@@ -3,6 +3,7 @@
  * wie der Rest), keine Fremdbibliothek. */
 #include "launcher_gbanana.h"
 #include "launcher_u8.h"
+#include "launcher_jdoc.h" /* W827: JSON-Leser (vorher hier) */
 
 #include <winhttp.h>
 #include <stdio.h>
@@ -546,330 +547,7 @@ int lgb_get_mem(lgb_client_t *c, const char *url, int kind, size_t max, char **o
     return LGB_OK;
 }
 
-/* ------------------------------------------------------------------ */
-/* JSON (Token-Liste, nur lesen)                                       */
-/* ------------------------------------------------------------------ */
-enum { JT_OBJ = 1, JT_ARR, JT_STR, JT_PRIM };
-typedef struct {
-    int type, start, end, size;
-} jt_t;
-typedef struct {
-    const char *js;
-    int len;
-    jt_t *t;
-    int n, cap;
-} jdoc_t;
-
-static int jd_push(jdoc_t *d, int type, int start)
-{
-    if (d->n >= d->cap) {
-        int nc = d->cap ? d->cap * 2 : 1024;
-        jt_t *nt;
-        if (nc > 4000000) {
-            return -1;
-        }
-        nt = (jt_t *)realloc(d->t, sizeof(jt_t) * (size_t)nc);
-        if (!nt) {
-            return -1;
-        }
-        d->t = nt;
-        d->cap = nc;
-    }
-    d->t[d->n].type = type;
-    d->t[d->n].start = start;
-    d->t[d->n].end = start;
-    d->t[d->n].size = 0;
-    return d->n++;
-}
-
-static int jd_ws(jdoc_t *d, int p)
-{
-    while (p < d->len && (d->js[p] == ' ' || d->js[p] == '\t' || d->js[p] == '\r' || d->js[p] == '\n')) {
-        p++;
-    }
-    return p;
-}
-
-/* Wert ab p lesen; Rueckgabe Position danach oder -1. */
-static int jd_value(jdoc_t *d, int p, int depth)
-{
-    char ch;
-    int me;
-    p = jd_ws(d, p);
-    if (p >= d->len || depth > 64) {
-        return -1;
-    }
-    ch = d->js[p];
-    if (ch == '{' || ch == '[') {
-        char close = ch == '{' ? '}' : ']';
-        me = jd_push(d, ch == '{' ? JT_OBJ : JT_ARR, p);
-        if (me < 0) {
-            return -1;
-        }
-        p = jd_ws(d, p + 1);
-        if (p < d->len && d->js[p] == close) {
-            d->t[me].end = p + 1;
-            return p + 1;
-        }
-        for (;;) {
-            if (ch == '{') {
-                p = jd_ws(d, p);
-                if (p >= d->len || d->js[p] != '"') {
-                    return -1;
-                }
-                p = jd_value(d, p, depth + 1);
-                if (p < 0) {
-                    return -1;
-                }
-                p = jd_ws(d, p);
-                if (p >= d->len || d->js[p] != ':') {
-                    return -1;
-                }
-                p++;
-            }
-            p = jd_value(d, p, depth + 1);
-            if (p < 0) {
-                return -1;
-            }
-            d->t[me].size++;
-            p = jd_ws(d, p);
-            if (p < d->len && d->js[p] == ',') {
-                p++;
-                continue;
-            }
-            if (p < d->len && d->js[p] == close) {
-                d->t[me].end = p + 1;
-                return p + 1;
-            }
-            return -1;
-        }
-    }
-    if (ch == '"') {
-        me = jd_push(d, JT_STR, p + 1);
-        if (me < 0) {
-            return -1;
-        }
-        p++;
-        while (p < d->len && d->js[p] != '"') {
-            if (d->js[p] == '\\') {
-                p++;
-            }
-            p++;
-        }
-        if (p >= d->len) {
-            return -1;
-        }
-        d->t[me].end = p;
-        return p + 1;
-    }
-    me = jd_push(d, JT_PRIM, p);
-    if (me < 0) {
-        return -1;
-    }
-    while (p < d->len && d->js[p] != ',' && d->js[p] != '}' && d->js[p] != ']' && d->js[p] != ' ' &&
-           d->js[p] != '\r' && d->js[p] != '\n' && d->js[p] != '\t') {
-        p++;
-    }
-    d->t[me].end = p;
-    if (d->t[me].end == d->t[me].start) {
-        return -1;
-    }
-    return p;
-}
-
-static int jd_parse(jdoc_t *d, const char *js, size_t len)
-{
-    memset(d, 0, sizeof *d);
-    if (!js || len == 0 || len > 0x7fffff00u) {
-        return 0;
-    }
-    d->js = js;
-    d->len = (int)len;
-    if (jd_value(d, 0, 0) < 0) {
-        free(d->t);
-        memset(d, 0, sizeof *d);
-        return 0;
-    }
-    return 1;
-}
-
-static void jd_free(jdoc_t *d)
-{
-    free(d->t);
-    memset(d, 0, sizeof *d);
-}
-
-static int jd_skip(const jdoc_t *d, int i)
-{
-    int j = i + 1;
-    if (d->t[i].type == JT_STR || d->t[i].type == JT_PRIM) {
-        return j;
-    }
-    while (j < d->n && d->t[j].start < d->t[i].end) {
-        j++;
-    }
-    return j;
-}
-
-static int jd_get(const jdoc_t *d, int obj, const char *key)
-{
-    int k, c;
-    size_t kl = strlen(key);
-    if (obj < 0 || obj >= d->n || d->t[obj].type != JT_OBJ) {
-        return -1;
-    }
-    for (c = 0, k = obj + 1; c < d->t[obj].size && k + 1 < d->n; c++) {
-        int v = k + 1;
-        if (d->t[k].type == JT_STR && (size_t)(d->t[k].end - d->t[k].start) == kl &&
-            memcmp(d->js + d->t[k].start, key, kl) == 0) {
-            return v;
-        }
-        k = jd_skip(d, v);
-    }
-    return -1;
-}
-
-static int jd_item(const jdoc_t *d, int arr, int idx)
-{
-    int k, c;
-    if (arr < 0 || arr >= d->n || d->t[arr].type != JT_ARR || idx >= d->t[arr].size) {
-        return -1;
-    }
-    for (c = 0, k = arr + 1; c < idx && k < d->n; c++) {
-        k = jd_skip(d, k);
-    }
-    return k < d->n ? k : -1;
-}
-
-static void jd_utf8(unsigned cp, char *out, size_t cap, size_t *o)
-{
-    unsigned char b[4];
-    int n, i;
-    if (cp < 0x80) {
-        b[0] = (unsigned char)cp;
-        n = 1;
-    } else if (cp < 0x800) {
-        b[0] = (unsigned char)(0xC0 | (cp >> 6));
-        b[1] = (unsigned char)(0x80 | (cp & 0x3F));
-        n = 2;
-    } else if (cp < 0x10000) {
-        b[0] = (unsigned char)(0xE0 | (cp >> 12));
-        b[1] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F));
-        b[2] = (unsigned char)(0x80 | (cp & 0x3F));
-        n = 3;
-    } else {
-        b[0] = (unsigned char)(0xF0 | (cp >> 18));
-        b[1] = (unsigned char)(0x80 | ((cp >> 12) & 0x3F));
-        b[2] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F));
-        b[3] = (unsigned char)(0x80 | (cp & 0x3F));
-        n = 4;
-    }
-    if (*o + (size_t)n >= cap) {
-        return;
-    }
-    for (i = 0; i < n; i++) {
-        out[(*o)++] = (char)b[i];
-    }
-}
-
-static unsigned jd_hex4(const char *s)
-{
-    unsigned v = 0;
-    int i;
-    for (i = 0; i < 4; i++) {
-        char c = s[i];
-        v <<= 4;
-        if (c >= '0' && c <= '9') {
-            v |= (unsigned)(c - '0');
-        } else if (c >= 'a' && c <= 'f') {
-            v |= (unsigned)(c - 'a' + 10);
-        } else if (c >= 'A' && c <= 'F') {
-            v |= (unsigned)(c - 'A' + 10);
-        } else {
-            return 0xFFFFFFFFu;
-        }
-    }
-    return v;
-}
-
-/* String (mit Escapes) bzw. Primitiv als Text; "" bei fehlendem Wert/null. */
-static void jd_str(const jdoc_t *d, int i, char *out, size_t cap)
-{
-    size_t o = 0;
-    int p, e;
-    if (!cap) {
-        return;
-    }
-    out[0] = '\0';
-    if (i < 0 || i >= d->n || (d->t[i].type != JT_STR && d->t[i].type != JT_PRIM)) {
-        return;
-    }
-    p = d->t[i].start;
-    e = d->t[i].end;
-    if (d->t[i].type == JT_PRIM) {
-        if (e - p == 4 && memcmp(d->js + p, "null", 4) == 0) {
-            return;
-        }
-        while (p < e && o + 1 < cap) {
-            out[o++] = d->js[p++];
-        }
-        out[o] = '\0';
-        return;
-    }
-    while (p < e && o + 1 < cap) {
-        char ch = d->js[p++];
-        if (ch != '\\' || p >= e) {
-            if ((unsigned char)ch >= 0x20 || ch == '\t') {
-                out[o++] = ch;
-            }
-            continue;
-        }
-        ch = d->js[p++];
-        switch (ch) {
-        case 'n': out[o++] = '\n'; break;
-        case 't': out[o++] = '\t'; break;
-        case 'r': break;
-        case 'b': case 'f': break;
-        case 'u':
-            if (p + 4 <= e) {
-                unsigned cp = jd_hex4(d->js + p);
-                p += 4;
-                if (cp >= 0xD800 && cp < 0xDC00 && p + 6 <= e && d->js[p] == '\\' && d->js[p + 1] == 'u') {
-                    unsigned lo = jd_hex4(d->js + p + 2);
-                    if (lo >= 0xDC00 && lo < 0xE000) {
-                        cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
-                        p += 6;
-                    }
-                }
-                if (cp != 0xFFFFFFFFu && cp != 0 && !(cp >= 0xD800 && cp < 0xE000)) {
-                    jd_utf8(cp, out, cap, &o);
-                }
-            }
-            break;
-        default: out[o++] = ch; break; /* \" \\ \/ */
-        }
-    }
-    out[o] = '\0';
-}
-
-static long long jd_ll(const jdoc_t *d, int i)
-{
-    char b[32];
-    jd_str(d, i, b, sizeof b);
-    return _strtoi64(b, NULL, 10);
-}
-
-static int jd_bool(const jdoc_t *d, int i)
-{
-    return i >= 0 && i < d->n && d->t[i].type == JT_PRIM && d->js[d->t[i].start] == 't';
-}
-
-static int jd_is(const jdoc_t *d, int i, const char *s)
-{
-    size_t n = strlen(s);
-    return i >= 0 && i < d->n && d->t[i].type == JT_STR && (size_t)(d->t[i].end - d->t[i].start) == n &&
-           memcmp(d->js + d->t[i].start, s, n) == 0;
-}
+/* JSON-Leser: launcher_jdoc.c (W827, vorher hier) */
 
 /* ------------------------------------------------------------------ */
 /* HTML -> Text (Beschreibung, Lizenz)                                 */
@@ -1026,6 +704,7 @@ const char *lgb_sort_api(int sort)
     switch (sort) {
     case LGB_SORT_NEW: return "Generic_Newest";
     case LGB_SORT_DOWNLOADS: return "Generic_MostDownloaded";
+    case LGB_SORT_LIKES: return "Generic_MostLiked"; /* W894 N2: 14.12. live 200 mit Eintraegen (ungueltige liefern nichts) */
     case LGB_SORT_NAME: return "Generic_Alphabetically";
     default: return "Generic_LatestModified"; /* am 1.12. geprueft (Generic_LatestUpdated liefert nichts) */
     }
@@ -1048,6 +727,44 @@ static int lgb_cat_from_url(const char *u)
     return p ? atoi(p + 6) : 0;
 }
 
+/* W892 Nachtrag 2: Art aus dem Kategorienamen (Mod/Categories liefert fuer neue Spielseiten nur "Other/Misc") */
+int lgb_cat_kind(const char *name)
+{
+    static const char *const kCtrl[] = { "Controls" };
+    static const char *const kLoad[] = { "Loadouts", "VT configurations", "VT configs" };
+    static const char *const kCol[] = { "Color Pattern", "Color Patterns", "VT color schemes", "VT colors" }; /* W897 2c */
+    static const char *const kIns[] = { "Insignia", "Insignias", "Insignia packs", "Insignia pack", "Emblems", "Emblem" }; /* W928 */
+    char b[64];
+    const unsigned char *q;
+    size_t i, a, e;
+    if (!name) return LGB_KIND_PACK;
+    for (q = (const unsigned char *)name; *q; q++) {
+        if (*q >= 0x80) return LGB_KIND_PACK;
+    }
+    for (a = 0; name[a] == ' '; a++) {
+    }
+    e = strlen(name);
+    while (e > a && name[e - 1] == ' ') e--;
+    if (e - a >= sizeof b) return LGB_KIND_PACK;
+    memcpy(b, name + a, e - a);
+    b[e - a] = '\0';
+    for (i = 0; i < sizeof kCtrl / sizeof kCtrl[0]; i++)
+        if (_stricmp(b, kCtrl[i]) == 0) return LGB_KIND_CONTROLS;
+    for (i = 0; i < sizeof kLoad / sizeof kLoad[0]; i++)
+        if (_stricmp(b, kLoad[i]) == 0) return LGB_KIND_LOADOUT;
+    for (i = 0; i < sizeof kCol / sizeof kCol[0]; i++)
+        if (_stricmp(b, kCol[i]) == 0) return LGB_KIND_COLORS;
+    for (i = 0; i < sizeof kIns / sizeof kIns[0]; i++)
+        if (_stricmp(b, kIns[i]) == 0) return LGB_KIND_INSIG;
+    return LGB_KIND_PACK;
+}
+
+/* W894 Nachtrag 2: Zaehler aus dem Katalog (fremde Daten): negativ/unsinnig gross = 0 */
+static int lgb_count(long long v)
+{
+    return v > 0 && v < 2000000000LL ? (int)v : 0;
+}
+
 static void lgb_parse_mod(const jdoc_t *d, int r, lgb_mod_t *m)
 {
     int s, im;
@@ -1058,12 +775,20 @@ static void lgb_parse_mod(const jdoc_t *d, int r, lgb_mod_t *m)
     jd_str(d, jd_get(d, r, "_sVersion"), m->version, sizeof m->version);
     m->t_added = jd_ll(d, jd_get(d, r, "_tsDateAdded"));
     m->t_mod = jd_ll(d, jd_get(d, r, "_tsDateModified"));
+    m->likes = lgb_count(jd_ll(d, jd_get(d, r, "_nLikeCount")));
+    m->views = lgb_count(jd_ll(d, jd_get(d, r, "_nViewCount")));
     s = jd_get(d, r, "_aSubmitter");
     jd_str(d, jd_get(d, s, "_sName"), m->submitter, sizeof m->submitter);
     s = jd_get(d, r, "_aRootCategory");
     jd_str(d, jd_get(d, s, "_sName"), m->cat_name, sizeof m->cat_name);
     jd_str(d, jd_get(d, s, "_sProfileUrl"), u, sizeof u);
     m->cat_id = lgb_cat_from_url(u);
+    m->kind = lgb_cat_kind(m->cat_name);
+    if (m->kind == LGB_KIND_PACK) { /* W892 Nachtrag 2: Unterkategorie "Controls"/"Loadouts" unter anderer Wurzel */
+        char sub[64];
+        jd_str(d, jd_get(d, jd_get(d, r, "_aCategory"), "_sName"), sub, sizeof sub);
+        m->kind = lgb_cat_kind(sub);
+    }
     s = jd_get(d, jd_get(d, r, "_aPreviewMedia"), "_aImages");
     im = jd_item(d, s, 0);
     if (im >= 0) {
@@ -1082,23 +807,26 @@ static void lgb_parse_mod(const jdoc_t *d, int r, lgb_mod_t *m)
     }
 }
 
-int lgb_parse_list(const char *js, size_t n, int cat_id, lgb_list_t *out)
+/* Eine Seite Mod/Index: Mods (gefiltert nach cat_id > 0) nach mods[cap], *nrec = Eintraege der Seite (alle Arten) */
+static int lgb_parse_page(const char *js, size_t n, int cat_id, lgb_mod_t *mods, int cap, int *cnt, int *total,
+                          int *complete, int *nrec)
 {
     jdoc_t d;
     int recs, meta, k, c;
-    memset(out, 0, sizeof *out);
+    *cnt = *total = *complete = *nrec = 0;
     if (!jd_parse(&d, js, n) || d.t[0].type != JT_OBJ) {
         jd_free(&d);
         return LGB_E_BADJSON;
     }
     meta = jd_get(&d, 0, "_aMetadata");
-    out->total = (int)jd_ll(&d, jd_get(&d, meta, "_nRecordCount"));
-    out->complete = jd_bool(&d, jd_get(&d, meta, "_bIsComplete"));
+    *total = (int)jd_ll(&d, jd_get(&d, meta, "_nRecordCount"));
+    *complete = jd_bool(&d, jd_get(&d, meta, "_bIsComplete"));
     recs = jd_get(&d, 0, "_aRecords");
     if (recs < 0 || d.t[recs].type != JT_ARR) {
         jd_free(&d);
         return LGB_E_BADJSON;
     }
+    *nrec = d.t[recs].size;
     for (c = 0, k = recs + 1; c < d.t[recs].size && k < d.n; c++, k = jd_skip(&d, k)) {
         lgb_mod_t m;
         int mn = jd_get(&d, k, "_sModelName");
@@ -1109,12 +837,19 @@ int lgb_parse_list(const char *js, size_t n, int cat_id, lgb_list_t *out)
         if (m.id <= 0 || (cat_id > 0 && m.cat_id != cat_id)) {
             continue;
         }
-        if (out->n < LGB_PERPAGE) {
-            out->mods[out->n++] = m;
+        if (*cnt < cap) {
+            mods[(*cnt)++] = m;
         }
     }
     jd_free(&d);
     return LGB_OK;
+}
+
+int lgb_parse_list(const char *js, size_t n, int cat_id, lgb_list_t *out)
+{
+    int nrec;
+    memset(out, 0, sizeof *out);
+    return lgb_parse_page(js, n, cat_id, out->mods, LGB_PERPAGE, &out->n, &out->total, &out->complete, &nrec);
 }
 
 static int lgb_suffix_is(const char *n, const char *suf)
@@ -1178,6 +913,8 @@ int lgb_parse_detail(const char *js, size_t n, lgb_detail_t *d)
     jd_str(&j, jd_get(&j, 0, "_sVersion"), d->version, sizeof d->version);
     d->t_added = jd_ll(&j, jd_get(&j, 0, "_tsDateAdded"));
     d->t_mod = jd_ll(&j, jd_get(&j, 0, "_tsDateModified"));
+    d->downloads = lgb_count(jd_ll(&j, jd_get(&j, 0, "_nDownloadCount")));
+    d->likes = lgb_count(jd_ll(&j, jd_get(&j, 0, "_nLikeCount")));
     s = jd_get(&j, 0, "_aSubmitter");
     jd_str(&j, jd_get(&j, s, "_sName"), d->submitter, sizeof d->submitter);
     s = jd_get(&j, 0, "_sText");
@@ -1309,16 +1046,10 @@ static void lgb_urlenc(const char *s, char *out, size_t cap)
     out[o] = '\0';
 }
 
-int lgb_list(lgb_client_t *c, int game_id, int cat_id, const char *search, int sort, int page, lgb_list_t *out)
+static void lgb_index_url(int game_id, int cat_id, const char *search, int sort, int page, int perpage, char *url,
+                          size_t cap)
 {
-    char url[900], q[300] = "", catq[64] = "";
-    char *body;
-    size_t n;
-    int rc;
-    memset(out, 0, sizeof *out);
-    if (game_id <= 0) {
-        return LGB_E_HTTP;
-    }
+    char q[300] = "", catq[64] = "";
     if (search && search[0]) {
         char e[240];
         lgb_urlenc(search, e, sizeof e);
@@ -1327,10 +1058,23 @@ int lgb_list(lgb_client_t *c, int game_id, int cat_id, const char *search, int s
     if (cat_id > 0) {
         _snprintf_s(catq, sizeof catq, _TRUNCATE, "&_aFilters%%5BGeneric_Category%%5D=%d", cat_id);
     }
-    _snprintf_s(url, sizeof url, _TRUNCATE,
+    _snprintf_s(url, cap, _TRUNCATE,
                 "https://gamebanana.com/apiv11/Mod/Index?_nPage=%d&_nPerpage=%d&_aFilters%%5BGeneric_Game%%5D=%d%s%s"
                 "&_sSort=%s",
-                page < 1 ? 1 : page, LGB_PERPAGE, game_id, catq, q, lgb_sort_api(sort));
+                page < 1 ? 1 : page, perpage, game_id, catq, q, lgb_sort_api(sort));
+}
+
+int lgb_list(lgb_client_t *c, int game_id, int cat_id, const char *search, int sort, int page, lgb_list_t *out)
+{
+    char url[900];
+    char *body;
+    size_t n;
+    int rc;
+    memset(out, 0, sizeof *out);
+    if (game_id <= 0) {
+        return LGB_E_HTTP;
+    }
+    lgb_index_url(game_id, cat_id, search, sort, page, LGB_PERPAGE, url, sizeof url);
     rc = lgb_get_mem(c, url, LGB_K_API, 2u * 1024u * 1024u, &body, &n);
     if (rc != LGB_OK) {
         return rc;
@@ -1338,6 +1082,84 @@ int lgb_list(lgb_client_t *c, int game_id, int cat_id, const char *search, int s
     rc = lgb_parse_list(body, n, 0, out); /* Kategorie filtert der Server (Unterkategorien eingeschlossen) */
     free(body);
     return rc;
+}
+
+/* W892 Nachtrag 2: Mod/Categories ist fuer neue Spielseiten unbrauchbar (nur "Other/Misc"); die Art steht aber in jedem
+ * Mod-Eintrag. Daher: ganzen Katalog (Suche/Sortierung serverseitig, Seiten zu 50, hoechstens LGB_SCAN_PAGES) holen,
+ * je Eintrag einordnen und clientseitig blaettern - eine Abfrage-Art fuer alle drei Arten, "alles andere = Texturpaket"
+ * braucht keine Kategorie-ID, Seitenzahl und Summe stimmen. */
+int lgb_list_kind(lgb_client_t *c, int game_id, int kind, const char *search, int sort, int page, lgb_list_t *out)
+{
+    /* W892 Nachtrag 3: Puffer je Aufruf (jeder Listenauftrag laeuft in einem eigenen Thread; ein gemeinsamer
+     * statischer Puffer mischte ID und Name/Bild zweier Mods). ids: bereits gezaehlte Mods dieser Art (entdoppeln,
+     * falls sich der Katalog zwischen zwei Seitenabrufen verschiebt). */
+    lgb_mod_t *buf;
+    int *ids, nids = 0, rc_all = LGB_OK;
+    char url[900];
+    const int first = ((page < 1 ? 1 : page) - 1) * LGB_PERPAGE;
+    int p, seen = 0, all = 0;
+    memset(out, 0, sizeof *out);
+    if (game_id <= 0) {
+        return LGB_E_HTTP;
+    }
+    buf = (lgb_mod_t *)malloc(sizeof *buf * LGB_SCAN_PERPAGE);
+    ids = (int *)malloc(sizeof *ids * LGB_SCAN_PERPAGE * LGB_SCAN_PAGES);
+    if (!buf || !ids) {
+        free(buf);
+        free(ids);
+        return LGB_E_IO;
+    }
+    for (p = 1; p <= LGB_SCAN_PAGES; p++) {
+        char *body;
+        size_t n;
+        int rc, cnt, tot, comp, nrec, i;
+        lgb_index_url(game_id, 0, search, sort, p, LGB_SCAN_PERPAGE, url, sizeof url);
+        rc = lgb_get_mem(c, url, LGB_K_API, 2u * 1024u * 1024u, &body, &n);
+        if (rc != LGB_OK) {
+            rc_all = rc;
+            break;
+        }
+        rc = lgb_parse_page(body, n, 0, buf, LGB_SCAN_PERPAGE, &cnt, &tot, &comp, &nrec);
+        free(body);
+        if (rc != LGB_OK) {
+            rc_all = rc;
+            break;
+        }
+        for (i = 0; i < cnt; i++) {
+            int d, dup = 0;
+            if (kind == LGB_KIND_ALL_NOVT ? LGB_KIND_LOC_ONLY(buf[i].kind)
+                                          : kind != LGB_KIND_ALL && buf[i].kind != kind) {
+                continue; /* W894: All = jede Art, All ohne VT = SB */
+            }
+            for (d = 0; d < nids && !dup; d++) {
+                dup = ids[d] == buf[i].id;
+            }
+            if (dup) {
+                continue;
+            }
+            if (nids < LGB_SCAN_PERPAGE * LGB_SCAN_PAGES) {
+                ids[nids++] = buf[i].id;
+            }
+            if (seen >= first && out->n < LGB_PERPAGE) {
+                out->mods[out->n++] = buf[i];
+            }
+            seen++;
+        }
+        all += nrec;
+        if (nrec < LGB_SCAN_PERPAGE || comp || (tot > 0 && all >= tot)) {
+            break;
+        }
+    }
+    free(buf);
+    free(ids);
+    if (rc_all != LGB_OK) {
+        memset(out, 0, sizeof *out); /* nichts halb */
+        return rc_all;
+    }
+    out->total = seen;
+    out->complete = p <= LGB_SCAN_PAGES;
+    out->capped = !out->complete;
+    return LGB_OK;
 }
 
 static int lgb_detail_get(lgb_client_t *c, int mod_id, const char *what, lgb_detail_t *d)
@@ -1492,6 +1314,12 @@ void lgb_resolve_game(lgb_client_t *c, int game, int cfg_id, const char *cache_p
     if (cfg_id > 0) { /* gesetzte Konfig-ID hat immer Vorrang */
         out->id = cfg_id;
         out->state = LGB_GS_CFG;
+        return;
+    }
+    if (game == 1) { /* W892 Nachtrag 2: LoC-Seite 26692 - die Spielsuche der API findet sie nicht */
+        out->id = LGB_GAME_LOC;
+        out->state = LGB_GS_FOUND;
+        out->builtin = 1;
         return;
     }
     if (lgb_cache_read(cache_path, game, now, out)) {
@@ -2407,11 +2235,22 @@ static int zarc_data(zarc_t *z, const zent_t *e, long long *pos)
 typedef struct {
     FILE *f;
     int err;
+    unsigned char *mem; /* W928: Ziel im Speicher statt Datei (mcap Byte) */
+    size_t mlen, mcap;
 } wr_t;
 
 static int wr_out(void *ctx, const unsigned char *p, size_t n)
 {
     wr_t *w = (wr_t *)ctx;
+    if (w->mem) {
+        if (n > w->mcap - w->mlen) {
+            w->err = 1;
+            return 0;
+        }
+        memcpy(w->mem + w->mlen, p, n);
+        w->mlen += n;
+        return 1;
+    }
     if (fwrite(p, 1, n, w->f) != n) {
         w->err = 1;
         return 0;
@@ -2420,11 +2259,22 @@ static int wr_out(void *ctx, const unsigned char *p, size_t n)
 }
 
 /* Eintrag entpacken und an f schreiben (stored/deflate), CRC + Groesse pruefen. */
+static int zarc_extract_w(zarc_t *z, const zent_t *e, wr_t *wp, volatile LONG *cancel);
+
 static int zarc_extract_to(zarc_t *z, const zent_t *e, FILE *f, volatile LONG *cancel)
+{
+    wr_t w;
+    memset(&w, 0, sizeof w);
+    w.f = f;
+    return zarc_extract_w(z, e, &w, cancel);
+}
+
+/* Eintrag entpacken an das Ziel w (Datei oder Speicher), CRC + Groesse pruefen. */
+static int zarc_extract_w(zarc_t *z, const zent_t *e, wr_t *wp, volatile LONG *cancel)
 {
     long long pos, outn = 0;
     unsigned crc = 0;
-    wr_t w;
+    wr_t w = *wp;
     int rc;
     if (e->flags & 1) {
         return LGB_E_ZIP; /* verschluesselt */
@@ -2432,7 +2282,6 @@ static int zarc_extract_to(zarc_t *z, const zent_t *e, FILE *f, volatile LONG *c
     if (!zarc_data(z, e, &pos)) {
         return LGB_E_ZIP;
     }
-    w.f = f;
     w.err = 0;
     if (e->method == 0) {
         unsigned char *b = (unsigned char *)malloc(1 << 16);
@@ -2475,6 +2324,8 @@ static int zarc_extract_to(zarc_t *z, const zent_t *e, FILE *f, volatile LONG *c
     if (rc == LGB_OK && (outn != e->usize || crc != e->crc)) {
         rc = LGB_E_ZIP;
     }
+    wp->mlen = w.mlen;
+    wp->err = w.err;
     return rc;
 }
 
@@ -2644,7 +2495,7 @@ static int lgb_repack(zarc_t *z, const char *root, const char *dst, volatile LON
         }
         rc = zarc_extract_to(z, e, f, cancel); /* prueft CRC + Groesse gegen den Kopf */
         if (rc != LGB_OK) {
-            strncpy_s(detail, dcap, e->name, _TRUNCATE);
+            lgb_safe_detail(detail, dcap, e->name);
             break;
         }
         pos += 30 + (long long)nl + e->usize;
@@ -2747,7 +2598,7 @@ int lgb_prepare(const char *dl_u8, const char *gb_name, const char *work_dir_u8,
     for (i = 0; i < z.n; i++) {
         const zent_t *e = &z.e[i];
         if (!lgb_entry_name_ok(e->name)) {
-            strncpy_s(detail, dcap, e->name, _TRUNCATE);
+            lgb_safe_detail(detail, dcap, e->name);
             zarc_close(&z);
             return LGB_E_UNSAFE;
         }
@@ -2755,19 +2606,19 @@ int lgb_prepare(const char *dl_u8, const char *gb_name, const char *work_dir_u8,
             continue; /* Symlinks und Systemreste werden nie entpackt */
         }
         if (e->flags & 1) {
-            strncpy_s(detail, dcap, e->name, _TRUNCATE);
+            lgb_safe_detail(detail, dcap, e->name);
             zarc_close(&z);
             return LGB_E_ZIP;
         }
         if (!lgb_outer_suffix_ok(e->name)) {
-            strncpy_s(detail, dcap, e->name, _TRUNCATE);
+            lgb_safe_detail(detail, dcap, e->name);
             zarc_close(&z);
             return LGB_E_DENY;
         }
         total += e->usize;
         if (total > lim->max_total ||
             (e->usize > 1024 * 1024 && e->usize / (e->csize > 0 ? e->csize : 1) > lim->max_ratio)) {
-            strncpy_s(detail, dcap, e->name, _TRUNCATE);
+            lgb_safe_detail(detail, dcap, e->name);
             zarc_close(&z);
             return LGB_E_BOMB;
         }
@@ -2804,7 +2655,7 @@ int lgb_prepare(const char *dl_u8, const char *gb_name, const char *work_dir_u8,
             rc = LGB_E_IO;
         }
         if (rc != LGB_OK) {
-            strncpy_s(detail, dcap, z.e[pk].name, _TRUNCATE);
+            lgb_safe_detail(detail, dcap, z.e[pk].name);
             u8_DeleteFile(dst);
         }
     } else {
@@ -2814,6 +2665,225 @@ int lgb_prepare(const char *dl_u8, const char *gb_name, const char *work_dir_u8,
     if (rc == LGB_OK) {
         strncpy_s(out_pack, cap, dst, _TRUNCATE);
     }
+    return rc;
+}
+
+/* ------------------------------------------------------------------ */
+/* W892 SHARE: Steuerungen und VT-Konfigurationen                      */
+/* ------------------------------------------------------------------ */
+/* Begleitdateien in einem Austausch-Zip (werden nie entpackt) */
+static int lgb_share_doc(const char *name)
+{
+    const char *b = lgb_base(name);
+    size_t i;
+    static const char *const kBare[] = { "LICENSE", "LICENCE", "README", "COPYING", "CREDITS", "AUTHORS", "NOTICE" };
+    if (lgb_suffix_is(b, ".txt") || lgb_suffix_is(b, ".md")) {
+        return 1;
+    }
+    for (i = 0; i < sizeof kBare / sizeof kBare[0]; i++) {
+        if (_stricmp(b, kBare[i]) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* W928 Nachtrag 1 (Review W931 SOLL 1): Zip-Eintragsnamen kommen vom Pack-Autor und landen in Statuszeilen
+ * ("Pack rejected - <name>"). Darum zentral gefiltert: ungueltiges UTF-8, C0/DEL, C1 und die unsichtbaren bzw.
+ * Richtungszeichen der Kopf-Regel (launcher_wpjson.c head_chars_ok: U+00AD, U+061C, U+200B-200F, U+2028-202E,
+ * U+2060-2064, U+2066-2069, U+FEFF) werden zu '?'; gekuerzt wird nur an Zeichengrenzen, hoechstens LGB_DETAIL_MAX Bytes.
+ * d darf NULL sein (W892: Detail nur, wenn der Aufrufer einen Puffer gibt). */
+static int safe_cp_ok(unsigned cp)
+{
+    if (cp < 0x20 || (cp >= 0x7F && cp <= 0x9F)) return 0;
+    if (cp == 0xAD || cp == 0x61C || cp == 0xFEFF) return 0;
+    if ((cp >= 0x200B && cp <= 0x200F) || (cp >= 0x2028 && cp <= 0x202E)) return 0;
+    if ((cp >= 0x2060 && cp <= 0x2064) || (cp >= 0x2066 && cp <= 0x2069)) return 0;
+    return 1;
+}
+
+void lgb_safe_detail(char *d, size_t cap, const char *s)
+{
+    size_t o = 0, i = 0;
+    if (!d || !cap) return;
+    if (cap > LGB_DETAIL_MAX + 1) cap = LGB_DETAIL_MAX + 1;
+    while (s && s[i]) {
+        const unsigned char *u = (const unsigned char *)s + i;
+        unsigned cp = 0;
+        int n = 0, k;
+        if (u[0] < 0x80) cp = u[0], n = 1;
+        else if (u[0] >= 0xC2 && u[0] <= 0xDF) cp = u[0] & 0x1Fu, n = 2;
+        else if (u[0] >= 0xE0 && u[0] <= 0xEF) cp = u[0] & 0x0Fu, n = 3;
+        else if (u[0] >= 0xF0 && u[0] <= 0xF4) cp = u[0] & 0x07u, n = 4;
+        for (k = 1; k < n; k++) {
+            if ((u[k] & 0xC0) != 0x80) break;
+            cp = (cp << 6) | (u[k] & 0x3Fu);
+        }
+        if (n == 0 || k < n || (n == 3 && cp < 0x800) || (n == 4 && (cp < 0x10000 || cp > 0x10FFFF)) ||
+            (cp >= 0xD800 && cp <= 0xDFFF)) {
+            n = 1; /* ungueltiges Byte einzeln ersetzen */
+            cp = 0;
+        }
+        if (!safe_cp_ok(cp)) {
+            if (o + 1 >= cap) break;
+            d[o++] = '?';
+        } else {
+            if (o + (size_t)n >= cap) break; /* ganzes Zeichen passt nicht mehr -> an der Grenze kuerzen */
+            memcpy(d + o, u, (size_t)n);
+            o += (size_t)n;
+        }
+        i += (size_t)n;
+    }
+    d[o] = 0;
+}
+
+static void pf_detail(char *d, size_t cap, const char *s)
+{
+    lgb_safe_detail(d, cap, s);
+}
+
+int lgb_prepare_file(const char *dl_u8, const char *ext, long long max_file, const char *work_dir_u8,
+                     const lgb_limits_t *lim, char *out, size_t cap, char *detail, size_t dcap, volatile LONG *cancel)
+{
+    unsigned char mg[8];
+    zarc_t z;
+    int i, rc, hit = -1, nhit = 0;
+    long long total = 0;
+    char dst[1200];
+    FILE *f = NULL;
+    out[0] = '\0';
+    if (detail && dcap) {
+        detail[0] = '\0';
+    }
+    if (lgb_magic(dl_u8, mg) < 4 || (memcmp(mg, "PK\x03\x04", 4) != 0 && memcmp(mg, "PK\x05\x06", 4) != 0)) {
+        return LGB_E_FORMAT; /* nur .zip (GameBanana-Archiv), 7z/rar/sonstiges nicht */
+    }
+    rc = zarc_open(&z, dl_u8, lim);
+    if (rc != LGB_OK) {
+        zarc_close(&z);
+        return rc;
+    }
+    for (i = 0; i < z.n; i++) {
+        const zent_t *e = &z.e[i];
+        if (!lgb_entry_name_ok(e->name)) {
+            pf_detail(detail, dcap, e->name);
+            zarc_close(&z);
+            return LGB_E_UNSAFE;
+        }
+        if (e->is_dir || e->is_link || lgb_junk(e->name)) {
+            continue;
+        }
+        if (e->flags & 1) {
+            pf_detail(detail, dcap, e->name);
+            zarc_close(&z);
+            return LGB_E_ZIP;
+        }
+        if (lgb_suffix_is(lgb_base(e->name), ext)) {
+            nhit++;
+            hit = i;
+        } else if (!lgb_share_doc(e->name)) {
+            pf_detail(detail, dcap, e->name); /* nur die eine Datei + README/LICENSE, nichts anderes */
+            zarc_close(&z);
+            return LGB_E_DENY;
+        }
+        total += e->usize;
+        if (total > lim->max_total) {
+            pf_detail(detail, dcap, e->name);
+            zarc_close(&z);
+            return LGB_E_BOMB;
+        }
+    }
+    if (nhit != 1) {
+        zarc_close(&z);
+        return nhit ? LGB_E_MULTI : LGB_E_NOPACK;
+    }
+    if (z.e[hit].usize > max_file) {
+        pf_detail(detail, dcap, z.e[hit].name);
+        zarc_close(&z);
+        return LGB_E_TOOBIG;
+    }
+    _snprintf_s(dst, sizeof dst, _TRUNCATE, "%s/candidate%s", work_dir_u8, ext); /* fester Name, nie aus dem Archiv */
+    if (u8_fopen_s(&f, dst, "wb") != 0 || !f) {
+        zarc_close(&z);
+        return LGB_E_IO;
+    }
+    rc = zarc_extract_to(&z, &z.e[hit], f, cancel);
+    if (fclose(f) != 0 && rc == LGB_OK) {
+        rc = LGB_E_IO;
+    }
+    if (rc != LGB_OK) {
+        pf_detail(detail, dcap, z.e[hit].name);
+        u8_DeleteFile(dst);
+    } else {
+        strncpy_s(out, cap, dst, _TRUNCATE);
+    }
+    zarc_close(&z);
+    return rc;
+}
+
+/* W928 Teil 2: kleines Zip (Insignien-Pack) ganz in den Speicher - dieselben Regeln wie lgb_prepare_file (nur .zip,
+ * sichere Namen, keine Links, verschluesselt/fremde Verfahren abgelehnt, Anzahl/Summe nach lim), je Eintrag hoechstens
+ * max_entry Byte. Ordner und Systemreste (__MACOSX, .DS_Store ...) werden uebersprungen. cb bekommt Name, Daten, Laenge;
+ * eine Rueckgabe != LGB_OK bricht ab (detail = Name). Ohne Datei auf der Platte. */
+int lgb_zip_each(const char *zip_u8, const lgb_limits_t *lim, long long max_entry, lgb_zip_cb cb, void *ctx, char *detail,
+                 size_t dcap)
+{
+    unsigned char mg[8];
+    zarc_t z;
+    int i, rc;
+    long long total = 0;
+    if (detail && dcap) {
+        detail[0] = '\0';
+    }
+    if (lgb_magic(zip_u8, mg) < 4 || (memcmp(mg, "PK\x03\x04", 4) != 0 && memcmp(mg, "PK\x05\x06", 4) != 0)) {
+        return LGB_E_FORMAT;
+    }
+    rc = zarc_open(&z, zip_u8, lim);
+    if (rc != LGB_OK) {
+        zarc_close(&z);
+        return rc;
+    }
+    for (i = 0; i < z.n && rc == LGB_OK; i++) { /* erst alle Namen/Groessen pruefen, dann entpacken */
+        const zent_t *e = &z.e[i];
+        if (!lgb_entry_name_ok(e->name) || e->is_link) {
+            pf_detail(detail, dcap, e->name);
+            rc = LGB_E_UNSAFE;
+        } else if (e->is_dir || lgb_junk(e->name)) {
+            continue;
+        } else if (e->flags & 1) {
+            pf_detail(detail, dcap, e->name);
+            rc = LGB_E_ZIP;
+        } else if (e->usize > max_entry) {
+            pf_detail(detail, dcap, e->name);
+            rc = LGB_E_TOOBIG;
+        } else if ((total += e->usize) > lim->max_total) {
+            pf_detail(detail, dcap, e->name);
+            rc = LGB_E_BOMB;
+        }
+    }
+    for (i = 0; i < z.n && rc == LGB_OK; i++) {
+        const zent_t *e = &z.e[i];
+        wr_t w;
+        if (e->is_dir || lgb_junk(e->name)) {
+            continue;
+        }
+        memset(&w, 0, sizeof w);
+        w.mcap = (size_t)e->usize;
+        w.mem = (unsigned char *)malloc(w.mcap + 1);
+        if (!w.mem) {
+            rc = LGB_E_IO;
+            break;
+        }
+        rc = zarc_extract_w(&z, e, &w, NULL);
+        if (rc == LGB_OK) {
+            rc = cb(ctx, e->name, w.mem, w.mlen);
+        }
+        if (rc != LGB_OK) {
+            pf_detail(detail, dcap, e->name);
+        }
+        free(w.mem);
+    }
+    zarc_close(&z);
     return rc;
 }
 
@@ -2901,6 +2971,9 @@ int lgb_update_file(const lgb_origin_t *o, const lgb_detail_t *d)
     if (k < 0 || !o || o->mod_id <= 0) {
         return -1;
     }
+    if (o->file_id <= 0) { /* W895: mitgelieferter Mod ohne bekannte Datei-ID - neuer = andere Datei als die Zip (MD5) */
+        return o->md5[0] && d->files[k].md5[0] && _stricmp(d->files[k].md5, o->md5) != 0 ? k : -1;
+    }
     if (d->files[k].id == o->file_id) {
         return -1;
     }
@@ -2974,42 +3047,6 @@ int lgb_install_decide(int have, const char *old_ver, const char *old_md5, const
     return LGB_INST_REINSTALL; /* gleiche Version, anderer Inhalt -> nachfragen */
 }
 
-#if SB_LAUNCHER_SELFTEST
-/* Test-Haken (nur Test-/Entwickler-Launcher): Inflater direkt auf eine Datei, CRC32 */
-typedef struct {
-    unsigned char *buf;
-    size_t n, cap;
-} lgb_tbuf_t;
-
-static int lgb_t_out(void *ctx, const unsigned char *p, size_t n)
-{
-    lgb_tbuf_t *b = (lgb_tbuf_t *)ctx;
-    if (b->buf && b->n + n <= b->cap) {
-        memcpy(b->buf + b->n, p, n);
-    }
-    b->n += n;
-    return 1;
-}
-
-int lgb_t_inflate(const char *path_u8, long long csize, long long usize, unsigned *crc, long long *outn,
-                  unsigned char *out, size_t cap)
-{
-    FILE *f = NULL;
-    lgb_tbuf_t b;
-    int rc;
-    if (u8_fopen_s(&f, path_u8, "rb") != 0 || !f) {
-        return LGB_E_IO;
-    }
-    b.buf = out;
-    b.n = 0;
-    b.cap = cap;
-    rc = inf_stream(f, csize, usize, lgb_t_out, &b, NULL, crc, outn);
-    fclose(f);
-    return rc;
-}
-
-unsigned lgb_t_crc(const void *p, size_t n)
-{
-    return crc_add(0, p, n);
-}
+#if SB_LAUNCHER_SELFTEST /* W939 V9: Selbsttest/Testzugriffe nur im Test-Launcher */
+#include "launcher_gbanana_inflate_test.inc"
 #endif

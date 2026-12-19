@@ -174,7 +174,7 @@ void lch_sn_wipe(lch_sn *sn);
  * Ein zentraler Zustand "in einer Lobby bzw. im Match dieser Lobby" fuer Chat-Reiter "Lobby" und Lobby-Infopanel
  * (loc_net_lobby_state). Eingaben: offene Spiel-TCP-Stroeme (das Spiel ist in einer Sitzung), Szene u16 [0x727988],
  * Seite der Szene 8 (lch_page: Text-Id der ersten Menuezeile + Zeilenzahl, Werte W460), eigene Lockstep-Rahmen in
- * den letzten 3 s bzw. Mission laut Eingabeschicht. LoC kehrt nach dem Match nicht in die Lobby zurueck: Ergebnis und
+ * den letzten 3 s bzw. Lockstep-Mission (loc_lshook). LoC kehrt nach dem Match nicht in die Lobby zurueck: Ergebnis und
  * Nachbesprechung gehoeren noch zur Sitzung (Lobby-Zustand), erst SIGN OUT beendet sie (Stroeme zu). Reihenfolge: ohne Strom keine Lobby; Mission/Lockstep = Match;
  * Szene 8 auf MAIN MENU, MatchMaking oder Suche = keine Lobby, sonst Lobby (SESSION, Seitenwahl, VT-Auswahl,
  * Briefing); Menues ausserhalb des Hubs (Szene 0/1/3/4/5/6: Logos, Titel, Hauptmenue, Benutzerdaten) = keine
@@ -185,7 +185,7 @@ enum { LCH_PAGE_OTHER = 0, LCH_PAGE_MAIN = 1, LCH_PAGE_MATCH = 2, LCH_PAGE_SEARC
 #define LCH_TID_MATCH 0x3A0  /* Search Match (MatchMaking, 2 Zeilen) - wie LW_TID_MATCH */
 #define LCH_TID_SEARCH 0x432 /* Suchergebnis und "Cancel?"-Dialog (1 Zeile) */
 int lch_page(int scene, int text_id, int nitems);
-int lch_session_from(int streams, int scene, int page, int lockstep, int rb_mission);
+int lch_session_from(int streams, int scene, int page, int lockstep, int ls_mission);
 /* 1 = man steht selbst ausserhalb der Lobby-Seiten (MAIN MENU, MatchMaking, Suche, Menues ausserhalb des Hubs). Nur dann
  * wird der Lobby-Verlauf geleert; geht nur der letzte Gast (Ersteller allein in seiner Lobby), verschwindet der Reiter,
  * der Verlauf bleibt. */

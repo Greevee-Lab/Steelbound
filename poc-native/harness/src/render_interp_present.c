@@ -45,7 +45,7 @@ unsigned st_ticks, st_pairs, st_presents, st_lerp, st_static, st_nomatch,
     st_verify, st_verify_bad, st_exact, st_rawlerp, st_rt2d, st_geo, st_cut_cam;
 /* POPIN (W91): Instanz-Zuordnung (gleiche Signatur + gleiche Eingangsdaten,
  * mehrere Kandidaten = mehrfach gezeichnetes Modell, z. B. Haeuser) */
-unsigned st_imulti, st_iwrong, st_iamb, st_ipass, st_irest; /* W722 st_irest */
+unsigned st_imulti, st_iamb, st_ipass, st_irest; /* W722 st_irest */
 double st_rec_ms, st_rep_ms, st_rep_max, st_pres_ms, st_r_ms, st_r_max, st_lat_ms;
 unsigned st_r_n, st_rep_n, st_lat_n;
 LONGLONG st_cap_q, st_t0;
@@ -230,6 +230,7 @@ void sb_rt_dyn_apply(void)
     }
 }
 static ip_rtjob_t ip_rtj;
+volatile LONG ip_rt_gen; /* W904: +1 bei Beginn und Ende jeder Auftragsbearbeitung im Render-Thread (render_interp_int.h) */
 static HANDLE ip_rt_th, ip_rt_ev;
 static DWORD ip_rt_tid;
 static ip_cx_t ip_rt_cx;
@@ -261,6 +262,7 @@ static DWORD WINAPI ip_rt_main(LPVOID p)
         if (ip_rtj.st == IP_RT_REQ) {
             ip_rtjob_t *j = &ip_rtj;
             ID3D11CommandList *cl = NULL;
+            InterlockedIncrement(&ip_rt_gen); /* W904: Auftrag laeuft (ungerade) */
             j->q0 = ip_now();
             if (ip_sh_rc_watch(0, j->ai >= 0 ? &g_ipl[j->ai] : NULL, &g_ipl[j->bi], "rt")) { /* W361: tote View -> nicht binden */
                 cl = NULL;
@@ -272,6 +274,7 @@ static DWORD WINAPI ip_rt_main(LPVOID p)
             }
             j->cl = cl;
             j->q1 = ip_now();
+            InterlockedIncrement(&ip_rt_gen); /* W904 */
             InterlockedExchange(&j->st, IP_RT_DONE);
         }
     }
@@ -879,7 +882,6 @@ static DWORD pd_tid_l;
 static volatile LONG pd_started; /* 0 = nie, 1 = laeuft, 2 = Start fehlgeschlagen */
 static LONGLONG pd_deadline;
 static unsigned pd_n_ip, pd_n_hold, pd_n_late, pd_n_lockw, pd_n_iter, pd_n_gw, pd_n_gw_ok;
-static unsigned pd_n_rbwait, pd_n_rbskip; /* W390: Ruhe (Vorlauf/Neurechnen) abgewartet bzw. Bild ausgelassen */
 static double pd_lockw_ms, pd_lockw_max, pd_late_max, pd_wake_err_max, pd_gw_ms;
 static LONGLONG pd_stat_q;
 
@@ -917,13 +919,13 @@ static void pd_stat_log(LONGLONG now)
         unsigned k, phm = 0, pht = 0, sk = g_ip_skip_tot - pc_skip0;
         for (k = 0; k < 12u; k++) { pht += pc_ph[k]; if (pc_ph[k] > phm) { phm = pc_ph[k]; } }
         HLOG_I("PACE: %.1fs fps=%d bilder=%d abstand p50=%.2f p99=%.2f max=%.2fms ausserhalb1ms=%d (%.2f%%) "
-               "ausgelassen=%u (%.1f/min) ruhe_ausgelassen=%u ruhe_gewartet=%u doppelt=%d gehalten=%u g_med=%.4f g_abw99=%.1f%% "
-               "spruenge=%d L=%.1fms L_ziel=%.1fms L_wechsel=%u (max %.1fms) sperre>1ms=%u (max %.2fms) phase_max=%.0f%% uhr=%d vorlauf_frei=%d "
+               "ausgelassen=%u (%.1f/min) doppelt=%d gehalten=%u g_med=%.4f g_abw99=%.1f%% "
+               "spruenge=%d L=%.1fms L_ziel=%.1fms L_wechsel=%u (max %.1fms) sperre>1ms=%u (max %.2fms) phase_max=%.0f%% uhr=%d "
                "vblank=%.2fHz gekoppelt=%d vb_bilder0/1/2+=%ld/%ld/%ld tick_glatt=%u (abw>1/8 %u) tick_neu=%u",
                secs, g_cfg.interp_fps, f.n + (f.n ? 1 : 0), f.p50, f.p99, f.mx, f.out1, f.n ? 100.0 * f.out1 / f.n : 0.0,
-               sk, sk * 60.0 / secs, pd_n_rbskip, pd_n_rbwait, gg.same, pc_kept, gg.med, gg.dev99 * 100.0, gg.jump,
+               sk, sk * 60.0 / secs, gg.same, pc_kept, gg.med, gg.dev99 * 100.0, gg.jump,
                (double)ip_lat_at(ip_tnext) * 1000.0 / (double)ip_qpf.QuadPart, (double)ip_lat * 1000.0 / (double)ip_qpf.QuadPart,
-               pc_latchg, pc_latchg_max, pc_lockw1, pc_lockw_max, pht ? 100.0 * phm / pht : 0.0, ip_pace_on(), g_cfg.loc_pd_spec,
+               pc_latchg, pc_latchg_max, pc_lockw1, pc_lockw_max, pht ? 100.0 * phm / pht : 0.0, ip_pace_on(),
                pv_per > 0 ? (double)ip_qpf.QuadPart / (double)pv_per : 0.0, pv_lock_grid(&pv_st_d, &pv_of_d), pv_n0, pv_n1, pv_n2, pc_ts_s, pc_ts_big, pc_ts_snap);
         pc_ts_s = pc_ts_big = pc_ts_snap = 0;
         InterlockedExchange(&pv_n0, 0); InterlockedExchange(&pv_n1, 0); InterlockedExchange(&pv_n2, 0);
@@ -934,9 +936,6 @@ static void pd_stat_log(LONGLONG now)
         pc_skip0 = g_ip_skip_tot;
     }
     if (pd_stat_q && g_cfg.imlock_diag) { sb_iml_log(secs); sb_ctx_enter(); isw_log(secs); sb_ctx_leave(); } /* DIAG(LOC-IM-LOCK) */
-    if (pd_stat_q && g_sba_loc && (pd_n_rbwait || pd_n_rbskip)) { /* W390: eigene Zeile (PRESENT-TAKT wird geparst) */
-        HLOG_I("PRESENT-RUHE: %.1fs Ruhe abgewartet=%u Bild ausgelassen=%u", secs, pd_n_rbwait, pd_n_rbskip);
-    }
     if (pd_stat_q && g_cfg.ctx_wait_diag) { /* DIAG(PERF-TICK,W168) */
         extern volatile LONGLONG g_ctxw_q, g_ctxw_tick_max;
         extern volatile LONG g_ctxw_n;
@@ -969,11 +968,11 @@ static void pd_stat_log(LONGLONG now)
                (double)ip_lat * 1000.0 / (double)ip_qpf.QuadPart, ip_rbar * 1000.0 / (double)ip_qpf.QuadPart,
                li_dev2, li_dev_max, li_cp_rec, li_cp_ok, li_cp_rep);
         li_cp_rec = li_cp_ok = li_cp_rep = 0;
-        if (g_cfg.loc_ret_fix) { /* W439 LOC-RETICLE-JUMP: eigene Zeile (LOCINTERP stat bleibt unveraendert) */
+        { /* W439 LOC-RETICLE-JUMP: eigene Zeile (LOCINTERP stat bleibt unveraendert) */
             HLOG_I("LOCINTERP ret439: %.1fs Fadenkreuz-Draws exakt aus Tick N, Verschiebung gegen B=%ld | Kandidaten "
                    "verworfen (Bewegung)=%ld", secs, (long)InterlockedExchange(&lr_retx, 0), (long)InterlockedExchange(&lr_rjmv, 0));
         }
-        if (g_cfg.loc_ret_mark) { /* W444 LOC-RETICLE-MARK: eigene Zeile */
+        { /* W444 LOC-RETICLE-MARK: eigene Zeile */
             HLOG_I("LOCINTERP retmark444: %.1fs Listen mit Fadenkreuz=%ld | Teile ueber Form=%ld Partner=%ld Start-Pruefung=%ld | "
                    "fremd verworfen=%ld | Vorlage um Gedaechtnis ergaenzt=%ld", secs, (long)InterlockedExchange(&lrm_st_lists, 0),
                    (long)InterlockedExchange(&lrm_st_form, 0), (long)InterlockedExchange(&lrm_st_pair, 0),
@@ -987,12 +986,12 @@ static void pd_stat_log(LONGLONG now)
                    (long)InterlockedExchange(&lr_jumps, 0), (long)lr_jumps_all, lr_err_max);
             lr_err_max = 0.0;
         }
-        if (g_cfg.loc_tree_fix) { /* W506 ISSUE-105: eigene Zeile (LOCINTERP stat bleibt unveraendert) */
+        { /* W506 ISSUE-105: eigene Zeile (LOCINTERP stat bleibt unveraendert) */
             HLOG_I("LOCINTERP baum506: %.1fs kleine Welt-Draws mit Welt-Kamera=%u | falscher Partner -> gehalten=%u Partner passt=%u bewegt=%u",
                    secs, st_w506_n, st_w506_part, st_w506_keep, st_w506_mov);
             st_w506_n = st_w506_part = st_w506_keep = st_w506_mov = 0;
         }
-        if (g_cfg.loc_tree_fix && st_w561_ticks) { /* W561 TREES-SKY: eigene Zeile (nur Zaehler), Pixel bei Fensterhoehe */
+        if (st_w561_ticks) { /* W561 TREES-SKY: eigene Zeile (nur Zaehler), Pixel bei Fensterhoehe */
             double tk = (double)st_w561_ticks;
             HLOG_I("LOCINTERP baum561: %.1fs Ticks=%u Kamera steht=%u | Baum-Draws je Tick=%.1f ruhend=%.1f gelerpt=%.1f exakt=%.1f | "
                    "bei stehender Kamera bewegt >2px gelerpt=%u max=%.1fpx Ticks mit >=8 bewegten=%u (Hoehe %u)",
@@ -1001,7 +1000,7 @@ static void pd_stat_log(LONGLONG now)
             st_w561_bl = st_w561_tmany = st_w561_ticks = st_w561_still = st_w561_n = st_w561_st = st_w561_lp = st_w561_ex = st_w561_mv = 0;
             st_w561_max = 0.0;
         }
-        if (g_cfg.loc_interp_eyeblind) { /* W448 LOC-CHAFF-LOOK: eigene Zeile */
+        { /* W448 LOC-CHAFF-LOOK: eigene Zeile */
             HLOG_I("LOCINTERP eye448: %.1fs Netze hinter der Kamera exakt statt Matrix-Lerp=%u", secs, st_w448_eye);
             st_w448_eye = 0;
         }
@@ -1074,7 +1073,6 @@ static void pd_stat_log(LONGLONG now)
     }
     pd_stat_q = now;
     pd_n_ip = pd_n_hold = pd_n_late = pd_n_lockw = pd_n_iter = pd_n_gw = pd_n_gw_ok = 0;
-    pd_n_rbwait = pd_n_rbskip = 0;
     pd_lockw_ms = pd_lockw_max = pd_late_max = pd_wake_err_max = pd_gw_ms = 0.0;
 }
 
@@ -1173,28 +1171,6 @@ static void pd_step(void)
     }
 }
 
-/* W330 LOC-ROLLBACK-R1 (nur LoC-Profil): Present-Takt-Thread ruht, solange der Rollback den Gast-Speicher
- * laedt und Ticks neu rechnet (W325 D2: sonst Absturz im Treiber, Render-Thread der Zwischenbilder).
- * on=1 wartet, bis ein laufender Schritt und ein offener Auftrag des Render-Threads fertig sind
- * (hoechstens 200 ms). Rueckgabe 1 = ruhig. */
-static volatile LONG pd_rb_pause, pd_rb_busy;
-int sb_interp_rb_pause(int on)
-{
-    LONGLONG t0;
-    if (!on) {
-        InterlockedExchange(&pd_rb_pause, 0);
-        return 1;
-    }
-    InterlockedExchange(&pd_rb_pause, 1);
-    if (!ip_qpf.QuadPart) { QueryPerformanceFrequency(&ip_qpf); }
-    t0 = ip_now();
-    while (InterlockedCompareExchange(&pd_rb_busy, 0, 0) || InterlockedCompareExchange(&ip_rtj.st, 0, 0) == IP_RT_REQ) {
-        if (ip_now() - t0 > ip_qpf.QuadPart / 5) { return 0; }
-        SwitchToThread();
-    }
-    return 1;
-}
-
 static DWORD WINAPI pd_main(LPVOID p)
 {
     HANDLE hs[2];
@@ -1226,28 +1202,9 @@ static DWORD WINAPI pd_main(LPVOID p)
             continue;
         }
         q0 = ip_now();
-        if (g_sba_loc) { /* W330 LOC-ROLLBACK-R1: Ruhe beim Laden/Neurechnen (sb_interp_rb_pause) */
+        if (g_sba_loc) {
             extern int sb_lm_prelock(LONGLONG now, LONGLONG *deadline); /* W377 LOC-MENU-FPS */
-            InterlockedExchange(&pd_rb_busy, 1);
-            if (pd_rb_pause) {
-                LONGLONG w0 = ip_now();
-                InterlockedExchange(&pd_rb_busy, 0);
-                /* W390 LOC-OWN-PREDICT: kurze Ruhe (Vorlauf je Tick ~1 ms, kurzes Neurechnen) abwarten statt das Bild
-                 * auszulassen (sonst bei jedem Vorlauf, der in einen Bildtermin faellt, ein fehlendes Bild). Hoechstens
-                 * 4 ms, dann wie bisher auslassen. Gegenseitiger Ausschluss wie oben (busy setzen, Ruhe erneut pruefen). */
-                while (pd_rb_pause && ip_now() - w0 < ip_qpf.QuadPart / 250) { SwitchToThread(); }
-                if (!pd_rb_pause) {
-                    InterlockedExchange(&pd_rb_busy, 1);
-                    if (!pd_rb_pause) { pd_n_rbwait++; goto pd_rb_go; }
-                    InterlockedExchange(&pd_rb_busy, 0);
-                }
-                pd_n_rbskip++;
-                pd_deadline = now + (ip_dt > 0 ? ip_dt : ip_qpf.QuadPart / 120);
-                continue;
-            }
-        pd_rb_go:
             if (sb_lm_prelock(now, &pd_deadline)) { /* W377: Menue, Spiel arbeitet gerade -> ctx_lock nicht anfassen */
-                InterlockedExchange(&pd_rb_busy, 0);
                 continue;
             }
         }
@@ -1264,7 +1221,6 @@ static DWORD WINAPI pd_main(LPVOID p)
         q0 = ip_now();
         pd_step();
         sb_ctx_leave();
-        if (g_sba_loc) { InterlockedExchange(&pd_rb_busy, 0); } /* W330 */
         if (g_cfg.ctx_wait_diag) { /* DIAG(PERF-TICK,W168): Haltezeit des Takt-Threads */
             double hm = ip_ms(q0, ip_now());
             pd_hold_ms += hm;

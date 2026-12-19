@@ -25,10 +25,10 @@ static __inline int sb_cull_mode_d3d11(unsigned xcull)
     return 1;
 }
 
-/* Gilt die Regel fuer diesen Draw? loc/on = LoC-Profil und Schalter, prim = Xbox-Primitiv, threed = 3D-Draw. */
-static __inline int sb_cull_applies(int loc, int on, unsigned prim, int threed)
+/* Gilt die Regel fuer diesen Draw? loc = LoC-Profil, prim = Xbox-Primitiv, threed = 3D-Draw. */
+static __inline int sb_cull_applies(int loc, unsigned prim, int threed)
 {
-    if (!loc || !on || !threed) { return 0; }
+    if (!loc || !threed) { return 0; }
     return prim == 5u || prim == 6u || prim == 7u || prim == 8u || prim == 10u;
 }
 

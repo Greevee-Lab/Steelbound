@@ -24,11 +24,9 @@
 #include "loc_hud_math.h" /* W394 */
 #include "loc_ret_mark.h" /* W444 LOC-RETICLE-MARK */
 #include "loc_aim_law.h" /* W376: Kamera-Korrektur la_cam_corr */
-#include "loc_smooth.h" /* W385 LOC-SMOOTH */
-#include "loc_smooth_math.h"
+#include "loc_smooth.h" /* W643 Lockstep-Weltanker (loc_smooth_peek) */
 #include "loc_proj.h" /* W762 PROJ-INTERP */
 #include "render_pace.h" /* W393 LOC-PACING */
-#include "loc_rollback.h" /* W439: Rollback-Zaehler (DIAG locret_rep.bin) */
 /* W394: Matrizen je Wiedergabe: 0 Kamera (W376), 1 Fadenkreuz (W376), 2 + j Marken des VT j, Kompass, Radar, Fadenkreuz exakt,
  * Sicht-Element Verschiebung (W653 Gier, W741 Nicken, W743 beide Achsen), Sicht-Element Drehung (W743), weltfestes 2D-Element
  * (W743) - die Sicht-Elemente
@@ -148,18 +146,12 @@ typedef struct {
     int cp_es, cp_ed;
     unsigned char law; /* W618: 1 = Welt-Draw (Weltbezug, Kamera-Modell R1-R3, ic_cam_attach); W376: 2 = Fadenkreuz-Draw (Verschiebung);
                         * W394: 3 + j = HUD-Marke des VT j (Verschiebung), LA_LAW_CMP Kompassband, LA_LAW_RAD Radar */
-    unsigned char wlc; /* W412 LOC-WORLD-LAG: Klasse im Weltziel (li_smooth_apply): 1 Welt mit Kamera K, 2 eigener VT,
-                        * 3 nicht affin zur Kamera, 4 anderer VT (Versatz X), 5 Welt ohne K (keine Vorhersage),
-                        * 6 Himmel (Weltkoordinaten, eigene Tiefe) mit K (W412) */
     unsigned char xc;  /* W621 R5/R8: 1 + k = Draw mit Bezug zur Nebenkamera k der Liste (Lichtkamera des Schattenziels, weitere Ziele) */
     unsigned char kfix; /* R2 im Kameraraum (ip_match, ic_mats): 1 = W628 ruht in seiner Kamera (am Auge fest), 2 = W675 Weltlage
                          * deckte Inhalt hinter dem Auge auf (icm_hold_reveals) */
-    unsigned char eye;  /* W645: im Augen-Rahmen der Liste gezeichnet (eigener VT, von der Vorhersage-Kamera W390 ausgenommen,
-                         * li_smooth_apply) -> Kamera-Modell lerpt/haelt ihn im Kameraraum, nicht im Weltraum */
     unsigned char lsk; /* W435: 1 = Himmel (Spalten x, y, w = Kamera, eigene Tiefe; law 1, R3) am Swap erkannt (ic_cam_attach) */
     unsigned char jmp; /* W674 Glitch-Radar: gehalten, obwohl der Partner sich in der Welt merklich bewegt (Sprung am Tickwechsel) */
     unsigned char rej; /* W718: Partner vom Bildweg verworfen (Zaehler reject, auch wenn danach gerettet) - Schnitt-Beleg (icm_cut_note) */
-    unsigned char vt1; /* W709: 1 + j = Draw gehoert zu VT j (li_smooth_apply, Geometrie im VT-Radius, nicht ortsfest), 0 = Welt */
     unsigned ah;       /* W594 INTERP-ALL: Hash Vertexfarbe/Texturkoordinaten (Stichprobe wie sb_interp_hash), 0 = nicht erfasst */
     float hk;          /* W743: Sicht-Element (LA_IS_VIEW): Faktor waagerecht je rad Gier (NDC/rad) bzw. Drehung (rad/rad), 0 = folgt nicht */
     float hky;         /* W743: Faktor senkrecht je rad Nicken (LA_LAW_SIG), 0 = folgt nicht */
@@ -271,10 +263,6 @@ typedef struct {
     unsigned hm_nsigp; /* W741/W743: Sicht-Elemente, die dem Nicken folgen (LA_LAW_SIG, hky != 0) */
     unsigned hm_nsigr; /* W743: Draws, die sich mit der Sicht-Gier drehen (LA_LAW_SIGR) */
     unsigned hm_nw2d;  /* W743: weltfeste 2D-Draws der Hauptsicht (LA_LAW_W2D) */
-    unsigned vt_ok;   /* W709: Bit j = vt_p[j] gueltig (simulierte Lage je VT dieser Liste, li_smooth_apply) */
-    float vt_p[LS_MAXV][3];
-    int vt_own;       /* W709: eigener Spielerindex (-1 unbekannt) */
-    float vt_off[LS_MAXV][4]; /* W709: Anzeige-Versatz je VT dieser Liste (W385/W387/W390, Spieleinheiten, rad) */
     /* W762 PROJ-INTERP: Geschossliste des Spiels zu dieser Liste (loc_proj_peek am Swap) */
     int pj_ok;        /* 1 = Stand gelesen und Weltkamera gueltig */
     unsigned pj_gt;   /* Spieltick des Stands */
@@ -519,6 +507,10 @@ typedef struct {
     LONGLONG q0, q1; /* Aufzeichnung Start/Ende (QPC, Render-Thread) */
     ip_rc_t rc;      /* DIAG(PERF-M2,W174): Zaehler der Aufzeichnung */
 } ip_rtjob_t;
+/* W904 PRE-REL-KLEIN: ungerade, solange der Render-Thread einen Auftrag bearbeitet (ohne ctx_lock). Dabei entstehen
+ * kurzlebige oeffentliche Referenzen auf Schatten-Views (seine Zaehlerwache ip_view_refs, OMGet... in der Wiedergabe);
+ * die Zaehlerwache am Swap wertet einen Ueberhang waehrenddessen nicht als Abweichung. */
+extern volatile LONG ip_rt_gen;
 
 /* ---------- DIAG(PERF-M2,W174) ip_gdiag: GPU-Zeit je Wiedergabe ----------
  * Timestamps im Immediate-Context um die Wiedergabe (Command-List bzw.
@@ -556,17 +548,8 @@ void sb_iml_log(double secs);
 #include "hlock.h" /* W168 PERF-TICK pd_gw_nopri */
 extern const hlock_t *sb_ctx_hlock(void);
 
-/* ---------- DIAG(W412 LOC-WORLD-LAG) loc_wlag_diag Bit 1 ----------
- * Je Liste (am Swap): Blickrichtung (Gier) der simulierten Kamera VP und der gezeigten Kamera (VP mit K, W390) aus dem
- * Augpunkt und der Bildmitte; Vergleich der gezeigten Gier eines Ticks mit der simulierten Gier s Ticks spaeter
- * (s = -3..+4): kleinster Fehler bei s = Vorsprung. Nach der Zuordnung: Draws des Weltziels je Klasse (o->wlc) und ob sie
- * in den Zwischenbildern gelerpt (mit der Kamera) oder exakt aus Tick N stehen. Zeile LOCWLAG alle 10 s (nur Zaehler,
- * Winkel, keine Eingaben). */
-#define WL_SH 8 /* Verschiebungen s = -3..+4 */
-#define WL_RING 16u
-
 /* DIAG(LOC-IM-LOCK) imlock_diag=1: Teilzeiten des Swaps unter ctx_lock bis zur Zuordnung (lange > 1 ms summiert).
- * 0 gpu_poll, 1 snap, 2 gpu_copy, 3 w_upload, 4 aim, 5 smooth, 6 bis Freigabe */
+ * 0 gpu_poll, 1 snap, 2 gpu_copy, 3 w_upload, 4 aim, 5 HUD/Geschosse, 6 bis Freigabe */
 #define ISW_N 7
 #define ISW(k) do { if (isw_last) { long long t_ = ip_now(); isw_q[k] += t_ - isw_last; isw_last = t_; } } while (0)
 
@@ -631,7 +614,7 @@ extern HANDLE pd_wake;
 extern unsigned ip_shot_seq, ip_shot_left, ip_shot_next, ip_pairs_total;
 extern unsigned ip_shot_ser;
 extern unsigned st_ticks, st_pairs, st_presents, st_lerp, st_static, st_nomatch, st_rawchg, st_reject, st_2d, st_cut, st_skip, st_hold, st_late, st_nopair, st_ovf, st_verify, st_verify_bad, st_exact, st_rawlerp, st_rt2d, st_geo, st_cut_cam;
-extern unsigned st_imulti, st_iwrong, st_iamb, st_ipass, st_irest; /* W722 */
+extern unsigned st_imulti, st_iamb, st_ipass, st_irest; /* W722 */
 extern double st_rec_ms, st_rep_ms, st_rep_max, st_pres_ms, st_r_ms, st_r_max, st_lat_ms;
 extern unsigned st_r_n, st_rep_n, st_lat_n;
 extern LONGLONG st_cap_q, st_t0;
@@ -815,8 +798,6 @@ void ip_proj_note(const ip_list_t *A, const ip_list_t *B);
 ID3D11RenderTargetView *la_world_rtv(const ip_list_t *L, unsigned *split);
 void li_aim_diag(const ip_list_t *L);
 void li_hud_plain(ip_list_t *L);
-void li_wlag_after(const ip_list_t *L);
-void li_smooth_apply(ip_list_t *L);
 void li_aim_attach(ip_list_t *L);
 void li_aim_reticle(ip_list_t *L, const ip_list_t *A);
 void isw_end(void);
@@ -831,7 +812,6 @@ void ia_audit_swap(void);
 int ia_clerp_prep(const ip_cx_t *x, const ip_list_t *B, const ip_list_t *A, int lerp_ok, float t, int la_on, float (*la_M)[16]);
 /* render_interp_cam.c (W617/W618 Kamera-Modell, docs/KONZEPT_KAMERA_MODELL.md) */
 extern LONGLONG ip_lat_frame, ip_due_frame;
-int wl_same_view(const float mvp[16], const double VP[16]);
 void ic_cam_attach(ip_list_t *L);
 int ic_tick_cam(const ip_list_t *X, const ip_list_t *Y, ID3D11RenderTargetView *rtv, double D[16]);
 int ic_major_of(const ip_list_t *L, const void *key, unsigned end, float cam[16], unsigned *cnt); /* W693: haeufigste mvp eines Ziels (ohne Tabellengrenze) */
@@ -866,6 +846,7 @@ extern volatile LONG ic_st_rep, ic_st_fb;
 extern volatile LONG ic_st_shhold, ic_st_tgh; /* W654 */
 extern volatile LONG ia_st_whold; /* W772: Konstanten-Fenster ganz aus Tick N (Register sprang, Belegung nicht gleich), je geplantem Tick-Paar */
 extern volatile LONG ic_st_tgr, ic_st_tgm; /* W623: geplante Schatten-Empfaenger (Tick-Paare) / davon bewegt */
+extern volatile LONG ic_st_eyeall[2]; /* W861: Regel W675 ueber alle Vertices (geprueft, Kameraraum) */
 extern volatile LONG ic_st_eyel; /* W721: R1-Bahn kreuzte die Augenebene -> Kameraraum */
 extern volatile LONG ic_st_rawfull[3]; /* W744: Vertex-Lerp neuer Eingangsdaten, alle Vertices geprueft: geprueft, gehalten, Vertices */
 extern volatile LONG ic_st_p2rest[4]; /* W764: gehaltene P2-Draws mit Partner (Bezug ueber p2m): deutlich (Faktor 4) ruhiger in der Welt bzw. im Kameraraum,

@@ -86,6 +86,18 @@ insig_err_t insig_load(const wchar_t *hdd_loc, int slot, insig_t *out);
 int insig_save(const wchar_t *hdd_loc, int slot, const insig_t *in, wchar_t *backup_out, size_t bcap,
                char *err, size_t errcap);
 
+/* W928: Rohbytes eines Platzes (auch beschaedigte Dateien, fuer Rueckgaengig von Platz-Aktionen): lesen (Laenge, -1 =
+ * leer/fehlt, -2 = groesser als cap) und genau so zurueckschreiben (Sicherung, temp + MoveFileEx, bytegleich geprueft;
+ * hoechstens INSIG_RAW_MAX Byte). 0 = ok. */
+#define INSIG_RAW_MAX (64u * 1024u)
+long insig_slot_bytes(const wchar_t *hdd_loc, int slot, uint8_t *buf, size_t cap);
+int insig_save_bytes(const wchar_t *hdd_loc, int slot, const uint8_t *buf, size_t n, wchar_t *backup_out, size_t bcap,
+                     char *err, size_t errcap);
+
+/* W928: Platz leeren - Sicherung wie bei insig_save, dann Datei + SaveMeta.xbx/SaveImage.xbx + leeren Ordner entfernen.
+ * Leerer Platz: 0 ohne Aenderung. backup_out = Sicherungsordner ("" = nichts gesichert). 0 = ok. */
+int insig_remove(const wchar_t *hdd_loc, int slot, wchar_t *backup_out, size_t bcap, char *err, size_t errcap);
+
 /* Rohdatei (Sicherung) schreiben/lesen - immer im Format oben. resign: fremde Signatur -> 0. */
 int insig_write_raw(const wchar_t *path, const insig_t *in);
 insig_err_t insig_read_raw(const wchar_t *path, insig_t *out);

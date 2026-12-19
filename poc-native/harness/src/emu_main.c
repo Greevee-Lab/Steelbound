@@ -3,6 +3,7 @@
  * Log: <SB_OUT_DIR|out>/sb_harness.log (s. hcfg_out_dir).
  */
 #include "sb_perfrep.h" /* W768 PERF-REPORT */
+#include "loc_slowpc.h" /* W859 SLOW-PC */
 #include "sb_texhealth.h" /* W315 */
 #include <stdio.h>
 #include "sb_profile.h" /* W229 SBA() */
@@ -35,6 +36,7 @@
 #include "sb_userdata.h" /* W150 USER-DATA */
 #include "sb_relaunch.h" /* W186 RESET-TITLE */
 #include "sb_rauto.h" /* W254 REPLAY-LAUNCHER */
+#include "sb_rcam.h"  /* W882 REPLAY-KAMERA */
 #include "sb_mauto.h" /* W272 ALPHA-TEST */
 #include "sb_quick.h" /* W590 SB-QUICKSTART */
 #include "sb_watermark.h" /* W301: sb_version_str */
@@ -466,9 +468,9 @@ static void veh_tbl_fix(PEXCEPTION_POINTERS ep, DWORD tls,
          * Der generische Dump ist hier nutzlos (RIP=0) und nach 40 Fehlern
          * gedeckelt: stattdessen Aufrufer (=[ESP]) + Aufruf-Befehl + SEH-Kette
          * (wer faengt ab?) + HRTF-Zeigerstand, jeden eindeutigen Aufrufer
-         * einmal, danach nur Zaehler. nullcall_diag=0 = alter Pfad. */
+         * einmal, danach nur Zaehler. */
         if (code == EXCEPTION_ACCESS_VIOLATION &&
-            addr == (void *)(uintptr_t)0 && g_cfg.nullcall_diag) {
+            addr == (void *)(uintptr_t)0) {
             static xb_u32 nc_caller[16];
             static unsigned nc_count[16], nc_n, nc_total, nc_overflow;
             CONTEXT *cx = ep->ContextRecord;
@@ -1020,7 +1022,7 @@ static void crt_fatal_install(void)
 /* W339 SEC-A3 "Absturz = Ende" (SECURITY.md §6.6 Punkt 3): Im LoC-Netzspiel darf eine Ausnahme im Gastcode nie an
  * das SEH des Spiels gehen - generisches Weiterlaufen nach einem Speicherfehler hilft Ausnutzungsversuchen eines
  * boeswilligen Mitspielers. Sitzt als LETZTER VEH (AddVectoredExceptionHandler(0, ...)): alle eigenen Behandler
- * (Rollback-/Ring-Schreibschutz, Sonden, VEH-OWN) laufen vorher und setzen ihre Faelle selbst fort; was hier
+ * (Sonden, VEH-OWN) laufen vorher und setzen ihre Faelle selbst fort; was hier
  * ankommt, ist unbehandelt und ginge sonst an das SEH des Spiels. Bedingung: LoC-Profil und Netzsitzung
  * (g_locnet_session, Daten eines Mitspielers haben das Spiel erreicht). Ausserhalb bleibt alles wie bisher.
  * Folge: Log-Zeile, Absturzbericht (Text + Minidump, bereinigt), Prozessende mit Exitcode 39 (Launcher-Meldung
@@ -1603,7 +1605,7 @@ static void wd_early_stall(void)
         (t_last_rep && now - t_last_rep < 60000u)) {
         return;
     }
-    if (g_cfg.stall_loadpause && w32_main_in_audiopoll()) { return; } /* W32: bekannte Lade-Pause (SB) */
+    if (w32_main_in_audiopoll()) { return; } /* W32: bekannte Lade-Pause (SB) */
     reported = 1;
     n_rep++;
     t_last_rep = now;
@@ -1672,7 +1674,7 @@ static DWORD WINAPI watchdog(LPVOID unused)
             } else if (f == last_f && waited > 10) {
                 int loadpause; /* W32: bekannte Lade-Pause statt STALL */
                 stall_n++;
-                loadpause = g_cfg.stall_loadpause && stall_n <= 2 &&
+                loadpause = stall_n <= 2 &&
                     w32_main_in_audiopoll();
                 if (loadpause) {
                     HLOG_I("watchdog: LOAD-PAUSE #%d (Frames=%u seit 5s+, Main in Audio-Poll 0x10D93E)",
@@ -1685,7 +1687,6 @@ static DWORD WINAPI watchdog(LPVOID unused)
                     HLOG_W("watchdog: STALL devreason=0x%lX",
                            sb_render_device_reason());
                     krnl_lock_diag(); /* DIAG(SUSPSAFE): Sperren-Owner beim STALL */
-                    if (g_sba_loc) { extern void loc_rb_stall_diag(void); loc_rb_stall_diag(); } /* W411 */
                 }
                 /* W786: Halter-/Host-Stacks (W145/W644) und je Spiel-Thread EIP + Stack (M2c) im Diagnose-Thread */
                 if (!loadpause && stall_n <= 6 && !wd_fx_post(stall_n <= 2 ? WDFX_STALL_FULL : WDFX_STALL_EIP)) {
@@ -1756,6 +1757,7 @@ static DWORD WINAPI watchdog(LPVOID unused)
             HLOG_I("watchdog: --run-seconds erreicht, Exit(0)");
             loc_net_bye(); /* W366: Mitspieler sehen den Abgang sofort */
             sb_perfrep_exit(NULL); /* W768: geordnetes Ende eines Testlaufs = Sitzungsende (nur mit Zustimmung) */
+            loc_slowpc_exit(); /* W859 */
             sbc_wire_log_summary("Ende"); /* W305: nur sbc_usb=1 */
             sb_th_log("Ende"); /* W315: Textur-Gesundheit ins Log */
             sb_rem_shutdown(); /* W103: index.json/VRAM-Zeile */
@@ -2141,7 +2143,7 @@ __declspec(dllexport) void __stdcall sb_emulate(void)
     }
     /* Fenster + D3D11 HIER (pristiner Loader-Thread): NICHT auf Xbox-Spiel-Threads
      * dort haengt CreateWindowExA (Deadlock in System-Code), drum erzeugt+pumpt — der UI-Thread (frisch wie der Loader) das Fenster
-     * (A6 ui_thread; 0 = alter Pfad: Loader erzeugt, Present+Pump-Thread pumpen).
+     * (A6).
      * Der Spiel-Thread presentet spaeter nur noch. Der D3D11-Immediate-
      * Context ist NICHT threadsicher -> Zugriffe per ctx_lock (s.
      * d3d11_render.c) serialisieren; ID3D11Device_* ist threadsicher. */
@@ -2150,9 +2152,8 @@ __declspec(dllexport) void __stdcall sb_emulate(void)
         strcpy_s(g_cfg.xbe_path, sizeof g_cfg.xbe_path, xbe_path);
     }
     hlog_close();
-    /* A6 hlog_keep: zweites Oeffnen NICHT trunkieren (cfg-Zeilen bleiben). */
-    if (g_cfg.hlog_keep || sb_relaunch_child()) { hlog_init_append(log_path, g_cfg.level); }
-    else { hlog_init(log_path, g_cfg.level); }
+    /* A6: zweites Oeffnen NICHT trunkieren (cfg-Zeilen bleiben). */
+    hlog_init_append(log_path, g_cfg.level);
     if (g_cfg.hlog_async) { hlog_async_start(); } /* PERF(PERF-TICK,W168) */
 
     AddVectoredExceptionHandler(1, veh);
@@ -2281,6 +2282,7 @@ __declspec(dllexport) void __stdcall sb_emulate(void)
         hooks_install();
         fs_emu_patch_all();
     }
+    sb_rcam_init(); /* W882 REPLAY-KAMERA: Kamera-Haken beider Spiele (nur mit replay_freecam=1, sonst nichts gepatcht) */
     /* W339 SEC-A3: W^X fuer das Gastabbild nach dem Setzen der Hooks (SECURITY.md §6.6 Punkt 4). Standard: LoC an
      * (Netzspiel mit fremden Rahmen), SB aus (kein Netz; Abschnitte/Laufzeit-Patches nicht vermessen). */
     guest_wx_apply(&img, g_cfg.guest_wx < 0 ? (g_sba_loc ? 1 : 0) : g_cfg.guest_wx);

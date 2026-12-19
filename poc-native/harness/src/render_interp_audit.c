@@ -106,7 +106,7 @@ static int ia_kat(const ip_list_t *B, unsigned i, const ip_op_t *o, const ia_tg_
     if (o->fxk || (o->has_tex & FXR_MASK)) { return IA_K_FX; }
     if (!o->cls) { return o->rtv == g_rtv ? IA_K_HUD : IA_K_MON2D; }
     if (!o->rtv && o->dsv) { return IA_K_SHADOW; }
-    if (o->lsk || o->wlc == 6) { return IA_K_SKY; }
+    if (o->lsk) { return IA_K_SKY; }
     if (ia_additive(o->bs)) { return IA_K_FX; }
     if (o->rtv == g_rtv) { return IA_K_BB3D; }
     for (k = 0; k < ntg; k++) {

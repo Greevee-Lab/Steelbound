@@ -11,8 +11,7 @@
 #include "loc_rulenet.h" /* W420 */
 #include "sb_lang.h"
 #include "loc_net.h"
-#include "loc_rollback.h"
-#include "loc_rbn.h" /* W562: RBN_WHY_AUTO_LS, RBN_PROF_AUTO_LS */
+#include "loc_lshook.h" /* W887: Lockstep-Mission, Mitspieler */
 #include "loc_smooth.h" /* W387 */
 #include "loc_lsarb_game.h" /* LOC-LOCKSTEP-ARBITER */
 #include "loc_aim.h" /* W613 */
@@ -118,15 +117,9 @@ int sb_nhud_visible(void) { return nh_vis; }
 /* ------------------------------------------------------------------ */
 /* Abtasten (eigener Thread, nur bei sichtbarem Panel, alle 500 ms)    */
 /* ------------------------------------------------------------------ */
-typedef struct { DWORD t; unsigned rb, taken, pred; } nh_hist_t;
-#define NH_HIST 24
-static nh_hist_t nh_hist[NH_HIST];
-static unsigned nh_hn;
 /* letzte Werte (Belegzeile LOG) */
 static loc_net_hud nh_last_net;
-static loc_rb_hud nh_last_rb;
-static int nh_last_have_net, nh_last_have_rb;
-static double nh_last_rbps, nh_last_pred;
+static int nh_last_have_net, nh_last_mis;
 
 static void nh_lw(const char *key, wchar_t *o, int cap)
 {
@@ -470,32 +463,12 @@ static void nh_sample(void)
 {
     nh_text_t x;
     loc_net_hud nt;
-    loc_rb_hud rb;
     wchar_t f[96], a[48], b[48];
-    int have_net, have_rb, peers;
-    double rbps = -1.0, pred = -1.0;
-    DWORD now = GetTickCount();
+    int have_net, peers, mis, lsp;
     memset(&x, 0, sizeof x);
     have_net = loc_net_hud_read(&nt);
-    have_rb = have_net ? loc_rb_hud_read(&rb) : 0;
-    if (!have_rb) { memset(&rb, 0, sizeof rb); rb.npeers = -1; }
-    if (have_rb) { /* Fenster ~10 s aus der eigenen Abtast-Geschichte */
-        nh_hist_t *h = &nh_hist[nh_hn % NH_HIST], *o = NULL;
-        unsigned k;
-        h->t = now; h->rb = rb.rb_total; h->taken = rb.taken; h->pred = rb.predicted;
-        nh_hn++;
-        for (k = 1; k < nh_hn && k < NH_HIST; k++) {
-            nh_hist_t *c = &nh_hist[(nh_hn - 1u - k) % NH_HIST];
-            if (now - c->t > 10500u) { break; }
-            o = c;
-        }
-        if (o && now != o->t) {
-            rbps = (double)(rb.rb_total - o->rb) * 1000.0 / (double)(now - o->t);
-            if (rb.taken != o->taken) { pred = 100.0 * (double)(rb.predicted - o->pred) / (double)(rb.taken - o->taken); }
-        }
-    } else {
-        nh_hn = 0;
-    }
+    mis = have_net && loc_ls_in_mission(); /* W887: Lockstep-Mission begonnen (frueher Modus der Eingabeschicht) */
+    lsp = loc_ls_npeers();
     if (loc_solo_active() || loc_solo_lobby_hint()) { /* W555 SOLO-MODE: allein (Lobby bzw. Solo-Match) - keine Netzzeilen */
         nh_lw("ovl.nh_solo", f, 96);
         nh_add(&x, 0, L"%s", f);
@@ -505,7 +478,7 @@ static void nh_sample(void)
         nh_add(&x, 0, L"%s", f);
     } else {
         /* Weg + Mitspieler */
-        peers = nt.tun ? nt.up : (rb.npeers > 0 ? rb.npeers : 0);
+        peers = nt.tun ? nt.up : (lsp > 0 ? lsp : 0);
         nh_lw(!nt.tun ? "ovl.nh_r_tcp" : nt.route == 1 ? "ovl.nh_r_direct" : nt.route == 2 ? "ovl.nh_r_relay" :
               nt.route == 3 ? "ovl.nh_r_mixed" : "ovl.nh_r_none", a, 48);
         if (nt.tun && nt.route == 2 && nt.route_name[0]) { /* W395: welches Relay ("EU-Relay" / "EU relay") */
@@ -556,33 +529,14 @@ static void nh_sample(void)
                     nh_add(&x, 1, L"%s", f);
                 }
             }
-        } else if (rb.rtt_ms > 0) {
-            nh_lw("ovl.nh_ping1", f, 96);
-            nh_add(&x, rb.rtt_ms > 150, f, rb.rtt_ms);
         } else if (nt.tun) {
             nh_lw("ovl.nh_nopeer", f, 96);
             nh_add(&x, 0, L"%s", f);
         }
-        /* Modus, Grund, Verzoegerung */
-        nh_lw(!have_rb ? "ovl.nh_m_off" : rb.mode == 1 ? "ovl.nh_m_ls" : rb.mode == 2 ? "ovl.nh_m_rb" :
-              rb.mode == 3 ? "ovl.nh_m_rbend" : rb.mode == 4 ? "ovl.nh_m_offer" : rb.mode == 5 ? "ovl.nh_m_wait" :
-              "ovl.nh_m_lobby", a, 48);
+        /* Modus (W887: immer Lockstep; vor der ersten Mission Lobby) */
+        nh_lw(!loc_ls_hooked() ? "ovl.nh_m_off" : mis ? "ovl.nh_m_ls" : "ovl.nh_m_lobby", a, 48);
         nh_lw("ovl.nh_mode", f, 96);
-        nh_add(&x, have_rb && rb.mode == 1, f, a);
-        if (have_rb && rb.mode == 1 && rb.why > 1 && rb.why != RBN_WHY_AUTO_LS && rb.why_key) { /* W562: Auto-Lockstep ist kein Rueckfall */
-            wchar_t r[64];
-            nh_lw(rb.why_key, r, 64);
-            nh_lw("ovl.nh_why", f, 96);
-            nh_add(&x, 0, f, r);
-        }
-        if (have_rb) { /* W447 LOC-NET-AUTO: Netzmodus und Profil der Mission (mit Grund) */
-            const char *k = loc_rb_off() ? "ovl.nh_nm_rboff" /* W729 */ : rb.net_mode == 2 ? "ovl.nh_nm_ls" : rb.prof == RBN_PROF_AUTO_LS ? "ovl.nh_auto_ls" /* W562 */ :
-                            rb.prof == 1 ? "ovl.nh_auto_direct" :
-                            rb.prof == 2 ? "ovl.nh_auto_rb" : rb.prof == 0 ? (rb.net_mode == 0 ? "ovl.nh_auto_fixed" : "ovl.nh_nm_rb") :
-                            rb.net_mode == 0 ? "ovl.nh_auto_wait" : "ovl.nh_nm_rb";
-            nh_lw(k, f, 96);
-            nh_add(&x, 0, f, rb.prof_rtt, rb.prof_var);
-        }
+        nh_add(&x, mis, f, a);
         { /* W420 LOC-CLIPDUMP: Match-Regel des Hosts */
             int ron = 0, rsrc = 0, rmis = 0;
             if (loc_rule_hud(&ron, &rsrc, &rmis)) {
@@ -611,13 +565,9 @@ static void nh_sample(void)
                 nh_add(&x, 0, f, a, b);
             }
         }
-        if (have_rb && rb.delay > 0) {
-            nh_lw("ovl.nh_delay", f, 96);
-            nh_add(&x, rb.delay >= 4, f, rb.delay, rb.delay * 50);
-        }
         { /* LOC-LOCKSTEP-ARBITER: Vorlauf im Lockstep (wirksame Eingabeverzoegerung) */
             int lm = 0, ll = 0, ltk = 0;
-            if ((!have_rb || rb.mode == 1) && loc_lsarb_hud(&lm, &ll, &ltk) && ll > 0) {
+            if (loc_lsarb_hud(&lm, &ll, &ltk) && ll > 0) {
                 wchar_t c[32], d[32];
                 nh_lw(lm ? "ovl.nh_ls_new" : "ovl.nh_ls_orig", c, 32);
                 d[0] = 0;
@@ -641,51 +591,14 @@ static void nh_sample(void)
                 }
             }
         }
-        /* Rollbacks/s, Tiefe, Vorhersage, Vorsprung (nur Rollback-Modus) */
-        if (have_rb && (rb.mode == 2 || rb.mode == 3)) {
-            nh_lw("ovl.nh_rb", f, 96);
-            nh_add(&x, rbps > 5.0, f, rbps < 0.0 ? 0.0 : rbps, (int)rb.depth_p95);
-            nh_lw("ovl.nh_pred", f, 96);
-            nh_add(&x, pred > 50.0, f, pred < 0.0 ? 0 : (int)(pred + 0.5),
-                   (rb.adv > -0.05 && rb.adv < 0.05) ? 0.0 : rb.adv); /* kein "-0.0" */
-            if (rb.tsync == 2 && rb.buf_ms > -999) { /* W372: Puffer und Zeitabgleich in ms */
-                nh_lw("ovl.nh_tsync", f, 96);
-                nh_add(&x, rb.buf_ms < 0, f, rb.buf_ms, (rb.tsync_ms > -0.5 && rb.tsync_ms < 0.5) ? 0.0 : rb.tsync_ms);
-            }
-            { /* W387 LOC-SMOOTH-OPP: aktuelle Anzeige-Verzoegerung anderer VTs */
-                int sm = 0, sms = 0;
-                if (loc_smooth_opp_hud(&sm, &sms) && sm > 0) {
-                    nh_lw(sm == 2 ? "ovl.nh_sm_fix" : "ovl.nh_sm_auto", a, 48);
-                    nh_lw("ovl.nh_smooth", f, 96);
-                    nh_add(&x, 0, f, a, sms);
-                }
-            }
-            { /* W390 LOC-OWN-PREDICT: eigene Lage voraus, Vorsprung und Kosten je Tick */
-                int om = 0, oms = 0, ous = 0;
-                if (loc_rb_ownpred_hud(&om, &oms, &ous)) {
-                    nh_lw(om == 1 ? "ovl.nh_op_on" : (om == 2 ? "ovl.nh_op_pause" : "ovl.nh_op_off"), a, 48);
-                    nh_lw("ovl.nh_ownpred", f, 96);
-                    nh_add(&x, om != 1, f, a, om == 1 ? oms : 0, ous / 1000, (ous / 100) % 10);
-                }
-            }
-            { /* W394 LOC-HUD-VIEW: HUD-Marken zur vorgezeichneten Kamera, Sicht/Fadenkreuz je Bild */
-                nh_lw(g_cfg.loc_hud_predict ? "ovl.nh_hv_on" : "ovl.nh_hv_off", a, 48);
-                nh_lw(g_cfg.loc_view_perframe && g_cfg.loc_local_aim ? "ovl.nh_hv_on" : "ovl.nh_hv_off", b, 48);
-                nh_lw("ovl.nh_hudview", f, 96);
-                nh_add(&x, 0, f, a, b);
-            }
-        }
         /* W788 NET-PANEL-PILOTS: Tabelle je Pilot (ersetzt die Zeilen "Name Ping" ab zwei Mitspielern; auch schon in
          * der Lobby und mit einem Mitspieler) */
         if (nt.tun && nt.known >= 1 && g_cfg.loc_net_pilots_test != 2) { nh_pilots(&x, 0); }
     }
     if (g_cfg.loc_net_pilots_test == 2) { nh_pilots(&x, 1); } /* TEST: Probedaten (auch offline) */
     nh_last_net = nt;
-    nh_last_rb = rb;
     nh_last_have_net = have_net;
-    nh_last_have_rb = have_rb;
-    nh_last_rbps = rbps;
-    nh_last_pred = pred;
+    nh_last_mis = mis;
     AcquireSRWLockExclusive(&nh_lk);
     nh_txt = x;
     ReleaseSRWLockExclusive(&nh_lk);
@@ -709,21 +622,10 @@ void sb_nhud_test_log(void)
     }
     /* Werte der letzten Abtastung (keine neue; dieselben wie im Bild) */
     HLOG_I("NETHUD test: netz=%d tun=%d weg=%d mitspieler=%d/%d ping=%.1f min=%.1f var=%.1f verlust ein=%d.%d%% "
-           "aus=%d.%d%% | rb=%d modus=%d grund=%d verz=%d rtt=%d rollbacks/s=%.2f tiefe_p95=%u (n=%u) vorhersage=%.1f%% "
-           "vorsprung=%.2f peers_rb=%d tsync=%d abgleich=%.1f ms puffer=%d ms | zeilen=%d",
+           "aus=%d.%d%% | lockstep_mission=%d mitspieler_mission=%d | zeilen=%d",
            nh_last_have_net, nh_last_net.tun, nh_last_net.route, nh_last_net.up, nh_last_net.known, nh_last_net.ping,
            nh_last_net.ping_min, nh_last_net.jitter, nh_last_net.loss_in / 10, nh_last_net.loss_in % 10,
-           nh_last_net.loss_out / 10, nh_last_net.loss_out % 10, nh_last_have_rb, nh_last_rb.mode, nh_last_rb.why,
-           nh_last_rb.delay, nh_last_rb.rtt_ms, nh_last_rbps, nh_last_rb.depth_p95, nh_last_rb.depth_n, nh_last_pred,
-           nh_last_rb.adv, nh_last_rb.npeers, nh_last_rb.tsync, nh_last_rb.tsync_ms, nh_last_rb.buf_ms, nh_txt.n);
-    { /* W387: eigene Zeile (die obere wird geparst) */
-        int sm = 0, sms = 0;
-        if (loc_smooth_opp_hud(&sm, &sms)) HLOG_I("NETHUD test W387: gegner_glaetten=%d verz=%d ms", sm, sms);
-    }
-    { /* W390: eigene Zeile */
-        int om = 0, oms = 0, ous = 0;
-        if (loc_rb_ownpred_hud(&om, &oms, &ous)) HLOG_I("NETHUD test W390: eigene_vorhersage=%d voraus=%d ms kosten=%d us", om, oms, ous);
-    }
+           nh_last_net.loss_out / 10, nh_last_net.loss_out % 10, nh_last_mis, loc_ls_npeers(), nh_txt.n);
     HLOG_I("NETHUD test W394: hud_marken=%d sicht_je_bild=%d", g_cfg.loc_hud_predict != 0,
            g_cfg.loc_view_perframe && g_cfg.loc_local_aim); /* W394: eigene Zeile */
     { /* W613: eigene Zeile */

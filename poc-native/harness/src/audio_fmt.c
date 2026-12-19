@@ -83,12 +83,8 @@ int au_parse_desc(au32 kind, au32 desc, wfx_t *wfx, au32 *buflen,
      * alloziert faul 64K). */
     if (buflen) {
         *buflen = 0;
-        if (g_cfg.audio_buflen) {
-            if (kind == 1 && d[2] > 0 && d[2] < 64 * 1024 * 1024)
-                *buflen = d[2];
-        } else if (d[1] > 0 && d[1] < 64 * 1024 * 1024) {
-            *buflen = d[1]; /* alt (W4): falsch bei Bink */
-        }
+        if (kind == 1 && d[2] > 0 && d[2] < 64 * 1024 * 1024)
+            *buflen = d[2];
     }
     return wfx == NULL || ((wfx_t *)wfx)->rate != 0;
 }
@@ -206,7 +202,7 @@ au32 au_pcm_convert(const uint8_t *src, au32 nbytes, int ch, int bits,
 
 /* W356: wie au_pcm_convert; 5.1-Quellen (ch > 2): xdst != NULL -> dst = FL/FR ungefaltet, xdst = C, LFE,
  * SL, SR je Frame (Surround-Ausgabe, Faltung sonst im Mischer); xdst == NULL -> Faltung hier, norm = 1
- * ITU normiert wie ausp_downmix51 (audio_downmix), 0 = alt. */
+ * ITU normiert wie ausp_downmix51, 0 = alte Faltung (au_pcm_convert). */
 au32 au_pcm_convert_x(const uint8_t *src, au32 nbytes, int ch, int bits, au32 src_rate, float *dst, float *xdst,
                       au32 dst_cap_frames, int norm)
 {
@@ -268,7 +264,7 @@ au32 au_pcm_convert_x(const uint8_t *src, au32 nbytes, int ch, int bits, au32 sr
                     xdst[out * 4 + 1] = lfe;
                     xdst[out * 4 + 2] = sl;
                     xdst[out * 4 + 3] = sr;
-                } else if (norm) { /* W356 audio_downmix: ITU, normiert (= ausp_downmix51) */
+                } else if (norm) { /* W356: ITU, normiert (= ausp_downmix51) */
                     const float k = 2.0f / (1.0f + 0.7071f + 0.5f + 0.7071f);
                     l = (fl + 0.7071f * ce + 0.5f * lfe + 0.7071f * sl) * k;
                     r = (fr + 0.7071f * ce + 0.5f * lfe + 0.7071f * sr) * k;

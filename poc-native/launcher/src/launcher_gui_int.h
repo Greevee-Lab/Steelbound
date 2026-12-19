@@ -28,6 +28,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdarg.h>
+#include "launcher_testhooks.h" /* W939 V2: reine Testhaken (nur Test-Launcher) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -71,7 +72,7 @@
 
 #define printf cli_printf
 #define WIN_W 960
-#define WIN_H 696                  /* W401 LAUNCHER-HEADER-POLISH: 640 -> 656 (Kopf +16, Inhalt gleich hoch); W665: 656 -> 696
+#define WIN_H 784                  /* W929 LAUNCHER-PHOTOS-PAGE: 740 -> 784 (Hauptpunkt Photos, LoC 13 Punkte bei vollem Abstand); W894 MODS: 696 -> 740 (Hauptpunkt Mods, Leiste nie gequetscht wie W665); W401 LAUNCHER-HEADER-POLISH: 640 -> 656 (Kopf +16, Inhalt gleich hoch); W665: 656 -> 696
                                     * (Seitenleiste LoC mit offenem Multiplayer bei vollem Abstand, gleich fuer SB/LoC) */
 #define TITLE_H 72                 /* W397: 48 -> 56; W401: 56 -> 72 (Untertitel, Wortmarken, Balken mit Luft) */
 #define NAV_W 208
@@ -103,7 +104,7 @@
 #define PKR_X (CX0 + PKL_W + 16)   /* rechte Karte (gewaehltes Pack) */
 #define PKR_W (CW - PKL_W - 16)    /* 280 */
 #define PK_ROW_H 38                /* Listenzeile (zwei Textzeilen) */
-enum { P_PLAY, P_DISPLAY, P_GFX, P_PACKS, P_CTRL, P_AUDIO, P_ADV, P_ALPHA, P_LMP, P_IFACE, P_TOOLS, P_MUSIC, P_EXTRAS, P_N }; /* W272: + Alpha Test; W572: + LoC Multiplayer; W573: + Interface, Tools; W601: + Music; W666: + Extras (nur SB) */
+enum { P_PLAY, P_DISPLAY, P_GFX, P_PACKS, P_CTRL, P_AUDIO, P_ADV, P_ALPHA, P_LMP, P_IFACE, P_TOOLS, P_MUSIC, P_EXTRAS, P_MODS, P_PHOTOS, P_N }; /* W929: + Photos (Fotos & Screenshots, vorher auf Audio) */ /* W894: + Mods (Browse / Library) */ /* W272: + Alpha Test; W572: + LoC Multiplayer; W573: + Interface, Tools; W601: + Music; W666: + Extras (nur SB) */
 /* W392 LAUNCHER-NETTAB: LoC-Seite Netzwerk (W397: Multiplayer). W572 LOC-PACKS-PAGE: eigene Seitennummer (vorher der
  * Packs-Platz), Packs ist jetzt in beiden Spielen die Seite P_PACKS. */
 #define P_LNET P_LMP
@@ -111,7 +112,12 @@ enum { P_PLAY, P_DISPLAY, P_GFX, P_PACKS, P_CTRL, P_AUDIO, P_ADV, P_ALPHA, P_LMP
 /* W470 LAUNCHER-HUB: Bereiche Spiel / Optionen (P_LSET) / steelnet (P_NETI). Optionen und steelnet stehen ausserhalb
  * der Spiel-Navigation und haben eigene Reiter (Tabelle je Bereich in launcher_gui_hub.c). */
 #define P_NETI (P_N + 1)  /* steelnet > Info */
-#define P_HUB_LAST P_NETI /* hoechste Seitennummer (Schleifen ueber alle Seiten) */
+/* W827 KAMP-K40: steelnet > Campaign (launcher_gui_camp.c): Situation, My pilot, Trade, Transfer */
+#define P_CWAR (P_N + 2)
+#define P_CPILOT (P_N + 3)
+#define P_CTRADE (P_N + 4)
+#define P_CXFER (P_N + 5)
+#define P_HUB_LAST P_CXFER /* hoechste Seitennummer (Schleifen ueber alle Seiten) */
 enum { HUB_GAME, HUB_OPTS, HUB_NET, HUB_N };
 #define ID_HUBNAV0 2960   /* Reiter der Bereiche Optionen/steelnet (2960..2979, Lage = Tabelle) */
 #define ID_HUBNAV_END 2980
@@ -147,7 +153,7 @@ enum { HUB_GAME, HUB_OPTS, HUB_NET, HUB_N };
 #define ID_NAV0 1000
 #define ID_NAVSUB_MATCH 2870 /* W399: Multiplayer > Match & network (Unterpunkt der Leiste, nur LoC auf Multiplayer) */
 #define ID_NAVSUB_ACC 2871   /* W399: Multiplayer > Account */
-#define ID_NAVSUB_NET 2872   /* W629: Multiplayer > Network (Netzmodus, Rollback, Lockstep) */
+#define ID_NAVSUB_NET 2872   /* W629: Multiplayer > Network (Lockstep, Online & Lobby; W887 ohne Rollback) */
 #define ID_NAVSUB_LOBBY 2873 /* W629: Multiplayer > Lobby & chat */
 /* W629 (Nutzer 30.11.): Unterseiten von Multiplayer statt Reiterleiste: Match (Verbindung, Konto, eigene Lobbys),
  * Network, Lobby & chat, Account (Verwaltungsansicht g_acc_view) */
@@ -290,24 +296,38 @@ int acc_view_active(void);
 #define ID_HRTF 1122       /* W356 AUDIO-2: Kopfhoerer (3D-Klang/HRTF wie die Konsole) */
 #define ID_PH_CSELF 1125   /* W445 PHOTO-CINE-SELF: Reichweite eigene VT-Teile (Cinematic) */
 #define ID_SCREEN 1126     /* W546 (#138) SCREEN-SELECT: Bildschirm (Anzeige), [display] screen */
-#define PHY_FMT 288        /* Format | Bildformat (vorher 290) */
-#define PHY_CS 326         /* W445: Cinematic-Reichweite */
-#define PHY_RP 362         /* Ueberschrift Replays & Video-Export (vorher 330) */
-#define PHY_T1 380         /* Schalter Zeile 1 (vorher 348) */
-#define PHY_T2 410         /* Schalter Zeile 2 (vorher 382) */
-#define PHY_TXT 442        /* Hinweis/Fotoordner (vorher 420, Hoehe 44 -> 34) */
+/* W929 LAUNCHER-PHOTOS-PAGE: Karte "Fotos & Screenshots" auf der eigenen Seite Photos (vorher unter Ton auf Audio,
+ * Kartenoberkante CY0 + 152 + EXY). Zeilen jetzt relativ zur Kartenoberkante PHY_TOP, Abstaende unveraendert. */
+#define PHY_TOP CY0        /* Kartenoberkante (Seite Photos) */
+#define PHY_DIRL 38        /* Ueberschrift Fotoordner */
+#define PHY_DIR 56         /* Fotoordner | Browse | Open folder */
+#define PHY_VIEW 98        /* Ansicht | Groesse */
+#define PHY_FMT 136        /* Format | Bildformat (vorher 290) */
+#define PHY_CS 174         /* W445: Cinematic-Reichweite */
+#define PHY_GG 226         /* W871 GRAIN-GIF-OPTS: Zeile Korn-GIF (Groesse, Dauer, Dateigroesse); W929: PHY_CS + 52 */
+#define PHY_RP 278         /* Ueberschrift Replays & Video-Export (W929: PHY_GG + 52) */
+#define PHY_T1 296         /* Schalter Zeile 1 */
+#define PHY_T2 326         /* Schalter Zeile 2 */
+#define PHY_TXT 356        /* Hinweis/Fotoordner */
+#define PHY_CARD_H 394     /* Kartenhoehe */
+/* W929: Hinweise rechts neben Cinematic und Grain GIF - drei Zeilen Platz (vorher 34 hoch: der Cinematic-Hinweis wurde
+ * DE bei 100 % und EN/DE bei 150 % nach zwei Zeilen abgeschnitten, gemessen in Fall 74br) */
+#define PHY_HINT_X (CX0 + 362)
+#define PHY_HINT_W (CW - 18 - 362)
+#define PHY_HINT_H 50
+#define ID_GG_SIZE 3872    /* W871 (vorher 3854, kollidierte mit ID_CTR_ROW0 3852..3857 aus W850): Korn-GIF-Groesse (360/540/720/1080/Full) */
+#define ID_GG_SECS 3873    /* W871 (vorher 3855): Korn-GIF-Dauer (1/2/3 s) */
 #define PHY_TXTH 34
 #define VOL_N 21          /* Listen 100 %, 95 %, ... 0 % (5er-Schritte, wie ESC) */
-#define EXY 18             /* W303: Karte "Fotos & Screenshots" 18 tiefer (Platz fuer die Lautstaerke) */
-/* W250 UPDATE-CHECK: Erstabfrage + Hinweis (Spielen), Einstellung (Erweitert) */
-#define ID_UPD_YES 1150
-#define ID_UPD_NO 1151
+#define EXY 18             /* W303: Ton-Karte 18 hoeher (Platz fuer die Lautstaerke; W929: Fotokarte auf eigener Seite) */
+/* W250 UPDATE-CHECK: Hinweis (Spielen), Einstellung (Erweitert). Die Erstabfrage (frueher ID_UPD_YES/NO 1150/1151)
+ * ist seit W896 Frage 1 des Abfragesystems (launcher_questions.c); die IDs bleiben frei. */
 #define ID_UPD_OPEN 1152
 #define ID_UPD_AUTO 1153
 #define ID_UPD_NOW 1154
 #define ID_LSET_OPEN 2900  /* Zahnrad (Kopf, rechts): Launcher-Einstellungen */
 #define ID_NETM0 2901      /* ... 2903: Auswahl steelnet / Nur Version / Offline (Seite P_LSET) */
-#define ID_NETQ0 2904      /* ... 2906: Erstabfrage, gleiche drei Antworten (Karte auf Spielen, SB und LoC) */
+/* 2904..2906 frei (bis W896 Knoepfe der Erstabfrage-Karte auf Spielen; jetzt Frage im Abfragesystem) */
 /* 2908 frei: ID_MP_GOSET (Sprung Multiplayer -> Launcher-Einstellungen), W635 entfernt */
 /* 2909 frei: ID_LOC_MP_GO (Sprung Karte Multiplayer -> Seite Multiplayer), W635 entfernt */
 #define ID_LOC_START_MENU 2912 /* W555c: LoC > Spielen, Pfeil rechts am grossen Start (Menue Spielen / Solo practice) */
@@ -361,7 +381,7 @@ typedef struct {
     int ph; /* W641: Combobox - zuletzt per ui_place gesetzte Fensterhoehe (inkl. Liste), 0 = noch nie */
     int cut; /* W665: oben verdeckter Teil (logisch) beim Aus-/Einfahren eines Unterpunkts der Seitenleiste, 0 = ganz */
 } uictl_t;
-#define UI_MAX 448 /* W650: 384 war voll (16 Elemente Packs > Community, Testpartner-Dialog verlor sein Profilfeld); W287: + Symbole; W373: 240 war voll (letzter Knopf des Belegungsdialogs fehlte); W487: 288 voll (+4 Gamertag); W546: 320 voll (Ganghebel-Dialog ueber dem Belegungsdialog) */
+#define UI_MAX 512 /* W839: 448 hatte mit Transfer (12 Elemente) weniger als 24 frei (Fall 74w); W650: 384 war voll (16 Elemente Packs > Community, Testpartner-Dialog verlor sein Profilfeld); W287: + Symbole; W373: 240 war voll (letzter Knopf des Belegungsdialogs fehlte); W487: 288 voll (+4 Gamertag); W546: 320 voll (Ganghebel-Dialog ueber dem Belegungsdialog) */
 #define EDGE_W1 88
 /* W278 ORIG-FLAG: Hinweis "nicht die Original-Optik" (Block "W278 ORIGFLAG" vor build_controls) */
 #define ID_ORIG_RESET 2780     /* Spielen: "Back to original" (nur Grafik) */
@@ -391,6 +411,33 @@ typedef struct {
     uint32_t *px;
     int w, h;
 } canvas_t;
+/* Pixel-Helfer der Software-Zeichnung (launcher_gui_draw.c cv_*, Hangar hfill/hframe): Abdeckung 0..1 des
+ * Pixelmittelpunkts (px, py) durch ein abgerundetes Rechteck (Abstandsfeld, Kantenglaettung 1 px) und Mischen
+ * einer Farbe mit Deckkraft a256 (0..256) in ein 0x00RRGGBB-Pixel. Inline: laeuft je Pixel. */
+static __inline float rr_cov(float px, float py, float x, float y, float w, float h, float r)
+{
+    float hw = w * 0.5f, hh = h * 0.5f, qx, qy, ox, oy, d, m;
+    if (w <= 0 || h <= 0) return 0.f;
+    if (r > hw) r = hw;
+    if (r > hh) r = hh;
+    qx = fabsf(px - (x + hw)) - (hw - r);
+    qy = fabsf(py - (y + hh)) - (hh - r);
+    ox = qx > 0 ? qx : 0;
+    oy = qy > 0 ? qy : 0;
+    m = qx > qy ? qx : qy;
+    d = sqrtf(ox * ox + oy * oy) + (m < 0 ? m : 0) - r;
+    d = 0.5f - d;
+    return d < 0 ? 0.f : d > 1 ? 1.f : d;
+}
+static __inline void px_blend(uint32_t *p, int r, int g, int b, int a256)
+{
+    const uint32_t d = *p;
+    int dr = (int)((d >> 16) & 255), dg = (int)((d >> 8) & 255), db = (int)(d & 255);
+    dr += ((r - dr) * a256) >> 8;
+    dg += ((g - dg) * a256) >> 8;
+    db += ((b - db) * a256) >> 8;
+    *p = ((uint32_t)dr << 16) | ((uint32_t)dg << 8) | (uint32_t)db;
+}
 static const struct {
     const char *label; /* NULL = lkey uebersetzen */
     unsigned w, h;
@@ -699,7 +746,7 @@ static const char kCxFixture[] =
     "orig_view = KEY:SHIFT+KEY:F8\n"
     "\n[end]\n";
 #define PK_MAXN 32
-#define NAV_ORDER_N 11 /* W573: hoechstens (LoC 10: + Interface, Tools; SB 8: + Interface), Laenge je Spiel = nav_order_n(); W601: + Music (LoC 11, SB 9); W666: + Extras (SB 10) */
+#define NAV_ORDER_N 13 /* W929: + Photos (LoC 13, SB 12); W894: + Mods (LoC 12, SB 11);  W573: hoechstens (LoC 10: + Interface, Tools; SB 8: + Interface), Laenge je Spiel = nav_order_n(); W601: + Music (LoC 11, SB 9); W666: + Extras (SB 10) */
 #define ID_GAME_SB 2760
 #define ID_GAME_LOC 2761
 #define ID_LOC_START 2762
@@ -711,15 +758,13 @@ static const char kCxFixture[] =
 #define LOC_SUM_N 5
 #define ID_LOC_SBLOOK 2779  /* W459: Schalter "SB look (Experimental)" (LoC > Erweitert, unter Bildformat) */
 #define ID_LOC_WIDE 2772   /* W326 LOC-WIDE: Auswahl Bildformat (LoC > Erweitert) */
-#define ID_LOC_WIDE_XI 2773 /* W326: Experimentell-Symbol an der Karte "Bildformat" */
+/* 2773 frei: W326 ID_LOC_WIDE_XI (Experimentell-Symbol nur fuer 720p), W939 entfernt */
 #define ID_LOC_ONL 2774       /* W334 LOC-SEC: Schalter "Online-Spiel" (Karte "Online (steelnet)", LoC-Spielen) */
 #define ID_LOC_CODE 2775      /* W334: Raumcode zum Beitreten (leer = eigene Lobby mit Raumcode) */
 #define ID_LOC_CODE_COPY 2776 /* W334: Raumcode der eigenen Lobby kopieren (nur sichtbar mit Code) */
 #define ID_LOC_VIS 2777       /* W373 LOC-PUBLIC-LOBBY: Auswahl Oeffentlich (Standard) / Privat (mit Raumcode) */
-#define ID_LOC_SMOOTH 2778    /* W387 LOC-SMOOTH-OPP: Auswahl Gegner glaetten Aus / Auto (Standard) / Fest 1 Tick */
-#define ID_LNET_RB 2793    /* W447: Auswahl Netzmodus Auto (Standard) / Rollback / Lockstep (frueher Schalter Rollback-Netcode, loc_rb_input) */
-#define ID_LNET_OWN 2794   /* Schalter eigene Bewegung sofort (loc_own_predict) */
-#define ID_LNET_LOWD 2795  /* Schalter adaptive niedrigere Eingabeverzoegerung (loc_rb_opts lowd=0 = aus) */
+/* W887: 2778 (Gegner glaetten), 2793..2795 (Netzmodus, eigene Bewegung, niedrigere Verzoegerung) und 2826 (Reiter
+ * Rollback) frei - mit dem Rollback ausgebaut */
 #define ID_LNET_RESET 2796 /* Knopf Standard wiederherstellen (alles an, Gegner glaetten Auto) */
 #define ID_LNET_CLIP 2797  /* W420 LOC-CLIPDUMP: Schalter "Clip dumping unterbinden (Host-Regel)" */
 #define ID_LNET_VERPAGE 2798 /* W420: Knopf Release-Seite bei Versionsablehnung (steelnet, nur dann sichtbar) */
@@ -749,7 +794,6 @@ static const char kCxFixture[] =
 #define ID_LNET_LSCALM 2823 /* W577: Schalter "Calm buffer" (loc_ls_calm, Standard an) */
 #define ID_LNET_LSHOLD 2824 /* W577: Schalter "Ride out short dropouts" (loc_stall_hold: an = Standard 60 s, aus = 0) */
 #define ID_LNET_LSIL 2825   /* W613: Schalter "Experimental: instant look & aim" (loc_ls_instant_look, Standard aus) */
-#define ID_LNET_TAB3 2826   /* W629: Reiter "Rollback" (eigene Optionen des Rollback-Modus; vorher im Reiter Network) */
 #define ID_LNET_NETWARN 2827 /* W726 NET-INDICATOR: Schalter "Network warnings in game" (loc_net_warn in user_loc.cfg, Standard an) */
 /* W496 (launcher_gui_netrep.c) */
 extern int g_nrq_cfg, g_nrq_dismiss, g_nrq_open, g_nrq_asked_now;
@@ -760,7 +804,7 @@ __declspec(noinline) void w496_gui_selftest(int *pass, int *fail);
 void nrq_load(void);
 void nrq_eval(void);
 /* W629 SBC-ASK: Ersteinrichtung "Original-Controller einrichten?" (launcher_gui_netrep.c) */
-extern int g_sbcq_cfg, g_sbcq_open, g_sbcq_asked_now, g_sbcq_test;
+extern int g_sbcq_cfg, g_sbcq_open, g_sbcq_asked_now;
 int sbcq_should_ask(int answered, int sbc_on, int upd_ask, int nrq_open);
 void sbcq_load(void);
 void sbcq_eval(void);
@@ -789,9 +833,27 @@ extern ULONGLONG g_client_t0;
 #define ID_PRQ_NO 3791      /* W768: ... Nein danke */
 #define ID_LSET_PERF 3792   /* W768: Optionen > Datenordner: Schalter "Anonymous performance reports" */
 #define ID_LSET_PERFPV 3793 /* W768: ... Knopf "Preview" (zeigt genau, was gesendet wuerde) */
-extern int g_prq_cfg, g_prq_dismiss, g_prq_seen, g_prq_open, g_prq_asked_now, g_prq_test, g_prq_test_dir;
+/* W859 SLOW-PC (#259): wegklickbare Warnung nach einem Online-Match, in dem der eigene PC gebremst hat
+ * (launcher_gui_slowpc.c, Datei slow_pc.txt des Spiels, Regeln harness/src/loc_slowpc_core.h) */
+#define ID_SPQ_APPLY 3870   /* W859 (vorher 3852, kollidierte mit ID_CTR_ROW0 aus W850): "Apply recommended settings" (mit Rueckfrage, nur Grafik, Undo) */
+#define ID_SPQ_CLOSE 3871   /* W859 (vorher 3853): "Dismiss" (bis zum naechsten Auftreten) */
+extern int g_spq_open;
+extern unsigned long long g_spq_dismissed;
+struct lspc_rec;
+void spq_load(void);
+void spq_eval(void);       /* zeigen, wenn eine neue Datei liegt (LoC-Reiter, keine andere Frage offen) */
+void spq_dismiss(void);    /* Esc / "Dismiss" */
+void spq_after_exit(void); /* Ende des LoC-Spiels */
+void spq_build(HWND w);
+void spq_relabel(void);
+int spq_visible(int id);   /* -1 = keine Aussage */
+void spq_paint(void);
+int spq_command(int id);
+int spq_plan(int cause, int bneck, int cur_original, int cur_ipf, int *set_orig, int *ipf_off); /* rein */
+void spq_text(const struct lspc_rec *r, char *out, size_t cap);                                 /* rein */
+void spq_test_plan(int *orig, int *ipf);
+extern int g_prq_cfg, g_prq_dismiss, g_prq_seen, g_prq_open, g_prq_asked_now;
 extern unsigned g_prq_boot_ms;
-extern char g_prq_test_logs[1200];
 int prq_should_ask(int cfg, int dismiss, int steel, int upd_ask, int nrq_open);
 int prq_consent(void);
 int prq_level(void);                  /* 0 aus, 1 sammeln (Vorschau fehlt), 2 sammeln und senden */
@@ -817,7 +879,6 @@ void prq_after_exit(void);
 int nrq_flush_kick(void);       /* 1 = gestartet (Selbsttest g_nrq_fl_dry: nur gezaehlt) */
 void nrq_flush_msg(LPARAM lp);  /* WM_APP_NRQ */
 int nrq_flush_sent(void);       /* 1 = letzter Versand hat alles abgegeben (Karte: "Report sent") */
-extern int g_nrq_fl_dry, g_nrq_fl_dry_n;
 /* W644 EXIT-WATCH (launcher_gui_netrep.c, Logik launcher_diag.c): gestartetes Spiel beobachten (game 0 = SB,
  * 1 = LoC); ungeordnetes Ende ohne Client-Bericht -> Launcher-Bericht im Absturz-Ordner, Karte sofort. */
 void xw_begin(int game, void *proc);
@@ -826,6 +887,8 @@ int xw_end(int game, unsigned long code); /* W720: Rueckgabe wie xw_finish */
 int xw_finish(int game, unsigned long code, ld_exit_t *x, const char *since, int lst); /* W720 */
 /* W713 PROTON-DIAG: Start-Meilensteine des Launchers, Rueckfall beim naechsten Start, opt-in-Datensatz per Knopf */
 void xw_launch_begin(int game, const char *image_u8);
+int xw_shader_gate(void);                              /* W857: Wine-Shader-Compiler zu alt? 1 = starten */
+int xw_shader_text(char *out, size_t cap, int full);   /* W857: Hinweistext (1 = Compiler zu alt) */
 void xw_launch_spawned(int ok, unsigned gle, void *proc);
 void xw_fallback(void);
 void xw_fallback_note(void);
@@ -833,9 +896,11 @@ void xw_ct_pending_flush(void);
 int xw_ct_pending(void);
 void nrq_ask_now(void);
 void dg_after_exit(void); /* launcher_diag.inc: Absturz-Karte neu pruefen */
+void dg_wine_status(const char *step); /* W866 (#262): Statuszeile nach Startabbruch unter Wine/Proton */
 __declspec(noinline) void w522_gui_selftest(int *pass, int *fail);
 __declspec(noinline) void w757_gui_selftest(int *pass, int *fail); /* W757 REPORT-FLUSH (Fall 77j) */
 __declspec(noinline) void w768_gui_selftest(int *pass, int *fail); /* W768 PERF-REPORT (Fall 77k) */
+__declspec(noinline) void w859_gui_selftest(int *pass, int *fail); /* W859 SLOW-PC (Fall 77m, #259) */
 #define LOC_SUM_Y (CY0 + 216) /* Karte "Ready to play" (wie SB) */
 #define LOC_SUM_H 220         /* 8 px Luft bis zum Band (OB_Y_LOC) */
 #define LOC_DISC_Y CY0        /* Erweitert: Disc-Karte */
@@ -862,8 +927,6 @@ __declspec(noinline) void w768_gui_selftest(int *pass, int *fail); /* W768 PERF-
 #define LOC_SB_ISO "D:\\Games\\Steel Battalion (Europe).iso"
 #define ID_LOCTP_OPEN 2880
 #define ID_LOCTP_STOP 2881
-#define LOC_SMOOTH_N 3
-#define LNET_RBOPTS_MAX 127 /* hcfg.h loc_rb_opts[128] */
 #define LNET_MODE_KEY "launcher_loc_play_mode"
 /* W353 LOC-DURCHSTICH: err= (Fehlergrund des Clients, loc_tun.c tl_write_status) -> Meldung de/en */
 static const char *const kOnlErr[][2] = {
@@ -883,7 +946,97 @@ static const char *const kOnlErr[][2] = {
 #ifndef SB_NET_VERSION
 #define SB_NET_VERSION ""
 #endif
-#define ID_LOC_VR 2923 /* W571: LoC > Spielen: ausgegrauter VR-Knopf unter "Play Line of Contact" (wie SB, bei LoC nie frei); W711: wieder angelegt (W662-Bot-Knopf entfernt, 2924/2925 frei) */
+#define ID_LOC_WPRESET 2916 /* W873 LOADOUT-DEFAULTS: LoC > Tools, Schalter "Use for new pilots" (loc_wpreset in user_loc.cfg) */
+#define ID_LOC_WPAPPLY 2917 /* W873: "Apply now" (Tabelle in vorhandene Piloten, Sicherung vorher) */
+#define ID_LOC_WPUNDO 2918  /* W873: "Undo" (juengste Sicherung zurueck) */
+#define WPL_CARD 2          /* W873: Index der Werkzeug-Karte (kTools, launcher_gui_iface.c; Testpartner danach) */
+/* W882 REPLAY-KAMERA (Nachtrag 13.12.: Steuerung statt Tools): Seite Steuerung mit zwei Unterpunkten in der Leiste
+ * (Controller = bisherige Seite, Replay camera = launcher_gui_rcam.c), beide Spiele. Links Karte "Freie Replay-Kamera
+ * (Experimental)" mit Schalter und Einstellungen, rechts die aktuelle Belegung der Kamera-Aktionen aus dem Profil
+ * (Gruppe Replay camera der Belegungsliste) und "Belegen...". IDs 3880..3890. */
+#define ID_RCAM_ON 3880     /* Schalter replay_freecam */
+#define ID_RCAM_SPEED 3881  /* Tempo */
+#define ID_RCAM_DAMP 3882   /* Daempfung */
+#define ID_RCAM_FOV 3883    /* Sichtfeld-Grenzen */
+#define ID_RCAM_DOF 3884    /* Tiefenschaerfe beim Einschalten */
+#define ID_RCAM_FOCUS 3885  /* Fokus */
+#define ID_RCAM_STR 3886    /* Staerke */
+#define ID_RCAM_XEXP 3887   /* Experimentell-Symbol (Kolben, W287) im Kartenkopf */
+#define ID_NAVSUB_CTL0 3888 /* Unterpunkte von Steuerung: 3888 Controller, 3889 Replay camera (nur auf Steuerung) */
+#define CTL_NTAB 2
+#define ID_RCAM_BIND 3890   /* "Belegen..." - Belegungsdialog auf der Gruppe Replay camera */
+#define BIND_GRP_RCAM 6     /* Gruppe der Belegungsliste (lctrl_elem_group) */
+extern int g_ctl_tab;            /* 0 Controller, 1 Replay camera */
+extern int g_bind_start_grp;     /* launcher_gui_bind.c: beim Oeffnen gewaehlte Gruppe (-1 = erste Aktion) */
+void ctl_tab_open(int tab);      /* Unterpunkt waehlen (wie mod_tab_open) */
+int rcam_command(int id, int code); /* 1 = behandelt (Unterpunkte, Belegen...) */
+void rcam_build(HWND w);
+int rcam_visible(int id, int page); /* -1 = nicht eigenes Element */
+void rcam_paint(void);              /* Seite Steuerung > Replay camera */
+void rcam_keys_refresh(void);       /* Belegung aus dem gewaehlten Profil neu lesen (update_ctrl_overview) */
+const char *rcam_keys_of(const char *action); /* lesbare Belegung einer Aktion (Kartentext, Selbsttest) */
+void rcam_keys_from_text(const char *text);   /* Selbsttest: Belegung aus Profiltext */
+void rcam_card_text(char *t, size_t cap);     /* Kurztext der Karte (aktuelle Taste an/aus) */
+__declspec(noinline) void w882_gui_selftest(int *pass, int *fail); /* W882 REPLAY-KAMERA (Fall 74ab) */
+void bind_row_keys(const lctrl_bind_t *b, int idx, char *keys, size_t cap); /* launcher_gui_bind.c */
+void rcam_from_settings(const launcher_settings_t *s);
+void rcam_to_settings(launcher_settings_t *s);
+void rcam_relabel(void);
+void wpl_build(HWND w);                    /* W873 launcher_gui_wpreset.c */
+int wpl_command(int id, int code);
+int wpl_visible(int id, int page);         /* -1 = nicht eigenes Element */
+void wpl_load(void);
+void wpl_flush(void);
+void wpl_sync_ui(void);
+void wpl_relabel(void);
+const char *wpl_card_text(char *buf, size_t cap);
+/* W892 SHARE: Karte "VT configuration" - Import/Export/Community/Default (launcher_gui_wpshare.c) */
+#define ID_LOC_WPIMPORT 2919  /* W892: Import... (.sbloadout.json, Vorschau, Uebernehmen) */
+#define ID_LOC_WPEXPORT 2934  /* W892: Export... (aktive Konfiguration oder Pilotdatei) */
+#define ID_LOC_WPCOMM 2935    /* W892: Community... (Packs > Community, Art VT configurations) */
+#define ID_LOC_WPDEFAULT 2936 /* W892: Community-Standard wiederherstellen */
+#define ID_LOC_WPPACK 2937    /* W892 Nachtrag 2: Create VT pack... (Pack-Ersteller, launcher_gui_wpsel.c) */
+#define WPX_BTN_W 84          /* Titelzeilen-Knoepfe Import.../Export... (wie Key bindings) */
+#define WPX_BTN_C 120         /* Community... (W894: Mod manager...) */
+#define WPX_BTN_L 168         /* W894: Apply from library... (links neben Import...) */
+#define WPX_BTN_P 170         /* Nachtrag 2: Create VT pack... (links neben Community default...) */
+void wpl_hdd(wchar_t *out, size_t cap);
+int wpx_command(int id, int code);
+int wpx_visible(int id, int page);
+void wpx_relabel(void);
+void wpx_sync_ui(void);
+void wpx_flush(void);
+int wpx_table_path(wchar_t *out, size_t cap); /* 1 = eigene (Import), 0 = mitgelieferte Tabelle */
+const char *wpx_card_text(char *buf, size_t cap);
+void wpx_key_value(char *out, size_t cap);    /* loc_wpreset_file aus user_loc.cfg */
+void wpx_keep_prev(const wchar_t *bk, const char *prev_key);
+void wpx_undo_after(const wchar_t *bk);
+int wpx_import_file(const wchar_t *path);     /* Pruefen, Vorschau, Uebernehmen (auch GameBanana) */
+int wpx_export_to(int src, const wchar_t *path, char *msg, size_t cap);
+/* W892 Nachtrag 2: Auswahl (VT x TYPE) beim Anwenden, Pack-Ersteller (launcher_gui_wpsel.c) */
+struct lwj_doc_s;
+int wpx_apply_sel(const struct lwj_doc_s *imp, const unsigned char *sel, char *msg, size_t cap);
+void wpx_pack_open(void);
+/* W892: GameBanana-Arten (Packs > Community): LGB_KIND_* aus launcher_gbanana.h */
+#include "launcher_gbanana.h"
+void gbc_open_kind(int kind);                 /* Packs > Community mit dieser Art oeffnen */
+/* W897 HANGAR (launcher_gui_hangar.c): eigenes Fenster fuer Piloten, Waffensaetze und VT-Farben */
+enum { HANGAR_TAB_PILOTS = 0, HANGAR_TAB_COLL = 1, HANGAR_TAB_INSIG = 5 }; /* INSIG: W928 Seite Insignia */
+void hangar_open(int tab, const char *ref);   /* ref = Sammlungs-Eintrag ("ws:<id>", "col:<id>") oder NULL */
+int hangar_is_open(void);
+void hangar_close(void);
+int hangar_q_community(void);                 /* W896: Frage Community-Loadouts, Antwort Yes (Rueckgabe: Piloten, -1) */
+int wpx_comm_in_use(void);                    /* W896: neue Piloten nutzen schon die Community-Standardbewaffnungen */
+void hangar_init(void);                       /* Haken fuer "New pilots" (einmal beim Start) */
+void hangar_cfg_flush(void);                  /* W897 2b: vorgemerkte loc_wpreset_colors[_file] nachtragen */
+int hangar_key(MSG *m);                       /* W928: Tastenkuerzel der Seite Insignia (Nachrichtenschleife), 1 = verarbeitet */
+int hangar_insig_pack(const wchar_t *path);   /* W928 Teil 2: Hangar > Insignia, Import-Dialog fuer dieses Pack (0 = offen) */
+int wpl_avail(int id);                        /* W897: frueherer Kartenknopf ID_LOC_WP* wuerde etwas tun (ohne Knopf) */
+#define ID_LOC_HANGAR 3740                    /* LoC > Tools > Karte "Hangar": Open Hangar... */
+int ctrl_import_path(const char *path);       /* launcher_gui_content.c: .sbcontrols pruefen, fragen, als Profil */
+#define ID_CTRL_COMM 2933                     /* W892: Controls > Key bindings > Community... */
+/* 2923 frei: W571 ID_LOC_VR (grauer VR-Knopf bei LoC), W914 entfernt - an seiner Stelle ID_LOC_HANGAR_PLAY */
+#define ID_LOC_HANGAR_PLAY 2926 /* W914: LoC > Spielen: Knopf "Hangar" unter "Play Line of Contact" (oeffnet den Hangar wie Tools) */
 #define ID_LOC_VER_GO 2922/* LoC > Spielen: "Release-Seite oeffnen" bei Versionssperre */
 #define WM_APP_ACC (WM_APP + 22) /* Ergebnis eines Konto-Auftrags (l = acc_job_t*) */
 #define ID_ACC_NAME 2850       /* Karte/Seite: Kontoname */
@@ -1062,7 +1215,6 @@ extern int g_prev_es;
 extern int g_prev_ew;
 extern int g_bg_on;
 extern lr_res_t g_rr[LR_N];
-extern const lr_env_t *g_env_fix;
 extern int g_diag_open;
 extern int g_log_window; /* W639: Log-Fenster (Konsole) beim Spielstart zeigen (launcher_ui.cfg log_window, Standard 0) */
 extern int g_sbc_rc;
@@ -1072,7 +1224,6 @@ extern int g_mon_alt_hz;
 extern unsigned g_mon_h;
 extern unsigned g_mon_w;
 extern char g_dflt_setup[64];
-extern int g_confirm_auto;
 extern launcher_settings_t g_undo_s;
 extern int g_undo_on;
 extern int g_setup_force;
@@ -1112,21 +1263,33 @@ void ui_set_checked(int id, int on);
 int ui_msgbox(HWND owner, const char *text, const char *title,
                      UINT flags);
 /* W632 LAUNCHER-DIALOG: eigener Dialog im Launcher-Stil statt MessageBox (launcher_gui_msg.c) */
+#define SBDLG_MAXB 4          /* W896: bis zu drei Antworten + "Ask me later" */
+#define SBDLG_CHOICE0 0x5100  /* W896: Rueckgabe eigener Knoepfe = SBDLG_CHOICE0 + Index */
 typedef struct {
     const char *text, *title;
-    const char *lbl[3]; /* Knopftexte (gui.dlg_*) */
-    int id[3];          /* IDYES/IDNO/IDOK/IDCANCEL */
+    const char *lbl[SBDLG_MAXB]; /* Knopftexte (gui.dlg_* bzw. sbdlg_set_choices) */
+    int id[SBDLG_MAXB];          /* IDYES/IDNO/IDOK/IDCANCEL bzw. SBDLG_CHOICE0 + i */
     int n, def, focus, hot, down, esc, icon, clipped;
     int w, h;           /* Pixel */
     int tx, ty, tw, th; /* Textflaeche */
-    int bx[3], bw[3], by, btn_w_sum;
+    int bx[SBDLG_MAXB], bw[SBDLG_MAXB], by, btn_w_sum;
+    int noaccel;  /* W896 R1: keine Buchstaben-Kuerzel (Fragen des Abfragesystems) */
+    int guard_ms; /* W896 R1: so lange nach dem Erscheinen Tasten/Klicks ignorieren (0 = nie) */
 } sbdlg_t;
+#define SBDLG_GUARD_MS 500 /* W896 R1: Sperrzeit der Frage-Dialoge (oeffnen per Takt, nie per Klick) */
+/* W896 QUESTIONS: eigene Antwortknoepfe (hoechstens SBDLG_MAXB; der letzte Knopf = Esc) fuer GENAU den naechsten
+ * Dialogaufbau: sbdlg_layout uebernimmt sie und loescht sie sofort (R1: kein anderer Dialog erbt sie, auch kein
+ * verschachtelter waehrend der Modal-Schleife). def = Index des Standardknopfs. Solche Dialoge sind Fragen: ohne
+ * Buchstaben-Kuerzel und mit Sperrzeit SBDLG_GUARD_MS. sbdlg_set_choices(NULL, 0, 0) verwirft sie. */
+void sbdlg_set_choices(const char *const *lbl, int n, int def);
 int sbdlg_layout(sbdlg_t *d, const char *text, const char *title, UINT flags, int max_h);
 int sbdlg_hit(const sbdlg_t *d, int x, int y);
 int sbdlg_key(sbdlg_t *d, int vk, int shift);
+/* W896 R1: Eingabe jetzt ignorieren? shown/now = GetTickCount beim Zeigen/jetzt, repeat = Auto-Wiederholung einer
+ * gehaltenen Taste (lParam Bit 30). 1 = ignorieren (Sperrzeit laeuft bzw. Taste wurde schon vor dem Dialog gehalten). */
+int sbdlg_guarded(const sbdlg_t *d, DWORD shown, DWORD now, int repeat);
 void sbdlg_paint(canvas_t *c, const sbdlg_t *d, int ox, int oy);
 int sbdlg_modal(HWND owner, const char *text, const char *title, UINT flags);
-extern int g_dlg_auto;
 extern int g_dlg_count;
 extern UINT g_dlg_last_flags;
 extern char g_dlg_last_title[160];
@@ -1243,7 +1406,6 @@ void extras_dir(char *out, size_t cap);
 void adv_data_loc(char *path, size_t cap, const char **mode);
 void adv_hdd_path(char *out, size_t cap);
 void saves_edition_hint(const char *src_u8, int edition, char *out, size_t cap);
-extern int g_save_test_busy;
 extern int g_app_active; /* W575: WM_ACTIVATEAPP des Hauptfensters (statt GetForegroundWindow) */
 int client_running(void);
 int client_running_exe(const wchar_t *own); /* W573: nur sb_ldr.exe mit genau diesem Pfad (NULL/"" = jedes) */
@@ -1260,9 +1422,8 @@ int xexp_preset(int p);
 void xexp_sfx(char *out, size_t cap);
 int xexp_title_len(int id, const wchar_t *txt, int n1);
 void draw_item(const DRAWITEMSTRUCT *d);
-extern HBRUSH g_br_dialog;
-extern HBRUSH g_br_input;
-LRESULT ctlcolor(HDC dc, HWND child, int is_static_bg);
+HBRUSH dialog_brush(void); /* Dialoghintergrund C_DIALOG */
+LRESULT ctlcolor(HDC dc, HWND child);
 void set_num(int id, unsigned v);
 unsigned get_num(int id);
 void lay_combo_fill(HWND c);
@@ -1313,8 +1474,6 @@ void zadig_build(char *out, size_t cap);
 void zadig_open(void); /* W748: unter Wine -> linux_setup_open */
 void update_sbc_status(void);
 /* W748 LINUX-SBC: Original-Controller unter Wine/Proton ueber die SBC-Bridge (tools/linux, im Paket linux/) */
-extern int g_lx_sim_wine;            /* Selbsttest: Wine vortaeuschen (nie in echten Laeufen gesetzt) */
-extern const char *g_lx_test_unix;   /* Selbsttest: Unix-Pfad statt wine_get_unix_file_name (NULL = echt) */
 extern char g_lx_clip[1200];         /* Selbsttest/Shot: Text, der in die Zwischenablage gegangen waere */
 int lx_under_wine(void);             /* Launcher laeuft unter Wine/Proton (wine_get_version) */
 const char *sbc_guide_btn_label(void); /* Knopf in der Geraete-Karte: "Setup guide" bzw. unter Wine "Linux setup" */
@@ -1357,13 +1516,8 @@ typedef struct {
     lxw_item_t it[LXW_MAXI];
     int n, focus, hot, down, refresh;
 } lxw_t;
-extern const wchar_t *g_lxs_sim_root;
-extern int g_lxs_sim_proton;
-extern const wchar_t *g_lxs_sim_bridge;
-extern const char *g_lxs_sim_bridge_unix;
 extern const char *g_lxs_expect_sha;
 extern long g_lxs_expect_size;
-extern int g_lxs_sim_br_rc, g_lxs_sim_br_state;
 extern char g_lxs_last_exec[2400];
 extern int g_lxs_exec_count;
 extern char g_lxs_last_url[300];
@@ -1434,7 +1588,7 @@ void tips_build(void);
 void tips_dispinfo(NMTTDISPINFOW *di);
 void ui_apply_rules(void);
 int ui_confirm(const char *text, const char *title);
-extern char g_ucfg_test[1200];
+int ui_choice3(const char *text, const char *title, const char *first, const char *second); /* W894: IDYES/IDNO/IDCANCEL */
 void user_cfg_path(char *out, size_t cap);
 void game_cfg_path(int game, char *out, size_t cap);
 extern launcher_settings_t g_disk_base;
@@ -1513,42 +1667,159 @@ int gearz_dialog_modal(HWND owner, lctrl_bind_t *b);
 #define PK_CAT_Y(i) (PK_CAT_LBL_Y(i) + 14)
 int packs_inactive(void);       /* 1 = Grafik > Texturen = Original (Packs verwaltbar, aber ohne Wirkung) */
 /* W650 PACK-MGR: Packs-Seite mit Unterpunkten in der Leiste (wie Graphics/Display): 0 Installed (bisherige Seite),
- * 1 Community (GameBanana, launcher_gui_gbanana.c). Netz nur im Reiter Community bzw. auf Knopfdruck. */
-#define ID_NAVSUB_PK0 3696
-#define PK_NTAB 2
+ * 1 Community (GameBanana, launcher_gui_gbanana.c). Netz nur im Reiter Community bzw. auf Knopfdruck.
+ * W894 MODS (Nutzer 14.12.): eigener Hauptpunkt "Mods" mit den Unterpunkten 0 Browse (GameBanana, bisher Packs >
+ * Community, alle Arten) und 1 Library (alles Heruntergeladene/Importierte, launcher_gui_modlib.c). Packs hat keine
+ * Unterpunkte mehr, sondern einen Knopf "Mod manager..."; Anwenden bleibt in Packs / Controls / VT configuration. */
+#define ID_NAVSUB_MOD0 3696
+#define MOD_NTAB 2
+#define ID_PK_MODMGR 3716  /* W894: Packs > "Mod manager..." (Mods > Browse, Art Texture packs) */
+#define ID_LOC_WPLIB 3717  /* W894: LoC > Tools > VT configuration > "Apply from library..." */
+#define ID_ML_FIRST 3719   /* W894: Mods > Library (W895: ab 3719) */
+/* 3719 frei: frueher ID_ML_HIDDEN (W895 Show hidden), W930 entfernt - Mitgeliefertes ist nie ausgeblendet */
+#define ID_ML_SORT 3720    /* N2: Sortierung (Recently added / Name / Kind / In use first / Updates first); vorher Art */
+#define ID_ML_LIST 3721
+#define ID_ML_USE 3722     /* Use... (springt in den Fachbereich und waehlt den Eintrag) */
+#define ID_ML_UPDCHK 3723  /* Check for updates (alle Eintraege mit GameBanana-Quelle) */
+#define ID_ML_VIEW 3724    /* View on GameBanana */
+#define ID_ML_REMOVE 3725  /* Remove (Rueckfrage je Art) */
+#define ID_ML_UPDATE 3726  /* Download update (nur wenn die Pruefung eine neuere Datei fand) */
+#define ID_ML_SEARCH 3727  /* N2: Suche (lokal, Name/Autor, beim Tippen) */
+#define ID_ML_CLEAR 3728   /* N2: "x" leert die Suche */
+#define ID_ML_SEG0 3729    /* N2: Segment-Leiste Art 3729..3732 (All / Textures / Controls / VT configs) */
+#define ID_ML_LAST 3732
+/* W894 Nachtrag 2: ruhige Werkzeugleiste fuer Browse und Library (gleiche Raster): Titelzeile mit "Sort" + Auswahl (+
+ * Refresh-Symbol in Browse), Suchfeld volle Breite (Lupe, Platzhalter, "x"), Segment-Leiste der Arten, darunter die
+ * Liste; Laden/leer/Fehler/offline als eine Zeile an der Stelle der Liste. Lagen relativ zur Kartenoberkante. */
+#define MODS_SEG_N 6 /* W897 2c: + Color patterns (nur LoC); W928: + Insignia (nur LoC) */
+#define ID_GB_SEG4 3737 /* W897 2c: 5. Segment Browse (Color patterns) - die ersten vier liegen ab ID_GB_SEG0 */
+#define ID_ML_SEG4 3738 /* W897 2c: 5. Segment Library */
+#define ID_GB_SEG5 3739 /* W928: 6. Segment Browse (Insignia) */
+#define ID_ML_SEG5 3752 /* W928: 6. Segment Library */
+#define MODS_SEG_ID(first, i) ((i) < 4 ? (first) + (i) : (i) == 4 ? ((first) == ID_GB_SEG0 ? ID_GB_SEG4 : ID_ML_SEG4) \
+                                                    : ((first) == ID_GB_SEG0 ? ID_GB_SEG5 : ID_ML_SEG5))
+#define MODS_SEG_VIS (g_game == LGAME_LOC ? MODS_SEG_N : MODS_SEG_N - 3) /* SB: ohne VT configs, Color patterns, Insignia */
+#define ML_IS(id) (((id) >= ID_ML_FIRST && (id) <= ID_ML_LAST) || (id) == ID_ML_SEG4 || (id) == ID_ML_SEG5)
+#define MODS_BAR_H 30
+#define MODS_SEARCH_Y 46
+#define MODS_SEG_Y 84
+#define MODS_LIST_Y 122
+#define MODS_SORT_W 132
+void mods_seg_layout(int first_id, int n_vis);       /* Segmente gleich breit ueber die Kartenbreite */
+void mods_layout_game(void);                         /* beide Segment-Leisten fuer das aktuelle Spiel */
+int mods_seg_id(int id);                             /* Index 0..3 eines Segments (Browse/Library), -1 = keins */
+int mods_search_id(int id);                          /* 1 = Suchfeld mit Lupe/"x" (Einzug im Feld) */
+void mods_paint_seg(canvas_t *c, const uictl_t *u, int w, int h, const wchar_t *txt, int n);
+/* Listenzeile Browse/Library: Bildfeld (Bild oder ruhiger Platzhalter mit Symbol), Titel, Unterzeile, Art-Chip,
+ * Zaehler (Likes/Aufrufe, 0 = keine), Status rechtsbuendig in eigener Farbe */
+typedef struct {
+    const char *title, *sub, *status;
+    int kind;            /* LGB_KIND_* fuer den Chip, -1 = kein Chip */
+    int likes, views;
+    COLORREF status_col;
+    int gray;            /* nicht installierbar: abgeblendet */
+    wchar_t glyph;       /* Platzhalter-Symbol (0 = keins) */
+} mods_row_t;
+void mods_paint_row(canvas_t *c, int w, int h, int sel, const mods_row_t *r, void (*thumb)(canvas_t *, int, int, int, int, void *),
+                    void *tctx);
+void mods_paint_msg(int x, int y, int w, int h, const char *head, const char *text, COLORREF col); /* Zeile statt Liste */
+void mods_search_enter(int id);                      /* Enter im Suchfeld (Hauptschleife) */
+extern const char *const g_mods_seg_key[MODS_SEG_N]; /* Texte der Segmente (All / Textures / Controls / VT configs) */
+enum { GBC_MSG_NONE = 0, GBC_MSG_LOADING, GBC_MSG_NOPAGE, GBC_MSG_ERROR, GBC_MSG_NOCAT, GBC_MSG_EMPTY };
+int gbc_msg_state(void);                             /* Browse: was statt der Liste steht (GBC_MSG_*) */
+void gbc_search_submit(void);                        /* Browse: Suche aus dem Feld uebernehmen (Enter) */
+int mlib_msg_state(void);                            /* Library: 0 Liste, 1 leer, 2 nichts dieser Art, 3 keine Treffer */
+#define ML_KIND_ALL (-1)
+int mlib_visible(int id, int page);     /* -1 = keine Vorgabe */
+void mlib_build(HWND w);
+void mlib_lang(void);
+void mlib_page_shown(void);
+int mlib_command(int id, int code);     /* 1 = behandelt */
+void paint_mlib(void);
+void mlib_draw_row(const DRAWITEMSTRUCT *d);
+void mlib_paint_packs_bar(void);        /* Seite Packs: Leiste mit "Mod manager..." unter den Karten */
+void mlib_refresh(void);                /* Liste neu aufbauen (nach Download/Import/Entfernen) */
+void mods_open(int tab, int kind);      /* Mods > Browse (tab 0, Art kind) bzw. Library (tab 1, Filter kind) */
+int mlib_root(char *out, size_t cap);   /* <Packs-Ordner>/mods; 0 = ok, 1 = Pfad passt nicht (dann nichts tun) */
+/* einmalige Uebernahme je Art (Profile user_* in beiden Spielen, eigene aktive VT-Konfiguration nur in LoC), beim
+ * ersten Oeffnen der Library bzw. ersten Schreiben in die Library; Marke erst nach Erfolg. 0 = alles erledigt */
+int mlib_migrate(void);
+int mlib_prepare(void); /* vor jedem Schreiben in die Library (Import/Download: VOR dem Anlegen/Anwenden): Uebernahme */
+int mlib_profile_named(const char *profile); /* 1 = ein Library-Eintrag nennt dieses Profil (Name nicht neu vergeben) */
+/* Library-Eintraege anlegen (Import/Download). src_file = gepruefte Datei; gb = Herkunft (NULL = lokal). */
+int mlib_add_controls(const char *src_file, const char *profile, const char *name, const char *author,
+                      const char *version, const lgb_origin_t *gb, int loc, char *id, size_t cap);
+int mlib_add_vtconfig(const char *src_file, const char *name, const char *author, const lgb_origin_t *gb, char *id,
+                      size_t cap);
+void mlib_vt_applied(const char *id);
+int mlib_add_insig(const char *src_file, const char *name, const char *author, const lgb_origin_t *gb, char *id,
+                   size_t cap); /* W928: Insignien-Pack (Zip, vorher mit ipk_read geprueft) in die Library */
+int mlib_insig_apply(const char *id); /* W928: Library "Apply..." - Hangar > Insignia mit Import-Dialog (0 = offen) */
+int mlib_add_colors(const char *src_file, const char *name, const char *author, const lgb_origin_t *gb, char *id,
+                    size_t cap); /* W897 2c: Farben aus einem Download in die Library */   /* Status "in use": zuletzt angewendetes VT-Paket ("" = keins) */
+int mlib_vt_from_library(void);         /* "Apply from library...": Liste -> Auswahl-Dialog. 0 = angewendet */
+int mlib_has_gb(int kind, int mod_id);  /* 1 = Steuerung/VT-Paket dieses GameBanana-Mods in der Library */
+int mlib_bundled_mod(int kind, int mod_id); /* W895: mitgelieferter Mod mit dieser GameBanana-ID */
+int mlib_bundled_vt(char *path, size_t cap, char *id, size_t icap, char *ver, size_t vcap); /* W895: Community-Standard */
+void mlib_bundled_reset(void);            /* W895 Selbsttest: bundled_mods.json neu lesen und abgleichen */
+int mlib_gb_profile(int mod_id, int file_id, char *prof, size_t cap); /* 1 = Datei schon geladen + Profil vorhanden */
+int mlib_gb_origins(lgb_origin_t *out, int cap); /* Library-Eintraege mit GameBanana-Quelle (je Mod die neueste) */
+void mlib_use_controls(const char *profile, int changed); /* Controls oeffnen, Profil waehlen (changed: Hinweis) */
+int ctrl_add_profile(const char *path, char *prof, size_t pcap, char *msg, size_t mcap); /* .sbcontrols -> Profil */
+int wpx_import_lib(const wchar_t *path, const char *lib_id); /* Auswahl-Dialog fuer einen Library-Eintrag */
+int wpx_comm_newer(char *ver, size_t cap); /* W895: neuere mitgelieferte Community-Version als die aktive Fassung */
+void wpx_comm_pin(void);                   /* W895: einmalige Uebernahme der bisherigen Community-Tabelle (Marke) */
+void wpx_comm_pin_reset(void);             /* W895 Selbsttest */
+void gbc_upd_check(void);               /* Library > Check for updates */
+int gbc_upd_state(char *note, size_t cap); /* 1 = Pruefung laeuft */
+int gbc_lib_update(int kind, int mod_id, const char *name, const char *author); /* 1 = Download gestartet */
+int gbc_busy_mod(long long *done, long long *total, int *phase); /* laufender Download: Mod-ID */
+int gbc_kind(void);
+void gbc_open_url(const char *url);     /* Seite auf GameBanana im Browser (Allowlist; Tests/Shots: nur Ausgabe) */
 #define ID_GB_FIRST 3700
 #define ID_GB_REFRESH 3700
 #define ID_GB_SEARCH 3701
-#define ID_GB_GO 3702
+#define ID_GB_CLEAR 3702  /* N2: "x" im Suchfeld (vorher Knopf "Search"; Enter sucht) */
 #define ID_GB_SORT 3703
 #define ID_GB_LIST 3704
 #define ID_GB_PREV 3705
 #define ID_GB_NEXT 3706
-#define ID_GB_UPDCHK 3707
+/* 3707 frei (bis W894 "Check for updates" in Browse; jetzt ID_ML_UPDCHK in der Library, alle Arten) */
 #define ID_GB_FILE 3708
 #define ID_GB_INSTALL 3709
 #define ID_GB_CANCEL 3710
 #define ID_GB_VIEW 3711
 #define ID_GB_REPORT 3712
 #define ID_GB_HOWTO 3713
+/* 3714 frei (bis N2 Art-Auswahl; jetzt Segment-Leiste ID_GB_SEG0) */
 #define ID_GB_LAST 3713
+#define ID_GB_SEG0 3733 /* N2: Segment-Leiste Art 3733..3736 (All / Textures / Controls / VT configs) */
+#define GB_IS(id) (((id) >= ID_GB_FIRST && (id) <= ID_GB_LAST) || ((id) >= ID_GB_SEG0 && (id) < ID_GB_SEG0 + 4) || (id) == ID_GB_SEG4 || \
+                   (id) == ID_GB_SEG5)
+/* GB_KIND_W entfiel mit N2 (Art-Auswahl -> Segment-Leiste) */
 #define WM_APP_GB (WM_APP + 51)  /* Ergebnis eines GameBanana-Auftrags (l = Auftrag, w = 1: Fortschritt) */
 #define GB_ROW_H 52              /* Listenzeile Community (Vorschaubild + drei Textzeilen) */
 #define GB_THUMB_W 64
-#define GB_LIST_H (6 * GB_ROW_H)
+#define GB_LIST_H (5 * GB_ROW_H + 12) /* N2: unter Werkzeugleiste + Segmenten (MODS_LIST_Y), bis GB_FOOT_Y - 12 */
 #define GB_CARD_H 460            /* Karten unter dem Band (bis zur Fussleiste) */
 #define GB_FOOT_Y 404            /* Seitenknoepfe unter der Liste (relativ zur Kartenoberkante) */
 #define GB_FILE_Y 246            /* Dateiauswahl im Detail */
 #define GB_LINK_Y 394            /* Ansehen, darunter Melden (volle Breite) */
-extern int g_pk_tab;
-extern int g_gbc_sync;
-void pk_tab_open(int tab);
-int pk_tab_of(int id);                  /* 1 = Element des Reiters Community, 0 = Installed */
+extern int g_mod_tab;                    /* W894: 0 Browse, 1 Library */
+void mod_tab_open(int tab);
+int mod_tab_of(int id);                  /* W894: 0 = Element von Browse, 1 = Library, -1 = keins */
 int gbc_visible(const uictl_t *u, int page); /* -1 = keine Vorgabe */
 void gbc_build(HWND w);
 void gbc_page_shown(void);
 int gbc_command(int id, int code);      /* 1 = behandelt */
 void gbc_msg(WPARAM wp, LPARAM lp);     /* WM_APP_GB */
+/* W892 Nachtrag 3: Austausch-Dialoge (Import/Export/Auswahl/Pack) nicht verschachteln; Downloads warten solange */
+extern int g_share_busy;
+int share_dialog_open(void);            /* 1 = Austausch-Dialog oder modale Rueckfrage offen */
+void share_enter(void);
+void share_leave(void);                 /* bei 0: zurueckgestellten Download anbieten */
+void gbc_share_kick(void);              /* WM_ENABLE des Hauptfensters */
+int gbc_share_pending(void);
 void paint_gbc(void);
 void gbc_draw_row(const DRAWITEMSTRUCT *d);
 void gbc_lang(void);
@@ -1577,11 +1848,13 @@ void paint_tools(void);
 #define IF_LCARD_Y (CY0 + 496 - IF_LCARD_H)
 #define IF_PV_H 124 /* Vorschaubild (vorher 244, W787: 176 -> 140 fuer die Zeile Benachrichtigungen, W789: 140 -> 124 fuer die Zeile Controller-Lampen; Hinweiszeile darunter wie bisher) */
 #define TL_CARD_H 112 /* Hoehe einer Werkzeug-Karte */
+#define WPL_CARD_EXTRA 0 /* W897: Karte "Hangar" (WPL_CARD) normal hoch (W892: 44 fuer die Knoepfe der VT-Karte) */
+#define TL_CARD_Y(k) (CY0 + (k) * (TL_CARD_H + 12) + ((k) > WPL_CARD ? WPL_CARD_EXTRA : 0))
 /* W666 SB-EXTRAS: Seite "Extras" (nur SB, launcher_gui_iface.c). W681 EXTRAS-PAGE: eine Karte "Look (Experimental)" -
  * vier Bildkacheln (eigene Testszene, keine Spielbilder) mit Optionsfeld darunter wie die Grafik-Presets (Kachel oder
  * Optionsfeld waehlt den Look), darunter eine Leiste mit den Schaltern Wireframe und PS2-Flimmern. Schluessel [render]
  * fx_wireframe/fx_vaporwave/fx_retro/fx_retro_flicker (gleiche Datei wie ESC > Extras). */
-/* 3740 frei (bis W681 Auswahl "Look") */
+/* 3740: seit W897 ID_LOC_HANGAR (bis W681 Auswahl "Look") */
 #define ID_EXT_WIRE 3741   /* Schalter Wireframe ([render] fx_wireframe) */
 #define ID_EXT_FLICK 3742  /* Schalter PS2: Halbbild-Flimmern ([render] fx_retro_flicker, nur bei PS2 frei) */
 #define ID_XEXP_EXTRAS 3743 /* Experimentell-Symbol in der Kopfzeile der Karte */
@@ -1619,6 +1892,8 @@ int extras_on(const launcher_settings_t *s); /* 1 = ein Extras-Look/Wireframe ak
 void ext_preview_paint(canvas_t *c, int w, int h, int look, int sel);
 const uint32_t *ext_preview_px(int look, int w, int h); /* Selbsttest: berechnetes Vorschaubild (0x00RRGGBB) */
 __declspec(noinline) void w666_gui_selftest(int *pass, int *fail); /* W666 SB-EXTRAS (Fall 74x) */
+__declspec(noinline) void w929_gui_selftest(int *pass, int *fail); /* W929 LAUNCHER-PHOTOS-PAGE (Fall 74br) */
+int gui_dpi_mon(void); /* W929: Monitor-DPI ohne Layout-Skalierung */
 /* W601 BOOMBOX-OWN (#159): Seite "Music" (eigene Musik auf der BOOM BOX, beide Spiele), launcher_gui_music.c */
 #define ID_MUS_ON 3601      /* Schalter "Own music on the BOOM BOX (Experimental)" ([audio] boombox_own, je Spiel) */
 #define ID_MUS_RADIO 3602   /* Schalter "VT radio sound" ([audio] boombox_radio, je Spiel) */
@@ -1743,7 +2018,6 @@ int intro_door_gap(int h, int t_ms); /* rein: halbe Oeffnung der Schotttueren in
 void intro_render(HDC dc, int w, int h, int t_ms); /* rein: Bild bei t (geschlossene Flaeche, ohne Region) */
 int intro_compose(canvas_t *ui, int t_ms); /* Bild bei t ueber ein Fensterbild legen (Shot), 0 = ok */
 HWND intro_hwnd(void);                     /* Fenster der laufenden Animation (Selbsttest), sonst NULL */
-extern int g_intro_force_reduced;          /* Selbsttest: -1 = Windows fragen, 0/1 = "Animationen reduzieren" setzen */
 /* W648 INTRO-PLUS: Vorspann vor der Startanimation (echte Zeit 0..INTRO_PRE_MS): aus dem Nichts spannt sich das
  * Launcher-Rechteck auf (Punkt -> Linie -> Flaeche, CRT-Einschalten); das Launcher-Fenster ist so lange per DWM
  * verborgen (DWMWA_CLOAK). Gesamtdauer INTRO_PRE_MS + INTRO_REAL_MS. */
@@ -1762,7 +2036,7 @@ int intro_owner_cloaked(void);                       /* Selbsttest: Launcher-Fen
 #define MOTION_NAV_MS 200
 #define MOTION_PAGE_MS 220
 #define MOTION_GAME_MS 300
-enum { NG_DISP, NG_GFX, NG_PK, NG_MP, NG_N }; /* Gruppen von Unterpunkten */
+enum { NG_DISP, NG_GFX, NG_MOD, NG_MP, NG_CTL, NG_N }; /* W882: + NG_CTL (Steuerung) */ /* Gruppen von Unterpunkten */
 enum { MW_NONE = 0, MW_PAGE, MW_AREA, MW_GAME }; /* Wechsel: Seite, Bereich (Optionen/steelnet), Spiel */
 extern int g_motion_on;    /* launcher_ui.cfg animations (Standard 1) */
 extern int g_motion_force; /* Selbsttest: -1 = normal, 0/1 = Animationen erzwingen */
@@ -1792,6 +2066,23 @@ extern double g_motion_clock;        /* Bildfolge/Selbsttest: feste Uhr (> 0) */
 #define ID_IF_ANIM 3649     /* W665: Interface > Karte Launcher, Schalter "Animations" (Start + Menues) */
 #define ID_NOTIFY 3787      /* W787 NOTIFY: Interface > Karte Overlays, Auswahl "Notifications" Aus/Nur Warnungen/Alle (je Spiel, [overlay] notify_level) */
 #define ID_CTRLLIGHT 3789   /* W789 CTRL-LIGHT-OVERLAY: Interface > Karte Overlays, Schalter "Controller light overlay" (je Spiel, [overlay] ctrl_light_overlay) */
+#define ID_CAMP_WEB 3827    /* W827 KAMP-K40: steelnet > Campaign > Situation, "Open war map" (Browser, fester URL) */
+#define ID_CAMP_GOOPT 3828  /* W827: Kampagnen-Datenseiten ohne Stufe steelnet: Weg in die Einstellungen */
+#define ID_CAMP_GOACC 3829  /* W827: My pilot ohne Gamertag: Weg zur Konto-Seite */
+#define ID_CXF_ROW0 3840    /* W839 KAMP-K40b: Transfer, Schalter je Kandidat (8 je Seite, 3840..3847) */
+#define ID_CXF_PREV 3848    /* W839: Transfer, vorige Seite der Kandidaten */
+#define ID_CXF_NEXT 3849    /* W839: Transfer, naechste Seite */
+#define ID_CXF_SEND 3850    /* W839: Transfer, Auswahl uebertragen (mit Rueckfrage) */
+#define ID_CXF_NONE 3851    /* W839: Transfer, nichts uebertragen (ausdrueckliche Rueckfrage) */
+#define ID_CTR_ROW0 3852    /* W850 KAMP-HANDEL: Trade, Schalter je fremdem Angebot (6 je Seite, 3852..3857) */
+#define ID_CTR_PREV 3858    /* W850: Trade, vorige Seite der Angebote */
+#define ID_CTR_NEXT 3859    /* W850: Trade, naechste Seite */
+#define ID_CTR_ACCEPT 3860  /* W850: Trade, gewaehltes Angebot annehmen (mit Rueckfrage) */
+#define ID_CTR_OWN0 3861    /* W850: Trade, Schalter je eigenem Angebot (5, 3861..3865) */
+#define ID_CTR_WITHDRAW 3866 /* W850: Trade, eigenes Angebot zurueckziehen (mit Rueckfrage) */
+#define ID_CTR_GIVE 3867    /* W850: Trade, neues Angebot: eigenes freies VT */
+#define ID_CTR_WANT 3868    /* W850: Trade, neues Angebot: Wunsch-Typ (hoechstens 30 % Abstand) */
+#define ID_CTR_OFFER 3869   /* W850: Trade, Angebot abgeben (mit Rueckfrage) */
 extern int g_start_sound;      /* 1 = Startsound (launcher_ui.cfg start_sound, Standard 1) */
 /* W792 LAUNCHER-XMAS (launcher_xmas.c): dezenter Weihnachts-Skin 10.-24.12. (lokales Datum, beim Start bestimmt) -
  * Lichterkette an der Kopfkante, leiser Schnee auf freiem Hintergrund, Gruss in der Projektzeile. Reine Ueberlagerung
@@ -1800,7 +2091,6 @@ extern int g_start_sound;      /* 1 = Startsound (launcher_ui.cfg start_sound, S
 #define ID_XMAS 3794 /* W792 (3792 = ID_LSET_PERF): Optionen > Karte Launcher, Schalter "Seasonal theme" (unter Background image) */
 extern int g_xmas_on;   /* Schalter (Standard 1) */
 extern int g_xmas_sim;  /* --sim-date JJJJMMTT (nur Test-Launcher), 0 = echtes Datum */
-extern int g_xmas_test; /* Selbsttest: Zeitraum erzwingen 1/0, -1 = wie bestimmt */
 int xmas_in_season(int month, int day); /* 10.-24.12. */
 int xmas_parse_date(const char *s);     /* "JJJJ-MM-TT" -> JJJJMMTT, 0 = ungueltig */
 int xmas_season_for(int ymd);
@@ -1822,7 +2112,6 @@ void xmas_test_area(RECT *r);
 void xmas_cards_reset(void);            /* compose_body: Kartenliste leeren */
 void xmas_card_note(const RECT *px);    /* card(): Karte (Pixel) fuer die Schneekante */
 double xmas_test_ticks(int n);          /* Selbsttest: n Takt-Bilder, mittlere Zeit je Bild (us) */
-extern int g_intro_snd_test;   /* Selbsttest: -1 = normal, 0/1 = gewuenscht erzwingen, Wiedergabe nur simuliert */
 #define INTRO_SND_RATE 22050
 #define INTRO_SND_MS 1450      /* Laenge des Tons (endet vor dem Ende der Hauptanimation) */
 #define INTRO_SND_PEAK 0.053   /* Spitzenpegel (Anteil Vollaussteuerung, ~ -25,5 dBFS): seit dem Wegfall des Einrastens (war die Spitze, -16,5 dBFS) so gewaehlt, dass Hochfahren/Woosh/Anschlag gleich laut bleiben wie vorher (RMS je Abschnitt +-0,1 dB) */
@@ -1844,9 +2133,36 @@ void music_lib_path(char *out, size_t cap); /* <Datenordner>/music/boombox.txt (
 int music_add_paths_u8(const char *const *paths, int n); /* Dateien/Ordner zum gewaehlten Soundtrack, Anzahl */
 void music_shot_fixture(int on); /* Shots: bereinigte Beispielbibliothek statt der echten */
 __declspec(noinline) void w601_music_gui_selftest(int *pass, int *fail); /* W601: Seite Music (launcher_gui_music.c) */
-void insig_dialog_modal(HWND owner);
+int insig_shot(const char *state, const char *out_dir, const char *lang, int dpi); /* W928: --insig-shot (Hangar-Seite) */
 void insig_hdd_dir(wchar_t *out, size_t cap);
 void insig_gui_selftest(int *pass, int *fail);
+void w873_gui_selftest(int *pass, int *fail); /* W873 LOADOUT-DEFAULTS (launcher_gui_test_w873.c) */
+__declspec(noinline) void w892_gui_selftest(int *pass, int *fail); /* W892 SHARE (launcher_gui_test_w892.c) */
+__declspec(noinline) void w897_gui_selftest(int *pass, int *fail); /* W897 HANGAR (launcher_gui_test_w897.c) */
+void w897_shot_state(const char *st);                              /* --ui-shot tools --state loc_w897_* */
+int w897_hangar_shot(const char *st, const char *path);            /* Hangar-Bilder 1366/1920/2560 neben path */
+void w922_gui_selftest(int *pass, int *fail); /* W922 HANGAR-EDIT (launcher_gui_test_w922.c, in der W897-Umgebung) */
+void w922_shot_steps(const char *st);         /* W922: Ablaeufe fuer loc_w897_x922* */
+void w925_gui_selftest(int *pass, int *fail); /* W925 HANGAR-PILOT-EDIT (launcher_gui_test_w925.c, W897-Umgebung) */
+void w936_gui_selftest(int *pass, int *fail); /* W936 HANGAR-INSIGNIA-UX (launcher_gui_test_w936.c, W897-Umgebung) */
+void w925_shot_steps(const char *st);         /* W925: Ablaeufe fuer loc_w897_x925* */
+void w927_gui_selftest(int *pass, int *fail); /* W927 HANGAR-APPLY-MATRIX (launcher_gui_test_w927.c, W897-Umgebung) */
+void w927_shot_steps(const char *st);         /* W927: Ablaeufe fuer loc_w897_x927* */
+__declspec(noinline) void w894_gui_selftest(int *pass, int *fail); /* W894 MODS (launcher_gui_test_w894.c) */
+__declspec(noinline) void w895_gui_selftest(int *pass, int *fail); /* W895 LOADOUTS-V2 (launcher_gui_test_w895.c) */
+void w895_shot_prep(const char *cdir); /* W895: Bild-Zustand mitgelieferter Mod */
+__declspec(noinline) void w896_gui_selftest(int *pass, int *fail); /* W896 QUESTIONS: Speicher, Ablauf, Migration */
+void w896_loc_selftest(int *pass, int *fail);   /* W896: LoC-Frage (in der W897-Umgebung mit Piloten) */
+void w897_t_pilots(int on);                     /* W897-Test: Piloten an (1) / weg (0) */
+void w897_t_pilot_path(wchar_t *out, size_t cap, int mode);
+int hangar_test_q(int op, int *npil, int *newp, int *wsscope); /* W896: Apply-Dialog (0 -, 1 OK, 2 Cancel, 3 Undo) */
+int hangar_test_incl_remove(void);              /* W930: "Included" (Waffensaetze) entfernen versuchen: -1 abgelehnt, -2 keiner */
+int w894_shot_page(const char *st);             /* W894: Seite eines --state w894_* bzw. loc_w894_* (-1 = keine) */
+void w894_shot_state(const char *st);           /* W894: Zustand fuer --ui-shot (Test-Ordner, Attrappe) */
+int mlib_rm_text(char *q, size_t cap);          /* W894: Text der Remove-Rueckfrage zur gewaehlten Zeile (Shot) */
+void sbdlg_set_labels(const char *first, const char *second); /* W894: Knopftexte NUR des naechsten Dialogs (R1: sbdlg_layout verbraucht sie) */
+void w892_shot_state(const char *st);            /* W892: --ui-shot tools|controls|packs --state loc_w892_* */
+int w892_dialog_shot(const char *st, const char *path); /* W892 N2: Auswahl bzw. Pack-Ersteller als _dialog.png */
 extern const char *const kBtnShort[39];
 void assist_dialog_modal(const char *fixture);
 void open_assist_dialog(void);
@@ -1952,17 +2268,6 @@ void pergame_load(int game, launcher_settings_t *s);
 void pergame_init(void);
 extern int g_loc_online;
 extern int g_loc_public;
-extern int g_loc_smooth_opp;
-extern int g_loc_rb_on;
-extern int g_loc_net_auto;
-/* W729 RB-OFF (Nutzer 5.12., 0.9): 1 = Rollback voruebergehend abgeschaltet (Standard). Netzmodus-Auswahl steht grau auf
- * Lockstep, Rollback-Schalter grau mit Hinweis, jeder LoC-Start mit Eingabeschicht (loc_rb_input=1, Lockstep entscheidet
- * der Client); gespeicherte Werte (launcher_loc_rollback/_net_auto) bleiben unveraendert. Kein cfg-Schluessel, keine
- * Oberflaeche - nur die Selbsttests setzen 0, um den ruhenden Pfad (W392/W447) weiter zu pruefen. */
-extern int g_lnet_rb_off;
-int lnet_rb_eff(void); /* W729: 1 = Rollback-Teile wirksam (Netzmodus nicht Lockstep und Rollback nicht abgeschaltet) */
-extern int g_loc_own_pred;
-extern int g_loc_lowd;
 extern int g_loc_clip;
 extern int g_loc_chat;
 extern int g_loc_snchat;
@@ -2006,7 +2311,7 @@ int live_info(char *out, size_t cap, COLORREF *col);           /* Infozeile der 
 #define WM_APP_CAMP (WM_APP + 49)
 extern int g_camp_test;              /* intern: 1 = Testkampagne (user.cfg launcher_loc_camp_test); Community immer 0 */
 extern int g_camp_reach[2];          /* LCAMP_R_* je Kampagne (0 Saison, 1 Test) */
-extern int g_camp_busy, g_camp_gen, g_camp_dry, g_camp_dry_n;
+extern int g_camp_busy, g_camp_gen;
 int camp_sel(void);                  /* 0 Saison, 1 Testkampagne (Community immer 0) */
 int camp_status(void);               /* LCAMP_* */
 const char *camp_text(int st, char *buf, size_t cap); /* Hinweis (aktive Sprache), eine Zeile */
@@ -2028,23 +2333,20 @@ extern int g_onl_fix_srv;
 extern int g_onl_fixture;
 extern char g_onl_sec[24];
 extern char g_onl_code[16];
-extern char g_onl_status_test[1200];
 extern ULONGLONG g_onl_since;
 extern char g_onl_err[12];
+extern int g_onl_dblk; /* W856 */
 int onl_srv_on(void);
 ULONGLONG onl_now_ft(void);
 int onl_code_norm(const char *in, char *out, size_t cap);
 int onl_set_append(char *set, size_t cap, int on, int srv, const char *raw, int pub);
-int loc_smooth_parse(const char *v);
-void loc_smooth_set_append(char *set, size_t cap, int v);
 int lnet_bool_parse(const char *v);
 int lnet_set_last(const char *set, const char *key, char *out, size_t cap);
-int lnet_rbopts_merge(const char *base, int lowd_on, char *out, size_t cap);
-void loc_net_set_append(char *set, size_t cap);
 void loc_rule_set_append(char *set, size_t cap);
 int lnet_is_default(void);
 int onl_status_parse(const char *path, char *sec, size_t sc, char *code, size_t cc);
 void onl_status_err(const char *path, char *err, size_t cap);
+int onl_status_dblk(const char *path); /* W856 */
 int onl_status_refresh(void);
 int onl_info(char *out, size_t cap, COLORREF *col);
 void onl_load(void);
@@ -2054,11 +2356,6 @@ void onl_sync_ui(void);
 void onl_redraw(void);
 void onl_copy(void);
 void onl_vis_pick(void);
-extern const char *const kLocSmooth[LOC_SMOOTH_N];
-void loc_smooth_pick(void);
-void lnet_netmode_fill(void);
-int lnet_rb_ui(void);
-void lnet_netmode_pick(int v);
 void lnet_mode_pick(void);
 void lnet_toggle(int id);
 void lnet_reset(void);
@@ -2067,11 +2364,8 @@ int lnet_tab_hidden(int id);     /* W473 */
 void lnet_mission_flush(void);   /* W473 */
 void lnet_mission_load(void);    /* W473/W726: Schluessel des Clients aus user_loc.cfg */
 int lnet_hint_rect(int i, RECT *rc, const char **txt, int *id); /* W473: Selbsttest */
-const char *lnet_rule_key(int k);       /* W658: Regel des Netzmodus, Feld k (0..2) */
-void lnet_rule_rect(int k, RECT *rc);   /* W658: Lage des Regelfelds k (logisch) */
-void lnet_net_card(int k, RECT *rc);    /* W658: Karte k der Unterseite Network (0 Modus, 1 LS, 2 RB, 3 Online) */
+void lnet_net_card(int k, RECT *rc);    /* W658: Karte k der Unterseite Network (0 Lockstep, 1 Online & Lobby) */
 __declspec(noinline) void w658_gui_selftest(int *pass, int *fail); /* W658 LNET-LAYOUT (Fall 74y) */
-__declspec(noinline) void w729_gui_selftest(int *pass, int *fail); /* W729 RB-OFF (Fall 77i) */
 __declspec(noinline) void w748_gui_selftest(int *pass, int *fail); /* W748 LINUX-SBC (Fall 75h) */
 __declspec(noinline) void w755_gui_selftest(int *pass, int *fail); /* W755 LINUX-SETUP (Fall 75i) */
 __declspec(noinline) void w787_gui_selftest(int *pass, int *fail); /* W787 NOTIFY (Fall 75j) */
@@ -2109,8 +2403,12 @@ void loctab_wide_pick(void);
 void loctab_sblook_sync(void);   /* W459 */
 int loctab_sblook_reset(void);   /* W459: Back to original (LoC) */
 void loctab_data_dir(char *out, size_t cap);
-extern int g_locgate_skip;
-extern int g_in_gui_selftest;
+/* Bilder (--shot) oder GUI-Selbsttest: Fenster ausserhalb des Bildschirms, keine echten Dialoge, kein echtes
+ * Konto, keine Netz- oder Nutzerdatei-Wege (Shots/Tests sehen nur Fixtures) */
+static __inline int gui_offscreen(void)
+{
+    return g_o.shot != 0 || g_in_gui_selftest;
+}
 int loc_net_ok(void);
 int loc_gate_shown(void);
 int loc_img_gate(char *m, size_t cap);
@@ -2149,7 +2447,6 @@ extern int g_acc_gen;
 extern int g_acc_fixture;
 extern int g_acc_fix_srv;
 extern char g_acc_rec[48];
-extern char g_acc_dir_test[1200];
 extern int g_acc_last_op;
 extern int g_acc_last_rc;
 extern int g_acc_try_op;
@@ -2235,8 +2532,6 @@ int netm_get(void);
 void netm_sync_ui(void);
 extern int g_snp_state;
 extern int g_snp_busy;
-extern int g_snp_dry;
-extern int g_snp_dry_n;
 extern int g_snp_gen;
 extern int g_snp_live;
 extern int g_snp_gam;
@@ -2260,7 +2555,7 @@ void hdr_click(int kind);
 int gametab_tw(HWND hw, int *font) /* Breite des Namens in Pixeln im Tab (Selbsttest) */;
 void gametab_paint(canvas_t *c, const uictl_t *u, int w, int h, const wchar_t *txt, int n, int focus);
 void hdr_paint_status(void);
-void netq_paint(int x, int y, int w);
+void netm_set(int m); /* W397: Stufe Online & updates setzen (Seite bzw. W896-Frage) */
 void lset_open(void);
 void paint_lset(void);
 void lset_build(HWND w);
@@ -2325,7 +2620,6 @@ __declspec(noinline) void accux_gui_selftest(int *pass, int *fail);
 __declspec(noinline) void w487_gt_gui_selftest(int *pass, int *fail); /* W487 */
 __declspec(noinline) void w502_accpage_gui_selftest(int *pass, int *fail); /* W502 ACCOUNT-PAGE (Fall 75e) */
 __declspec(noinline) void onl_gui_selftest(int *pass, int *fail);
-__declspec(noinline) void smooth_gui_selftest(int *pass, int *fail);
 __declspec(noinline) void lnet_gui_selftest(int *pass, int *fail);
 __declspec(noinline) void privacy_gui_selftest(int *pass, int *fail);
 __declspec(noinline) void locwide_gui_selftest(int *pass, int *fail);
@@ -2372,14 +2666,85 @@ void hub_lobby_fixture(int n);      /* Bilder/Selbsttest: n Lobbys (-1 = Server 
                                      * W472: -4 ohne Konto, -5 Anmeldung abgelehnt, -6 zu viele Anfragen) */
 void hub_lobby_result(const lacc_lobbies_t *r); /* W472 Selbsttest: Ergebnis wie aus dem Abruf uebernehmen */
 extern ULONGLONG g_hubl_wait;       /* W472: Abstand bis zum naechsten Abruf (ms) */
-extern int g_hubl_dry, g_hubl_dry_n;
 extern ULONGLONG g_hubl_t0;
 extern int g_hubl_state;
 extern lacc_lobbies_t g_hubl;
 int hub_lobby_due(ULONGLONG since_ms);
 int hub_lobby_kick(void);
 void hub_tick(void);
+int hub_net_ready(void);            /* W827: Stufe steelnet und Dienst eingerichtet */
 __declspec(noinline) void hub_gui_selftest(int *pass, int *fail);
+/* W827 KAMP-K40/K42: Kampagnen-Tab (launcher_gui_camp.c; Daten launcher_campwar.h). Aufrufe aus launcher_gui_hub.c. */
+int camp_page(int p);              /* P_CWAR..P_CXFER */
+int camp_visible(int id, int page); /* -1 = keine Vorgabe */
+int camp_command(int id, int code); /* 1 = erledigt */
+int camp_wndproc(UINT msg, WPARAM wp, LPARAM lp);
+void camp_build(HWND w);
+void camp_relabel(void);
+void camp_page_shown(int page);
+void camp_net_changed(void);
+int campw_kick(void);
+void campw_reset(void);
+void camp_open_web(void);
+COLORREF camp_side_color(int side);
+int camp_layout_rows(void);
+int campw_view(int *nreg, int *stale); /* Selbsttest: Zustand season.json (-2 = noch nichts) */
+void paint_camp_war(void);
+void paint_camp_pilot(void);
+/* W850 KAMP-HANDEL: Handel der eigenen Seite (launcher_gui_camptrade.c; Daten launcher_camptrade.h) */
+#include "launcher_camptrade.h"
+int ctrade_visible(int id, int page);
+int ctrade_command(int id, int code);
+int ctrade_wndproc(UINT msg, WPARAM wp, LPARAM lp);
+void ctrade_build(HWND w);
+void ctrade_relabel(void);
+void ctrade_page_shown(int page);
+void ctrade_reset(void);
+int ctrade_kick(int force);
+void ctrade_set(const ltr_res_t *r, int hh, int mm); /* Ergebnis campaign_trade (auch Selbsttest/Bilder) */
+void ctrade_result(const ltr_res_t *r);             /* Ergebnis einer Handelsaktion (auch Selbsttest) */
+void paint_camp_trade(void);
+int ctrade_view(int *stale, int *state);
+ULONGLONG ctrade_wait_ms(void);
+const char *ctrade_msg(void);
+int ctrade_check_kind(void);
+void ctrade_select(int market, int own);
+void ctrade_busy_clear(void);
+extern int g_tr_sent_n, g_tr_sent_k;
+extern char g_tr_sent_op[24], g_tr_sent_a[64];
+__declspec(noinline) void w850_gui_selftest(int *pass, int *fail); /* W850 (Fall 80h) */
+void w850_shot_state(const char *name); /* W850: Handels-Attrappen zu --state camp_trade* (nie Netz) */
+void camp_paint_off(const char *title); /* W839: Hinweis ohne Stufe steelnet (auch Transfer) */
+/* W839 KAMP-K40b: eigene Kampagnendaten (launcher_gui_campme.c; Daten launcher_camppilot.h) */
+int campme_page(int p);             /* My pilot / Transfer */
+int campme_visible(int id, int page);
+int campme_command(int id, int code);
+int campme_wndproc(UINT msg, WPARAM wp, LPARAM lp);
+void campme_build(HWND w);
+void campme_relabel(void);
+void campme_page_shown(int page);
+void campme_reset(void);
+int campme_kick(int force);
+void campme_set(const lcp_res_t *r, int hh, int mm); /* Ergebnis campaign_pilot (auch Selbsttest/Bilder) */
+void campx_result(const lcp_res_t *r);              /* Ergebnis campaign_carryover (auch Selbsttest) */
+int campme_turn_text(char *out, size_t cap);
+void camp_count(char *buf, size_t size, const char *many, const char *one, int n); /* W877: "1 win" / "2 wins" */
+int camp_tab_badge(int page);       /* Hinweis-Symbol am Reiter (My pilot: neuer Schein, Transfer: Uebertrag offen) */
+void paint_campme_assets(void);
+void paint_camp_xfer(void);
+int campme_view(int *stale, int *state, int *nsel); /* Selbsttest: Anzeige-Zustand (CPK_*) */
+ULONGLONG campme_wait_ms(void);
+int campme_check_flag(void);
+const char *campme_msg(void);
+void campme_select(const int *idx, int n);
+void campme_busy_clear(void);
+extern int g_cx_sent_n, g_cx_sent_none;
+extern char g_cx_sent_picks[80];
+__declspec(noinline) void w839_gui_selftest(int *pass, int *fail); /* W839 (Fall 79i) */
+void w839_shot_state(const char *name); /* W839: Pilot-/Uebertrag-Attrappen zu --state camp_* (nie Netz) */
+extern int g_cw_open_n;
+__declspec(noinline) void w827_gui_selftest(int *pass, int *fail); /* W827 (Fall 78m) */
+void w827_shot_state(const char *name); /* W827: --state camp_* (Attrappen, nie Netz) */
 __declspec(noinline) void mppolish_gui_selftest(int *pass, int *fail); /* W473 */
 
 #endif /* LAUNCHER_GUI_INT_H */

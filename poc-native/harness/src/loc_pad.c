@@ -16,6 +16,7 @@
  * Die Menues fragen Pad und SBC gemeinsam ab (Sammelabfrage 0x125F70).
  * Nur im LoC-Profil mit loc_net=1. */
 #include "loc_pad.h"
+#include "sb_rcam.h" /* W882 */
 #include "hooks_int.h"
 #include "hcfg.h"
 #include "hlog.h"
@@ -40,11 +41,6 @@ static int s_on;
 static volatile LONG s_reported;
 static u32 s_handle[4] = {LOC_PAD_HANDLE_TAG, 0, 0, 0}; /* eigener Handle (Inhalt egal) */
 static u32 s_packet;
-
-int loc_pad_active(void)
-{
-    return s_on;
-}
 
 int loc_pad_is_gamepad_type(u32 type)
 {
@@ -130,7 +126,8 @@ u32 loc_pad_get_state(u32 pState)
             return 0;
         }
     }
-    if (!g_cfg.loc_pad_keys) { /* neutral: Bedienung ueber den SBC-Pfad (gleiche Tasten) */
+    if (!g_cfg.loc_pad_keys || sb_rcam_active()) { /* neutral: Bedienung ueber den SBC-Pfad (gleiche Tasten); W882: freie
+                                                      * Replay-Kamera -> der Viewer bekommt keine Pad-Tasten */
         __try {
             memcpy((void *)(uintptr_t)pState, st, sizeof st);
         } __except (EXCEPTION_EXECUTE_HANDLER) {}
@@ -340,8 +337,8 @@ void loc_mouse_note(int dx, int dy, uint8_t aim_x, uint8_t aim_y, uint16_t btn0)
     t = GetTickCount();
     if (!t0) t0 = t;
     if (t - t0 >= 10000u) {
-        HLOG_I("LOCMOUSE: polls=%u gefangen=%u bewegt=%u zielhebel x=%d..%d y=%d..%d bi0=%u bi1=%u mission=%ld loc_mouse=%d",
-               n, ncap, nmove, xmin, xmax, ymin, ymax, nb0, nb1, (long)s_lm_mission, g_cfg.loc_mouse);
+        HLOG_I("LOCMOUSE: polls=%u gefangen=%u bewegt=%u zielhebel x=%d..%d y=%d..%d bi0=%u bi1=%u mission=%ld",
+               n, ncap, nmove, xmin, xmax, ymin, ymax, nb0, nb1, (long)s_lm_mission);
         n = ncap = nmove = nb0 = nb1 = 0;
         xmin = ymin = 256;
         xmax = ymax = -1;

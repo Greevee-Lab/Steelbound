@@ -364,11 +364,9 @@ u32 __stdcall hle_RtlInitializeCriticalSection(u32 cs)
     return X_STATUS_SUCCESS;
 }
 
-void (*volatile g_loc_cs_note)(u32 cs, u32 ret); /* W359 DIAG: Gast-Sperren anderer Threads waehrend Rollback (loc_rollback) */
 u32 __stdcall hle_RtlEnterCriticalSection(u32 cs)
 {
     cs_slot_t *s = cs_for(cs, 1);
-    if (g_loc_cs_note) g_loc_cs_note(cs, (u32)(uintptr_t)_ReturnAddress());
     if (s) {
         DWORD t0 = GetTickCount();
         if (g_cfg.fair_cs) {
@@ -379,26 +377,6 @@ u32 __stdcall hle_RtlEnterCriticalSection(u32 cs)
         cs_wait_log(cs, (u32)(uintptr_t)_ReturnAddress(), GetTickCount() - t0);
     }
     return X_STATUS_SUCCESS;
-}
-
-/* W359: Gast-Sperre ohne Warten betreten (Heap-Pruefung im Rollback-Modul, Spiel-Thread am Ruhepunkt).
- * 1 = gehalten (danach hle_RtlLeaveCriticalSection), 0 = von einem anderen Thread belegt. */
-int krnl_cs_try_enter(u32 cs)
-{
-    cs_slot_t *s = cs_for(cs, 1);
-    if (!s) return 0;
-    if (g_cfg.fair_cs) {
-        DWORD me = GetCurrentThreadId();
-        if (s->f.owner == me) {
-            s->f.recursion++;
-            return 1;
-        }
-        if (InterlockedCompareExchange(&s->f.lock_count, 0, -1) != -1) return 0;
-        s->f.owner = me;
-        s->f.recursion = 1;
-        return 1;
-    }
-    return TryEnterCriticalSection(&s->cs) ? 1 : 0;
 }
 
 u32 __stdcall hle_RtlLeaveCriticalSection(u32 cs)
@@ -968,8 +946,7 @@ u32 __stdcall hle_PsCreateSystemThreadEx(u32 phThread, u32 extSize, u32 kernStac
     xh = ht_alloc(HT_THREAD, h);
     {
         /* W375: Tabelle voll -> Platz eines beendeten Threads wiederverwenden. LoC startet je Mission u. a. den
-         * Render-Thread neu; ab Mission 3 (50 Threads) fehlte er in der Tabelle, die Rollback-Schicht fand ihn
-         * nicht (Stau bei Tick 90, Lauf R14). */
+         * Render-Thread neu; ab Mission 3 (50 Threads) fehlte er in der Tabelle (Lauf R14). */
         int slot = g_xb_nthreads < XB_TR_MAX ? g_xb_nthreads : -1, t;
         for (t = 0; slot < 0 && t < g_xb_nthreads; t++) {
             if (g_xb_threads[t].h && WaitForSingleObject(g_xb_threads[t].h, 0) == WAIT_OBJECT_0) slot = t;
@@ -1239,8 +1216,3 @@ u32 __stdcall hle_KeWaitForMultipleObjects(u32 count, u32 objs, u32 waitType, u3
     return wait_result(wr);
 }
 
-/* W330 LOC-ROLLBACK-R1: SUSPSAFE-Pruefung fuer den Rollback (angehaltener Thread haelt eine Host-Sperre?) */
-const char *krnl_susp_held_lock(unsigned long tid)
-{
-    return susp_held_lock((DWORD)tid);
-}

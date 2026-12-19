@@ -23,6 +23,9 @@ typedef char lgp_custom_chk[(LGP_CUSTOM == SB_GP_NPRE && LGP_ENHANCED == SB_GP_E
 /* W615 PRESET-MODERN: Zusatzzeilen (kSbGpExt) - aa_ss, view_dist, monitor_quality haben eigene Felder, der Rest gx[] */
 typedef char lgx_size_chk[(SB_GP_NEXT <= (int)(sizeof ((launcher_settings_t *)0)->gx / sizeof(int)) &&
                            LGK_GX < 64) ? 1 : -1];
+/* W882: allgemeine Klemme (Replay-Kamera-Werte) */
+static int lcfg_clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
 static int lcfg_gx_row(int r)
 {
     return r >= 0 && r < SB_GP_NEXT && r != SB_GP_EXT_AASS && r != SB_GP_EXT_VIEW && r != SB_GP_EXT_MONQ;
@@ -135,8 +138,18 @@ void lcfg_defaults(launcher_settings_t *s)
     s->photo_view = 0;   /* W290 QUICK-SHOT: wie im Spiel */
     s->photo_size = -4;  /* W290: 4K (alte cfg mit photo_scale > 1 ohne photo_size: dieser Faktor) */
     s->photo_hud = 1;    /* W290: HUD im Foto */
+    s->grain_gif_size = SB_GGIF_SIZE_DEF; /* W871: 540 wie W756 (<= 960x540) */
+    s->grain_gif_secs = SB_GGIF_SECS_DEF;
     s->photo_cine_self = LCFG_CSELF_DEF; /* W445 */
     s->replay_label = 1; /* W290: Original */
+    s->replay_freecam = 1; /* W882 REPLAY-KAMERA: Experimental, Spieler-Standard an (Nutzer 13.12.); Code-/Test-Standard in hcfg bleibt 0 (bitgleich) */
+    s->replay_freecam_speed = 12;
+    s->replay_freecam_damp = 300;
+    s->replay_freecam_fov_min = 10;
+    s->replay_freecam_fov_max = 100;
+    s->replay_dof = 0;
+    s->replay_dof_focus = 30;
+    s->replay_dof_strength = 50;
     s->replay_logo = 1;
     s->watermark_media = 1;
     s->interp_fps = SB_FPS_AUTO; /* W296 PRESET-ORIG: Standard = Original = Monitor (auto); vorher 120 (W78) */
@@ -783,10 +796,30 @@ static void set_key(launcher_settings_t *s, const char *k, const char *v)
         s->photo_size = (n == 1 || n == 2 || n == 4 || n == 8 || n == -4 || n == -8) ? n : -4;
     } else if (strcmp(k, "photo_hud") == 0) { /* W290 */
         s->photo_hud = atoi(v) ? 1 : 0;
+    } else if (strcmp(k, "grain_gif_size") == 0) { /* W871 */
+        s->grain_gif_size = sb_ggif_size_clamp(atoi(v));
+    } else if (strcmp(k, "grain_gif_secs") == 0) { /* W871 */
+        s->grain_gif_secs = sb_ggif_secs_clamp(atoi(v));
     } else if (strcmp(k, "photo_cine_self") == 0) { /* W445: aufs Raster (0 = aus) */
         s->photo_cine_self = lcfg_cself_clamp(atoi(v));
     } else if (strcmp(k, "replay_label") == 0) { /* W290 */
         s->replay_label = atoi(v) ? 1 : 0;
+    } else if (strcmp(k, "replay_freecam") == 0) { /* W882 */
+        s->replay_freecam = atoi(v) ? 1 : 0;
+    } else if (strcmp(k, "replay_freecam_speed") == 0) {
+        s->replay_freecam_speed = lcfg_clampi(atoi(v), 1, 200);
+    } else if (strcmp(k, "replay_freecam_damp") == 0) {
+        s->replay_freecam_damp = lcfg_clampi(atoi(v), 0, 2000);
+    } else if (strcmp(k, "replay_freecam_fov_min") == 0) {
+        s->replay_freecam_fov_min = lcfg_clampi(atoi(v), 5, 120);
+    } else if (strcmp(k, "replay_freecam_fov_max") == 0) {
+        s->replay_freecam_fov_max = lcfg_clampi(atoi(v), 5, 150);
+    } else if (strcmp(k, "replay_dof") == 0) {
+        s->replay_dof = lcfg_clampi(atoi(v), 0, 2);
+    } else if (strcmp(k, "replay_dof_focus") == 0) {
+        s->replay_dof_focus = lcfg_clampi(atoi(v), 1, 2000);
+    } else if (strcmp(k, "replay_dof_strength") == 0) {
+        s->replay_dof_strength = lcfg_clampi(atoi(v), 0, 100);
     } else if (strcmp(k, "replay_logo") == 0) { /* W290 */
         s->replay_logo = atoi(v) ? 1 : 0;
     } else if (strcmp(k, "watermark_media") == 0) { /* W290 */
@@ -1028,8 +1061,12 @@ static const char *kManaged[][2] = {
     { "photo_format", "photo" },    { "photo_aspect", "photo" },
     { "photo_view", "photo" },      { "photo_size", "photo" }, /* W290 QUICK-SHOT */
     { "photo_hud", "photo" }, /* W290 */
+    { "grain_gif_size", "photo" },  { "grain_gif_secs", "photo" }, /* W871 GRAIN-GIF-OPTS */
     { "photo_cine_self", "photo" }, /* W445 */
     { "replay_label", "render" },   { "replay_logo", "render" }, /* W290 */
+    { "replay_freecam", "input" },  { "replay_freecam_speed", "input" }, /* W882 REPLAY-KAMERA */
+    { "replay_freecam_damp", "input" }, { "replay_freecam_fov_min", "input" }, { "replay_freecam_fov_max", "input" },
+    { "replay_dof", "render" },     { "replay_dof_focus", "render" }, { "replay_dof_strength", "render" },
     { "watermark_media", "overlay" }, /* W290 */
     { "interp_fps", "render" },
     { SB_GP_REV_KEY, "render" }, /* W296 PRESET-ORIG: Stand der Preset-Tabelle (immer SB_GP_REV) */
@@ -1230,10 +1267,30 @@ static void key_value(const launcher_settings_t *s, const char *k,
             v = (s->photo_view >= 0 && s->photo_view <= 3) ? s->photo_view : 0;
         } else if (strcmp(k, "photo_hud") == 0) { /* W290 */
             v = s->photo_hud ? 1 : 0;
+        } else if (strcmp(k, "grain_gif_size") == 0) { /* W871 */
+            v = sb_ggif_size_clamp(s->grain_gif_size);
+        } else if (strcmp(k, "grain_gif_secs") == 0) { /* W871 */
+            v = sb_ggif_secs_clamp(s->grain_gif_secs);
         } else if (strcmp(k, "photo_cine_self") == 0) { /* W445 */
             v = lcfg_cself_clamp(s->photo_cine_self);
         } else if (strcmp(k, "replay_label") == 0) { /* W290 */
             v = s->replay_label ? 1 : 0;
+        } else if (strcmp(k, "replay_freecam") == 0) { /* W882 */
+            v = s->replay_freecam ? 1 : 0;
+        } else if (strcmp(k, "replay_freecam_speed") == 0) {
+            v = lcfg_clampi(s->replay_freecam_speed, 1, 200);
+        } else if (strcmp(k, "replay_freecam_damp") == 0) {
+            v = lcfg_clampi(s->replay_freecam_damp, 0, 2000);
+        } else if (strcmp(k, "replay_freecam_fov_min") == 0) {
+            v = lcfg_clampi(s->replay_freecam_fov_min, 5, 120);
+        } else if (strcmp(k, "replay_freecam_fov_max") == 0) {
+            v = lcfg_clampi(s->replay_freecam_fov_max, 5, 150);
+        } else if (strcmp(k, "replay_dof") == 0) {
+            v = lcfg_clampi(s->replay_dof, 0, 2);
+        } else if (strcmp(k, "replay_dof_focus") == 0) {
+            v = lcfg_clampi(s->replay_dof_focus, 1, 2000);
+        } else if (strcmp(k, "replay_dof_strength") == 0) {
+            v = lcfg_clampi(s->replay_dof_strength, 0, 100);
         } else if (strcmp(k, "replay_logo") == 0) {
             v = s->replay_logo ? 1 : 0;
         } else if (strcmp(k, "watermark_media") == 0) {

@@ -22,8 +22,8 @@
 #endif
 
 /* ---- Fremdsprache (de.lang) ---- */
-#define LANG_FILE_MAX (192 * 1024)
-#define LANG_ENT_MAX 4096 /* W460: 2048 reichte nicht mehr (de.lang 2243 Eintraege, Rest fiel still auf Englisch zurueck) */
+#define LANG_FILE_MAX (384 * 1024) /* W827: 192 KiB reichte nicht mehr (de.lang 200 KB, Rest fiel still auf Englisch; lang_check prueft jetzt die Groesse) */
+#define LANG_ENT_MAX 8192 /* W460: 2048 reichte nicht mehr (de.lang 2243 Eintraege); W897 2b: 4096 reichte nicht mehr (4124), Rest fiel still auf Englisch zurueck */
 typedef struct {
     const char *key;
     const char *val;

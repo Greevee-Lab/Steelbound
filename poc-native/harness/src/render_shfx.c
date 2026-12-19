@@ -324,7 +324,7 @@ static void sfx_consts_core(float *sx, const int srvk[4], const unsigned *xp_in,
             g_sfx_nflag[0]++;
         } else if ((sfx_bloom_pct() != 100 || g_cfg.bloom_threshold > 0) && g_rtt[s].w <= 32u && g_rtt[s].h <= 32u &&
                    tgt >= 0 && tgt < g_rtt_n && g_rtt[tgt].w >= 128u &&
-                   !(g_sba_loc && g_cfg.loc_nv_bloom && nstages > 4u)) {
+                   !(g_sba_loc && nstages > 4u)) {
             /* FIX(W542 ISSUE-100): Enhanced-Bloom (Schwelle/Staerke) nur in der normalen Monitor-Komposition des Spiels
              * (4 Combiner-Stufen, Bloom additiv). Die Nachtsicht-Komposition (7 Stufen) rechnet R1 = R1*R1 + Bloom (2x)
              * und verstaerkt danach dot(R1, R1) * 4: die Schwelle loeschte dort den Bloom-Anteil dunkler Flaechen, der Rest
@@ -492,9 +492,28 @@ static int bh_ready(void)
     return 1;
 }
 
+/* W904 PRE-REL-KLEIN: Ein R6-Eintrag haelt eine eigene Referenz auf die RTV des Zwischenbild-Schattens (srtv, AddRef in
+ * bh_get). ssrv ist eine eigene View auf die Schatten-Textur (im Lauf belegt: nicht dieselbe wie die Schatten-SRV) und
+ * wird nur der Vollstaendigkeit halber mitgezaehlt. Die W361-Zaehlerwache (ip_sh_rc_watch) rechnet sie ueber
+ * shfx_bh_view_refs ins Soll. s_bh_seq: ungerade, solange bh_get/bh_free Eintraege aendern (Render-Thread neben
+ * der Wache am Swap); die Wache verwirft eine Zaehlung, waehrend der sich s_bh_seq bewegt hat. */
+static volatile LONG s_bh_seq;
+LONG shfx_bh_seq(void) { return InterlockedCompareExchange(&s_bh_seq, 0, 0); }
+unsigned shfx_bh_view_refs(const void *v)
+{
+    unsigned n = 0;
+    int i;
+    for (i = 0; v && i < BH_N; i++) {
+        const bh_t *e = &s_bh[i];
+        n += ((const void *)e->srtv == v) + ((const void *)e->ssrv == v);
+    }
+    return n;
+}
+
 static void bh_free(bh_t *e)
 {
     int k;
+    InterlockedIncrement(&s_bh_seq); /* W904 */
     for (k = 0; k < BH_NT; k++) {
         if (e->srv[k]) { ID3D11ShaderResourceView_Release(e->srv[k]); }
         if (e->rtv[k]) { ID3D11RenderTargetView_Release(e->rtv[k]); }
@@ -504,6 +523,7 @@ static void bh_free(bh_t *e)
     if (e->srtv) { ID3D11RenderTargetView_Release(e->srtv); }
     if (e->res) { ID3D11Resource_Release(e->res); }
     memset(e, 0, sizeof *e);
+    InterlockedIncrement(&s_bh_seq); /* W904 */
 }
 
 /* Eintrag zum Schatten-Ziel (neu: H/G/E anlegen, aeltesten verdraengen). */
@@ -522,6 +542,7 @@ static bh_t *bh_get(ID3D11RenderTargetView *sh_rtv)
     }
     bh_free(e);
     ID3D11Texture2D_GetDesc((ID3D11Texture2D *)res, &dd);
+    InterlockedIncrement(&s_bh_seq); /* W904: Schatten-Referenzen entstehen (Zaehlerwache wartet) */
     e->res = res; /* Referenz aus GetResource: die Adresse bleibt eindeutig, solange der Eintrag lebt */
     e->w = dd.Width; e->h = dd.Height;
     e->srtv = sh_rtv;
@@ -530,7 +551,12 @@ static bh_t *bh_get(ID3D11RenderTargetView *sh_rtv)
     dd.MipLevels = 1; dd.ArraySize = 1; dd.SampleDesc.Count = 1; dd.SampleDesc.Quality = 0;
     dd.Usage = D3D11_USAGE_DEFAULT; dd.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
     dd.CPUAccessFlags = 0; dd.MiscFlags = 0;
-    if (FAILED(ID3D11Device_CreateShaderResourceView(g_dev, res, NULL, &e->ssrv))) { bh_free(e); return NULL; }
+    if (FAILED(ID3D11Device_CreateShaderResourceView(g_dev, res, NULL, &e->ssrv))) {
+        InterlockedIncrement(&s_bh_seq);
+        bh_free(e);
+        return NULL;
+    }
+    InterlockedIncrement(&s_bh_seq); /* W904 */
     for (i = 0; i < BH_NT; i++) {
         dd.Format = i == BH_G ? sf : DXGI_FORMAT_R16G16B16A16_UNORM;
         if (FAILED(ID3D11Device_CreateTexture2D(g_dev, &dd, NULL, &e->tex[i])) ||
@@ -1136,6 +1162,40 @@ void shfx_bh_diag(unsigned n_present)
     }
     sb_ctx_leave();
     if (o > 0) { HLOG_I("BHDIAG n=%u%s", n_present, b); }
+}
+
+/* W900 SB-WHITEOUT (GitHub #266): dieselben Mittelwerte wie BHDIAG einmal fuer das F11-Paket (sb_th_format live, nie im
+ * Absturz). Die Nachtsicht-Komposition rechnet R1 = R1*R1 + 2*Bloom und verstaerkt danach dot(R1, R1)*4 - ein gesaettigtes
+ * Bloom-Ziel (Spielziel <= 32^2 bzw. R6-Historie der Zwischenbilder) ergaebe ein weisses Bild. Werte in 8-Bit-Stufen
+ * (255 = weiss), -1 = nicht lesbar. Nur Zahlen, keine Eingaben. */
+void shfx_bloom_f11(char *o, size_t cap)
+{
+    float m[4];
+    int i, n = 0;
+    size_t u;
+    if (!o || !cap) { return; }
+    o[0] = '\0';
+    if (!g_dev || !g_ctx) { return; }
+    u = 0;
+    sb_ctx_enter();
+    for (i = 0; i < g_rtt_n && n < 6; i++) {
+        if (!g_rtt[i].tex || g_rtt[i].isdepth || !g_rtt[i].w || g_rtt[i].w > 32u || g_rtt[i].h > 32u) { continue; }
+        bhd_mean((ID3D11Resource *)g_rtt[i].tex, m);
+        _snprintf_s(o + u, cap - u, _TRUNCATE, " game%ux%u=%.0f/%.0f/%.0f", g_rtt[i].w, g_rtt[i].h, m[0], m[1], m[2]);
+        u = strlen(o);
+        n++;
+    }
+    for (i = 0; i < BH_N; i++) {
+        bh_t *e = &s_bh[i];
+        float h[4], s[4];
+        if (!e->res || !e->ok) { continue; }
+        bhd_mean(e->res, s);
+        bhd_mean((ID3D11Resource *)e->tex[BH_H], h);
+        _snprintf_s(o + u, cap - u, _TRUNCATE, " r6_%ux%u=%.0f/%.0f/%.0f (history %.0f/%.0f/%.0f, tick %u)", e->w, e->h,
+                    s[0], s[1], s[2], h[0], h[1], h[2], e->tser);
+        u = strlen(o);
+    }
+    sb_ctx_leave();
 }
 
 /* p0 = (Texelgroesse Quelle x/y, Schwelle, Knie), p1 = (Richtung x/y, Sigma-Schritt, -),
@@ -2459,14 +2519,6 @@ static void sfx_preset_set(const sfx_preset_t *t)
     g_cfg.aa_mode = t->aa; g_cfg.ssao = t->ssao; g_cfg.color_sat = t->sat; g_cfg.color_temp = t->temp;
     g_cfg.color_lift = t->lift; g_cfg.color_gamma = t->cgam; g_cfg.color_gain = t->gain;
     g_cfg.shade_shadow = t->shadow; g_cfg.shadow_soft = t->soft; g_cfg.shadow_sun = t->sun;
-}
-
-/* 0 Original, 1 dezent, 2 stark (nur Shader-Teil) */
-void shfx_preset_apply(int which)
-{
-    if (which < 0 || which > 2) { return; }
-    sb_gfx_part_apply(which, SB_GFX_SHADER);
-    HLOG_I("SHFX preset -> %s (f=%u)", kSfxName[which], g_present_no);
 }
 
 /* Welches Preset entspricht den Shader-Werten? 0..2, -1 = Benutzerdefiniert */

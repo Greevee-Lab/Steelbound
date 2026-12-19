@@ -99,7 +99,7 @@ void audio_set_filter(au32 v, au32 pDesc);
 void audio_set_i3dl2(au32 v, au32 pParams);
 void audio_note_eg(au32 v, au32 pDesc);
 /* W456 BOOTSND (LoC-XACT-HLE): DSENVELOPEDESC als 10 Werte (dwEG, Modus, Delay, Attack, Hold, Decay, Release,
- * Sustain, PitchScale, FilterCutOff) setzen - wirkt wie SetEG mit dem naechsten Play (audio_eg=1). */
+ * Sustain, PitchScale, FilterCutOff) setzen - wirkt wie SetEG mit dem naechsten Play. */
 void audio_set_eg(au32 v, const au32 *d10);
 /* W456: StopEx(DSBSTOPEX_ENVELOPE): laeuft die Amplituden-Huellkurve mit Release > 0, klingt die Stimme ueber
  * die Release-Phase aus (Ende = Stimme aus) und die Rueckgabe ist 1; sonst sofort aus wie audio_stop, Rueckgabe 0. */

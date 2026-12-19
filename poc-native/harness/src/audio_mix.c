@@ -294,7 +294,7 @@ static volatile LONG g_wa_ch, g_wa_mask; /* W356: Kanalzahl/-maske des WASAPI-Ge
  * oder verdecktem Fenster trotz timeBeginPeriod(1) auf ~15,6 ms (gemessen: Sleep(1) 1,5 -> 15,4 ms ~2 s nach dem
  * Minimieren). Der Mischer (5-ms-Bloecke, W205) schafft dann nur ~1/3 Echtzeit, sein Rueckstand waechst; bei
  * Rueckkehr holt er ihn im Schwall nach (Sleep(1) wieder 1 ms) und der Ring behielt ihn als Verzoegerung.
- * Fix (audio_lat_ctl=1, Standard; 0 = alt): Mischer und Ausgabe-Thread warten auf einem hochaufloesenden
+ * Fix (W630): Mischer und Ausgabe-Thread warten auf einem hochaufloesenden
  * Zeitgeber (nicht vergroebert), der Mischer holt hoechstens 200 ms Rueckstand nach (darueber springt seine
  * Zeit), und der Ausgabe-Thread haelt den Fuellstand per audio_lat.c (Drift-Regelung + Ruecksetzen mit
  * 2-ms-Aus-/Einblendung). Gilt fuer jeden Live-Pfad (SB und LoC teilen Mischer und Ausgabe). */
@@ -851,10 +851,10 @@ static DWORD WINAPI au_wa_thread(LPVOID p)
             if (FAILED(cli->lpVtbl->GetStreamLatency(cli, &slat))) slat = 0;
             HLOG_I("AUDIO-PATH: backend=wasapi mode=shared feed=polling format=%s tag=0x%X %u Hz %u ch mask=0x%lX "
                    "bits=%u/%u buffer=%u frames (%.1f ms, requested %s) period_default=%.2f ms period_min=%.2f ms "
-                   "stream_latency=%.2f ms low_latency=%d lat_ctl=%d",
+                   "stream_latency=%.2f ms low_latency=%d",
                    isfloat ? "float" : "pcm", ftag, rate, ch, (unsigned long)chmask, vbits, bits, bufFrames,
                    1000.0 * bufFrames / rate, g_cfg.audio_low_latency ? "0 = device minimum" : "200 ms",
-                   pdef / 10000.0, pmin / 10000.0, slat / 10000.0, g_cfg.audio_low_latency, g_cfg.audio_lat_ctl);
+                   pdef / 10000.0, pmin / 10000.0, slat / 10000.0, g_cfg.audio_low_latency);
         }
         hr = cli->lpVtbl->GetService(cli, &kIID_RenderCli,
                                      (void **)&rc);
@@ -1006,11 +1006,11 @@ static DWORD WINAPI au_wa_thread(LPVOID p)
                     lat_init = 1;
                     lat_last = now_us;
                     fade_len = rate / 500u; /* 2 ms */
-                    HLOG_I("AUDIO-LAT (W630): audio_lat_ctl=%d Ziel %.1f ms (Geraet %.1f ms), Ruecksetzen ab +%.0f ms",
-                           g_cfg.audio_lat_ctl, g_lat.target * 1000.0 / MIXRATE, 1000.0 * dev_t / rate,
+                    HLOG_I("AUDIO-LAT (W630): Ziel %.1f ms (Geraet %.1f ms), Ruecksetzen ab +%.0f ms",
+                           g_lat.target * 1000.0 / MIXRATE, 1000.0 * dev_t / rate,
                            g_lat.band * 1000.0 / MIXRATE);
                 }
-                if (g_cfg.audio_lat_ctl && started) {
+                if (started) {
                     UINT32 drop = au_lat_step(&g_lat, q, (double)rn, (now_us - lat_last) * 1e-6);
                     if (drop && !fade_dir) {
                         pend_drop = (LONG)drop;
@@ -1047,8 +1047,7 @@ static DWORD WINAPI au_wa_thread(LPVOID p)
                 UINT32 target = rate * 30u / 1000u;
                 LONG source = ring_count() - 2;
                 UINT32 ready = source <= 0 ? 0
-                    : g_cfg.audio_lat_ctl ? (UINT32)((double)source / step_eff)
-                                          : (UINT32)((uint64_t)source * rate / MIXRATE);
+                    : (UINT32)((double)source / step_eff);
                 UINT32 room = pad < target ? target - pad : 0;
                 if (avail > room) avail = room;
                 if (avail > ready) avail = ready;
@@ -1059,7 +1058,7 @@ static DWORD WINAPI au_wa_thread(LPVOID p)
                 }
             }
             if (!avail) {
-                au_wait_us(&wa_tm, g_cfg.audio_low_latency ? 1000.0 : 8000.0, g_cfg.audio_lat_ctl);
+                au_wait_us(&wa_tm, g_cfg.audio_low_latency ? 1000.0 : 8000.0, 1);
                 continue;
             }
             if (avail > 4096)
@@ -1155,7 +1154,7 @@ static DWORD WINAPI au_wa_thread(LPVOID p)
                 else if (FAILED(cli->lpVtbl->Start(cli))) break;
                 started = 1;
             }
-            au_wait_us(&wa_tm, g_cfg.audio_low_latency ? 1000.0 : 5000.0, g_cfg.audio_lat_ctl);
+            au_wait_us(&wa_tm, g_cfg.audio_low_latency ? 1000.0 : 5000.0, 1);
         }
         InterlockedExchange(&g_wa_ready, 0);
         InterlockedExchange(&g_wa_ch, 0); /* W356 */
@@ -1217,22 +1216,20 @@ int audio_lat_diag_line(char *o, int cap)
     if (!o || cap < 2)
         return 0;
     if (!au_live_ring() || !InterlockedCompareExchange(&g_lat_on, 0, 0)) {
-        _snprintf_s(o, (size_t)cap, _TRUNCATE, "output=%s (no live queue) latency_control=%s", out,
-                    g_cfg.audio_lat_ctl ? "on" : "off");
+        _snprintf_s(o, (size_t)cap, _TRUNCATE, "output=%s (no live queue)", out);
         return 1;
     }
     _snprintf_s(o, (size_t)cap, _TRUNCATE,
                 "output=%s latency_ms=%lu queue_ms=%.1f target_ms=%.1f max_queue_ms=%.1f ring_ms=%.1f drift_ppm=%+ld "
                 "resets=%ld dropped_ms=%ld mixer_lag_ms=%.1f mixer_resyncs=%ld skipped_ms=%ld underruns=%lu "
-                "focus_changes=%ld/%ld latency_control=%s",
+                "focus_changes=%ld/%ld",
                 out, (unsigned long)audio_output_latency_ms(), InterlockedCompareExchange(&g_lat_q_us, 0, 0) / 1000.0,
                 InterlockedCompareExchange(&g_lat_tgt_us, 0, 0) / 1000.0, g_lat.max_q * 1000.0 / MIXRATE,
                 InterlockedCompareExchange(&g_lat_ring_us, 0, 0) / 1000.0, InterlockedCompareExchange(&g_lat_ppm, 0, 0),
                 InterlockedCompareExchange(&g_lat_trims, 0, 0), InterlockedCompareExchange(&g_lat_drop_ms, 0, 0),
                 InterlockedCompareExchange(&g_mix_lag_us, 0, 0) / 1000.0, InterlockedCompareExchange(&g_mix_resyncs, 0, 0),
                 InterlockedCompareExchange(&g_mix_skip_ms, 0, 0), (unsigned long)g_stat_wa_under,
-                InterlockedCompareExchange(&g_au_focus_n0, 0, 0), InterlockedCompareExchange(&g_au_focus_n1, 0, 0),
-                g_cfg.audio_lat_ctl ? "on" : "off");
+                InterlockedCompareExchange(&g_au_focus_n0, 0, 0), InterlockedCompareExchange(&g_au_focus_n1, 0, 0));
     return 1;
 }
 
@@ -1362,7 +1359,7 @@ void au_complete_due(audio_voice_t *v, int all, au32 st)
  * Logik wie der float-Zweig in au_render_voice (Schleife, Einmal-Ton, Ende). 1 = Frame geliefert, 0 = Ende (Stopp). */
 static int au_fetch_data_d(audio_voice_t *v, float g, float *l, float *r, float *xs, int *hx)
 {
-    double step = g_cfg.audio_freq ? v->freq_step : 1.0f;
+    double step = v->freq_step;
     double fpos = (double)v->playhead + v->play_frac;
     au32 lo_end = v->loop_len ? v->loop_start + v->loop_len : v->datalen;
     au32 smp0, smp1;
@@ -1415,8 +1412,6 @@ static void au_render_voice(audio_voice_t *v, au32 n, int bink_start_ready)
 {
     au32 i;
     float g = v->gain;
-    int use_pan = g_cfg.audio_pan; /* A7B: MixBin-Pan + Headroom */
-    int use_freq = g_cfg.audio_freq; /* A7B: Frequenz-Schritt */
     int lvl = g_cfg.audio_level_diag; /* W102 DIAG(LVL) */
     float rl = 0, rr = 0; /* W102: Pegel vor Filter (DIAG) */
     int ru; /* ISSUE-10 */
@@ -1436,34 +1431,33 @@ static void au_render_voice(audio_voice_t *v, au32 n, int bink_start_ready)
         ff = (float)(2.0 * sin(w * 0.5));
         fq = v->flt_qd;
     }
-    if (use_pan)
-        g *= v->hr_gain;
+    g *= v->hr_gain; /* A7B: Headroom */
     if (v->paused)
         return;
-    au3d_update(v); /* W89: DS3D-Daempfung/Pan (audio_3d; sonst 1/1/1) */
+    au3d_update(v); /* W89: DS3D-Daempfung/Pan (2D-Stimmen 1/1/1) */
     au3d_doppler(v); /* W348: v->dop (audio_doppler; sonst 1) */
     aufx_chunk(v, n); /* W348: Huellkurven (audio_eg) -> eg_ea0..eg_lv[1], step_mul */
-    if (g_cfg.audio_reverb && (v->kind == 1 ? v->playing : v->active)) { /* W348 I3DL2-Send */
+    if (v->kind == 1 ? v->playing : v->active) { /* W348 I3DL2-Send */
         rvg = aufx_voice_send(v);
         if (rvg > 0.0f)
             rvs = aufx_reverb_send();
         rva = v->rv_sendhf;
     }
-    dg = aufx_voice_direct(v, &da); /* W356: Direktpfad lDirect + Obstruction/Occlusion (audio_occlusion; sonst 1/1) */
+    dg = aufx_voice_direct(v, &da); /* W356: Direktpfad lDirect + Obstruction/Occlusion (ohne I3DL2-Quelle 1/1) */
     if (rvs)
-        g3 = v->g3d * dg; /* W348: Distanzdaempfung erst nach dem Send (Raumanteil ohne DS3D-Abfall) */
+        g3 = v->g3d * dg; /* W348: Direktpfad-Daempfung nach dem Send (Send: Abstand in aufx_voice_send, W872; Direktpfad lDirect/Occlusion nur hier) */
     else if (dg != 1.0f)
         g *= v->g3d * dg;
     else
         g *= v->g3d;
     /* W356 (audio_hrtf): positionierte 3D-Stimmen binaural statt Stereo-Balance (Kopfhoerer) */
-    hrtf = g_cfg.audio_hrtf && g_cfg.audio_3d && v->is3d && v->mode3d != 2 && g_spatial == AUSP_MODE_HRTF;
+    hrtf = g_cfg.audio_hrtf && v->is3d && v->mode3d != 2 && g_spatial == AUSP_MODE_HRTF;
     quad = !hrtf && g_spatial == AUSP_MODE_SURR && g_mixx;
-    if (quad && g_cfg.audio_3d && v->is3d && v->mode3d != 2)
+    if (quad && v->is3d && v->mode3d != 2)
         ausp_quad_gains(v->dir3, sg);
     else if (quad)
         quad = 2; /* 2D: Mixbins direkt auf die Kanaele */
-    if (g_cfg.audio_eg && (v->eg_ea0 != 1.0f || v->eg_lv[1] != 1.0f)) { /* W348 EA-Rampe */
+    if (v->eg_ea0 != 1.0f || v->eg_lv[1] != 1.0f) { /* W348 EA-Rampe */
         ea0 = v->eg_ea0;
         ead = (v->eg_lv[1] - v->eg_ea0) / (float)(n ? n : 1);
         eon = 1;
@@ -1491,10 +1485,10 @@ static void au_render_voice(audio_voice_t *v, au32 n, int bink_start_ready)
     if (v->kind == 2 && !v->active)
         return;
     if (!bink_start_ready && v->create_ret == SBA(0x2435FCu) && !v->played &&
-        au_ring_first_start(v, g_cfg.audio_ring_underrun))
+        au_ring_first_start(v))
         return;
     /* ISSUE-10 (audio_ring.c): gefuetterte Bink-Ringstimme -> Unterlauf still, Einblenden danach */
-    ru = g_cfg.audio_ring_underrun && v->ring_fed && v->create_ret == SBA(0x2435FCu);
+    ru = v->ring_fed && v->create_ret == SBA(0x2435FCu);
     for (i = 0; i < n; i++) {
         float l = 0, r = 0;
         float xs[4] = { 0.0f, 0.0f, 0.0f, 0.0f }; /* W356: C/LFE/BL/BR einer 5.1-Quelle */
@@ -1529,7 +1523,7 @@ static void au_render_voice(audio_voice_t *v, au32 n, int bink_start_ready)
             }
         } else if (v->data && v->datalen) {
             /* A7B: fraktionaler Playhead, SetFrequency/SetPitch = Schritt */
-            float step = use_freq ? v->freq_step : 1.0f;
+            float step = v->freq_step;
             if (v->step_mul != 1.0f && v->step_mul > 0.0f)
                 step *= v->step_mul; /* W348: Doppler x EF-Pitch */
             float fpos = (float)v->playhead + v->play_frac;
@@ -1596,7 +1590,7 @@ static void au_render_voice(audio_voice_t *v, au32 n, int bink_start_ready)
         }
         if (hx && quad != 2) { /* W356: 5.1-Quelle ohne Surround-Ausgabe: hier falten (audio_downmix) */
             float m6[6] = { l, r, xs[0], xs[1], xs[2], xs[3] };
-            ausp_downmix51(m6, g_cfg.audio_downmix, &l, &r);
+            ausp_downmix51(m6, &l, &r);
             hx = 0;
         }
         if (lvl) {
@@ -1633,7 +1627,7 @@ static void au_render_voice(audio_voice_t *v, au32 n, int bink_start_ready)
             xs[2] *= k;
             xs[3] *= k;
         }
-        if (use_pan && quad != 2) { /* A7B: Stimme links/rechts aus MixBins (W356 Surround 2D: Bins einzeln, s. u.) */
+        if (quad != 2) { /* A7B: Stimme links/rechts aus MixBins (W356 Surround 2D: Bins einzeln, s. u.) */
             l *= v->pan_l;
             r *= v->pan_r;
             rl *= v->pan_l;
@@ -1644,6 +1638,8 @@ static void au_render_voice(audio_voice_t *v, au32 n, int bink_start_ready)
             v->rv_lp[1] += rva * (r * rvg - v->rv_lp[1]);
             rvs[i * 2] += v->rv_lp[0];
             rvs[i * 2 + 1] += v->rv_lp[1];
+            if (lvl) /* W872 DIAG(LVL): Spalte send_db */
+                v->lv_erv += (double)v->rv_lp[0] * v->rv_lp[0] + (double)v->rv_lp[1] * v->rv_lp[1];
             l *= g3;
             r *= g3;
         }
@@ -1669,10 +1665,7 @@ static void au_render_voice(audio_voice_t *v, au32 n, int bink_start_ready)
             g_mixx[i * 4 + 3] += m * sg[3];
         } else if (quad == 2) { /* W356 Surround: 2D-Stimme, Mixbins direkt (Mono/Stereo; 5.1-Quellen je Kanal) */
             const float *b = v->bin_gain;
-            if (!use_pan) {
-                g_mixbuf[i * 2] += l;
-                g_mixbuf[i * 2 + 1] += r;
-            } else if (hx) {
+            if (hx) {
                 g_mixbuf[i * 2] += l * b[0];
                 g_mixbuf[i * 2 + 1] += r * b[1];
                 g_mixx[i * 4] += xs[0] * b[2];
@@ -1689,7 +1682,7 @@ static void au_render_voice(audio_voice_t *v, au32 n, int bink_start_ready)
                 g_mixx[i * 4 + 3] += r * b[5];
             }
         } else {
-        l *= v->pan3l; /* W89: DS3D-Balance (1 ohne audio_3d/3D) */
+        l *= v->pan3l; /* W89: DS3D-Balance (1 ohne 3D) */
         r *= v->pan3r;
         if (lvl) { /* W102 DIAG(LVL) */
             rl *= v->pan3l;
@@ -1746,7 +1739,7 @@ static void au_voice_diag(void)
             loop++;
         if (v->is3d)
             act3d++;
-        ge = v->gain * (g_cfg.audio_pan ? v->hr_gain : 1.0f) * v->g3d;
+        ge = v->gain * v->hr_gain * v->g3d;
         if (ge < 0.001f)
             mute++;
         sumg += ge;
@@ -1799,31 +1792,33 @@ static void au_level_diag(void)
         if (g_lv_csv)
             fprintf(g_lv_csv, "t,id,kind,cr,datap,datalen,loop,playing,rms_db,rawrms_db,"
                               "fr,gain,hr,g3d,d3,panl,panr,step,fmode,fc0,fc1,fn,"
-                              "i3d,i3ddir,i3ddirhf,i3droom,eg,egn,dbins,fmt,rate\n");
+                              "i3d,i3ddir,i3ddirhf,i3droom,eg,egn,dbins,fmt,rate,send_db\n");
     }
     for (v = g_voices; v; v = v->next) {
-        double rms, raw;
+        double rms, raw, snd;
         if (v->lv_fr == 0) {
-            v->lv_e = v->lv_eraw = 0.0;
+            v->lv_e = v->lv_eraw = v->lv_erv = 0.0;
             continue;
         }
         rms = sqrt(v->lv_e / (2.0 * MIXRATE));
         raw = sqrt(v->lv_eraw / (2.0 * MIXRATE));
+        snd = sqrt(v->lv_erv / (2.0 * MIXRATE)); /* W872: Hall-Send (Eingang I3DL2) */
         v->lv_etot += v->lv_e;
         if (rms > 0.001)
             v->lv_secs++;
         if (g_lv_csv)
             fprintf(g_lv_csv,
                     "%.1f,%u,%u,0x%X,0x%X,%u,%d,%d,%.1f,%.1f,%llu,%.4f,%.3f,%.3f,%.0f,%.2f,%.2f,"
-                    "%.3f,%u,0x%X,0x%X,%u,%d,%d,%d,%d,0x%X,%u,0x%X,%u,%u\n",
+                    "%.3f,%u,0x%X,0x%X,%u,%d,%d,%d,%d,0x%X,%u,0x%X,%u,%u,%.1f\n",
                     t, v->id, v->kind, v->create_ret, v->dbg_setbuf_p, v->datalen,
                     v->looping, v->playing, rms > 1e-7 ? 20.0 * log10(rms) : -140.0,
                     raw > 1e-7 ? 20.0 * log10(raw) : -140.0,
                     (unsigned long long)v->lv_fr, v->gain, v->hr_gain, v->g3d, v->dbg_d3,
                     v->pan_l, v->pan_r, v->freq_step, v->flt_mode, v->flt_c[0], v->flt_c[1],
                     v->flt_n, v->has_i3dl2, v->i3d_direct, v->i3d_directhf, v->i3d_room,
-                    v->eg_p, v->eg_n, v->desc_bins, v->have_fmt ? v->fmt.tag : 0, v->src_rate);
-        v->lv_e = v->lv_eraw = 0.0;
+                    v->eg_p, v->eg_n, v->desc_bins, v->have_fmt ? v->fmt.tag : 0, v->src_rate,
+                    snd > 1e-7 ? 20.0 * log10(snd) : -140.0);
+        v->lv_e = v->lv_eraw = v->lv_erv = 0.0;
         v->lv_fr = 0;
     }
     if (g_lv_csv)
@@ -1991,7 +1986,7 @@ static DWORD WINAPI au_mix_thread(LPVOID p)
              * Already running tracks and all non-Bink voices are untouched. */
             for (v = g_voices; v; v = v->next)
                 if (v->create_ret == SBA(0x2435FCu) && !v->played && !v->playing &&
-                    au_ring_first_start(v, g_cfg.audio_ring_underrun))
+                    au_ring_first_start(v))
                     bink_start_ready = 0;
         }
         if (g_cfg.audio_sync_diag && !g_sb_paused) {
@@ -2098,7 +2093,7 @@ static DWORD WINAPI au_mix_thread(LPVOID p)
             g_aul_wait_n = g_aul_yield_n = 0;
             g_aul_sb_q = g_aul_sb_max_q = 0; g_aul_sb_n = 0;
         }
-        if (g_cfg.audio_limiter && !au_was_paused) { /* W348: Pegelschutz statt harter Begrenzung */
+        if (!au_was_paused) { /* W348: Pegelschutz statt harter Begrenzung */
             /* Spitzenbegrenzer: Schwelle -1 dBFS, sofortiger Eingriff, Rueckkehr 150 ms. Unter der
              * Schwelle Faktor 1 (unveraendert); verhindert die Hart-Clips gleichzeitiger SFX. */
             static float lim_g = 1.0f;
@@ -2206,7 +2201,7 @@ static DWORD WINAPI au_mix_thread(LPVOID p)
         if ((g_mixed_total % (MIXRATE * 60u)) < mix_n) { /* alle ~60 s */
             audio_log_stats();
             audio_lat_log(); /* W630 */
-            HLOG_I("AUDIO pegel (W348): audio_limiter=%d begrenzt=%.3f%% absenkung_mittel=%.2f dB (je begrenztem Frame %.2f, max %.1f) hart_geclippt=%.4f%%", g_cfg.audio_limiter,
+            HLOG_I("AUDIO pegel (W348): begrenzt=%.3f%% absenkung_mittel=%.2f dB (je begrenztem Frame %.2f, max %.1f) hart_geclippt=%.4f%%",
                    g_stat_out ? 200.0 * (double)g_stat_lim / (double)g_stat_out : 0.0,
                    g_stat_out ? 2.0 * g_stat_lim_db / (double)g_stat_out : 0.0, g_stat_lim ? g_stat_lim_db / (double)g_stat_lim : 0.0,
                    g_stat_lim_max,
@@ -2238,7 +2233,7 @@ static DWORD WINAPI au_mix_thread(LPVOID p)
                 if (lag > InterlockedCompareExchange(&g_mix_lag_max_us, 0, 0))
                     InterlockedExchange(&g_mix_lag_max_us, lag);
             }
-            if (g_cfg.audio_lat_ctl && au_live_ring()) {
+            if (au_live_ring()) {
                 /* W630: mehr als 200 ms Rueckstand nicht im Schwall nachholen - die Mischer-Zeit springt (der
                  * Ausgabe-Thread haette den Schwall ohnehin als Verzoegerung im Ring); Warten auf dem
                  * hochaufloesenden Zeitgeber (Windows 11 vergroebert Sleep bei minimiertem Fenster). */
@@ -2252,7 +2247,7 @@ static DWORD WINAPI au_mix_thread(LPVOID p)
                 if (diff > 0)
                     au_wait_us(&mix_tm, (double)diff * 1e6 / (double)(qpf.QuadPart ? qpf.QuadPart : 1), 1);
                 else if (g_cfg.audio_test_bgsim_hr && InterlockedCompareExchange(&g_bgsim_bg, 0, 0))
-                    au_wait_us(&mix_tm, 1000.0, 1); /* TEST: Mischer kommt nicht nach (wie alt) -> Rueckstand, Schwall, Regelung */
+                    au_wait_us(&mix_tm, 1000.0, 1); /* TEST: Mischer kommt nicht nach (wie vor W630) -> Rueckstand, Schwall, Regelung */
                 continue;
             }
             last.QuadPart = want;

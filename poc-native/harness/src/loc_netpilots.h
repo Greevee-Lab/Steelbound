@@ -4,7 +4,7 @@
  * Piloten untereinander (Vollvermaschung), soweit sie es ueber den eigenen Transport mitteilen (T_LINKS).
  *
  * Reines Modul ohne Spielspeicher, Log, Konfiguration, Sprache oder Zeichnung (Selbsttest tests/loc_net_selftest.c, Fall
- * W788). Nur Anzeige: nichts hier wirkt auf Spielzustand, Lockstep oder Rollback.
+ * W788). Nur Anzeige: nichts hier wirkt auf Spielzustand oder Lockstep.
  *
  * Einstufung (lnp_grade): Leitung wie W707 (locnet_line_grade: schlecht ab 5 % Verlust, 60 ms Schwankung oder einem
  * Aussetzer in den letzten 15 s; instabil ab 1 % bzw. 25 ms), dazu der Ping wie W726: ab 300 ms mindestens instabil

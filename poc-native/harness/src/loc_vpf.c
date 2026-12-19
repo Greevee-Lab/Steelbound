@@ -108,14 +108,6 @@ long long loc_vpf_poll_time(void)
     return (long long)s_poll_t;
 }
 
-/* Zielhebel: Block-Wert (uint8) -> Byte im Eingabesatz. Belegt W394 (DIAG-Paare Block/Satz, Lauf C2/C3): Stufen wie in SB
- * (W87_rel), 0x7F und 0x80 = 0 (Totzone), darueber v - 0x80, darunter v - 0x7F; Zielhebel y mit umgekehrtem Vorzeichen.
- * Sicht x unveraendert, Sicht y bitweise invertiert (wie SB "~sight_y"; W754: Block-Ruhe IMAP_SIGHT_Y_REST -1 -> Satz 0). */
-int loc_vpf_conv_aim(int v)
-{
-    return lh_conv_aim(v);
-}
-
 /* W634: Tastenabfrage der Profil-Vorschau - wie hook_key_down_loc (hooks_input.c), aber ohne Nebenwirkung (key_peek) */
 static int lvpf_key_peek(int vk, void *ctx)
 {
@@ -141,7 +133,6 @@ int loc_vpf_preview(const uint8_t base[14], uint8_t out[14], uint32_t *poll)
         MemoryBarrier();
         p = s_pub;
         (void)imouse_raw_peek(&dx, &dy);
-        if (loc_chat_typing() && !g_cfg.chat_kbd_only) dx = dy = 0; /* W437 (alt): beim Tippen keine Deltas; W558: Maus wirkt weiter */
         MemoryBarrier();
         q2 = s_seq;
         ok = q1 == q2;

@@ -1,0 +1,18 @@
+{
+  "format": "steelbound-bundled-mods",
+  "version": 1,
+  "mods": [
+    {
+      "id": 1,
+      "kind": "vtconfig",
+      "game": "loc",
+      "file": "community_default.sbloadout.json",
+      "title": "LoC Community Default Loadouts",
+      "author": "Zeerust_",
+      "mod_version": "2.0",
+      "gamebanana_mod_id": 758219,
+      "gamebanana_file_id": 1939093,
+      "gamebanana_md5": "2da51652633f90633a2654137cb8227f"
+    }
+  ]
+}

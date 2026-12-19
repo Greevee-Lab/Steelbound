@@ -60,9 +60,15 @@ typedef struct locnet {
      * [2] Bit 0-7 Lobby-Zustand G+0x15, 8-15 / 16-23 Spieler je Seite (G+0xA4/A5), Bit 24 gueltig;
      * [3..7] W540: Werte des Regel-Menues (Spielzeit 0x307280, 0x3067D4, 0x3071C8, 0x73AD00, 0x73ACDC). */
     volatile LONG pub_w[8];
+    /* W869: GetTickCount (|1) des letzten pub_w-Schreibens (0 = nie) - Lebenszeichen der Spielschleife fuer das Halten
+     * eines Stroms, solange das eigene Spiel noch startet; listen_ms = Tick, seit dem das Spiel TCP 1000 lauscht (Diagnose) */
+    volatile LONG pub_ms, listen_ms;
     /* W689 BOT-MP: Zahl der Bots des Hosts (0..9, nur Host in einer System-Link-Lobby, sonst 0) - der Regelkanal
      * (loc_rulenet.c) schreibt, der Transport meldet sie oeffentlichen Lobbys als "bots" (Lobbyliste, SECURITY Ae68) */
     volatile LONG pub_bots;
+    /* W846 KAMP-K51: Bot-Plaetze je Seite des Hosts einer Bot-Sitzung (loc_livebots.h: Bit 24 gueltig, 0-7 Seite des Hosts,
+     * 8-15 Gegenseite; sonst 0) - der Regelkanal schreibt, der Transport meldet sie der eigenen Xbox-Live-Session */
+    volatile LONG pub_bot_sides;
     uint16_t tun_base; /* W373: Portbasis fuer Absender ohne Eintrag im Transportbetrieb (= Stellvertreter-Basis) */
     /* W420 LOC-CLIPDUMP: Ziel der letzten eigenen Beitrittsanfrage des Spiels (UDP 1202 Typ 3, Adresse wie im Spiel,
      * Netzwerk-Byte-Reihenfolge) und GetTickCount|1 dazu, 0 = keine. Der Host einer Mitspielergruppe ist fuer den
@@ -76,6 +82,7 @@ typedef struct locnet {
     DWORD xna_at[8];
     int xna_pos;
     volatile LONG xna_waits, xna_ok, xna_fail, xna_ms_max;
+    int col_diag; /* W897 2c DIAG: LOCCOLNET (VT, Pattern, FNV des Farbblocks in 0x0E/0x30), 0 = aus */
 } locnet;
 
 /* W339: 1 = Daten eines Mitspielers haben das Spiel erreicht (Netzsitzung, bis Prozessende). */

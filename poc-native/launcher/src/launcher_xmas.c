@@ -40,7 +40,6 @@
 
 int g_xmas_on = 1;   /* Schalter (launcher_ui.cfg seasonal) */
 int g_xmas_sim = 0;  /* --sim-date JJJJMMTT (nur Test-Launcher), 0 = echtes Datum */
-int g_xmas_test = -1; /* Selbsttest: Zeitraum erzwingen (1/0), -1 = wie bestimmt */
 
 static int s_season = 0; /* 1 = Zeitraum (beim Start bestimmt) */
 static canvas_t g_xf;    /* Ausgabebild des Ausschnitts (Seitenbild + Skin) */
@@ -124,7 +123,7 @@ void xmas_init(void)
 {
     if (g_xmas_sim) {
         s_season = xmas_season_for(g_xmas_sim);
-    } else if (g_o.shot != 0 || g_in_gui_selftest) {
+    } else if (gui_offscreen()) {
         s_season = 0;
     } else {
         SYSTEMTIME st;
@@ -910,7 +909,7 @@ int nrq_ct_running(void); /* launcher_gui_netrep.c: LoC-Spiel laeuft */
 /* Darf sich etwas bewegen? (sonst steht der Schnee still) */
 int xmas_anim_ok(void)
 {
-    if (!xmas_active() || g_o.shot != 0 || g_in_gui_selftest || !g_hwnd || !g_motion_on || intro_reduced_motion()) {
+    if (!xmas_active() || gui_offscreen() || !g_hwnd || !g_motion_on || intro_reduced_motion()) {
         return 0;
     }
     if (!IsWindowVisible(g_hwnd) || IsIconic(g_hwnd) || intro_active() || ui_batch_busy()) {
@@ -921,7 +920,7 @@ int xmas_anim_ok(void)
 
 void xmas_sync_timer(void)
 {
-    int want = g_hwnd && xmas_active() && g_o.shot == 0 && !g_in_gui_selftest;
+    int want = g_hwnd && xmas_active() && !gui_offscreen();
     if (want && !s_timer) {
         s_timer = SetTimer(g_hwnd, XMAS_TIMER, XMAS_TICK_MS, NULL) != 0;
         s_last = 0;
@@ -1047,24 +1046,6 @@ static void tick(void)
     tick_frame(dt);
 }
 
-/* Selbsttest: n Bilder wie der Takt (ohne Sichtbarkeitsbedingung, Fenster liegt ausserhalb des Bildschirms);
- * Rueckgabe = mittlere Zeit je Bild in Mikrosekunden (-1 = Skin nicht aktiv). */
-double xmas_test_ticks(int n)
-{
-    LARGE_INTEGER f, a, b;
-    int i;
-    if (!g_hwnd || !prepare()) {
-        return -1.0;
-    }
-    QueryPerformanceFrequency(&f);
-    QueryPerformanceCounter(&a);
-    for (i = 0; i < n; i++) {
-        prepare();
-        tick_frame((double)XMAS_TICK_MS / 1000.0);
-    }
-    QueryPerformanceCounter(&b);
-    return n > 0 ? (double)(b.QuadPart - a.QuadPart) * 1e6 / (double)f.QuadPart / n : 0.0;
-}
 
 int xmas_timer(WPARAM id)
 {
@@ -1096,19 +1077,6 @@ void xmas_free(void)
     s_nfl = 0;
 }
 
-/* Selbsttest: Anzahl Flocken, Flocke i (Mitte, Pixel), Schneeflaeche. */
-int xmas_test_flakes(void)
-{
-    return s_nfl;
-}
-
-void xmas_test_flake(int i, float *x, float *y)
-{
-    *x = flake_x(&s_fl[i]);
-    *y = s_fl[i].y;
-}
-
-void xmas_test_area(RECT *r)
-{
-    snow_area(r);
-}
+#if SB_LAUNCHER_SELFTEST /* W939 V9: Selbsttest/Testzugriffe nur im Test-Launcher */
+#include "launcher_xmas_test.inc"
+#endif

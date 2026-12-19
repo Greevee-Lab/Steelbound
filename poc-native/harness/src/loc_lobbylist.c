@@ -3,7 +3,8 @@
  * Die Suchliste zeigt oeffentliche steelnet-Lobbys, die unsere Netz-HLE dem Spiel als Host-Infos liefert (W373). Je
  * sichtbarer Zeile liest der Spiel-Thread die Lobby-Id aus dem Listeneintrag (XNKID, loc_lobbylist.h) und holt Modus
  * und Ping-Schaetzung aus dem Transport (loctun_pub_lookup). Der Render-Thread zeichnet links neben dem Namen eine
- * Marke SIM/ARCADE und im Detailfeld des gewaehlten Eintrags zwei Zeilen "LOBBY MODE" und "PING (EST.)".
+ * Marke ASSISTS (W870: nur Lobbys mit Hilfen, normale ohne Marke) und im Detailfeld des gewaehlten Eintrags
+ * "PING (EST.)", bei Lobbys mit Hilfen davor "LOBBY MODE  Assists allowed".
  * Nur Lesen von Spielspeicher (SEH-geschuetzt), keine Patches, kein Eingriff in Eingaben. Keine Namen im Log
  * (nur Zahlen). Zeichnung wie der Chat (W437): nach Clip/Video/F11-Bild, Bereich gesichert. */
 #include "loc_tun.h"
@@ -110,10 +111,10 @@ void loc_lobbylist_frame(unsigned f)
                n.v.count, n.v.nvis, nsim, narc, nother);
     if (g_cfg.loc_lobby_list_test && sig != last_sig) {
         HLOG_I("LOCLIST test: Bild %u erste=%d gewaehlt=%d Modus=%s Ping=%d", f, n.v.top, n.v.sel,
-               llv_mode_label(n.sel_mode) ? llv_mode_label(n.sel_mode) : "-", n.sel_est);
+               n.sel_mode ? las_name(n.sel_mode) : "-", n.sel_est);
         for (k = 0; k < n.v.nvis; k++)
             HLOG_I("LOCLIST test: Zeile %d Lobby %d Modus=%s Ping=%d", n.v.top + k, n.v.lid[k],
-                   llv_mode_label(n.mode[k]) ? llv_mode_label(n.mode[k]) : "-", n.est[k]);
+                   n.mode[k] ? las_name(n.mode[k]) : "-", n.est[k]);
     }
     was_active = 1;
     last_sig = sig;
@@ -185,20 +186,23 @@ static int llv_render(const llv_snap *sn, float fx, float fy)
         p->r.top = llv_px(fy, (float)(y0 + 5 - LLV_AY0));
         p->r.bottom = llv_px(fy, (float)(y1 - 4 - LLV_AY0));
         p->col = OVS_RGB_TAG_TXT;
-        p->bg = sn->mode[k] == 2 ? OVS_RGB_ARCADE_BG : OVS_RGB_SIM_BG; /* W467: Tokens */
+        p->bg = OVS_RGB_ARCADE_BG; /* W467: Tokens; W870: Marke nur noch bei Lobbys mit Hilfen */
         p->bga = OVS_TAG_ALPHA;
         p->font = 0;
         p->fmt = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
         MultiByteToWideChar(CP_ACP, 0, lb, -1, p->txt, 24);
     }
-    if (llv_mode_label(sn->sel_mode)) { /* Detailfeld: Modus und Ping-Schaetzung des gewaehlten Eintrags */
+    if (sn->sel_mode == LAS_SIM || sn->sel_mode == LAS_ARCADE) {
+        /* Detailfeld: Ping-Schaetzung des gewaehlten Eintrags; W870: Zeile "LOBBY MODE" nur bei Lobbys mit Hilfen
+         * ("Assists allowed"), normale Lobbys ohne Modus-Zeile */
         static const char *const lab[2] = {"LOBBY MODE", "PING (EST.)"};
-        char val[2][16];
-        strcpy_s(val[0], sizeof val[0], llv_mode_label(sn->sel_mode));
+        char val[2][24];
+        int i0 = sn->sel_mode == LAS_ARCADE ? 0 : 1;
+        strcpy_s(val[0], sizeof val[0], LAS_TEXT_ASSISTS);
         llv_ping_text(sn->sel_est, val[1], sizeof val[1]);
-        for (i = 0; i < 2; i++) {
+        for (i = i0; i < 2; i++) {
             llv_item *p = &it[ni++];
-            int yt = LLV_DY0 + i * LLV_DLH - LLV_AY0;
+            int yt = LLV_DY0 + (i - i0) * LLV_DLH - LLV_AY0;
             memset(p, 0, sizeof *p);
             p->r.left = llv_px(fx, (float)(LLV_DX0 - LLV_AX0));
             p->r.right = llv_px(fx, (float)(LLV_DX0 + 150 - LLV_AX0));
@@ -214,7 +218,7 @@ static int llv_render(const llv_snap *sn, float fx, float fy)
             p->r.right = llv_px(fx, (float)(LLV_DX1 - LLV_AX0));
             p->r.top = llv_px(fy, (float)(yt - 1));
             p->r.bottom = llv_px(fy, (float)(yt + 14));
-            p->col = i == 0 && sn->sel_mode == 2 ? OVS_RGB_BAD : OVS_RGB_MID;
+            p->col = i == 0 ? OVS_RGB_BAD : OVS_RGB_MID; /* Zeile 0 gibt es nur mit Hilfen */
             p->font = 2;
             p->fmt = DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
             MultiByteToWideChar(CP_ACP, 0, val[i], -1, p->txt, 24);

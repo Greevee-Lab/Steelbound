@@ -16,7 +16,7 @@ Steps (everything below --out, which must be outside the source tree):
                  the built-in self test (-DSB_LAUNCHER_SELFTEST=ON); it is never shipped.
   2. stage/<name>/  package folder: Steelbound.exe, sb_ldr.exe, sb_emu.dll,
                  sb_native.cfg, profiles/, lang/ (incl. en.lang), res/launcher_bg.png, res/help.css, docs/, README.md,
-                 LICENSE, THIRD_PARTY.md, VERSION.txt.
+                 linux/ (SBC bridge, udev rule, guide), data/loc_loadouts_community.txt, data/bundled_mods.json + data/mods/ (W895 bundled mod), LICENSE, THIRD_PARTY.md, VERSION.txt.
   3. checks:     only the expected files (allow list), no debug or run leftovers, PE
                  hardening flags (poc-native/tools/sec/pe_harden_check.py, if present).
   4. <name>.zip  deterministic ZIP (sorted entries, timestamps = commit date).
@@ -62,18 +62,31 @@ DIRS = [  # target folder, base, source, allowed file name pattern
     ("lang", "build_h", "Release/lang", r"[a-z]{2}\.lang"),
     ("res", "build_l", "Release/res", r"launcher_bg\.png|help\.css"),
     ("docs", "src", "poc-native/docs/community", r"(?!ALPHA_TESTING\.md$)[A-Za-z0-9_\-]+\.md"),
+    # W748: original controller on Linux - SBC bridge, udev rule, guide. The launcher finds linux/sbc-bridge.py
+    # next to itself and fills in the path in its start commands ("Linux setup"). Same as make_alpha.DIRS.
+    ("linux", "src", "poc-native/tools/linux", r"sbc-bridge\.py|60-steel-battalion-controller\.rules|README\.md"),
+    # Community default loadouts by Zeerust_ (used with permission), read by client and launcher from data/
+    ("data", "src", "poc-native/data", r"loc_loadouts_community\.txt|bundled_mods\.json"),
+    # W895: bundled mod (launcher Mods > Library "Included with Steelbound"), listed in data/bundled_mods.json
+    ("data/mods", "src", "poc-native/data/mods", r"community_default\.sbloadout\.json"),
 ]
+# W748: Linux files keep Unix permissions in the ZIP (bridge executable, rest readable); same as make_alpha.ZIP_UNIX_MODE
+ZIP_UNIX_MODE = {"linux/sbc-bridge.py": 0o755, "linux/60-steel-battalion-controller.rules": 0o644,
+                 "linux/README.md": 0o644}
 # W543/W547: only packaged if built (CMake SB_ACCOUNT_HELPER, default OFF); same as make_alpha.OPTIONAL_FILES
 OPTIONAL_FILES = [("sb_account.exe", "build_l", "Release/sb_account.exe")]
 # Required data files (help page CSS; English is read from lang/en.lang since W543)
-REQUIRED_DATA = ["res/help.css", "lang/en.lang"]
+REQUIRED_DATA = ["res/help.css", "lang/en.lang",
+                 # W895: community table (client) + bundled mod (launcher) always ship together
+                 "data/loc_loadouts_community.txt", "data/bundled_mods.json", "data/mods/community_default.sbloadout.json"]
 EXTRA = ["VERSION.txt"]
 BAD_EXT = {".pdb", ".ilk", ".exp", ".lib", ".map", ".obj", ".log", ".dmp", ".tmp",
            ".xbe", ".iso", ".xiso", ".bin", ".sav", ".xpr", ".bik", ".dds", ".png",
            ".jpg", ".bmp", ".wav", ".sbpack", ".zip", ".7z"}
 BAD_DIRS = {"runs", "logs", "out", "hdd", "crash", "shadercache", "packs", "remaster",
             "golden", "hdd_seed", "media"}
-BAD_NAMES = {"user.cfg", "portable.txt", "packs.json", ".env"}
+BAD_NAMES = {"user.cfg", "portable.txt", "packs.json", ".env",
+             "sb_launcher.exe"}  # W639: old launcher file name, never in the package (now Steelbound.exe)
 # The only image in the package: the launcher background (own artwork, required).
 ALLOWED_MEDIA = {"res/launcher_bg.png"}
 # Shipped binaries (hash lines in the log, signing scope).
@@ -300,6 +313,9 @@ def verify_stage(stage):
         elif len(parts) == 2 and parts[0] in dir_pat:
             if not dir_pat[parts[0]].fullmatch(parts[1]):
                 errs.append("unexpected: " + rel)
+        elif len(parts) == 3 and "/".join(parts[:2]) in dir_pat:  # W895: data/mods/<file>
+            if not dir_pat["/".join(parts[:2])].fullmatch(parts[2]):
+                errs.append("unexpected: " + rel)
         else:
             errs.append("unexpected: " + rel)
     have = set(list_files(stage))
@@ -341,8 +357,13 @@ def make_zip(stage, zpath, epoch):
         for rel in list_files(stage):
             zi = zipfile.ZipInfo(name + "/" + rel, dt)
             zi.compress_type = zipfile.ZIP_DEFLATED
-            zi.external_attr = 0o100644 << 16
-            zi.create_system = 0
+            mode = ZIP_UNIX_MODE.get(rel)
+            if mode is None:
+                zi.external_attr = 0o100644 << 16
+                zi.create_system = 0
+            else:  # W748: Unix entry, external_attr carries the permission bits
+                zi.external_attr = (0o100000 | mode) << 16
+                zi.create_system = 3
             with open(os.path.join(stage, rel), "rb") as f:
                 z.writestr(zi, f.read(), compresslevel=9)
     return zpath

@@ -39,7 +39,7 @@ while the game window has focus.
 | Exit a running replay (the mouse no longer ends replays; gamepad, original controller and joystick work as in the original) | Backspace, the START key (assignable: Controls page, "replay_exit") |
 | Line of Contact menus: back (gamepad B) | Insert (assignable: Controls page, "Menu back"); START and select follow your START and main-weapon keys |
 | Performance overlay | F2 (Shift + F2 moves it) |
-| Network overlay in Line of Contact online play (route, ping, loss, rollback, smoothing; see LINE_OF_CONTACT.md) | F3 (Shift + F3 moves it; assignable: Controls page, "Network overlay") |
+| Network overlay in Line of Contact online play (route, ping, loss, lockstep delay; see LINE_OF_CONTACT.md) | F3 (Shift + F3 moves it; assignable: Controls page, "Network overlay") |
 | Window / fullscreen | Alt + Enter |
 | VR: recenter view | F8 |
 

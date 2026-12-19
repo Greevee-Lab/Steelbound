@@ -34,7 +34,9 @@ enum { SB_CR_UNKNOWN = 0, SB_CR_NATIVE, SB_CR_DXVK, SB_CR_WINED3D, SB_CR_N };
 #define SB_CF_OVR_D3D 0x20u   /* WINEDLLOVERRIDES nennt d3d11/dxgi */
 #define SB_CF_OVR_DCOMP 0x40u /* WINEDLLOVERRIDES nennt d3dcompiler_47 */
 /* Shader-Compiler-Probe */
-enum { SB_CS_UNTESTED = 0, SB_CS_OK, SB_CS_MISSING, SB_CS_NOENTRY, SB_CS_FAILED, SB_CS_N };
+/* W857: SB_CS_OLD = einfache vs_4_0/ps_4_0 gehen, der Merkmal-Shader (Ternary, Schleifen-/Verzweigungsattribute) nicht
+ * (Wine 8: vkd3d-HLSL zu alt); SB_CS_FAILED = schon der einfache Shader scheitert (Wine 7: E_NOTIMPL, kein SM4). */
+enum { SB_CS_UNTESTED = 0, SB_CS_OK, SB_CS_MISSING, SB_CS_NOENTRY, SB_CS_FAILED, SB_CS_OLD, SB_CS_N };
 
 typedef struct {
     int wine;            /* 1 = unter Wine (auch Proton/umu) */
@@ -100,8 +102,9 @@ int sb_compat_mod_version(const char *name, char *out, size_t cap);
 int sb_compat_gpu_family(unsigned vendor, const char *desc);
 /* Grafikteil setzen: dxvk_iface = 1, wenn das Geraet eine DXVK-Schnittstelle kennt (0 nein, -1 nicht geprueft). */
 void sb_compat_set_gpu(sb_compat_t *c, unsigned vendor, const char *desc, unsigned fl, int dxvk_iface);
-/* Shader-Compiler pruefen: d3dcompiler_47 laden (System-Ordner), kleinen vs_4_0/ps_4_0 uebersetzen. Setzt c->dcomp*,
- * c->dcomp_mod. Rueckgabe SB_CS_*. */
+/* Shader-Compiler pruefen: d3dcompiler_47 laden (System-Ordner), kleinen vs_4_0/ps_4_0 uebersetzen, dann (W857) einen
+ * ps_4_0 mit Sprachmerkmalen der Spiel-Shader. Setzt c->dcomp*, c->dcomp_mod. Rueckgabe SB_CS_*. Laeuft im Spiel
+ * (Meilenstein shader) und unter Wine/Proton im Launcher vor dem Start (lst_shader_check). */
 int sb_compat_dcomp_probe(sb_compat_t *c);
 /* Sleep(1)-Aufloesung messen (8 Durchlaeufe, ~8-16 ms); us. */
 int sb_compat_timer_us(void);

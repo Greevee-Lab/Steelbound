@@ -194,11 +194,11 @@ static au32 au_create_ex(au32 kind, au32 desc, au32 retaddr, au32 fixed_id)
     v->dop = v->step_mul = 1.0f;
     v->distf = v->dopf = 1.0f; /* DS3D-Standard */
     v->eg_lv[0] = v->eg_lv[1] = v->eg_ea0 = 1.0f;
-    /* W348 (audio_headroom_xdk): DirectSound-Grundheadroom wie CDirectSoundVoiceSettings (0x220FE0):
+    /* W348: DirectSound-Grundheadroom wie CDirectSoundVoiceSettings (0x220FE0):
      * 600 mB fuer 2D-Stimmen, 0 fuer 3D (DSBCAPS_CTRL3D 0x10) und Submix (0x82000). Interne
      * HLE-Stimmen (fixed_id, Menuetoene) und die XACT-HLE (LoC, eigene Pegel) ausgenommen. */
-    if (g_cfg.audio_headroom_xdk && !fixed_id && !g_sba_loc && !(flags & 0x82010u))
-        v->hr_gain = au_db100_to_gain(g_cfg.audio_headroom_xdk >= 2 ? -1200 : -600);
+    if (!fixed_id && !g_sba_loc && !(flags & 0x82010u))
+        v->hr_gain = au_db100_to_gain(-600);
     au_lock();
     v->id = fixed_id ? fixed_id : g_next_id++;
     v->next = g_voices;
@@ -349,7 +349,7 @@ static au32 au_src_to_data_frames(const audio_voice_t *vp, uint64_t src);
  * verteilen (Threadpool, der Aufrufer rechnet Teil 0 selbst und wartet). ADPCM-Bloecke sind unabhaengig (je Block
  * eigener Praediktor/Index), das Resampling haengt je Ausgabe-Frame nur von o ab -> bitgleiches Ergebnis. */
 typedef struct {
-    int kind;                 /* 0 = ADPCM, 1 = Resampling linear, 2 = Resampling naechster Nachbar */
+    int kind;                 /* 0 = ADPCM, 1 = Resampling linear */
     const uint8_t *src; au32 frame, b0, nb; int ch; float *dst; au32 got_part;  /* ADPCM */
     const float *tmp; float *rs; au32 o0, o1, got, want, end; double stp;       /* Resampling */
     volatile LONG *left; HANDLE ev;
@@ -363,24 +363,14 @@ static void au_par_run(au_par_t *t)
         au32 o;
         t->end = t->o1;
         for (o = t->o0; o < t->o1; o++) {
-            au32 i0;
-            if (t->kind == 1) {
-                double p = (double)o * t->stp;
-                au32 i1;
-                float fr;
-                i0 = (au32)p;
-                if (i0 >= t->got) { t->end = o; break; }
-                i1 = i0 + 1 < t->got ? i0 + 1 : i0;
-                fr = (float)(p - (double)i0);
-                t->rs[o * 2] = t->tmp[i0 * 2] + (t->tmp[i1 * 2] - t->tmp[i0 * 2]) * fr;
-                t->rs[o * 2 + 1] = t->tmp[i0 * 2 + 1] + (t->tmp[i1 * 2 + 1] - t->tmp[i0 * 2 + 1]) * fr;
-            } else {
-                uint64_t p = (uint64_t)o * t->got / t->want;
-                i0 = (au32)p;
-                if (i0 >= t->got) { t->end = o; break; }
-                t->rs[o * 2] = t->tmp[i0 * 2];
-                t->rs[o * 2 + 1] = t->tmp[i0 * 2 + 1];
-            }
+            double p = (double)o * t->stp;
+            au32 i0 = (au32)p, i1;
+            float fr;
+            if (i0 >= t->got) { t->end = o; break; }
+            i1 = i0 + 1 < t->got ? i0 + 1 : i0;
+            fr = (float)(p - (double)i0);
+            t->rs[o * 2] = t->tmp[i0 * 2] + (t->tmp[i1 * 2] - t->tmp[i0 * 2]) * fr;
+            t->rs[o * 2 + 1] = t->tmp[i0 * 2 + 1] + (t->tmp[i1 * 2 + 1] - t->tmp[i0 * 2 + 1]) * fr;
         }
     }
 }
@@ -473,7 +463,7 @@ static float *au_decode_buf(const audio_voice_t *v, const uint8_t *src, au32 nby
                 au32 per = (want + (au32)np - 1u) / (au32)np, o = 0, end = want;
                 memset(t, 0, sizeof t);
                 for (k = 0; k < np; k++) {
-                    t[k].kind = g_cfg.audio_adpcm_lerp ? 1 : 2; t[k].tmp = tmp; t[k].rs = rs; t[k].got = got; t[k].want = want;
+                    t[k].kind = 1; t[k].tmp = tmp; t[k].rs = rs; t[k].got = got; t[k].want = want;
                     t[k].stp = (double)v->src_rate / (double)MIXRATE;
                     t[k].o0 = o; t[k].o1 = (o + per <= want) ? o + per : want; o = t[k].o1;
                 }
@@ -485,34 +475,22 @@ static float *au_decode_buf(const audio_voice_t *v, const uint8_t *src, au32 nby
             }
             if (rs) {
                 au32 o;
-                if (g_cfg.audio_adpcm_lerp) {
-                    /* W89: linear interpolieren (wie au_pcm_convert). Alt:
-                     * naechster Nachbar -> 11025->44100 = 4-fach-Treppe
-                     * (Spiegelfrequenzen, metallischer Klang). Schritt =
-                     * Quellrate/MIXRATE (gleiche Laenge wie bisher). */
-                    double stp = (double)v->src_rate / (double)MIXRATE;
-                    for (o = 0; o < want; o++) {
-                        double p = (double)o * stp;
-                        au32 i0 = (au32)p;
-                        au32 i1;
-                        float fr;
-                        if (i0 >= got)
-                            break;
-                        i1 = i0 + 1 < got ? i0 + 1 : i0;
-                        fr = (float)(p - (double)i0);
-                        rs[o * 2] = tmp[i0 * 2] + (tmp[i1 * 2] - tmp[i0 * 2]) * fr;
-                        rs[o * 2 + 1] = tmp[i0 * 2 + 1] +
-                            (tmp[i1 * 2 + 1] - tmp[i0 * 2 + 1]) * fr;
-                    }
-                } else {
+                /* W89: linear interpolieren (wie au_pcm_convert; naechster Nachbar ergab bei
+                 * 11025->44100 eine 4-fach-Treppe mit metallischem Klang). Schritt =
+                 * Quellrate/MIXRATE. */
+                double stp = (double)v->src_rate / (double)MIXRATE;
                 for (o = 0; o < want; o++) {
-                    uint64_t p = (uint64_t)o * got / want;
+                    double p = (double)o * stp;
                     au32 i0 = (au32)p;
+                    au32 i1;
+                    float fr;
                     if (i0 >= got)
                         break;
-                    rs[o * 2] = tmp[i0 * 2];
-                    rs[o * 2 + 1] = tmp[i0 * 2 + 1];
-                }
+                    i1 = i0 + 1 < got ? i0 + 1 : i0;
+                    fr = (float)(p - (double)i0);
+                    rs[o * 2] = tmp[i0 * 2] + (tmp[i1 * 2] - tmp[i0 * 2]) * fr;
+                    rs[o * 2 + 1] = tmp[i0 * 2 + 1] +
+                        (tmp[i1 * 2 + 1] - tmp[i0 * 2 + 1]) * fr;
                 }
                 free(tmp);
                 *n = o;
@@ -537,7 +515,7 @@ static float *au_decode_buf(const audio_voice_t *v, const uint8_t *src, au32 nby
             if (xout && v->fmt.ch > 2 && au_keep51())
                 xt = (float *)malloc((size_t)want * 4 * sizeof(float));
             got = au_pcm_convert_x(src, nsrc * sframe, v->fmt.ch, v->fmt.bits,
-                                   v->src_rate ? v->src_rate : v->fmt.rate, tmp, xt, want, g_cfg.audio_downmix);
+                                   v->src_rate ? v->src_rate : v->fmt.rate, tmp, xt, want, 1);
             if (xout)
                 *xout = xt;
         }
@@ -940,7 +918,7 @@ void audio_set_pos(au32 v, au32 byteOff)
     if (g_cfg.audio_sync_diag && vp->create_ret == SBA(0x2435FCu) && vp->dbg_lock_n <= 16)
         HLOG_I("AVSYNC setpos: v%u off=%u played=%llu fifo=%u front=%llu", vp->id,
                byteOff, vp->played, vp->fifo_n, vp->ring_front);
-    if (g_cfg.audio_ring_underrun && vp->kind == 1 && vp->ring_fed && vp->played && vp->fifo_n &&
+    if (vp->kind == 1 && vp->ring_fed && vp->played && vp->fifo_n &&
         vp->create_ret == SBA(0x2435FCu)) {
         /* ISSUE-10 (audio_ring.c): Cursor-Reset nach Wiedergabe (Bink nach Haenger) - ungespielte
          * FIFO-Frames gehoeren zur alten Ringrunde, der neue Inhalt ersetzt sie (Xbox: ein Ring) */
@@ -1276,7 +1254,7 @@ au32 audio_unlock(au32 v, au32 p1, au32 b1, au32 p2, au32 b2)
                          * neither the reported cursor nor any clock changes. */
                         ao = roff;
                     }
-                    if (g_cfg.audio_ring_underrun && vp->ring_fed &&
+                    if (vp->ring_fed &&
                         vp->create_ret == SBA(0x2435FCu)) {
                         /* ISSUE-10 (audio_ring.c): Neubeschreiben nach Cursor-Reset = Ueberschreiben */
                         uint64_t ao2 = au_ring_place(ao, b, vp->ring_front, au_src_pos(vp), vp->buflen);
@@ -2048,7 +2026,7 @@ void audio_note_eg(au32 v, au32 pDesc)
         return;
     vp->eg_p = pDesc;
     vp->eg_n++;
-    if (pDesc) { /* W348: Huellkurve speichern (Wirkung bei audio_eg=1) */
+    if (pDesc) { /* W348: Huellkurve speichern (Wirkung mit dem naechsten Play) */
         au32 d[10];
         if (au_probe_read(pDesc, d, sizeof d))
             aufx_eg_set(vp, d);

@@ -103,12 +103,19 @@ static void s77_wsel(void)
         CHECK(p3 < 0.0 && pn < 0.0, "S77A ohne Messung (Zelle < 12 Schuss, fremde Kennung) -> Modell (%.3f / %.3f)", p3, pn);
         free(m);
     }
-    { /* B. Lenkrakete gegen wahrgenommenen Chaff */
-        s77_res a = s77_run(&on, SW_LONG, SW_MISSILE, SW_ARTY, SW_CANNON, S77_GM_D, 0.0, 400, 0, 20 * 30);
-        s77_res b = s77_run(&on, SW_LONG, SW_MISSILE, SW_ARTY, SW_CANNON, S77_GM_D, 0.0, 0, 0, 20 * 30);
-        s77_res c0 = s77_run(&off, SW_LONG, SW_MISSILE, SW_ARTY, SW_CANNON, S77_GM_D, 0.0, 400, 0, 20 * 30);
-        s77_res g1 = s77_run(&on, SW_LONG, SW_MISSILE, SW_ARTY, SW_CANNON, S77_GM_D, 0.0, S77_HIDDEN, 1, 20 * 30);
-        s77_res g0 = s77_run(&on, SW_LONG, SW_MISSILE, SW_ARTY, SW_CANNON, S77_GM_D, 0.0, 0, 1, 20 * 30);
+    { /* B. Lenkrakete gegen wahrgenommenen Chaff - W815 allein: W921-Bausteine beidseitig aus (GMCH ist seit W918 Block 11 Standard und wertet die Rakete
+       * gegen jedes Ziel mit der Chaff-Zeile ab, nicht erst nach gesehenem Wurf; Gegenprobe mit Standard unten) */
+        s77_res a, b, c0, g1, g0, d;
+        bot_w921_lab(BOT_W921_DEFAULT, BOT_W921_DEFAULT);
+        a = s77_run(&on, SW_LONG, SW_MISSILE, SW_ARTY, SW_CANNON, S77_GM_D, 0.0, 400, 0, 20 * 30);
+        b = s77_run(&on, SW_LONG, SW_MISSILE, SW_ARTY, SW_CANNON, S77_GM_D, 0.0, 0, 0, 20 * 30);
+        c0 = s77_run(&off, SW_LONG, SW_MISSILE, SW_ARTY, SW_CANNON, S77_GM_D, 0.0, 400, 0, 20 * 30);
+        g1 = s77_run(&on, SW_LONG, SW_MISSILE, SW_ARTY, SW_CANNON, S77_GM_D, 0.0, S77_HIDDEN, 1, 20 * 30);
+        g0 = s77_run(&on, SW_LONG, SW_MISSILE, SW_ARTY, SW_CANNON, S77_GM_D, 0.0, 0, 1, 20 * 30);
+        bot_w921_lab(0u, 0u);
+        d = s77_run(&on, SW_LONG, SW_MISSILE, SW_ARTY, SW_CANNON, S77_GM_D, 0.0, 0, 0, 20 * 30);
+        printf("  S77B Standard (W921 GMCH an): ohne gesehenen Chaff Rakete/Haubitze %d/%d\n", d.sub_ticks[0], d.sub_ticks[1]);
+        CHECK(d.sub_ticks[1] > d.sub_ticks[0], "S77B Standard GMCH: Haubitze vor Rakete auch ohne gesehenen Wurf (%d/%d)", d.sub_ticks[0], d.sub_ticks[1]);
         printf("  S77B Rakete/Haubitze gegen Ziel %.0f m: Ticks Rakete/Haubitze aktiv mit gesehenem Chaff %d/%d (Chaff %u, abgewertet %u), ohne Chaff %d/%d, w_wsel 0 mit Chaff %d/%d\n",
                S77_GM_D, a.sub_ticks[0], a.sub_ticks[1], a.chaff, a.gm, b.sub_ticks[0], b.sub_ticks[1], c0.sub_ticks[0], c0.sub_ticks[1]);
         printf("  S77B Gegenprobe Chaff nur vom Verbuendeten gesehen: Satz-Hash %08X / ohne Chaff %08X, Chaff wahrgenommen %u\n", g1.hash, g0.hash, g1.chaff);

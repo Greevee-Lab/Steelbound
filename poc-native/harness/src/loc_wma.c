@@ -196,18 +196,6 @@ int lw_mf_thread_init(char *err, int cap)
     return 0;
 }
 
-void lw_mf_thread_done(void)
-{
-    if (t_mf_state > 0) {
-        p_MFShutdown();
-    }
-    if (t_com) {
-        CoUninitialize();
-    }
-    t_mf_state = 0;
-    t_com = 0;
-}
-
 struct lw_dec {
     IMFSourceReader *rd;
     int rate, ch;
@@ -845,5 +833,4 @@ void lw_player_stats(char *buf, int cap)
                 s_p.starts, s_p.songs, s_p.fails, s_p.pkts, s_p.active, s_p.mf_bad ? " (Media Foundation fehlt)" : "");
 }
 
-void lw_player_shutdown(void) { lw_player_stop(); }
 #endif

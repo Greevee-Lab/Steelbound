@@ -81,6 +81,7 @@ double bot_range_want(bot_ctx *c, const bot_wslot *rs, double aggr, double fear,
         gm |= wc->guided;
     }
     if (dmax <= 0.0) return 0.0;
+    if (bot_range_use(&c->s->prof) <= 0.0) return 0.0;
     /* Fall 2 nur, wenn seine beobachtete direkte Waffe kuerzer reicht als meine */
     outr = ow != BOT_NONE && ow < c->m->n_weapons && !c->m->wcaps[ow].indirect && c->m->wcaps[ow].r_max * 1.1 < dmax;
     if (!(gm && chaff) && !outr) return 0.0; /* weder Fall 1 noch Fall 2: Stellungswahl wie bisher */

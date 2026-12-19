@@ -343,13 +343,14 @@ int lan_start(loctun *t)
     t->lan_tx_at = -1e9; /* erstes Paket sofort */
     t->lan = 1;
     tl_logf(t, "LOCLAN: LAN-Modus aktiv (ohne steelnet), Entdeckung UDP %u%s, Raum %s, %s", t->lan_port,
-            t->lan_loop ? " nur Loopback (TEST)" : " (Broadcast, TTL 1, nur private Netze)",
+            !t->lan_loop ? " (Broadcast, TTL 1, nur private Netze)"
+            : t->c.lan_solo && !t->lan_ntg ? " nur Loopback (Solo)" : " nur Loopback (TEST)",
             strcmp(t->lan_room, "LAN") == 0 ? "Standard" : "eigener Name", t->lan_has_pass ? "mit Passwort" : "ohne Passwort");
     return 0;
 }
 
-/* TEST-Ziele "ip:port,..." (nur Loopback/privat) - vor lan_start; lan_loop = alle Ziele Loopback (dann kein Broadcast,
- * Bindung Loopback). Rueckgabe Zahl der Ziele. */
+/* TEST-Ziele "ip:port,..." (nur Loopback/privat) - vor lan_start; lan_loop = alle Ziele Loopback bzw. Testlauf oder Solo
+ * ohne Ziele (W831/W834, llan_loopback_only; dann kein Broadcast, Bindung Loopback). Rueckgabe Zahl der Ziele. */
 int lan_targets(loctun *t)
 {
     char tmp[128], *ctx = NULL, *tok;
@@ -371,7 +372,7 @@ int lan_targets(loctun *t)
         if ((ntohl(a.sin_addr.s_addr) >> 24) != 127u) loop = 0;
         t->lan_tg[t->lan_ntg++] = a;
     }
-    t->lan_loop = t->lan_ntg > 0 && loop;
+    t->lan_loop = llan_loopback_only(t->lan_ntg, loop, t->c.lan_test, t->c.lan_solo); /* W831/W834: Testlauf bzw. Solo ohne Ziele nur Loopback */
     return t->lan_ntg;
 }
 

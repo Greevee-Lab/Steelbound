@@ -96,13 +96,13 @@ void sb_d3ddbg_init(ID3D11Device *dev, HRESULT create_hr_debug)
                "MapNoOverwriteCB=%d MapNoOverwriteSRV=%d", th.DriverCommandLists ? 1 : 0,
                th.DriverConcurrentCreates ? 1 : 0, fo.ConstantBufferOffsetting ? 1 : 0,
                fo.MapNoOverwriteOnDynamicConstantBuffer ? 1 : 0, fo.MapNoOverwriteOnDynamicBufferSRV ? 1 : 0);
-        /* FIX(AMD-ARTIFACTS,W302) render_thread_emul=1: Ohne treibereigene Command Lists (AMD, WARP)
+        /* FIX(AMD-ARTIFACTS,W302): Ohne treibereigene Command Lists (AMD, WARP)
          * emuliert die Laufzeit den Deferred-Context des Zwischenbild-Render-Threads (W126). Unter WARP
          * zeigten die Zwischenbilder dann weisse Flaechen/Balken (2D-Draws), NVIDIA (DriverCommandLists=1)
          * nie. -> Wiedergabe im Spiel-Thread (render_thread=0, Weg vor W168). 0 = alt (Render-Thread immer). */
-        if (!th.DriverCommandLists && g_cfg.render_thread && g_cfg.render_thread_emul) {
+        if (!th.DriverCommandLists && g_cfg.render_thread) {
             g_cfg.render_thread = 0;
-            HLOG_I("render: keine treibereigenen Command Lists -> render_thread=0 (Zwischenbilder im Spiel-Thread, render_thread_emul=1)");
+            HLOG_I("render: keine treibereigenen Command Lists -> render_thread=0 (Zwischenbilder im Spiel-Thread)");
         }
         sb_th_device(dev, th.DriverCommandLists ? 1 : 0, g_cfg.d3d_warp); /* W315 Textur-Gesundheit */
     }
@@ -256,7 +256,7 @@ void sb_d3ddbg_present(unsigned present)
 
 /* ---- W302 NaN/Inf: HLSL-Schnipsel vor "return c;" (Variable c, float4) ----
  * shader_nan_mark=1: nicht endliche Ausgabe -> magenta (DIAG, Zaehlung ueber die Bilder).
- * post_sanitize=1 (Standard): NaN -> 0, +-Inf -> +-1 je Kanal. Endliche Werte bleiben
+ * W302: NaN -> 0, +-Inf -> +-1 je Kanal. Endliche Werte bleiben
  * bitgleich; NaN/Inf wuerden sonst im Blending (Inf*0, NaN*a) herstellerabhaengig
  * weiterwirken. fxc entfernt isnan() unter OPTIMIZATION_LEVEL3 ggf. -> Bit-Test. */
 const char *sb_nan_hlsl_c(void)
@@ -264,11 +264,8 @@ const char *sb_nan_hlsl_c(void)
     if (g_cfg.shader_nan_mark) {
         return "  if (any((asuint(c) & 0x7F800000u) == 0x7F800000u)) { return float4(1.0, 0.0, 1.0, 1.0); }\n";
     }
-    if (g_cfg.post_sanitize) {
-        return "  { bool4 nf = (asuint(c) & 0x7F800000u) == 0x7F800000u;\n"
-               "    if (any(nf)) { bool4 nn = (asuint(c) & 0x007FFFFFu) != 0u; c = nf ? (nn ? 0.0 : sign(c)) : c; } }\n";
-    }
-    return "";
+    return "  { bool4 nf = (asuint(c) & 0x7F800000u) == 0x7F800000u;\n"
+           "    if (any(nf)) { bool4 nn = (asuint(c) & 0x007FFFFFu) != 0u; c = nf ? (nn ? 0.0 : sign(c)) : c; } }\n";
 }
 
 /* DIAG shader_nan_mark: nicht endliche Positionen/UV in den CPU-Vertices eines Draws

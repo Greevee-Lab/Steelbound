@@ -25,6 +25,7 @@
 #include "notify.h" /* W787 NOTIFY (Host-Wechsel-Meldungen) */
 #include "loc_sync.h" /* TEST: Fortsetzung der Testfolge */
 #include "loc_rulenet.h" /* W689: Bot-Liste geht an den neuen Host */
+#include "loc_campbots.h" /* W836 K32 */
 
 #include <windows.h>
 #include <stdio.h>
@@ -587,7 +588,8 @@ void loc_hostmig_frame(unsigned f)
                act == HM_ACT_MEM ? (hm_ls_ingame(ls) ? " - Mission laeuft weiter, danach Wechsel im Spielspeicher"
                                                        : " - Wechsel im Spielspeicher")
                : rb && !ev.live ? "" : hm_ls_ingame(ls) ? " - Mission laeuft weiter, kein Neuaufbau" : " - kein Neuaufbau (von Hand weiter)");
-        if (!ev.live) loc_rule_bots_hostmig(ev.me_new); /* W689: System Link - Lobby behaelt ihre Bots */
+        loc_rule_bots_hostmig(ev.me_new, ev.live); /* W689: System Link - Lobby behaelt ihre Bots; W864: Live Free Play auch */
+        loc_campbots_host_changed(); /* W836 K32: Bot-Plan/-Ergebnis des Start-Hosts verwerfen (ungepaart, K17) */
         s_ho_sent = 0;
         s_watch = 24;
         s_hint_pend = 0;

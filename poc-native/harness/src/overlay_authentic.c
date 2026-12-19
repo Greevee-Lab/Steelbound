@@ -24,11 +24,6 @@ extern int krnl_read_d_range(const char *rel, unsigned long long off, void *buf,
 
 #define AU_K (540.0f / 480.0f) /* u480 -> SB-UI-Einheiten */
 
-int ovs_au_mode(void)
-{
-    return OVS_TH->authentic;
-}
-
 /* ------------------------------------------------------------------ Bausteine (LoC TEXTURE.bin) */
 static SRWLOCK s_art_lk = SRWLOCK_INIT;
 static volatile LONG s_art_state; /* 0 offen, 1 da, -1 nicht da */

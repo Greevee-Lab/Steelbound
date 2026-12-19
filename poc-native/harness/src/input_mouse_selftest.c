@@ -577,13 +577,12 @@ int imouse_w299_selftest(void)
 /* ---- W341 LOC-MOUSE: Fangen im LoC-Profil ----
  * Vorher las das Soll die SB-Zustandsadressen (im LoC-Profil Null-Seite) -> nie gefangen, Deltas 0.
  * Jetzt: LoC-Mission (loc_mouse_mission, hier Stub) -> gefangen und Raw-Deltas wirken; SB-Merkmale
- * zaehlen im LoC-Profil nicht; loc_mouse=0 = altes Verhalten; Menue/F10 wie in SB. */
+ * zaehlen im LoC-Profil nicht; Menue/F10 wie in SB. */
 int imouse_w341_selftest(void)
 {
     extern int g_sba_loc;
     int fail = 0, dx, dy, blocked, save_loc = g_sba_loc;
     menu(0); g_want = 1; g_force = 0;
-    g_cfg.loc_mouse = 1;
     event(IMOUSE_MSG_TEST_FOCUS, 1);
     g_sba_loc = 1;
     w225_set(4, 0x2C, 1, 0); /* SB-Mission sichtbar - im LoC-Profil ohne Bedeutung */
@@ -607,10 +606,6 @@ int imouse_w341_selftest(void)
     menu(0); fail += w225_reason("W341 LoC Mission nach Menue", 1, "mission");
     event(WM_KEYDOWN, VK_F10); fail += w225_reason("W341 LoC F10 frei", 0, "f10_frei");
     event(WM_KEYDOWN, VK_F10); fail += w225_reason("W341 LoC F10 zurueck", 1, "mission");
-    g_cfg.loc_mouse = 0;
-    event(WM_TIMER, IMOUSE_TIMER_ID);
-    fail += w225_reason("W341 loc_mouse=0 (altes Verhalten)", 0, "ausserhalb_mission");
-    g_cfg.loc_mouse = 1;
     test_loc_mission = 0;
     event(WM_TIMER, IMOUSE_TIMER_ID);
     fail += w225_reason("W341 LoC Missionsende", 0, "ausserhalb_mission");
@@ -759,7 +754,7 @@ int imouse_w542_selftest(void)
  * Fokuswechsel ueber die echten Fenster-Nachrichten (input_mouse.c), Poll wie hook_XInputGetState: Profil-Abbildung,
  * imap_toggle_dev_eval (tog_blind = input_focus_only und kein Fokus), imap_toggles_apply, Hilfen ohne tog_lvlchg.
  * nb = Geraet meldet ohne Fokus "neutral" (XInput/Hersteller-Software, Annahme fuer die Nachstellung),
- * Overlay = ESC-Menue (Pad/Joystick werden nicht gelesen), Chat = imap_snap_block_ui. hold = toggle_dev_hold. */
+ * Overlay = ESC-Menue (Pad/Joystick werden nicht gelesen), Chat = imap_snap_block_ui (W437-Sperre). hold = Geraete-Halten W552 (0 = Gegenprobe ohne). */
 typedef struct {
     int sw[5];              /* Schalter 1..5 physisch oben */
     int joy, pad, sbc;      /* Geraet verbunden */

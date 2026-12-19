@@ -373,10 +373,10 @@ int main(void)
     {
         audio_voice_t v;
         memset(&v, 0, sizeof v);
-        CHECK(au_ring_first_start(&v, 1) && au_ring_first_start(&v, 0), "Startgatter: neue Stimme");
+        CHECK(au_ring_first_start(&v), "Startgatter: neue Stimme");
         v.ring_once = 1;
-        CHECK(!au_ring_first_start(&v, 1) && au_ring_first_start(&v, 0), "Startgatter: nach Reset (neu frei, alt gehalten)");
-        printf("Startgatter: erste Wiedergabe gehalten, nach Cursor-Reset frei (alt: gehalten)\n");
+        CHECK(!au_ring_first_start(&v), "Startgatter: nach Reset frei");
+        printf("Startgatter: erste Wiedergabe gehalten, nach Cursor-Reset frei\n");
     }
 
     /* 8. Reset waehrend laufender Wiedergabe (kein Unterlauf): Rest ausblenden, dann einblenden */

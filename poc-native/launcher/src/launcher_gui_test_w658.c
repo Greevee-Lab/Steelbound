@@ -1,12 +1,11 @@
 /* launcher_gui_test_w658.c - W658 LNET-LAYOUT: GUI-Selbsttest (Fall 74y). Laeuft im offenen Test-Fenster (ausserhalb des
  * Bildschirms, ohne Fokus), nur Fixtures im TEMP-Ordner (g_ucfg_test, nie die echte user.cfg).
  * Prueft die Unterseite Multiplayer > Network (Nutzer 1.12.: "Struktur statt langer Liste"):
- *  1 Gliederung EN/DE, Layout a/normal, b/normal, a/gross: vier Karten (Netzmodus oben, Lockstep links | Rollback rechts,
- *    Online & Lobby unten) ueberlappen nicht und enden an der Unterkante der Seite; jedes Element sichtbar und ganz in
- *    seiner Karte (Netzmodus-Auswahl im Kopf der Karte Netzmodus, Lockstep-Schalter links, Rollback-Teile rechts,
- *    Netzstatistik/Host-Wechsel/Hauptmenue-Uebersicht und "Standard wiederherstellen" in Online & Lobby); Regelfelder
- *    nebeneinander in der Karte Netzmodus.
- *  2 Rollback-Teile bei eigener Wahl Auto bedienbar (gelten, sobald ein Mitspieler Rollback waehlt), nur bei Lockstep grau.
+ *  1 Gliederung EN/DE, Layout a/normal, b/normal, a/gross: W887 zwei Karten (Lockstep oben, Online & Lobby unten) ueberlappen
+ *    nicht und enden an der Unterkante der Seite; jedes Element sichtbar und ganz in seiner Karte (Lockstep-Schalter oben,
+ *    Netzstatistik/Host-Wechsel/Hauptmenue-Uebersicht und "Standard wiederherstellen" in Online & Lobby); keine
+ *    Rollback-Elemente mehr (Netzmodus, eigene Bewegung, Gegner glaetten, niedrigere Verzoegerung).
+ *  2 Lockstep-Schalter immer bedienbar.
  *  3 Keine Verhaltensaenderung: Datei mit allen Schluesseln der Seite auf Nicht-Standard -> Oberflaeche zeigt sie; jedes
  *    Element einmal umgelegt schreibt genau seinen bisherigen Schluessel (alle anderen Zeilen gleich), zurueck = Datei
  *    byte-gleich (Schluessel, Werte, Reihenfolge, fremde Zeile). */
@@ -19,22 +18,16 @@ static int w658_in(const uictl_t *u, const RECT *c)
     return u && u->x >= c->left && u->y >= c->top && u->x + u->w <= c->right && u->y + u->h_ <= c->bottom;
 }
 
-static int w658_overlap(const RECT *a, const RECT *b)
-{
-    return a->left < b->right && b->left < a->right && a->top < b->bottom && b->top < a->bottom;
-}
-
 /* 1 + 2: Gliederung der Unterseite */
 static void w658_layout(char *why, size_t cap, const char *tag)
 {
     static const struct {
         int id, card;
     } kEl[] = {
-        { ID_LNET_RB, 0 },     { ID_LNET_LSCU, 1 },   { ID_LNET_LSCALM, 1 },  { ID_LNET_LSHOLD, 1 },
-        { ID_LNET_LSIL, 1 },   { ID_LNET_OWN, 2 },    { ID_LOC_SMOOTH, 2 },   { ID_LNET_LOWD, 2 },
-        { ID_LNET_NETREP, 3 }, { ID_LNET_HOSTMIG, 3 }, { ID_LNET_MENUOV, 3 }, { ID_LNET_RESET, 3 },
+        { ID_LNET_LSCU, 0 },   { ID_LNET_LSCALM, 0 },  { ID_LNET_LSHOLD, 0 }, { ID_LNET_LSIL, 0 },
+        { ID_LNET_NETREP, 1 }, { ID_LNET_HOSTMIG, 1 }, { ID_LNET_MENUOV, 1 }, { ID_LNET_RESET, 1 },
     };
-    RECT c[4], r0, r1;
+    RECT c[2];
     int k, i;
     mp_nav_sub(MPS_NET);
     pump();
@@ -42,14 +35,12 @@ static void w658_layout(char *why, size_t cap, const char *tag)
         _snprintf_s(why, cap, _TRUNCATE, "W658 1 %s: Unterseite Network nicht offen (%d/%d)", tag, g_page, mp_sub_cur());
         return;
     }
-    for (k = 0; k < 4; k++) {
+    for (k = 0; k < 2; k++) {
         lnet_net_card(k, &c[k]);
     }
-    if (c[0].bottom > c[1].top || c[1].top != c[2].top || c[1].bottom != c[2].bottom || c[1].right > c[2].left ||
-        c[1].bottom > c[3].top || c[3].bottom > CY0 + 496 || c[0].left != c[3].left || c[2].right != c[3].right ||
-        c[1].left != c[0].left) {
-        _snprintf_s(why, cap, _TRUNCATE, "W658 1 %s: Karten Modus %ld-%ld, LS %ld-%ld, RB %ld-%ld, Online %ld-%ld", tag,
-                    c[0].top, c[0].bottom, c[1].top, c[1].bottom, c[2].top, c[2].bottom, c[3].top, c[3].bottom);
+    if (c[0].bottom > c[1].top || c[1].bottom > CY0 + 496 || c[0].left != c[1].left || c[0].right != c[1].right) {
+        _snprintf_s(why, cap, _TRUNCATE, "W658 1 %s: Karten LS %ld-%ld, Online %ld-%ld", tag, c[0].top, c[0].bottom,
+                    c[1].top, c[1].bottom);
         return;
     }
     for (i = 0; i < (int)(sizeof kEl / sizeof kEl[0]); i++) {
@@ -60,42 +51,18 @@ static void w658_layout(char *why, size_t cap, const char *tag)
             return;
         }
     }
-    for (k = 0; k < 3; k++) { /* Regelfelder nebeneinander unter der Auswahl, in der Karte Netzmodus */
-        const uictl_t *rb = ui_find(ID_LNET_RB);
-        lnet_rule_rect(k, &r0);
-        if (r0.left < c[0].left || r0.right > c[0].right || r0.bottom > c[0].bottom || r0.top < rb->y + rb->h_ - 2) {
-            _snprintf_s(why, cap, _TRUNCATE, "W658 1 %s: Regelfeld %d ausserhalb der Karte Netzmodus", tag, k);
-            return;
-        }
-        if (k > 0) {
-            lnet_rule_rect(k - 1, &r1);
-            if (w658_overlap(&r0, &r1) || r1.top != r0.top) {
-                _snprintf_s(why, cap, _TRUNCATE, "W658 1 %s: Regelfelder %d/%d", tag, k - 1, k);
-                return;
-            }
-        }
-    }
+    if (ctl(2778) || ctl(2793) || ctl(2794) || ctl(2795) || ctl(2826)) /* W887 */
+        _snprintf_s(why, cap, _TRUNCATE, "W658 1 %s: Rollback-Elemente noch da", tag);
 }
 
-/* 2: Rollback-Teile bei Auto bedienbar, bei Lockstep grau, bei Rollback bedienbar */
+/* 2: Lockstep-Schalter immer bedienbar (W887: ohne Netzmodus-Auswahl) */
 static void w658_grey(char *why, size_t cap)
 {
-    static const int kRb[] = { ID_LNET_OWN, ID_LOC_SMOOTH, ID_LNET_LOWD };
     static const int kLs[] = { ID_LNET_LSCU, ID_LNET_LSCALM, ID_LNET_LSHOLD, ID_LNET_LSIL };
-    int m, i;
-    for (m = 0; m < 3 && !why[0]; m++) { /* 0 Auto, 1 Rollback, 2 Lockstep (Auswahl wie im Launcher) */
-        ComboBox_SetCurSel(ctl(ID_LNET_RB), m);
-        on_command(ID_LNET_RB, CBN_SELCHANGE);
-        pump();
-        for (i = 0; i < 3 && !why[0]; i++) {
-            if ((IsWindowEnabled(ctl(kRb[i])) != FALSE) != (m != 2) || (lnet_id_grey(kRb[i]) != 0) != (m == 2))
-                _snprintf_s(why, cap, _TRUNCATE, "W658 2: Netzmodus %d, Rollback-Teil %d bedienbar=%d", m, kRb[i],
-                            IsWindowEnabled(ctl(kRb[i])));
-        }
-        for (i = 0; i < 4 && !why[0]; i++) {
-            if (!IsWindowEnabled(ctl(kLs[i])))
-                _snprintf_s(why, cap, _TRUNCATE, "W658 2: Netzmodus %d, Lockstep-Teil %d grau", m, kLs[i]);
-        }
+    int i;
+    for (i = 0; i < 4 && !why[0]; i++) {
+        if (!IsWindowEnabled(ctl(kLs[i])) || lnet_id_grey(kLs[i]))
+            _snprintf_s(why, cap, _TRUNCATE, "W658 2: Lockstep-Teil %d grau", kLs[i]);
     }
 }
 
@@ -131,7 +98,7 @@ static void w658_drop(const char *in, const char *key, char *out, size_t cap)
 static void w658_cfg(const char *cfg, char *why, size_t cap)
 {
     static const char kUser[] =
-        "[display]\nwidth=1280\n# fremde Zeile W658\nlauncher_loc_rollback=1\nlauncher_loc_net_auto=0\n"
+        "[display]\nwidth=1280\n# fremde Zeile W658\nlauncher_loc_rollback=1\nlauncher_loc_net_auto=0\n" /* W887: alte Zeilen bleiben */
         "launcher_loc_own_predict=0\nlauncher_loc_low_delay=0\nlauncher_loc_smooth_opp=2\nlauncher_loc_menu_overview=0\n"
         "launcher_loc_host_migration=0\nlauncher_loc_ls_catchup=0\nlauncher_loc_ls_calm=0\nlauncher_loc_stall_hold=0\n"
         "launcher_loc_ls_instant_look=0\n";
@@ -140,7 +107,6 @@ static void w658_cfg(const char *cfg, char *why, size_t cap)
         int id;
         const char *key;
     } kTg[] = {
-        { ID_LNET_OWN, "launcher_loc_own_predict" },        { ID_LNET_LOWD, "launcher_loc_low_delay" },
         { ID_LNET_MENUOV, "launcher_loc_menu_overview" },   { ID_LNET_HOSTMIG, "launcher_loc_host_migration" },
         { ID_LNET_LSCU, "launcher_loc_ls_catchup" },        { ID_LNET_LSCALM, "launcher_loc_ls_calm" },
         { ID_LNET_LSHOLD, "launcher_loc_stall_hold" },      { ID_LNET_LSIL, "launcher_loc_ls_instant_look" },
@@ -157,9 +123,8 @@ static void w658_cfg(const char *cfg, char *why, size_t cap)
     onl_sync_ui();
     pump();
     w658_raw(cfg, a0, sizeof a0);
-    if (ComboBox_GetCurSel(ctl(ID_LNET_RB)) != 1 || ComboBox_GetCurSel(ctl(ID_LOC_SMOOTH)) != 2 || !strchr(a0, '\r')) {
-        _snprintf_s(why, cap, _TRUNCATE, "W658 3: Netzmodus %d / Gegner glaetten %d aus der Datei",
-                    ComboBox_GetCurSel(ctl(ID_LNET_RB)), ComboBox_GetCurSel(ctl(ID_LOC_SMOOTH)));
+    if (!strchr(a0, '\r')) {
+        _snprintf_s(why, cap, _TRUNCATE, "W658 3: Datei ohne CRLF");
         return;
     }
     for (i = 0; i < (int)(sizeof kTg / sizeof kTg[0]) && !why[0]; i++) {
@@ -181,27 +146,6 @@ static void w658_cfg(const char *cfg, char *why, size_t cap)
         if (strcmp(a, a0) != 0)
             _snprintf_s(why, cap, _TRUNCATE, "W658 3: Schalter %d zurueck, Datei nicht byte-gleich: %.160s", kTg[i].id, a);
     }
-    if (!why[0]) { /* Netzmodus Auto -> rollback=1 + net_auto=1, zurueck Rollback fest; Gegner glaetten 2 -> 1 -> 2 */
-        ComboBox_SetCurSel(ctl(ID_LNET_RB), 0);
-        on_command(ID_LNET_RB, CBN_SELCHANGE);
-        w658_raw(cfg, a, sizeof a);
-        w658_drop(a0, "launcher_loc_net_auto", d0, sizeof d0);
-        w658_drop(a, "launcher_loc_net_auto", d1, sizeof d1);
-        if (!strstr(a, "\nlauncher_loc_net_auto=1\r\n") || strcmp(d0, d1) != 0)
-            _snprintf_s(why, cap, _TRUNCATE, "W658 3: Netzmodus Auto: %.160s", a);
-        ComboBox_SetCurSel(ctl(ID_LNET_RB), 1);
-        on_command(ID_LNET_RB, CBN_SELCHANGE);
-        ComboBox_SetCurSel(ctl(ID_LOC_SMOOTH), 1);
-        on_command(ID_LOC_SMOOTH, CBN_SELCHANGE);
-        w658_raw(cfg, a, sizeof a);
-        if (!why[0] && !strstr(a, "\nlauncher_loc_smooth_opp=1\r\n"))
-            _snprintf_s(why, cap, _TRUNCATE, "W658 3: Gegner glaetten: %.160s", a);
-        ComboBox_SetCurSel(ctl(ID_LOC_SMOOTH), 2);
-        on_command(ID_LOC_SMOOTH, CBN_SELCHANGE);
-        w658_raw(cfg, a, sizeof a);
-        if (!why[0] && strcmp(a, a0) != 0)
-            _snprintf_s(why, cap, _TRUNCATE, "W658 3: Auswahl zurueck, Datei nicht byte-gleich: %.160s", a);
-    }
     if (!why[0]) { /* Netzstatistik: Zustimmung um und zurueck, schreibt nur launcher_net_report (W496) */
         int n0 = g_nrq_cfg, n1;
         on_command(ID_LNET_NETREP, BN_CLICKED);
@@ -221,7 +165,6 @@ __declspec(noinline) void w658_gui_selftest(int *pass, int *fail)
     static const int kLay[3][2] = { { LLAY_A, LLAY_SZ_NORMAL }, { LLAY_B, LLAY_SZ_NORMAL }, { LLAY_A, LLAY_SZ_LARGE } };
     char why[400] = "", tmp[1024], cfg[1300], keep_lang[8], tag[48];
     int keep_game = g_game, keep_page = g_page, id0 = g_lay.id, sz0 = g_lay.size, shot0 = g_o.shot, nrq0 = g_nrq_cfg;
-    int rb0 = g_loc_rb_on, au0 = g_loc_net_auto, own0 = g_loc_own_pred, lowd0 = g_loc_lowd, sm0 = g_loc_smooth_opp;
     int mo0 = g_loc_menuov, hm0 = g_loc_hostmig, cu0 = g_loc_ls_cu, ca0 = g_loc_ls_calm, ho0 = g_loc_ls_hold;
     int il0 = g_loc_ls_il, k, li;
     strcpy_s(keep_lang, sizeof keep_lang, sb_lang_code());
@@ -255,11 +198,6 @@ __declspec(noinline) void w658_gui_selftest(int *pass, int *fail)
     u8_DeleteFile(cfg);
     g_ucfg_test[0] = '\0';
     g_nrq_cfg = nrq0;
-    g_loc_rb_on = rb0;
-    g_loc_net_auto = au0;
-    g_loc_own_pred = own0;
-    g_loc_lowd = lowd0;
-    g_loc_smooth_opp = sm0;
     g_loc_menuov = mo0;
     g_loc_hostmig = hm0;
     g_loc_ls_cu = cu0;
@@ -273,9 +211,9 @@ __declspec(noinline) void w658_gui_selftest(int *pass, int *fail)
     loctab_set_game(keep_game);
     show_page(keep_page);
     if (!why[0]) {
-        GT_OK("74y W658 LNET-LAYOUT (Network in Karten: Netzmodus mit Regelfeldern, Lockstep | Rollback, Online & Lobby mit "
-              "Standard; alle Elemente in ihrer Karte EN/DE a/b/gross; Rollback-Teile bei Auto bedienbar, nur bei Lockstep "
-              "grau; jeder Schalter schreibt nur seinen bisherigen Schluessel, zurueck byte-gleich)");
+        GT_OK("74y W658 LNET-LAYOUT (W887: Network in zwei Karten Lockstep, Online & Lobby mit Standard; alle Elemente in "
+              "ihrer Karte EN/DE a/b/gross, keine Rollback-Elemente; Lockstep-Schalter bedienbar; jeder Schalter schreibt nur "
+              "seinen bisherigen Schluessel, alte Rollback-Zeilen bleiben, zurueck byte-gleich)");
     } else {
         GT_FAIL("74y W658 LNET-LAYOUT", "%s", why);
     }

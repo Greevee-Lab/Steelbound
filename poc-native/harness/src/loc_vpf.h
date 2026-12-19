@@ -35,9 +35,6 @@ long long loc_vpf_poll_time(void);
  * veroeffentlicht. */
 int loc_vpf_preview(const uint8_t base[14], uint8_t out[14], uint32_t *poll);
 
-/* Umrechnung Block-Wert -> Byte im 14-Byte-Eingabesatz (Zielhebel uint8 Mitte 0x7F/0x80 -> int8, Sicht int8). */
-int loc_vpf_conv_aim(int v);
-
 /* TEST loc_vpf_test (nur input_test_hook + Testfolge): Pseudo-Taste 337 gehalten -> Testthread speist Mausschritte zu
  * zufaelliger Phase gegen den Tick ein (Messung Eingabe-zu-Bild). Spiel-Thread je Poll. */
 void loc_vpf_test_drive(void);

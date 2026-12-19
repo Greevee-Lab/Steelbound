@@ -8,6 +8,7 @@ extern "C" {
 #endif
 
 #include <stddef.h>
+#include "sb_ggif_opts.h" /* W886: Korn-GIF-Regel gemeinsam mit dem Client */
 
 /* W636 INPUT-ONE: Standard-Eingabeprofil. Die feste Legacy-Belegung (input_profile leer, "Classic (built-in)") ist
  * entfernt; lcfg_profile_migrate bildet leer bzw. "(Legacy)" auf das Standardprofil ab, sonst den Wert selbst. */
@@ -117,7 +118,17 @@ typedef struct {
     int photo_view;           /* 0 wie im Spiel, 1 ohne Cockpit (Vollbild-Ansicht), 2 nur Aussenwelt, 3 Cinematic (W428) */
     int photo_size;           /* 1/2/4/8 = x Fenster, -4 = 4K (Standard), -8 = 8K; alte cfg ohne photo_size: photo_scale > 1 */
     int photo_hud;            /* [photo] photo_hud: 1 = HUD im Foto, 0 = HUD des Hauptmonitors weglassen */
+    int grain_gif_size;       /* W871 [photo] grain_gif_size: Korn-GIF-Groesse 360/540/720/1080 (Hoehe der 16:9-Box), 0 = volle Aufnahmegroesse; Standard 540 */
+    int grain_gif_secs;       /* W871 [photo] grain_gif_secs: Korn-GIF-Dauer 1..3 s (Standard 1) */
     int replay_label;         /* [render] replay_label: 1 = REPLAY-Schriftzug der Wiedergabe zeigen (Original) */
+    /* W882 REPLAY-KAMERA (Experimental, Seite Steuerung > Replay camera): freie Live-Kamera und Tiefenschaerfe in Spiel-Replays */
+    int replay_freecam;       /* [input] replay_freecam: 1 = verfuegbar (Aktion replay_freecam im Replay), 0 = aus (Standard) */
+    int replay_freecam_speed; /* [input] Tempo m/s 1..200 (12) */
+    int replay_freecam_damp;  /* [input] Daempfung ms 0..2000 (300) */
+    int replay_freecam_fov_min, replay_freecam_fov_max; /* [input] Sichtfeld-Grenzen Grad (10..100) */
+    int replay_dof;           /* [render] Tiefenschaerfe beim Einschalten: 0 aus, 1 fest, 2 Auto-Fokus */
+    int replay_dof_focus;     /* [render] Schaerfeebene m 1..2000 (30) */
+    int replay_dof_strength;  /* [render] Staerke 0..100 (50) */
     int replay_logo;          /* [render] replay_logo: 1 = Spiel-Logo der Wiedergabe zeigen (Original) */
     int watermark_media;      /* [overlay] watermark_media: 1 = Wasserzeichen auch im Video-Export */
     int photo_cine_self;      /* W445 [photo] photo_cine_self: Reichweite eigene VT-Teile im Cinematic-Foto (Zehntel, 0 = aus) */
@@ -158,6 +169,9 @@ static __inline int lcfg_cself_index(int v)
 
 /* W290: wirksame Aufnahmegroesse (photo_size geprueft, sonst 4K) */
 int lcfg_photo_size_eff(const launcher_settings_t *s);
+/* W871 GRAIN-GIF-OPTS: Korn-GIF-Stufen (Launcher-Auswahl, Index 0..4 = 360/540/720/1080/Full), Dauer 1..3 s und
+ * Dateigroessen-Schaetzung - W886: eine Regel mit dem Client in sb_ggif_opts.h (kSbGgifSize, sb_ggif_*_clamp,
+ * sb_ggif_size_index, sb_ggif_estimate[_text]). */
 
 /* W666 SB-EXTRAS: Auswahl "Look" (hoechstens einer) <-> fx_vaporwave/fx_retro. Lesen wie der Client: fx_retro > 0 hat
  * Vorrang (1 PS2, 2 Game Boy), sonst fx_vaporwave = 1 -> Vaporwave, sonst Aus. Schreiben immer exklusiv (die andere

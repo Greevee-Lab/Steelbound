@@ -9,7 +9,8 @@ static const char *const k_gpu[SB_CG_N] = {"unknown", "nvidia", "amd", "intel", 
                                            "llvmpipe", "warp", "virt", "apple", "other"};
 static const char *const k_mod[SB_CM_N] = {"not loaded", "native", "wine builtin", "wine placeholder"};
 static const char *const k_ren[SB_CR_N] = {"unknown", "native", "dxvk", "wined3d"};
-static const char *const k_dcs[SB_CS_N] = {"untested", "ok", "missing", "no D3DCompile export", "compile failed"};
+static const char *const k_dcs[SB_CS_N] = {"untested", "ok", "missing", "no D3DCompile export", "compile failed",
+                                           "too old"};
 
 const char *sb_compat_gpu_name(int f) { return f >= 0 && f < SB_CG_N ? k_gpu[f] : k_gpu[0]; }
 const char *sb_compat_mod_name(int k) { return k >= 0 && k < SB_CM_N ? k_mod[k] : k_mod[0]; }
@@ -339,6 +340,22 @@ int sb_compat_dcomp_probe(sb_compat_t *c)
 {
     static const char vs[] = "float4 main(float4 p : POSITION) : SV_Position { return p; }";
     static const char ps[] = "float4 main() : SV_Target { return float4(1, 0, 0, 1); }";
+    /* W857 (#253): Sprachmerkmale, die die Spiel-Shader brauchen. Wine 8.0 (vkd3d-HLSL) kennt den Ternary-Operator und
+     * Attribute wie [unroll]/[branch] nicht und scheiterte sonst erst an den echten Shadern; Wine 9.0 und Windows
+     * uebersetzen ihn (Wine 9 mit Warnungen). */
+    static const char pf[] =
+        "cbuffer CB : register(b0) { row_major float4x4 m; uint f; };\n"
+        "Texture2D t : register(t0);\n"
+        "SamplerState s : register(s0);\n"
+        "struct PSIN { float4 pos : SV_Position; float4 col : COLOR0; float2 uv : TEXCOORD0; };\n"
+        "float4 main(PSIN i) : SV_Target {\n"
+        "  float4 c = i.col * t.Sample(s, i.uv);\n"
+        "  uint a = (f >> 8) & 15u;\n"
+        "  [unroll] for (int k = 0; k < 2; k++) { c.rgb *= 0.5; }\n"
+        "  [branch] if (a != 0u) { c.a = (a == 2u) ? 1.0 : 0.0; }\n"
+        "  if (c.a < 0.001) { discard; }\n"
+        "  return mul(c, m);\n"
+        "}\n";
     typedef HRESULT(WINAPI * comp_fn)(LPCVOID, SIZE_T, LPCSTR, const void *, void *, LPCSTR, LPCSTR, UINT, UINT, void **,
                                       void **);
     HMODULE m = LoadLibraryExA("d3dcompiler_47.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -358,15 +375,15 @@ int sb_compat_dcomp_probe(sb_compat_t *c)
         c->dcomp_hr = (unsigned)HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND);
         return c->dcomp = SB_CS_NOENTRY; /* Modul bleibt geladen (wie im Renderer) */
     }
-    for (i = 0; i < 2; i++) {
-        const char *src = i ? ps : vs;
+    for (i = 0; i < 3; i++) {
+        const char *src = i == 2 ? pf : i ? ps : vs;
         code = err = NULL;
         hr = comp(src, strlen(src), NULL, NULL, NULL, "main", i ? "ps_4_0" : "vs_4_0", 0, 0, &code, &err);
         if (code) ((IUnknown *)code)->lpVtbl->Release((IUnknown *)code);
         if (err) ((IUnknown *)err)->lpVtbl->Release((IUnknown *)err);
         if (FAILED(hr) || !code) {
             c->dcomp_hr = (unsigned)(FAILED(hr) ? hr : E_FAIL);
-            return c->dcomp = SB_CS_FAILED;
+            return c->dcomp = i == 2 ? SB_CS_OLD : SB_CS_FAILED;
         }
     }
     return c->dcomp = SB_CS_OK;

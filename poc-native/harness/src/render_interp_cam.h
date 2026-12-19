@@ -547,6 +547,32 @@ static int icm_hold_reveals(const float cn[4][4], const float (*ca)[4], const do
     }
     return icm_eye_reveal(cn, ca, (const float (*)[4])c0);
 }
+/* W861 (#256/#258) Regel W675 ueber ALLE Vertices: Draws mit neuen Eingangsdaten (eigener VT, CPU-animiert), die W623/W744 seit
+ * 0.9.1 nicht mehr vertex-lerpen, sondern halten (R2 im Weltraum), haben Vertices, die im Tick-Bild hinter der Nahebene liegen
+ * (Teile um das Auge, w-Wechsel bis 70 je Draw) - die 4 Bezuege liegen davor. icm_hold_reveals sah nur die Bezuege: die Weltlage
+ * rueckte die anderen mit der Kamera des Vorticks vor das Auge (Leuchtoptik/Rumpfteile als grosses Viereck fuer ein bis zwei
+ * Bilder). Gleiche Bahn wie icm_hold_reveals (linear, weitester Punkt t -> 0, Di = Kamera-Schritt N -> N-1), je Vertex:
+ * P = Objekt-Lagen Tick N (n Vertices, mvp), Pa/mvpa = Partner Vertex k <-> k (NULL = ohne Partner bzw. andere Vertexzahl).
+ * 1 = ein Vertex deckt auf -> im Kameraraum halten. */
+static int icm_hold_reveals_all(const float (*P)[4], const float mvp[16], const float (*Pa)[4], const float *mvpa, unsigned n,
+                                const double Di[16])
+{
+    const int k = ICM_NEAR_COL;
+    unsigned v;
+    for (v = 0; v < n; v++) {
+        double cn[4], z;
+        int j;
+        for (j = 0; j < 4; j++) { cn[j] = P[v][0] * mvp[j] + P[v][1] * mvp[4 + j] + P[v][2] * mvp[8 + j] + P[v][3] * mvp[12 + j]; }
+        if (cn[k] > 1e-6) { continue; }
+        if (Pa) {
+            const double ca = Pa[v][0] * mvpa[k] + Pa[v][1] * mvpa[4 + k] + Pa[v][2] * mvpa[8 + k] + Pa[v][3] * mvpa[12 + k];
+            if (ca > 1e-6) { continue; }
+        }
+        z = cn[0] * Di[k] + cn[1] * Di[4 + k] + cn[2] * Di[8 + k] + cn[3] * Di[12 + k];
+        if (z > 1e-6) { return 1; }
+    }
+    return 0;
+}
 /* W721 (#219/#221/#218) Regel "R1 nur, was vor dem Auge bleibt" - Gegenstueck zu icm_hold_reveals fuer gelerpte Draws. R1 zeichnet
  * lerp(W_N-1, W_N, t) * K(t) mit K(t) = lerp(VP_N-1, VP_N, t): Objekt-Lerp mal Kamera-Lerp. In Clip-Koordinaten ist die Bahn eines
  * Bezugs-Vertex damit eine quadratische Bezier-Kurve

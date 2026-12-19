@@ -2,8 +2,3 @@
 #include "render_int.h"
 
 sb_dsc_t g_dsc;
-
-void sb_dsc_reset(void)
-{
-    dsc_inval_all();
-}

@@ -166,6 +166,20 @@ int sbpr_bneck(unsigned mean, unsigned p95, unsigned tgt, unsigned emu, unsigned
 static const char *const k_bneck[SBPR_B_N] = {NULL, "ok", "cpu_emu", "cpu_bots", "render", "gpu", "pacing"};
 static const char *const k_ph[SBPR_PH_N] = {"menu", "mission", "combat"};
 
+unsigned sbpr_tick_nominal(int loc, int phase, unsigned base_hz, unsigned loc_hz)
+{
+    if (loc && (phase == SBPR_PH_MISSION || phase == SBPR_PH_COMBAT)) return loc_hz ? loc_hz : 20u;
+    return base_hz ? base_hz : 30u;
+}
+
+unsigned sbpr_tick_measured(const sbpr_acc *a)
+{
+    double v;
+    if (!a || !a->ticks || !(a->secs >= 1.0)) return 0;
+    v = (double)a->ticks / a->secs * 10.0 + 0.5;
+    return v > 1000.0 ? 1000u : (unsigned)v;
+}
+
 const char *sbpr_bneck_name(int b) { return b > 0 && b < SBPR_B_N ? k_bneck[b] : NULL; }
 const char *sbpr_ph_name(int p) { return p >= 0 && p < SBPR_PH_N ? k_ph[p] : NULL; }
 
@@ -364,6 +378,8 @@ int sbpr_line(char *out, int cap, const sbpr_report *r)
     pb(&b, ",\"dw\":%u,\"dh\":%u,\"hz\":%u", r->dw, r->dh, r->hz);
     pb(&b, ",\"pre\":%d,\"bw\":%u,\"bh\":%u,\"rs\":%u,\"aa\":%u,\"ipf\":%u,\"vs\":%u,\"wm\":%u,\"rthr\":%u,\"tick\":%u,\"xb\":%u",
        r->pre, r->bw, r->bh, r->rs, r->aa, r->ipf, r->vs, r->wm, r->rthr, r->tick, r->xb);
+    if (r->tk[0] || r->tk[1] || r->tk[2]) /* W858 (Zeilen ohne Takt je Abschnitt bleiben bitgleich wie vorher) */
+        pb(&b, ",\"tk\":[%u,%u,%u],\"tkm\":[%u,%u,%u]", r->tk[0], r->tk[1], r->tk[2], r->tkm[0], r->tkm[1], r->tkm[2]);
     pb(&b, ",\"bt\":[%u,%u,%u,%u,%u]", r->bt[0], r->bt[1], r->bt[2], r->bt[3], r->bt[4]);
     pb(&b, ",\"ld\":[%u,%u,%u]", r->ld[0], r->ld[1], r->ld[2]);
     if (r->game == SBPR_G_LOC) pb(&b, ",\"lw\":[%u,%u,%u]", r->lw[0], r->lw[1], r->lw[2]);
@@ -543,6 +559,8 @@ int sbpr_parse(const char *line, sbpr_report *o)
         else if (!strcmp(key, "bt")) rd_arr_u(&r, o->bt, 5);
         else if (!strcmp(key, "ld")) rd_arr_u(&r, o->ld, 3);
         else if (!strcmp(key, "lw")) rd_arr_u(&r, o->lw, 3);
+        else if (!strcmp(key, "tk")) rd_arr_u(&r, o->tk, 3);   /* W858 */
+        else if (!strcmp(key, "tkm")) rd_arr_u(&r, o->tkm, 3);
         else if (!strcmp(key, "ph")) {
             int k = 0;
             if (!rd_ch(&r, '[')) { r.bad = 1; break; }
@@ -663,6 +681,8 @@ int sbpr_preview(const char *line, char *out, size_t cap)
         if (!r.ph[i].on) continue;
         pb(&b, "  %s:\r\n", k_ph[i]);
         pv_stats(&b, &r.ph[i], 0);
+        if (r.tk[i]) /* W858: Spieltakt dieses Abschnitts (Soll / gemessen) */
+            pb(&b, "    game tick: %u Hz expected, %u.%u ticks/s measured\r\n", r.tk[i], r.tkm[i] / 10u, r.tkm[i] % 10u);
     }
     pb(&b, "\r\nSlow periods (frame time p95 above 1.5 x target for %d s or more): %d\r\n", SBPR_PW_MIN_S, r.npw);
     for (i = 0; i < r.npw; i++) {

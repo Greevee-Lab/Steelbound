@@ -58,6 +58,9 @@ Online & Updates) **Play Line of Contact** is greyed out and the page shows why,
   **Search Match** with the host's name and an estimated ping (e.g. `~Falcon 120ms`, `~` = guest).
   Pick it to join. Full matches and matches already in a mission are not listed.
   **You may meet players you don't know.**
+- **Assists:** lobbies are standard by default (no aim assist or automatic gears for anyone). As host you can set
+  **Multiplayer > Match > Lobbies you host > Lobby mode** to **Assists allowed**; then everyone keeps their own
+  aids, and the lobby is marked **ASSISTS** in the lists. The campaign is always standard.
 - **Private (room code):** the host chooses *Private (room code)* and presses **Play Line of Contact**. After a few
   seconds the *Match* card (and the *Multiplayer* card on the Play page) shows *Your lobby's room code: XXXX-XXXX* – press **Copy** and send it to your
   friends. They type the code into **Room code** and press **Play Line of Contact**; a code always joins that
@@ -72,13 +75,12 @@ Online & Updates) **Play Line of Contact** is greyed out and the page shows why,
 The connection goes through the meeting point `relay.steelbound.dev`. If two PCs cannot reach each
 other directly, the game traffic is relayed automatically. Game traffic is encrypted end to end.
 
-### Rollback and input delay
+### Lockstep and input delay
 
-Steelbound negotiates **rollback** for every mission automatically: your own inputs show at once
-and the game corrects itself when a fellow pilot's input arrives late. If rollback cannot be used,
-the game shows *Rollback off – higher input delay* with the reason for a few seconds and plays the
-mission in the original lockstep. Nothing pauses online, just like on the console: F11 and the Esc
-menu only open on **your** screen while the match keeps running.
+Every mission runs in the game's original **lockstep**, just like System Link on the console: all PCs
+simulate the same inputs, and the input delay adapts to the ping of the lobby. Your own looking around
+and aiming still react at once (*instant look & aim*, see *Network settings*). Nothing pauses online,
+just like on the console: F11 and the Esc menu only open on **your** screen while the match keeps running.
 
 ## LAN mode (no internet)
 
@@ -100,9 +102,9 @@ version, relay or chat connection – and **Play Line of Contact** works even if
   shows a note.
 - Game traffic is encrypted like online. With a password, nobody without it can join or read along; without a
   password, anyone in the same network can join – use a password at events with devices you don't know.
-- Network mode (Auto/Rollback/Lockstep) and the lobby chat work as online (the lobby chat reaches all players in
+- Lockstep settings and the lobby chat work as online (the lobby chat reaches all players in
   the same LAN room). **Not available in LAN mode:** the public lobby list with ping, steelnet chat, relays and the
-  account. LAN lobbies always use **Sim** mode (no aim assist or automatic gears for anyone).
+  account. LAN lobbies are always standard lobbies (no aim assist or automatic gears for anyone).
 
 ## Network settings
 
@@ -112,10 +114,10 @@ effect at the next start, and **Restore defaults** turns everything back on.
 
 | Setting | What it does |
 |---|---|
-| **Rollback netcode** (on) | Turn off only for testing; if any player disables it, the match uses the classic lockstep mode. The three settings below only work with rollback and are greyed out without it. |
-| **Instant own movement** (on) | Your VT reacts immediately; target markers stay at the confirmed position. |
-| **Smooth opponents** – Off / **Auto** (recommended) / Fixed | Hides small network corrections of other VTs; they are shown slightly later instead of jumping. |
-| **Adaptive lower input delay** (on) | Lowers the input delay by one tick when the connection allows it and raises it again when corrections pile up. |
+| **Smooth catch-up** (on) | After a short hold-up the game catches up at 1.25x instead of 2x. |
+| **Calm input buffer** (on) | A single lag spike no longer raises the input delay. |
+| **Ride out short dropouts** (on) | Waits up to 60 s for a stalled player instead of 10 s. |
+| **Experimental: instant look & aim** (on) | Your view and aim follow your input at once; the match itself is unchanged. |
 
 If a setting is not at its default, the Play page shows a short note below **Play Line of Contact**.
 
@@ -137,14 +139,14 @@ On the Line of Contact pages of the launcher:
 | **Picture format** – 4:3 (Original) / **16:9 (game mode)** | **16:9 is the default**: the console's own widescreen mode, never stretched, not marked as experimental. The widescreen sides default to *Fade out* (visible on screens wider than 16:9). Saved settings switch to 16:9 once; you can still choose 4:3 on the *Display* page (card *Widescreen*). Takes effect on the next start. |
 | Frame rate | *Original rate* shows the mission exactly as the console (20 pictures per second, least graphics power); higher rates add in-between frames. |
 
-Your own looking around and crosshair react immediately, and corrections of your fellow pilots are
-smoothed – both are on by default (see *Network settings*). **Game speed never depends on your frame rate**: the mission
+Your own looking around and crosshair react immediately (*instant look & aim*, on by default; see
+*Network settings*). **Game speed never depends on your frame rate**: the mission
 always runs at the console's 20 ticks per second.
 
 ## F3 – network info
 
 Press **F3** in the game for a small panel: route (direct or relay), ping, packet loss, mode
-(rollback or lockstep), input delay, rollbacks per second and smoothing. **Shift+F3** moves it to
+(lockstep), the current input delay and catch-up. **Shift+F3** moves it to
 another corner. When you report lag, a screenshot with the panel open helps a lot.
 
 ## If the game runs slowly

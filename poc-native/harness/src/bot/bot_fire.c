@@ -116,6 +116,17 @@ double bot_area_group(const bot_ctx *c, const bot_weapon_caps *wc, double u)
     return 1.0 + 0.5 * bclamp(u, 0.0, 1.0) * wc->area_share * (double)(n > 3 ? 3 : n);
 }
 
+/* W921 Block 3 (EVNG): andere Waffe derselben Gruppe (Haupt 0-2 / Neben 3-5) ist eine Lenkwaffe mit Munition */
+static int group_has_guided(const bot_ctx *c, int k)
+{
+    int i, base = k < 3 ? 0 : 3;
+    for (i = base; i < base + 3; i++) {
+        const bot_wslot *sl = &c->own->slot[i];
+        if (i != k && sl->weapon != BOT_NONE && sl->weapon < c->m->n_weapons && c->m->wcaps[sl->weapon].guided && bot_slot_rounds(sl, c->m) > 0) return 1;
+    }
+    return 0;
+}
+
 static double slot_value(const bot_ctx *c, int k)
 {
     const bot_wslot *sl = &c->own->slot[k];
@@ -139,7 +150,17 @@ static double slot_value(const bot_ctx *c, int k)
         frac = bot_wsel_frac(c, wc, d, ph, frac); /* W815: Trefferchance nach Messtabelle (Anteil w_wsel), Lenkwaffe gegen wahrgenommenen Chaff */
         v = wc->dps * frac * f * bot_area_group(c, wc, u); /* W805 (Lueckenliste #8): Flaeche auch auf weitere Gegner um das Ziel */
     }
-    if (c->s->prof.model >= 1) v *= 1.0 - evadable(c, wc, d); /* W691: MG nach Lage (Kanonengranaten werden ausgewichen) */
+    if (c->s->prof.model >= 1) { /* W691: MG nach Lage (Kanonengranaten werden ausgewichen) */
+        double ev = evadable(c, wc, d);
+        /* W921 (LOC_BOT_AI §53): die Messtabelle (W815) enthaelt das Ausweichen der Gegner schon (gemessen gegen Bots, die Granaten ausweichen) - der
+         * Abschlag gilt nur noch fuer den Modellanteil der Trefferchance (1 - w_wsel). Vorher doppelt: die Kanone lag gegen die Lenkrakete auch auf
+         * 300 m bei x 0,4 und die Wahl blieb bei der Rakete (Labor W921: Hauptwaffen-Rakete unter 800 m 0 von 46 Treffern, Kanone dort 11-25 %).
+         * W921 Block 3 (EVNG): nur, wenn in derselben Waffengruppe eine Lenkwaffe die Alternative ist (dort lag die doppelte Zaehlung: Kanone gegen
+         * Lenkrakete); gegen MG/Gewehr in der Gruppe bleibt der Abschlag wie bisher. Die Fassung fuer jede Waffe (EVTAB) ist verworfen (W938, §54). */
+        double q = group_has_guided(c, k) ? bot_w921_use(c->s, BOT_W921_EVNG) : 0.0, u = bot_wsel_use(&c->s->prof);
+        if (q > 0.0 && u > 0.0 && bot_wsel_ptab(wc, d, !wc->needs_scope, 0) >= 0.0) ev *= 1.0 - q * u;
+        v *= 1.0 - ev;
+    }
     if (!bot_ammo_worth(c, k)) v *= 0.1;
     if (!c->t_seen && !wc->indirect) v *= 0.3;
     if (bot_ammo_worth(c, k) && !slot_ready(c, k, wc)) v *= 0.15; /* W717 (lohnt nicht: oben schon x 0,1) */
@@ -337,6 +358,11 @@ static int want_fire(bot_ctx *c, int k, double aim_err, double lead, double vcro
             double rel = bot_wrap(c->aim_yaw - c->own->hull_yaw), rng = c->me->arm_range > 0.1 ? c->me->arm_range : 2.0;
             double dh = s->hull_prev_tick == (int)c->tick - 1 ? fabs(bot_wrap(c->own->hull_yaw - s->hull_prev)) : 0.0;
             s->ctr.arm_why[fabs(rel) > rng ? 0 : (dh > 0.01 ? 1 : (c->tick - s->target_since < 20 ? 2 : 3))]++;
+            if (fabs(rel) > rng) { /* W918 Block 7 Kennzahl: Ziel ausserhalb des Armbereichs je Absicht, in Fahrt, beim Ausrichten im Stand */
+                if (s->intent >= 0 && s->intent < BOT_INT_COUNT) s->ctr.aw_int[s->intent]++;
+                s->ctr.aw_mov += c->speed >= 1.0;
+                s->ctr.aw_face += c->want_face < 9.0;
+            }
             return hold(c, BOT_HOLD_AIM);
         }
     }
@@ -383,6 +409,17 @@ static int want_fire(bot_ctx *c, int k, double aim_err, double lead, double vcro
     return 1;
 }
 
+/* W921 DIAG: Kontakt-Ticks ohne Abzug je Haltegrund, ohne Lock [0] / gelockt [1] (nur Ausgabe im Labor, LOC_BOT_AI §53) */
+static uint32_t w921_kh[BOT_MAX_VT][2][BOT_FS_COUNT];
+const uint32_t *bot_w921_khold(int platz, int locked)
+{
+    return platz >= 0 && platz < BOT_MAX_VT ? w921_kh[platz][locked ? 1 : 0] : NULL;
+}
+static void w921_kcount(const bot_ctx *c, int contact, int locked, int why)
+{
+    if (contact && c->s->platz >= 0 && c->s->platz < BOT_MAX_VT && why >= 0 && why < BOT_FS_COUNT) w921_kh[c->s->platz][locked ? 1 : 0][why]++;
+}
+
 void bot_fire_decide(bot_ctx *c)
 {
     bot_state *s = c->s;
@@ -390,7 +427,7 @@ void bot_fire_decide(bot_ctx *c)
     const bot_vehicle_model *vm = &c->m->vm;
     const bot_weapon_caps *wm = 0;
     double lead, t, aim_err, vcross, lx, lz, nx, nz, dy;
-    int locked, k, wslot = 0, seek;
+    int locked, k, wslot = 0, seek, contact = 0;
     c->fire_main = c->fire_sub = 0;
     c->want_scope = 0;
     if (!c->has_target) { c->aim_valid = 0; s->ctr.fstate[BOT_FS_NOTGT]++; return; }
@@ -402,6 +439,7 @@ void bot_fire_decide(bot_ctx *c)
         wk = &c->m->wcaps[sl->weapon];
         if (wk->usable && (c->t_seen || wk->indirect) && c->tdist <= wk->r_max && c->tdist >= wk->r_min) {
             s->ctr.contact++;
+            contact = 1; /* W921 DIAG */
             if (s->first_contact < 0) { /* W696: erster Kontakt dieses Lebens */
                 s->first_contact = (int)c->tick;
                 s->ctr.first_sum += (uint32_t)(c->tick - s->run_since);
@@ -529,7 +567,7 @@ void bot_fire_decide(bot_ctx *c)
         if (bot_ballistic_pitch(wm->v_proj, wm->gravity, c->tdist, dy, 0, &pitch)) c->aim_pitch = pitch;
     }
     c->aim_valid = 1;
-    if (c->tick < s->react_until) { s->ctr.fstate[BOT_FS_REACT]++; return; }
+    if (c->tick < s->react_until) { s->ctr.fstate[BOT_FS_REACT]++; w921_kcount(c, contact, locked, BOT_FS_REACT); return; }
     /* Quergeschwindigkeit des Ziels zur Schusslinie (+ eigene Querbewegung) */
     nx = bot_sin(c->tbear);
     nz = bot_cos(c->tbear);
@@ -571,9 +609,10 @@ void bot_fire_decide(bot_ctx *c)
          * oder langsames Ziel wird sonst nie beschossen (Lauf S11: Veteran-Leichter flankierte 2300 Ticks ohne Schuss) */
         if (wm && c->tdist <= wm->r_max) { s->flank_hold_ticks++; s->ctr.holds_fire++; s->ctr.hold_why[BOT_HOLD_FLANK]++; }
         s->ctr.fstate[wm && c->tdist <= wm->r_max ? BOT_HOLD_FLANK : BOT_HOLD_RANGE]++;
+        w921_kcount(c, contact, locked, wm && c->tdist <= wm->r_max ? BOT_HOLD_FLANK : BOT_HOLD_RANGE);
         return;
     }
-    if (s->burst_pause > 0) { s->burst_pause--; s->ctr.fstate[BOT_FS_BURST]++; return; }
+    if (s->burst_pause > 0) { s->burst_pause--; s->ctr.fstate[BOT_FS_BURST]++; w921_kcount(c, contact, locked, BOT_FS_BURST); return; }
     {
         int why = BOT_FS_NOWPN;
         for (k = 0; k < 2; k++) {
@@ -586,6 +625,7 @@ void bot_fire_decide(bot_ctx *c)
             if (why == BOT_FS_NOWPN) why = c->why; /* Hauptwaffe zuerst, ohne Hauptwaffe der Grund der Nebenwaffe */
         }
         s->ctr.fstate[(c->fire_main || c->fire_sub) ? BOT_FS_FIRE : why]++;
+        w921_kcount(c, contact, locked, (c->fire_main || c->fire_sub) ? BOT_FS_FIRE : why);
         if ((c->fire_main || c->fire_sub) && s->target >= 0) { /* W691 Teamkennzahlen (nur Zaehler) */
             s->ctr.fire_ticks++;
             if (s->target == s->team_focus) s->ctr.focus_ticks++;

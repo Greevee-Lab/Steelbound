@@ -34,5 +34,7 @@ void loc_rpc_set_profile(const imap_profile_t *prof);
 int loc_rpc_visible(void);
 void loc_rpc_draw(struct ID3D11RenderTargetView *rtv, int save);
 void loc_rpc_restore(void);
+/* Tastenname der ersten Tastatur-Belegung (W882: auch Bedienhilfe der freien Replay-Kamera). */
+void loc_rpc_bind_name(const imap_bind_t *b, wchar_t *o, int cap);
 /* TEST (loc_replay_ctrl_test): 1 = jetzt ein Bild aufnehmen (Name in name). Render-Thread. */
 int loc_rpc_shot_due(char *name, unsigned cap);

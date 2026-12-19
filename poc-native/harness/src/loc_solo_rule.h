@@ -25,27 +25,56 @@
 #define LSOLO_RET_LO 0x2C0A2u          /* Ruecksprung des ersten Aufrufs (Zeitende) in FUN_0002E3D0 */
 #define LSOLO_RET_HI 0x2C460u          /* hinter dem letzten Aufruf (0x2C44x) */
 
+/* W834: Solo-Session moeglich (Schalter an, kein Treffpunkt, keine Xbox-Live-HLE) - eine Regel fuer die Spiel-Eingriffe
+ * (loc_solo.c) und die Netzbindung (loc_net.c -> loctun_cfg.lan_solo: nur Loopback, llan_loopback_only). */
+static __inline int lsolo_session(int sw_on, int has_lobby, int is_live)
+{
+    return sw_on && !has_lobby && !is_live;
+}
+
 /* 1 = BEGIN im Solo-Fall freigeben (Eingaben siehe oben) */
 static __inline int lsolo_begin_ok(int sw_on, unsigned mode_byte, int has_lobby, int is_live, int participants)
 {
-    return sw_on && mode_byte == LSOLO_MODE_SYSLINK && !has_lobby && !is_live && participants == 1;
+    return lsolo_session(sw_on, has_lobby, is_live) && mode_byte == LSOLO_MODE_SYSLINK && participants == 1;
 }
 
 /* W711 BOT-UX: Bots zaehlen als Teilnehmer ihrer Seite (eine Regel fuer BEGIN und Lobby-Abbruch, offline/LAN und System
  * Link ueber steelnet, allein oder mit Menschen). Gezaehlt werden nur Bots, die beim Missionsstart einen Platz bekaemen
  * (loc_bot_seats). BEGIN: Gegenseite = Originalwert + Bots der Gegenseite (Modus != 1), alle = Originalwert + alle Bots
- * (Modus 1). Nur System Link (Byte [0x72799C] == 2); Kampagne/Live Free Mission haben keine Bots. */
-static __inline int lsolo_count_bots(unsigned mode_byte, int orig, int bots)
+ * (Modus 1). Nur in einer Bot-Sitzung (bot_session = loc_bot_session: System Link, W836 auch Xbox-Live-Sitzung -
+ * Kampagne/Live Free Mission). */
+static __inline int lsolo_count_bots(int bot_session, int orig, int bots)
 {
-    if (mode_byte != LSOLO_MODE_SYSLINK || bots <= 0) return orig;
+    if (!bot_session || bots <= 0) return orig;
     return orig + bots;
+}
+
+/* W851 KAMP-LOBBY: Mindestzahl VTs je Seite fuer BEGIN (FUN_000FC4B0 @0xFC538, Register esi; Modus != 1 verlangt
+ * eigene Seite >= esi und Gegenseite >= esi). Original: Kampagne (FUN_000DE2F0: [[0x278850]+0x14] == 0) 3, sonst 1.
+ * W492 Beta: loc_camp_min_side 1..3 ersetzt das (ohne Schluessel 1, -1 = Original). W851 (Nutzer 12.12.): Fuellt der
+ * Host die Lobby mit Bots auf (fill_min > 0, loc_rule_bots_fill bei vorhandenem Bot-Kern; Standard nur Kampagne), gilt
+ * fill_min je Seite - Bots mit Platz zaehlen auf BEIDEN Seiten mit (BEGIN-Zaehler 0xFC544/0xFC54D), die Regel ist also
+ * erfuellt, sobald aufgefuellt ist, und verhindert leere Seiten. System Link bleibt immer bei der bisherigen Regel. */
+#define LSOLO_SIDE_CAP 5
+static __inline int lsolo_begin_min(int campaign, unsigned mode_byte, int cfg_min, int fill_min)
+{
+    if (mode_byte != LSOLO_MODE_SYSLINK && fill_min >= 1 && fill_min <= LSOLO_SIDE_CAP) return fill_min;
+    if (cfg_min >= 1 && cfg_min <= 3) return cfg_min;
+    return campaign ? 3 : 1;
+}
+
+/* Nachbildung der BEGIN-Pruefung des Spiels (Modus != 1, 0xFC555..0xFC55C): 1 = BEGIN frei. own/other = Werte der
+ * Zaehler (Menschen + Bots mit Platz je Seite, lsolo_count_bots). */
+static __inline int lsolo_begin_pass(int min_side, int own, int other)
+{
+    return own >= min_side && other >= min_side;
 }
 
 /* W711: Lobby-Abbruch (0x51, Gegenseite leer bzw. Modus 1 < 2) entfaellt, solange Bots die Mindestzahl halten: Modus != 1
  * mindestens ein Bot auf der Gegenseite, Modus 1 mindestens ein Bot (der eigene Platz zaehlt immer). */
-static __inline int lsolo_cancel_bots_hold(unsigned mode_byte, unsigned rule_mode, int bots_other, int bots_all)
+static __inline int lsolo_cancel_bots_hold(int bot_session, unsigned rule_mode, int bots_other, int bots_all)
 {
-    if (mode_byte != LSOLO_MODE_SYSLINK) return 0;
+    if (!bot_session) return 0;
     return rule_mode == 1u ? bots_all >= 1 : bots_other >= 1;
 }
 

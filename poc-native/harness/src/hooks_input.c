@@ -13,6 +13,7 @@
 #include "sb_mauto.h" /* W272 ALPHA-TEST */
 #include "loc_pad.h" /* W297: Pfeile in LoC-Menues ans Pad */
 #include "loc_replayctl.h" /* W457 */
+#include "sb_rcam.h"       /* W882 */
 #include "loc_vpf.h" /* W394 LOC-VIEW-PERFRAME */
 #include "loc_autogear.h" /* W441 LOC-AUTOGEAR */
 #include "loc_toggle.h" /* W451 LOC-TOGGLE-SYNC */
@@ -326,15 +327,29 @@ static int w299_game_replay(void)
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
     return cc0 == 1u && cdc == 1u && any == 0u;
 }
+/* W882 REPLAY-KAMERA: SB-Spiel-Replay laeuft (sb_rcam.c, gleiche Regel wie W299). */
+int hooks_game_replay(void) { return w299_game_replay(); }
+
+/* W882: neutraler Controller-Block (Profil-Abbildung ohne jede Eingabe, auf einer Kopie des Zustands: Gang, Tuner,
+ * Kippschalter und Hebelstellungen bleiben, nichts gedrueckt). */
+static int w882_no_key(int vk, void *ctx) { (void)vk; (void)ctx; return 0; }
+static void w882_neutral_block(sbc_in_t *s, const imap_snap_t *snap)
+{
+    imap_snap_t ns;
+    imap_state_t tmp = g_prof_st;
+    memset(&ns, 0, sizeof ns);
+    ns.key = w882_no_key;
+    ns.frame = snap->frame;
+    ns.replay_active = snap->replay_active;
+    ns.mouse_aim = snap->mouse_aim;
+    ns.mouse_sight = snap->mouse_sight;
+    ns.mouse_sens = snap->mouse_sens;
+    ns.real_blocked = 1;
+    imap_profile_apply((imap_block_t *)s, &tmp, &g_prof, &ns);
+}
+
 static uint8_t g_sbc_gear = 8; /* letzter USB-Gang != 0 */
 static int g_sbc_gear_init;
-
-/* W558 SBC-TOGGLES (Nutzerentscheid): offene Chatzeile sperrt nur mit chat_kbd_only=0 alle Eingaben (alt W437);
- * Standard: nur die Tastatur pausiert, Geraete und Maus wirken weiter. */
-static int chat_blocks_all(void)
-{
-    return !g_cfg.chat_kbd_only && loc_chat_typing();
-}
 
 /* W558: Report-Aussetzer des Original-Controllers ueberbruecken (sbc_gap_hold ms, input_sbc_usb.h). */
 static sbc_hold_t g_sbc_hold;
@@ -380,7 +395,7 @@ static void sbc_merge(sbc_in_t *s)
     s->buttons[0] |= u.buttons[0];
     s->buttons[1] |= u.buttons[1];
     s->buttons[2] |= (uint16_t)(u.buttons[2] & 0x007Fu); /* bi32-38, Rest 0 */
-    if (g_cfg.sbc_axis_arb) {
+    {
         /* W128: "zuletzt aktives Geraet gewinnt" je Achse (input_map.h,
          * imap_arb_axes). Die Maus liefert auf ihren Achsen jeden Poll eine
          * Stellung (absolut: Vorsteuerung) - die alte Regel "USB nur bei
@@ -415,19 +430,6 @@ static void sbc_merge(sbc_in_t *s)
         s->aiming_y = (uint8_t)out[1];
         s->sight_x = (int8_t)out[2];
         s->sight_y = (int8_t)out[3];
-    } else {
-        if (s->aiming_x == 0x7F && u.aiming_x != 0x80) {
-            s->aiming_x = u.aiming_x;
-        }
-        if (s->aiming_y == 0x7F && u.aiming_y != 0x80) {
-            s->aiming_y = u.aiming_y;
-        }
-        if (s->sight_x == 0 && u.sight_x != 0) {
-            s->sight_x = u.sight_x;
-        }
-        if (s->sight_y == IMAP_SIGHT_Y_REST && u.sight_y != SBC_SIGHT_Y_REST) { /* W754: Ruhe beider Seiten */
-            s->sight_y = u.sight_y;
-        }
     }
     if (s->rot_lever == 0 && u.rot_lever != 0) {
         s->rot_lever = u.rot_lever;
@@ -725,7 +727,7 @@ static void w236_aim_assist(sbc_in_t *s, const imap_state_t *gs)
         int sst = sbc_wire_status();
         if (sst == SBC_WIRE_USB_OK || sst == SBC_WIRE_FIXTURE) return;
     }
-    if ((g_cfg.overlay && sb_ovl_open()) || chat_blocks_all()) return; /* W437; W558: Chat pausiert nur die Tastatur */
+    if (g_cfg.overlay && sb_ovl_open()) return; /* W437; W558: Chat pausiert nur die Tastatur */
     if (!imouse_assist_allowed()) {
         guide_on = 0;
         return;
@@ -834,7 +836,7 @@ static void w218_simple_controls(sbc_in_t *s, imap_state_t *gs, int gear_direct)
         int sst = sbc_wire_status();
         if (sst == SBC_WIRE_USB_OK || sst == SBC_WIRE_FIXTURE) return;
     }
-    if ((g_cfg.overlay && sb_ovl_open()) || chat_blocks_all()) return; /* W437; W558: Chat pausiert nur die Tastatur */
+    if (g_cfg.overlay && sb_ovl_open()) return; /* W437; W558: Chat pausiert nur die Tastatur */
     __try {
         u32 tab = *(volatile u32 *)(uintptr_t)SBA(0x351828u);
         u32 n = *(volatile u32 *)(uintptr_t)SBA(0x352288u);
@@ -984,9 +986,7 @@ u32 __stdcall hook_XInputGetState(u32 h, u32 pState)
         snap.mouse_invert_x = g_cfg.mouse_invert_x;
         snap.mouse_invert_y = g_cfg.mouse_invert_y;
         snap.mouse_buttons = g_cfg.mouse_buttons;
-        snap.sbc_momentary = g_cfg.sbc_momentary;
         snap.mouse_abs = g_cfg.mouse_mode == 1; /* W87 */
-        snap.pad_axis_arb = g_cfg.pad_axis_arb; /* W132 */
         snap.pad_arb_dead = g_cfg.pad_arb_dead;
         snap.pad_mouse_wake = g_cfg.pad_mouse_wake;
         snap.pad_dz_stick = g_cfg.pad_dz_stick / 100.0f; /* W143 */
@@ -1081,7 +1081,7 @@ u32 __stdcall hook_XInputGetState(u32 h, u32 pState)
         }
         if (g_sba_loc) { /* W341 LOC-MOUSE: Maus-Hebel beim Wechsel Mission <-> Menue zentrieren */
             static int lm_prev;
-            int lm = g_cfg.loc_mouse && loc_mouse_mission();
+            int lm = loc_mouse_mission();
             if (lm != lm_prev) {
                 imap_mouse_center(&g_prof_st); /* W396: inkl. Sicht-Akku (mouse_sight=1) */
                 lm_prev = lm;
@@ -1181,12 +1181,14 @@ u32 __stdcall hook_XInputGetState(u32 h, u32 pState)
                 }
             }
             ctl_note_snap(&snap); /* W789: zuletzt benutztes Geraet (nur Klasse Pad/Joystick, Vergleich mit dem vorigen Poll) */
-            if (chat_blocks_all()) imap_snap_block_ui(&snap); /* W437 (alt): Chatzeile offen -> Spiel ohne Eingabe */
-            else if (loc_chat_typing()) imap_snap_block_keys(&snap); /* W558: nur die Tastatur pausiert */
+            if (loc_chat_typing()) imap_snap_block_keys(&snap); /* W558: nur die Tastatur pausiert */
             {
                 imap_profile_apply((imap_block_t *)s, &g_prof_st, &g_prof,
                                    &snap);
                 if (g_sba_loc) loc_vpf_profile(&g_prof, s); /* W634: Bezug der Profil-Vorschau je Bild */
+                if (g_cfg.replay_freecam && sb_rcam_input(&g_prof, &snap)) { /* W882: freie Replay-Kamera -> Spiel neutral */
+                    w882_neutral_block(s, &snap);
+                }
                 { /* W299 REPLAY: Aktion replay_exit -> Hauptwaffe, nur waehrend der Wiedergabe */
                     static int re_prev;
                     int lvl = !snap.replay_active && imap_action_replay_exit(&g_prof, &snap) &&
@@ -1196,7 +1198,8 @@ u32 __stdcall hook_XInputGetState(u32 h, u32 pState)
                         HLOG_I("REPLAY: Aktion replay_exit -> Wiedergabe beenden (f=%u)", g_frames);
                     re_prev = lvl;
                 }
-                if (g_sba_loc) { /* W457 LOC-REPLAY-CTRL: Replay-Aktionen -> SBC-Direkttasten, nur im LoC-Viewer */
+                if (g_sba_loc || g_cfg.replay_freecam) { /* W457 LOC-REPLAY-CTRL: Replay-Aktionen -> SBC-Direkttasten, nur im
+                                                          * LoC-Viewer; W882: SB nur Hilfe-Taste der freien Kamera */
                     loc_rpc_apply(&g_prof, &snap, s->buttons);
                 }
                 { /* W271 STICK-RELATIVE: Hinweise (einmal bzw. je Zentrieren) */
@@ -1252,12 +1255,10 @@ u32 __stdcall hook_XInputGetState(u32 h, u32 pState)
             imap_state_t *ts = &g_prof_st;
             unsigned chg;
             int i;
-            if (g_cfg.toggle_dev_hold) {
-                /* W552 (GitHub #127): Geraete-Schalter (Joystick/HOTAS, Pad, SBC) ueber Fokusverlust, Minimieren,
-                 * Menue/Chat und Geraeteausfall halten; Belegungsart Schalter (Zustand) gleicht ab. */
-                snap.tog_blind = g_cfg.input_focus_only && !imouse_has_focus();
-                imap_toggle_dev_eval(&g_prof, ts, &snap);
-            }
+            /* W552 (GitHub #127): Geraete-Schalter (Joystick/HOTAS, Pad, SBC) ueber Fokusverlust, Minimieren,
+             * Menue/Chat und Geraeteausfall halten; Belegungsart Schalter (Zustand) gleicht ab. */
+            snap.tog_blind = g_cfg.input_focus_only && !imouse_has_focus();
+            imap_toggle_dev_eval(&g_prof, ts, &snap);
             chg = imap_toggles_apply((imap_block_t *)s, ts, &snap);
             for (i = 0; i < 5; i++) {
                 if (chg & (1u << i))
@@ -1297,25 +1298,9 @@ u32 __stdcall hook_XInputGetState(u32 h, u32 pState)
             if (g_sba_loc) loc_vpf_mapped(as, &snap, s); /* W394 */
         }
     }
-    /* W75: USB/Fixture als Zweitquelle (sbc_usb=1). W437 (alt, chat_kbd_only=0): nicht beim Tippen.
-     * W558: Standard auch beim Tippen - der Chat pausiert nur die Tastatur (Kippschalter, Gang, Tasten, Achsen live). */
-    if (!chat_blocks_all()) sbc_merge(s);
-    if (!g_cfg.chat_kbd_only) { /* #87 (alt): beim Tippen Stellungen halten (Kippschalter bi34-38, Tuner, Gang). Ohne das
-       * fielen physische Schalter von Original-Controller/Joystick auf AUS (Sauerstoff, Filter). W558: Geraete laufen
-       * beim Tippen weiter, Tastatur-Rast/-Gang/-Tuner bleiben ohne Taste ohnehin stehen. */
-        static imap_block_t s_pos;
-        static int s_pos_ok;
-        imap_block_t *pb = (imap_block_t *)s;
-        const uint16_t tm = (uint16_t)(0x1Fu << (34 % 16)); /* bi34..bi38 in buttons[2] */
-        if (!loc_chat_typing()) {
-            s_pos = *pb;
-            s_pos_ok = 1;
-        } else if (s_pos_ok) {
-            pb->buttons[34 / 16] = (uint16_t)((pb->buttons[34 / 16] & (uint16_t)~tm) | (s_pos.buttons[34 / 16] & tm));
-            pb->tuner = s_pos.tuner;
-            pb->gear = s_pos.gear;
-        }
-    }
+    /* W75: USB/Fixture als Zweitquelle (sbc_usb=1). W558: auch beim Tippen - der Chat pausiert nur die Tastatur
+     * (Kippschalter, Gang, Tasten, Achsen live; Tastatur-Rast/-Gang/-Tuner bleiben ohne Taste ohnehin stehen). */
+    sbc_merge(s);
     if (g_sba_loc) loc_vpf_end(s); /* W394: Poll fertig (Akku-Stand fuer die Anzeige veroeffentlicht) */
     if (g_sba_loc) loc_mouse_note(g_w341_dx, g_w341_dy, s->aiming_x, s->aiming_y, s->buttons[0]); /* W341: nur Zaehler */
     sb_rauto_apply(s); /* W254 REPLAY-LAUNCHER: Menue-Fuehrung (nur mit replay_autoplay) */

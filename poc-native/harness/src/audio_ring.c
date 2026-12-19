@@ -16,7 +16,7 @@
  * Auf der Xbox gibt es diese Warteschlange nicht: der Ring hat genau eine
  * Runde, ein Cursor-Reset spielt ab dem neu geschriebenen Inhalt.
  *
- * Fix (audio_ring_underrun=1, Standard; 0 = alt), nur Bink-Ringstimmen:
+ * Fix (ISSUE-10), nur Bink-Ringstimmen:
  *  - Unterlauf (FIFO leer, Stimme schon gefuettert): Stille statt der alten
  *    Ring-Momentaufnahme; Uhr/Cursor laufen unveraendert weiter.
  *  - au_ring_place: Schreibt das Spiel nach dem Reset Ringstellen neu, deren
@@ -39,16 +39,16 @@
  * tests/audio_ring_selftest.c). Aufruf unter au_lock. */
 #include "audio_int.h"
 
-int au_ring_first_start(const audio_voice_t *v, int fix)
+int au_ring_first_start(const audio_voice_t *v)
 {
     /* W205-Startgatter (audio_bink_sync) haelt Bink-Spuren mit played == 0 an, bis alle
      * gestartet sind - gedacht fuer den Filmstart. Nach einem Cursor-Reset ist played
      * wieder 0: Bink startet dann die Leitspur (Spur 0) sofort und fuellt die anderen Spuren
      * stueckweise zeitgleich nach (I10_st8: Play v136, 0,57 s spaeter v137-v141, deren Ring
      * ab der dann aktuellen Filmzeit). Das Gatter hielt die Leitspur so lange an -> sie lief
-     * dauerhaft ~0,6-0,7 s hinter den anderen (= gemessener Doppelton). Mit Fix gilt es nur
+     * dauerhaft ~0,6-0,7 s hinter den anderen (= gemessener Doppelton). Es gilt daher nur
      * fuer Stimmen, die noch nie gespielt haben. */
-    return !(fix && v->ring_once);
+    return !v->ring_once;
 }
 
 uint64_t au_ring_place(uint64_t ao, au32 n, uint64_t front, uint64_t cur, au32 buflen)

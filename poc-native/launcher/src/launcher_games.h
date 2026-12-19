@@ -38,16 +38,11 @@ enum { LGAME_SB = 0, LGAME_LOC = 1, LGAME_N = 2 };
 #define LGAME_KEY_LOC_WIDE "loc_widescreen" /* W326: liest der Client (hcfg) */
 #define LGAME_KEY_LOC_SBLOOK "loc_sblook"   /* W459: liest der Client (hcfg), 0/1 */
 
-/* W326 LOC-WIDE: Bildformat im LoC-Profil. W414: 16:9 ist Standard und nicht mehr experimentell, 720p
- * bliebe experimentell (nicht angeboten). LOC_WIDE_720P = 0 nimmt den Eintrag "720p (16:9)"
- * aus der Auswahl (gespeichertes 2 gilt dann als 4:3) - die einzige Stelle.
- * W326-Befund: 720p nicht angeboten - das Spiel gibt Menue-/HUD-Schrift in
- * 640x480-Pixelkoordinaten aus (ohne Supersampling-Skalierung unskaliert oben
- * links im 1280x720-Bild, LOC_BOOT §23). Client-Wert 2 bleibt fuer Tests. */
-#ifndef LOC_WIDE_720P
-#define LOC_WIDE_720P 0
-#endif
-enum { LGAME_WIDE_43 = 0, LGAME_WIDE_169 = 1, LGAME_WIDE_720P = 2 };
+/* W326 LOC-WIDE: Bildformat im LoC-Profil. W414: 16:9 ist Standard und nicht experimentell.
+ * 720p wird nicht angeboten (W326-Befund: das Spiel gibt Menue-/HUD-Schrift in 640x480-Pixelkoordinaten
+ * aus, LOC_BOOT §23; Experiment verworfen, Schalter W939 entfernt) - ein gespeichertes 2 gilt als 4:3.
+ * Der Client kennt den Wert 2 weiter fuer Tests. */
+enum { LGAME_WIDE_43 = 0, LGAME_WIDE_169 = 1, LGAME_WIDE_N = 2 };
 
 /* Title-IDs (XBE-Zertifikat) */
 #define LGAME_TID_SB 0x43430002u      /* Steel Battalion */
@@ -66,12 +61,10 @@ void lgame_defaults(lgame_state_t *st);
 const char *lgame_key(int game);       /* "sb" | "loc" */
 int lgame_from_key(const char *v);     /* unbekannt/leer -> LGAME_SB */
 
-/* W326 LOC-WIDE: Anzahl der angebotenen Bildformate (3, ohne 720p 2; der
- * Index in der Auswahl ist der Wert), Wert pruefen (ungueltig oder nicht
- * angeboten -> 0 = 4:3), experimentell (!= 4:3), Sprachschluessel. */
+/* W326 LOC-WIDE: Anzahl der angebotenen Bildformate (der Index in der Auswahl ist der Wert), Wert pruefen
+ * (ungueltig oder nicht angeboten -> 0 = 4:3), Sprachschluessel. */
 int lgame_wide_count(void);
 int lgame_wide_clamp(int v);
-int lgame_wide_experimental(int v);
 const char *lgame_wide_label_key(int v);
 
 /* user.cfg lesen (fehlende Datei/Schluessel = Standard). 0 = Datei gelesen,
@@ -189,6 +182,9 @@ void lgame_check_xbe(const uint8_t *xbe, size_t n, lgame_img_t *out);
 /* Pfad pruefen: Abbild (.iso/xiso), entpackter Ordner (default.xbe darin)
  * oder direkt eine .xbe-Datei. Pfad UTF-8. Rueckgabe = out->kind. */
 int lgame_loc_check(const char *path_u8, lgame_img_t *out);
+/* W897: default.xbe des Abbilds/Ordners bzw. die .xbe lesen (nur lesend). 0 = ok (*xb mit free freigeben), -1 = kein
+ * Pfad, sonst LGAME_IMG_MISSING/UNREADABLE. */
+int lgame_xbe_bytes(const char *path_u8, uint8_t **xb, size_t *xn);
 /* Spielertext zum Ergebnis (aktive Sprache, sb_lang). Rueckgabe: Art fuer
  * die Anzeige 0 = neutral, 1 = ok (gruen), 2 = Fehler (rot), 3 = Hinweis. */
 int lgame_img_msg(const lgame_img_t *r, const char *path_u8, char *msg, size_t cap);

@@ -27,7 +27,4 @@ void loc_vis_tick_hook(void);
 /* Schalter loc_vis_guard uebernehmen (vor dem Setzen der Patches, loc_boot.c). */
 void loc_vis_init(void);
 
-/* Zaehler: Zugriffe ausserhalb der Tabelle je Lesestelle (ohne Lesen, Byte = 0). */
-uint32_t loc_vis_outside_count(int site);
-
 #endif

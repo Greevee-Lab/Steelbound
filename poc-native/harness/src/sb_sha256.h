@@ -28,6 +28,9 @@ void sb_sha256(const void *data, size_t n, uint8_t out[32]);
 int sb_sha256_file(const char *path, uint8_t out[32]);
 /* 32 Bytes Digest -> 64 Kleinbuchstaben-Hex (+ NUL, hex braucht 65 Bytes). */
 void sb_sha256_hex(const uint8_t in[32], char hex[65]);
+/* W885 LOC-XBE-CLEAN: 1, wenn SHA-256 der n Bytes = hex (64 Kleinbuchstaben). Fuer Patchstellen und Tabellen des
+ * Spiels: im Quelltext stehen nur Adresse, Laenge und Pruefsumme, nie die Originalbytes. */
+int sb_sha256_eq_hex(const void *data, size_t n, const char *hex);
 
 #ifdef __cplusplus
 }

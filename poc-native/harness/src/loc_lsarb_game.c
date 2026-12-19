@@ -2,8 +2,8 @@
  *
  * Thunk @0x1D0BF (Befehl "mov ebx,[0x3071A0]", 6 Byte): mit loc_ls_arbiter=1 ersetzt lsarb_game_new die Regelung bis
  * 0x1D381 (Kopf mit Maske/Flags in [esp+0x10] der Spielfunktion); mit 0 laeuft der Originalcode, auf Wunsch nur
- * beobachtet (loc_sync=1: Messzeile LOCLSARB, Vorhersage des Original-Rauswurfs). Mit Rollback (R2, loc_rb_input=1)
- * liegt dort schon rbi_reg_thunk (loc_rollback.c); dessen Lockstep-Zweig springt hierher.
+ * beobachtet (loc_sync=1: Messzeile LOCLSARB, Vorhersage des Original-Rauswurfs). Mit den Lockstep-Haken (loc_lshook.c)
+ * liegt dort schon deren Regelungs-Thunk (Bot-Ringfuellstaende); er springt danach hierher.
  * Logs nur mit Zaehlern/Fuellstaenden, keine Eingaben, keine Paketinhalte. */
 #include <winsock2.h>
 #include <windows.h>
@@ -179,10 +179,10 @@ static void la_jit_log(u32 tick, const char *what)
     HLOG_I("LOCLSJIT: %s t=%us Aufholen Tempo=%d%% Phasen=%u Bilder=%u (%.1f s, laengste %u) Zusatzschritte=%u "
            "Puffer L=%d rauf=%u (+%u) runter=%u (-%u) Beinahe-Rauswurf=%u (Warteschlange %u max %d/45, Stau %u max %d/600, "
            "Stille %u max %d/200) Spitze-gehalten=%u Absacken-gehalten=%u Sperre=%d (x2 %u) Probe-gescheitert=%u "
-           "Absenken-gesperrt=%u",
+           "Absenken-gesperrt=%u Abbau-gehalten=%u",
            what, tick / 20u, s_pace, s_cu.ph_n, s_cu.want_frames, (double)s_cu.want_frames / 20.0, s_cu.ph_max,
            s_cu.xsteps, s_bu.stable, s_bu.up, s_bu.up_t, s_bu.dn, s_bu.dn_t, la_near_sum(), s_near_q, s_mx_q, s_near_s,
-           s_mx_s, s_near_c, s_mx_c, s_st.n_calm, s_st.n_low_held, s_st.hold, s_st.n_bf, s_st.n_pb_fail, s_st.n_pb_held);
+           s_mx_s, s_near_c, s_mx_c, s_st.n_calm, s_st.n_low_held, s_st.hold, s_st.n_bf, s_st.n_pb_fail, s_st.n_pb_held, s_st.n_fast_held);
 }
 
 /* W577: je Tick - Pufferwechsel, Beinahe-Rauswuerfe, Ende einer Aufhol-Phase */
@@ -242,6 +242,8 @@ static void la_stats(const lsarb_in *in, const lsarb_out *o)
         la_win_reset(in);
         HLOG_I("LOCLSARB: Mission im Lockstep, Regler %s, Taktgeber Platz %d (%s), Plaetze %d", s_mode ? "neu" : "Original",
                tk, tk == in->self ? "wir" : "Mitspieler", in->npl);
+        if (g_cfg.test_tick_slow_ms > 0)
+            HLOG_I("LOCLSARB: TEST test_tick_slow_ms=%d (Spiel-Thread je Tick langsamer, W859)", g_cfg.test_tick_slow_ms);
     }
     if ((in->mask & s_mask_last) != s_mask_last && s_logs_mask < 40) { /* Platz faellt aus der Aktiv-Maske */
         s_logs_mask++;
@@ -251,6 +253,13 @@ static void la_stats(const lsarb_in *in, const lsarb_out *o)
     s_mask_last = in->mask;
     if (in->tick == s_stat_tick) return;
     s_stat_tick = in->tick;
+    if (g_cfg.test_tick_slow_ms > 0) { /* TEST(W859): langsamer PC - Spiel-Thread rechnet je Tick N ms mehr (nur Zeit, nie
+                                        * Spielzustand; nur Ganzzahlen, x87 des Spiels unberuehrt) */
+        LARGE_INTEGER f, a, b;
+        QueryPerformanceFrequency(&f);
+        QueryPerformanceCounter(&a);
+        do { YieldProcessor(); QueryPerformanceCounter(&b); } while ((b.QuadPart - a.QuadPart) * 1000 < (LONGLONG)g_cfg.test_tick_slow_ms * f.QuadPart);
+    }
     s_win_n++;
     s_win_lsum += o->lead;
     if (o->lead < s_win_lmin) s_win_lmin = o->lead;
@@ -340,7 +349,7 @@ static void __cdecl la_new(u32 *flags)
     if (s_cfg.trace) { /* W707 DIAG (loc_ls_opts trace=1): Entscheidungen, Stau und Vorlauf-Wechsel je Tick (nur Zahlen) */
         static int s_tr_l = -1;
         static u32 s_tr_n;
-        if (s_tr_n < 4000u && ((o.tk_pass && ((s_st.last_dec && s_st.last_dec != LSARB_DEC_PBHELD) || s_st.last_sd)) ||
+        if (s_tr_n < 4000u && ((o.tk_pass && ((s_st.last_dec && s_st.last_dec != LSARB_DEC_PBHELD && s_st.last_dec != LSARB_DEC_FASTHELD) || s_st.last_sd)) ||
                                 o.lead != s_tr_l)) {
             s_tr_n++;
             HLOG_I("LOCLSTRACE: tick=%u L=%d r=%d qmax=%d qmin=%d sd=%u need=%d dec=%d flags=%X tk=%d rtt=%d", in.tick, o.lead,
@@ -419,6 +428,27 @@ int loc_lsarb_blame(unsigned ms[10], unsigned *all_ms, unsigned *tot_ms, int *se
     return s_on && t && GetTickCount() - (DWORD)t <= 2000u;
 }
 
+int loc_lsarb_pace(unsigned *tick, unsigned *stallf, unsigned *xtra) /* W859 */
+{
+    LONG t = s_hud_ms;
+    int npl, ok = s_on && t && GetTickCount() - (DWORD)t <= 2000u;
+    if (tick) *tick = 0;
+    if (stallf) *stallf = 0;
+    if (xtra) *xtra = 0;
+    if (!ok) return 0;
+    __try {
+        npl = GI(LA_NPL);
+        if (npl < 0) npl = 0;
+        if (npl > LSARB_MAXP) npl = LSARB_MAXP;
+        if (tick) *tick = G32(LA_TICK);
+        if (stallf) *stallf = G32(LA_STALLF);
+        if (xtra) *xtra = la_xtra_sum(npl);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ok = 0;
+    }
+    return ok;
+}
+
 void loc_lsarb_counters(unsigned out[5])
 {
     int k;
@@ -441,6 +471,7 @@ int loc_lsarb_install(void)
         s_cfg.pb_win = 600; /* W707: gescheiterte Absenkung merken (Sperre 60 s, je Fehlschlag x2 bis 8 min) */
         s_cfg.pb_base = 1200;
         s_cfg.pb_max = 9600;
+        s_cfg.fast_ovh = 4; /* W868: Stau-Zusatzrahmen (bis add_max) nicht schnell, sondern mit Sperrzeit/Probe abbauen */
         /* low_hold/bf_all bleiben DIAG (0): beide nahmen dem Regler die schnelle Reaktion auf Verlust - mehr Haenger
          * (K_N480, F_N200) bzw. Vorlauf bis zur Kappe (H_N200), LOC_BOOT §109.4 */
     }
@@ -449,7 +480,7 @@ int loc_lsarb_install(void)
     bad = lsarb_cfg_parse(&s_cfg, g_cfg.loc_ls_opts);
     if (bad) HLOG_W("LOCLSARB: loc_ls_opts mit %d unbekannten/ungueltigen Teilen (ignoriert)", bad);
     lsarb_reset(&s_st, &s_cfg);
-    if (!s_obs) return 0; /* Original ohne Beobachtung: kein Eingriff (R2-Thunk springt trotzdem sicher hierher) */
+    if (!s_obs) return 0; /* Original ohne Beobachtung: kein Eingriff (der Thunk aus loc_lshook.c springt trotzdem sicher hierher) */
     if (memcmp(p, orig, sizeof orig) == 0) {
         DWORD old;
         intptr_t rel = (intptr_t)(void *)loc_lsarb_reg_entry - (intptr_t)(p + 5);
@@ -462,7 +493,7 @@ int loc_lsarb_install(void)
     } else if (p[0] != 0xE9) {
         HLOG_E("LOCBYTES LOCLSARB @0x%X: Byte-Mismatch - Regler aus (Original-Lockstep)", LA_VA);
         return 0;
-    } /* sonst: R2-Thunk liegt dort und springt im Lockstep-Zweig hierher */
+    } /* sonst: Regelungs-Thunk der Lockstep-Haken (loc_lshook.c) liegt dort und springt hierher */
     s_mode_ref = s_mode;
     s_obs_ref = s_obs;
     s_on = 1;

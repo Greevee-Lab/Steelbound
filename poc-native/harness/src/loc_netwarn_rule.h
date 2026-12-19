@@ -2,9 +2,9 @@
  *
  * Reines Modul ohne Spielspeicher, Log, Konfiguration oder Zeichnung (Selbsttest tests/loc_net_selftest.c, Fall W726).
  * Eingabe je Abtastung (Zeit von aussen): Messwerte je Mitspieler aus dem Transport (RTT, Schwankung, Verlust, Alter des
- * letzten Pakets), dem Halten von Stillstaenden (W519) und der Lockstep-/Rollback-Zuordnung (wessen Eingaben fehlen).
+ * letzten Pakets), dem Halten von Stillstaenden (W519) und der Lockstep-Zuordnung (wessen Eingaben fehlen).
  * Ausgabe: hoechstens LNW_LINES Meldungen (Art, wer, Wert, Deckung fuer Ein-/Ausblenden) - die Anzeige (loc_netwarn.c)
- * macht daraus Text und waehlt den Platz. Nur Anzeige: nichts hier wirkt auf Spielzustand, Lockstep oder Rollback.
+ * macht daraus Text und waehlt den Platz. Nur Anzeige: nichts hier wirkt auf Spielzustand oder Lockstep.
  *
  * Schwellen (begruendet mit dem steelnet-netlog 21.11.-05.12., BERICHT_M2 W726):
  *  - hoher Ping: RTT >= 300 ms 5 s am Stueck (zurueck unter 270 ms); einmal 6 s, danach erst wieder nach 3 min Pause
@@ -23,7 +23,7 @@
  *    Empfangsluecke >= 250 ms (kurze Aussetzer, die als "bremst" gemeldet werden).
  * Zuordnung: Mitspieler-Werte (RTT, Verlust, Unruhe) gehoeren zur Strecke zwischen zwei Rechnern. Sind alle (>= 2)
  * Mitspieler betroffen, liegt es am eigenen Rechner ("Your connection"); ist nur ein Mitspieler da, laesst sich die
- * Seite nicht belegen -> neutraler Text ohne Namen. Fehlende Eingaben (Lockstep/Rollback) und stille Spielstroeme sind
+ * Seite nicht belegen -> neutraler Text ohne Namen. Fehlende Eingaben (Lockstep) und stille Spielstroeme sind
  * dem Mitspieler direkt zugeordnet (wessen Rahmen fehlen); fehlen die aller (>= 2), ist es die eigene Seite. Mit nur
  * einem Mitspieler gilt "bremst" nur dann als seins, wenn der Transport ihn in diesen Sekunden durchgehend hoerte (keine
  * Empfangsluecke >= 250 ms: seine Eingaben kamen spaet, die Leitung lief) - sonst war es die Leitung -> neutral.
@@ -78,7 +78,7 @@ typedef struct lnw_peer_in {
     int jit_ms;        /* Schwankung (RTTVAR), < 0 unbekannt */
     int loss_pm;       /* Verlust (schlechtere Richtung), Promille, < 0 unbekannt */
     int rx_age_ms;     /* seit dem letzten Paket, < 0 unbekannt */
-    unsigned slow_ms;  /* Summe der Wartezeit auf seine Eingaben (monoton, Lockstep/Rollback); Ruecksprung = neue Mission */
+    unsigned slow_ms;  /* Summe der Wartezeit auf seine Eingaben (monoton, Lockstep); Ruecksprung = neue Mission */
     unsigned rx_gaps;  /* Empfangsluecken >= 250 ms (monoton, Transport): Leitung war still */
 } lnw_peer_in;
 
@@ -88,7 +88,7 @@ typedef struct lnw_in {
     int npeer;
     lnw_peer_in p[LNW_MAXP];
     unsigned self_slow_ms; /* Wartezeit, in der die Eingaben aller (>= 2) Mitspieler fehlten (monoton) */
-    unsigned stall_ms;     /* Wartezeit insgesamt (monoton, Lockstep-Stau bzw. Rollback-Zeitabgleich) */
+    unsigned stall_ms;     /* Wartezeit insgesamt (monoton, Lockstep-Stau) */
     /* W519 gehaltener Stillstand (locnet_hold_info): Stroeme gehalten / insgesamt, laengste Luecke (Mitspieler, Stille,
      * Restzeit), Ende mit Fortsetzung (back_id != 0, einmalig) */
     int hold_active, hold_tracked;

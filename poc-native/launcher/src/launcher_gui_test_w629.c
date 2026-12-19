@@ -8,7 +8,7 @@
  *  5 Ersteinrichtung: Frage "Original-Controller einrichten?" (Regel, Kette nach der Netzwerkstatistik, Nicht jetzt
  *    gemerkt, Anleitung -> Seite Steuerung)
  *  6 50-Hz-Tempo ausgeblendet (beide Spiele), Wert immer 30; Ton-Regler in einer Reihe
- *  8 Netzwerk-Karte: Reiter Network | Rollback | Lockstep | Lobby & chat, Optionen je Modus, Kopf ohne Ueberlappung
+ *  8 Netzwerk-Karte: Unterseiten Network (Lockstep, Online & Lobby) | Lobby & chat, Kopf ohne Ueberlappung (W887 ohne Rollback)
  * (2 Solo test unter Tools: Fall 65d; 7 Music: Fall 74n; 9 Testpartner: loctp; 10 ESC: render_selftest OVLLOCK) */
 #include "launcher_gui_int.h"
 
@@ -86,8 +86,8 @@ static int w629_overlap_audit(char *why, size_t cap, const char *where)
  * Multiplayer-Unterseiten: Inhalt <= Karte */
 static int w629_audit_game(int game, char *why, size_t cap, const char *tag)
 {
-    static const int kP[] = { P_PLAY, P_DISPLAY, P_GFX, P_PACKS, P_IFACE, P_CTRL, P_AUDIO, P_MUSIC, P_LNET, P_TOOLS, P_EXTRAS,
-                              P_ADV, P_LSET, P_ALPHA }; /* W632: + Test tools (LoC ohne Teststart); W666: + Extras (nur SB) */
+    static const int kP[] = { P_PLAY, P_DISPLAY, P_GFX, P_PACKS, P_IFACE, P_CTRL, P_AUDIO, P_MUSIC, P_PHOTOS, P_LNET, P_TOOLS,
+                              P_EXTRAS, P_ADV, P_LSET, P_ALPHA }; /* W632: + Test tools (LoC ohne Teststart); W666: + Extras (nur SB); W929: + Photos */
     int p, total = 0;
     loctab_set_game(game);
     for (p = 0; p < (int)(sizeof kP / sizeof kP[0]) && !why[0]; p++) {
@@ -184,8 +184,8 @@ __declspec(noinline) void w629_gui_selftest(int *pass, int *fail)
 
     /* --- 3: Auswahllisten einheitlich hoch (alle Seiten, beide Spiele, alle Reiter/Unterpunkte) --- */
     if (!why[0]) {
-        static const int kPages[] = { P_DISPLAY, P_GFX, P_PACKS, P_CTRL, P_AUDIO, P_MUSIC, P_IFACE, P_EXTRAS, P_ADV, P_LNET,
-                                      P_LSET }; /* W666: + Extras (nur SB) */
+        static const int kPages[] = { P_DISPLAY, P_GFX, P_PACKS, P_CTRL, P_AUDIO, P_MUSIC, P_PHOTOS, P_IFACE, P_EXTRAS, P_ADV,
+                                      P_LNET, P_LSET }; /* W666: + Extras (nur SB); W929: + Photos */
         int g, p, ref = -1, total = 0;
         for (g = 0; g < 2 && !why[0]; g++) {
             loctab_set_game(g ? LGAME_LOC : LGAME_SB);
@@ -386,17 +386,16 @@ __declspec(noinline) void w629_gui_selftest(int *pass, int *fail)
     /* --- 8: Netzwerk-Karte nach Modus --- */
     if (!why[0]) {
         static const struct { int tab, id; } kOn[] = {
-            { 0, ID_LNET_RB }, { 0, ID_LNET_NETREP }, { 0, ID_LNET_HOSTMIG }, { 0, ID_LNET_MENUOV },
-            { 3, ID_LNET_OWN }, { 3, ID_LOC_SMOOTH }, { 3, ID_LNET_LOWD },
+            { 0, ID_LNET_NETREP }, { 0, ID_LNET_HOSTMIG }, { 0, ID_LNET_MENUOV },
             { 2, ID_LNET_LSCU }, { 2, ID_LNET_LSCALM }, { 2, ID_LNET_LSHOLD }, { 2, ID_LNET_LSIL },
             { 1, ID_LNET_MODE }, { 1, ID_LNET_CHAT },
         };
         /* W629 (Nutzer 30.11. "situativer 4. Reiter furchtbar"): Unterseiten der Leiste statt Reiter. Spalte .tab hier =
-         * Unterseite (MPS_*): Match (Verbindung, Konto, eigene Lobbys), Network (Netzmodus, Rollback, Lockstep),
+         * Unterseite (MPS_*): Match (Verbindung, Konto, eigene Lobbys), Network (Lockstep, Online & Lobby; W887 ohne Rollback),
          * Lobby & chat (Chat, Chat privacy fest). Reiter nie sichtbar. */
         static const struct { int sub, id; } kSub[] = {
             { MPS_MATCH, ID_LNET_KIND }, { MPS_MATCH, ID_LNET_MODE }, { MPS_MATCH, ID_LNET_CLIP },
-            { MPS_NET, ID_LNET_RB }, { MPS_NET, ID_LNET_OWN }, { MPS_NET, ID_LOC_SMOOTH }, { MPS_NET, ID_LNET_LSCU },
+            { MPS_NET, ID_LNET_LSCU },
             { MPS_NET, ID_LNET_LSIL }, { MPS_NET, ID_LNET_NETREP },
             { MPS_LOBBY, ID_LNET_CHAT }, { MPS_LOBBY, ID_LNET_MENUBG }, { MPS_LOBBY, ID_LNET_PRIV },
         };
@@ -408,8 +407,7 @@ __declspec(noinline) void w629_gui_selftest(int *pass, int *fail)
             on_command(sub == MPS_NET ? ID_NAVSUB_NET : sub == MPS_LOBBY ? ID_NAVSUB_LOBBY : ID_NAVSUB_MATCH, BN_CLICKED);
             pump();
             if (g_page != P_LNET || mp_sub_cur() != sub || !IsWindowVisible(ctl(ID_LNET_RESET)) ||
-                IsWindowVisible(ctl(ID_LNET_TAB0)) || IsWindowVisible(ctl(ID_LNET_TAB1)) || IsWindowVisible(ctl(ID_LNET_TAB2)) ||
-                IsWindowVisible(ctl(ID_LNET_TAB3)))
+                IsWindowVisible(ctl(ID_LNET_TAB0)) || IsWindowVisible(ctl(ID_LNET_TAB1)) || IsWindowVisible(ctl(ID_LNET_TAB2)))
                 _snprintf_s(why, sizeof why, _TRUNCATE, "W629 8 Unterseite %d: Seite/Reiter/Standard-Knopf", sub);
             for (k = 0; k < (int)(sizeof kSub / sizeof kSub[0]) && !why[0]; k++) {
                 if ((IsWindowVisible(ctl(kSub[k].id)) != FALSE) != (kSub[k].sub == sub))
@@ -430,27 +428,14 @@ __declspec(noinline) void w629_gui_selftest(int *pass, int *fail)
                             ra.bottom, rw.bottom);
             mp_nav_sub(MPS_MATCH);
         }
-        if (!why[0]) { /* Netzmodus: erster Eintrag Auto (Standard) */
-            wchar_t w0[80] = L"";
-            char e0[160];
-            SendMessageW(ctl(ID_LNET_RB), CB_GETLBTEXT, 0, (LPARAM)w0);
-            w_to_u8(w0, e0, sizeof e0);
-            if (strcmp(e0, LT("gui.lnet_nm_auto")) != 0)
-                _snprintf_s(why, sizeof why, _TRUNCATE, "W629 8: erster Netzmodus '%s'", e0);
-        }
+        if (!why[0] && (ctl(2778) || ctl(2793) || ctl(2794) || ctl(2795) || ctl(2826))) /* W887: Rollback-Elemente weg */
+            strcpy_s(why, sizeof why, "W629 8: Rollback-Elemente (Netzmodus, Reiter Rollback) noch da");
         if (!why[0]) { /* Abschnittshinweise EN/DE einzeilig */
             int li;
             for (li = 0; li < 2 && !why[0]; li++) {
                 sb_lang_set(li ? "de" : "en");
-                RECT rr;
-                int rk, rbad = 0;
-                for (rk = 0; rk < 3; rk++) { /* W658: Regelfelder der Karte Netzmodus */
-                    lnet_rule_rect(rk, &rr);
-                    rbad |= !ui_text_fits(F_TINY, LT(lnet_rule_key(rk)), rr.left + 6, rr.top, rr.right - rr.left - 12, 22, 1);
-                }
-                if (rbad || /* W658: Kopfzeilen der Karten Lockstep/Rollback (Spaltenbreite) */
-                    !ui_text_fits(F_TINY, LT("gui.lnet_ls_when"), CX0 + 18, 0, COLW - 36, 18, 1) ||
-                    !ui_text_fits(F_TINY, LT("gui.lnet_rb_when"), COL2 + 18, 0, COLW - 36, 18, 1) ||
+                if (/* W658/W887: Kopfzeile der Karte Lockstep (volle Breite) */
+                    !ui_text_fits(F_TINY, LT("gui.lnet_ls_when_all"), CX0 + 18, 0, CW - 36, 18, 1) ||
                     !ui_text_fits(F_TINY, LT("gui.lnet_intro"), CX0 + 18, 0, CW - 36 - 180 - 12, 28, 1))
                     _snprintf_s(why, sizeof why, _TRUNCATE, "W629 8 %s: Abschnittshinweise zu lang", li ? "de" : "en");
             }

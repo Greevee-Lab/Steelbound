@@ -122,17 +122,17 @@ static void w666_nav(char *why, size_t cap)
     loctab_set_game(LGAME_SB);
     show_page(P_EXTRAS);
     pump();
-    if (g_page != P_EXTRAS || !IsWindowVisible(ctl(ID_NAV0 + P_EXTRAS)) || nav_order_n() != 10 ||
-        nav_next(P_MUSIC, 1) != P_EXTRAS || nav_next(P_EXTRAS, 1) != P_ADV || nav_next(P_ADV, -1) != P_EXTRAS ||
-        nav_next(P_EXTRAS, -1) != P_MUSIC) {
+    if (g_page != P_EXTRAS || !IsWindowVisible(ctl(ID_NAV0 + P_EXTRAS)) || nav_order_n() != 12 || /* W894: + Mods; W929: + Photos */
+        nav_next(P_PHOTOS, 1) != P_EXTRAS || nav_next(P_EXTRAS, 1) != P_ADV || nav_next(P_ADV, -1) != P_EXTRAS ||
+        nav_next(P_EXTRAS, -1) != P_PHOTOS) {
         _snprintf_s(why, cap, _TRUNCATE, "W666 1 SB: Seite %d, Leiste %d, Punkte %d, Strg+Tab %d/%d", g_page,
-                    IsWindowVisible(ctl(ID_NAV0 + P_EXTRAS)), nav_order_n(), nav_next(P_MUSIC, 1), nav_next(P_EXTRAS, 1));
+                    IsWindowVisible(ctl(ID_NAV0 + P_EXTRAS)), nav_order_n(), nav_next(P_PHOTOS, 1), nav_next(P_EXTRAS, 1));
         return;
     }
-    { /* Leiste ohne Luecke: Extras direkt ueber Advanced, Advanced endet im Fenster */
-        const uictl_t *e = ui_find(ID_NAV0 + P_EXTRAS), *m = ui_find(ID_NAV0 + P_MUSIC), *a = ui_find(ID_NAV0 + P_ADV);
+    { /* Leiste ohne Luecke: Extras direkt ueber Advanced, Advanced endet im Fenster (W929: Photos vor Extras) */
+        const uictl_t *e = ui_find(ID_NAV0 + P_EXTRAS), *m = ui_find(ID_NAV0 + P_PHOTOS), *a = ui_find(ID_NAV0 + P_ADV);
         if (!e || !m || !a || e->y - m->y != NAV_PITCH || a->y - e->y != NAV_PITCH || a->y + a->h_ > WIN_H - 6) {
-            strcpy_s(why, cap, "W666 1 SB: Leiste Music/Extras/Advanced nicht lueckenlos");
+            strcpy_s(why, cap, "W666 1 SB: Leiste Photos/Extras/Advanced nicht lueckenlos");
             return;
         }
     }

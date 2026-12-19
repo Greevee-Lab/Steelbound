@@ -931,7 +931,7 @@ static void imap_stick_rate_step(imap_state_t *st, const imap_profile_t *prof,
  * Pad-Analog; groesste Auslenkung gewinnt (Gleichstand: digital > Maus
  * > Pad). raw_dig unterdrueckt die Maus auch bei verfehlter SHIFT-
  * Bedingung (keyboard_default: Pfeile + Shift lassen Aiming unberuehrt).
- * W132 (pad_axis_arb=1): Hat die Achse Pad-Quellen, ist ein Pad da und
+ * W132: Hat die Achse Pad-Quellen, ist ein Pad da und
  * liefert die Maus, entscheiden Pad gegen Maus per "zuletzt aktives
  * Geraet gewinnt" (imap_arb_pad1); Digitalachsen bleiben wie bisher. */
 static int imap_axis_centered(imap_axis_t ax, const imap_axis_map_t *m,
@@ -1008,7 +1008,7 @@ static int imap_axis_centered(imap_axis_t ax, const imap_axis_map_t *m,
             }
         }
     }
-    if (snap->pad_axis_arb && pbound && plive && mcon) {
+    if (pbound && plive && mcon) {
         /* W132: Pad gegen Maus per Arbitrierung statt Max-Abs. */
         int slot, w, wism = 0, wb, bb;
         if (ax == IMAP_AX_AIM_X) slot = 0;
@@ -1032,8 +1032,8 @@ static int imap_axis_centered(imap_axis_t ax, const imap_axis_map_t *m,
             mvalid = 0;
         }
     } else if (po != 0) {
-        /* Alte Max-Abs-Regel (pad_axis_arb=0, kein Pad, keine Pad-Quelle
-         * oder keine Maus auf der Achse): po ist das strikte Maximum
+        /* Max-Abs-Regel (kein Pad, keine Pad-Quelle oder keine Maus
+         * auf der Achse): po ist das strikte Maximum
          * beider Pad-Quellen (erste gewinnt Gleichstand) wie bisher. */
         int ao = po < 0 ? -po : po;
         if (!have || ao > (best < 0 ? -best : best)) {
@@ -1275,7 +1275,7 @@ void imap_profile_apply(imap_block_t *blk, imap_state_t *st,
                         const imap_profile_t *prof, const imap_snap_t *snap)
 {
     int bi, lb, rb, mb, x1, x2, o;
-    int p4_full, p5_full, p4_edge, p5_edge, i;
+    int p4_full, p5_full, i;
     imap_snap_t loc;
 
     loc = *snap;
@@ -1299,33 +1299,11 @@ void imap_profile_apply(imap_block_t *blk, imap_state_t *st,
     for (bi = 0; bi < 39; bi++) {
         if (snap->key(256 + bi, snap->ctx)) imap_btn(blk, bi);
     }
-    /* Luke/Zuendung: Taster (Moment) oder Rastschalter (Flanke). Die Flanke
-     * sieht nur echte Bindungen (keine 256+bi-Virtuals). */
+    /* Luke/Zuendung: Taster wie am echten Controller. */
     p4_full = imap_bind_active(&prof->btn[4], snap);
     p5_full = imap_bind_active(&prof->btn[5], snap);
-    p4_edge = p5_edge = 0;
-    for (i = 0; i < prof->btn[4].n; i++) {
-        if (imap_chord_active(&prof->btn[4].alt[i], snap, 0, 1)) {
-            p4_edge = 1;
-            break;
-        }
-    }
-    for (i = 0; i < prof->btn[5].n; i++) {
-        if (imap_chord_active(&prof->btn[5].alt[i], snap, 0, 1)) {
-            p5_edge = 1;
-            break;
-        }
-    }
-    if (snap->sbc_momentary) {
-        if (p5_full) blk->buttons[0] |= (1u << 5);
-        if (p4_full) blk->buttons[0] |= (1u << 4);
-    } else {
-        if (p5_edge && !st->prev_ign) st->toggle ^= (1u << 5);
-        if (p4_edge && !st->prev_hatch) st->toggle ^= (1u << 4);
-        blk->buttons[0] |= st->toggle;
-    }
-    st->prev_ign = p5_edge;
-    st->prev_hatch = p4_edge;
+    if (p5_full) blk->buttons[0] |= (1u << 5);
+    if (p4_full) blk->buttons[0] |= (1u << 4);
 
     /* Maus-Akku. Maustasten kommen AUSSCHLIESSLICH aus MOUSE:LEFT/RIGHT/MIDDLE-Bindungen
      * (frei belegbar; die Profile binden sie auf bi0/bi1/bi2). lb/rb/mb hier ignorieren. */
@@ -2760,9 +2738,17 @@ int imap_profile_parse(const char *text, const char *name, imap_profile_t *out)
         int li;
         for (li = 0; li < IMAP_LRP_N; li++) {
             int dp = 0, ds = 0;
+            char buf[96], *alt, *ctx = NULL;
             if (out->lrp_set[li]) continue;
             out->lrp[li].n = 0;
-            (void)imap_bind_add(&out->lrp[li], kLrpDefaults[li], &dp, &ds);
+            /* W882: Standard mit mehreren Alternativen ("KEY:F7, PAD:R3") wie eine Profilzeile zerlegen; die Geraete-
+             * Kennungen (has_pad/has_sbc) bleiben wie bisher unberuehrt (dp/ds), Standard-Pad-Tasten wirken nur, wenn
+             * das Profil ein Pad nutzt. */
+            strncpy_s(buf, sizeof buf, kLrpDefaults[li], _TRUNCATE);
+            for (alt = strtok_s(buf, ",", &ctx); alt; alt = strtok_s(NULL, ",", &ctx)) {
+                imap_trim(alt);
+                if (alt[0]) (void)imap_bind_add(&out->lrp[li], alt, &dp, &ds);
+            }
         }
     }
     out->joy_used = imap_profile_joy_used(out);

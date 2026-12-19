@@ -18,7 +18,7 @@ extern "C" {
 
 /* Entwurfsraster (logische 96-dpi-Einheiten, wie launcher_gui.c) */
 #define LLAY_DW 960
-#define LLAY_DH 696 /* W401: Kopf +16 (Inhalt gleich hoch); W665: +40 (Seitenleiste nie gequetscht) */
+#define LLAY_DH 784 /* W929: +44 (Hauptpunkt Photos); W401: Kopf +16 (Inhalt gleich hoch); W665: +40 (Seitenleiste nie gequetscht); W894: +44 (Hauptpunkt Mods) */
 #define LLAY_TITLE 72 /* W397: Kopf 48 -> 56; W401: 56 -> 72 (Inhalt ab 88) */
 #define LLAY_NAV 208
 #define LLAY_BOT 64

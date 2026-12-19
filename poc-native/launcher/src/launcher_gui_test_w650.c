@@ -123,7 +123,7 @@ static int w650_tr(void *tctx, const char *url, int head, lgb_resp_t *r, lgb_sin
 
 /* ---------------- Fixtures ---------------- */
 #define W650_SEARCH_SB "https://gamebanana.com/apiv11/Util/Search/Results?_sModelName=Game&_sSearchString=Steel%20Battalion"
-#define W650_LIST "https://gamebanana.com/apiv11/Mod/Index?_nPage=1&_nPerpage=10&_aFilters%5BGeneric_Game%5D=44001" \
+#define W650_LIST "https://gamebanana.com/apiv11/Mod/Index?_nPage=1&_nPerpage=50&_aFilters%5BGeneric_Game%5D=44001" \
                   "&_sSort=Generic_LatestModified"
 #define W650_THUMB "https://images.gamebanana.com/img/ss/mods/220-90_w650a.png"
 
@@ -338,13 +338,13 @@ __declspec(noinline) void w650_gui_selftest(int *pass, int *fail)
     w650_packs_dir(1);
 
     /* 1: Installed fragt nie etwas ab */
-    g_pk_tab = 0;
+    g_mod_tab = 0;
     r0 = g_lgb_requests;
     show_page(P_PACKS);
     show_page(P_GFX);
     show_page(P_PACKS);
     if (g_lgb_requests != r0) WHYF("1: Seite Packs (Installed) stellte %ld Netzanfrage(n)", (long)(g_lgb_requests - r0));
-    if (!w650_vis(ID_NAVSUB_PK0) || !w650_vis(ID_NAVSUB_PK0 + 1)) WHYF("1: %s", "Unterpunkte unsichtbar");
+    if (w650_vis(ID_NAVSUB_MOD0) || !w650_vis(ID_PK_MODMGR)) WHYF("1: %s", "Packs: Unterpunkte sichtbar bzw. Mod manager... fehlt"); /* W894 */
     if (w650_vis(ID_GB_LIST) || w650_vis(ID_GB_REFRESH) || !w650_vis(ID_PK_ADD)) WHYF("1: %s", "falsche Elemente auf Installed");
     if (g_ui_n > UI_MAX - 24) WHYF("1: Steuerelement-Register fast voll (%d von %d, Dialoge brauchen Platz)", g_ui_n, UI_MAX);
 
@@ -352,14 +352,14 @@ __declspec(noinline) void w650_gui_selftest(int *pass, int *fail)
     if (!why[0]) {
         w650_route(W650_SEARCH_SB, 200, kW650SearchNone, NULL);
         r0 = g_lgb_requests;
-        pk_tab_open(1);
+        mod_tab_open(0); /* W894: Mods > Browse */
         gbc_test_state(&gs, &nl, &sel, &nf, &inst);
         if (gs != LGB_GS_NONE || g_lgb_requests - r0 != 1) WHYF("2: Zustand %d, %ld Anfragen", gs, (long)(g_lgb_requests - r0));
         if (!w650_vis(ID_GB_HOWTO) || w650_vis(ID_GB_LIST) || w650_vis(ID_PK_ADD) || w650_vis(ID_PK_USEHD))
             WHYF("2: %s", "Sichtbarkeit (Hinweis/Liste/Installed-Elemente)");
         gbc_test_reset();
         r0 = g_lgb_requests;
-        pk_tab_open(1);
+        mod_tab_open(0);
         gbc_test_state(&gs, &nl, &sel, &nf, &inst);
         if (gs != LGB_GS_NONE || g_lgb_requests != r0) WHYF("2: zweites Oeffnen %ld Anfragen (Cache)", (long)(g_lgb_requests - r0));
         gbhelp_open(); /* Hilfe schreiben (Test: nicht oeffnen) */
@@ -377,7 +377,7 @@ __declspec(noinline) void w650_gui_selftest(int *pass, int *fail)
         w650_route(W650_SEARCH_SB, 200, kW650SearchOne, NULL);
         gbc_test_reset();
         g_rt_img = 0;
-        pk_tab_open(1);
+        mod_tab_open(0);
         gbc_test_state(&gs, &nl, &sel, &nf, &inst);
         if (gs != LGB_GS_FOUND || nl != 3) WHYF("3: Zustand %d, %d Eintraege", gs, nl);
         if (g_rt_img != 1) WHYF("3: %d Bildabrufe statt 1", g_rt_img);
@@ -410,7 +410,7 @@ __declspec(noinline) void w650_gui_selftest(int *pass, int *fail)
                 WHYF("5: Datei %s, aktiv %d (Platz/Aus muessen bleiben)", packs_file_at(0), g_pk_ord[0].enabled);
             if (!packs_gb_origin(0, &o) || o.mod_id != 9101 || o.file_id != 8101 || strcmp(o.pack_version, "1.1.0") != 0)
                 WHYF("5: Herkunft mod=%d file=%d", o.mod_id, o.file_id);
-            if (g_pk_tab != 0) WHYF("5: %s", "kein Sprung nach Installed");
+            if (g_page != P_PACKS) WHYF("5: %s", "kein Sprung nach Installed");
             if (packs_gb_mod(0) != 9101) WHYF("5: %s", "Herkunftszeichen fehlt");
         }
     }
@@ -418,7 +418,7 @@ __declspec(noinline) void w650_gui_selftest(int *pass, int *fail)
     /* 6: gleiche Version -> bereits installiert; aeltere Datei -> Rueckfrage (Nein) */
     if (!why[0]) {
         int n0 = g_pk_n;
-        pk_tab_open(1);
+        mod_tab_open(0);
         gbc_test_select(0);
         on_command(ID_GB_INSTALL, BN_CLICKED);
         if (g_pk_n != n0 || !strstr(g_status, "1.1.0")) WHYF("6: gleich: n=%d Status '%.80s'", g_pk_n, g_status);
@@ -446,7 +446,7 @@ __declspec(noinline) void w650_gui_selftest(int *pass, int *fail)
     if (!why[0]) {
         w650_profile_9101(1);
         lgb_cache_clear();
-        on_command(ID_GB_UPDCHK, BN_CLICKED);
+        on_command(ID_ML_UPDCHK, BN_CLICKED);
         if (!gbc_test_update_known(9101)) WHYF("8: %s", "Update nicht erkannt");
         if (!gbc_update_for_mod(packs_gb_mod(0))) WHYF("8: %s", "Zeichen in Installed");
     }
@@ -454,7 +454,7 @@ __declspec(noinline) void w650_gui_selftest(int *pass, int *fail)
     /* 9: Entfernen nimmt die Herkunftsdatei mit */
     if (!why[0]) {
         char org[1500];
-        pk_tab_open(0);
+        show_page(P_PACKS); /* W894: Packs (Installed) */
         packs_full_path(0, p, sizeof p);
         lgb_origin_path(p, org, sizeof org);
         g_pk_sel = 0;
@@ -470,7 +470,7 @@ __declspec(noinline) void w650_gui_selftest(int *pass, int *fail)
     g_gbc_sync = 0;
     gbc_test_reset();
     w650_routes_clear();
-    g_pk_tab = 0;
+    g_mod_tab = 0;
     if (had_env) {
         gt_setenv("SB_PACKS_DIR", senv);
     } else {
@@ -504,10 +504,10 @@ void w650_shot_state(const char *st)
     w650_packs_dir(1);
     if (strcmp(st, "gb_nopage") == 0) {
         w650_route(W650_SEARCH_SB, 200, kW650SearchNone, NULL);
-        pk_tab_open(1);
+        mod_tab_open(0);
         return;
     }
-    pk_tab_open(1);
+    mod_tab_open(0);
     if (strcmp(st, "gb_list") == 0) {
         return;
     }
@@ -521,14 +521,14 @@ void w650_shot_state(const char *st)
         on_command(ID_GB_INSTALL, BN_CLICKED); /* Ersetzen (manuelles 1.0.0) -> Ja, springt nach Installed */
         w650_profile_9101(1);
         lgb_cache_clear();
-        on_command(ID_GB_UPDCHK, BN_CLICKED);
+        on_command(ID_ML_UPDCHK, BN_CLICKED);
         if (strcmp(st, "gb_inst") == 0) {
-            pk_tab_open(0);
+            show_page(P_PACKS);
             g_pk_sel = 0;
             ListBox_SetCurSel(ctl(ID_PK_LIST), 0);
             packs_refresh(0);
         } else {
-            pk_tab_open(1);
+            mod_tab_open(0);
             gbc_test_select(0);
         }
         redraw_all();

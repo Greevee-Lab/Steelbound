@@ -98,14 +98,14 @@ __declspec(noinline) void w757_gui_selftest(int *pass, int *fail)
     sbct_write(cp, &r);
     w757_put(dir, SBCT_QFILE, W757_Q1);
     w757_put(dir, SBCT_MARK, "1\n");
-    lnrq_test_running(1);
+    g_lnrq_test_running = 1;
     memset(&f, 0, sizeof f);
     n = lnrq_flush(dir, "0.9.1", 0, w757_send, &f, &o);
     if (n != 0 || !o.busy || f.calls || !w757_has(dir, SBCT_FILE) || !w757_has(dir, SBCT_QFILE) || !w757_has(dir, SBCT_MARK) ||
         w757_has(dir, SBCT_SFILE))
         strcpy_s(why, sizeof why, "1: Client laeuft - Dateien angefasst bzw. gesendet");
     /* 2. Uebernahme: q (2 eigene + 1 fremde Zeile) + Datensatz + Marke -> 3 Zeilen in der Ablage, Quellen weg */
-    lnrq_test_running(0);
+    g_lnrq_test_running = 0;
     w757_put(dir, SBCT_QFILE, W757_Q1 "{\"t\":\"lobby_create\",\"name\":\"Seeker\"}\n" W757_Q2);
     if (!why[0]) {
         n = lnrq_collect(dir, "0.9.1", 0, &o);
@@ -154,8 +154,18 @@ __declspec(noinline) void w757_gui_selftest(int *pass, int *fail)
         n = lnrq_collect(dir, "0.9.1", 1, &o);
         w757_lines(dir, SBCT_SFILE, first, sizeof first);
         if (n != 1 || strcmp(first, "{\"t\":\"net_report\",\"r\":{\"v\":1,\"kind\":\"crash\",\"ver\":\"0.9.1\",\"ed\":\"community\","
-                                    "\"gpu\":0}}\n") != 0 || w757_has(dir, SBCT_MARK))
+                                    "\"gpu\":0,\"nd\":\"mark\"}}\n") != 0 || w757_has(dir, SBCT_MARK)) /* W858: Grund nd */
             _snprintf_s(why, sizeof why, _TRUNCATE, "5: nur Laufmarke (%.80s)", first);
+    }
+    /* W858: kaputter Datensatz ohne Laufmarke -> crash mit nd=bad (vorher still verworfen), Datei weg */
+    if (!why[0]) {
+        w757_clean(dir);
+        w757_put(dir, SBCT_FILE, "");
+        n = lnrq_collect(dir, "0.9.1", 0, &o);
+        w757_lines(dir, SBCT_SFILE, first, sizeof first);
+        if (n != 1 || !strstr(first, "\"nd\":\"bad\"") || strstr(first, "\"cls\"") || w757_has(dir, SBCT_FILE))
+            _snprintf_s(why, sizeof why, _TRUNCATE, "W858: Datensatz unlesbar (%.80s)", first);
+        w757_clean(dir);
     }
     if (!why[0]) {
         w757_put(dir, SBCT_QFILE, W757_Q1);
@@ -166,7 +176,7 @@ __declspec(noinline) void w757_gui_selftest(int *pass, int *fail)
             w757_has(dir, SBCT_MARK))
             strcpy_s(why, sizeof why, "5: Zustimmung aus - nicht alles geloescht");
     }
-    lnrq_test_running(-1);
+    g_lnrq_test_running = -1;
     /* 6. Ausloeser nur mit Zustimmung + steelnet (nie Netz im Selbsttest) */
     if (!why[0]) {
         g_nrq_fl_dry = 1;

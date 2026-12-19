@@ -16,9 +16,6 @@ void sb_view_zclip(float m[4][4], float zadd[4]);
  * ohne Lobby). SB: immer 1. why (optional) = Sprachschluessel des Hinweises fuer gesperrte Zeilen. */
 int sb_view_allowed(const char **why);
 
-/* Wirksame Sichtweite in Prozent (nach Klemmung je Spiel und Lobby-Regel) - fuer ESC-Anzeige und Logs. */
-int sb_view_effective_pct(void);
-
 /* Maximum je Spiel (SBV_MAX_SB / SBV_MAX_LOC). */
 int sb_view_max_pct(void);
 
@@ -30,6 +27,10 @@ int sb_viewmap_available(void);
 void sb_viewmap_want(int on);
 void sb_viewmap_session(unsigned surf);
 void sb_viewmap_im(float *verts, unsigned n, unsigned slots);
+/* W882 REPLAY-KAMERA: Sicht-Zellenkarte aus der freien Kamera (Ort x/z, Gier rad, halber waagerechter Sichtwinkel rad);
+ * on = 0 -> wieder wie das Spiel. xform: Faecher-Ecken drehen/aufweiten (render_im.c, vor CPU- und GPU-Raster). */
+void sb_viewmap_freecam(int on, double x, double z, double yaw, double half_hfov);
+void sb_viewmap_freecam_xform(float *verts, unsigned n, unsigned slots);
 /* Versatz der laufenden Karten-Sitzung (0/0 sonst) - CPU-Raster (render_rtt.c) verschiebt exakt in Festkomma. */
 void sb_viewmap_cur_shift(int *dx, int *dy);
 

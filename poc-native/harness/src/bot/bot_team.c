@@ -17,7 +17,7 @@
  *  - Schutz: Gegner, der einen angeschlagenen Verbuendeten (LP-Viertel <= 1/4 .. 2/4) in der Naehe bedraengt.
  *  - Zusammenhalt beim Vorruecken (ohne Ziel): wer der Gruppe weit voraus ist und dem der Naechste folgt, nimmt Tempo heraus -
  *    die Gruppe trifft geschlossen ein (sonst Gefecht einzeln gegen mehrere).
- *  - Ziele: fremde Basis im Vorbeifahren nur, wenn kein Verbuendeter naeher dran ist; CTC: Begleiter am Traeger, zwei holen.
+ *  - Ziele: fremde Basis im Vorbeifahren nur, wenn kein Verbuendeter naeher dran ist (CTC-Rollen: bot_ctc.c, W890).
  */
 #include "bot_internal.h"
 
@@ -111,7 +111,7 @@ void bot_team_update(bot_ctx *c)
         }
         sc *= 1.0 + 0.8 * (1.0 - hp_q(c, i));                       /* beschaedigt: schneller aus dem Spiel */
         if ((w->valid & BOT_W_VT_FIRING) && e->firing) sc *= 1.15;   /* schiesst gerade */
-        if (e->carrying) sc *= 1.5;                                  /* traegt den Container */
+        if (s->side >= 0 && e->carrying == s->side + 1) sc *= 1.5;   /* traegt unseren Container (W890: vorher nie gesetzt) */
         sc *= 1.0 + 0.25 * t->engaged[i];                            /* schon gebunden: dranbleiben */
         if (i == s->team_focus) sc *= 1.25;                          /* Hysterese */
         if (sc > best + 1e-9) { best = sc; t->focus = i; }

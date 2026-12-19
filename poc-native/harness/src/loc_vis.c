@@ -249,11 +249,6 @@ __declspec(naked) void loc_vis_guard3(void)
     }
 }
 
-uint32_t loc_vis_outside_count(int site)
-{
-    return site >= 0 && site < LOC_VIS_NSITES ? (uint32_t)s_out[site] : 0u;
-}
-
 void loc_vis_init(void)
 {
     InterlockedExchange(&s_on, g_cfg.loc_vis_guard ? 1 : 0);

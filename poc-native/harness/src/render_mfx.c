@@ -52,7 +52,6 @@ void rq_dump_srv(ID3D11ShaderResourceView *srv, unsigned xptr); /* render_combin
 
 int g_mfx_kind;    /* aktueller Draw: MFX_NONE/WASH/LINES */
 int g_mfx_nonorm;  /* 1 = UV-Pixel-Normierung für diesen Draw aus */
-extern int g_rtt_selfcopy; /* render_rtt.c */
 static unsigned g_mfx_n[3], g_mfx_skip[3];
 /* DIAG(W105) mfx_shots: zustandsgesteuerte Screenshots (Wash-/Zeilen-Bilder);
  * mit mfx_ab A/B-Paar: Bild p+1 alter Pfad, p+2 neu. */
@@ -276,7 +275,6 @@ int mfx_apply(float (*buf)[16][4], unsigned *n, unsigned *prim, unsigned nmax)
         nn = nl * 6u;
         *n = nn;
         *prim = 5u; /* TRIANGLELIST */
-        g_rtt_selfcopy = 1;
         return 1;
     }
 }
@@ -289,7 +287,6 @@ int mfx_ab_phase(void)
 
 void mfx_end(void)
 {
-    g_rtt_selfcopy = 0;
     g_mfx_kind = MFX_NONE;
     g_mfx_nonorm = 0;
 }

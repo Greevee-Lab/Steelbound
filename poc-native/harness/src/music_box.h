@@ -49,7 +49,6 @@ void music_box_loc_fill(void);
 struct md_dec *music_box_loc_open(uint32_t st_id, uint32_t song_id, char *err, int cap);
 /* LoC: Liedname (UTF-8) fuer GetCurrentSongInfo; 0 = ok. */
 int music_box_song_name(uint32_t st_id, uint32_t song_id, char *out, size_t cap);
-void music_box_stats(char *buf, int cap);
 #endif
 
 #ifdef __cplusplus

@@ -11,7 +11,6 @@
 #ifndef MB_SELFTEST
 #include "hcfg.h"
 #include "hlog.h"
-#include "loc_rollback.h" /* LOC_RB_PREWRITE */
 #include "sb_profile.h"   /* g_sba_loc, SBA() */
 #include "sb_userdata.h"
 #endif
@@ -686,15 +685,12 @@ void music_box_loc_fill(void)
                 e[8] = 0;
                 e[9] = 0xFF;
                 memcpy(e + 10, &gs, 2);
-                LOC_RB_PREWRITE(0x57B538u + 12u * (unsigned)n, 12);
                 memcpy((void *)(uintptr_t)(0x57B538u + 12u * (unsigned)n), e, 12);
                 n++;
             }
         }
         if (n > 0) {
-            LOC_RB_PREWRITE(0x57B524u, 4);
             *(volatile uint32_t *)(uintptr_t)0x57B524u = (uint32_t)n;
-            LOC_RB_PREWRITE(0x57B529u, 2);
             *(volatile uint8_t *)(uintptr_t)0x57B52Au = 0;
             *(volatile uint8_t *)(uintptr_t)0x57B529u = 1;
             InterlockedIncrement(&s_mb.fills);
@@ -757,12 +753,4 @@ int music_box_song_name(uint32_t st_id, uint32_t song_id, char *out, size_t cap)
     return 0;
 }
 
-void music_box_stats(char *buf, int cap)
-{
-    _snprintf_s(buf, (size_t)cap, _TRUNCATE,
-                "BOOMBOX: an=%d spiel=%s umgelenkt=%ld umgewandelt=%ld zwischengespeichert=%ld fehler=%ld st.db=%ld "
-                "loc-lieder=%ld loc-fehler=%ld vorbelegt=%ld",
-                s_mb.on, s_mb.loc ? "LoC" : "SB", s_mb.redirects, s_mb.conv, s_mb.conv_cached, s_mb.conv_fail,
-                s_mb.stdb_ok, s_mb.loc_opens, s_mb.loc_fail, s_mb.fills);
-}
 #endif /* !MB_SELFTEST */

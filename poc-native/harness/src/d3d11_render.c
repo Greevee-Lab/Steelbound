@@ -112,10 +112,12 @@ static float g_last_game_aspect, g_last_out_aspect;
 #include "ctrl_light.h" /* W789 CTRL-LIGHT-OVERLAY */
 #include "sb_nethud.h" /* W788: Testbilder des F3-Panels (sb_nhud_shot_due) */
 #include "loc_replayctl.h" /* W457 */
+#include "sb_rcam.h"       /* W882 */
 #include "loc_lobbywidget.h" /* W460 LOC-LOBBY-WIDGET */
 #include "sb_gpudiag.h" /* W707: letzte GPU-Arbeit fuer den Geraeteverlust-Bericht */
 #include "sb_compat.h" /* W713 PROTON-DIAG: DXVK/wined3d, Treiber-Familie, Shader-Compiler */
 #include "sb_perfrep.h" /* W768 PERF-REPORT */
+#include "loc_slowpc.h" /* W859 SLOW-PC */
 #include "sb_mstone.h" /* W713 PROTON-DIAG: Meilensteine d3d11/shader/frame/menu */
 int g_vr_blit; /* W134 VR-PROTO: sb_render_blit zeigt ein Augenbild (ohne Nachbearbeitung des Monobilds) */
 
@@ -142,6 +144,7 @@ static LRESULT CALLBACK sb_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         HLOG_I("render: Fenster geschlossen -> Exit(0)");
         loc_net_bye(); /* W366: Mitspieler sehen den Abgang sofort */
         sb_perfrep_exit(w); /* W768: Leistungsbericht einreihen (nur mit Zustimmung, nie warten) */
+        loc_slowpc_exit(); /* W859: laufende Langsamer-PC-Episode in die Datei */
         sbc_wire_log_summary("Ende"); /* W305: nur sbc_usb=1 */
         hlog_close();
         ExitProcess(0);
@@ -425,9 +428,9 @@ void sb_iml_log(double secs)
                                  e->site, e->n, e->n1, e->n3, e->max, e->sum1 > 0.0 ? 100.0 * e->cpu1 / e->sum1 : 0.0, e->w1, e->w3, e->wmax);
         if (o >= sizeof sb - 1) { break; }
     }
-    HLOG_I("IMLOCK: %.1fs split=%d takt_wartet n=%u >0.5/1/2/3/5ms=%u/%u/%u/%u/%u (%.1f/min >1ms) max=%.2fms mittel=%.3fms "
+    HLOG_I("IMLOCK: %.1fs takt_wartet n=%u >0.5/1/2/3/5ms=%u/%u/%u/%u/%u (%.1f/min >1ms) max=%.2fms mittel=%.3fms "
            "halter n=%u >0.5/1/2/3/5ms=%u/%u/%u/%u/%u max=%.2fms stellen_voll=%u%s",
-           secs, g_cfg.im_lock_split, g_iml_w_n, g_iml_w_b[0], g_iml_w_b[1], g_iml_w_b[2], g_iml_w_b[3], g_iml_w_b[4],
+           secs, g_iml_w_n, g_iml_w_b[0], g_iml_w_b[1], g_iml_w_b[2], g_iml_w_b[3], g_iml_w_b[4],
            g_iml_w_b[1] * 60.0 / secs, g_iml_w_max, g_iml_w_n ? g_iml_w_sum / g_iml_w_n : 0.0,
            g_iml_hold_n, g_iml_hold_b[0], g_iml_hold_b[1], g_iml_hold_b[2], g_iml_hold_b[3], g_iml_hold_b[4], g_iml_hold_max,
            g_iml_nsite_over, sb);
@@ -585,7 +588,7 @@ __declspec(noinline) void sb_ctx_leave(void)
 static void sb_aspect_bars(void);
 static void side_bars_track(int had3d); /* W508 CHATBAR */
 
-/* A6 ui_thread: eigener Fenster-Thread. Er erzeugt das Fenster (Besitz)
+/* A6: eigener Fenster-Thread. Er erzeugt das Fenster (Besitz)
  * und pumpt es per GetMessage-Loop (D3D-Device/Swapchain bleiben auf
  * Loader-/Spiel-Threads nutzbar: nur CreateWindow braucht den Besitzer).
  * NICHT auf Xbox-Spiel-Threads verlegen (dort hing CreateWindowExA). */
@@ -660,6 +663,7 @@ static DWORD WINAPI sb_ui_thread(LPVOID unused)
     }
     loc_net_bye(); /* W366 */
     sb_perfrep_exit(g_hwnd); /* W768 */
+    loc_slowpc_exit(); /* W859 */
     hlog_close();
     ExitProcess(0);
     return 0;
@@ -667,7 +671,7 @@ static DWORD WINAPI sb_ui_thread(LPVOID unused)
 
 /* W370 LOC-RB-FALLBACK-US: Grafikadapter im Log (Hybrid-Laptops: der Standardadapter kann der integrierte sein). Beim
  * ersten Menschentest kamen die 4-6 Bilder/s des Mitspielers vom Lockstep, nicht von der Grafik (Test 2: Adapter 0 =
- * GTX 1660 Ti, 20 Spielbilder/s mit Rollback). gpu_pref=1 waehlt per DXGI 1.6 den leistungsstaerksten Adapter; Standard 0 = wie
+ * GTX 1660 Ti, 20 Spielbilder/s). gpu_pref=1 waehlt per DXGI 1.6 den leistungsstaerksten Adapter; Standard 0 = wie
  * bisher (Standardadapter). Keine Exporte NvOptimusEnablement im Loader: dessen Abbild ueberschreibt das XBE. */
 static unsigned g_ad_n, g_ad_best_mb, g_ad_best_vendor;
 volatile unsigned g_sb_gpu_vendor; /* W496 NET-TELEMETRY: PCI-Hersteller-ID der benutzten GPU (Netzbericht, nur die ID) */
@@ -763,8 +767,8 @@ static void sb_compat_gfx_after_device(void)
     if (st != SB_CS_OK) {
         HLOG_E("COMPAT: Shader-Compiler d3dcompiler_47.dll %s (%s, hr=0x%08X) - ohne ihn startet das Spiel nicht%s",
                sb_compat_dcomp_name(st), sb_compat_mod_name(c->dcomp_mod), c->dcomp_hr,
-               c->wine ? " (Wine/Proton: eingebaute d3dcompiler_47 zu alt bzw. per WINEDLLOVERRIDES ersetzt? "
-                         "tools/linux/PROTON.md)" : "");
+               c->wine ? " (Wine/Proton: eingebaute d3dcompiler_47 zu alt - ab Wine 9.0 bzw. winetricks d3dcompiler_47 - "
+                         "oder per WINEDLLOVERRIDES ersetzt? tools/linux/PROTON.md)" : "");
     }
 }
 
@@ -820,7 +824,6 @@ void sb_render_init(void)
                                    D3D_FEATURE_LEVEL_10_1,
                                    D3D_FEATURE_LEVEL_10_0 };
     D3D_FEATURE_LEVEL got = 0;
-    RECT rc;
     HRESULT hr;
     if (g_dev) {
         return;
@@ -847,9 +850,8 @@ void sb_render_init(void)
      * s. o.). Kleine Groesse je DPI waehlt Windows selbst aus derselben Ressource (hIconSm leer). */
     wc.hIcon = LoadIconA(wc.hInstance, MAKEINTRESOURCEA(1));
     RegisterClassW(&wc);
-    /* A6 ui_thread: Fenster gehoert dem UI-Thread (erzeugt+pumpt dort).
-     * Alter Pfad (0): Loader erzeugt, Present + Pump-Thread pumpen. */
-    if (g_cfg.ui_thread) {
+    /* A6: Fenster gehoert dem UI-Thread (erzeugt+pumpt dort). */
+    {
         HANDLE hui;
         DWORD owner;
         DWORD_PTR smres = 0;
@@ -879,34 +881,7 @@ void sb_render_init(void)
                                    &smres);
         HLOG_I("render: UI-Fenster=0x%p owner-tid=0x%x ui-tid=0x%x pump=%s",
                g_hwnd, owner, g_ui_tid, smok ? "ok" : "TIMEOUT");
-    } else {
-    rc.left = 0;
-    rc.top = 0;
-    rc.right = (LONG)g_bb_w;
-    rc.bottom = (LONG)g_bb_h;
-    sb_winmode_ui_dpi(); /* W81 (alter Pfad: Loader-Thread besitzt das Fenster) */
-    AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
-    {
-        /* HIDDENWIN (31.10.): Testlaeufe stoeren nicht - Fenster links
-         * neben allen Monitoren, ohne Taskleisten-Eintrag, ohne Fokus.
-         * Fuer Windows bleibt es sichtbar -> Rendern/Present/Screenshots
-         * (aus dem Render-Target) laufen unveraendert. */
-        DWORD ex = 0;
-        int x = CW_USEDEFAULT, y = CW_USEDEFAULT;
-        if (g_cfg.window_hidden) {
-            ex = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-            x = GetSystemMetrics(SM_XVIRTUALSCREEN) - (rc.right - rc.left) - 200;
-            y = GetSystemMetrics(SM_YVIRTUALSCREEN);
-            sb_screen_startpos(&x, &y, rc.right - rc.left, rc.bottom - rc.top, 1); /* W546: nur Probe */
-        } else if (!sb_relaunch_winpos(&x, &y)) { /* W186: Neustart-Kind an der Stelle des alten Fensters */
-            sb_screen_startpos(&x, &y, rc.right - rc.left, rc.bottom - rc.top, 0); /* W546 (#138) */
-        }
-        g_hwnd = CreateWindowExW(ex, L"SB_NATIVE", L"Steel Battalion - Game Preservation Project",
-                                 WS_OVERLAPPEDWINDOW, x, y,
-                                 rc.right - rc.left, rc.bottom - rc.top,
-                                 NULL, NULL, wc.hInstance, NULL);
     }
-    } /* else ui_thread: Fenster steht (alter Block oben unveraendert) */
     if (!g_hwnd) {
         HLOG_E("render: CreateWindow fehlgeschlagen (GLE=%lu)", GetLastError());
         sb_ms_mark(SB_MS_D3D11, SB_MSS_FAIL, (unsigned)HRESULT_FROM_WIN32(GetLastError())); /* W713 */
@@ -983,17 +958,7 @@ void sb_render_init(void)
     sb_create_views();
     sb_winmode_init(g_hwnd, g_swap); /* W81 WINMODE (Wechsel erst am ersten Present) */
     if (g_cfg.vr_enable) { sb_vr_init(); } /* W134 VR-PROTO (Standard aus) */
-    /* A6: UI-Thread zeigt sein Fenster selbst (nur alter Pfad hier). */
-    if (!g_cfg.ui_thread) { ShowWindow(g_hwnd, g_cfg.window_hidden ? SW_SHOWNOACTIVATE : SW_SHOW); }
-    if (!g_cfg.ui_thread) { UpdateWindow(g_hwnd); }
-    /* M2c: Eigener Pump-Thread (Fenster bleibt bedienbar, auch wenn das */
-    /* Spiel nicht presentet; interaktiver NUDE-MAKER-Hang). */
-    {
-        extern DWORD WINAPI sb_pump_thread(LPVOID);
-        /* A6: Pump-Thread nur im alten Pfad (ui_thread=0). */
-        HANDLE hp = g_cfg.ui_thread ? NULL : CreateThread(NULL, 0, sb_pump_thread, NULL, 0, NULL);
-        if (hp) { CloseHandle(hp); }
-    }
+    /* A6: der UI-Thread zeigt und pumpt sein Fenster selbst. */
     g_open = 1;
     HLOG_I("render: D3D11 bereit (%ux%u, FL=0x%X, Fenster=0x%p)", g_bb_w, g_bb_h,
            (unsigned)got, g_hwnd);
@@ -1001,64 +966,6 @@ void sb_render_init(void)
     sb_compat_gfx_after_device(); /* W713: DXVK/wined3d, Treiber-Familie, Shader-Compiler (Meilenstein shader) */
     sb_warm_start(); /* W139 PERF-WARM: warm_shaders (Standard 0) */
     sb_warm_gpu_start(); /* W139 PERF-WARM: warm_gpu */
-}
-
-DWORD WINAPI sb_pump_thread(LPVOID unused)
-{
-    MSG msg;
-    (void)unused;
-    for (;;) {
-        while (!g_cfg.ui_thread && PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
-            if (msg.message == WM_QUIT) { hlog_close(); ExitProcess(0); }
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-        Sleep(33);
-    }
-}
-
-void sb_render_shutdown(void)
-{
-    if (g_rtv) {
-        ID3D11RenderTargetView_Release(g_rtv);
-        g_rtv = NULL;
-    }
-    if (g_dsv) {
-        ID3D11DepthStencilView_Release(g_dsv);
-        g_dsv = NULL;
-    }
-    if (g_swap_rtv) { /* W107 */
-        ID3D11RenderTargetView_Release(g_swap_rtv);
-        g_swap_rtv = NULL;
-    }
-    if (g_swap_res) {
-        ID3D11Resource_Release(g_swap_res);
-        g_swap_res = NULL;
-    }
-    if (g_swap) {
-        IDXGISwapChain_Release(g_swap);
-        g_swap = NULL;
-    }
-    if (g_ctx) {
-        ID3D11DeviceContext_Release(g_ctx);
-        g_ctx = NULL;
-    }
-    if (g_dev) {
-        ID3D11Device_Release(g_dev);
-        g_dev = NULL;
-    }
-    if (g_hwnd) {
-        /* A6: UI-Fenster gehoert dem UI-Thread -> per Message schliessen. */
-        if (g_cfg.ui_thread) { PostMessageA(g_hwnd, WM_CLOSE, 0, 0); }
-        else { DestroyWindow(g_hwnd); }
-        g_hwnd = NULL;
-    }
-    g_open = 0;
-}
-
-int sb_render_is_open(void)
-{
-    return g_open && g_dev != NULL;
 }
 
 /* Hor+-Aspectkorrektur: vertikales Sichtfeld bleibt (kein Stretch, kein
@@ -1487,7 +1394,6 @@ void sb_render_present(unsigned flags)
 }
 static void sb_render_present_body(unsigned flags)
 {
-    MSG msg;
     HRESULT hr;
     int interval;
     static unsigned n_present;
@@ -1658,6 +1564,10 @@ static void sb_render_present_body(unsigned flags)
         char rnm[48];
         if (loc_rpc_shot_due(rnm, sizeof rnm)) { sb_render_shot_name(rnm, NULL); }
     }
+    if (g_cfg.replay_freecam_test && !g_swap_res) { /* TEST(W882): freie Replay-Kamera */
+        char rnm[48];
+        if (sb_rcam_shot_due(rnm, sizeof rnm)) { sb_render_shot_name(rnm, NULL); }
+    }
     if ((g_cfg.loc_lobby_widget_test || g_cfg.loc_menu_overview_test) && !g_swap_res) { /* TEST(W460, W541): Lobby-Widget/Uebersicht */
         char wnm[48];
         if (loc_lobbywidget_shot_due(wnm, sizeof wnm)) { sb_render_shot_name(wnm, NULL); }
@@ -1762,16 +1672,6 @@ static void sb_render_present_body(unsigned flags)
     if ((n_present % 1000) == 0) {
         HLOG_I("render: DIAG(CTXTHREAD) fremde Context-Eintritte=%ld (Render-T%04x)",
                (long)g_ctx_foreign_n, g_render_tid);
-    }
-    /* A6 ui_thread: nur der alte Pfad pumpt hier (sonst der UI-Thread). */
-    while (!g_cfg.ui_thread && PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
-        if (msg.message == WM_QUIT) {
-            loc_net_bye(); /* W366 */
-            hlog_close();
-            ExitProcess(0);
-        }
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
     }
     interval = g_cfg.present_interval < 0 ? 0 : g_cfg.present_interval;
     if (interval > 4) {
@@ -2183,6 +2083,12 @@ void sb_render_blit(ID3D11Resource *src)
         char rnm[48];
         sb_ctx_enter();
         if (loc_rpc_shot_due(rnm, sizeof rnm)) { sb_render_shot_name(rnm, g_swap_res); }
+        sb_ctx_leave();
+    }
+    if (g_cfg.replay_freecam_test) { /* TEST(W882): freie Replay-Kamera (gezeigtes Bild) */
+        char rnm[48];
+        sb_ctx_enter();
+        if (sb_rcam_shot_due(rnm, sizeof rnm)) { sb_render_shot_name(rnm, g_swap_res); }
         sb_ctx_leave();
     }
     if (g_cfg.loc_lobby_widget_test || g_cfg.loc_menu_overview_test) { /* TEST(W460, W541): Lobby-Widget/Uebersicht (gezeigtes Bild) */
@@ -3006,24 +2912,6 @@ static void sb_aspect_bars(void)
     sb_render_blend(27, (int)sbon);
     sb_render_blend(19, (int)sbs);
     sb_render_blend(20, (int)sbd);
-}
-
-const sb_eye *sb_render_eye(int idx)
-{
-    if (idx < 0 || idx > 1) {
-        return NULL;
-    }
-    return &g_rig[idx];
-}
-
-unsigned sb_render_backbuffer_w(void)
-{
-    return g_bb_w;
-}
-
-unsigned sb_render_backbuffer_h(void)
-{
-    return g_bb_h;
 }
 
 /* Screenshot: Backbuffer -> Staging -> 32-bit-BMP (BGRA, R<->B-Tausch).

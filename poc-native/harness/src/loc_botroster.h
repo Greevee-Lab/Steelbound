@@ -5,7 +5,8 @@
  * selbst baut loc_bot.c beim Missionsstart aus der hier entschiedenen Liste.
  *
  * Grundsatz (Nutzer 1.12.): kein eigener Bot-Spielmodus - Bots sind ein Werkzeug des Hosts in jeder System-Link-Lobby
- * (offline/LAN und System Link ueber steelnet), in Xbox-Live-Sessions gesperrt. Die Liste gehoert dem Host:
+ * (offline/LAN und System Link ueber steelnet). W836 KAMP-K30 (Konzept Kampagne 2): auch in Xbox-Live-Sitzungen des Hosts
+ * (Kampagne, Live Free Mission), gleicher Weg (SBBT, Lockstep); die Kampagne fuellt auf 3 gegen 3 auf. Die Liste gehoert dem Host:
  *  - Jeder Client sendet alle 200 ms (und sofort nach einer Aenderung) ein "SBBT" mit seiner wirksamen Liste:
  *    Host = eigene Liste, Beitretender = die uebernommene Liste des Hosts (Gegenprobe), in der Mission die angewandte.
  *  - Liste des Matches: Host = eigene; Beitretender = Liste aus dem SBBT der Host-Adresse (wie SBRU); kein SBBT von dort
@@ -29,7 +30,7 @@
 #define LBR_ADMIT_MS 4000u   /* Frist fuer das erste SBBT eines verbundenen Mitspielers (Host mit Bots) */
 #define LBR_MISSION_MS 8000u /* W689: Frist nach dem eigenen Missionsstart mit Bots, bis jeder Mitspieler "in der Mission" meldet */
 /* W689: Flags im SBBT (Byte 6): in der Mission (angewandte Liste) / Bot-Kern einsatzbereit (Modul installiert, Eingabeschicht
- * an, System Link) - ohne ihn kann ein Client keine Bots rechnen (z. B. Netzmodus Lockstep = loc_rb_input 0). */
+ * an, System Link) - ohne ihn kann ein Client keine Bots rechnen (z. B. Byte-Mismatch in loc_bot_install oder alter Stand). */
 #define LBR_FL_MISSION 1u
 #define LBR_FL_READY 2u
 #define LBR_TEXT_MAX 96      /* Textform "e1r,a23,e2v152,e1r+50,..." (9 x hoechstens 9 Zeichen + Kommas + NUL; W738 "+NN" Feinstaerke) */
@@ -43,7 +44,8 @@ enum { LBR_VT_RANDOM = 0, LBR_VT_GEN1 = 1, LBR_VT_GEN2 = 2, LBR_VT_GEN3 = 3, LBR
 /* Staerke = Profil der Bot-KI */
 enum { LBR_SK_RECRUIT = 0, LBR_SK_VETERAN = 1, LBR_SK_ACE = 2, LBR_SK_GODLIKE = 3, LBR_SK_N = 4 }; /* W691: Godlike = Profil BOT_PROFILE_GODLIKE */
 /* Quelle der Liste (Log/Overlay) */
-/* LBR_SRC_NOSL (W689): kein System Link (Xbox-Live-Sitzung, Kampagne) - Liste immer leer, auch wenn ein Host eine schickt */
+/* LBR_SRC_NOSL (W689, W836): keine Bot-Sitzung (weder System Link noch Xbox-Live-Sitzung, lbr_session_ok) - Liste immer
+ * leer, auch wenn ein Host eine schickt */
 enum { LBR_SRC_LOCAL = 0, LBR_SRC_HOST_SELF = 1, LBR_SRC_HOST = 2, LBR_SRC_HOST_NONE = 3, LBR_SRC_NOSL = 4, LBR_SRC_N = 5 };
 enum { LBR_ROLE_OFFLINE = 0, LBR_ROLE_HOST = 1, LBR_ROLE_JOIN = 2 }; /* gleich LRU_ROLE_* */
 
@@ -53,10 +55,15 @@ typedef struct {
     uint8_t fine;            /* W738: Feinstaerke 0..LBR_FINE_MAX ueber skill (Staerke = skill x 100 + fine), Godlike 0; Menue setzt 0 */
 } lbr_bot;
 
+/* W863: Fraktion je Seite (Kampagnen-Plan v2), Index LBR_SIDE_ENEMY/LBR_SIDE_ALLY, Werte wie das Kampagnenprotokoll
+ * 1 HSD, 2 PRF, 3 RB; beide 0 = keine (Bots behalten den Pilotblock des Hosts, Verhalten vor W863). */
+#define LBR_FAC_MAX 3
 typedef struct {
     int n;
     uint32_t seed;           /* Seed der Bots (Rufnamen, VT, Waffen, KI-Zufall), vom Host */
     lbr_bot b[LBR_MAX];
+    uint8_t fac[2];          /* W863: Fraktion je Seite (s. o.); Teil von SBBT (Byte 25) und Pruefsumme */
+    uint8_t fac_lab;         /* W863 (DIAG, Labor): 1 = Fraktion gilt auch in Live Free Mission (SBBT Byte 25 b4, nur mit Fraktion) */
 } lbr_roster;
 
 typedef struct {
@@ -100,6 +107,16 @@ int lbr_host_side(const int occ[10], int own);
 /* Textform fuer cfg/Launcher: Eintraege "<e|a><0-2><r|1|2|3>" mit Komma, z. B. "e1r,e2r,a12"; W705 Einzel-VT
  * "<e|a><0-2>v<VT 2-stellig><Preset 0-2>", z. B. "e2v151" = Gegner, Ass, Quasar, Preset 1. Streng: 1 = ok. */
 int lbr_add_single(lbr_roster *r, int side, int vtype, int preset, int skill);
+/* W863: Fraktion je Seite setzen (ally = Seite des Hosts, enemy = Gegenseite; beide 0 oder beide 1..3 verschieden).
+ * 1 = ok. lbr_set_factions_lab: dasselbe mit Labor-Kennung (fac_lab = 1, nur mit Fraktion; DIAG loc_bots_fac_lab).
+ * lbr_game_faction: Fraktion eines Bots der Listenseite side im Pilotblock des Spiels (Pilot+7/+0x3B, intern 0 HSD,
+ * 1 PRF, 2 RB) oder -1 = nichts setzen. Haengt NUR von der Liste des Hosts und der Sitzungsart sess (lbr_fac_session)
+ * ab - beides sehen alle Clients gleich, kein lokaler Schalter (Lockstep): LBR_FS_CAMPAIGN = Fraktion der Liste,
+ * LBR_FS_LIVEFREE = nur mit Labor-Kennung in der Liste, LBR_FS_OFF (System Link, ohne Live) = nie. */
+enum { LBR_FS_OFF = 0, LBR_FS_CAMPAIGN = 1, LBR_FS_LIVEFREE = 2 };
+int lbr_set_factions(lbr_roster *r, int ally, int enemy);
+int lbr_set_factions_lab(lbr_roster *r, int ally, int enemy);
+int lbr_game_faction(const lbr_roster *r, int side, int sess);
 int lbr_parse_text(const char *s, lbr_roster *r, uint32_t seed);
 int lbr_build_text(const lbr_roster *r, char *out, int cap);
 
@@ -113,10 +130,45 @@ const lbr_peer *lbr_find(const lbr_t *t, uint32_t ip);
 int lbr_fresh(const lbr_peer *P, uint32_t now);
 /* Liste des Matches (reine Funktion): Host/offline = local, Beitretender = SBBT der Host-Adresse (sonst leer). */
 void lbr_decide(const lbr_t *t, int role, uint32_t host_ip, const lbr_roster *local, lbr_roster *out, int *src);
-/* W689: wie lbr_decide, aber nur im System Link (syslink != 0); sonst immer leer, *src = LBR_SRC_NOSL - auch wenn ein
- * (manipulierter) Host ein gueltiges SBBT schickt (Xbox-Live-Sitzungen, Kampagne). */
-void lbr_decide_mode(const lbr_t *t, int role, uint32_t host_ip, const lbr_roster *local, int syslink, lbr_roster *out,
+/* W689: wie lbr_decide, aber nur in einer Bot-Sitzung (session = lbr_session_ok != 0); sonst immer leer, *src =
+ * LBR_SRC_NOSL - auch wenn ein (manipulierter) Host ein gueltiges SBBT schickt. */
+void lbr_decide_mode(const lbr_t *t, int role, uint32_t host_ip, const lbr_roster *local, int session, lbr_roster *out,
                      int *src);
+/* W836 KAMP-K30 (rein, Selbsttest loc_net_selftest W836):
+ * lbr_session_ok: 1 = Bots in dieser Sitzung moeglich. mode_byte = [0x72799C] (LBR_MODE_*), live = Spiel im Xbox-Live-Fluss
+ *   (loctun_is_live). System Link immer; Kampagne/Live Free Mission nur im Live-Fluss (ausserhalb steht das Byte z. B. im
+ *   Titelmenue auf 0).
+ * lbr_fill_min: Mindestzahl VTs je Seite, auf die der Host auffuellt; 0 = nicht auffuellen. cfg = [game] loc_bots_fill:
+ *   -1 Standard (Kampagne LBR_CAMP_MIN_SIDE, sonst 0), 0 aus, 1..LBR_SIDE_CAP Labor (jede Bot-Sitzung).
+ * lbr_fill_target: VTs je Seite = max(min_side, Menschen der staerkeren Seite), hoechstens LBR_SIDE_CAP; -1 = ungueltig.
+ *   Beide Seiten gleich gross (Konzept 2: mindestens 3 gegen 3, freie Plaetze Bots).
+ * lbr_camp_fill: Liste auf das Ziel bringen. hum_ally/hum_enemy = Menschen auf der Seite des Hosts / der Gegenseite.
+ *   Zu viele Bots einer Seite: die letzten dieser Seite gehen (ein beitretender Mensch ersetzt einen Bot SEINER Seite);
+ *   zu wenige: "Veteran, Gen 1" anhaengen (Rueckfall; der Bot-Plan K31 ersetzt die Eintraege). Uebrige Eintraege bleiben
+ *   unveraendert (ein angewandter Plan bleibt stehen). Rueckgabe Zahl der Aenderungen, -1 = ungueltig (Liste unveraendert). */
+enum { LBR_MODE_CAMPAIGN = 0, LBR_MODE_LIVEFREE = 1, LBR_MODE_SYSLINK = 2 };
+#define LBR_CAMP_MIN_SIDE 3
+int lbr_session_ok(int mode_byte, int live);
+/* W863: Sitzungsart fuer die Fraktion je Seite (LBR_FS_*): Modus-Byte 0 im Xbox-Live-Fluss = Kampagne, Modus 1 = Live
+ * Free Mission (Fraktion nur mit Labor-Kennung der Liste), sonst aus. Kein lokaler Schalter geht ein.
+ * lbr_fac_text: "<Seite Host><Gegenseite>" ("21" = PRF gegen HSD) -> 1..3, verschieden; 1 = ok. */
+int lbr_fac_session(int mode_byte, int live);
+int lbr_fac_text(const char *s, int *ally, int *enemy);
+int lbr_fill_min(int cfg, int mode_byte, int live);
+int lbr_fill_target(int hum_ally, int hum_enemy, int min_side);
+int lbr_camp_fill(lbr_roster *r, int hum_ally, int hum_enemy, int min_side);
+/* W864 LOC-ONLINE-BOTS (rein, Selbsttest loc_net_selftest W864):
+ * lbr_session_kind: Art der Bot-Sitzung (LBR_SESS_*), dieselbe Pruefung wie lbr_session_ok (NONE <=> !lbr_session_ok).
+ * lbr_manual_ok: darf der Host die eigene Liste von Hand stellen (Overlay, Lobby-Zeile)? System Link und Xbox Live Free Play,
+ *   solange nicht aufgefuellt wird (fill_min <= 0; Labor loc_bots_fill 1..5 = Liste der Regel); Kampagne nie - dort stellen
+ *   Auffuellen und Bot-Plan des Servers die Liste, auch mit loc_bots_fill=0.
+ * lbr_hostmig_take: uebernimmt ein neuer Host beim Host-Wechsel die zuletzt empfangene Liste? System Link (live = 0) immer
+ *   (W689); Xbox Live nur in Free Play (die Session endet, der neue Host erstellt das naechste Match mit derselben Liste),
+ *   nie in der Kampagne (neue Lobby = Liste der Kampagne). */
+enum { LBR_SESS_NONE = 0, LBR_SESS_SYSLINK = 1, LBR_SESS_LIVEFREE = 2, LBR_SESS_CAMPAIGN = 3 };
+int lbr_session_kind(int mode_byte, int live);
+int lbr_manual_ok(int kind, int fill_min);
+int lbr_hostmig_take(int live, int kind);
 /* Host mit Bots: Mitspieler an Adresse ip, seit connected_ms verbunden, zulassen? LBR_ADM_OK = ja bzw. Frist laeuft,
  * LBR_ADM_OLD = kein SBBT binnen LBR_ADMIT_MS (aelterer Client), LBR_ADM_NOCORE = SBBT ohne LBR_FL_READY (W689: Bot-Kern
  * fehlt, z. B. Netzmodus Lockstep). */
@@ -131,6 +183,7 @@ int lbr_mismatch(const lbr_peer *P, const lbr_roster *applied, uint32_t now);
 void lbr_mission_reset(lbr_t *t);
 int lbr_mission_absent(const lbr_peer *P, const lbr_roster *applied, uint32_t now, uint32_t applied_ms);
 const char *lbr_src_name(int src);
+const char *lbr_kind_name(int kind); /* W864: LBR_SESS_* fuer Logs */
 /* W668 Bot-Overlay: Bearbeitung (rein, Selbsttest) */
 /* LBR_F_VT: schnelle Wahl Zufall/Gen 1-3 (ein Einzel-VT steht hinter Gen 3); W705 erweitert: LBR_F_ONE = Einzel-VT
  * (aus, dann alle spielbaren VTs nach lbl_order_vt; Einstieg bei der gewaehlten Generation), LBR_F_PRESET = Preset des

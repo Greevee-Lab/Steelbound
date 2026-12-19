@@ -124,7 +124,7 @@ __declspec(noinline) void w556_lpk_gui_selftest(int *pass, int *fail)
             _snprintf_s(why, sizeof why, _TRUNCATE, "SB: Seite %d, n=%d (%s)", g_page, g_pk_n,
                         g_pk_n > 0 ? g_pk_ord[0].id : "-");
         else if (IsWindowVisible(ctl(ID_NAV0 + P_LNET)) || !IsWindowVisible(ctl(ID_NAV0 + P_PACKS)) ||
-                 nav_order_n() != 10) /* W573: + Interface; W610: ohne Tools; W601: + Music; W666: + Extras */
+                 nav_order_n() != 12) /* W573: + Interface; W610: ohne Tools; W601: + Music; W666: + Extras; W894: + Mods; W929: + Photos */
             strcpy_s(why, sizeof why, "SB: Leiste (Multiplayer sichtbar oder Packs fehlt)");
         if (!why[0]) { /* SB kennt keine Seite Multiplayer: Sprung dorthin landet auf Packs (Platz wie bisher) */
             show_page(P_LNET);
@@ -140,12 +140,12 @@ __declspec(noinline) void w556_lpk_gui_selftest(int *pass, int *fail)
         if (ui_visible_on(ui_find(ID_GFX_TEX), P_GFX) || ui_visible_on(ui_find(ID_REM_SCALE), P_GFX))
             strcpy_s(why, sizeof why, "LoC Grafik: Texturen oder Stufe noch auf Grafik");
         else if (!IsWindowVisible(ctl(ID_NAV0 + P_PACKS)) || !IsWindowVisible(ctl(ID_NAV0 + P_LNET)) ||
-                 nav_order_n() != 11 || nav_order()[3] != P_PACKS || nav_order()[8] != P_LNET) /* W573; W601: + Music */
+                 nav_order_n() != 13 || nav_order()[3] != P_PACKS || nav_order()[10] != P_LNET) /* W573; W601: + Music; W894: + Mods; W929: + Photos */
             strcpy_s(why, sizeof why, "LoC: Leiste ohne Packs/Multiplayer bzw. Reihenfolge");
         else {
             uictl_t *g = ui_find(ID_NAV0 + P_GFX), *pk = ui_find(ID_NAV0 + P_PACKS), *c = ui_find(ID_NAV0 + P_IFACE);
             if (!g || !pk || !c || pk->y != g->y + 44 + GFXSUB_OPEN_H || /* W627: Unterpunkte von Graphics offen */
-                c->y != pk->y + 44) /* W573: danach Interface */
+                c->y != pk->y + 2 * 44) /* W573: danach Interface; W894: dazwischen Mods */
                 strcpy_s(why, sizeof why, "LoC: Packs nicht zwischen Grafik und Interface");
         }
     }
@@ -158,7 +158,7 @@ __declspec(noinline) void w556_lpk_gui_selftest(int *pass, int *fail)
         else if (!ui_visible_on(ui_find(ID_PK_LIST), P_PACKS) || !ui_visible_on(ui_find(ID_PK_ADD), P_PACKS) ||
                  !ui_visible_on(ui_find(ID_XEXP_PACKS), P_PACKS) || ui_visible_on(ui_find(ID_PK_CREATOR), P_PACKS) ||
                  ui_visible_on(ui_find(ID_GFX_TEX), P_PACKS) || !IsWindowVisible(ctl(ID_PK_LIST)) ||
-                 IsWindowVisible(ctl(ID_GFX_TEX)) || IsWindowVisible(ctl(ID_LNET_RB)))
+                 IsWindowVisible(ctl(ID_GFX_TEX)) || IsWindowVisible(ctl(ID_LNET_LSCU)))
             strcpy_s(why, sizeof why, "LoC-Packs: Sichtbarkeit (Liste/Hinzufuegen/Experimental an, Grafik/Creator/Netz aus)");
         if (!why[0]) { /* keine Multiplayer-/Konto-Elemente auf der Seite Packs */
             int i;
@@ -171,7 +171,7 @@ __declspec(noinline) void w556_lpk_gui_selftest(int *pass, int *fail)
         if (!why[0]) { /* Navigation: Klick auf Packs, Strg+Tab Grafik -> Packs -> Interface (W573) */
             show_page(P_DISPLAY);
             on_command(ID_NAV0 + P_PACKS, BN_CLICKED);
-            if (g_page != P_PACKS || nav_next(P_GFX, 1) != P_PACKS || nav_next(P_PACKS, 1) != P_IFACE ||
+            if (g_page != P_PACKS || nav_next(P_GFX, 1) != P_PACKS || nav_next(P_PACKS, 1) != P_MODS || /* W894 */
                 nav_next(P_PACKS, -1) != P_GFX)
                 _snprintf_s(why, sizeof why, _TRUNCATE, "LoC-Packs: Navigation Seite %d", g_page);
         }

@@ -18,7 +18,6 @@
 #include <math.h>
 
 int g_start_sound = 1;
-int g_intro_snd_test = -1;
 
 /* Ton im festen Puffer (64 KB): PlaySound liest ihn asynchron, auch nach dem natuerlichen Ende der Animation noch
  * bis zum Ausklang - der Puffer lebt deshalb so lange wie der Launcher (keine Freigabe waehrend der Wiedergabe). */

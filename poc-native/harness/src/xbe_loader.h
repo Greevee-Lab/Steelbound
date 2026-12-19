@@ -37,10 +37,7 @@ int xbe_parse(const char *path, xbe_image_t *img);
 int xbe_parse_buf(uint8_t *buf, uint32_t len, const char *path, xbe_image_t *img);
 /* Region reservieren + Sections mappen (M1: alles RWX). */
 int xbe_map(xbe_image_t *img);
-/* Dateipuffer freigeben (Mapping bleibt). */
-void xbe_free_file(xbe_image_t *img);
 uint32_t xbe_entry(const xbe_image_t *img);
-uint32_t xbe_kernel_thunk(const xbe_image_t *img);
 /* Header umschalten: 1 = Loader-PE (fuer CreateThread), 0 = XBE (Spiel).
  * Spiel-Header werden per Shadow erhalten (Spiel schreibt sie!). */
 void xbe_swap_headers(xbe_image_t *img, int to_loader);

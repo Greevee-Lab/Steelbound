@@ -586,7 +586,6 @@ void locnetsim_stop(locnetsim *s)
     free(s);
 }
 
-const locnetsim_cfg *locnetsim_config(const locnetsim *s) { return &s->c; }
 const locnetsim_stats *locnetsim_get_stats(const locnetsim *s) { return &s->st; }
 
 int locnetsim_lat_pct(const locnetsim *s, int pct)
@@ -602,14 +601,4 @@ int locnetsim_lat_pct(const locnetsim *s, int pct)
         if (acc >= need) return (i + 1) * 10 < s->st.lat_max_ms ? (i + 1) * 10 : (int)s->st.lat_max_ms;
     }
     return NS_HIST * 10;
-}
-
-int locnetsim_pending(locnetsim *s)
-{
-    int n = 0;
-    ns_ent *e;
-    EnterCriticalSection(&s->cs);
-    for (e = s->head; e; e = e->next) n++;
-    LeaveCriticalSection(&s->cs);
-    return n;
 }

@@ -265,6 +265,17 @@ void sb_th_device(ID3D11Device *dev, int driver_cmdlists, int warp)
     th_vram_query();
 }
 
+/* W871 GRAIN-GIF-OPTS: freier VRAM-Spielraum (Budget - Nutzung, lokal) in MB, -1 = unbekannt (ohne DXGI 1.4). Aendert keine
+ * Zaehler. Spiel-Thread. */
+int sb_th_vram_free_mb(void)
+{
+    DXGI_QUERY_VIDEO_MEMORY_INFO li;
+    if (!g_th_ad3) { return -1; }
+    memset(&li, 0, sizeof li);
+    if (FAILED(IDXGIAdapter3_QueryVideoMemoryInfo(g_th_ad3, 0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &li))) { return -1; }
+    return li.Budget > li.CurrentUsage ? (int)((li.Budget - li.CurrentUsage) >> 20) : 0;
+}
+
 void sb_th_present(unsigned present)
 {
     g_th_now_f = present;
@@ -329,13 +340,12 @@ void sb_th_format(char *o, size_t cap, int live)
     __try { sb_rem_hd_stats(hd, sizeof hd); } __except (EXCEPTION_EXECUTE_HANDLER) { strcpy_s(hd, sizeof hd, "?"); }
     _snprintf_s(o, cap, _TRUNCATE,
                 "[texture health] (W315)\r\n"
-                "device: %s (vendor 0x%04X) fl=%X.%X warp=%d driver_command_lists=%d render_thread=%d (cfg %d) "
-                "render_thread_emul=%d\r\n"
+                "device: %s (vendor 0x%04X) fl=%X.%X warp=%d driver_command_lists=%d render_thread=%d (cfg %d)\r\n"
                 "vram: budget=%llu MB usage=%llu MB peak=%llu MB shared_budget=%llu MB shared_usage=%llu MB "
                 "(%s, %u samples)\r\n"
                 "rejected (D3D create failed): %ld",
                 g_th_adapter[0] ? g_th_adapter : "?", g_th_vendor, (g_th_fl >> 12) & 0xFu, (g_th_fl >> 8) & 0xFu,
-                g_th_warp, g_th_dcl, g_cfg.render_thread, g_th_rt_cfg, g_cfg.render_thread_emul,
+                g_th_warp, g_th_dcl, g_cfg.render_thread, g_th_rt_cfg,
                 g_th_budget >> 20, g_th_usage >> 20, g_th_usage_max >> 20, g_th_nl_budget >> 20, g_th_nl_usage >> 20,
                 g_th_vram_ok == 1 ? (live ? "now" : "last sample") : "not available", g_th_vram_n, (long)g_th_fail_n);
     for (i = 0; i < g_th_fail_k; i++) {
@@ -349,12 +359,12 @@ void sb_th_format(char *o, size_t cap, int live)
     _snprintf_s(o + u, cap - u, _TRUNCATE,
                 "\r\nupload throttle: budget=%d/frame skipped=%u frames=%u peak=%u/frame (present %u) "
                 "waiting_now=%u (entries without srv %u)\r\n"
-                "texture headers above 2 GB: %u (host_hi_addr=%d)\r\n"
-                "contig blocks: placed above 2 GB %u (contig_hi_place=%d), overlapping %u\r\n"
+                "texture headers above 2 GB: %u\r\n"
+                "contig blocks: placed above 2 GB %u, overlapping %u\r\n"
                 "permanently without srv (TEX dauer-ohne-srv): %u\r\n"
                 "draws expecting a texture without srv: %u in %u frames, peak %u/frame (present %u)",
                 g_cfg.tex_up_budget > 0 ? g_cfg.tex_up_budget : 12, g_th_thr_total, g_th_thr_frames, g_th_thr_max,
-                g_th_thr_max_f, pend, pend_e, g_th_hi, g_cfg.host_hi_addr, ct_hi, g_cfg.contig_hi_place, ct_ov, g_th_dauer, g_th_miss_total, g_th_miss_frames,
+                g_th_thr_max_f, pend, pend_e, g_th_hi, ct_hi, ct_ov, g_th_dauer, g_th_miss_total, g_th_miss_frames,
                 g_th_miss_max, g_th_miss_max_f);
     for (w = 0; w < 16u; w++) {
         if (!g_th_miss_why[w]) { continue; }
@@ -379,9 +389,9 @@ void sb_th_format(char *o, size_t cap, int live)
         }
         u = strlen(o);
         _snprintf_s(o + u, cap - u, _TRUNCATE,
-                    "%s\r\nsun glare (W360): vis_ztest=%d now=%.2f max=%.2f (present %u, ambient gain %.2f, ambient %.3f) "
+                    "%s\r\nsun glare (W360): now=%.2f max=%.2f (present %u, ambient gain %.2f, ambient %.3f) "
                     "frames>=0.5: %u last>0: present %u",
-                    n ? "" : " none", g_cfg.vis_ztest, g_th_gl_now, g_th_gl_max, g_th_gl_max_f, g_th_gl_gain, g_th_gl_c0,
+                    n ? "" : " none", g_th_gl_now, g_th_gl_max, g_th_gl_max_f, g_th_gl_gain, g_th_gl_c0,
                     g_th_gl_frames, g_th_gl_last_f);
         { /* W511 SB-SUN-WHITEOUT: Ergebnisse der Sonnen-Sichtbarkeitstests (Hauptpass / FRONT VIEW), GPU-Notausgaenge */
             extern void sb_visq_sun_stats(unsigned *tests, unsigned *vis, unsigned *vis_f, unsigned *timeouts, unsigned *odd,
@@ -391,22 +401,24 @@ void sb_th_format(char *o, size_t cap, int live)
             u = strlen(o);
             _snprintf_s(o + u, cap - u, _TRUNCATE,
                         " sun tests (W511): main visible=%u/%u (last present %u) front view visible=%u/%u (last present %u) gpu timeouts=%u "
-                        "impossible (more than 1 pixel)=%u max=%u queries=%u fresh=%d",
-                        sv[1], st[1], sf[1], sv[0], st[0], sf[0], sto, sodd, smax, smade, g_cfg.vis_query_fresh);
+                        "impossible (more than 1 pixel)=%u max=%u queries=%u",
+                        sv[1], st[1], sf[1], sv[0], st[0], sf[0], sto, sodd, smax, smade);
         }
         u = strlen(o);
         _snprintf_s(o + u, cap - u, _TRUNCATE,
                     "\r\nstage 1-3 sampled without texture set (ISSUE44): %u in %u frames, last present %u st%u ps=0x%X",
                     g_th_empty_total, g_th_empty_frames, g_th_empty_last_f, g_th_empty_st, g_th_empty_ps);
         if (!g_sba_loc) { /* W477 SB-SUN-WHITEOUT: Licht/Nebel/Monitor-Korn der Welt, Flare-Tests (nur Zahlen, nur SB) */
-            float amb[3] = { 0, 0, 0 }, base = 0, fst = 0, fend = 0, fden = 0, wa512 = 0, wa256 = 0, ws256 = 0, nite = 0, lvl = 0;
+            float amb[3] = { 0, 0, 0 }, base = 0, fst = 0, fend = 0, fden = 0, wa512 = 0, wa256 = 0, ws256 = 0, lvl = 0;
             unsigned fen = 0, ftb = 0, ft = 0, fv = 0, zf = 0, zfo = 0, fcol = 0;
+            unsigned nite = 0; /* FIX(W900): NIGHT SCOPE [0x351638] ist ein Ganzzahl-Schalter (render_mfx.c MFX_NIGHT), als float
+                                * gelesen stand hier immer 0.00 - auch mit eingeschalteter Nachtsicht */
             extern void sb_visq_stats(unsigned *tests, unsigned *vis, unsigned *zfar, unsigned *zfar_on);
             __try {
                 amb[0] = *(volatile float *)(uintptr_t)SBA(0x358250u); amb[1] = *(volatile float *)(uintptr_t)SBA(0x358254u);
                 amb[2] = *(volatile float *)(uintptr_t)SBA(0x358258u); base = *(volatile float *)(uintptr_t)SBA(0x35224Cu);
                 wa512 = *(volatile float *)(uintptr_t)SBA(0x352150u); wa256 = *(volatile float *)(uintptr_t)SBA(0x35641Cu);
-                ws256 = *(volatile float *)(uintptr_t)SBA(0x356DBCu); nite = *(volatile float *)(uintptr_t)SBA(0x351638u);
+                ws256 = *(volatile float *)(uintptr_t)SBA(0x356DBCu); nite = *(volatile unsigned *)(uintptr_t)SBA(0x351638u);
                 lvl = *(volatile float *)(uintptr_t)SBA(0x352BD8u);
             } __except (EXCEPTION_EXECUTE_HANDLER) {}
             sb_visq_stats(&ft, &fv, &zf, &zfo);
@@ -419,9 +431,17 @@ void sb_th_format(char *o, size_t cap, int live)
             _snprintf_s(o + u, cap - u, _TRUNCATE,
                         "\r\nworld light (W477): pass2 glare now=%.2f max=%.2f ambient=(%.3f %.3f %.3f) base=%.3f "
                         "fog (last world draw, present %u) tbl=%u start=%.1f end=%.1f dens=%.5f col=0x%08X monitor grain a512=%.2f a256=%.2f+%.2f "
-                        "night=%.2f noise=%.2f flare tests=%u visible=%u behind-far=%u (in view %u) vis_zfar=%d",
+                        "night=%u noise=%.2f flare tests=%u visible=%u behind-far=%u (in view %u) vis_zfar=%d",
                         g_th_gl2_now, g_th_gl2_max, amb[0], amb[1], amb[2], base, fen, ftb, fst, fend, fden, fcol,
                         wa512, wa256, ws256, nite, lvl, ft, fv, zf, zfo, g_cfg.vis_zfar);
+            if (live) { /* W900 SB-WHITEOUT (#266): Bloom-Ziele (Mittelwert, 255 = weiss) - nur F11/Ende, nie im Absturz */
+                extern void shfx_bloom_f11(char *o, size_t cap); /* render_shfx.c */
+                char bl[600];
+                bl[0] = '\0';
+                __try { shfx_bloom_f11(bl, sizeof bl); } __except (EXCEPTION_EXECUTE_HANDLER) { strcpy_s(bl, sizeof bl, " ?"); }
+                u = strlen(o);
+                _snprintf_s(o + u, cap - u, _TRUNCATE, "\r\nbloom (W900):%s", bl[0] ? bl : " none");
+            }
         }
     }
     u = strlen(o);
@@ -438,7 +458,7 @@ void sb_th_format(char *o, size_t cap, int live)
 
 void sb_th_log(const char *why)
 {
-    char b[5120], *p, *q; /* W360: 3072 -> 4096 (neue Zeilen); W477: 5120 (Zeile world light) */
+    char b[6144], *p, *q; /* W360: 3072 -> 4096 (neue Zeilen); W477: 5120 (Zeile world light); W900: 6144 (Zeile bloom) */
     sb_th_format(b, sizeof b, 1);
     HLOG_I("TEXHEALTH Block (%s):", why ? why : "?");
     for (p = b; *p; p = q) {

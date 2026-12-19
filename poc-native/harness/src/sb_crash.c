@@ -960,13 +960,6 @@ static void hang_report(int still_s)
         _snprintf_s(why, sizeof why, _TRUNCATE, "no new game frame for %d s (not paused)", still_s);
     }
     _snprintf_s(g_buf, sizeof g_buf, _TRUNCATE, "SB-HANG: %s\r\n", why);
-    if (g_sba_loc) { /* W411: Rollback-Zustand (Render-Thread von uns angehalten?) */
-        extern int loc_rb_susp_diag(char *buf, int cap);
-        char lb[600];
-        size_t u = strlen(g_buf);
-        if (loc_rb_susp_diag(lb, (int)sizeof lb))
-            _snprintf_s(g_buf + u, sizeof g_buf - u, _TRUNCATE, "LoC rollback: %s\r\n", lb);
-    }
     g_ct_hthr = -1;
     g_ct_hn = 0;
     hang_stacks(g_buf, sizeof g_buf);

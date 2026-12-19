@@ -55,13 +55,12 @@ static ID3D11GeometryShader *ls_get(unsigned w, unsigned h, int shade)
 ID3D11GeometryShader *sb_line_gs_for_draw(unsigned topo, int shade)
 {
     const rtt_entry_t *r;
-    if (!g_cfg.line_scale) { return NULL; }
     if (topo != D3D11_PRIMITIVE_TOPOLOGY_LINELIST && topo != D3D11_PRIMITIVE_TOPOLOGY_LINESTRIP) { return NULL; }
     if (!rtt_active() || g_rtt_bound < 0) { /* Backbuffer */
         D3D11_VIEWPORT vp;
         UINT nvp = 1;
         unsigned lw = 0, lh = 0;
-        if (!g_sba_loc || !g_cfg.loc_line_bb || !g_ctx) { return NULL; } /* W381 (#59): nur LoC (SB bitgleich) */
+        if (!g_sba_loc || !g_ctx) { return NULL; } /* W381 (#59): nur LoC (SB bitgleich) */
         ID3D11DeviceContext_RSGetViewports(g_ctx, &nvp, &vp);
         if (!nvp || !sb_line_bb_dims(vp.Width, vp.Height, g_bb_w, g_bb_h, g_game_fb_h, g_game_disp_aspect, &lw, &lh)) {
             return NULL;

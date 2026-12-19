@@ -156,6 +156,8 @@ void alpha_gui_selftest(const char *client_override, int *pass, int *fail);
 /* W279 DIAG-CRASH (launcher_diag.inc) */
 void dg_gui_selftest(const char *client_override, int *pass, int *fail);
 void dg_start_gui_selftest(const char *client_override, int *pass, int *fail); /* W713 */
+void sc_gate_gui_selftest(const char *client_override, int *pass, int *fail); /* W857 (launcher_gui_netrep.c) */
+void w866_gui_selftest(const char *client_override, int *pass, int *fail); /* W866 (launcher_gui_netrep.c) */
 void dg_w720_gui_selftest(const char *client_override, int *pass, int *fail); /* W720 */
 int gui_diag_package_cli(const char *client_override);
 /* W755 LINUX-SETUP: Pruefung des Einrichtungsassistenten ohne Fenster (Zeile "LXS ...", nie Pfade); start = 1:
@@ -170,8 +172,10 @@ void w283_gui_selftest(const char *client_override, int *pass, int *fail);
 void w290_gui_selftest(const char *client_override, int *pass, int *fail); /* W290 QUICK-SHOT */
 void w303_gui_selftest(const char *client_override, int *pass, int *fail); /* W303 AUDIO-VOLUME */
 void w365_gui_selftest(const char *client_override, int *pass, int *fail); /* W365 BIND-COMBO */
-/* W432 HOTAS-AXES: Fake-Geraete WingMan (0) + Arduino (1) aus launcher.c, Belegungsdialog-Fall in
- * launcher_gui.c. Nur Selbsttest (ijoy_test_*), nie im Spielerpfad. */
+/* W939 V7: CLI-Selbsttest (--selftest), launcher_cli_selftest.c - nur im Test-/Entwickler-Launcher gebaut. */
+int cli_selftest(const char *client_override);
+/* W432 HOTAS-AXES: Fake-Geraete WingMan (0) + Arduino (1) aus launcher_cli_selftest.c, Belegungsdialog-Fall in
+ * launcher_gui_test.c. Nur Selbsttest (ijoy_test_*), nie im Spielerpfad. */
 int w432_fixture_plug(int acc, int thr_unk);
 void w432_fixture_tick(int t, int dev, int obj, long peak, int btn, long noise);
 void w432_gui_selftest(const char *client_override, int *pass, int *fail);

@@ -93,15 +93,6 @@ void sb_pause_point(void)
     per = qf.QuadPart / sb_ovl_pause_fps();
     next = q0;
     while (g_pause_req) {
-        MSG msg;
-        while (!g_cfg.ui_thread && PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) { /* alter Pfad: hier pumpen */
-            if (msg.message == WM_QUIT) {
-                hlog_close();
-                ExitProcess(0);
-            }
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
         sb_ovl_pause_tick();
         if (!g_pause_req) {
             break;

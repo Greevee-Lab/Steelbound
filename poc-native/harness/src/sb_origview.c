@@ -145,8 +145,6 @@ static int g_snap[SB_OF_NKEY];  /* eigene Werte */
 static int g_snap_rem, g_snap_hd;
 static volatile LONG g_req;
 
-int sb_ov_compare_on(void) { return g_cmp; }
-
 static void ov_hd_live(int on)
 {
     int scale = g_cfg.hd_scale == 2 ? 2 : 4;
@@ -339,13 +337,6 @@ static void ov_group_list(unsigned m, wchar_t *out, int cap)
         if (n++) { wcsncat_s(out, cap, L", ", _TRUNCATE); }
         wcsncat_s(out, cap, w, _TRUNCATE);
     }
-}
-
-/* W290 QUICK-SHOT: Einblendung von aussen. W787: Weg fuer Stellen ohne eigene Prioritaet/eigenen Schluessel (u. a. Bot- und
- * Rollback-Code, die W787 nicht anfasst): Info, Schluessel aus dem Text (gleicher Text = gleiche Meldung). */
-void sb_ov_toast_msg(const wchar_t *t1, const wchar_t *t2, unsigned ms)
-{
-    notify_post(NF_INFO, NULL, t1, t2, ms, 0);
 }
 
 static void ov_toast_key(const char *k1, const char *k2, const wchar_t *arg, unsigned ms)

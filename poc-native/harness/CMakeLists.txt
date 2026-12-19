@@ -28,7 +28,7 @@ endif()
 message(STATUS "SB_EDITION=${SB_EDITION}")
 # W353 LOC-DURCHSTICH / W389 RELEASE-030: LoC in der Community-Ausgabe (nur community wirksam). Seit 0.3.0
 # Standard an (LoC fuer alle, Nutzerentscheid 20.11.); -DSB_LOC_PLAY=OFF = Notschalter (LoC-Start grau,
-# Platzhalter-Transport). Client: Rollback-Eingabeschicht und LoC-Standards wie intern.
+# Platzhalter-Transport). Client: LoC-Standards wie intern (W887: Lockstep-Haken immer, Rollback ausgebaut).
 option(SB_LOC_PLAY "W389: LoC in der Community-Ausgabe (Standard an; OFF = LoC grau, Notschalter)" ON)
 if(SB_LOC_PLAY AND NOT SB_EDITION_COMMUNITY)
   set(SB_LOC_PLAY OFF)  # intern ohne Wirkung, Kommandozeile bleibt unveraendert
@@ -156,7 +156,9 @@ add_library(sb_emu SHARED
   src/loc_boot.c
   src/loc_ray.c # W724 LOC-GUARDPAGE: Kollisionsstrahl 0x94B90 (Ignorier-Index ausserhalb der Objekttabelle)
   src/loc_vis.c # W740 LOC-RASTER-GUARD: Leser der Sichtkarte (Zelle ausserhalb der 256x256-Tabelle)
+  src/loc_gnd.c # W854 ISSUE-252: Ponton-Wirkung 0x14640 (Bodenpolygon-Index ausserhalb der Objekttabelle)
   src/loc_wsel.c # W752 LOC-CRASH-67C55: Waffenwahl der Ausruestung (Suche ohne Grenze ueber den Stapel)
+  src/loc_wpreset.c # W873 LOADOUT-DEFAULTS (#263, Prototyp): Standard-Waffensaetze TYPE A/B/C neuer Piloten
   src/loc_mem.c
   src/loc_render.c
   src/loc_pad.c
@@ -178,18 +180,9 @@ add_library(sb_emu SHARED
   src/loc_xact_fmt.c
   src/loc_sync.c
   src/loc_state.c
-  src/loc_rollback.c
-  src/loc_rb_snap.c
-  src/loc_rb_rec.c
-  src/loc_rb_input.c
-  src/loc_rb_resim.c
-  src/loc_rb_spec.c
-  src/loc_rb_hitch.c
+  src/loc_lshook.c # W887: Lockstep-Haken (Feld-Warten, Entnahme, eigener Rahmen, Regelung)
   src/loc_lampdiag.c
   src/loc_raindiag.c
-  src/loc_rb_ring.c
-  src/loc_rbi.c
-  src/loc_rbn.c
   src/loc_rule.c
   src/loc_botroster.c # W668 BOT-NEXT: Bot-Liste des Hosts
   src/loc_botload.c # W705 BOT-VTPICK: VT-Tabelle und Waffen-Presets der Bots
@@ -203,6 +196,8 @@ add_library(sb_emu SHARED
   src/loc_solo.c # W555 SOLO-MODE (#144)
   src/loc_bot.c # W662 BOT-SOLO: Bots in LoC (loc_bots), KI aus src/bot
   src/loc_botlobby.c # W710 BOT-LOBBYLIST: Bots in der Lobby-Spielerliste
+  src/loc_items.c # W924 CAMP-ITEM-DROPS: Item-Drops der Kampagne (Protokoll, Test-Drop)
+  src/loc_trade.c # W935 CAMP-TRADE-REJECT: abgelehnter Handel ohne Sitzungsende
   src/bot/bot_math.c
   src/bot/bot_caps.c
   src/bot/bot_sense.c
@@ -210,6 +205,9 @@ add_library(sb_emu SHARED
   src/bot/bot_fine.c
   src/bot/bot_tactic.c
   src/bot/bot_team.c
+  src/bot/bot_ctc.c # W890 BOT-CTC (#264): Capture the Container mit Rollen
+  src/bot/bot_cq.c # W893 BOT-CQ-BASES: Conquest - Einnehmer, Begleiter, Verteidiger
+  src/bot/bot_manip.c # W890 BOT-CTC-GRAB: Manipulator (Greifen)
   src/bot/bot_threat.c
   src/bot/bot_fire.c
   src/bot/bot_ammo.c
@@ -230,8 +228,11 @@ add_library(sb_emu SHARED
   src/ctrl_light_core.c # W789: reiner Kern (Lampentabelle, Filter, Vorrang, Entprellen, Tastentext, Platz)
   src/loc_natclass.c # W751 PUNCH-DIAG: NAT-Klasse (rein, auch fuer die Anzeige W753)
   src/loc_replayctl.c
+  src/sb_rcam.c # W882 REPLAY-KAMERA
+  src/render_dof.c # W882 Tiefenschaerfe
   src/loc_lobbywidget.c
   src/loc_menuinfo.c # W541 MENU-WIDGET: Kampagnenkarte (Feldbesitz, Frontlinie)
+  src/loc_json.c # W907: Mini-JSON-Leser (rein; Transport + lmi_parse, auch im Notschalter-Bau)
   src/loc_menuwidget.c # W541: Zeichnung der Hauptmenue-Uebersicht
   src/loc_lsarb.c
   src/loc_lsarb_game.c
@@ -258,6 +259,8 @@ add_library(sb_emu SHARED
   src/sb_crashtel.c # W522 CRASH-TELEMETRY: Absturzklasse fuer den Netzbericht
   src/sb_perfrep_core.c # W768 PERF-REPORT: Kern des Leistungsberichts (Statistik, Zeile, Warteschlange)
   src/sb_perfrep.c # W768 PERF-REPORT: Sammler im Spiel (nur mit Zustimmung)
+  src/loc_slowpc_core.c # W859 SLOW-PC (#259): Kern der Langsamer-PC-Erkennung
+  src/loc_slowpc.c # W859 SLOW-PC: Erkennung im Netzspiel, Banner, Datei fuer den Launcher
   src/sb_gpumem.c # W780 GPU-VRAM-32BIT: Grafikspeicher als 64-Bit-Wert (D3DKMT, auch im 32-Bit-Prozess)
   src/sb_compat.c # W713 PROTON-DIAG: Laufzeitumgebung (Windows/Wine/Proton, DXVK, Grafiktreiber-Familie)
   src/sb_mstone.c # W713 PROTON-DIAG: Start-Meilensteine (start_game.txt)
@@ -298,16 +301,13 @@ target_link_libraries(sb_emu PRIVATE d3d11 dxgi dxguid dbghelp windowscodecs ole
 # alle Schnittstellen, kein DNS, nur mit loc_boot=1) in beiden Fassungen (Nutzer 15.11.: "keine Geheimnisse").
 # Community: clean_check-Freigaben in editions/clean_allow.tsv (Kategorie netz); der LoC-Start im Launcher
 # bleibt dort gesperrt (lgame_loc_client_ready).
-target_sources(sb_emu PRIVATE src/loc_net.c src/loc_net_core.c src/loc_netsim.c src/loc_route.c src/loc_live.c src/loc_live_hle.c src/loc_camp.c src/loc_camp_bridge.c src/loc_netpilots.c) # W395: loc_route (Wegwahl); W479: loc_live (Xbox-Live-Modus); W788: loc_netpilots (rein, Netz-Uebersicht je Pilot)
+target_sources(sb_emu PRIVATE src/loc_net.c src/loc_net_core.c src/loc_netsim.c src/loc_route.c src/loc_live.c src/loc_live_hle.c src/loc_camp.c src/loc_camp_bridge.c src/loc_campext.c src/loc_campbots.c src/loc_netpilots.c) # W824: loc_campext (rein, Erweiterungskanal), loc_campbots (K31 Bot-Plan in der Lobby); W395: loc_route (Wegwahl); W479: loc_live (Xbox-Live-Modus); W788: loc_netpilots (rein, Netz-Uebersicht je Pilot)
 # W324 LOC-NETPLAY: eigener UDP-Transport mit Internet-Treffpunkt (DNS, Relays). W389: seit 0.3.0 auch im
 # Community-Export; nur mit -DSB_LOC_PLAY=OFF bekommt Community den Platzhalter (Original-Transport).
 # W464 NET-CORE: Transport in Module aufgeteilt (gemeinsamer Zustand loc_tun_int.h, Modulkarte BERICHT_M2 W464).
-set(SB_LOC_TUN_FULL src/loc_tun.c src/loc_tun_link.c src/loc_tun_wire.c src/loc_tun_lobby.c src/loc_tun_pub.c
-    src/loc_tun_lan.c # W454 LOC-LAN-MODE: Entdeckung im LAN (ohne steelnet)
-    src/loc_tun_live.c # W482 LIVE-MATCH: Xbox-Live-Sessions ueber steelnet
-    src/loc_tun_netrep.c # W496 NET-TELEMETRY: Netzbericht an steelnet (nur mit Zustimmung)
-    src/loc_tun_lq.c # W707 NET-POLISH: Leitungsqualitaet (F3/F11/Netzbericht)
-    src/loc_tun_menu.c) # W541 MENU-WIDGET: menu_info (Lobby-Uebersicht + Kampagne fuer das Hauptmenue-Widget)
+# W899 FUZZ-BUILD: Modullisten (SB_LOC_TUN_FULL, SB_LOC_SEC_SRC, SB_BEARSSL_SRC, SB_LOC_NET_DEPS) in
+# src/loc_net_sources.cmake - gemeinsam mit dem Fuzz-Projekt tests/fuzz/proj_net (neue Module kommen dort mit).
+include(${CMAKE_CURRENT_SOURCE_DIR}/src/loc_net_sources.cmake)
 if(SB_EDITION_COMMUNITY AND SB_LOC_PLAY)
   if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/loc_tun.c)
     message(FATAL_ERROR "SB_LOC_PLAY=ON braucht src/loc_tun.c (Community-Export ab W389 bzw. 0.3.0)")
@@ -322,24 +322,11 @@ target_sources(sb_emu PRIVATE ${SB_LOC_TUN_SRC})
 target_link_libraries(sb_emu PRIVATE ws2_32)
 # W334 LOC-SEC-CLIENT: Sicherheitsprotokoll v2 (SECURITY.md §12 B) - SChannel-TLS mit SPKI-Pin, SBT2 ueber CNG,
 # Gastfilter (auch in den HLE-Hooks beider Fassungen). Netznahe neue Dateien mit /sdl /W4 /WX (SECURITY.md §7).
-set(SB_LOC_SEC_SRC src/sb_tls.c src/sb_e2e.c src/loc_guard.c src/loc_lan.c) # W454: loc_lan = reiner LAN-Kern (beide Fassungen)
 set_source_files_properties(${SB_LOC_SEC_SRC} PROPERTIES COMPILE_OPTIONS "/sdl;/W4;/WX")
 # W407 CRYPTO-PORTABLE: X25519 und AES-256-GCM aus einer unveraenderten Teilkopie von BearSSL 0.6 (MIT,
 # third_party/bearssl/LICENSE.txt) statt Windows-CNG - gleiche Bausteine auf jeder Plattform, zeitkonstant
 # (aes_ct, ghash_ctmul, c25519_m31). Protokoll unveraendert (SECURITY.md §4), Selbsttest + Vektoren pruefen es.
-add_library(sb_bearssl STATIC
-  third_party/bearssl/src/symcipher/aes_ct.c
-  third_party/bearssl/src/symcipher/aes_ct_enc.c
-  third_party/bearssl/src/symcipher/aes_ct_ctr.c
-  third_party/bearssl/src/hash/ghash_ctmul.c
-  third_party/bearssl/src/aead/gcm.c
-  third_party/bearssl/src/ec/ec_c25519_m31.c
-  third_party/bearssl/src/codec/ccopy.c
-  third_party/bearssl/src/codec/dec32be.c
-  third_party/bearssl/src/codec/enc32be.c
-  third_party/bearssl/src/codec/dec32le.c
-  third_party/bearssl/src/codec/enc32le.c
-)
+add_library(sb_bearssl STATIC ${SB_BEARSSL_SRC}) # Liste: src/loc_net_sources.cmake (W899)
 target_include_directories(sb_bearssl PUBLIC third_party/bearssl/inc PRIVATE third_party/bearssl/src)
 target_compile_options(sb_bearssl PRIVATE /W3 /sdl /wd4267) # C4267 nur aus dem (ungenutzten) bearssl_ssl.h
 target_sources(sb_emu PRIVATE ${SB_LOC_SEC_SRC})
@@ -394,6 +381,11 @@ target_include_directories(sbc_probe PRIVATE src)
 target_link_libraries(sbc_probe PRIVATE setupapi winusb)
 target_compile_options(sbc_probe PRIVATE /W3)
 
+# ---- rcam_selftest: W882 freie Replay-Kamera (Mathematik, Daempfung, Grenzen, Tiefenschaerfe-Formeln) ----
+add_executable(rcam_selftest src/rcam_selftest.c)
+target_include_directories(rcam_selftest PRIVATE src)
+target_compile_options(rcam_selftest PRIVATE /W3)
+
 # ---- input_selftest: Vergleich alt<->neu + Gamepad-Logik (W76) ----
 add_executable(input_selftest
   src/input_selftest.c
@@ -409,7 +401,6 @@ add_executable(input_selftest
   src/input_tap.c
   src/input_sbc_usb.c
   src/sbc_fixture.c # W558: Aussetzer-Fixture (Block W558)
-  src/loc_rbi.c
 )
 target_include_directories(input_selftest PRIVATE src)
 target_link_libraries(input_selftest PRIVATE setupapi winusb)
@@ -440,6 +431,8 @@ add_executable(loc_mw_selftest
   src/overlay_theme.c
   src/ovs_gameart.c
   src/loc_menuinfo.c
+  src/loc_json.c # W907: lmi_parse liest mit js_*
+  src/sb_sha256.c # W885: Pruefsumme der Vergabe-Tabellen (lmi_tabs_set)
 )
 target_include_directories(loc_mw_selftest PRIVATE src)
 target_link_libraries(loc_mw_selftest PRIVATE gdi32 d3d11)
@@ -497,30 +490,22 @@ endif()
 # ---- loc_net_selftest: System-Link-Netz-HLE LoC, zwei Instanzen ueber Loopback (W286; seit W292 beide Fassungen) ----
 add_executable(loc_net_selftest
   tests/loc_net_selftest.c
-  src/loc_rbn.c
   src/loc_net_core.c
-  src/loc_rule.c
-  src/loc_botroster.c # W668
-  src/loc_botload.c # W705
-  src/loc_chat.c
   src/loc_netsim.c
-  src/loc_route.c
-  src/loc_live.c
-  src/loc_camp.c
+  ${SB_LOC_NET_DEPS} # W899: reine Module, s. src/loc_net_sources.cmake
   ${SB_LOC_TUN_SRC}
   ${SB_LOC_SEC_SRC}
-  src/sb_sha256.c
-  src/sb_crashtel.c # W522
-  src/sb_mstone.c # W713 (Meilenstein-Namen im Absturz-Datensatz)
-  src/sb_perfrep_core.c # W768: Warteschlange der Leistungsberichte (Versand am Treffpunkt)
-  src/loc_menuinfo.c # W541
-  src/loc_netwarn_rule.c # W726 NET-INDICATOR
-  src/loc_natclass.c # W751
-  src/loc_netpilots.c # W788 NET-PANEL-PILOTS
 )
 target_include_directories(loc_net_selftest PRIVATE src)
+# W879: Community-Tabelle aus dem Repo (Fall w879_table_tests)
+target_compile_definitions(loc_net_selftest PRIVATE SB_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../data")
 target_link_libraries(loc_net_selftest PRIVATE sb_bearssl ws2_32 winmm bcrypt secur32 crypt32)
 target_compile_options(loc_net_selftest PRIVATE /W3)
+
+# ---- loc_trade_selftest: W935 CAMP-TRADE-REJECT Entscheidung (abgelehnter Handel ohne Sitzungsende) ----
+add_executable(loc_trade_selftest tests/loc_trade_selftest.c)
+target_include_directories(loc_trade_selftest PRIVATE src)
+target_compile_options(loc_trade_selftest PRIVATE /W4 /WX)
 
 # ---- loc_live_selftest: W479 LIVE-LOGON Kern (Logon-/Task-Rueckgaben, Dienststatus, Gamertag-Regel, Pseudo-XUID, Merkdatei) ----
 add_executable(loc_live_selftest
@@ -572,6 +557,7 @@ add_executable(audio_reverb_selftest
   tests/audio_reverb_selftest.c
   src/audio_fx.c
   src/audio_spatial.c
+  src/audio_3d.c
 )
 target_include_directories(audio_reverb_selftest PRIVATE src)
 target_compile_definitions(audio_reverb_selftest PRIVATE AUFX_SELFTEST)
@@ -594,26 +580,14 @@ add_executable(audio_lat_selftest
 target_include_directories(audio_lat_selftest PRIVATE src)
 target_compile_options(audio_lat_selftest PRIVATE /W4 /WX)
 
-# ---- loc_rb_selftest: Zustandsring fuer Rollback (Write-Watch + Schreibschutz-Verfolgung), synthetischer Speicher (W330) ----
-add_executable(loc_rb_selftest
-  tests/loc_rb_selftest.c
-  src/loc_rb_ring.c
-)
-target_include_directories(loc_rb_selftest PRIVATE src)
-target_compile_options(loc_rb_selftest PRIVATE /W3)
-
-# ---- loc_rbi_selftest: Eingabeschicht fuer Rollback R2 (Slots, Vorhersage, Kanal, Hash), Spielzwilling synthetisch (W338) ----
-add_executable(loc_rbi_selftest
-  tests/loc_rbi_selftest.c
+# ---- loc_lsarb_selftest: Pufferregler des Lockstep (Einheiten + 2-Client-Modell); W887: bis dahin Teil von loc_rbi_selftest ----
+add_executable(loc_lsarb_selftest
+  tests/loc_lsarb_selftest.c
   tests/loc_lsarb_cases.c
-  tests/loc_rbn_pre_cases.c
-  src/loc_rbi.c
-  src/loc_rbn.c
   src/loc_lsarb.c
-  src/loc_state.c
 )
-target_include_directories(loc_rbi_selftest PRIVATE src)
-target_compile_options(loc_rbi_selftest PRIVATE /W3)
+target_include_directories(loc_lsarb_selftest PRIVATE src)
+target_compile_options(loc_lsarb_selftest PRIVATE /W3)
 
 # ---- bot_selftest: eigene Bot-KI fuer LoC als reines Modul (src/bot), Ersatzwelt synthetisch (W661) ----
 add_executable(bot_selftest
@@ -626,6 +600,9 @@ add_executable(bot_selftest
   src/bot/bot_fine.c
   src/bot/bot_tactic.c
   src/bot/bot_team.c
+  src/bot/bot_ctc.c # W890 BOT-CTC (#264): Capture the Container mit Rollen
+  src/bot/bot_cq.c # W893 BOT-CQ-BASES: Conquest - Einnehmer, Begleiter, Verteidiger
+  src/bot/bot_manip.c # W890 BOT-CTC-GRAB: Manipulator (Greifen)
   src/bot/bot_threat.c
   src/bot/bot_fire.c
   src/bot/bot_ammo.c
@@ -744,6 +721,12 @@ add_custom_command(TARGET sb_emu POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory
     ${SB_LANG_DIR}
     $<TARGET_FILE_DIR:sb_emu>/lang)
+# W879 (#263): Community-Standardbewaffnungen (Zeerust_, mit Erlaubnis) wie im Paket nach data/ (Client loc_wpreset,
+# Launcher LoC > Tools lesen <Programmordner>/data/loc_loadouts_community.txt)
+add_custom_command(TARGET sb_emu POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_directory
+    ${CMAKE_CURRENT_SOURCE_DIR}/../data
+    $<TARGET_FILE_DIR:sb_emu>/data)
 # W142: Sprach-Konsistenz bei jedem Build pruefen (Fehler = Build rot)
 add_custom_target(lang_check ALL
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/lang_check.py
@@ -778,6 +761,12 @@ add_executable(perfrep_selftest tests/perfrep_selftest.c src/sb_perfrep_core.c s
   src/sb_gpumem.c) # W780: Auswahlregel/Klassen des Grafikspeichers
 target_include_directories(perfrep_selftest PRIVATE src)
 target_compile_options(perfrep_selftest PRIVATE /W3)
+
+# W859 SLOW-PC (#259): reiner Kern der Langsamer-PC-Erkennung (Ticks/Wartezeit, Ursache, Datei fuer den Launcher).
+add_executable(slowpc_selftest tests/slowpc_selftest.c src/loc_slowpc_core.c src/sb_perfrep_core.c src/sb_crashtel.c
+  src/sb_mstone.c src/sb_gpumem.c)
+target_include_directories(slowpc_selftest PRIVATE src)
+target_compile_options(slowpc_selftest PRIVATE /W3)
 
 # W787 NOTIFY (#226): reiner Kern des Benachrichtigungssystems (Warteschlange, Entprellen, Stufen, Platzwahl).
 add_executable(notify_selftest tests/notify_selftest.c src/notify_core.c)
